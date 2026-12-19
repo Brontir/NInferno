@@ -23,6 +23,7 @@ constexpr std::array kFamilies{
     FamilyEntry{"dense_decoder", &load_dense},
     FamilyEntry{"moe_decoder", &load_dense},
     FamilyEntry{"nemotron_h", &load_nemotron_h}, // one row a family
+    FamilyEntry{"nemochonk", &load_nemotron_h},  // Mistral 5: the Nemotron-H program (#1608)
     FamilyEntry{"inkling2_text", &load_inkling2},
     FamilyEntry{"qwen4_moe_text", &load_qwen3_5}, // Qwen4: the Qwen 3.5 program
 };

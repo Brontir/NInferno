@@ -36,6 +36,10 @@ struct Bank {
 struct Layer {
     Bank gate_up, down; // gate_up: rows [0, F) gate, [F, 2F) up (Concatenated), SwiGLU
     int hidden = 0, inter = 0;
+    // relu2: gate_up holds the F up rows alone and the activation is relu(c tanh(u / c))^2
+    // (c = relu2_clamp; 0: plain relu^2), as ops::MoeActivation::Relu2 with MoeConfig::relu2_clamp.
+    bool relu2        = false;
+    float relu2_clamp = 0.0F;
 };
 
 // The mailbox's header; the activations (BF16 [tokens][hidden]) and the sums (FP32

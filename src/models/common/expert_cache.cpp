@@ -31,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 } // namespace
 
 ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
-                         const artifact::MaterializedArtifact* backing) {
+                         const artifact::MaterializedArtifact* backing, bool relu2,
+                         float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
     for (auto* w : layers) {
         const bool remote = backing != nullptr && backing->remote_place(w->gate_up.qdata) &&
@@ -134,6 +135,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     staging_                 = DeviceBuffer(staged * largest);
     stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
     stage_plan_              = DeviceBuffer(65536);
+    prefetch_plan_           = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
@@ -164,7 +166,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         std::optional<QType> refused;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) { refused = w->qtype; }
+                // MXFP4 banks are read as ggml's block_mxfp4 rows (ggml_published_row).
+                const bool mxfp4 = w->qtype == QType::MXFP4;
+                if (slow_on_cpu(w->qtype) || (!is_ggml_block(w->qtype) && !mxfp4)) {
+                    refused = w->qtype;
+                }
             }
         }
         if (!ops::host_moe::available()) {
@@ -173,7 +179,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             const std::string name(format_facts(*refused).name);
             std::fprintf(stderr,
                          "expert cache | CPU experts off: a bank of %s (not a ggml block "
-                         "format, or an IQ format of 3 bits or fewer)\n",
+                         "format or MXFP4, or an IQ format of 3 bits or fewer)\n",
                          name.c_str());
         } else {
             cpu = true;
@@ -200,7 +206,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             v.gate_up = bank(l.weights->gate_up, 0);
             v.down    = bank(l.weights->down, 3);
             v.hidden  = l.weights->down.n / l.experts;
-            v.inter   = l.weights->gate_up.n / l.experts / 2;
+            v.inter       = l.weights->gate_up.n / l.experts / (relu2 ? 1 : 2);
+            v.relu2       = relu2;
+            v.relu2_clamp = relu2_clamp;
             views.push_back(v);
         }
         pool_ = std::make_unique<ops::host_moe::Pool>(std::move(views), 0);
@@ -236,6 +244,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
         l.weights->stage_plan      = stage_plan_.p;
+        l.weights->prefetch_plan   = prefetch_plan_.p;
         l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
         if (l.remote) {
             l.weights->fetch_box    = fetch_->device_box();

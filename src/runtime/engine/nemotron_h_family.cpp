@@ -27,7 +27,6 @@ public:
 
 FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Nemotron-H");
-    refuse_expert_offload(options, "Nemotron-H");
     // Before the weights load, as the dense family checks (validate_options repeats it after).
     if (options.speculative.backend != SpeculativeBackend::None &&
         options.speculative.backend != SpeculativeBackend::Mtp) {
@@ -48,8 +47,14 @@ FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) 
             models::nemotron_h::Model::load(options.artifact_path, device,
                                             options.activations == ActivationMode::Exact
                                                 ? models::nemotron_h::ActivationProfile::A16
-                                                : models::nemotron_h::ActivationProfile::Artifact);
-        if (options.speculative.backend == SpeculativeBackend::Mtp) {
+                                                : models::nemotron_h::ActivationProfile::Artifact,
+                                            {.mapped = options.expert_offload != ExpertOffload::Off,
+                                             .cache_mib   = options.expert_cache_mib,
+                                             .cpu         = options.expert_cpu,
+                                             .file_layers = options.expert_file_layers});
+        // NemoChonk carries its MTP head in the artifact (Model::embedded_mtp): no drafter.
+        if (options.speculative.backend == SpeculativeBackend::Mtp &&
+            !(options.speculative.drafter.empty() && loaded->model->embedded_mtp() != nullptr)) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(
                     "nemotron_h MTP speculation needs the head's drafter artifact (the converted "
@@ -76,8 +81,11 @@ FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) 
     const std::int32_t vocabulary = attach_hf_text_frontend(
         out, loaded->text, options, static_cast<std::size_t>(config.vocab_size), "nemotron_h");
     out.execution = models::nemotron_h::make_program_execution(
-        model, loaded->mtp ? &loaded->mtp->weights() : nullptr, device, vocabulary,
-        options.activations, options.purpose);
+        model,
+        loaded->mtp                                              ? &loaded->mtp->weights()
+        : options.speculative.backend == SpeculativeBackend::Mtp ? model.embedded_mtp()
+                                                                 : nullptr,
+        device, vocabulary, options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;

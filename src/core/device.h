@@ -44,10 +44,14 @@ inline void copy_from_host(const void* source, const Tensor& destination, cudaSt
 struct DeviceExecutionView {
     cudaStream_t stream               = nullptr;
     std::int32_t multiprocessor_count = 0;
+    // A recurrent-state op's state loads may go out under the previous kernel's tail
+    // (programmatic dependent launch): false when that kernel writes the state the op reads (a
+    // state copy just before it), so the loads wait for it.
+    bool state_loads_early = true;
 
     [[nodiscard]] constexpr DeviceExecutionView
     on_stream(cudaStream_t target_stream) const noexcept {
-        return {target_stream, multiprocessor_count};
+        return {target_stream, multiprocessor_count, state_loads_early};
     }
 };
 

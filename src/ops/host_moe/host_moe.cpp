@@ -144,9 +144,10 @@ bool available() noexcept {
 
 bool supported(const Layer& l) noexcept {
     for (const Bank* b : {&l.gate_up, &l.down}) {
-        if (!is_ggml_block(b->format)) return false;
-        if (b->layout != QuantLayout::GgmlPlanes && b->layout != QuantLayout::GgmlBlocks &&
-            b->layout != QuantLayout::GgmlFrag) {
+        const bool mxfp4 = b->format == QType::MXFP4 && b->layout == QuantLayout::BlockScaleK32E8M0;
+        if (!is_ggml_block(b->format) && !mxfp4) return false;
+        if (!mxfp4 && b->layout != QuantLayout::GgmlPlanes &&
+            b->layout != QuantLayout::GgmlBlocks && b->layout != QuantLayout::GgmlFrag) {
             return false;
         }
         const auto* t = traits_of(b->format);
@@ -155,8 +156,8 @@ bool supported(const Layer& l) noexcept {
         if (a == nullptr || a->from_float == nullptr) return false;
         if (b->k % ggml_blck_size(t->vec_dot_type) != 0) return false;
     }
-    return l.gate_up.k == l.hidden && l.down.k == l.inter && l.gate_up.rows == 2 * l.inter &&
-           l.down.rows == l.hidden;
+    return l.gate_up.k == l.hidden && l.down.k == l.inter &&
+           l.gate_up.rows == (l.relu2 ? 1 : 2) * l.inter && l.down.rows == l.hidden;
 }
 
 struct Pool::Call {
@@ -316,7 +317,7 @@ void Pool::run_call(int id, int n) {
     };
     // C. Gate/up rows, all CPU experts' rows split over the threads.
     {
-        const std::int64_t rows = 2LL * F, total = rows * c.experts;
+        const std::int64_t rows = L.relu2 ? F : 2LL * F, total = rows * c.experts;
         const std::int64_t lo = total * id / n, hi = total * (id + 1) / n;
         for (std::int64_t u = lo; u < hi; ++u) {
             const int i   = static_cast<int>(u / rows);
@@ -329,12 +330,20 @@ void Pool::run_call(int id, int n) {
         }
     }
     c.barrier(n);
-    // D. SwiGLU and the down activation, per pair.
+    // D. SwiGLU (or relu^2) and the down activation, per pair.
     {
         std::vector<float> a(static_cast<std::size_t>(F));
         for (int p = id; p < c.pairs; p += n) {
             const float* g = &c.h[static_cast<std::size_t>(p) * 2 * F];
-            for (int j = 0; j < F; ++j) a[j] = g[j] / (1.0F + std::exp(-g[j])) * g[F + j];
+            if (L.relu2) {
+                const float cl = L.relu2_clamp;
+                for (int j = 0; j < F; ++j) {
+                    const float u = std::max(cl > 0.0F ? cl * std::tanh(g[j] / cl) : g[j], 0.0F);
+                    a[j]          = u * u;
+                }
+            } else {
+                for (int j = 0; j < F; ++j) a[j] = g[j] / (1.0F + std::exp(-g[j])) * g[F + j];
+            }
             ad->from_float(a.data(), c.qa.data() + p * qa_row, F);
         }
     }

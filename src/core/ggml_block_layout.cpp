@@ -62,6 +62,30 @@ GgmlBlockRanges ggml_block_ranges(QType format) {
 void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const std::uint8_t* code,
                         const std::uint8_t* high, const std::uint8_t* scale, std::uint64_t row,
                         std::uint8_t* out) {
+    // The engine's MXFP4 (core/weight.h BlockScaleK32E8M0: codes with element 2i in byte i's low
+    // nibble, then the E8M0 exponents) as ggml's block_mxfp4: the exponent, then 16 bytes whose
+    // byte j holds element j (low nibble) and element j + 16 (high nibble).
+    if (format == QType::MXFP4) {
+        if (layout != QuantLayout::BlockScaleK32E8M0 || k % 32 != 0) {
+            throw std::invalid_argument(
+                "ggml_published_row: MXFP4 needs its own block-scale layout");
+        }
+        const std::uint64_t blocks = k / 32;
+        const std::uint8_t* c      = code + row * (k / 2);
+        const std::uint8_t* e      = scale + row * blocks;
+        const auto nibble          = [](const std::uint8_t* b, unsigned m) {
+            return static_cast<std::uint8_t>((b[m >> 1] >> ((m & 1U) * 4U)) & 15U);
+        };
+        for (std::uint64_t b = 0; b < blocks; ++b) {
+            std::uint8_t* o        = out + b * 17;
+            const std::uint8_t* in = c + b * 16;
+            o[0]                   = e[b];
+            for (unsigned j = 0; j < 16; ++j) {
+                o[1 + j] = static_cast<std::uint8_t>(nibble(in, j) | (nibble(in, j + 16) << 4));
+            }
+        }
+        return;
+    }
     const GgmlBlockRanges r    = ggml_block_ranges(format);
     const std::uint64_t blocks = k / ggml_block_values(format);
     const std::uint64_t cb = r.code_end - r.code_begin, hb = r.high_end - r.high_begin,

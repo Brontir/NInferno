@@ -31,6 +31,7 @@
 #include "product/speculation/speculation.h"
 #include "product/speculative_options.h"
 #include "product/numeric_options.h"
+#include "product/plan/plan_facts.h"
 #include "product/route_labels.h"
 
 #include <cuda_runtime.h>
@@ -119,14 +120,34 @@ std::string corpus_digest(const spec::Corpus& corpus) {
 //   tunes speculation against the tables it is about to publish.
 // - --drafter-registry FILE, the registry the served menus resolve their drafters through
 //   (spec::Registry::use_file, process-wide; recorded here only).
+// - --expert-offload off|auto|MIB and --expert-cpu on|off, as ninferno-serve takes them: a model
+//   whose experts do not fit the GPU (NemoChonk, #1608) is tuned as it serves. place() sizes an
+//   automatic cache and the file-resident layers on the finished options, as serve does.
 struct TuneEngine {
     DecodePacingOptions pacing{.wait = DecodeWait::Spin};
     MaintainerOptions maintainer;
     std::filesystem::path drafter_registry;
+    ExpertOffload expert_offload   = ExpertOffload::Off;
+    std::uint32_t expert_cache_mib = 0;
+    bool expert_cpu                = false;
 
     void apply(EngineOptions& options) const {
-        options.pacing     = pacing;
-        options.maintainer = maintainer;
+        options.pacing           = pacing;
+        options.maintainer       = maintainer;
+        options.expert_offload   = expert_offload;
+        options.expert_cache_mib = expert_cache_mib;
+        options.expert_cpu       = expert_cpu;
+    }
+
+    void place(EngineOptions& options) const {
+        if (expert_offload == ExpertOffload::Auto) {
+            options.expert_offload   = ExpertOffload::Auto;
+            options.expert_cache_mib = product::plan_expert_cache(options);
+            options.expert_offload   = ExpertOffload::Fixed;
+        }
+        if (expert_offload != ExpertOffload::Off) {
+            options.expert_file_layers = product::plan_expert_file_layers(options);
+        }
     }
 };
 
@@ -146,6 +167,24 @@ TuneEngine tune_engine(const std::map<std::string, std::string>& flags) {
     }
     if (const auto it = flags.find("drafter-registry"); it != flags.end()) {
         engine.drafter_registry = it->second;
+    }
+    if (const auto it = flags.find("expert-offload"); it != flags.end()) {
+        const std::string& value = it->second;
+        if (value == "auto") {
+            engine.expert_offload = ExpertOffload::Auto;
+        } else if (!value.empty() && value.size() <= 7 &&
+                   value.find_first_not_of("0123456789") == std::string::npos) {
+            engine.expert_offload   = ExpertOffload::Fixed;
+            engine.expert_cache_mib = static_cast<std::uint32_t>(std::stoul(value));
+        } else if (value != "off") {
+            throw std::invalid_argument("spec-tune: --expert-offload must be off, auto or MiB");
+        }
+    }
+    if (const auto it = flags.find("expert-cpu"); it != flags.end()) {
+        if (it->second != "on" && it->second != "off") {
+            throw std::invalid_argument("spec-tune: --expert-cpu must be on or off");
+        }
+        engine.expert_cpu = it->second == "on";
     }
     return engine;
 }
@@ -433,6 +472,7 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                 {.lanes        = static_cast<std::uint32_t>(b.lanes),
                  .draft_tokens = static_cast<std::uint32_t>(b.depth)});
         }
+        engine.place(options);
         return options;
     };
     std::fprintf(stderr, "spec-tune --load: %s | %s | window %u | default %s | bounds",
@@ -818,16 +858,22 @@ int run_spec_tune(int argc, char** argv) {
         flags[key.substr(2)] = argv[++i];
     }
     static const std::set<std::string, std::less<>> kKnown = {
-        "applies-to",       "budget-seconds", "configs",
-        "corpus",           "cuda-sync",      "decode-wait",
-        "device",           "draft-width",    "drafter-registry",
-        "gpu-class",        "kv-dtype",       "load",
-        "load-depths",      "max-context",    "max-tokens",
-        "measured-on",      "min-gain",       "out",
-        "prefill-chunk",    "profile",        "passes",
-        "publish",          "repeat",         "requires",
-        "resume",           "route-dir",      "route-table",
-        "sliding-kv-dtype", "temperature",    "thinking",
+        "applies-to",       "budget-seconds",
+        "configs",          "corpus",
+        "cuda-sync",        "decode-wait",
+        "device",           "draft-width",
+        "drafter-registry", "expert-cpu",
+        "expert-offload",   "gpu-class",
+        "kv-dtype",         "load",
+        "load-depths",      "max-context",
+        "max-tokens",       "measured-on",
+        "min-gain",         "out",
+        "prefill-chunk",    "profile",
+        "passes",           "publish",
+        "repeat",           "requires",
+        "resume",           "route-dir",
+        "route-table",      "sliding-kv-dtype",
+        "temperature",      "thinking",
         "tolerance",        "top-p"};
     for (const auto& [key, value] : flags) {
         if (!kKnown.contains(key)) {
@@ -970,6 +1016,7 @@ int run_spec_tune(int argc, char** argv) {
                 options.speculative.drafter = it->second.artifact;
             }
         }
+        engine.place(options);
         std::optional<Engine> engine;
         try {
             engine.emplace(std::move(options));

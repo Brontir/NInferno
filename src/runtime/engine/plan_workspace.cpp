@@ -744,15 +744,16 @@ described_model(const std::shared_ptr<const artifact::Directory>& directory, Pro
 // class (the capacity queries read device_class()).
 // Declines, and the formula stands, where the facts are not an artifact's, the tokenizer was not
 // read, no sequence plan is laid out, under a --moe-path pin on a model that routes experts, under
-// speculation (the DFlash drafter and the NemotronH MTP head are artifacts of their own, not in
-// these facts), under an option the start refuses for these families
-// (refuse_qwen_only_options), where the tokenizer names more ids than the embedding has rows (the
+// speculation with a drafter of its own (the DFlash drafter, Nemotron 3.5's MTP sidecar: not in
+// these facts; NemoChonk's MTP head is the artifact's own and sized here), under an option the
+// start refuses for these families (refuse_qwen_only_options; expert offload on the dense
+// decoder), where the tokenizer names more ids than the embedding has rows (the
 // start refuses), where load would refuse the weights or a binding needs the payload, and where no
 // device class is known.
 PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptions& options,
                                       const detail::SequencePlanImpl* plan) {
     if (!hf_decoder_family(m.model_type)) { return {}; }
-    const bool dense = m.model_type != "nemotron_h";
+    const bool dense = m.model_type != "nemotron_h" && m.model_type != "nemochonk";
     if (!m.artifact_directory) {
         return {std::nullopt,
                 "the start's weights are a converted artifact's bindings, not in these facts"};
@@ -767,7 +768,9 @@ PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptio
     // anything else.
     try {
         refuse_qwen_only_options(options, dense ? "the dense decoder" : "Nemotron-H");
-        refuse_expert_offload(options, dense ? "the dense decoder" : "Nemotron-H");
+        // NemotronH binds its routed experts in mapped host memory under expert offload
+        // (nemotron_h_family.cpp); the dense decoder refuses it.
+        if (dense) { refuse_expert_offload(options, "the dense decoder"); }
     } catch (const std::invalid_argument& error) {
         return {std::nullopt, std::string("the start refuses it: ") + error.what()};
     }
@@ -776,7 +779,11 @@ PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptio
     if (const char* pinned = route_override(options, routes_experts)) {
         return {std::nullopt, pinned};
     }
-    if (options.speculative.backend != SpeculativeBackend::None) {
+    // Speculation sizes here only with the MTP head the artifact carries (NemoChonk's, below);
+    // another drafter is an artifact of its own, not in these facts.
+    const bool own_mtp = !dense && options.speculative.backend == SpeculativeBackend::Mtp &&
+                         options.speculative.drafter.empty();
+    if (options.speculative.backend != SpeculativeBackend::None && !own_mtp) {
         return {std::nullopt, "speculation: the drafter is an artifact of its own, not in these "
                               "facts"};
     }
@@ -808,6 +815,13 @@ PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptio
                 return false;
             }
             arenas = models::dense::target_workspace_plan(*model, tokens, *plan);
+        } else if (own_mtp) {
+            if (model->embedded_mtp() == nullptr) {
+                why = "speculation: the drafter is an artifact of its own, not in these facts";
+                return false;
+            }
+            arenas =
+                models::nemotron_h::workspace_plan(*model, model->embedded_mtp(), tokens, *plan);
         } else {
             arenas = models::nemotron_h::target_workspace_plan(*model, tokens, *plan);
         }

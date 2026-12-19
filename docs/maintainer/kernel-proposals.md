@@ -1829,3 +1829,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: Flash-Next starts where it was refused. Open: the dense causal kernels at
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
+
+### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
+- **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
+  card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
+  The op is the wide residual's per-sublayer write `X_k = (1 - f sigmoid(-g_k)) X_k + 2
+  sigmoid(w_k) U`, then one or two reads `RMSNorm(sum_k sigmoid(l_k) X_k)`, each with its own norm
+  weight. 72 sublayers.
+- **Law.** At one token each step moves 36 KiB of streams, 6 KiB of U and 6-12 KiB of norm
+  weights, about 30 ns of DRAM time on the RTX 5090. So the time is not bytes. It is the dependent
+  round trips (load, then reduce, then a second load of the weights after the reduction) and the
+  launch floor of each kernel.
+  - **Before:** the write, each read and each RMSNorm were separate 256-thread kernels in two
+    passes. nsys on v5a (RTX 5090, q6, plain decode) counted ~229 such kernels a token, 13 % of
+    the kernel time.
+- **Variant.** `wide_step_kernel<PER>`: one 1024-thread block a token.
+  - It applies the pending write and the next one or two reads with their norms in one pass.
+  - Every global load (streams, U, both norm weights) is issued before the first use. The stream
+    count is unrolled to 4 with predicates, and PER is a template (h <= 1024 x PER).
+  - The arithmetic is the same, in the same order: each element's stream sum, then one block
+    reduction per read.
+- **Prediction (not frozen: written after the code).** The step count falls from ~229 to 100
+  launches a token (72 writes plus the reads that follow them). Its share of decode kernel time
+  falls from 13 % to under 10 %.
+- **Acceptance.**
+  - Determinism gate: md5-twice of the served text at C1 with expert offload. This was the gate
+    that found the PDL race in the GDN steps, not in this kernel.
+  - The NemoChonk text check.
+  - The pass's own smoke test.
+- **Measured.**
+  - RTX 5090 (v5a, PCIe 5): 100 launches a token, 6.4 us a launch at one token.
+  - The served text is deterministic with the kernel: the md5 is identical across two servers
+    and both stands (v5a, v5b), at 791013eab.
+  - No ABBA against the unfused kernels was run: they were replaced in the same series.
+- **Decision.** Kept, as NemoChonk's only form of the step. Open:
+  - an ABBA against the two-pass form, to price the step in the decode law;
+  - a T 9-64 cell, for verify widths at C>1.

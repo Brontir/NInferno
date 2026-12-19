@@ -57,7 +57,8 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (model_type == "qwen4_moe_text") {
         return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
     }
-    if (model_type == "nemotron_h") { return {.mtp_depth = 7}; }
+    // Mistral 5 (nemochonk) runs in the Nemotron-H Program with its MTP head in the artifact.
+    if (model_type == "nemotron_h" || model_type == "nemochonk") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's
     // drafts (the drafter's own block may be narrower, gpt-oss's holds 8; the Engine refuses a
     // deeper window). Both run DenseExecution's round, block width included.
@@ -86,7 +87,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") { return "qwen3_5"; }
     if (model_type == "qwen4_moe_text") { return "qwen4"; }
     if (model_type == "gemma4_text") { return "gemma4"; }
-    if (model_type == "nemotron_h") { return "nemotron_h"; }
+    if (model_type == "nemotron_h" || model_type == "nemochonk") { return "nemotron_h"; }
     if (model_type == "dense_decoder" || model_type == "moe_decoder") { return "dense"; }
     return {};
 }
@@ -95,7 +96,7 @@ static_assert(
     [] {
         for (const std::string_view type :
              {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text", "nemotron_h",
-              "dense_decoder", "moe_decoder"}) {
+              "nemochonk", "dense_decoder", "moe_decoder"}) {
             const EngineSupport own    = engine_support(type);
             const EngineSupport family = engine_family_support(engine_family_of(type));
             if (own.mtp_depth != family.mtp_depth || own.dflash_depth != family.dflash_depth ||
@@ -109,7 +110,8 @@ static_assert(
     "engine_family_of is engine_family_support's inverse for every model type an Engine runs");
 
 // Whether an engine family serves a drafter of `kind` (the registry's kinds): a family's own
-// format (Qwen's MTP layers, Gemma 4's assistant, NemotronH's MTP block) on that family, a DFlash
+// format (Qwen's and NemoChonk's MTP layers inside the checkpoint, Gemma 4's assistant, NemotronH's
+// published MTP block) on that family, a DFlash
 // drafter (it reads any target's tapped layers) on any, and either only where the family's Engine
 // runs its mode. The one answer to what a drafter serves with: the drafter plan fetches by it, the
 // registry's entries and profiles are held to it, and the Engine families check this table
@@ -117,7 +119,10 @@ static_assert(
 [[nodiscard]] constexpr bool engine_runs_kind(std::string_view engine,
                                               std::string_view kind) noexcept {
     const EngineSupport s = engine_family_support(engine);
-    if (kind == "mtp") { return (engine == "qwen3_5" || engine == "qwen4") && s.mtp_depth > 0; }
+    if (kind == "mtp") {
+        return (engine == "qwen3_5" || engine == "qwen4" || engine == "nemotron_h") &&
+               s.mtp_depth > 0;
+    }
     if (kind == "gemma4_assistant") { return engine == "gemma4" && s.mtp_depth > 0; }
     if (kind == "nemotron_h_mtp") { return engine == "nemotron_h" && s.mtp_depth > 0; }
     if (kind == "dflash") { return s.dflash_depth > 0; }

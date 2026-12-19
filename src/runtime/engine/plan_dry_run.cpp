@@ -240,6 +240,7 @@ constexpr FamilyStorageRow kFamilyStorage[] = {
     {"dense_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"moe_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"nemotron_h", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
+    {"nemochonk", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
     {"inkling2_text", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
     // Qwen4: Qwen 3.6's storage (every QSA path reads its KV codecs: ninferno/ops/qwen4_qsa.h).
     {"qwen4_moe_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},

@@ -8,6 +8,7 @@ add_library(ninferno_convert STATIC
   dense.cpp
   gemma4.cpp
   inkling2.cpp
+  nemochonk.cpp
   qwen4.cpp
   qwen3_5.cpp
   planner.cpp

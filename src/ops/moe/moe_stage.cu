@@ -235,6 +235,13 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             if (q == 0) static_cast<host_moe::FetchBox*>(a.fetch)->expert[s_miss[i]] = e;
         }
         const std::uint8_t* dst = a.tables[bank][plane * a.experts + e];
+        if (a.out[bank] == nullptr) { // a prefetch: the plan only, no call tables
+            if (s_miss[i] >= 0) {
+                plan->src[s_miss[i]][q] = src;
+                if (q == 0) plan->dst[s_miss[i]] = s_dst[i];
+            }
+            continue;
+        }
         if (s_miss[i] >= 0) {
             dst                     = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
             plan->src[s_miss[i]][q] = src;
@@ -432,6 +439,18 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                            args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
                            stage_copy_kernel, args));
+}
+
+void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
+    if (args.plan == nullptr || args.out[0] != nullptr || args.out[1] != nullptr ||
+        args.staging_slots != 0 || args.fetch != nullptr || args.mailbox != nullptr ||
+        args.cache.slots <= 0) {
+        throw std::invalid_argument("moe: a prefetch admits into the device cache only");
+    }
+    stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+    stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream) {

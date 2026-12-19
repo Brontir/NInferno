@@ -249,7 +249,7 @@ for (int r = 0; r < kRows; ++r) {
             const int row1 = weight_row(l, 1);
             value          = moe_activation(a, value, acc[kSets - 1][r][n] + moe_bias(a, row1));
         } else if constexpr (St == Stage::Up) {
-            value = moe_activation(a, value, value);
+            value = moe_up_activation(a, value);
         }
         static_cast<__nv_bfloat16*>(a.out_bf16)[static_cast<std::int64_t>(col0 + n) * a.ldo + l] =
             __float2bfloat16_rn(value);
