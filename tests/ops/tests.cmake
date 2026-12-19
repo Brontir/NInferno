@@ -35,7 +35,8 @@ set(ninferno_op_tests
   target_logprobs
   token_distribution
   position
-  qwen4_qsa)
+  qwen4_qsa
+  dsa)
 foreach(op IN LISTS ninferno_op_tests)
   ninferno_add_op_test(ninferno_${op}_test
     SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_${op}.cpp"

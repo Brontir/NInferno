@@ -14,6 +14,7 @@
 #include "ninferno/ops/sampling.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -69,6 +70,12 @@ std::size_t Pass::workspace_bytes(const Model& model, std::int32_t max_context, 
                 }
             }
             op = std::max(op, ops::linear_add_workspace_capacity_bytes(a.output, 1, tokens));
+            if (layer.indexer) {
+                for (const Projection* p :
+                     {&layer.indexer->query, &layer.indexer->key, &layer.indexer->weights}) {
+                    op = std::max(op, ops::linear_workspace_capacity_bytes(*p, 1, tokens));
+                }
+            }
         } else if (layer.moe) {
             op = std::max(op, ops::moe_workspace_bytes(*layer.moe, c.moe.op, 1, tokens));
         }
@@ -80,6 +87,18 @@ std::size_t Pass::workspace_bytes(const Model& model, std::int32_t max_context, 
                                                             envelope, 0));
     op = std::max(op, ops::sampling_workspace_capacity_bytes(c.vocab_size, 1, 1));
     if (c.variant == Variant::NemoChonk) { bytes += nemochonk_workspace_bytes(model, tokens); }
+    if (c.variant == Variant::NemoChonk && c.indexer_top_k > 0) {
+        // The DSA (attention_block): the selection, the indexer's normed input, query, weights
+        // and raw keys, the selection's scores.
+        bytes += std::size_t(4) * (std::size_t(c.indexer_top_k) + 1) * std::size_t(t) + 512;
+        add(h * t);
+        add(std::int64_t(c.indexer_heads) * c.indexer_dim * t);
+        add(std::int64_t(c.indexer_heads) * t);
+        add(std::int64_t(c.indexer_dim) * t);
+        bytes += std::max(ops::dsa_select_workspace_bytes(max_context, tokens),
+                          ops::dsa_sparse_attention_workspace_bytes(tokens, c.query_heads)) +
+                 256;
+    }
     return bytes + op + (std::size_t(64) << 20);
 }
 
@@ -141,7 +160,8 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
 void attention_block(DeviceArena& work, const Config& c, const AttentionWeights& a,
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
-                     cudaStream_t s) {
+                     cudaStream_t s, const IndexerWeights* indexer,
+                     const ops::DsaIndexCache* index) {
     const std::int32_t t   = input.ne[1];
     const std::int32_t d   = c.head_dim;
     const std::int32_t qr  = c.query_heads * d;
@@ -166,6 +186,36 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
         project(input, a.key, prep.k_src);
         project(input, a.value, prep.v_src);
     }
+    // NemoChonk's DSA (ninferno/ops/dsa.h): every call writes its indexer keys; a call whose
+    // queries may see more than top_k keys selects each query's top_k and attends to them only.
+    Tensor selected, selected_count;
+    if (indexer != nullptr && index != nullptr) {
+        const std::int32_t ih = c.indexer_heads, id = c.indexer_dim, top_k = c.indexer_top_k;
+        {
+            auto key_scope = work.scope();
+            Tensor raw     = work.alloc(DType::BF16, {id, t});
+            project(input, indexer->key, raw);
+            ops::dsa_index_keys(raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos,
+                                batch, *index, s);
+        }
+        const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
+        if (max_keys > top_k) {
+            selected          = work.alloc(DType::I32, {top_k, t});
+            selected_count    = work.alloc(DType::I32, {t});
+            auto select_scope = work.scope();
+            Tensor normed     = work.alloc(DType::BF16, {input.ne[0], t});
+            ops::layer_norm(input, indexer->query_input_norm, indexer->query_input_norm_bias,
+                            c.indexer_eps, normed, s);
+            Tensor query   = work.alloc(DType::BF16, {id * ih, t});
+            Tensor weights = work.alloc(DType::BF16, {ih, t});
+            project(normed, indexer->query, query);
+            project(input, indexer->weights, weights);
+            WorkspaceArena scratch(work.alloc_bytes(ops::dsa_select_workspace_bytes(max_keys, t)));
+            const float scale = 1.0F / std::sqrt(static_cast<float>(id) * static_cast<float>(ih));
+            ops::dsa_select(query.view({id, ih, t}), weights, scale, pos, batch, *index, top_k,
+                            max_keys, scratch, selected, selected_count, s);
+        }
+    }
     // NoPE, no q/k norm: the prepare only lays the queries out and appends the keys and values.
     prep.qk_norm   = ops::QkNorm::None;
     prep.eps       = c.rms_norm_eps;
@@ -174,7 +224,13 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     prep.cache     = kv;
     ops::dense_qkv_prepare(prep, s);
     Tensor context = work.alloc(DType::BF16, {d, c.query_heads, t});
-    {
+    if (selected.data != nullptr) {
+        auto attention_scope = work.scope();
+        WorkspaceArena scratch(work.alloc_bytes(std::max<std::size_t>(
+            ops::dsa_sparse_attention_workspace_bytes(t, c.query_heads), 256)));
+        ops::dsa_sparse_attention(prep.q_out, prep.cache, batch, selected, selected_count,
+                                  c.attention_scale, scratch, context, s);
+    } else {
         auto attention_scope = work.scope();
         WorkspaceArena scratch(work.alloc_bytes(
             std::max<std::size_t>(ops::gemma4_attention_batch_workspace_bytes(

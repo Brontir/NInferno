@@ -1,0 +1,779 @@
+// ninferno::ops - DeepSeek sparse attention as Mistral 5 runs it (ninferno/ops/dsa.h, #1608): the
+// indexer's keys, each query column's top-k key set, multi-query attention over that set.
+#include "ninferno/ops/dsa.h"
+
+#include "core/device.h"
+#include "ops/common/mma.cuh"
+#include "ops/common/warp.cuh"
+#include "ops/softmax_attention/gemma4/fp8_row.cuh"
+#include "ops/softmax_attention/gemma4/kv_address.h"
+
+#include <cuda_bf16.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
+namespace ninferno::ops {
+namespace detail::dsa {
+namespace {
+
+constexpr int kDim            = kDsaIndexDim;
+constexpr int kSelectThreads  = 1024;
+constexpr int kAttnDim        = 256;
+constexpr int kAttnThreads    = 128;           // four warps: a quarter of the keys, then of D
+constexpr int kAttnMaxHeads   = 16;            // the query heads: one m16 tile
+constexpr int kAttnTile       = 32;            // keys a tile
+constexpr int kAttnStride     = kAttnDim + 8;  // BF16 a staged row: 132 words, conflict-free
+constexpr int kAttnPStride    = kAttnTile + 8; // BF16 a row of P: 20 words, conflict-free
+constexpr std::size_t kBudget = std::size_t{128} << 20; // the scores a tile of columns holds
+
+[[noreturn]] void fail(const char* op, const std::string& what) {
+    throw std::invalid_argument(std::string(op) + ": " + what);
+}
+
+// The index cache as a one-head KV layer (kv_address.h computes every row address).
+Gemma4KvLayer as_layer(const DsaIndexCache& c) {
+    Gemma4KvLayer l;
+    l.k            = c.keys;
+    l.v            = c.keys;
+    l.block_tables = c.block_tables;
+    l.rows         = c.rows;
+    l.stored       = c.stored;
+    return l;
+}
+
+__device__ __forceinline__ const __nv_bfloat16*
+row_at(const __nv_bfloat16* base, const Gemma4KvAddress& a, int binding, int p, int dim) {
+    return base + gemma4_kv_plane_offset(a, binding) +
+           static_cast<std::int64_t>(gemma4_kv_slot(a, binding, p)) * dim;
+}
+
+// ---- keys -------------------------------------------------------------------------------------
+
+__global__ __launch_bounds__(kDim) void index_keys_kernel(const __nv_bfloat16* k_raw,
+                                                          const __nv_bfloat16* weight,
+                                                          const __nv_bfloat16* bias, float eps,
+                                                          const std::int32_t* positions, int width,
+                                                          Gemma4KvAddress a, __nv_bfloat16* keys) {
+    __shared__ float scratch[kDim / 32];
+    const int t = blockIdx.x, d = threadIdx.x;
+    const int b = t / width, j = t % width;
+    if (!gemma4_kv_stores(a, b, j)) return;
+    const float x    = __bfloat162float(k_raw[static_cast<std::int64_t>(t) * kDim + d]);
+    const auto total = [&](float v) {
+        v = warp_sum(v);
+        __syncthreads();
+        if ((d & 31) == 0) scratch[d >> 5] = v;
+        __syncthreads();
+        return scratch[0] + scratch[1] + scratch[2] + scratch[3];
+    };
+    const float mean = total(x) / kDim;
+    const float diff = x - mean;
+    const float var  = total(diff * diff) / kDim;
+    const float y =
+        diff * rsqrtf(var + eps) * __bfloat162float(weight[d]) + __bfloat162float(bias[d]);
+    const int binding  = gemma4_kv_binding(a, b);
+    __nv_bfloat16* row = keys + gemma4_kv_plane_offset(a, binding) +
+                         static_cast<std::int64_t>(gemma4_kv_slot(a, binding, positions[t])) * kDim;
+    row[d] = __float2bfloat16(y);
+}
+
+// ---- selection --------------------------------------------------------------------------------
+
+// A float's order as an unsigned key: larger floats, larger keys.
+__device__ __forceinline__ std::uint32_t order_key(float f) {
+    const std::uint32_t u = __float_as_uint(f);
+    return (u & 0x80000000U) != 0 ? ~u : (u | 0x80000000U);
+}
+
+// Exclusive scan of one value a thread over the block (kSelectThreads); returns the thread's
+// prefix and writes the block's total to *total.
+__device__ __forceinline__ int block_exclusive_scan(int v, int* warp_sums, int* total) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    int x = v;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_up_sync(0xFFFFFFFFU, x, o);
+        if (lane >= o) x += y;
+    }
+    __syncthreads();
+    if (lane == 31) warp_sums[warp] = x;
+    __syncthreads();
+    if (warp == 0) {
+        int w = lane < kSelectThreads / 32 ? warp_sums[lane] : 0;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_sync(0xFFFFFFFFU, w, o);
+            if (lane >= o) w += y;
+        }
+        warp_sums[lane] = w; // inclusive
+    }
+    __syncthreads();
+    const int before = warp == 0 ? 0 : warp_sums[warp - 1];
+    *total           = warp_sums[kSelectThreads / 32 - 1];
+    return before + x - v;
+}
+
+// Scores of a tile of columns: a block takes kScoreKeys keys of one batch row and kScoreColumns of
+// its columns, the keys staged once in shared memory (rows padded to a 65-word stride, so a warp's
+// 32 keys sit in 32 banks), a warp a column, a lane a key. Columns that see at most top_k keys
+// keep every key and are not scored. The tile is `rows` rows of `row_columns` columns from
+// column0 (whole rows, or a part of one row); the score of column t, key s sits at
+// scores[(t - column0) * stride + s].
+constexpr int kScoreKeys    = 32;
+constexpr int kScoreColumns = 8;
+constexpr int kKeyStride    = kDim + 2; // BF16 values a staged key row
+
+__global__ __launch_bounds__(kScoreKeys* kScoreColumns) void score_kernel(
+    const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int heads,
+    const std::int32_t* positions, int width, int column0, int row_columns, int groups,
+    Gemma4KvAddress a, const __nv_bfloat16* keys, int top_k, float* scores, int stride) {
+    __shared__ float sq[kScoreColumns][kDsaMaxIndexHeads][kDim];
+    __shared__ float sw[kScoreColumns][kDsaMaxIndexHeads];
+    __shared__ __align__(16) __nv_bfloat16 sk[kScoreKeys * kKeyStride];
+    __shared__ int s_n[kScoreColumns];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int r = blockIdx.y / groups, g = blockIdx.y % groups;
+    const int first = column0 + r * width + g * kScoreColumns; // the group's first column
+    const int cols  = min(kScoreColumns, row_columns - g * kScoreColumns);
+    const int s0    = blockIdx.x * kScoreKeys;
+    if (tid < kScoreColumns) {
+        int n = 0;
+        if (tid < cols) {
+            n = positions[first + tid] + 1;
+            if (n <= top_k) n = 0; // keeps every key: no scores
+        }
+        s_n[tid] = n;
+    }
+    __syncthreads();
+    int reach = 0;
+#pragma unroll
+    for (int c = 0; c < kScoreColumns; ++c) reach = max(reach, s_n[c]);
+    if (s0 >= reach) return;
+    const int b       = first / width;
+    const int binding = gemma4_kv_binding(a, b);
+    // Stage the keys (8 values a thread a step) and the queries.
+    for (int i = tid; i < kScoreKeys * (kDim / 8); i += blockDim.x) {
+        const int row = i / (kDim / 8), part = i % (kDim / 8);
+        uint4 packed = make_uint4(0, 0, 0, 0);
+        if (s0 + row < reach) {
+            packed = *reinterpret_cast<const uint4*>(row_at(keys, a, binding, s0 + row, kDim) +
+                                                     part * 8);
+        }
+        const __nv_bfloat162* src = reinterpret_cast<const __nv_bfloat162*>(&packed);
+        __nv_bfloat162* dst = reinterpret_cast<__nv_bfloat162*>(sk + row * kKeyStride + part * 8);
+#pragma unroll
+        for (int e = 0; e < 4; ++e) dst[e] = src[e];
+    }
+    for (int i = tid; i < cols * heads * kDim; i += blockDim.x) {
+        const int c = i / (heads * kDim), rest = i % (heads * kDim);
+        sq[c][rest / kDim][rest % kDim] =
+            __bfloat162float(q[static_cast<std::int64_t>(first + c) * heads * kDim + rest]);
+    }
+    if (tid < cols * heads) {
+        const int c = tid / heads, h = tid % heads;
+        sw[c][h] = weight_scale *
+                   __bfloat162float(head_weights[static_cast<std::int64_t>(first + c) * heads + h]);
+    }
+    __syncthreads();
+    const int c = warp, s = s0 + lane;
+    if (c >= cols || s >= s_n[c]) return;
+    const __nv_bfloat162* key = reinterpret_cast<const __nv_bfloat162*>(sk + lane * kKeyStride);
+    float score               = 0.0F;
+    for (int h = 0; h < heads; ++h) {
+        float dot = 0.0F;
+#pragma unroll 16
+        for (int d = 0; d < kDim / 2; ++d) {
+            const float2 kv = __bfloat1622float2(key[d]);
+            dot             = fmaf(sq[c][h][2 * d], kv.x, dot);
+            dot             = fmaf(sq[c][h][2 * d + 1], kv.y, dot);
+        }
+        score = fmaf(sw[c][h], fmaxf(dot, 0.0F), score);
+    }
+    scores[static_cast<std::int64_t>(first + c - column0) * stride + s] = score;
+}
+
+// The scores on tensor cores (heads dividing 64): a block takes 64 query rows, 64 / H columns of
+// one batch row times their H heads, and kMmaKeyTiles tiles of 64 keys. Per key tile the four
+// warps each multiply 16 rows by the 64 keys (m16n8k16 BF16, FP32 sums, K = 128), then sum each
+// column's ReLU'd head dots times its weights across the lanes holding its H rows. Same output as
+// score_kernel up to FP32 summation order.
+constexpr int kMmaRows     = 64;
+constexpr int kMmaKeys     = 64;
+constexpr int kMmaKeyTiles = 8;
+constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
+
+__global__ __launch_bounds__(128) void score_mma_kernel(
+    const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int heads,
+    const std::int32_t* positions, int width, int column0, int row_columns, int groups,
+    Gemma4KvAddress a, const __nv_bfloat16* keys, int top_k, float* scores, int stride) {
+    __shared__ __align__(16) __nv_bfloat16 sa[kMmaRows * kMmaStride];
+    __shared__ __align__(16) __nv_bfloat16 sb[kMmaKeys * kMmaStride];
+    __shared__ float sw[kMmaRows];
+    __shared__ int s_n[kMmaRows];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int g = lane >> 2, t4 = lane & 3;
+    const int per_group = kMmaRows / heads; // columns a block
+    const int r = blockIdx.y / groups, grp = blockIdx.y % groups;
+    const int first = column0 + r * width + grp * per_group;
+    const int cols  = min(per_group, row_columns - grp * per_group);
+    if (tid < per_group) {
+        int n = 0;
+        if (tid < cols) {
+            n = positions[first + tid] + 1;
+            if (n <= top_k) n = 0;
+        }
+        s_n[tid] = n;
+    }
+    __syncthreads();
+    int reach = 0;
+    for (int c = 0; c < per_group; ++c) reach = max(reach, s_n[c]);
+    const int s_begin = blockIdx.x * kMmaKeys * kMmaKeyTiles;
+    if (s_begin >= reach) return;
+    const int b       = first / width;
+    const int binding = gemma4_kv_binding(a, b);
+    // The queries (rows c * H + h) and their weights; rows of absent columns are zero.
+    for (int i = tid; i < kMmaRows * (kDim / 8); i += blockDim.x) {
+        const int row = i / (kDim / 8), part = i % (kDim / 8);
+        const int c = row / heads;
+        uint4 v     = make_uint4(0, 0, 0, 0);
+        if (c < cols) {
+            v = *reinterpret_cast<const uint4*>(q +
+                                                static_cast<std::int64_t>(first) * heads * kDim +
+                                                static_cast<std::int64_t>(row) * kDim + part * 8);
+        }
+        *reinterpret_cast<uint4*>(sa + row * kMmaStride + part * 8) = v;
+    }
+    if (tid < kMmaRows) {
+        const int c = tid / heads;
+        sw[tid] =
+            c < cols
+                ? weight_scale *
+                      __bfloat162float(head_weights[static_cast<std::int64_t>(first) * heads + tid])
+                : 0.0F;
+    }
+    const int row0 = warp * 16;
+    for (int tile = 0; tile < kMmaKeyTiles; ++tile) {
+        const int s0 = s_begin + tile * kMmaKeys;
+        if (s0 >= reach) break;
+        __syncthreads(); // the previous tile's keys are read
+        for (int i = tid; i < kMmaKeys * (kDim / 8); i += blockDim.x) {
+            const int row = i / (kDim / 8), part = i % (kDim / 8);
+            uint4 v = make_uint4(0, 0, 0, 0);
+            if (s0 + row < reach) {
+                v = *reinterpret_cast<const uint4*>(row_at(keys, a, binding, s0 + row, kDim) +
+                                                    part * 8);
+            }
+            *reinterpret_cast<uint4*>(sb + row * kMmaStride + part * 8) = v;
+        }
+        __syncthreads();
+        float acc[kMmaKeys / 8][4];
+#pragma unroll
+        for (int n = 0; n < kMmaKeys / 8; ++n) acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0F;
+#pragma unroll
+        for (int k = 0; k < kDim; k += 16) {
+            const auto ld = [&](const __nv_bfloat16* base, int row, int col) {
+                return *reinterpret_cast<const unsigned*>(base + row * kMmaStride + col);
+            };
+            const unsigned a0 = ld(sa, row0 + g, k + 2 * t4);
+            const unsigned a1 = ld(sa, row0 + g + 8, k + 2 * t4);
+            const unsigned a2 = ld(sa, row0 + g, k + 2 * t4 + 8);
+            const unsigned a3 = ld(sa, row0 + g + 8, k + 2 * t4 + 8);
+#pragma unroll
+            for (int n = 0; n < kMmaKeys / 8; ++n) {
+                const unsigned b0 = ld(sb, n * 8 + g, k + 2 * t4);
+                const unsigned b1 = ld(sb, n * 8 + g, k + 2 * t4 + 8);
+                mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], a0, a1, a2, a3, b0, b1);
+            }
+        }
+        // Rows row0 + g and row0 + g + 8: weight times ReLU, summed over each column's H rows
+        // (lanes whose g differ in the low log2(H) bits).
+#pragma unroll
+        for (int half = 0; half < 2; ++half) {
+            const int row = row0 + g + half * 8;
+            const float w = sw[row];
+            const int c   = row / heads;
+#pragma unroll
+            for (int n = 0; n < kMmaKeys / 8; ++n) {
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    float v = w * fmaxf(acc[n][half * 2 + j], 0.0F);
+                    for (int o = 4; o < 4 * heads && o < 32; o <<= 1) {
+                        v += __shfl_xor_sync(0xFFFFFFFFU, v, o);
+                    }
+                    const int s = s0 + n * 8 + 2 * t4 + j;
+                    if (row % heads == 0 && c < cols && s < s_n[c]) {
+                        scores[static_cast<std::int64_t>(first + c - column0) * stride + s] = v;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One column a block: the exact top_k of its scores by an 8-bit radix select over the order keys
+// (most significant byte first), then the set in increasing key position.
+__global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32_t* positions,
+                                                                int column0, int top_k,
+                                                                const float* scores, int stride,
+                                                                std::int32_t* indices,
+                                                                std::int32_t* counts) {
+    __shared__ int hist[256];
+    __shared__ int warp_sums[32];
+    __shared__ std::uint32_t s_prefix;
+    __shared__ int s_need;
+    const int t       = column0 + blockIdx.x;
+    const int tid     = threadIdx.x;
+    const int n       = positions[t] + 1;
+    std::int32_t* out = indices + static_cast<std::int64_t>(t) * top_k;
+    if (n <= top_k) {
+        for (int i = tid; i < top_k; i += kSelectThreads) out[i] = i < n ? i : -1;
+        if (tid == 0) counts[t] = n;
+        return;
+    }
+    const float* row_scores = scores + static_cast<std::int64_t>(blockIdx.x) * stride;
+    // Radix select: the key of the top_k-th largest score, and how many keys equal to it to take.
+    if (tid == 0) {
+        s_prefix = 0;
+        s_need   = top_k;
+    }
+    std::uint32_t mask = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        if (tid < 256) hist[tid] = 0;
+        __syncthreads();
+        const std::uint32_t prefix = s_prefix;
+        for (int s = tid; s < n; s += kSelectThreads) {
+            const std::uint32_t k = order_key(row_scores[s]);
+            if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
+        }
+        __syncthreads();
+        if (tid == 0) {
+            int need = s_need, bin = 255;
+            for (; bin > 0; --bin) {
+                if (hist[bin] >= need) break;
+                need -= hist[bin];
+            }
+            s_need   = need;
+            s_prefix = prefix | (static_cast<std::uint32_t>(bin) << shift);
+        }
+        mask |= 255U << shift;
+        __syncthreads();
+    }
+    const std::uint32_t threshold = s_prefix;
+    const int ties                = s_need; // keys equal to the threshold to take, lowest first
+    // The set in increasing position: every key above the threshold, and the first `ties` equal.
+    int written = 0, ties_seen = 0;
+    for (int base = 0; base < n; base += kSelectThreads) {
+        const int s           = base + tid;
+        const std::uint32_t k = s < n ? order_key(row_scores[s]) : 0U;
+        const bool above      = s < n && k > threshold;
+        const bool equal      = s < n && k == threshold;
+        int equal_total       = 0;
+        const int tie_rank    = block_exclusive_scan(equal ? 1 : 0, warp_sums, &equal_total);
+        const bool take       = above || (equal && ties_seen + tie_rank < ties);
+        int taken_total       = 0;
+        const int slot        = block_exclusive_scan(take ? 1 : 0, warp_sums, &taken_total);
+        if (take) out[written + slot] = s;
+        written += taken_total;
+        ties_seen += equal_total;
+    }
+    for (int i = written + tid; i < top_k; i += kSelectThreads) out[i] = -1;
+    if (tid == 0) counts[t] = written;
+}
+
+// ---- attention --------------------------------------------------------------------------------
+
+// Eight values of position p's row (lane's eighth of D) as BF16, from BF16 planes or one-byte row
+// codes times the row's scale (gemma4_attention.h: the build's row codec).
+template <bool Fp8>
+__device__ __forceinline__ uint4 load_row8(const void* plane, const float* scales,
+                                           const Gemma4KvAddress& a, int binding, int p, int lane) {
+    const std::int64_t row = gemma4_kv_plane_offset(a, binding) +
+                             static_cast<std::int64_t>(gemma4_kv_slot(a, binding, p)) * kAttnDim;
+    if constexpr (Fp8) {
+        const uint2 w  = *reinterpret_cast<const uint2*>(static_cast<const std::uint8_t*>(plane) +
+                                                         row + lane * 8);
+        const float sc = scales[row / kAttnDim];
+        const uint2 lo = gemma4_fp8x4_to_bf16(w.x, sc), hi = gemma4_fp8x4_to_bf16(w.y, sc);
+        return make_uint4(lo.x, lo.y, hi.x, hi.y);
+    } else {
+        return *reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(plane) + row +
+                                               lane * 8);
+    }
+}
+
+// A part of one column a block (grid (splits, T)), four warps, the column's query heads as one
+// m16 tile (rows past `heads` zero): per tile of kAttnTile selected keys (keys and values staged
+// as BF16), warp w scores keys 8w..8w+7 on tensor cores (m16n8k16 BF16, FP32 sums), a warp per
+// four heads runs the online softmax in FP32, and warp w adds P x V (P rounded to BF16) for
+// dimensions 64w..64w+63. One part: the output; more: each part's max, sum and unnormalised
+// output into `partial` ([T, splits] records of heads x (2 + D) floats), merged by combine_kernel.
+template <bool Fp8>
+__global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
+    const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const void* k, const void* v,
+    const float* k_scale, const float* v_scale, const std::int32_t* indices,
+    const std::int32_t* counts, int top_k, float scale, __nv_bfloat16* out, float* partial) {
+    __shared__ __align__(16) __nv_bfloat16 sk[kAttnTile * kAttnStride];
+    __shared__ __align__(16) __nv_bfloat16 sv[kAttnTile * kAttnStride];
+    __shared__ __align__(16) __nv_bfloat16 sp[kAttnMaxHeads * kAttnPStride];
+    __shared__ float ss[kAttnMaxHeads][kAttnTile + 1];
+    __shared__ float sm[kAttnMaxHeads], sl[kAttnMaxHeads], salpha[kAttnMaxHeads];
+    const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int g = lane >> 2, t4 = lane & 3;
+    const int splits = gridDim.x, part = blockIdx.x;
+    const int b     = t / width;
+    const int count = counts[t];
+    // The part's keys: [begin, end) of the set, whole tiles.
+    const int per           = (count + splits * kAttnTile - 1) / (splits * kAttnTile) * kAttnTile;
+    const int begin         = min(count, part * per);
+    const int n             = min(count, begin + per);
+    const int binding       = gemma4_kv_binding(a, b);
+    const std::int32_t* set = indices + static_cast<std::int64_t>(t) * top_k;
+    // The queries' A fragments for the 16 steps of K = 256, held for every tile.
+    const __nv_bfloat16* qt = q + static_cast<std::int64_t>(t) * heads * kAttnDim;
+    const auto qword        = [&](int h, int d) {
+        return h < heads ? *reinterpret_cast<const unsigned*>(qt + h * kAttnDim + d) : 0U;
+    };
+    unsigned qa[kAttnDim / 16][4];
+#pragma unroll
+    for (int s = 0; s < kAttnDim / 16; ++s) {
+        const int d = s * 16 + 2 * t4;
+        qa[s][0]    = qword(g, d);
+        qa[s][1]    = qword(g + 8, d);
+        qa[s][2]    = qword(g, d + 8);
+        qa[s][3]    = qword(g + 8, d + 8);
+    }
+    for (int i = tid; i < kAttnMaxHeads * kAttnPStride; i += kAttnThreads) {
+        sp[i] = __float2bfloat16(0.0F); // the rows past `heads` stay zero
+    }
+    if (tid < kAttnMaxHeads) {
+        sm[tid]     = -INFINITY;
+        sl[tid]     = 0.0F;
+        salpha[tid] = 1.0F;
+    }
+    float acc[8][4];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.0F;
+    for (int base = begin; base < n; base += kAttnTile) {
+        const int tile = min(kAttnTile, n - base);
+        __syncthreads(); // the previous tile's keys, values and P are read
+        // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
+        for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
+            uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
+            if (r < tile) {
+                const int p = set[base + r];
+                kp          = load_row8<Fp8>(k, k_scale, a, binding, p, lane);
+                vp          = load_row8<Fp8>(v, v_scale, a, binding, p, lane);
+            }
+            *reinterpret_cast<uint4*>(sk + r * kAttnStride + lane * 8) = kp;
+            *reinterpret_cast<uint4*>(sv + r * kAttnStride + lane * 8) = vp;
+        }
+        __syncthreads();
+        // Logits of keys 8w..8w+7 for the 16 heads.
+        {
+            float c0 = 0.0F, c1 = 0.0F, c2 = 0.0F, c3 = 0.0F;
+            const __nv_bfloat16* kr = sk + (warp * 8 + g) * kAttnStride + 2 * t4;
+#pragma unroll
+            for (int s = 0; s < kAttnDim / 16; ++s) {
+                const unsigned b0 = *reinterpret_cast<const unsigned*>(kr + s * 16);
+                const unsigned b1 = *reinterpret_cast<const unsigned*>(kr + s * 16 + 8);
+                mma_bf16(c0, c1, c2, c3, qa[s][0], qa[s][1], qa[s][2], qa[s][3], b0, b1);
+            }
+            const int key      = warp * 8 + 2 * t4;
+            ss[g][key]         = c0;
+            ss[g][key + 1]     = c1;
+            ss[g + 8][key]     = c2;
+            ss[g + 8][key + 1] = c3;
+        }
+        __syncthreads();
+        // Online softmax a head at a time (a warp a head, a lane a key).
+        for (int h = warp; h < heads; h += kAttnThreads / 32) {
+            const float x = lane < tile ? ss[h][lane] * scale : -INFINITY;
+            float mx      = x;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFFU, mx, o));
+            const float m_new           = fmaxf(sm[h], mx);
+            const float p               = lane < tile ? __expf(x - m_new) : 0.0F;
+            const float sum             = warp_sum(p);
+            sp[h * kAttnPStride + lane] = __float2bfloat16(p);
+            if (lane == 0) {
+                const float alpha = __expf(sm[h] - m_new);
+                salpha[h]         = alpha;
+                sl[h]             = sl[h] * alpha + sum;
+                sm[h]             = m_new;
+            }
+        }
+        __syncthreads();
+        // P x V for dimensions 64w..64w+63 (eight n-tiles, two steps of K = 32 keys).
+        const float alpha0 = salpha[g], alpha1 = salpha[g + 8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            acc[i][0] *= alpha0;
+            acc[i][1] *= alpha0;
+            acc[i][2] *= alpha1;
+            acc[i][3] *= alpha1;
+        }
+#pragma unroll
+        for (int s = 0; s < kAttnTile / 16; ++s) {
+            const __nv_bfloat16* pr = sp + g * kAttnPStride + s * 16 + 2 * t4;
+            const unsigned a0       = *reinterpret_cast<const unsigned*>(pr);
+            const unsigned a1       = *reinterpret_cast<const unsigned*>(pr + 8 * kAttnPStride);
+            const unsigned a2       = *reinterpret_cast<const unsigned*>(pr + 8);
+            const unsigned a3       = *reinterpret_cast<const unsigned*>(pr + 8 * kAttnPStride + 8);
+            const unsigned row      = static_cast<unsigned>(
+                __cvta_generic_to_shared(sv + (s * 16 + (lane & 15)) * kAttnStride + warp * 64));
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                unsigned b0 = 0, b1 = 0;
+                ldmatrix_x2_t(b0, b1, row + i * 8 * sizeof(__nv_bfloat16));
+                mma_bf16(acc[i][0], acc[i][1], acc[i][2], acc[i][3], a0, a1, a2, a3, b0, b1);
+            }
+        }
+    }
+    __syncthreads(); // sm and sl final (also for a part with no keys)
+    float* rec = splits == 1 ? nullptr
+                             : partial + (static_cast<std::int64_t>(t) * splits + part) * heads *
+                                             (2 + kAttnDim);
+#pragma unroll
+    for (int half = 0; half < 2; ++half) {
+        const int h = g + half * 8;
+        if (h >= heads) continue;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const int d   = warp * 64 + i * 8 + 2 * t4 + j;
+                const float y = acc[i][half * 2 + j];
+                if (splits == 1) {
+                    out[(static_cast<std::int64_t>(t) * heads + h) * kAttnDim + d] =
+                        __float2bfloat16(n > 0 ? y / sl[h] : 0.0F);
+                } else {
+                    rec[h * (2 + kAttnDim) + 2 + d] = y;
+                }
+            }
+        }
+    }
+    if (splits > 1 && tid < heads) {
+        rec[tid * (2 + kAttnDim)]     = sm[tid]; // -inf for an empty part
+        rec[tid * (2 + kAttnDim) + 1] = sl[tid];
+    }
+}
+
+// Merges a column's parts (grid T, kAttnDim threads: a thread a dimension of every head).
+__global__ __launch_bounds__(kAttnDim) void combine_kernel(const float* partial, int splits,
+                                                           int heads, __nv_bfloat16* out) {
+    const int t = blockIdx.x, d = threadIdx.x;
+    const float* rec = partial + static_cast<std::int64_t>(t) * splits * heads * (2 + kAttnDim);
+    for (int h = 0; h < heads; ++h) {
+        float m = -INFINITY;
+        for (int p = 0; p < splits; ++p) m = fmaxf(m, rec[(p * heads + h) * (2 + kAttnDim)]);
+        float l = 0.0F, y = 0.0F;
+        if (m != -INFINITY) {
+            for (int p = 0; p < splits; ++p) {
+                const float* r = rec + (p * heads + h) * (2 + kAttnDim);
+                if (r[0] == -INFINITY) continue;
+                const float w = __expf(r[0] - m);
+                l += r[1] * w;
+                y += r[2 + d] * w;
+            }
+        }
+        out[(static_cast<std::int64_t>(t) * heads + h) * kAttnDim + d] =
+            __float2bfloat16(l > 0.0F ? y / l : 0.0F);
+    }
+}
+
+std::int32_t columns_per_tile(std::int32_t max_keys, std::int32_t tokens) {
+    const std::size_t per = static_cast<std::size_t>(std::max(max_keys, 1)) * sizeof(float);
+    return static_cast<std::int32_t>(
+        std::clamp<std::size_t>(kBudget / per, 1, static_cast<std::size_t>(std::max(tokens, 1))));
+}
+
+constexpr int kMaxSplits = 16;
+
+// The parts a column's attention takes: enough blocks for two waves of the device's SMs.
+int attention_splits(std::int32_t tokens) {
+    int device = 0, sms = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    const int t = std::max(tokens, 1);
+    return std::clamp((2 * sms + t - 1) / t, 1, kMaxSplits);
+}
+
+void require_bf16(const Tensor& x, const char* op, const char* name) {
+    if (x.dtype != DType::BF16 || !x.is_contiguous()) {
+        fail(op, std::string(name) + " must be contiguous BF16");
+    }
+}
+
+} // namespace
+} // namespace detail::dsa
+
+void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor& norm_bias,
+                    float eps, const Tensor& positions, std::int32_t batch,
+                    const DsaIndexCache& cache, cudaStream_t stream) {
+    using namespace detail::dsa;
+    constexpr const char* op = "dsa_index_keys";
+    require_bf16(k_raw, op, "k_raw");
+    require_bf16(norm_weight, op, "norm_weight");
+    require_bf16(norm_bias, op, "norm_bias");
+    const auto t = static_cast<std::int32_t>(k_raw.ne[1]);
+    if (k_raw.ne[0] != kDim || norm_weight.numel() != kDim || norm_bias.numel() != kDim) {
+        fail(op, "keys, weight and bias must be 128 wide");
+    }
+    if (batch < 1 || t % batch != 0 || positions.dtype != DType::I32 || positions.numel() != t) {
+        fail(op, "positions must be I32 [T] with T a multiple of the batch");
+    }
+    if (t == 0) return;
+    const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(as_layer(cache), kDim, 1, op);
+    if (binding.fp8) fail(op, "the index cache is BF16");
+    index_keys_kernel<<<t, kDim, 0, stream>>>(static_cast<const __nv_bfloat16*>(k_raw.data),
+                                              static_cast<const __nv_bfloat16*>(norm_weight.data),
+                                              static_cast<const __nv_bfloat16*>(norm_bias.data),
+                                              eps, static_cast<const std::int32_t*>(positions.data),
+                                              t / batch, binding.address,
+                                              static_cast<__nv_bfloat16*>(cache.keys.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+std::size_t dsa_select_workspace_bytes(std::int32_t max_keys, std::int32_t tokens) {
+    using namespace detail::dsa;
+    return static_cast<std::size_t>(columns_per_tile(max_keys, tokens)) *
+               static_cast<std::size_t>(std::max(max_keys, 1)) * sizeof(float) +
+           256;
+}
+
+void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
+                const Tensor& positions, std::int32_t batch, const DsaIndexCache& cache,
+                std::int32_t top_k, std::int32_t max_keys, WorkspaceArena& workspace,
+                Tensor& indices, Tensor& counts, cudaStream_t stream) {
+    using namespace detail::dsa;
+    constexpr const char* op = "dsa_select";
+    require_bf16(q, op, "q");
+    require_bf16(head_weights, op, "head_weights");
+    const auto heads = static_cast<std::int32_t>(head_weights.ne[0]);
+    const auto t     = static_cast<std::int32_t>(head_weights.ne[1]);
+    if (heads < 1 || heads > kDsaMaxIndexHeads ||
+        q.numel() != static_cast<std::int64_t>(kDim) * heads * t) {
+        fail(op, "q must be [128, H, T] beside head_weights [H, T], H <= 8");
+    }
+    if (batch < 1 || t % batch != 0 || positions.dtype != DType::I32 || positions.numel() != t) {
+        fail(op, "positions must be I32 [T] with T a multiple of the batch");
+    }
+    if (top_k < 1 || indices.dtype != DType::I32 || indices.numel() != std::int64_t{top_k} * t ||
+        counts.dtype != DType::I32 || counts.numel() != t) {
+        fail(op, "indices must be I32 [top_k, T] and counts I32 [T]");
+    }
+    if (max_keys < 1) fail(op, "max_keys must be positive");
+    if (t == 0) return;
+    const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(as_layer(cache), kDim, 1, op);
+    if (binding.fp8) fail(op, "the index cache is BF16");
+    const std::int32_t tile  = columns_per_tile(max_keys, t);
+    const std::int32_t width = t / batch;
+    auto scope               = workspace.scope();
+    Tensor scores            = workspace.alloc(DType::FP32, {max_keys, tile});
+    // Tiles of whole rows (rows of at most `tile` columns), or parts of one row.
+    const std::int32_t rows_per_tile = width <= tile ? tile / width : 1;
+    const std::int32_t row_part      = width <= tile ? width : tile;
+    const bool mma                   = kMmaRows % heads == 0 && heads <= 8;
+    const auto launch = [&](std::int32_t column0, std::int32_t rows, std::int32_t row_columns) {
+        if (mma) {
+            const int per    = kMmaRows / heads;
+            const int groups = (row_columns + per - 1) / per;
+            const dim3 grid((max_keys + kMmaKeys * kMmaKeyTiles - 1) / (kMmaKeys * kMmaKeyTiles),
+                            rows * groups);
+            score_mma_kernel<<<grid, 128, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(q.data),
+                static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,
+                static_cast<const std::int32_t*>(positions.data), width, column0, row_columns,
+                groups, binding.address, static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
+                static_cast<float*>(scores.data), max_keys);
+            CUDA_CHECK(cudaGetLastError());
+            select_kernel<<<rows * row_columns, kSelectThreads, 0, stream>>>(
+                static_cast<const std::int32_t*>(positions.data), column0, top_k,
+                static_cast<const float*>(scores.data), max_keys,
+                static_cast<std::int32_t*>(indices.data), static_cast<std::int32_t*>(counts.data));
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+        const int groups = (row_columns + kScoreColumns - 1) / kScoreColumns;
+        const dim3 grid((max_keys + kScoreKeys - 1) / kScoreKeys, rows * groups);
+        score_kernel<<<grid, kScoreKeys * kScoreColumns, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(q.data),
+            static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,
+            static_cast<const std::int32_t*>(positions.data), width, column0, row_columns, groups,
+            binding.address, static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
+            static_cast<float*>(scores.data), max_keys);
+        CUDA_CHECK(cudaGetLastError());
+        select_kernel<<<rows * row_columns, kSelectThreads, 0, stream>>>(
+            static_cast<const std::int32_t*>(positions.data), column0, top_k,
+            static_cast<const float*>(scores.data), max_keys,
+            static_cast<std::int32_t*>(indices.data), static_cast<std::int32_t*>(counts.data));
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (width <= tile) {
+        for (std::int32_t r0 = 0; r0 < batch; r0 += rows_per_tile) {
+            launch(r0 * width, std::min(rows_per_tile, batch - r0), width);
+        }
+    } else {
+        for (std::int32_t b = 0; b < batch; ++b) {
+            for (std::int32_t j0 = 0; j0 < width; j0 += row_part) {
+                launch(b * width + j0, 1, std::min(row_part, width - j0));
+            }
+        }
+    }
+}
+
+std::size_t dsa_sparse_attention_workspace_bytes(std::int32_t tokens, std::int32_t heads) {
+    using namespace detail::dsa;
+    const int splits = attention_splits(tokens);
+    if (splits == 1) return 0;
+    return static_cast<std::size_t>(tokens) * splits * heads * (2 + kAttnDim) * sizeof(float) + 256;
+}
+
+void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t batch,
+                          const Tensor& indices, const Tensor& counts, float scale,
+                          WorkspaceArena& workspace, Tensor& out, cudaStream_t stream) {
+    using namespace detail::dsa;
+    constexpr const char* op = "dsa_sparse_attention";
+    require_bf16(q, op, "q");
+    require_bf16(out, op, "out");
+    if (q.ne[0] != kAttnDim || q.ne[1] < 1 || q.ne[1] > kAttnMaxHeads) {
+        fail(op, "q must be BF16 [256, Hq, T], Hq <= 16");
+    }
+    const auto heads = static_cast<std::int32_t>(q.ne[1]);
+    const auto t     = static_cast<std::int32_t>(q.ne[2]);
+    if (out.numel() != q.numel()) fail(op, "out must be shaped as q");
+    if (batch < 1 || t % batch != 0 || counts.dtype != DType::I32 || counts.numel() != t ||
+        indices.dtype != DType::I32 || t == 0 || indices.numel() % t != 0) {
+        fail(op, "indices must be I32 [top_k, T] and counts I32 [T]");
+    }
+    if (kv.window != 0) fail(op, "the layer must be a full layer");
+    const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(kv, kAttnDim, 1, op);
+    const auto top_k                      = static_cast<std::int32_t>(indices.numel() / t);
+    const int splits                      = attention_splits(t);
+    auto scope                            = workspace.scope();
+    float* partial                        = nullptr;
+    if (splits > 1) {
+        partial = static_cast<float*>(
+            workspace.alloc(DType::FP32, {(2 + kAttnDim) * heads, splits, t}).data);
+    }
+    auto* const kernel =
+        binding.fp8 ? sparse_attention_kernel<true> : sparse_attention_kernel<false>;
+    kernel<<<dim3(splits, t), kAttnThreads, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(q.data), heads, t / batch, binding.address, kv.k.data,
+        kv.v.data, binding.fp8 ? static_cast<const float*>(kv.k_scale.data) : nullptr,
+        binding.fp8 ? static_cast<const float*>(kv.v_scale.data) : nullptr,
+        static_cast<const std::int32_t*>(indices.data),
+        static_cast<const std::int32_t*>(counts.data), top_k, scale,
+        static_cast<__nv_bfloat16*>(out.data), partial);
+    CUDA_CHECK(cudaGetLastError());
+    if (splits > 1) {
+        combine_kernel<<<t, kAttnDim, 0, stream>>>(partial, splits, heads,
+                                                   static_cast<__nv_bfloat16*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+    }
+}
+
+} // namespace ninferno::ops

@@ -427,6 +427,8 @@ PersistentLayout nemotron_h_layout(const StateShape& shape, const SequencePlanIm
                      .mtp_physical_page_groups  = static_cast<std::uint32_t>(mtp_pages),
                      .layer_storage             = pool.layer_storage,
                      .plane_order               = PagedKVPlaneOrder::HeadMajor,
+                     // NemoChonk: the DSA indexer's key a position (ninferno/ops/dsa.h).
+                     .indexer_width = shape.indexer_width,
                  });
     // Mamba2: heads x head_dim x state per layer; the convolution window over x, B and C (inner +
     // 2 * groups * state channels), three rows.
