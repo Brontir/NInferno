@@ -409,6 +409,16 @@ private:
         return left;
     }
 
+    // jinja2's Parser.parse_test: a name (not else/or/and), a literal, a list or a dict after the
+    // test's name starts its one bare argument.
+    bool starts_bare_test_argument() const {
+        if (is(token::identifier)) {
+            return !is_identifier("else") && !is_identifier("or") && !is_identifier("and");
+        }
+        return is(token::string_literal) || is(token::numeric_literal) ||
+               is(token::open_square_bracket) || is(token::open_curly_bracket);
+    }
+
     statement_ptr parse_test_expression() {
         auto operand = parse_filter_expression();
         while (is_identifier("is")) {
@@ -420,8 +430,16 @@ private:
                 negate = true;
             }
             auto test_id = parse_primary_expression();
-            // FIXME: tests can also be expressed like this: if x is eq 3
-            if (is(token::open_paren)) test_id = parse_call_expression(std::move(test_id));
+            if (is(token::open_paren)) {
+                test_id = parse_call_expression(std::move(test_id));
+            } else if (starts_bare_test_argument()) {
+                // jinja2: a test of one argument may drop the parentheses ("x is sameas false",
+                // "x is eq 3"); the argument is a primary expression with its postfixes.
+                size_t arg_pos = current;
+                statements args;
+                args.push_back(parse_call_member_expression());
+                test_id = mk_stmt<call_expression>(arg_pos, std::move(test_id), std::move(args));
+            }
             operand =
                 mk_stmt<test_expression>(start_pos, std::move(operand), negate, std::move(test_id));
         }
