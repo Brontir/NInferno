@@ -505,7 +505,10 @@ namespace ninferno::ops {
 
 void set_moe_warm_up(bool on) {
     const int value = on ? 1 : 0;
-    if (cudaMemcpyToSymbol(detail::moe::g_moe_warm_up, &value, sizeof(value)) != cudaSuccess) {
+    // Every stream settled first: no staging kernel is queued when the flag changes (the copy runs
+    // on the legacy stream, which does not order against the Engine's non-blocking streams).
+    if (cudaDeviceSynchronize() != cudaSuccess ||
+        cudaMemcpyToSymbol(detail::moe::g_moe_warm_up, &value, sizeof(value)) != cudaSuccess) {
         throw std::runtime_error("set_moe_warm_up: cudaMemcpyToSymbol failed");
     }
 }
