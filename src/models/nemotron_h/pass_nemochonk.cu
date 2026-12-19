@@ -145,32 +145,6 @@ __global__ void __launch_bounds__(kWideThreads)
     }
 }
 
-// The prefetch's router logits (BF16 weights [e, h], h contiguous): a warp a row, a grid row a
-// token. A prediction only, so its own plain kernel: the generic linear on the prefetch's third
-// stream made plain decode nondeterministic (#1608: RTX 5090, PDL on, prediction without
-// admission; the read alone and the whole prefetch without PDL are bitwise stable).
-constexpr int kLogitWarps = 8;
-
-__global__ void __launch_bounds__(kLogitWarps * 32)
-    prefetch_logits_kernel(const __nv_bfloat16* __restrict__ x, int h,
-                           const __nv_bfloat16* __restrict__ w, int e,
-                           __nv_bfloat16* __restrict__ out) {
-    const int warp = static_cast<int>(threadIdx.x) >> 5, lane = static_cast<int>(threadIdx.x) & 31;
-    const int row = blockIdx.x * kLogitWarps + warp;
-    const int tok = blockIdx.y;
-    if (row >= e) return;
-    const auto* wr = reinterpret_cast<const __nv_bfloat162*>(w + static_cast<std::size_t>(row) * h);
-    const auto* xr = reinterpret_cast<const __nv_bfloat162*>(x + static_cast<std::size_t>(tok) * h);
-    float acc      = 0.0F;
-    for (int i = lane; i < h / 2; i += 32) {
-        const float2 a = __bfloat1622float2(wr[i]);
-        const float2 b = __bfloat1622float2(xr[i]);
-        acc += a.x * b.x + a.y * b.y;
-    }
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffU, acc, o);
-    if (lane == 0) out[static_cast<std::size_t>(tok) * e + row] = __float2bfloat16(acc);
-}
-
 // One block a token: the k largest sigmoid(logit) + bias, by repeated block argmax (ties to the
 // lower id; NaN as -inf), into ids [T][k].
 constexpr int kTopkThreads = 1024;
@@ -417,19 +391,6 @@ void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
     const int t = static_cast<int>(embedded.ne[1]);
     wide_init_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
         cbf(embedded), h, static_cast<int>(streams.ne[1]), t, static_cast<float*>(streams.data));
-}
-
-bool prefetch_logits(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t s) {
-    const int h = static_cast<int>(x.ne[0]);
-    const int t = static_cast<int>(x.ne[1]);
-    if (w.qtype != QType::BF16 || w.qdata == nullptr || w.k != h || (h % 2) != 0 ||
-        static_cast<int>(out.ne[0]) != w.n) {
-        return false;
-    }
-    prefetch_logits_kernel<<<dim3((w.n + kLogitWarps - 1) / kLogitWarps, t), kLogitWarps * 32, 0,
-                             s>>>(cbf(x), h, static_cast<const __nv_bfloat16*>(w.qdata), w.n,
-                                  bf(out));
-    return true;
 }
 
 void route_topk(const Tensor& logits, const Tensor& bias, std::int32_t k, int* ids,
@@ -853,7 +814,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
             const char* v = std::getenv("NINFERNO_LAB_PREFETCH_STAGE");
             return v != nullptr ? std::atoi(v) : 4;
         }();
-        if (stage >= 2 && !prefetch_logits(pf_in[b], sj.gate.weight, pf_logits, ps)) {
+        if (stage >= 2) {
             auto ls = pf_work->scope();
             ops::linear(pf_in[b], sj.gate.weight, pf_logits, sj.gate.policy, *pf_work, ps);
         }

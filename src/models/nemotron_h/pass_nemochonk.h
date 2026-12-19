@@ -50,9 +50,6 @@ constexpr std::int32_t kPrefetchDefaultK = 6;
 // The prefetch's router scratch (the widest gate's linear workspace).
 [[nodiscard]] std::size_t nemochonk_prefetch_scratch_bytes(const Model& model, std::int32_t tokens);
 // Each token's k largest sigmoid(logit) + bias (the router's selection) into ids [T][k].
-// The prefetch's router logits [w.n, t] of x [h, t] by a plain kernel (BF16 weights; false and
-// nothing launched for any other).
-bool prefetch_logits(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t s);
 void route_topk(const Tensor& logits, const Tensor& bias, std::int32_t k, int* ids,
                 cudaStream_t stream);
 // The activations and Op capacities NemoChonk's forward adds to Pass::workspace_bytes.
