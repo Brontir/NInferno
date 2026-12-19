@@ -115,13 +115,17 @@ Config parse_nemochonk(const artifact::Json& c) {
     out.indexer_heads           = json_dimension_i32(ix, "heads");
     out.indexer_dim             = json_dimension_i32(ix, "head_dim");
     out.indexer_top_k           = json_dimension_i32(ix, "top_k");
-    const auto& w               = object(c, "wide_residual");
-    out.wide.streams            = json_dimension_i32(w, "streams");
-    out.wide.max_forget         = number(w, "max_forget", 0.0F);
-    out.moe                     = parse_moe(object(c, "moe"), out.hidden_size);
-    out.moe.latent              = json_dimension_i32(object(c, "moe"), "latent_size");
-    out.moe.input               = out.moe.latent;
-    out.moe.op.relu2_clamp      = number(c, "relu2_clamp", 0.0F);
+    // Dense attention is the DSA's exact form while a query sees at most top_k keys: until the
+    // indexer runs (#1608), a request holds at most top_k tokens (plan_facts caps the plan's
+    // context the same way).
+    out.max_positions      = std::min(out.max_positions, out.indexer_top_k);
+    const auto& w          = object(c, "wide_residual");
+    out.wide.streams       = json_dimension_i32(w, "streams");
+    out.wide.max_forget    = number(w, "max_forget", 0.0F);
+    out.moe                = parse_moe(object(c, "moe"), out.hidden_size);
+    out.moe.latent         = json_dimension_i32(object(c, "moe"), "latent_size");
+    out.moe.input          = out.moe.latent;
+    out.moe.op.relu2_clamp = number(c, "relu2_clamp", 0.0F);
     if (out.count(Block::Attention) == 0) {
         fail("the Program keeps a sequence's context in attention layers; this model has none");
     }

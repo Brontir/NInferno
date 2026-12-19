@@ -1089,6 +1089,13 @@ Geometry geometry_of_config(const json& config) {
     g.hidden               = u32(number(c, "hidden_size"));
     const double head_dim = number(c, "head_dim", heads > 0 && g.hidden > 0 ? g.hidden / heads : 0);
     g.context             = u32(number(c, "max_position_embeddings"));
+    // NemoChonk's DSA attention runs dense: exact while a query sees at most the indexer's top_k
+    // keys, so a request holds at most that many tokens until the indexer runs (nemotron_h
+    // config.cpp, #1608).
+    if (type == "nemochonk" && c.contains("indexer") && c["indexer"].is_object()) {
+        const double top_k = number(c["indexer"], "top_k");
+        if (top_k > 0) { g.context = std::min(g.context, u32(top_k)); }
+    }
     g.vocab               = u32(number(c, "vocab_size"));
     double layers         = number(c, "num_hidden_layers");
     {
