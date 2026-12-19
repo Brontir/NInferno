@@ -927,9 +927,13 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
                          cache / 1073741824.0);
             for (const auto& r : probe.ladder) {
                 if (r.rung.max_context >= target / 2 && r.rung.max_context <= target * 3) {
-                    std::fprintf(stderr, "lab probe rung | chunk %u ctx %u needed %.3f GiB%s\n",
-                                 r.rung.prefill_chunk, r.rung.max_context, r.needed / 1073741824.0,
-                                 r.rung.survival ? " survival" : "");
+                    std::fprintf(
+                        stderr,
+                        "lab probe rung | chunk %u ctx %u needed %.3f GiB%s | workspace %.3f "
+                        "GiB (%s)\n",
+                        r.rung.prefill_chunk, r.rung.max_context, r.needed / 1073741824.0,
+                        r.rung.survival ? " survival" : "", r.bytes.workspace / 1073741824.0,
+                        r.bytes.workspace_basis.substr(0, 160).c_str());
                 }
             }
         }
