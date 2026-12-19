@@ -416,41 +416,48 @@ void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
 std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
     const auto& c        = model.config();
     const std::int64_t t = tokens;
-    const auto& g        = c.gdp;
-    const std::int64_t h = c.hidden_size;
-    std::size_t bytes    = 0;
-    const auto add       = [&](std::int64_t elements, int size) {
+    // A wider call (one request's segment) runs its mixers, MLP and shared half a sub-chunk at a
+    // time (forward_nemochonk); the streams, their reads and the routed half take every token.
+    const std::int32_t sub_tokens = std::min(tokens, kNemochonkSubTokens);
+    const std::int64_t st         = sub_tokens;
+    const auto& g                 = c.gdp;
+    const std::int64_t h          = c.hidden_size;
+    std::size_t bytes             = 0;
+    const auto add                = [&](std::int64_t elements, int size) {
         bytes += static_cast<std::size_t>(elements) * size + 256;
     };
-    add(h * c.wide.streams * t, 4);                  // streams
-    add(h * t, 2);                                   // normed input
-    add(h * t, 2);                                   // U
-    add(h * t, 2);                                   // routed U
-    add(h * t, 2);                                   // the shortcut MoE's output
-    add(std::int64_t(g.in_rows()) * t, 2);           // packed GDP projection
-    add(std::int64_t(g.conv_channels()) * t, 2);     // conv out
-    add(3LL * 128 * g.heads * g.householder * t, 2); // q_e, k_e, v_e
-    add(128LL * g.heads * g.householder * t, 2);     // out_e
-    add(2LL * g.heads * g.householder * t, 4);       // g_e, beta_e
-    add(std::int64_t(g.gate_rows()) * 2 * t, 2);     // y, gated
-    add(128LL * 128 * g.heads, 4);                   // one slot's state
-    add(std::max<std::int64_t>(c.mlp_inter, c.moe.shared_inter) * t, 2);
-    add(std::int64_t(c.moe.latent) * 3 * t, 2); // latent in / out / router logits
+    add(h * c.wide.streams * t, 4);                   // streams
+    add(h * t, 2);                                    // normed input
+    add(h * t, 2);                                    // U
+    add(h * t, 2);                                    // routed U
+    add(h * t, 2);                                    // the shortcut MoE's output
+    add(std::int64_t(g.in_rows()) * st, 2);           // packed GDP projection
+    add(std::int64_t(g.conv_channels()) * st, 2);     // conv out
+    add(3LL * 128 * g.heads * g.householder * st, 2); // q_e, k_e, v_e
+    add(128LL * g.heads * g.householder * st, 2);     // out_e
+    add(2LL * g.heads * g.householder * st, 4);       // g_e, beta_e
+    add(std::int64_t(g.gate_rows()) * 2 * st, 2);     // y, gated
+    add(128LL * 128 * g.heads, 4);                    // one slot's state
+    add(std::max<std::int64_t>(c.mlp_inter, c.moe.shared_inter) * st, 2);
+    // The routed half (shortcut_routed): router_in, latent, routed and routed_n [latent, T] and the
+    // logits [E, T].
+    add((4LL * c.moe.latent + c.moe.experts) * t, 2);
     std::size_t op = ops::gated_delta_net_workspace_capacity_bytes(
-        g.heads, g.heads, 1, std::max<std::int32_t>(g.householder * tokens, 1));
+        g.heads, g.heads, 1, std::max<std::int32_t>(g.householder * sub_tokens, 1));
     for (const auto& layer : model.weights().layers) {
         if (layer.shortcut) {
             op = std::max(op, ops::moe_workspace_bytes(layer.shortcut->moe, c.moe.op, 1, tokens));
             op =
                 std::max(op, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
             op = std::max(
-                op, ops::linear_workspace_capacity_bytes(layer.shortcut->shared_up, 1, tokens));
+                op, ops::linear_workspace_capacity_bytes(layer.shortcut->shared_up, 1, sub_tokens));
         }
         if (layer.gdp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, tokens));
+            op = std::max(op,
+                          ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, sub_tokens));
         }
         if (layer.mlp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
+            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, sub_tokens));
         }
     }
     // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
@@ -744,6 +751,15 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     }
     Tensor in = work.alloc(DType::BF16, {h, t});
     Tensor u  = work.alloc(DType::BF16, {h, t});
+    // A prefill call of one request wider than kNemochonkSubTokens (a segment of several chunks):
+    // the mixers, the MLP and the shared half run sub-chunk by sub-chunk, the GDP state and the
+    // attention's keys carried as between two chunks, while the streams and the routed half take
+    // every token, so each MoE layer stages its missed experts once a call (ops::moe's tiles).
+    const std::int32_t sub =
+        state.batch == 1 && state.records == nullptr ? std::min(t, kNemochonkSubTokens) : t;
+    const auto each_sub = [&](auto&& f) {
+        for (std::int32_t o = 0; o < t; o += sub) { f(o, std::min(sub, t - o)); }
+    };
     // The shortcut MoE's output (its routed half beside the mixer, then its shared half).
     Tensor ur                     = work.alloc(DType::BF16, {h, t});
     Model::SideBranch* const side = model.side_branch();
@@ -817,16 +833,19 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
             if (layer.kind == Block::Mlp) {
                 read(layer.ffn_port.read, layer.ffn_norm, in, nullptr, nullptr, nullptr);
                 issue_prefetch(i);
-                Tensor mid = work.alloc(DType::BF16, {c.mlp_inter, t});
-                {
+                each_sub([&](std::int32_t o, std::int32_t n) {
+                    auto ss          = work.scope();
+                    const Tensor ins = in.slice(1, o, n);
+                    Tensor us        = u.slice(1, o, n);
+                    Tensor mid       = work.alloc(DType::BF16, {c.mlp_inter, n});
+                    {
+                        auto ls = work.scope();
+                        ops::linear(ins, layer.mlp->up.weight, mid, layer.mlp->up.policy, work, s);
+                    }
+                    relu2_inplace(mid, c.moe.op.relu2_clamp, s);
                     auto ls = work.scope();
-                    ops::linear(in, layer.mlp->up.weight, mid, layer.mlp->up.policy, work, s);
-                }
-                relu2_inplace(mid, c.moe.op.relu2_clamp, s);
-                {
-                    auto ls = work.scope();
-                    ops::linear(mid, layer.mlp->down.weight, u, layer.mlp->down.policy, work, s);
-                }
+                    ops::linear(mid, layer.mlp->down.weight, us, layer.mlp->down.policy, work, s);
+                });
                 pending   = &layer.ffn_port;
                 pending_u = &u;
                 continue;
@@ -860,18 +879,28 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                 issue_prefetch(i);
             }
             if (layer.kind == Block::Gdp) {
-                gdp_block(work, c, layer, in, state, u, device);
+                each_sub([&](std::int32_t o, std::int32_t n) {
+                    Tensor us = u.slice(1, o, n);
+                    gdp_block(work, c, layer, in.slice(1, o, n), state, us, device);
+                });
             } else {
                 cudaMemsetAsync(u.data, 0, static_cast<std::size_t>(h) * t * 2, s);
-                attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
-                                state.batch, envelope, u, s);
+                each_sub([&](std::int32_t o, std::int32_t n) {
+                    Tensor us = u.slice(1, o, n);
+                    attention_block(work, c, *layer.attention, in.slice(1, o, n),
+                                    pos.slice(0, o, n), state.attention[layer.index], state.batch,
+                                    envelope, us, s);
+                });
             }
             pending   = &layer.mixer_port;
             pending_u = &u;
             if (layer.shortcut) {
                 read(layer.ffn_port.read, layer.ffn_norm, in, nullptr, nullptr, nullptr);
-                shortcut_shared_add(work, c, *layer.shortcut, in, ur, s,
-                                    overlap ? &side->join : nullptr);
+                each_sub([&](std::int32_t o, std::int32_t n) {
+                    Tensor urs = ur.slice(1, o, n);
+                    shortcut_shared_add(work, c, *layer.shortcut, in.slice(1, o, n), urs, s,
+                                        overlap ? &side->join : nullptr);
+                });
                 pending   = &layer.ffn_port;
                 pending_u = &ur;
             }

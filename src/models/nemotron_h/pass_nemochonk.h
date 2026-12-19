@@ -39,6 +39,11 @@ void shortcut_shared_add(DeviceArena& work, const Config& c, const ShortcutMoe& 
 // The routed half's bytes on its own arena (the side branch beside the mixer).
 [[nodiscard]] std::size_t shortcut_routed_bytes(const Config& c, const ShortcutMoe& m,
                                                 std::int32_t tokens);
+// A prefill call of one request wider than this runs its mixers, MLP and shared half in
+// sub-chunks of this many tokens and its routed half over every token (segment prefill under
+// expert offload: a layer's missed experts cross the bus once a call, not once a chunk). The MoE
+// op's own tile (ops/moe kMoeTileTokens).
+constexpr std::int32_t kNemochonkSubTokens = 4096;
 // The widest call whose routed half runs beside the mixer (wider: in order, before it).
 constexpr std::int32_t kShortcutOverlapRows = 64;
 // The experts a prefetch takes per token: the next MoE layer's top-16 of its router on the
