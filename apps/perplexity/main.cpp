@@ -81,6 +81,9 @@ struct Options {
     // --prefill-chunk N: the widest prefill call (a multiple of 128; 1024 by default), so a window
     // is scored at the chunk a server prefills it with (#1483: 4096 for an MoE at one stream).
     std::uint32_t prefill_chunk = 1024;
+    // --expert-offload MIB: a MoE model's routed experts in host memory behind a Device cache of
+    // MIB (0: every call's experts copied), for a model whose experts do not fit the GPU.
+    std::optional<std::uint32_t> expert_cache_mib;
     ninferno::DecodePacingOptions pacing;   // --cuda-sync (the decode flags do not apply: scoring)
     ninferno::MaintainerOptions maintainer; // --route-table ... --debug-poison-skip
 };
@@ -93,6 +96,7 @@ std::string usage_text() {
            "       [--rope-yarn-factor F]\n"
            "       [--kv-dtype bf16|int8|fp8|nvfp4|k8v4] [--activations exact|fast|int8]\n"
            "       [--state-dtype f32|bf16|f16] [--step-tokens N] [--prefill-chunk N]\n"
+           "       [--expert-offload MIB]\n"
            "       [--output <directory>]\n"
            "       [--kld-out <file> [--kld-top-k N] | --kld <file>] [--reference-model NAME]\n"
            "       [--log-level trace|debug|info|warning|error|critical|off]\n" +
@@ -177,6 +181,13 @@ Options parse_options(int argc, char** argv) {
             out.kld = std::filesystem::path(value("--kld"));
         } else if (option == "--step-tokens") {
             out.step_tokens = parse_count(value("--step-tokens"), "step-tokens");
+        } else if (option == "--expert-offload") {
+            const std::string mib = value("--expert-offload");
+            if (mib.empty() || mib.size() > 7 ||
+                mib.find_first_not_of("0123456789") != std::string::npos) {
+                usage_error("--expert-offload must be a cache size in MiB");
+            }
+            out.expert_cache_mib = static_cast<std::uint32_t>(std::stoul(mib));
         } else if (option == "--prefill-chunk") {
             out.prefill_chunk = parse_count(value("--prefill-chunk"), "prefill-chunk");
             if (out.prefill_chunk == 0 || out.prefill_chunk % 128 != 0) {
@@ -331,6 +342,10 @@ int run(const Options& options, const std::shared_ptr<spdlog::logger>& logger,
     engine_options.pacing           = options.pacing;
     engine_options.maintainer       = options.maintainer;
     engine_options.startup_observer = startup_log.observer();
+    if (options.expert_cache_mib) {
+        engine_options.expert_offload   = ninferno::ExpertOffload::Fixed;
+        engine_options.expert_cache_mib = *options.expert_cache_mib;
+    }
     ninferno::Engine engine(std::move(engine_options));
     const ninferno::LoadSummary load = engine.load_summary();
     startup_log.engine_ready(load);

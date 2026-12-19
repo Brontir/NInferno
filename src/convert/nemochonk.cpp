@@ -393,7 +393,8 @@ Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& ove
 }
 
 bool is_nemochonk_recipe(std::string_view name) noexcept {
-    return name == "nemochonk_published" || name == "nemochonk_q8";
+    return name == "nemochonk_published" || name == "nemochonk_q8" || name == "nemochonk_q6" ||
+           name == "nemochonk_q4";
 }
 
 void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
@@ -405,7 +406,13 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
     // nemochonk_q8: every BF16 projection of the layers but the routers, and the output head, in
     // grouped Q8 (half the trunk's bytes a token; the BF16 head alone was 0.95 ms of an RTX
     // 5090's ~7 ms token at the link's rate); the embedding and vectors stay as published.
-    if (name == "nemochonk_q8") {
+    // nemochonk_q6 / nemochonk_q4: the layers' (and the MTP head's) projections in grouped Q6 / Q4
+    // instead, the output head in Q8: the trunk's linears run at the link's rate (route-tune on an
+    // RTX 5090), so their bytes are their time.
+    if (name != "nemochonk_published") {
+        const QType layers = name == "nemochonk_q6"   ? QType::Q6_G64_FP16
+                             : name == "nemochonk_q4" ? QType::Q4_G64_FP16
+                                                      : QType::Q8_G32_FP16;
         std::vector<bool> expert(model.parameters.size(), false);
         for (const auto bank : model.expert_banks) {
             for (const auto index : model.packing_groups[bank]) { expert[index] = true; }
@@ -418,7 +425,8 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
                 p.name.ends_with("/moe/router")) {
                 continue;
             }
-            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+            recipe.assign(i, p.name == "text/output_head" ? QType::Q8_G32_FP16 : layers,
+                          Method::GroupedAbsmax);
         }
     }
     for (const auto bank : model.expert_banks) {
