@@ -45,6 +45,11 @@ inline constexpr int kMaxExperts = 1024;
 inline constexpr int kMaxTopK    = 32;
 // Warps of the single-CTA plan kernel; its shared memory holds kPlanWarps x E counters.
 inline constexpr int kPlanWarps = 16;
+// A call of more tokens takes its routing and the expert offload's staging once over all of them
+// and its plan and experts in tiles of this many (moe.cpp run_tiled): one copy of each missed
+// expert a call, and the workspace of a tile (its T x top-k gathered rows). Every token's
+// arithmetic is the same as in one call. The widest prefill chunk the choice takes (kMoeChunks).
+inline constexpr std::int32_t kMoeTileTokens = 4096;
 
 // Most jobs `assignments` slots can make over E experts: every expert's last run may be partial.
 [[nodiscard]] constexpr std::int32_t max_jobs(std::int32_t assignments, std::int32_t experts,

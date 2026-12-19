@@ -454,14 +454,29 @@ MoeRouterKernel router_kernel(const MoeWeights& w, const Geometry& g, const MoeP
 }
 
 template <class Arena>
+// What one run() of a call does: all of it, or for a call of more than kMoeTileTokens tokens
+// (run_tiled) its routing and staging over every token, then each tile's plan and experts.
+enum class CallPart {
+    Whole,
+    Route,
+    Tile
+};
+
 Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int32_t tokens,
-                   const MoePlan& p) {
+                   const MoePlan& p, CallPart part = CallPart::Whole) {
     Workspace w;
     const std::int32_t a    = tokens * c.top_k;
     const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
-    w.logits       = arena.alloc(DType::FP32, {g.experts, tokens});
-    w.ids          = arena.alloc(DType::I32, {a});
-    w.weights      = arena.alloc(DType::FP32, {a});
+    // A tile reads the routing the whole call took (run_tiled holds it).
+    if (part != CallPart::Tile) {
+        w.logits  = arena.alloc(DType::FP32, {g.experts, tokens});
+        w.ids     = arena.alloc(DType::I32, {a});
+        w.weights = arena.alloc(DType::FP32, {a});
+    }
+    if (part == CallPart::Route) {
+        w.tickets = arena.alloc(DType::I32, {1 + combine_ticket_count(g)});
+        return w;
+    }
     w.packed_token = arena.alloc(DType::I32, {a});
     w.slot_of      = arena.alloc(DType::I32, {a});
     w.job_expert   = arena.alloc(DType::I32, {jobs});
@@ -742,7 +757,13 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
     narrowest = with_w4a8(narrowest, weights, true);
     const auto bound = [&](std::int32_t tokens, const MoePlan& plan) {
         WorkspaceLayoutBuilder layout;
-        (void)allocate(layout, g, config, tokens, plan);
+        // A tiled call (run_tiled): its routing over every token, then one tile's buffers.
+        if (tokens > kMoeTileTokens) {
+            (void)allocate(layout, g, config, tokens, plan, CallPart::Route);
+            (void)allocate(layout, g, config, kMoeTileTokens, plan, CallPart::Tile);
+        } else {
+            (void)allocate(layout, g, config, tokens, plan);
+        }
         // The shared expert's projections take their workspace after the Op's buffers, under any
         // policy (shared_planes_bytes; none taken where it is 0).
         if (g.shared) {
@@ -1501,13 +1522,26 @@ CombineArgs combine_args(const Workspace& ws, const Geometry& g, const MoeConfig
     return args;
 }
 
-// The launch sequence.
+// The routing of a tiled call (run_tiled): the whole call's ids and weights (a tile: its slice of
+// them), the expert tables its staging wrote and the prestage it leaves for after its tiles.
+struct Routed {
+    Tensor ids, weights;
+    const std::uint8_t* const* gate_up_table = nullptr;
+    const std::uint8_t* const* down_table    = nullptr;
+    const MoeWeights* prestage_next          = nullptr;
+};
+
+void start_prestage(const MoeWeights& w, const Geometry& g, const MoeWeights& n,
+                    cudaStream_t stream);
+
+// The launch sequence (`part`: CallPart; `routed` is what a Route writes and a Tile reads).
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
-         const Tensor* router_input = nullptr) {
+         const Tensor* router_input = nullptr, CallPart part = CallPart::Whole,
+         Routed* routed = nullptr) {
     namespace generic = detail::generic;
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
@@ -1562,8 +1596,14 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
          router_input->ne[3] != 1)) {
         fail("router_input must be contiguous BF16 [H, T] like x");
     }
-    auto scope       = workspace.scope();
-    const Workspace ws = allocate(workspace, g, c, t, p);
+    // A Route's buffers outlive it: the tiles read them (run_tiled's scope holds them).
+    std::optional<WorkspaceArena::Scope> scope;
+    if (part != CallPart::Route) { scope.emplace(workspace.scope()); }
+    Workspace ws = allocate(workspace, g, c, t, p, part);
+    if (part == CallPart::Tile) {
+        ws.ids     = routed->ids;
+        ws.weights = routed->weights;
+    }
     const std::int32_t a = t * c.top_k;
     const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
 
@@ -1594,8 +1634,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // capacity bound covers here.
     SharedBranch* branch = nullptr;
     std::optional<WorkspaceArena> branch_arena;
-    if (g.shared && w.shared_gate_up.k_order == nullptr && w.shared_down.k_order == nullptr &&
-        (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
+    if (part != CallPart::Route && g.shared && w.shared_gate_up.k_order == nullptr &&
+        w.shared_down.k_order == nullptr && (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
         // Under any policy (an A16 expert's Volta copy as an A8 one's planes); a route that takes
         // no workspace at this T reads none.
         if (const std::size_t bytes = shared_planes_bytes(w, t, t); bytes > 0) {
@@ -1620,8 +1660,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // rows: each run counts on a ticket of the call's own (ws.tickets past the route ticket), which
     // the plan zeroes in stream order before the down stage.
     std::int32_t combine_runs = 0;
-    if (branch == nullptr && !p.volta_hmma && !p.w4a8_down && p.down_r8 >= 0 &&
-        fused_combine_enabled() && r8_down_fuses_combine(w, g, p.down_r8)) {
+    if (part != CallPart::Route && branch == nullptr && !p.volta_hmma && !p.w4a8_down &&
+        p.down_r8 >= 0 && fused_combine_enabled() && r8_down_fuses_combine(w, g, p.down_r8)) {
         const int rows = r8_schedule_info(p.down_r8).rows_per_cta() * (32 / r8_lanes(w.down));
         combine_runs   = static_cast<std::int32_t>(blocks(g.hidden, rows));
         if (combine_runs > ws.tickets.ne[0] - 1) {
@@ -1685,10 +1725,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
     // through the router and the shared expert's branch stream waited behind them (RTX 5090,
     // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
-    const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32 &&
-                                 g.experts <= kRouterRouteExperts && c.top_k <= kRouterRouteTopK;
-    // 1. Router logits.
-    {
+    const bool route_in_router = part == CallPart::Whole && router_simt && t <= kRouterSimtWarps &&
+                                 a <= 32 && g.experts <= kRouterRouteExperts &&
+                                 c.top_k <= kRouterRouteTopK;
+    // 1. Router logits (a tile's are the whole call's).
+    if (part != CallPart::Tile) {
         GemmArgs args;
         args.pdl         = pdl;
         args.w           = weight_args(w.router);
@@ -1731,8 +1772,13 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                         stream);
         }
     }
-    // 3. Plan (with 2. selection in the same launch when it is short enough).
-    if (route_in_router) {
+    // 3. Plan (with 2. selection in the same launch when it is short enough). A tiled call selects
+    // once and plans each tile.
+    if (part == CallPart::Route) {
+        launch_select(select, stream);
+    } else if (part == CallPart::Tile) {
+        launch_plan(plan, stream);
+    } else if (route_in_router) {
         // Done by the router's last CTA.
     } else if (t <= kPlanWarps) {
         launch_select_plan(select, plan, stream);
@@ -1745,8 +1791,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const MoeWeights* prestage_next          = nullptr; // #1578: started at the call's end
     const std::uint8_t* const* gate_up_table = w.gate_up_experts;
     const std::uint8_t* const* down_table    = w.down_experts;
-    if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
-        w.stage_plan != nullptr) {
+    if (part != CallPart::Tile && w.gate_up_experts != nullptr && w.staging != nullptr &&
+        w.call_tables != nullptr && w.stage_plan != nullptr) {
         StageArgs s;
         std::array<std::size_t, 6> at{};
         s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
@@ -1804,7 +1850,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 s.fetch_bounce = w.fetch_bounce;
                 s.fetch_state  = w.fetch_state;
                 s.layer        = w.cpu_layer; // the readers' layer id, as the CPU pool's
-            } else if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
+            } else if (part == CallPart::Whole && w.cpu_mailbox != nullptr &&
+                       t <= host_moe::kMaxTokens) {
                 s.mailbox        = w.cpu_mailbox;
                 s.x_offset       = w.cpu_x_offset;
                 s.state          = w.cpu_state;
@@ -1823,6 +1870,17 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             gate_up_table = s.out[0];
             down_table    = s.out[1];
         }
+    }
+    if (part == CallPart::Tile) {
+        gate_up_table = routed->gate_up_table;
+        down_table    = routed->down_table;
+    } else if (part == CallPart::Route) {
+        routed->ids           = ws.ids;
+        routed->weights       = ws.weights;
+        routed->gate_up_table = gate_up_table;
+        routed->down_table    = down_table;
+        routed->prestage_next = prestage_next;
+        return;
     }
     run_shared_late();
     GemmArgs grouped;
@@ -1993,34 +2051,36 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // 8. Prestaging (#1578): the next layer's misses into the bank, now free (this call's expert
     // stages are before the fork on the stream), on the copy stream beside its attention.
-    if (prestage_next != nullptr) {
-        MoePrestage& pre    = *w.prestage;
-        const MoeWeights& n = *prestage_next;
-        StageArgs p;
-        std::array<std::size_t, 6> nat{};
-        p.slot_bytes   = moe_expert_slot_bytes(n.gate_up, n.down, g.experts, &nat);
-        const auto ngp = moe_expert_plane_bytes(n.gate_up, g.experts);
-        const auto ndp = moe_expert_plane_bytes(n.down, g.experts);
-        for (std::size_t q = 0; q < 6; ++q) {
-            p.at[q]     = nat[q];
-            p.chunks[q] = static_cast<std::int64_t>((q < 3 ? ngp[q] : ndp[q - 3]) / 16);
-            p.chunks_per_expert += p.chunks[q];
-        }
-        p.experts       = g.experts;
-        p.tables[0]     = n.gate_up_experts;
-        p.tables[1]     = n.down_experts;
-        p.arena_begin   = n.held_begin;
-        p.arena_end     = n.held_end;
-        p.staging       = pre.bank;
-        p.plan          = pre.plan;
-        p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
-        if (n.device_cache != nullptr) p.cache = *n.device_cache;
-        CUDA_CHECK(cudaEventRecord(pre.fork, stream));
-        CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
-        launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
-        CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
-        pre.pending = &n;
+    if (prestage_next != nullptr) { start_prestage(w, g, *prestage_next, stream); }
+}
+
+void start_prestage(const MoeWeights& w, const Geometry& g, const MoeWeights& n,
+                    cudaStream_t stream) {
+    MoePrestage& pre = *w.prestage;
+    StageArgs p;
+    std::array<std::size_t, 6> nat{};
+    p.slot_bytes   = moe_expert_slot_bytes(n.gate_up, n.down, g.experts, &nat);
+    const auto ngp = moe_expert_plane_bytes(n.gate_up, g.experts);
+    const auto ndp = moe_expert_plane_bytes(n.down, g.experts);
+    for (std::size_t q = 0; q < 6; ++q) {
+        p.at[q]     = nat[q];
+        p.chunks[q] = static_cast<std::int64_t>((q < 3 ? ngp[q] : ndp[q - 3]) / 16);
+        p.chunks_per_expert += p.chunks[q];
     }
+    p.experts       = g.experts;
+    p.tables[0]     = n.gate_up_experts;
+    p.tables[1]     = n.down_experts;
+    p.arena_begin   = n.held_begin;
+    p.arena_end     = n.held_end;
+    p.staging       = pre.bank;
+    p.plan          = pre.plan;
+    p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
+    if (n.device_cache != nullptr) p.cache = *n.device_cache;
+    CUDA_CHECK(cudaEventRecord(pre.fork, stream));
+    CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
+    launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
+    CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
+    pre.pending = &n;
 }
 
 } // namespace
@@ -2143,6 +2203,35 @@ void record_plan(const MoeWeights& w, const MoeConfig& c, std::int32_t t, bool p
     if (!file.good()) failed();
 }
 
+// A call of more than kMoeTileTokens tokens (prefill): the router, the selection and the expert
+// offload's staging once over every token, so each missed expert crosses the bus once, then the
+// plan, the experts and the combine tile by tile on the routing and the tables it took.
+void run_tiled(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
+               Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, bool prefill,
+               const Tensor* router_input) {
+    const std::int32_t t = x.ne[1];
+    auto scope           = workspace.scope(); // the routing, until the last tile
+    Routed routed;
+    run(x, w, c, epilogue, out, workspace, stream, select_plan(w, c, kMoeTileTokens, prefill),
+        router_input, CallPart::Route, &routed);
+    for (std::int32_t begin = 0; begin < t; begin += kMoeTileTokens) {
+        const std::int32_t n = std::min(kMoeTileTokens, t - begin);
+        const Tensor xs      = x.slice(1, begin, n);
+        Tensor outs          = out.slice(1, begin, n);
+        const Tensor routes  = router_input != nullptr ? router_input->slice(1, begin, n) : xs;
+        Routed tile          = routed;
+        tile.ids             = routed.ids.slice(0, begin * c.top_k, n * c.top_k);
+        tile.weights         = routed.weights.slice(0, begin * c.top_k, n * c.top_k);
+        const auto plan      = select_plan(w, c, n, prefill);
+        record_plan(w, c, n, prefill);
+        run(xs, w, c, epilogue, outs, workspace, stream, plan,
+            router_input != nullptr ? &routes : nullptr, CallPart::Tile, &tile);
+    }
+    if (routed.prestage_next != nullptr) {
+        start_prestage(w, validate(w, c), *routed.prestage_next, stream);
+    }
+}
+
 } // namespace
 
 } // namespace detail::moe
@@ -2163,6 +2252,11 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             detail::moe::moe_with_plan(xs, w, c, epilogue, outs, workspace, stream, plan,
                                        router_input != nullptr ? &routes : nullptr);
         }
+        return;
+    }
+    if (t > detail::moe::kMoeTileTokens) {
+        detail::moe::run_tiled(x, w, c, epilogue, out, workspace, stream, prefill_routes_active(),
+                               router_input);
         return;
     }
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());

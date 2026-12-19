@@ -649,6 +649,47 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// A call of more than kMoeTileTokens tokens routes once and runs its experts tile by tile
+// (run_tiled): under the prefill profile each token gets the bytes a call of its tile alone gives
+// it, the output matches the oracle, and the workspace holds one tile's buffers beside the routing.
+int check_tiled(const Case& c, std::uint32_t seed) {
+    if (filtered_out(c.label + " tiled")) return 0;
+    namespace moe           = ops::detail::moe;
+    const Layer l           = make_layer(c, seed);
+    const std::int32_t tile = moe::kMoeTileTokens;
+    const std::int32_t wide = tile + 77;
+    const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 41, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 42, -2.0, 2.0);
+    const ops::ScopedPrefillRoutes profile(true);
+    const Run tiled   = run_op(c, l, x, 0, wide, residual);
+    const A8Stages a8 = a8_stages(c, moe::select_plan(l.weights, c.config, tile, true));
+    int failures      = compare_run(c, l, x, residual, 0, wide, tiled, a8,
+                                    c.label + " tiled T=" + std::to_string(wide));
+    const std::pair<std::int32_t, std::int32_t> windows[] = {{0, tile}, {tile, wide - tile}};
+    for (const auto [offset, t] : windows) {
+        const Run run = run_op(c, l, x, offset, t, residual);
+        if (std::memcmp(run.out.data(),
+                        tiled.out.data() + static_cast<std::size_t>(offset) * c.hidden,
+                        run.out.size() * 2) != 0) {
+            std::cerr << c.label << " tiled: tokens " << offset << "+" << t
+                      << " differ from a call of that tile\n";
+            ++failures;
+        }
+    }
+    // The bound past a tile grows by the routing only (logits, ids, weights: 4E + 8k bytes a
+    // token).
+    const std::size_t per_token = 4U * static_cast<std::size_t>(c.experts) + 8U * c.config.top_k;
+    const std::size_t at_tile   = ops::moe_workspace_bytes(l.weights, c.config, tile, tile);
+    const std::size_t at_wide   = ops::moe_workspace_bytes(l.weights, c.config, wide, wide);
+    if (at_wide > at_tile + per_token * static_cast<std::size_t>(wide) + 4096) {
+        std::cerr << c.label << " tiled: workspace " << at_wide << " at T=" << wide << " against "
+                  << at_tile << " at the tile\n";
+        ++failures;
+    }
+    if (failures == 0) std::cout << c.label << ": tiled call byte-identical to its tiles\n";
+    return failures;
+}
+
 // Under the invariant profile (--activations exact) every call, a single token included, gives a
 // token the same bytes as the wide call.
 int check_invariant_profile(const Case& c, std::uint32_t seed) {
@@ -2918,6 +2959,7 @@ int main(int argc, char** argv) {
                 const Case c = qwen3_like();
                 failures += check_case(c, 79U, {1, 8, 64, 300});
                 failures += check_invariance(c, 80U);
+                failures += check_tiled(c, 83U);
                 {
                     const ops::ScopedInvariantRoutes invariant(true);
                     failures += check_case(c, 79U, {1, 9, 40, 300});
@@ -2943,6 +2985,7 @@ int main(int argc, char** argv) {
                 c.epilogue       = ops::MoeEpilogue::Store;
                 failures += check_case(c, 81U, {1, 2, 33});
                 failures += check_invariance(c, 82U);
+                failures += check_tiled(c, 85U);
                 failures += check_invariant_profile(c, 82U);
                 // The groupwise banks relocate too (moe_expert_plane_bytes): G64 codes with and
                 // without a high plane, and Q8_G32 (a GGUF's Q8_0 experts, the default recipe's
