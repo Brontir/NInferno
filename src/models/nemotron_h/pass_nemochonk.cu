@@ -710,7 +710,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     // LAB (#1608): NINFERNO_LAB_PREFETCH_K, the experts a token prefetches (0: none).
     static const std::int32_t prefetch_k = [] {
         const char* v = std::getenv("NINFERNO_LAB_PREFETCH_K");
-        return v != nullptr ? std::atoi(v) : kPrefetchTopK;
+        return v != nullptr ? std::atoi(v) : kPrefetchDefaultK;
     }();
     const bool prefetch =
         overlap && model.expert_cache() != nullptr && prefetch_k > 0 && prefetch_k <= kPrefetchTopK;
