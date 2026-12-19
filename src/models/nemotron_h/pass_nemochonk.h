@@ -10,13 +10,21 @@
 
 namespace ninferno::models::nemotron_h {
 
-void wide_read_norm(const Tensor& streams, const Tensor& logit, const Tensor& norm, float eps,
-                    Tensor& out, cudaStream_t stream);
-void wide_write(Tensor& streams, const WidePort& port, float max_forget, const Tensor& u,
-                cudaStream_t stream);
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t stream);
 void relu2_inplace(Tensor& x, float clamp, cudaStream_t stream);
 void add_inplace(Tensor& x, const Tensor& y, cudaStream_t stream);
+
+// One read port of the streams: its logits, its RMSNorm weight and its BF16 output [H, T].
+struct WideRead {
+    const Tensor* logit;
+    const Tensor* norm;
+    Tensor* out;
+};
+
+// An optional write of `u` through `port` (both null: none), then read `a` and optionally `b` of
+// the written streams, one launch (the decode round's write -> read pairs).
+void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max_forget,
+               const WideRead& a, const WideRead* b, float eps, cudaStream_t stream);
 void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Tensor& input,
                const Bindings& state, Tensor& u, DeviceContext& device);
 void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, const Tensor& routed_in,

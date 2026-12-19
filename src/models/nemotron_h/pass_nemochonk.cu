@@ -37,55 +37,85 @@ constexpr int kThreads = 256;
 
 __device__ __forceinline__ float sigmoidf_(float x) { return 1.0F / (1.0F + expf(-x)); }
 
-// One block a token: mix the streams with sigmoid(logit) weights, RMSNorm with `w`, BF16 out.
-__global__ void wide_read_norm_kernel(const float* __restrict__ x, int h, int s,
-                                      const float* __restrict__ logit,
-                                      const __nv_bfloat16* __restrict__ w, float eps,
-                                      __nv_bfloat16* __restrict__ out) {
-    const int t     = blockIdx.x;
-    const float* xt = x + static_cast<std::size_t>(t) * h * s;
-    __shared__ float red[kThreads / 32];
-    float f[4];
-    for (int k = 0; k < s; ++k) { f[k] = sigmoidf_(logit[k]); }
-    float sq = 0.0F;
-    for (int i = threadIdx.x; i < h; i += blockDim.x) {
-        float m = 0.0F;
-        for (int k = 0; k < s; ++k) { m += f[k] * xt[k * h + i]; }
-        sq += m * m;
+// One block a token, single pass: an optional write X_k = (1 - f sigmoid(-g_k)) X_k + 2
+// sigmoid(w_k) U, then one or two reads of the written streams, each RMSNormed with its own weight
+// (the decode round's write -> read pairs in one launch; each thread keeps its kWideMaxPer
+// elements).
+constexpr int kWideThreads = 1024;
+constexpr int kWideMaxPer  = 8;
+
+__global__ void __launch_bounds__(kWideThreads)
+    wide_step_kernel(float* __restrict__ x, int h, int s, const float* __restrict__ write,
+                     const float* __restrict__ retention, float max_forget,
+                     const __nv_bfloat16* __restrict__ u, const float* __restrict__ logit_a,
+                     const __nv_bfloat16* __restrict__ w_a, __nv_bfloat16* __restrict__ out_a,
+                     const float* __restrict__ logit_b, const __nv_bfloat16* __restrict__ w_b,
+                     __nv_bfloat16* __restrict__ out_b, float eps) {
+    const int t = blockIdx.x;
+    float* xt   = x + static_cast<std::size_t>(t) * h * s;
+    __shared__ float red[2][kWideThreads / 32];
+    float fw[4], g[4], fa[4], fb[4];
+    for (int k = 0; k < s; ++k) {
+        fw[k] = u != nullptr ? 2.0F * sigmoidf_(write[k]) : 0.0F;
+        g[k]  = u != nullptr ? 1.0F - max_forget * sigmoidf_(-retention[k]) : 1.0F;
+        fa[k] = sigmoidf_(logit_a[k]);
+        fb[k] = out_b != nullptr ? sigmoidf_(logit_b[k]) : 0.0F;
     }
-    for (int o = 16; o > 0; o >>= 1) { sq += __shfl_xor_sync(0xffffffffU, sq, o); }
-    if ((threadIdx.x & 31) == 0) { red[threadIdx.x >> 5] = sq; }
+    float ma[kWideMaxPer], mb[kWideMaxPer];
+    float sa = 0.0F, sb = 0.0F;
+#pragma unroll
+    for (int j = 0; j < kWideMaxPer; ++j) {
+        const int i = threadIdx.x + j * kWideThreads;
+        ma[j] = mb[j] = 0.0F;
+        if (i < h) {
+            const float ui =
+                u != nullptr ? __bfloat162float(u[static_cast<std::size_t>(t) * h + i]) : 0.0F;
+            for (int k = 0; k < s; ++k) {
+                float v = xt[k * h + i];
+                if (u != nullptr) {
+                    v             = g[k] * v + fw[k] * ui;
+                    xt[k * h + i] = v;
+                }
+                ma[j] += fa[k] * v;
+                mb[j] += fb[k] * v;
+            }
+            sa += ma[j] * ma[j];
+            sb += mb[j] * mb[j];
+        }
+    }
+    for (int o = 16; o > 0; o >>= 1) {
+        sa += __shfl_xor_sync(0xffffffffU, sa, o);
+        sb += __shfl_xor_sync(0xffffffffU, sb, o);
+    }
+    if ((threadIdx.x & 31) == 0) {
+        red[0][threadIdx.x >> 5] = sa;
+        red[1][threadIdx.x >> 5] = sb;
+    }
     __syncthreads();
     if (threadIdx.x < 32) {
-        float v = threadIdx.x < blockDim.x / 32 ? red[threadIdx.x] : 0.0F;
-        for (int o = 16; o > 0; o >>= 1) { v += __shfl_xor_sync(0xffffffffU, v, o); }
-        if (threadIdx.x == 0) { red[0] = v; }
+        float va = threadIdx.x < blockDim.x / 32 ? red[0][threadIdx.x] : 0.0F;
+        float vb = threadIdx.x < blockDim.x / 32 ? red[1][threadIdx.x] : 0.0F;
+        for (int o = 16; o > 0; o >>= 1) {
+            va += __shfl_xor_sync(0xffffffffU, va, o);
+            vb += __shfl_xor_sync(0xffffffffU, vb, o);
+        }
+        if (threadIdx.x == 0) {
+            red[0][0] = va;
+            red[1][0] = vb;
+        }
     }
     __syncthreads();
-    const float inv = rsqrtf(red[0] / h + eps);
-    for (int i = threadIdx.x; i < h; i += blockDim.x) {
-        float m = 0.0F;
-        for (int k = 0; k < s; ++k) { m += f[k] * xt[k * h + i]; }
-        out[static_cast<std::size_t>(t) * h + i] =
-            __float2bfloat16(m * inv * __bfloat162float(w[i]));
-    }
-}
-
-// X_k = (1 - f sigmoid(-g_k)) X_k + 2 sigmoid(w_k) U.
-__global__ void wide_write_kernel(float* __restrict__ x, int h, int s, int tokens,
-                                  const float* __restrict__ write,
-                                  const float* __restrict__ retention, float max_forget,
-                                  const __nv_bfloat16* __restrict__ u) {
-    const std::size_t n = static_cast<std::size_t>(h) * tokens;
-    for (std::size_t idx = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; idx < n;
-         idx += std::size_t(gridDim.x) * blockDim.x) {
-        const std::size_t t = idx / h;
-        const int i         = static_cast<int>(idx % h);
-        const float ui      = __bfloat162float(u[idx]);
-        float* xt           = x + t * h * s;
-        for (int k = 0; k < s; ++k) {
-            const float g = 1.0F - max_forget * sigmoidf_(-retention[k]);
-            xt[k * h + i] = g * xt[k * h + i] + 2.0F * sigmoidf_(write[k]) * ui;
+    const float ia = rsqrtf(red[0][0] / h + eps);
+    const float ib = rsqrtf(red[1][0] / h + eps);
+#pragma unroll
+    for (int j = 0; j < kWideMaxPer; ++j) {
+        const int i = threadIdx.x + j * kWideThreads;
+        if (i < h) {
+            const std::size_t o = static_cast<std::size_t>(t) * h + i;
+            out_a[o]            = __float2bfloat16(ma[j] * ia * __bfloat162float(w_a[i]));
+            if (out_b != nullptr) {
+                out_b[o] = __float2bfloat16(mb[j] * ib * __bfloat162float(w_b[i]));
+            }
         }
     }
 }
@@ -231,21 +261,20 @@ const float* cf(const Tensor& t) { return static_cast<const float*>(t.data); }
 
 } // namespace
 
-void wide_read_norm(const Tensor& streams, const Tensor& logit, const Tensor& norm, float eps,
-                    Tensor& out, cudaStream_t s) {
-    const int h = static_cast<int>(out.ne[0]);
-    const int t = static_cast<int>(out.ne[1]);
-    wide_read_norm_kernel<<<t, kThreads, 0, s>>>(cf(streams), h, static_cast<int>(streams.ne[1]),
-                                                 cf(logit), cbf(norm), eps, bf(out));
-}
-
-void wide_write(Tensor& streams, const WidePort& port, float max_forget, const Tensor& u,
-                cudaStream_t s) {
-    const int h = static_cast<int>(u.ne[0]);
-    const int t = static_cast<int>(u.ne[1]);
-    wide_write_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
-        static_cast<float*>(streams.data), h, static_cast<int>(streams.ne[1]), t, cf(port.write),
-        cf(port.retention), max_forget, cbf(u));
+void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max_forget,
+               const WideRead& a, const WideRead* b, float eps, cudaStream_t s) {
+    const int h = static_cast<int>(a.out->ne[0]);
+    const int t = static_cast<int>(a.out->ne[1]);
+    const int k = static_cast<int>(streams.ne[1]);
+    if (h > kWideThreads * kWideMaxPer || k > 4) {
+        throw std::invalid_argument("wide_step: hidden or stream count past the kernel's bounds");
+    }
+    wide_step_kernel<<<t, kWideThreads, 0, s>>>(
+        static_cast<float*>(streams.data), h, k, port != nullptr ? cf(port->write) : nullptr,
+        port != nullptr ? cf(port->retention) : nullptr, max_forget,
+        u != nullptr ? cbf(*u) : nullptr, cf(*a.logit), cbf(*a.norm), bf(*a.out),
+        b != nullptr ? cf(*b->logit) : nullptr, b != nullptr ? cbf(*b->norm) : nullptr,
+        b != nullptr ? bf(*b->out) : nullptr, eps);
 }
 
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
@@ -541,13 +570,24 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     }
     Tensor in = work.alloc(DType::BF16, {h, t});
     Tensor u  = work.alloc(DType::BF16, {h, t});
+    // Each block's write runs inside the next read (wide_step): `pending` is the port whose write
+    // of `u` the next read applies first.
+    const WidePort* pending = nullptr;
+    const auto read         = [&](const Tensor& la, const Tensor& na, Tensor& oa, const Tensor* lb,
+                          const Tensor* nb, Tensor* ob) {
+        const WideRead a{&la, &na, &oa};
+        const WideRead b{lb, nb, ob};
+        wide_step(streams, pending, pending != nullptr ? &u : nullptr, c.wide.max_forget, a,
+                  ob != nullptr ? &b : nullptr, c.rms_norm_eps, s);
+        pending = nullptr;
+    };
     for (std::int32_t i = 0; i < c.layers; ++i) {
         const auto& layer = w.layers[i];
         if (layer.kind == Block::Moe) { continue; }
         auto scope = work.scope();
         try {
             if (layer.kind == Block::Mlp) {
-                wide_read_norm(streams, layer.ffn_port.read, layer.ffn_norm, c.rms_norm_eps, in, s);
+                read(layer.ffn_port.read, layer.ffn_norm, in, nullptr, nullptr, nullptr);
                 Tensor mid = work.alloc(DType::BF16, {c.mlp_inter, t});
                 {
                     auto ls = work.scope();
@@ -558,16 +598,17 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                     auto ls = work.scope();
                     ops::linear(mid, layer.mlp->down.weight, u, layer.mlp->down.policy, work, s);
                 }
-                wide_write(streams, layer.ffn_port, c.wide.max_forget, u, s);
+                pending = &layer.ffn_port;
                 continue;
             }
             Tensor routed_in;
             if (layer.shortcut) {
                 routed_in = work.alloc(DType::BF16, {h, t});
-                wide_read_norm(streams, layer.shortcut->read, layer.shortcut->norm, c.rms_norm_eps,
-                               routed_in, s);
+                read(layer.mixer_port.read, layer.norm, in, &layer.shortcut->read,
+                     &layer.shortcut->norm, &routed_in);
+            } else {
+                read(layer.mixer_port.read, layer.norm, in, nullptr, nullptr, nullptr);
             }
-            wide_read_norm(streams, layer.mixer_port.read, layer.norm, c.rms_norm_eps, in, s);
             if (layer.kind == Block::Gdp) {
                 gdp_block(work, c, layer, in, state, u, device);
             } else {
@@ -575,12 +616,12 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                 attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
                                 state.batch, envelope, u, s);
             }
-            wide_write(streams, layer.mixer_port, c.wide.max_forget, u, s);
+            pending = &layer.mixer_port;
             if (layer.shortcut) {
-                wide_read_norm(streams, layer.ffn_port.read, layer.ffn_norm, c.rms_norm_eps, in, s);
+                read(layer.ffn_port.read, layer.ffn_norm, in, nullptr, nullptr, nullptr);
                 shortcut_moe(work, c, *layer.shortcut, routed_in, in, u, s,
                              state.records == nullptr);
-                wide_write(streams, layer.ffn_port, c.wide.max_forget, u, s);
+                pending = &layer.ffn_port;
             }
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) +
@@ -588,7 +629,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         }
     }
     (void)pass;
-    wide_read_norm(streams, w.readout, w.final_norm, c.rms_norm_eps, in, s);
+    read(w.readout, w.final_norm, in, nullptr, nullptr, nullptr);
     return in;
 }
 
