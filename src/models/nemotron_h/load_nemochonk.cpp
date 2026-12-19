@@ -8,6 +8,7 @@
 #include "artifact/reader.h"
 #include "core/weight_view.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <optional>
@@ -97,7 +98,18 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         l.ix_q_norm        = demands.direct(p + "indexer/query_input_norm", {h}, QType::BF16);
         l.ix_q_norm_bias   = demands.direct(p + "indexer/query_input_norm_bias", {h}, QType::BF16);
     };
+    // Routed layers in order (the trunk's shortcut layers, then the MTP head's): the last
+    // offload.file_layers of them stay in the file (#1574).
+    const bool has_mtp = c.mtp_depth > 0 && demands.has("text/mtp/eh_proj");
+    const auto routed_layers =
+        static_cast<std::uint32_t>(std::count(c.shortcut_moe.begin(), c.shortcut_moe.end(), true)) +
+        (has_mtp ? 1U : 0U);
+    const std::uint32_t first_file =
+        offload.file_layers < routed_layers ? routed_layers - offload.file_layers : 0U;
+    std::uint32_t routed_index = 0;
     const auto demand_shortcut = [&](ChonkIds& l, const std::string& p, bool ports) {
+        const auto at = offload.mapped && routed_index++ >= first_file ? artifact::Residency::Remote
+                                                                       : experts_at;
         if (ports) {
             l.ffn     = port(demands, p + "ffn_port", ns);
             l.sc_read = demands.direct(p + "shortcut_read", {ns}, QType::FP32);
@@ -111,9 +123,8 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         l.latent_up      = demands.matrix(p + "moe/latent_up", {h, lat}, p + "moe/latent_output");
         for (std::uint64_t x = 0; x < e; ++x) {
             const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
-            l.up.push_back(demands.matrix(ep + "up", {f, lat}, p + "moe/latent", experts_at));
-            l.down.push_back(
-                demands.matrix(ep + "down", {lat, f}, p + "moe/expert_product", experts_at));
+            l.up.push_back(demands.matrix(ep + "up", {f, lat}, p + "moe/latent", at));
+            l.down.push_back(demands.matrix(ep + "down", {lat, f}, p + "moe/expert_product", at));
         }
         l.shared_up   = demands.matrix(p + "moe/shared_up", {fs, h}, p + "ffn_input");
         l.shared_down = demands.matrix(p + "moe/shared_down", {h, fs}, p + "moe/shared_product");
@@ -155,7 +166,6 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         if (c.shortcut_moe[i]) { demand_shortcut(l, p, true); }
     }
     // The embedded MTP head (converter: text/mtp/), when the artifact has it.
-    const bool has_mtp = c.mtp_depth > 0 && demands.has("text/mtp/eh_proj");
     ChonkIds mtp_ids;
     Id mtp_enorm = 0, mtp_hnorm = 0, mtp_eh = 0, mtp_final = 0;
     if (has_mtp) {
