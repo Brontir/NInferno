@@ -144,8 +144,8 @@ bool available() noexcept {
 
 bool supported(const Layer& l) noexcept {
     for (const Bank* b : {&l.gate_up, &l.down}) {
-        if (!is_ggml_block(b->format)) return false;
         const bool mxfp4 = b->format == QType::MXFP4 && b->layout == QuantLayout::BlockScaleK32E8M0;
+        if (!is_ggml_block(b->format) && !mxfp4) return false;
         if (!mxfp4 && b->layout != QuantLayout::GgmlPlanes &&
             b->layout != QuantLayout::GgmlBlocks && b->layout != QuantLayout::GgmlFrag) {
             return false;

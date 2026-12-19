@@ -165,7 +165,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         std::optional<QType> refused;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) { refused = w->qtype; }
+                // MXFP4 banks are read as ggml's block_mxfp4 rows (ggml_published_row).
+                const bool mxfp4 = w->qtype == QType::MXFP4;
+                if (slow_on_cpu(w->qtype) || (!is_ggml_block(w->qtype) && !mxfp4)) {
+                    refused = w->qtype;
+                }
             }
         }
         if (!ops::host_moe::available()) {
@@ -174,7 +178,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             const std::string name(format_facts(*refused).name);
             std::fprintf(stderr,
                          "expert cache | CPU experts off: a bank of %s (not a ggml block "
-                         "format, or an IQ format of 3 bits or fewer)\n",
+                         "format or MXFP4, or an IQ format of 3 bits or fewer)\n",
                          name.c_str());
         } else {
             cpu = true;
