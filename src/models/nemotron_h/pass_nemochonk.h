@@ -41,6 +41,14 @@ void shortcut_shared_add(DeviceArena& work, const Config& c, const ShortcutMoe& 
                                                 std::int32_t tokens);
 // The widest call whose routed half runs beside the mixer (wider: in order, before it).
 constexpr std::int32_t kShortcutOverlapRows = 64;
+// The experts a prefetch takes per token: the next MoE layer's top-16 of its router on the
+// streams one sublayer early cover 85 % of its real top-10 (oracle, 28 layers; top-10: 73 %).
+constexpr std::int32_t kPrefetchTopK = 16;
+// The prefetch's router scratch (the widest gate's linear workspace).
+[[nodiscard]] std::size_t nemochonk_prefetch_scratch_bytes(const Model& model, std::int32_t tokens);
+// Each token's k largest sigmoid(logit) + bias (the router's selection) into ids [T][k].
+void route_topk(const Tensor& logits, const Tensor& bias, std::int32_t k, int* ids,
+                cudaStream_t stream);
 // The activations and Op capacities NemoChonk's forward adds to Pass::workspace_bytes.
 [[nodiscard]] std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens);
 // The GDP layers' commit of a speculative verify (replay_fold): for every row with a positive

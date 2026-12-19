@@ -27,6 +27,7 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <stdexcept>
 
@@ -117,6 +118,71 @@ __global__ void __launch_bounds__(kWideThreads)
                 out_b[o] = __float2bfloat16(mb[j] * ib * __bfloat162float(w_b[i]));
             }
         }
+    }
+}
+
+// One block a token: the k largest sigmoid(logit) + bias, by repeated block argmax (ties to the
+// lower id; NaN as -inf), into ids [T][k].
+constexpr int kTopkThreads = 1024;
+
+__global__ void __launch_bounds__(kTopkThreads)
+    route_topk_kernel(const __nv_bfloat16* __restrict__ logits, int e,
+                      const float* __restrict__ bias, int k, int* __restrict__ ids) {
+    const int t   = blockIdx.x;
+    const int tid = threadIdx.x;
+    __shared__ float sv[kTopkThreads / 32];
+    __shared__ int si[kTopkThreads / 32];
+    float v[2];
+    for (int j = 0; j < 2; ++j) {
+        const int i = tid + j * kTopkThreads;
+        float x     = -INFINITY;
+        if (i < e) {
+            x = sigmoidf_(__bfloat162float(logits[static_cast<std::size_t>(t) * e + i])) + bias[i];
+            if (isnan(x)) x = -INFINITY;
+        }
+        v[j] = x;
+    }
+    for (int r = 0; r < k; ++r) {
+        float best = v[0];
+        int at     = tid;
+        if (v[1] > best) {
+            best = v[1];
+            at   = tid + kTopkThreads;
+        }
+        for (int o = 16; o > 0; o >>= 1) {
+            const float ob = __shfl_xor_sync(0xffffffffU, best, o);
+            const int oa   = __shfl_xor_sync(0xffffffffU, at, o);
+            if (ob > best || (ob == best && oa < at)) {
+                best = ob;
+                at   = oa;
+            }
+        }
+        if ((tid & 31) == 0) {
+            sv[tid >> 5] = best;
+            si[tid >> 5] = at;
+        }
+        __syncthreads();
+        if (tid < 32) {
+            best = sv[tid];
+            at   = si[tid];
+            for (int o = 16; o > 0; o >>= 1) {
+                const float ob = __shfl_xor_sync(0xffffffffU, best, o);
+                const int oa   = __shfl_xor_sync(0xffffffffU, at, o);
+                if (ob > best || (ob == best && oa < at)) {
+                    best = ob;
+                    at   = oa;
+                }
+            }
+            if (tid == 0) {
+                si[0]                                    = at;
+                ids[static_cast<std::size_t>(t) * k + r] = min(at, e - 1);
+            }
+        }
+        __syncthreads();
+        const int won = si[0];
+        if (won == tid) v[0] = -INFINITY;
+        if (won == tid + kTopkThreads) v[1] = -INFINITY;
+        __syncthreads();
     }
 }
 
@@ -284,6 +350,16 @@ void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
         cbf(embedded), h, static_cast<int>(streams.ne[1]), t, static_cast<float*>(streams.data));
 }
 
+void route_topk(const Tensor& logits, const Tensor& bias, std::int32_t k, int* ids,
+                cudaStream_t s) {
+    const int e = static_cast<int>(logits.ne[0]);
+    const int t = static_cast<int>(logits.ne[1]);
+    if (e > 2 * kTopkThreads || k < 1 || k > e) {
+        throw std::invalid_argument("route_topk: experts or k past the kernel's bounds");
+    }
+    route_topk_kernel<<<t, kTopkThreads, 0, s>>>(cbf(logits), e, cf(bias), k, ids);
+}
+
 void add_inplace(Tensor& x, const Tensor& y, cudaStream_t s) {
     const std::size_t n = static_cast<std::size_t>(x.numel());
     add_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), cbf(y), n);
@@ -334,7 +410,8 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
             op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
         }
     }
-    // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower).
+    // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
+    // the prefetch's buffers and scratch.
     std::size_t side = 0;
     if (tokens <= kShortcutOverlapRows) {
         for (const auto& layer : model.weights().layers) {
@@ -342,6 +419,10 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
                 side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
             }
         }
+        side += static_cast<std::size_t>(h * t) * 2 +
+                static_cast<std::size_t>(c.moe.experts) * static_cast<std::size_t>(t) * 2 +
+                static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int) +
+                nemochonk_prefetch_scratch_bytes(model, tokens) + 4 * 256;
     }
     return bytes + op + side;
 }
@@ -575,6 +656,17 @@ void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, cons
     shortcut_shared_add(work, c, m, shared_in, u, s, nullptr);
 }
 
+std::size_t nemochonk_prefetch_scratch_bytes(const Model& model, std::int32_t tokens) {
+    std::size_t op = 256;
+    for (const auto& layer : model.weights().layers) {
+        if (layer.shortcut) {
+            op =
+                std::max(op, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
+        }
+    }
+    return op + 256;
+}
+
 std::size_t shortcut_routed_bytes(const Config& c, const ShortcutMoe& m, std::int32_t tokens) {
     const auto t   = static_cast<std::size_t>(tokens);
     const auto lat = static_cast<std::size_t>(c.moe.latent);
@@ -609,6 +701,23 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     Model::SideBranch* const side = model.side_branch();
     const bool overlap            = side != nullptr && t <= kShortcutOverlapRows;
     const Tensor* pending_u       = &u;
+    // Expert prefetch (with the cache, beside the overlap): at each layer's start, the next MoE
+    // layer's routing predicted from the streams as they are (its read, router and top-16 on the
+    // prefetch stream) and its missing experts copied into its cache, joined before its routed
+    // half. The streams' next write waits for the prediction's read (pread).
+    const bool prefetch = overlap && model.expert_cache() != nullptr;
+    Tensor pf_in, pf_logits;
+    int* pf_ids = nullptr;
+    std::optional<DeviceArena> pf_work;
+    if (prefetch) {
+        pf_in     = work.alloc(DType::BF16, {h, t});
+        pf_logits = work.alloc(DType::BF16, {c.moe.experts, t});
+        pf_ids    = static_cast<int*>(
+            work.alloc_bytes(static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int)).data);
+        pf_work.emplace(work.alloc_bytes(nemochonk_prefetch_scratch_bytes(model, t)));
+    }
+    bool read_pending       = false; // a prediction's read of the streams not yet waited for
+    std::int32_t prefetched = -1;    // the layer whose prefetch the next routed half joins
     // Each block's write runs inside the next read (wide_step): `pending` is the port whose write
     // of `u` the next read applies first.
     const WidePort* pending = nullptr;
@@ -616,9 +725,40 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                           const Tensor* nb, Tensor* ob) {
         const WideRead a{&la, &na, &oa};
         const WideRead b{lb, nb, ob};
+        if (read_pending) {
+            side->pread.wait(s);
+            read_pending = false;
+        }
         wide_step(streams, pending, pending != nullptr ? pending_u : nullptr, c.wide.max_forget, a,
                   ob != nullptr ? &b : nullptr, c.rms_norm_eps, s);
         pending = nullptr;
+    };
+    // The next layer that runs after i (Moe entries are the shortcut layers' other halves).
+    const auto next_layer = [&](std::int32_t i) {
+        for (std::int32_t j = i + 1; j < c.layers; ++j) {
+            if (w.layers[j].kind != Block::Moe) return j;
+        }
+        return c.layers;
+    };
+    const auto issue_prefetch = [&](std::int32_t i) {
+        const std::int32_t j = next_layer(i);
+        if (!prefetch || j >= c.layers || !w.layers[j].shortcut) return;
+        const ShortcutMoe& sj = *w.layers[j].shortcut;
+        const cudaStream_t ps = side->prefetch.get();
+        side->pfork.record(s);
+        side->pfork.wait(ps);
+        const WideRead r{&sj.read, &sj.norm, &pf_in};
+        wide_step(streams, nullptr, nullptr, c.wide.max_forget, r, nullptr, c.rms_norm_eps, ps);
+        side->pread.record(ps);
+        read_pending = true;
+        {
+            auto ls = pf_work->scope();
+            ops::linear(pf_in, sj.gate.weight, pf_logits, sj.gate.policy, *pf_work, ps);
+        }
+        route_topk(pf_logits, sj.moe.selection_bias, kPrefetchTopK, pf_ids, ps);
+        ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * kPrefetchTopK, 0, ps);
+        side->pjoin.record(ps);
+        prefetched = j;
     };
     for (std::int32_t i = 0; i < c.layers; ++i) {
         const auto& layer = w.layers[i];
@@ -627,6 +767,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         try {
             if (layer.kind == Block::Mlp) {
                 read(layer.ffn_port.read, layer.ffn_norm, in, nullptr, nullptr, nullptr);
+                issue_prefetch(i);
                 Tensor mid = work.alloc(DType::BF16, {c.mlp_inter, t});
                 {
                     auto ls = work.scope();
@@ -654,6 +795,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                         work.alloc_bytes(shortcut_routed_bytes(c, *layer.shortcut, t)));
                     side->fork.record(s);
                     side->fork.wait(side->stream.get());
+                    if (prefetched == i) side->pjoin.wait(side->stream.get());
                     shortcut_routed(side_work, c, *layer.shortcut, routed_in, ur,
                                     side->stream.get(), false);
                     side->join.record(side->stream.get());
@@ -661,8 +803,12 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                     shortcut_routed(work, c, *layer.shortcut, routed_in, ur, s,
                                     state.records == nullptr);
                 }
+                // The next MoE layer's prefetch, after this layer's routed half has joined the
+                // previous one (pjoin is re-recorded).
+                issue_prefetch(i);
             } else {
                 read(layer.mixer_port.read, layer.norm, in, nullptr, nullptr, nullptr);
+                issue_prefetch(i);
             }
             if (layer.kind == Block::Gdp) {
                 gdp_block(work, c, layer, in, state, u, device);

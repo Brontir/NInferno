@@ -135,6 +135,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     staging_                 = DeviceBuffer(staged * largest);
     stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
     stage_plan_              = DeviceBuffer(65536);
+    prefetch_plan_           = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
@@ -243,6 +244,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
         l.weights->stage_plan      = stage_plan_.p;
+        l.weights->prefetch_plan   = prefetch_plan_.p;
         l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
         if (l.remote) {
             l.weights->fetch_box    = fetch_->device_box();

@@ -196,6 +196,9 @@ struct MoeWeights {
     /// Prestaging (optional, with staging and the device cache; #1578): the trunk's shared state,
     /// the next MoE layer (null: none) and this layer's bank (its trunk index % 2).
     MoePrestage* prestage           = nullptr;
+    /// A prefetch's plan scratch (moe_prefetch; kStagePlanBytes, its own: a prefetch runs beside
+    /// another layer's call, whose plan is `stage_plan`).
+    void* prefetch_plan             = nullptr;
     const MoeWeights* prestage_next = nullptr;
     int prestage_bank               = 0;
     /// A file-resident layer (#1574; with staging): its banks stay in the artifact's file, its
@@ -208,6 +211,15 @@ struct MoeWeights {
     const std::uint8_t* fetch_bounce = nullptr;
     unsigned* fetch_state            = nullptr;
 };
+
+/// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
+/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
+/// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
+/// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
+/// least 16: the link's rate beside the other stream's work). False, nothing launched, where
+/// the layer has no device cache or its banks stay in the file.
+bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
+                  int assignments, int ctas, cudaStream_t stream);
 
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
 /// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per

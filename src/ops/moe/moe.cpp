@@ -2235,6 +2235,42 @@ std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down, std
     return total;
 }
 
+bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, int assignments,
+                  int ctas, cudaStream_t stream) {
+    if (w.gate_up_experts == nullptr || w.device_cache == nullptr || w.prefetch_plan == nullptr ||
+        w.fetch_box != nullptr || w.device_cache->slots <= 0 || assignments <= 0) {
+        return false;
+    }
+    const detail::moe::Geometry g = detail::moe::validate(w, config);
+    detail::moe::StageArgs s;
+    std::array<std::size_t, 6> at{};
+    s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
+    const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
+    const auto dp = moe_expert_plane_bytes(w.down, g.experts);
+    for (std::size_t q = 0; q < 6; ++q) {
+        const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
+        if (b % 16 != 0) return false;
+        s.at[q]     = at[q];
+        s.chunks[q] = static_cast<std::int64_t>(b / 16);
+        s.chunks_per_expert += s.chunks[q];
+    }
+    if (g.experts > detail::moe::kStageMaxExperts ||
+        assignments > w.device_cache->admit_assignments) {
+        return false;
+    }
+    s.ids         = ids;
+    s.assignments = assignments;
+    s.experts     = g.experts;
+    s.tables[0]   = w.gate_up_experts;
+    s.tables[1]   = w.down_experts;
+    s.arena_begin = w.held_begin;
+    s.arena_end   = w.held_end;
+    s.cache       = *w.device_cache;
+    s.plan        = w.prefetch_plan;
+    detail::moe::launch_prefetch(s, ctas > 0 ? ctas : std::max(16, device_class().sms / 4), stream);
+    return true;
+}
+
 LinearPolicy moe_policy(LinearPolicy gate_up, LinearPolicy down) {
     if (!allows_a8(gate_up) || !allows_a8(down)) { return LinearPolicy::A16Only; }
     return allows_a4(gate_up) || allows_a4(down) ? LinearPolicy::AllowA4 : LinearPolicy::AllowA8;

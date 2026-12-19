@@ -109,6 +109,7 @@ private:
     DeviceBuffer clock_ints_, clock_bytes_;
     std::vector<ops::MoeDeviceCache> dev_caches_;
     DeviceBuffer stage_plan_;                  // ops::MoeWeights::stage_plan
+    DeviceBuffer prefetch_plan_;               // ops::MoeWeights::prefetch_plan
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats
     unsigned long long* stats_host_ = nullptr; // its pinned copy, sent with each snapshot
     DeviceBuffer staging_, call_tables_;       // the misses' staging (ops::MoeWeights::staging)

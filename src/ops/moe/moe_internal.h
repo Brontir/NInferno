@@ -765,6 +765,11 @@ struct StageArgs {
     unsigned* fetch_state = nullptr; // [0] the call counter, [1] this call's sequence or 0
 };
 
+// A prefetch (MoeWeights::prefetch_plan): the plan admits the misses of args.ids into the device
+// cache (no staging, no call tables, no CPU, no counters) and the copy kernel, `ctas` CTAs, fills
+// the slots.
+void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream);
+
 // Copies every expert of `args`' layer that its device cache does not hold into args.staging's
 // slots (at most args.staging_slots), writing args.prestage_slot_of (expert -> slot or -1, as a
 // writable pointer) and the copy plan, on `stream` with `ctas` copy CTAs (a few: the stream runs
