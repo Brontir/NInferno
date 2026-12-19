@@ -24,9 +24,13 @@ std::optional<std::string> routed_expert_layer(std::string_view binding) {
     const auto experts = binding.find("/experts/");
     if (experts == std::string_view::npos) { return std::nullopt; }
     const auto layers = binding.rfind("layers/", experts);
-    if (layers == std::string_view::npos || (layers != 0 && binding[layers - 1] != '/')) {
+    if (layers == std::string_view::npos) {
+        // A single-layer MTP component names no layer index ("mtp/moe/experts/7/up", Mistral 5's
+        // embedded MTP head, #1608): the component is the layer.
+        if (binding.starts_with("mtp/")) { return std::string("mtp"); }
         return std::nullopt;
     }
+    if (layers != 0 && binding[layers - 1] != '/') { return std::nullopt; }
     std::size_t end = layers + 7;
     while (end < binding.size() && binding[end] >= '0' && binding[end] <= '9') { ++end; }
     if (end == layers + 7 || end > experts || binding[end] != '/') { return std::nullopt; }
