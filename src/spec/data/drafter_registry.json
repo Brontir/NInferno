@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 374,
-  "published": "2026-12-17",
+  "version": 376,
+  "published": "2026-12-19",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -9652,6 +9652,132 @@
         }
       ],
       "evidence": "RTX 5090 (gb202) and RTX 4090 (ad102) 2026-09-28: the NemotronH MTP head (bartowski's mtp-*.gguf, converted by nemotron_h_mtp_published) drafting for the nemotron_h engine through a separate drafter artifact. mtp:2 on both GPUs: on the RTX 4090 K=2 is the fastest at C=1 (329.1 tok/s, K=3 327.8, K=4/5 lose); on the RTX 5090 K=3 decodes 1.5 % faster at C=1 (405.8 against 399.8, 0.25 % slower in an earlier run) but loses at C=4 (735.1 against 742.2 aggregate), so the choice stays K=2 (acceptance 66.2 %, 2.32 tokens per round). The Q4_0 head accepts about what the Q8_0 head does (RTX 4090, K=2: 67.8 % against 68.7 %) and runs 2 % faster (329.1 against 323.0 tok/s) at half the memory (0.77 against 1.46 GB), so the Q4_0 file is the one fetched. The watchdog floor is left at the default: on the earlier, 53-layer RTX 5090 target (below) a floor measured at C=1 (1.81 tokens per round) tripped requests at 58-66 % acceptance that then rode speculative batches as plain rows (C=2 516 against 585 tok/s). The gb202 target is unsloth's UD-Q4_K_XL converted with the trunk mapper that leaves out the MTP block the GGUF folds into block_count (nemotron_h_moe/2; before it the target had a 53rd, attention layer after the trunk, and a target of 53 layers now takes no drafter): 52 layers whose kinds equal the HF config's layers_block_type; greedy under --activations exact against llama.cpp on the same GGUF, 4 raw prompts x 64 tokens: two identical, two diverging at near-ties (prompt 2 at token 34: llama.cpp ' sky' over ' sun' by 0.090 nats, ninferno ' sun' over ' sky' by 0.11-0.14; prompt 3 at token 9: '9' / '6' within 0.0005 nats in llama.cpp, which picks either by device, 0.07-0.12 in ninferno); bartowski's Q4_0 on the RTX 4090 diverges from llama.cpp at near-ties as well (prompts 0, 1, 3 at gaps of 0.018-0.030 nats in llama.cpp; ninferno's top two there are the same pair, 0.23-0.25, 0.01-0.07 and 0.02-0.05 nats apart). Both repositories match by repository; the entry's geometry is the HF config's (52 layers). ninferno-serve with the table, C=1/2/4/8 aggregate tok/s (plain / --spec-load none / table): RTX 5090 UD-Q4_K_XL 312/401/402, 437/596/582, 640/737/758, 785/913/918; RTX 4090 Q4_0 239/330/326, 363/491/481, 537/644/637, 659/777/772"
+    },
+    {
+      "id": "nemochonk-nano-95b-a7b",
+      "engine": "nemotron_h",
+      "match": {
+        "repos": [
+          "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+        ],
+        "lineage": [
+          "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+        ],
+        "vocab_fingerprint": "v1:ee7e1126d91c47aa",
+        "geometry": {
+          "hidden_size": 3072,
+          "num_hidden_layers": 72,
+          "vocab_size": 262144
+        }
+      },
+      "drafters": [
+        {
+          "name": "mtp",
+          "kind": "mtp",
+          "component": "mtp"
+        }
+      ],
+      "profiles": [
+        {
+          "applies_to": [
+            "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+          ],
+          "quant": "nemochonk_q6",
+          "default": {
+            "acceptance": 0.7118147170917619,
+            "config": "mtp:1",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.553818980615655,
+            "plain_tok_s": 178.57195644865874,
+            "speedup": 1.1017889271646482,
+            "tok_s": 196.74860431725998,
+            "tokens_per_round": 1.711814717091762
+          },
+          "gpu": "NVIDIA GeForce RTX 5090",
+          "gpu_class": "gb202",
+          "measured_on": "mistralai/NemoChonk-Nano-95B-A7B-Preview converted by nemochonk_q6 (the default), --expert-offload auto, NVIDIA GeForce RTX 5090 on a PCIe 5 x16 host, context 4096, built-in corpus",
+          "measured_at": "2026-12-19",
+          "non_thinking": {
+            "acceptance": 0.7161552346570397,
+            "config": "mtp:1",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5561032938024961,
+            "plain_tok_s": 178.55859403788642,
+            "speedup": 1.1003315670137794,
+            "tok_s": 196.47365758148484,
+            "tokens_per_round": 1.7161552346570397
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.7118147170917619,
+              "config": "mtp:1",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.553818980615655,
+              "plain_tok_s": 178.57195644865874,
+              "speedup": 1.1017889271646482,
+              "tok_s": 196.74860431725998,
+              "tokens_per_round": 1.711814717091762
+            },
+            "non_thinking": {
+              "acceptance": 0.7161552346570397,
+              "config": "mtp:1",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5561032938024961,
+              "plain_tok_s": 178.55859403788642,
+              "speedup": 1.1003315670137794,
+              "tok_s": 196.47365758148484,
+              "tokens_per_round": 1.7161552346570397
+            },
+            "thinking": {
+              "acceptance": 0.703765690376569,
+              "config": "mtp:1",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5103519779762116,
+              "plain_tok_s": 178.82622278466533,
+              "speedup": 1.1302749263775815,
+              "tok_s": 202.1227957923186,
+              "tokens_per_round": 1.703765690376569
+            }
+          },
+          "source": "spec-tune 2026-12-19T05:07:27Z (ninferno-spec-1, 361 s)",
+          "thinking": {
+            "acceptance": 0.703765690376569,
+            "config": "mtp:1",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5103519779762116,
+            "plain_tok_s": 178.82622278466533,
+            "speedup": 1.1302749263775815,
+            "tok_s": 202.1227957923186,
+            "tokens_per_round": 1.703765690376569
+          },
+          "mem": ">=24gib",
+          "revision": "264a19292c0a"
+        },
+        {
+          "gpu_class": "*",
+          "applies_to": [],
+          "measured_on": "fallback for unmeasured GPUs: plain. Measured where MTP loses: RTX 5070 Ti (16 GiB, nemochonk_q8 with --expert-offload auto: MTP slower than plain), RTX 5090 on a PCIe 4 x16 host (nemochonk_q6: mtp:1 x1.03, below spec-tune's 3 % bar). The draft's verify rows route experts that miss the cache, so where most experts live on the host a draft costs more than it gains.",
+          "measured_at": "2026-12-19",
+          "source": "spec-tune 2026-12-19 (RTX 5090 PCIe 4 host), serve A/B (RTX 5070 Ti), #1608",
+          "default": {
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0
+          },
+          "non_thinking": {
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0
+          },
+          "thinking": {
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0
+          },
+          "revision": "196a2eb7a140"
+        }
+      ],
+      "evidence": "2026-12-19 (#1608): the checkpoint's own MTP head (the converter's \"mtp\" component, one shortcut-MoE layer) drafting for the nemotron_h engine with the routed experts offloaded (--expert-offload auto). Each drafted token's verify row routes 10 more experts, so the gain falls with the expert misses: the host link and the cache's share of the experts. RTX 5090 (32 GiB) on a PCIe 5 x16 host, nemochonk_q6: mtp:1 x1.11-1.13 over plain (198-202 against 178 tok/s), mtp:2 the same within noise (x1.11 default, mtp:1 on thinking), mtp:3 x1.03; the profile takes mtp:1 (spec-tune's shallowest within 2 %). The same card on a PCIe 4 x16 host: mtp:1 x1.03 (q6), mtp:2 0.95 (q8): mtp:1 is the depth that gains on both. RTX 5070 Ti (16 GiB, most experts on the host): MTP slower than plain; GPUs nobody measured run plain."
     }
   ],
   "pairs": [
