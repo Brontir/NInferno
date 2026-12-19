@@ -6,6 +6,8 @@
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstdio>
 #include <numeric>
 #include <cmath>
 #include <functional>
@@ -914,6 +916,22 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             kExpertOffloadSlack + kExpertOffloadSlackLane * std::max(1U, options.max_concurrency);
         if (needed && probe.free_after_weights > *needed + slack) {
             cache = std::min(probe.free_after_weights - *needed - slack, routed);
+        }
+        // LAB (#1608): NINFERNO_LAB_WORKSPACE_DUMP prints the auto cache's probe.
+        if (std::getenv("NINFERNO_LAB_WORKSPACE_DUMP") != nullptr) {
+            std::fprintf(stderr,
+                         "lab offload probe | chunk %u target %u | free after weights %.3f GiB | "
+                         "needed %.3f GiB | slack %.3f | cache %.3f GiB\n",
+                         options.prefill_chunk, target, probe.free_after_weights / 1073741824.0,
+                         needed ? *needed / 1073741824.0 : -1.0, slack / 1073741824.0,
+                         cache / 1073741824.0);
+            for (const auto& r : probe.ladder) {
+                if (r.rung.max_context >= target / 2 && r.rung.max_context <= target * 3) {
+                    std::fprintf(stderr, "lab probe rung | chunk %u ctx %u needed %.3f GiB%s\n",
+                                 r.rung.prefill_chunk, r.rung.max_context,
+                                 r.needed / 1073741824.0, r.rung.survival ? " survival" : "");
+                }
+            }
         }
     }
     model.weight_bytes = rest + cache + staging;
