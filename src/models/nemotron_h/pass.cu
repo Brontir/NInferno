@@ -226,6 +226,13 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                     cudaMemcpy(idx.data(), selected.data, idx.size() * 4, cudaMemcpyDeviceToHost));
                 CUDA_CHECK(cudaMemcpy(cnt.data(), selected_count.data, cnt.size() * 4,
                                       cudaMemcpyDeviceToHost));
+                // Only calls whose last column sees more than 4 x top_k keys (the warm-up's and
+                // the first chunks' sets are nearly all their keys).
+                const int last_keys =
+                    cnt[t - 1] > 0 ? idx[std::ptrdiff_t(t - 1) * top_k + cnt[t - 1] - 1] + 1 : 0;
+                const bool report = last_keys > 4 * top_k;
+                if (!report) { --lab_calls; }
+                if (report)
                 // The last column's set: how it spreads over its keys (degenerate if it is the
                 // first top_k positions, as all-equal scores would make it).
                 {
@@ -244,6 +251,7 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                                  n ? set[n - 1] : -1, below_top, recent);
                 }
                 for (const int g : {4, 8, 16, 32}) {
+                    if (!report) { break; }
                     double unions = 0, groups = 0, full = 0;
                     std::vector<std::int32_t> all;
                     for (int c0 = 0; c0 + g <= t; c0 += g) {
