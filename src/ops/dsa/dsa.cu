@@ -22,9 +22,11 @@ namespace {
 constexpr int kDim            = kDsaIndexDim;
 constexpr int kSelectThreads  = 1024;
 constexpr int kAttnDim        = 256;
-constexpr int kAttnThreads    = 256;
-constexpr int kAttnMaxHeads   = 16; // static shared memory: 16 heads x 256 FP32 queries
-constexpr int kAttnTile       = 32; // keys a tile
+constexpr int kAttnThreads    = 128;           // four warps: a quarter of the keys, then of D
+constexpr int kAttnMaxHeads   = 16;            // the query heads: one m16 tile
+constexpr int kAttnTile       = 32;            // keys a tile
+constexpr int kAttnStride     = kAttnDim + 8;  // BF16 a staged row: 132 words, conflict-free
+constexpr int kAttnPStride    = kAttnTile + 8; // BF16 a row of P: 20 words, conflict-free
 constexpr std::size_t kBudget = std::size_t{128} << 20; // the scores a tile of columns holds
 
 [[noreturn]] void fail(const char* op, const std::string& what) {
@@ -402,21 +404,24 @@ __device__ __forceinline__ uint4 load_row8(const void* plane, const float* scale
     }
 }
 
-// A part of one column a block (grid (splits, T)), every query head: the part's tiles of
-// kAttnTile selected keys (keys and values staged as BF16), online softmax in FP32. One part: the
-// output; more: each part's max, sum and unnormalised output into `partial` ([T, splits] records of
-// heads x (2 + D) floats), merged by combine_kernel.
+// A part of one column a block (grid (splits, T)), four warps, the column's query heads as one
+// m16 tile (rows past `heads` zero): per tile of kAttnTile selected keys (keys and values staged
+// as BF16), warp w scores keys 8w..8w+7 on tensor cores (m16n8k16 BF16, FP32 sums), a warp per
+// four heads runs the online softmax in FP32, and warp w adds P x V (P rounded to BF16) for
+// dimensions 64w..64w+63. One part: the output; more: each part's max, sum and unnormalised
+// output into `partial` ([T, splits] records of heads x (2 + D) floats), merged by combine_kernel.
 template <bool Fp8>
 __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const void* k, const void* v,
     const float* k_scale, const float* v_scale, const std::int32_t* indices,
     const std::int32_t* counts, int top_k, float scale, __nv_bfloat16* out, float* partial) {
-    __shared__ __align__(16) __nv_bfloat16 sq[kAttnMaxHeads][kAttnDim + 8];
-    __shared__ __align__(16) __nv_bfloat16 sk[kAttnTile][kAttnDim + 8];
-    __shared__ __align__(16) __nv_bfloat16 sv[kAttnTile][kAttnDim + 8];
-    __shared__ float sp[kAttnMaxHeads][kAttnTile];
+    __shared__ __align__(16) __nv_bfloat16 sk[kAttnTile * kAttnStride];
+    __shared__ __align__(16) __nv_bfloat16 sv[kAttnTile * kAttnStride];
+    __shared__ __align__(16) __nv_bfloat16 sp[kAttnMaxHeads * kAttnPStride];
+    __shared__ float ss[kAttnMaxHeads][kAttnTile + 1];
     __shared__ float sm[kAttnMaxHeads], sl[kAttnMaxHeads], salpha[kAttnMaxHeads];
     const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int g = lane >> 2, t4 = lane & 3;
     const int splits = gridDim.x, part = blockIdx.x;
     const int b     = t / width;
     const int count = counts[t];
@@ -426,19 +431,34 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     const int n             = min(count, begin + per);
     const int binding       = gemma4_kv_binding(a, b);
     const std::int32_t* set = indices + static_cast<std::int64_t>(t) * top_k;
-    for (int i = tid; i < heads * kAttnDim; i += kAttnThreads) {
-        sq[i / kAttnDim][i % kAttnDim] = q[(static_cast<std::int64_t>(t) * heads) * kAttnDim + i];
+    // The queries' A fragments for the 16 steps of K = 256, held for every tile.
+    const __nv_bfloat16* qt = q + static_cast<std::int64_t>(t) * heads * kAttnDim;
+    const auto qword        = [&](int h, int d) {
+        return h < heads ? *reinterpret_cast<const unsigned*>(qt + h * kAttnDim + d) : 0U;
+    };
+    unsigned qa[kAttnDim / 16][4];
+#pragma unroll
+    for (int s = 0; s < kAttnDim / 16; ++s) {
+        const int d = s * 16 + 2 * t4;
+        qa[s][0]    = qword(g, d);
+        qa[s][1]    = qword(g + 8, d);
+        qa[s][2]    = qword(g, d + 8);
+        qa[s][3]    = qword(g + 8, d + 8);
+    }
+    for (int i = tid; i < kAttnMaxHeads * kAttnPStride; i += kAttnThreads) {
+        sp[i] = __float2bfloat16(0.0F); // the rows past `heads` stay zero
     }
     if (tid < kAttnMaxHeads) {
-        sm[tid] = -INFINITY;
-        sl[tid] = 0.0F;
+        sm[tid]     = -INFINITY;
+        sl[tid]     = 0.0F;
+        salpha[tid] = 1.0F;
     }
-    float acc[kAttnMaxHeads];
+    float acc[8][4];
 #pragma unroll
-    for (int h = 0; h < kAttnMaxHeads; ++h) acc[h] = 0.0F;
-    __syncthreads();
+    for (int i = 0; i < 8; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.0F;
     for (int base = begin; base < n; base += kAttnTile) {
         const int tile = min(kAttnTile, n - base);
+        __syncthreads(); // the previous tile's keys, values and P are read
         // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
         for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
             uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
@@ -447,31 +467,37 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
                 kp          = load_row8<Fp8>(k, k_scale, a, binding, p, lane);
                 vp          = load_row8<Fp8>(v, v_scale, a, binding, p, lane);
             }
-            *reinterpret_cast<uint4*>(&sk[r][lane * 8]) = kp;
-            *reinterpret_cast<uint4*>(&sv[r][lane * 8]) = vp;
+            *reinterpret_cast<uint4*>(sk + r * kAttnStride + lane * 8) = kp;
+            *reinterpret_cast<uint4*>(sv + r * kAttnStride + lane * 8) = vp;
         }
         __syncthreads();
-        // Logits: heads x tile dot products, a warp each (lanes over D).
-        for (int pair = warp; pair < heads * kAttnTile; pair += kAttnThreads / 32) {
-            const int h = pair / kAttnTile, r = pair % kAttnTile;
-            float dot = 0.0F;
-            for (int d = lane; d < kAttnDim; d += 32) {
-                dot = fmaf(__bfloat162float(sq[h][d]), __bfloat162float(sk[r][d]), dot);
+        // Logits of keys 8w..8w+7 for the 16 heads.
+        {
+            float c0 = 0.0F, c1 = 0.0F, c2 = 0.0F, c3 = 0.0F;
+            const __nv_bfloat16* kr = sk + (warp * 8 + g) * kAttnStride + 2 * t4;
+#pragma unroll
+            for (int s = 0; s < kAttnDim / 16; ++s) {
+                const unsigned b0 = *reinterpret_cast<const unsigned*>(kr + s * 16);
+                const unsigned b1 = *reinterpret_cast<const unsigned*>(kr + s * 16 + 8);
+                mma_bf16(c0, c1, c2, c3, qa[s][0], qa[s][1], qa[s][2], qa[s][3], b0, b1);
             }
-            dot = warp_sum(dot);
-            if (lane == 0) sp[h][r] = r < tile ? dot * scale : -INFINITY;
+            const int key      = warp * 8 + 2 * t4;
+            ss[g][key]         = c0;
+            ss[g][key + 1]     = c1;
+            ss[g + 8][key]     = c2;
+            ss[g + 8][key + 1] = c3;
         }
         __syncthreads();
-        // Online softmax a head at a time (a warp a head).
+        // Online softmax a head at a time (a warp a head, a lane a key).
         for (int h = warp; h < heads; h += kAttnThreads / 32) {
-            float x  = lane < kAttnTile ? sp[h][lane] : -INFINITY;
-            float mx = x;
+            const float x = lane < tile ? ss[h][lane] * scale : -INFINITY;
+            float mx      = x;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFFU, mx, o));
-            const float m_new = fmaxf(sm[h], mx);
-            const float p     = lane < tile ? __expf(x - m_new) : 0.0F;
-            const float sum   = warp_sum(p);
-            if (lane < kAttnTile) sp[h][lane] = p;
+            const float m_new           = fmaxf(sm[h], mx);
+            const float p               = lane < tile ? __expf(x - m_new) : 0.0F;
+            const float sum             = warp_sum(p);
+            sp[h * kAttnPStride + lane] = __float2bfloat16(p);
             if (lane == 0) {
                 const float alpha = __expf(sm[h] - m_new);
                 salpha[h]         = alpha;
@@ -480,43 +506,58 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
             }
         }
         __syncthreads();
-        // Values: thread tid owns dimension tid of every head.
-        float vals[kAttnTile];
+        // P x V for dimensions 64w..64w+63 (eight n-tiles, two steps of K = 32 keys).
+        const float alpha0 = salpha[g], alpha1 = salpha[g + 8];
 #pragma unroll
-        for (int r = 0; r < kAttnTile; ++r) vals[r] = __bfloat162float(sv[r][tid]);
+        for (int i = 0; i < 8; ++i) {
+            acc[i][0] *= alpha0;
+            acc[i][1] *= alpha0;
+            acc[i][2] *= alpha1;
+            acc[i][3] *= alpha1;
+        }
 #pragma unroll
-        for (int h = 0; h < kAttnMaxHeads; ++h) {
-            if (h < heads) {
-                float x = acc[h] * salpha[h];
+        for (int s = 0; s < kAttnTile / 16; ++s) {
+            const __nv_bfloat16* pr = sp + g * kAttnPStride + s * 16 + 2 * t4;
+            const unsigned a0       = *reinterpret_cast<const unsigned*>(pr);
+            const unsigned a1       = *reinterpret_cast<const unsigned*>(pr + 8 * kAttnPStride);
+            const unsigned a2       = *reinterpret_cast<const unsigned*>(pr + 8);
+            const unsigned a3       = *reinterpret_cast<const unsigned*>(pr + 8 * kAttnPStride + 8);
+            const unsigned row      = static_cast<unsigned>(
+                __cvta_generic_to_shared(sv + (s * 16 + (lane & 15)) * kAttnStride + warp * 64));
 #pragma unroll
-                for (int r = 0; r < kAttnTile; ++r) x = fmaf(sp[h][r], vals[r], x);
-                acc[h] = x;
+            for (int i = 0; i < 8; ++i) {
+                unsigned b0 = 0, b1 = 0;
+                ldmatrix_x2_t(b0, b1, row + i * 8 * sizeof(__nv_bfloat16));
+                mma_bf16(acc[i][0], acc[i][1], acc[i][2], acc[i][3], a0, a1, a2, a3, b0, b1);
             }
         }
-        __syncthreads();
     }
-    if (splits == 1) {
+    __syncthreads(); // sm and sl final (also for a part with no keys)
+    float* rec = splits == 1 ? nullptr
+                             : partial + (static_cast<std::int64_t>(t) * splits + part) * heads *
+                                             (2 + kAttnDim);
 #pragma unroll
-        for (int h = 0; h < kAttnMaxHeads; ++h) {
-            if (h < heads) {
-                const float y = n > 0 ? acc[h] / sl[h] : 0.0F;
-                out[(static_cast<std::int64_t>(t) * heads + h) * kAttnDim + tid] =
-                    __float2bfloat16(y);
+    for (int half = 0; half < 2; ++half) {
+        const int h = g + half * 8;
+        if (h >= heads) continue;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const int d   = warp * 64 + i * 8 + 2 * t4 + j;
+                const float y = acc[i][half * 2 + j];
+                if (splits == 1) {
+                    out[(static_cast<std::int64_t>(t) * heads + h) * kAttnDim + d] =
+                        __float2bfloat16(n > 0 ? y / sl[h] : 0.0F);
+                } else {
+                    rec[h * (2 + kAttnDim) + 2 + d] = y;
+                }
             }
         }
-        return;
     }
-    float* rec = partial + (static_cast<std::int64_t>(t) * splits + part) * heads * (2 + kAttnDim);
-#pragma unroll
-    for (int h = 0; h < kAttnMaxHeads; ++h) {
-        if (h < heads) {
-            float* r = rec + h * (2 + kAttnDim);
-            if (tid == 0) {
-                r[0] = sm[h]; // -inf for an empty part
-                r[1] = sl[h];
-            }
-            r[2 + tid] = acc[h];
-        }
+    if (splits > 1 && tid < heads) {
+        rec[tid * (2 + kAttnDim)]     = sm[tid]; // -inf for an empty part
+        rec[tid * (2 + kAttnDim) + 1] = sl[tid];
     }
 }
 
