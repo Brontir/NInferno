@@ -769,13 +769,8 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     // of two buffers), its router, top-16 and copies on the prefetch stream, joined before its
     // routed half. A buffer is read again only after the router two prefetches back has read it
     // (the prefetch stream never holds this stream back on its copies).
-    // LAB (#1608): NINFERNO_LAB_PREFETCH_K, the experts a token prefetches (0: none).
-    static const std::int32_t prefetch_k = [] {
-        const char* v = std::getenv("NINFERNO_LAB_PREFETCH_K");
-        return v != nullptr ? std::atoi(v) : kPrefetchDefaultK;
-    }();
-    const bool prefetch =
-        overlap && model.expert_cache() != nullptr && prefetch_k > 0 && prefetch_k <= kPrefetchTopK;
+    constexpr std::int32_t prefetch_k = kPrefetchDefaultK;
+    const bool prefetch               = overlap && model.expert_cache() != nullptr;
     Tensor pf_in[2], pf_logits;
     int* pf_ids = nullptr;
     std::optional<DeviceArena> pf_work;
@@ -811,39 +806,21 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         const std::int32_t j = next_layer(i);
         if (!prefetch || j >= c.layers || !w.layers[j].shortcut) return;
         const ShortcutMoe& sj = *w.layers[j].shortcut;
-        // LAB (#1608): NINFERNO_LAB_PREFETCH_SERIAL=1 runs the prefetch on the main stream.
-        static const bool serial = [] {
-            const char* v = std::getenv("NINFERNO_LAB_PREFETCH_SERIAL");
-            return v != nullptr && v[0] == '1';
-        }();
-        const cudaStream_t ps = serial ? s : side->prefetch.get();
+        const cudaStream_t ps = side->prefetch.get();
         const int b           = issued % 2;
         if (issued >= 2) side->pgate[b].wait(s); // the router two prefetches back has read it
         const WideRead r{&sj.read, &sj.norm, &pf_in[b]};
         wide_step(streams, nullptr, nullptr, c.wide.max_forget, r, nullptr, c.rms_norm_eps, s);
         side->pfork.record(s);
         side->pfork.wait(ps);
-        // LAB (#1608): NINFERNO_LAB_PREFETCH_STAGE stops the prediction after its read (1), its
-        // router GEMV (2) or its top-k (3); unset: all of it.
-        static const int stage = [] {
-            const char* v = std::getenv("NINFERNO_LAB_PREFETCH_STAGE");
-            return v != nullptr ? std::atoi(v) : 4;
-        }();
-        if (stage >= 2) {
+        {
             auto ls = pf_work->scope();
             ops::linear(pf_in[b], sj.gate.weight, pf_logits, sj.gate.policy, *pf_work, ps);
         }
         side->pgate[b].record(ps);
         ++issued;
-        if (stage >= 3) route_topk(pf_logits, sj.moe.selection_bias, prefetch_k, pf_ids, ps);
-        // LAB (#1608): NINFERNO_LAB_PREFETCH_ADMIT=0 predicts but admits nothing.
-        static const bool admit = [] {
-            const char* v = std::getenv("NINFERNO_LAB_PREFETCH_ADMIT");
-            return v == nullptr || v[0] != '0';
-        }();
-        if (admit && stage >= 4) {
-            ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps);
-        }
+        route_topk(pf_logits, sj.moe.selection_bias, prefetch_k, pf_ids, ps);
+        ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps);
         side->pjoin.record(ps);
         prefetched = j;
     };
