@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Replay three independent exhaustive sweeps. Use only pass three to score decisions.
+
+The input contains the actual evidence selection and the frozen native ranking
+per call. Optional --host ARCH=PATH factors in the current native build instead.
+A missing measured candidate, duplicate case or incomplete sweep is an error.
+"""
+import argparse
+from collections import defaultdict
+import gzip
+import json
+import math
+from pathlib import Path
+import statistics
+import subprocess
+
+from route_race import decide, finalists
+
+
+def evaluate(case, order):
+    times = case["times_us"]
+    if not order or len(set(order)) != len(order) or not set(order) <= times.keys():
+        raise ValueError(f"unmeasured or duplicate schedule for {case['query']}")
+    if any(len(v) != 3 or not all(math.isfinite(x) and x > 0 for x in v) for v in times.values()):
+        raise ValueError("expected three positive independent measurements per candidate")
+    top = order[:6]
+    screen = {r: times[r][0] for r in top}
+    again = finalists(top, screen)
+    confirmed = {r: times[r][1] for r in again[::-1]}
+    winner, _ = decide(top, screen, confirmed)
+    held = {r: t[2] for r, t in times.items()}
+    return dict(best=min(held.values()), evidence=held[case["stock"]], relative=held[top[0]],
+                race=held[winner], top6_bound=min(held[r] for r in top))
+
+
+def summary(rows, policy):
+    gaps = sorted(100 * (r[policy] / r["best"] - 1) for r in rows)
+    total = sum(r[policy] for r in rows)
+    return dict(cases=len(rows), exact=sum(x <= 1e-8 for x in gaps),
+                within_3pct=sum(x <= 3.0000001 for x in gaps),
+                mean_pct=statistics.mean(gaps), p95_pct=gaps[math.ceil(.95 * len(gaps)) - 1],
+                worst_pct=max(gaps), total_pct=100 * (total / sum(r["best"] for r in rows) - 1),
+                faster=sum(r[policy] < r["evidence"] for r in rows),
+                slower=sum(r[policy] > r["evidence"] for r in rows))
+
+
+def native(host, rows):
+    queries = "".join(json.dumps(dict(r["query"], relative=True)) + "\n" for r in rows)
+    result = subprocess.run([host, "route-analyzer", "--execution", "--launch", "graph"],
+                            text=True, input=queries, check=True, capture_output=True)
+    for line in result.stdout.splitlines():
+        answer = json.loads(line)
+        order = answer["shortlist"]
+        # Above T16 and on extrapolated boards only the diagnostic list is ranked.
+        if not order or (answer["authority"] == "relative" and order[0] != answer["executed"]):
+            raise ValueError(f"ranker abstained or was demoted: {line[:200]}")
+        yield order
+
+
+def replay(path, hosts):
+    groups, batches = defaultdict(list), defaultdict(list)
+    seen = set()
+    changed = 0
+    with gzip.open(path, "rt", encoding="utf-8") as file:
+        for line in file:
+            case = json.loads(line)
+            identity = json.dumps(case["query"], sort_keys=True)
+            if identity in seen:
+                raise ValueError(f"duplicate query {identity}")
+            seen.add(identity)
+            batches[case["arch"]].append(case)
+    if not batches:
+        raise ValueError("empty replay")
+    for arch, cases in batches.items():
+        for start in range(0, len(cases), 128):
+            batch = cases[start:start + 128]
+            orders = native(hosts[arch], batch) if hosts else (r["order"] for r in batch)
+            for case, order in zip(batch, orders, strict=True):
+                changed += order != case["order"]
+                row = evaluate(case, order)
+                novel = case["group"] in ("extra", "large")
+                for group in ("all", "unseen_shapes" if novel else "model_shapes", case["board"]):
+                    groups[group].append(row)
+    policies = ("evidence", "relative", "race", "top6_bound")
+    return dict(changed_lists=changed, groups={
+        group: {name: summary(rows, name) for name in policies} for group, rows in groups.items()})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("races", type=Path)
+    parser.add_argument("--host", action="append", default=[], metavar="ARCH=PATH")
+    args = parser.parse_args()
+    hosts = {int(s): Path(name).resolve() for s, name in (item.split("=", 1) for item in args.host)}
+    print(json.dumps(replay(args.races, hosts), indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

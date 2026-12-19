@@ -37,11 +37,11 @@ namespace ninferno::product {
     return file_content_label(registry, "--drafter-registry");
 }
 
-// --route-dir DIR: "sha256:<hex>" over the files the engine reads from it (ops::route_dir_files:
+// --route-dir DIR: "sha256:<hex>" over the ordinary route files (ops::route_dir_files:
 // the per-GPU-class tables and tuner/dense_tune.json, symlinks followed) in byte order of their
 // paths relative to DIR, each as "<relative path>\0<hex SHA-256 of its bytes>\n". Two directories
-// with the same tables carry one label wherever they are; a file the engine never reads changes
-// nothing.
+// with the same tables carry one label wherever they are. When selected, the shortlist is
+// fingerprinted separately from the bytes parsed at startup.
 [[nodiscard]] inline std::string route_dir_label(const std::filesystem::path& dir) {
     std::string manifest;
     for (const auto& file : ops::route_dir_files(dir)) {

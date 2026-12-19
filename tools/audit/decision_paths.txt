@@ -9,6 +9,8 @@
 # directories. A pattern that matches no file today is allowed (a planned location).
 src/ops/generic/generic_select_internal.h
 src/ops/generic/generic_cost.cpp
+src/ops/generic/relative_*
+src/ops/generic/shortlist.*
 src/ops/generic/route_cost_constants.h
 src/ops/generic/route_query.*
 src/ops/generic/route_table.h

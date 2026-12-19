@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Verify that the offline fit and CMake bind the same kernel and host inputs."""
+
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/bench"))
+from relative_fit_digest import (RULES, fit_menu, kernel_digest, measurement_identity,
+                                 selected_inputs)
+
+MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
+GENERIC = "src/ops/generic"
+CMAKE = None
+
+
+class RelativeFitDigestTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+
+    def test_native_exporter_identity_and_stale_fit(self):
+        digest = "d" * 64
+        reply = dict(fit_arch=89, fit_source_sha256=digest, fit_kernel_sha256="b" * 64,
+                     fit_candidates=["a", "b"],
+                     shortlist=[])
+        self.assertEqual(fit_menu(reply, 89, digest, "b" * 64), {"a", "b"})
+        for bad in [{}, dict(reply, fit_source_sha256="e" * 64), dict(reply, fit_arch=86),
+                    dict(reply, fit_kernel_sha256="e" * 64),
+                    dict(reply, fit_candidates=["a", "a"]), dict(reply, fit_candidates="ab")]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                fit_menu(bad, 89, digest, "b" * 64)
+
+    def test_training_rows_cannot_inherit_the_current_exporter_identity(self):
+        for arch in (None, True, 86.0, "86", -1):
+            with self.subTest(arch=arch), self.assertRaisesRegex(ValueError, "architecture"):
+                measurement_identity(dict(arch=arch, fit_kernel_sha256="b" * 64))
+        for value in (None, 42, "a" * 63, "g" * 64):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "measurement"):
+                measurement_identity(dict(arch=86, fit_kernel_sha256=value))
+        self.assertEqual(measurement_identity(dict(arch=86, fit_kernel_sha256="d" * 64)), "d" * 64)
+        with self.assertRaisesRegex(ValueError, "measurement"):
+            measurement_identity(dict(arch=86))
+
+    def cmake_digest(self, root, *, check=True):
+        self.assertIsNotNone(CMAKE)
+        script = self.temp / "digest.cmake"
+        script.write_text(
+            "cmake_minimum_required(VERSION 3.28)\n"
+            f'include("{MODULE.as_posix()}")\n'
+            'ninferno_relative_fit_digest("${REPO}" digest)\n'
+            'message("${digest}")\n',
+            encoding="utf-8",
+        )
+        return subprocess.run(
+            [CMAKE, f"-DREPO={root.as_posix()}", "-P", str(script)],
+            text=True, capture_output=True, check=check,
+        )
+
+    def assert_same_digest(self, root):
+        digest = kernel_digest(root)
+        self.assertEqual(self.cmake_digest(root).stderr.strip(), digest)
+        return digest
+
+    def make_tree(self, name, line_end):
+        root = self.temp / name
+        files = {
+            RULES: f"# input rules\n{GENERIC}/*.h\n{GENERIC}/common/schedule.h\n",
+            f"{GENERIC}/common/schedule.h": "constexpr int kRows = 16;\n",
+            f"{GENERIC}/common/SHADOW.H": "ignored\n",
+            f"{GENERIC}/relative_model.inc": 'const char *digest = "old";\n',
+        }
+        for path, content in files.items():
+            path = root / path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content.encode().replace(b"\n", line_end))
+        return root
+
+    def test_checked_in_inputs(self):
+        paths = selected_inputs(ROOT)
+        for path in (RULES, f"{GENERIC}/generic_gemm_launch.cuh", f"{GENERIC}/generic_r8.cu",
+                     f"{GENERIC}/ggml_mmq/ggml_vec.cu", "src/ops/common/mma.cuh",
+                     "src/core/pdl.cuh", f"{GENERIC}/rmma_geometry.h",
+                     "third_party/ggml-quants/src/ggml-cuda/mmq.cuh"):
+            self.assertIn(path, paths)
+        # Shared headers and unrelated families changed in #1609. The host checks
+        # the active build's dense snapshot and probes, not the whole source tree.
+        for path in ("src/core/device.h", "src/core/data/gpu_facts.json", "include/ninferno/types.h",
+                     "include/ninferno/ops/moe.h", "src/ops/moe/moe_internal.h",
+                     "src/ops/moe/moe_plan.cpp", f"{GENERIC}/relative_model.inc",
+                     f"{GENERIC}/relative_score.cpp", f"{GENERIC}/data/kernel_facts/sm_86.txt"):
+            self.assertNotIn(path, paths)
+        self.assertEqual(paths, sorted(set(paths)))
+        self.assert_same_digest(ROOT)
+
+    def test_portable_and_tracks_source_changes(self):
+        lf = self.make_tree("tree one", b"\n")
+        crlf = self.make_tree("tree two", b"\r\n")
+        baseline = self.assert_same_digest(lf)
+        self.assertEqual(self.assert_same_digest(crlf), baseline)
+        (crlf / GENERIC / "relative_model.inc").write_bytes(b"updated fit")
+        self.assertEqual(self.assert_same_digest(crlf), baseline)
+        path = crlf / GENERIC / "common/schedule.h"
+        path.write_bytes(b"constexpr int kRows = 32;\n")
+        changed = self.assert_same_digest(crlf)
+        self.assertNotEqual(changed, baseline)
+        path.with_name("second.h").write_bytes(b"constexpr int kColumns = 64;\n")
+        self.assertNotEqual(self.assert_same_digest(crlf), changed)
+
+    def test_rejects_generated_or_missing_input(self):
+        root = self.make_tree("tree", b"\n")
+        for path, message in (
+            ("relative_model.inc", "Invalid relative-fit input"),
+            ("missing.h", "Missing relative-fit input"),
+        ):
+            with self.subTest(path=path):
+                (root / RULES).write_bytes(f"{GENERIC}/{path}\n".encode())
+                with self.assertRaisesRegex(ValueError, message):
+                    kernel_digest(root)
+                result = self.cmake_digest(root, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cmake", default=shutil.which("cmake"))
+    args, unittest_args = parser.parse_known_args()
+    if not args.cmake:
+        parser.error("cmake executable required")
+    CMAKE = args.cmake
+    unittest.main(argv=[sys.argv[0], *unittest_args])

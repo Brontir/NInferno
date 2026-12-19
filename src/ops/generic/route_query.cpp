@@ -1,6 +1,9 @@
 #include "ops/generic/route_query.h"
+#include "ops/generic/shortlist.h"
 
+#include "core/sha256.h"
 #include "core/weight_view.h"
+#include "ops/common/route_probe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
@@ -93,6 +96,40 @@ CallLayout engine_call(std::int32_t n, std::int32_t k, std::int32_t tokens, Epil
 
 } // namespace
 
+std::string relative_probe_digest() {
+    // A fixed anonymous board avoids looking up a particular card or inheriting
+    // a caller's device, dimensions, clocks, pins or route policy.
+    constexpr int cc = NINFERNO_BUILD_ARCH;
+    const auto d =
+        board_class(BoardClassSpec{.major        = cc / 10,
+                                   .minor        = cc % 10,
+                                   .sms          = 64,
+                                   .global_bytes = 24ULL << 30,
+                                   .driver = BoardDriverView{32U << 20, 2000000, 10000000, 256}});
+    const ScopedDeviceClass device(d);
+    const ops::ScopedInvariantRoutes invariant(false);
+    const ops::ScopedPrefillRoutes prefill(false);
+    const ops::ScopedRoundLanes lanes(1);
+    const RouteProbe probe(0);
+    std::string bytes;
+    const auto sample = [&](QType q, LinearPolicy policy, Epilogue ep, int n, int k, int t) {
+        DescribedWeight w;
+        describe_weight(w, q, ep, n, k, 0);
+        append_relative_probe(bytes, d, Problem{q, policy, n, k, ep}, w.weight, t);
+    };
+    constexpr auto a8  = LinearPolicy::AllowA8;
+    constexpr auto a16 = LinearPolicy::A16Only;
+    sample(QType::BF16, a16, Epilogue::Store, 4096, 4096, 1);
+    sample(QType::Q8_G32_FP16, a8, Epilogue::Store, 8192, 256, 4);
+    sample(QType::GGML_Q3_K, a8, Epilogue::AddResidual, 5120, 6144, 4);
+    sample(QType::GGML_Q4_K, a16, Epilogue::Store, 248320, 5120, 4);
+    sample(QType::GGML_Q4_K, a8, Epilogue::SwiGlu, 2048, 4096, 1);
+    sample(QType::GGML_Q5_K, a8, Epilogue::Store, 4032, 3072, 8);
+    sample(QType::GGML_Q6_K, a8, Epilogue::Store, 4096, 6144, 12);
+    sample(QType::GGML_IQ4_XS, a8, Epilogue::SwiGlu, 4096, 2048, 24);
+    return sha256_hex(bytes);
+}
+
 std::optional<RouteAnswer> route_answer_query(const DeviceClass& device, QType qtype,
                                               LinearPolicy policy, Epilogue epilogue,
                                               std::int32_t n, std::int32_t k, std::int32_t tokens,
@@ -161,12 +198,85 @@ resolved_route_query(const DeviceClass& device, QType qtype, LinearPolicy policy
     if (!supports(described.weight)) return std::nullopt;
     const Problem problem{qtype, policy, n, k, epilogue};
     // As run() hands it on: a call without workspace takes A16 where its family needs some.
-    const Route asked = workspace_free_route(select_route(problem, described.weight, tokens, prefill),
-                                             problem, described.weight, tokens, prefill,
-                                             workspace_free.has_value());
-    return resolve_route(
-        asked, described.weight,
-        engine_call(n, k, tokens, epilogue, workspace_free, x_aligned16, ldx, segments));
+    const auto call =
+        engine_call(n, k, tokens, epilogue, workspace_free, x_aligned16, ldx, segments);
+    const Route asked = workspace_free_route(
+        select_launch_answer(problem, described.weight, prefill, call).route, problem,
+        described.weight, tokens, prefill, workspace_free.has_value());
+    return resolve_route(asked, described.weight, call);
+}
+
+namespace {
+
+// Ranking and offline training must agree on the caller's arena and the actual R8 variant.
+template <class Candidate>
+std::vector<Candidate> checked_candidates(
+    const DeviceClass& device, const Problem& p, int tokens,
+    std::optional<std::size_t> workspace_free, int lanes, bool prefill, int parent_rows,
+    std::vector<Candidate> (*enumerate)(const Ask&, const Problem&, const Weight&), auto route_of) {
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 || tokens > 32 || prefill ||
+        (parent_rows != 0 && parent_rows < call_weight_rows(p)))
+        return {};
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    const auto& w   = described.weight;
+    auto candidates = enumerate(resolve_ask(tokens, prefill), p, w);
+    if (candidates.empty()) return candidates;
+    const auto call     = engine_call(p.n, p.k, tokens, p.epilogue, workspace_free, true, 0, 1);
+    const auto capacity = workspace_capacity_bytes(p, &w, tokens, tokens);
+    std::erase_if(candidates, [&](const Candidate& candidate) {
+        const auto r = route_of(candidate);
+        if (!(workspace_free_route(r, p, w, tokens, prefill, workspace_free.has_value()) == r))
+            return true;
+        const auto run = resolve_route(r, w, call);
+        if (run.reason != Demotion::None || !(run.executed == r)) return true;
+        // A short arena can switch R8 from pre-quantized planes to CTA quantization
+        // without changing its schedule name. Its score then describes another launch.
+        if (run.r8_prequantized != r8_prequantized_takes(r, p.qtype, p.k, tokens, capacity))
+            return true;
+        return executed_workspace_bytes(r, run.r8_prequantized, p.k, p.n, p.epilogue, tokens) >
+               workspace_free.value_or(0);
+    });
+    return candidates;
+}
+
+} // namespace
+
+std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& device,
+                                                         const Problem& p, int tokens,
+                                                         std::optional<std::size_t> workspace_free,
+                                                         int lanes, bool prefill, int parent_rows) {
+    return checked_candidates(device, p, tokens, workspace_free, lanes, prefill, parent_rows,
+                              relative_candidates,
+                              [](const RelativeCandidate& c) { return c.route; });
+}
+
+std::vector<Route> relative_fit_candidates_query(const DeviceClass& device, const Problem& p,
+                                                 int tokens,
+                                                 std::optional<std::size_t> workspace_free,
+                                                 int lanes, bool prefill, int parent_rows) {
+    return checked_candidates(device, p, tokens, workspace_free, lanes, prefill, parent_rows,
+                              relative_fit_candidates, [](Route r) { return r; });
+}
+
+std::vector<Route> shortlist_candidates_query(const DeviceClass& device, const Problem& p,
+                                              int tokens, std::optional<std::size_t> workspace_free,
+                                              int lanes, bool prefill, int parent_rows) {
+    constexpr int max_dim = 1 << 24;
+    if (p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || (tokens != 1 && tokens != 4) ||
+        prefill || (parent_rows != 0 && parent_rows != call_weight_rows(p)))
+        return {};
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    auto ask   = resolve_ask(tokens, prefill);
+    ask.policy = RoutePolicy::Shortlist;
+    return shortlist_candidates(ask, p, described.weight, device, workspace_free);
 }
 
 namespace {
@@ -273,9 +383,9 @@ std::optional<RouteDescription> describe_call(const DeviceClass& device, QType q
     describe_weight(described, qtype, epilogue, n, k, parent_rows);
     if (!supports(described.weight)) return std::nullopt;
     const Problem problem{qtype, policy, n, k, epilogue};
-    const RouteAnswer answer =
-        workspace_free_answer(select_answer(problem, described.weight, tokens, prefill), problem,
-                              described.weight, tokens, prefill, workspace_free.has_value());
+    const RouteAnswer answer = workspace_free_answer(
+        select_launch_answer(problem, described.weight, tokens, prefill, workspace_free), problem,
+        described.weight, tokens, prefill, workspace_free.has_value());
     const Route asked            = answer.route;
     const ResolvedRoute resolved = resolve_route(
         asked, described.weight, engine_call(n, k, tokens, epilogue, workspace_free, true, 0, 1));

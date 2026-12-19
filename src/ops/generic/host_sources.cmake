@@ -49,6 +49,15 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/generic_gates.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/relative_selector.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/shortlist.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tile_work.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/execution_analysis.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/execution_forecast.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/residency_cost.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/execution_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_fp8_block.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_workspace.cpp"
@@ -70,6 +79,12 @@ ninferno_internal_includes(ninferno_ops_host_objects)
 target_include_directories(ninferno_ops_host_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ninferno_ops_host_objects PRIVATE NINFERNO_HOST_ONLY)
 target_link_libraries(ninferno_ops_host_objects PRIVATE ninferno_core_host ninferno::json)
+# Invalidate the optional relative fit if its training inputs change.
+include("${CMAKE_CURRENT_LIST_DIR}/relative_fit_digest.cmake")
+ninferno_relative_fit_digest("${PROJECT_SOURCE_DIR}" relative_digest CONFIGURE_DEPENDS)
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp" APPEND PROPERTY
+  COMPILE_DEFINITIONS "NINFERNO_RELATIVE_KERNEL_SHA256=\"${relative_digest}\"")
+
 add_library(ninferno_ops_host STATIC $<TARGET_OBJECTS:ninferno_ops_host_objects>)
 target_link_libraries(ninferno_ops_host PUBLIC ninferno_core_host)
 
@@ -92,6 +107,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                       "${CMAKE_CURRENT_LIST_DIR}/w4a8_unit.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/price_tool.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/execution_analysis.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/execution_forecast.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/residency_cost.cpp"
     TARGET_DIRECTORY ninferno_ops_host_objects
     APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
 endif()

@@ -1,3 +1,4 @@
+#include "ops/generic/shortlist.h"
 #include "ops/generic/route_authorities.h"
 
 #include "core/device_class.h"
@@ -7,6 +8,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
@@ -152,6 +154,18 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
 std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
+    // The opt-in ranking answers only covered speed calls. Otherwise the ordinary analyzer,
+    // tables, dense tuner and rules retain their precedence under the evidence policy.
+    if (ask.policy == RoutePolicy::Shortlist) {
+        if (const auto r = shortlist_route(ask, problem, weight))
+            return measured_here(*r, "shortlist");
+    }
+    if (ask.policy == RoutePolicy::Relative) {
+        if (const auto r = relative_route(ask, problem, weight)) {
+            return RouteAnswer{
+                *r, Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
+        }
+    }
     const std::vector<Route> ranked = route_analyzer::device_routes(problem, ask.tokens);
     const auto r                    = analyzer_walk(ranked, ask, problem, weight);
     if (!r) return std::nullopt;
@@ -657,12 +671,23 @@ RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& we
     return under_policy(std::move(answer), asked, demoted ? &*demoted : nullptr);
 }
 
+// A gated pair has no isolated projection price. Its admission also reads the dense
+// tuner's shared cache, whose key has no policy or shortlist identity. Keep both that
+// decision and the widths written to the cache independent of isolated overrides.
+static Ask without_isolated_overrides(Ask ask) {
+    if (ask.policy == RoutePolicy::Relative || ask.policy == RoutePolicy::Shortlist) {
+        ask.policy = RoutePolicy::Evidence;
+    }
+    return ask;
+}
+
 // A round of several sequences (mmq_verify_rule reads any lane count but 1 as one).
 constexpr int kSeveralLanes = 2;
 
 bool answered_before_tuner(const Problem& problem, const Weight& weight, std::int32_t tokens,
                            bool prefill, Route ranked) {
-    const Ask asked = nvfp4_promoted(ask_below_profiles(tokens, prefill), problem, weight);
+    const Ask asked = nvfp4_promoted(
+        without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
     // The analyzer's list answers in the select list, ahead of the tuner's entry: its widths are
     // not timed.
     if (analyzer_entry(asked, problem, weight)) return true;
@@ -693,15 +718,72 @@ RouteAnswer ranker_answer(const Ask& ask, const Problem& problem, const Weight& 
     return heuristic_answer(asked, problem, weight);
 }
 
-RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
-                          bool prefill) {
-    const Ask ask = resolve_ask(tokens, prefill);
+static RouteAnswer select_for_ask(const Ask& ask, const Problem& problem, const Weight& weight) {
     for (const NamedAuthority& a : kSelectAuthorities) {
         if (auto answer = a.answer(ask, problem, weight)) {
             return under_policy(std::move(*answer), ask, nullptr);
         }
     }
     return auto_answer(ask, problem, weight);
+}
+
+RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                          bool prefill) {
+    return select_for_ask(resolve_ask(tokens, prefill), problem, weight);
+}
+
+Route select_gated_pair_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                              bool prefill) {
+    const Ask ask = without_isolated_overrides(resolve_ask(tokens, prefill));
+    return select_for_ask(ask, problem, weight).route;
+}
+
+static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
+                                  std::optional<std::size_t> workspace_free) {
+    return {.ldx            = problem.k,
+            .tokens         = tokens,
+            .rows           = problem.n,
+            .epilogue       = problem.epilogue,
+            .workspace_free = workspace_free};
+}
+
+RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
+                                 const CallLayout& call) {
+    auto ask    = resolve_ask(call.tokens, prefill);
+    auto answer = select_for_ask(ask, problem, weight);
+    if (answer.evidence.source != "shortlist" && answer.evidence.source != "relative") {
+        return answer;
+    }
+
+    const auto r = answer.route;
+    if (workspace_free_route(r, problem, weight, call.tokens, prefill,
+                             call.workspace_free.has_value()) == r) {
+        const auto actual = resolve_route(r, weight, call);
+        if (actual.reason == Demotion::None && actual.executed == r) {
+            // R8's in-CTA and prequantized forms share a schedule name. Compare to the
+            // preparation that the opt-in authorities priced with the ordinary arena.
+            const auto capacity =
+                workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
+            const auto priced =
+                resolve_route(r, weight, ordinary_layout(problem, call.tokens, capacity));
+            if (actual.r8_prequantized == priced.r8_prequantized &&
+                actual.group_sums == priced.group_sums) {
+                return answer;
+            }
+        }
+    }
+
+    const auto policy      = ask.policy;
+    ask.policy             = RoutePolicy::Evidence;
+    answer                 = select_for_ask(ask, problem, weight);
+    answer.evidence.policy = policy;
+    return answer;
+}
+
+RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                                 bool prefill, std::optional<std::size_t> workspace_free) {
+    return select_launch_answer(problem, weight, prefill,
+                                ordinary_layout(problem, tokens, workspace_free));
 }
 
 Route select_route(const Problem& problem, const Weight& weight, std::int32_t tokens,

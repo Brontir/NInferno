@@ -42,6 +42,9 @@ jobs:
         arch: ["120a", "89", "75", "70"]
     steps:
       - uses: actions/checkout@v4
+      - name: Replay the independent field measurements on CPU
+        if: matrix.arch == '120a'
+        run: python3 -B tools/bench/shortlist/test_replay.py
       - name: System packages
         run: |
           sudo apt-get update -q
@@ -84,16 +87,20 @@ jobs:
           ccache -s
       - name: Run them (no GPU on this machine)
         run: |
-          # The tree's host suite is exactly the twenty decision/audit tests: a registration dropped,
+          # The tree's host suite is exactly the forty decision/audit tests: a registration dropped,
           # renamed or added (made conditional, say) shows here instead of passing unseen.
           names='selector_golden_host decision_properties_host route_policy generic_routes_host choice gate_atlas
                  route_cost_constants fitted_holdouts route_rules rmma_geometry device_identity
                  format_facts format_rules arch_requires machine_facts board_registry
-                 gpu_catalog route_analyzer_host rowprobe_ceilings dram_latency_facts'
+                 gpu_catalog route_analyzer_host rowprobe_ceilings dram_latency_facts
+                 analysis_device resolved_cost execution_analysis tile_work residency_cost execution_tool
+                 relative_selector relative_fit_digest shortlist shortlist_prepare shortlist_driver
+                 shortlist_rank shortlist_qualify shortlist_measure shortlist_measure_identity route_race
+                 execution_profile check_execution_prices execution_trace fit_execution_transfer'
           expected=$(for n in $names; do echo "ninferno_${n}_test"; done | sort)
           found=$(ctest --test-dir build-decisions -N | sed -n 's/^ *Test *#[0-9]*: //p' | sort)
           host=$(ctest --test-dir build-decisions -N -L host | sed -n 's/^ *Test *#[0-9]*: //p' | sort)
           [ "$found" = "$expected" ] && [ "$host" = "$expected" ] || {
-            echo "expected the twenty decision/audit tests, all labeled host; registered:"; echo "$found"
+            echo "expected the forty decision/audit tests, all labeled host; registered:"; echo "$found"
             echo "labeled host:"; echo "$host"; exit 1; }
           ctest --preset decisions --no-tests=error

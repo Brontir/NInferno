@@ -1,0 +1,231 @@
+{
+  "minimum_correct": 8,
+  "screen": [
+    {
+      "prompt": "Выведи только код заказа без пояснений. Клиент 714, заказ ZK-914, склад 39.",
+      "accepted": [
+        "ZK-914"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Turn “data center” into a two-word uppercase label. Output only the label.",
+      "accepted": [
+        "DATA CENTER"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "В наличии 18 деталей. Отправили 7 и получили 3. Ответь только числом.",
+      "accepted": [
+        "14"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Return the last component of the path /logs/cache/run.txt. No explanation.",
+      "accepted": [
+        "run.txt"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Сколько минут между 09:40 и 10:15 одного дня? Выведи только число.",
+      "accepted": [
+        "35"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Sort these three integers in ascending order, separated by commas without spaces. Output nothing else. 17, 4, 9.",
+      "accepted": [
+        "4,9,17"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Запиши дату 9 марта 2025 года в формате ГГГГ-ММ-ДД. Только дату.",
+      "accepted": [
+        "2025-03-09"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Return the lowercase domain only from user@example.org.",
+      "accepted": [
+        "example.org"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Из списка красный, синий, зелёный выбери цвет неба в ясный день. Одно слово в нижнем регистре.",
+      "accepted": [
+        "синий"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Return the three letters before the hyphen in LTN-593. No other text.",
+      "accepted": [
+        "LTN"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "В строке «альфа бета гамма» напечатай второе слово без кавычек.",
+      "accepted": [
+        "бета"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Compute 16 multiplied by 7. Respond with only the integer.",
+      "accepted": [
+        "112"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Соедини строки «сев» и «ер». Верни одно слово без кавычек.",
+      "accepted": [
+        "север"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Return the uppercase country code from region=EU, country=AT, currency=EUR. Only the code.",
+      "accepted": [
+        "AT"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Если значение равно 23, а порог равен 20, выведи 1 при превышении порога и 0 в остальных случаях. Только цифра.",
+      "accepted": [
+        "1"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "From the sequence red,blue,green, return the value immediately after blue. Output only the value.",
+      "accepted": [
+        "green"
+      ],
+      "max_tokens": 80
+    }
+  ],
+  "confirm": [
+    {
+      "prompt": "Выпиши только номер счёта из записи «отдел А3, счёт TX-270, дата 12 мая».",
+      "accepted": [
+        "TX-270"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Convert “BLUE SKY” to lowercase. Return only the result.",
+      "accepted": [
+        "blue sky"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "На полке 31 книга. Убрали 12, вернули 5. Ответь только целым числом.",
+      "accepted": [
+        "24"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Return just the file extension without a dot from the file records.backup.csv.",
+      "accepted": [
+        "csv"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Встреча начинается в 14:25 и длится 50 минут. Ответь в формате ЧЧ:ММ.",
+      "accepted": [
+        "15:15"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Sort 5,22,10 in descending order. Return the numbers separated by semicolons with no spaces.",
+      "accepted": [
+        "22;10;5"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Запиши дату 17 ноября 2024 года как ДД.ММ.ГГГГ. Только дату.",
+      "accepted": [
+        "17.11.2024"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Extract the account name before the at sign in robot@example.com. Return only that string.",
+      "accepted": [
+        "robot"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Какой месяц следует за апрелем? В ответе только название месяца строчными буквами.",
+      "accepted": [
+        "май"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "From ABC_7829 return the four digits after the underscore. Only digits.",
+      "accepted": [
+        "7829"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "В строке «лес озеро река» напечатай последнее слово без кавычек.",
+      "accepted": [
+        "река"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Compute 144 divided by 12. Reply with the integer alone.",
+      "accepted": [
+        "12"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Соедини «пол» и «день». Только одно слово без кавычек.",
+      "accepted": [
+        "полдень"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Return the currency code only from this record. country=HU currency=HUF status=open.",
+      "accepted": [
+        "HUF"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "Ответь словом да или нет без знаков препинания. Верно ли, что 8 больше 13?",
+      "accepted": [
+        "нет"
+      ],
+      "max_tokens": 80
+    },
+    {
+      "prompt": "In the list cat, dog, fox, return the word immediately before dog, with no other text.",
+      "accepted": [
+        "cat"
+      ],
+      "max_tokens": 80
+    }
+  ]
+}

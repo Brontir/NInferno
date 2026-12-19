@@ -29,6 +29,7 @@ public:
     void capture(cudaStream_t stream, const std::function<void()>& body);
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
+
     // The kernel nodes the captured graph holds (0 before a capture): the kernels a replay
     // launches, each paying the generation's launch time (spec/round_cost.h LaunchFacts).
     [[nodiscard]] std::uint32_t kernel_nodes() const noexcept { return kernel_nodes_; }
@@ -36,6 +37,7 @@ public:
 private:
     friend class DecodeGraphExecutable;
     cudaGraph_t graph_          = nullptr;
+    std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;
 };
 
@@ -63,8 +65,13 @@ public:
 
 private:
     cudaGraphExec_t exec_       = nullptr;
+    std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0; // the installed definition's
 };
+
+// Only while a recorded graph body is being captured. Zero elsewhere, including
+// untraced runs. Lab diagnostics can associate host records with actual replays.
+[[nodiscard]] std::uint64_t recording_graph_id() noexcept;
 
 // The kernel nodes every DecodeGraphExecutable::launch of this process has replayed so far (each
 // launch adds its graph's kernel_nodes): a measurement's delta counts the kernels its decode

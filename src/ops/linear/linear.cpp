@@ -5,6 +5,7 @@
 
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/route_pins.h"
 #include "ops/generic/route_table.h"
 #include "ops/linear/linear_registry.h"
@@ -88,7 +89,8 @@ bool linear_shape_registered(QType qtype, std::int32_t n, std::int32_t k) {
     return false;
 }
 
-bool side_by_side_admits(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
+bool side_by_side_admits(const Tensor& x, const Weight& weight, LinearPolicy policy,
+                         std::size_t workspace_free) {
     namespace generic = detail::generic;
     // The gain is the joined launch (generic Call::join_previous, a programmatic dependent
     // launch): without PDL the slices run one after another and the segmented call only adds its
@@ -99,18 +101,16 @@ bool side_by_side_admits(const Weight& weight, LinearPolicy policy, std::int32_t
     }
     const generic::Problem problem{weight.qtype, policy, weight.n, weight.k,
                                    generic::Epilogue::Store};
-    const generic::Route selected =
-        generic::select_route(problem, weight, tokens, prefill_routes_active());
-    // What the launch runs and whether it joins (#309): run_route's own resolution and overlap
-    // rule, so the admission and the launch cannot disagree. x is the pass's contiguous
-    // activation, and the projection sizes its workspace for the slices it joins.
-    const generic::CallLayout layout{.x_aligned16    = true,
-                                     .ldx            = weight.k,
+    const auto tokens = x.ne[1];
+    // Use the launch's selection guard, resolution and overlap rules for the segmented call.
+    const generic::CallLayout layout{.x_aligned16    = aligned_to(x.data, 16),
+                                     .x_aligned8     = aligned_to(x.data, 8),
+                                     .ldx            = x.ne[0],
                                      .tokens         = tokens,
                                      .rows           = weight.n,
-                                     .segments       = 1,
-                                     .epilogue       = generic::Epilogue::Store,
-                                     .workspace_free = std::numeric_limits<std::size_t>::max()};
+                                     .workspace_free = workspace_free};
+    const auto selected =
+        generic::select_launch_answer(problem, weight, prefill_routes_active(), layout).route;
     const generic::ResolvedRoute resolved = generic::resolve_route(selected, weight, layout);
     if (!generic::launch_overlap(resolved, generic::Epilogue::Store, tokens, true, false, true)
              .joins()) {

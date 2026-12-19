@@ -27,6 +27,8 @@
 #include "ninferno/ops/route_table.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/types.h"
+#include "ops/generic/shortlist.h"
+#include "ops/generic/relative_score.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/route_options.h"
 #include "ops/route_pins.h"
@@ -185,6 +187,9 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
                                     : "none");
     // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
     // off), so that `ninferno-serve --plan` reads the record the start reads.
+    if (probe.maintainer.route_policy == RoutePolicy::Shortlist) {
+        line("sources.shortlist", ops::detail::generic::shortlist_source());
+    }
     add("sources", ops::detail::generic::dense_tune_file_sources());
     return text;
 }
@@ -651,6 +656,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     validate_engine_options(options);
     const auto start    = Clock::now();
     ops::clear_route_pin_ledger(); // this model's calls only (ops/route_pins.h)
+    std::optional<ops::detail::generic::ShortlistCoverage> coverage;
+    if (options.maintainer.route_policy == RoutePolicy::Shortlist) coverage.emplace();
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
     if (!loaded.execution || !loaded.make_frontend) {
@@ -1774,7 +1781,23 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     }
     // --route-policy legacy (#614: evidence is the release's, F2) is a test setting: printed with
     // the pins.
-    if (options.maintainer.route_policy != RoutePolicy::Evidence) {
+    if (coverage) {
+        summary.route_pins.emplace_back(
+            "--route-policy shortlist: " + std::to_string(coverage->applied()) + " of " +
+            std::to_string(coverage->total()) +
+            " table rows applied during startup (including graph capture), evidence elsewhere");
+    } else if (options.maintainer.route_policy == RoutePolicy::Relative) {
+        const auto status = ops::detail::generic::relative_fit_status();
+        if (status == "active") {
+            summary.route_pins.emplace_back(
+                "--route-policy relative: rank covered decode and verify kernels by relative cost");
+        } else {
+            const auto shapes = ops::detail::generic::seen_problems().size();
+            summary.route_pins.emplace_back(
+                "--route-policy relative: model " + std::string(status) + ", inactive (0 of " +
+                std::to_string(shapes) + " observed projection shapes ranked), using evidence");
+        }
+    } else if (options.maintainer.route_policy != RoutePolicy::Evidence) {
         summary.route_pins.push_back(
             std::string("--route-policy ") + route_policy_name(options.maintainer.route_policy) +
             ": route-table entries measured on another board (borrowed, transferred) keep their "

@@ -165,6 +165,9 @@ NOT_DECIDING = {
     "src/core/sys.cpp", "src/core/sys.h", "src/core/tensor.cpp", "src/core/tensor.h",
     "src/core/tune_timer.cu", "src/core/tune_timer.h", "src/core/units.h",
     "src/core/weight_view.cpp", "src/core/weight_view.h",
+    # generic_gemm.cpp records capture IDs for the offline replay audit. The graph runner
+    # and its NVTX ranges observe launches and do not supply a selector input.
+    "src/core/decode_graph.cpp", "src/core/decode_graph.h", "src/core/nvtx.h",
     "src/core/cuda_stream.h",  # the cudaStream_t handle type for host-only builds (#675)
     # the plan's prefill route query (#613 PR-9): it asks route_query for the configuration
     # choice's prefill estimate, product side; the selector goldens do not link it

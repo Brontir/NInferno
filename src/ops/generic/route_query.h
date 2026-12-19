@@ -19,6 +19,7 @@
 #include "core/device_class.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/relative_selector.h"
 #include "ops/generic/route_authorities.h"
 
 #include <cstdint>
@@ -87,6 +88,26 @@ resolved_route_query(const DeviceClass& device, QType qtype, LinearPolicy policy
                      std::optional<std::size_t> workspace_free, bool prefill = false,
                      std::int32_t parent_rows = 0, bool x_aligned16 = true, int ldx = 0,
                      int segments = 1);
+
+// The relative authority's order for the same described call, under the caller's policy.
+// Only schedules whose scored launch survives the supplied workspace are reported. This
+// diagnostic does not reselect the execution when the selected route is demoted.
+[[nodiscard]] std::vector<RelativeCandidate>
+relative_candidates_query(const DeviceClass& device, const Problem& problem, int tokens,
+                          std::optional<std::size_t> workspace_free, int lanes, bool prefill,
+                          int parent_rows);
+
+// The same physical checks with feature eligibility in place of scores, for offline training.
+[[nodiscard]] std::vector<Route>
+relative_fit_candidates_query(const DeviceClass& device, const Problem& problem, int tokens,
+                              std::optional<std::size_t> workspace_free, int lanes, bool prefill,
+                              int parent_rows);
+
+// The lab's launch-admitted T1/T4 menu for a described projection. No relative scores are used.
+[[nodiscard]] std::vector<Route>
+shortlist_candidates_query(const DeviceClass& device, const Problem& problem, int tokens,
+                           std::optional<std::size_t> workspace_free, int lanes, bool prefill,
+                           int parent_rows);
 
 // What a route is, for a call (#298): one read-only description assembled from the facts the
 // launch path and the cost model already own; nothing here is stored or fitted. Every field is the

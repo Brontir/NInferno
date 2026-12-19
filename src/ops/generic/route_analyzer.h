@@ -76,6 +76,12 @@ enum class LaunchMode : std::uint8_t { Graph, Stream };
 struct Settings {
     double g = 0.1240; // FITTED (round 9): rmma's DRAM slowdown exponent, rows open on an SM
     LaunchMode launch = LaunchMode::Stream;
+    // The min-term decoder's summation variant. Decode permits adds, prefill and invariant
+    // calls do not (rmma_add_sums). The selector's existing decode profile stays the default.
+    bool allow_rmma_adds = true;
+    // Resolved calls use the column width of the actual MMQ launch. Zero keeps the ranker's
+    // original width model.
+    int mmq_columns = 0;
 };
 
 // The board numbers and architecture facts a price reads. Built by card_of; nullopt where the
@@ -143,6 +149,10 @@ struct Card {
 // The device's board: its machine facts' row where the PCI id is known, else the driver values on
 // the facts grid (machine_facts).
 [[nodiscard]] std::optional<Card> card_of(const DeviceClass& device);
+
+// Only the board and architecture limits. The diagnostic importer fills and validates
+// the timing fields before exposing the card to price_ns.
+void set_board_limits(Card& card, int cc, int sms, double clock_mhz, double dram_gb_s);
 // A board known by its numbers alone (compute capability, SMs, the reference clock in MHz, the
 // DRAM bus in GB/s: spec::GpuKey's), its chip by the SM count as gpu_chip names an unread id.
 [[nodiscard]] std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz,
@@ -159,9 +169,11 @@ struct Call {
 // A route as the analyzer names it: "rmma.m1.n2.w1x4", "rmma.m1.n1.w1x8.c8", "r8.w4r1",
 // "ggml_mmq", "ggml_vec" (and the lab's instances "ggml_vec.ks", "ggml_vec.loop", "ggml_vec.mma").
 // ns of one call, or nullopt: no facts for the card, the format or the route's kernel, or a
-// route the launch would not take as named.
+// route the launch would not take as named. Only the execution diagnostic requests the
+// finite-launch alternative. Rank, explain and device selection use the original law.
 [[nodiscard]] std::optional<double> price_ns(const Card& card, const Call& call,
-                                             std::string_view route, const Settings& s = {});
+                                             std::string_view route, const Settings& s = {},
+                                             bool finite_launch = false);
 
 // One named part of a price (ns, or a count where the name says so: "ctas", "rounds", "waves").
 struct Term {

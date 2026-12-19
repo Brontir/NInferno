@@ -1,5 +1,7 @@
 #include "ninferno/ops/segmented_projection.h"
 
+#include "core/checked.h"
+#include "core/device_class.h"
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/gemma4_fused.h"
@@ -39,6 +41,15 @@ bool same_parent(const ProjectionSlice& a, const ProjectionSlice& b) {
            a.parent.input_scale_divisor == b.parent.input_scale_divisor;
 }
 
+std::size_t slice_capacity(const ProjectionSlice& s, std::int32_t min_tokens,
+                           std::int32_t max_tokens) {
+    // Consecutive slices of one parent can become a call up to the parent's rows.
+    return generic::workspace_capacity_bytes({s.parent.qtype, s.policy,
+                                              std::max(s.rows, s.parent.n), s.parent.k,
+                                              generic::Epilogue::Store},
+                                             &s.parent, min_tokens, max_tokens);
+}
+
 // Runs the projection: consecutive slices of one parent become one call; each call's rows are
 // spread over the outputs they intersect.
 // FUSION-SITE: vec_shared_quantize
@@ -65,9 +76,16 @@ void project(const Tensor& x_matrix, const SegmentedProjectionWeights& w,
     for (std::size_t g = 1; g < w.slices.size(); ++g) {
         if (!same_parent(w.slices[g - 1], w.slices[g])) ++parent_groups;
     }
-    if (parent_groups >= 2) {
-        const std::int32_t tokens = x_matrix.ne[1];
-        int vec_groups            = 0;
+    const auto tokens = x_matrix.ne[1];
+    if (parent_groups >= 2 && tokens > 0 && tokens <= generic::kGgmlVecMaxTokens) {
+        const auto bytes = generic::ggml_vec_activation_bytes(x_matrix.ne[0], tokens);
+        // Check the space the projections will see after sharing the quantized activation,
+        // including both 256-byte alignment steps.
+        const auto base  = reinterpret_cast<std::uintptr_t>(workspace.base());
+        const auto start = align_up(base + workspace.used(), 256, "shared activation");
+        const auto next  = align_up(start + bytes, 256, "projection workspace") - base;
+        const auto free  = next <= workspace.capacity() ? workspace.capacity() - next : 0;
+        int vec_groups   = 0;
         for (std::size_t g = 0; g < w.slices.size();) {
             std::size_t h       = g + 1;
             std::int32_t g_rows = w.slices[g].rows;
@@ -77,15 +95,17 @@ void project(const Tensor& x_matrix, const SegmentedProjectionWeights& w,
             }
             const ProjectionSlice& s = w.slices[g];
             if (generic::ggml_vec_takes_tuned(x_matrix, s.parent, s.policy, s.row_begin, g_rows,
-                                              stream)) {
+                                              free, stream)) {
                 ++vec_groups;
             }
             g = h;
         }
-        if (vec_groups >= 2) {
-            void* q8 =
-                workspace.alloc_bytes(generic::ggml_vec_activation_bytes(x_matrix.ne[0], tokens))
-                    .data;
+        // Sharing must leave the ordinary workspace for every slice, including those that run
+        // a different route. In a short arena the allocation could otherwise change their route.
+        if (vec_groups >= 2 && std::ranges::all_of(w.slices, [&](const ProjectionSlice& s) {
+                return slice_capacity(s, tokens, tokens) <= free;
+            })) {
+            void* q8 = workspace.alloc_bytes(bytes).data;
             prepared = generic::ggml_vec_quantize(x_matrix, q8, stream);
         }
     }
@@ -167,11 +187,7 @@ std::size_t projection_capacity(const SegmentedProjectionWeights& w, std::int32_
                                      s.parent.k, std::min(max_tokens, generic::kGgmlVecMaxTokens)) +
                                      256);
         }
-        // project() joins consecutive slices of one parent into one call: up to its rows.
-        bytes = std::max(bytes, generic::workspace_capacity_bytes(
-                                    {s.parent.qtype, s.policy, std::max(s.rows, s.parent.n),
-                                     s.parent.k, generic::Epilogue::Store},
-                                    &s.parent, min_tokens, max_tokens));
+        bytes = std::max(bytes, slice_capacity(s, min_tokens, max_tokens));
     }
     return bytes + shared;
 }
@@ -455,28 +471,30 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
 bool project_side_by_side(const Tensor& x, std::span<const SideBySideProjection> projections,
                           DeviceArena& work, cudaStream_t stream) {
     const std::int32_t t = x.ne[1];
-    if (t > kSideBySideMaxTokens || projections.size() < 2 ||
-        projections.size() > kSideBySideMaxProjections) {
+    if (!device_class().features.pdl || t < 1 || t > kSideBySideMaxTokens || x.ne[2] != 1 ||
+        x.ne[3] != 1 || projections.size() < 2 || projections.size() > kSideBySideMaxProjections) {
         return false;
-    }
-    for (const auto& p : projections) {
-        if (p.weight == nullptr || p.output == nullptr || p.output->ne[0] != p.weight->n ||
-            p.output->ne[1] != t || !detail::side_by_side_admits(*p.weight, p.policy, t)) {
-            return false;
-        }
     }
     // Reused across layers and steps: one pass runs at a time per thread.
     thread_local SegmentedProjectionWeights weights;
     weights.slices.clear();
     ProjectionOutput regions[kSideBySideMaxProjections];
     for (std::size_t i = 0; i < projections.size(); ++i) {
-        const Weight& wt = *projections[i].weight;
-        weights.slices.push_back({wt, 0, wt.n, projections[i].policy});
-        regions[i] = {projections[i].output, 0, wt.n};
+        const auto& p = projections[i];
+        if (p.weight == nullptr || p.output == nullptr || p.output->ne[0] != p.weight->n ||
+            p.output->ne[1] != t || !generic::supports(*p.weight)) {
+            return false;
+        }
+        weights.slices.push_back({*p.weight, 0, p.weight->n, p.policy});
+        regions[i] = {p.output, 0, p.weight->n};
+    }
+    const auto capacity =
+        std::max<std::size_t>(segmented_projection_workspace_capacity_bytes(weights, t, t), 256);
+    for (const auto& p : projections) {
+        if (!detail::side_by_side_admits(x, *p.weight, p.policy, capacity)) return false;
     }
     auto scope = work.scope();
-    WorkspaceArena scratch(work.alloc_bytes(
-        std::max<std::size_t>(segmented_projection_workspace_capacity_bytes(weights, t, t), 256)));
+    WorkspaceArena scratch(work.alloc_bytes(capacity));
     segmented_projection(x, weights, std::span(regions, projections.size()), scratch, stream);
     return true;
 }

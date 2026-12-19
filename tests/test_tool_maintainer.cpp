@@ -119,9 +119,10 @@ int main() {
     check(files.size() == 2 && files[0].relative == "gb202.json" &&
               files[1].relative == "tuner/dense_tune.json",
           "the route directory's files are not the tables and the tuner's measurements");
-    // Files the engine never reads change nothing.
+    // Files outside the ordinary route directory contract leave its label intact.
     write_file(root / "b" / "README.md", "notes");
     write_file(root / "b" / "tuner" / "moe_tune.json", "{}");
+    write_file(root / "b" / "tuner" / "shortlist.json", "unused shortlist");
     write_file(root / "b" / "old" / "gb203.json", "{}");
     check(a == route_dir_label(root / "b"), "a file the engine does not read changed the label");
     write_file(root / "b" / "gb203.json", "{}");
@@ -143,6 +144,11 @@ int main() {
         std::filesystem::create_directories(root / "c");
         std::filesystem::create_symlink(root / "a" / "gb202.json", root / "c" / "gb202.json");
         write_file(root / "c" / "tuner" / "dense_tune.json", "{\"x\":1}");
+        std::filesystem::create_symlink(root / "gone.json",
+                                        root / "c" / "tuner" / "shortlist.json");
+        const auto ordinary = tool_maintainer_options(
+            {"a", "score", {{"route-dir", (root / "c").string()}}}, "ninferno-gemma4");
+        check(ordinary.route_dir == root / "c", "a dangling shortlist affected route validation");
         check(route_dir_label(root / "c") == route_dir_label(root / "a"),
               "a linked table has another label than its target");
         std::filesystem::create_symlink(root / "gone.json", root / "c" / "gb203.json");

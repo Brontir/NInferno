@@ -1,0 +1,256 @@
+"""Host-only CLI checks. Run with the analyzer executable and optionally its build arch."""
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+import unittest
+
+
+BOARDS = {86: 0x2204, 89: 0x2782, 120: 0x2C02}
+TILE = "rmma.m1.n1.w1x4"
+
+
+def projection(pci_id, **options):
+    base = dict(pci_id=pci_id, format="q4k", n=4096, k=4096, tokens=4, policy="a8")
+    return dict(base, **options)
+
+
+def finite(x):
+    return type(x) in (float, int) and math.isfinite(x)
+
+
+class RelativeSelector(unittest.TestCase):
+    binary = None
+    arch = None
+
+    @classmethod
+    def query(cls, rows, status=0):
+        result = subprocess.run(
+            [cls.binary, "route-analyzer", "--execution", "--launch", "graph"],
+            input="".join(json.dumps(r) + "\n" for r in rows), text=True, capture_output=True)
+        if result.returncode != status:
+            raise AssertionError((result.returncode, result.stderr, result.stdout[:1000]))
+        answers = [json.loads(line) for line in result.stdout.splitlines()]
+        if len(answers) != len(rows):
+            raise AssertionError(f"{len(answers)} answers for {len(rows)} requests")
+        return answers
+
+    @classmethod
+    def setUpClass(cls):
+        if not cls.binary:
+            raise unittest.SkipTest("requires ninferno_route_analyzer_host")
+        probes = [projection(pci, relative=True, features_for=[TILE]) for pci in BOARDS.values()]
+        answers = cls.query(probes)
+        matched = [cc for cc, a in zip(BOARDS, answers) if a["relative_inputs"][0] is not None]
+        if cls.arch is not None:
+            expected = [cls.arch] if cls.arch in BOARDS else []
+            if matched != expected:
+                raise AssertionError(f"build {cls.arch} returned features for {matched}")
+        if len(matched) > 1:
+            raise AssertionError(f"features crossed build architectures: {matched}")
+        for cc, answer in zip(BOARDS, answers):
+            if cc not in matched and (answer["shortlist"] or answer["relative_scores"]):
+                raise AssertionError(f"ranked a mismatched architecture: {cc}")
+        if not matched:
+            raise unittest.SkipTest("relative scoring unavailable for this build")
+        cls.pci = BOARDS[matched[0]]
+        state = answers[list(BOARDS).index(matched[0])]["relative_fit"]
+        if state == "stale":
+            base = projection(cls.pci)
+            evidence, inactive = cls.query([base, dict(base, relative=True,
+                features_for=[TILE], fit_candidates=True)])
+            if (inactive["shortlist"] or inactive["relative_scores"] or
+                    inactive["executed"] != evidence["executed"] or
+                    inactive["authority"] != evidence["authority"] or
+                    not inactive["fit_candidates"] or inactive["relative_inputs"][0] is None):
+                raise AssertionError("stale fit must preserve Evidence and unscored admission")
+            print("Relative model stale. Verified fallback and raw admission. Skipping ranked cases.",
+                  file=sys.stderr)
+            raise unittest.SkipTest("relative fit is stale, Evidence remains active")
+        if state != "active":
+            raise AssertionError(f"unexpected relative fit state {state}")
+
+    def ranked(self, answer, *, diagnostic=False):
+        routes, scores = answer["shortlist"], answer["relative_scores"]
+        self.assertEqual(answer["route_policy"], "relative")
+        self.assertTrue(routes)
+        if diagnostic:
+            self.assertNotEqual(answer["authority"], "relative")
+        else:
+            self.assertEqual(answer["authority"], "relative")
+            self.assertEqual(answer["evidence"], "predicted")
+            self.assertEqual(answer["demotion"], "none")
+            self.assertEqual(answer["asked"], routes[0])
+            self.assertEqual(answer["executed"], routes[0])
+        self.assertEqual(len(routes), len(set(routes)))
+        self.assertEqual(len(scores), len(routes))
+        self.assertTrue(all(finite(score) for score in scores))
+        pairs = list(zip(scores, routes))
+        self.assertEqual(pairs, sorted(pairs))
+        return routes
+
+    def test_opt_in_and_row_isolation(self):
+        base = projection(self.pci)
+        trial = dict(base, relative=True)
+        other = next(pci for pci in BOARDS.values() if pci != self.pci)
+        default, first, foreign, off, again, last = self.query(
+            [base, trial, dict(trial, pci_id=other), dict(base, relative=False), trial, base])
+        self.assertEqual(default["route_policy"], "evidence")
+        for key in ("shortlist", "relative_scores", "relative_inputs"):
+            self.assertNotIn(key, default)
+        self.assertEqual(default, off)
+        self.assertEqual(default, last)
+        self.ranked(first)
+        self.assertEqual(foreign["shortlist"], [])
+        self.assertEqual(first, again)
+        self.assertEqual(first, self.query([trial])[0])
+
+    def test_anonymous_cache(self):
+        arch = next(cc for cc, pci in BOARDS.items() if pci == self.pci)
+        query = dict(cc=arch, sms=60, format="q4k", n=4096, k=4096, tokens=4, relative=True,
+                     driver=dict(sm_clock_khz=2400000, memory_clock_khz=10000000,
+                                 memory_bus_bits=192))
+        estimated, given = self.query(
+            [query, dict(query, driver=dict(query["driver"], l2_bytes=32 * 1048576))])
+        self.ranked(estimated, diagnostic=True)
+        self.ranked(given, diagnostic=True)
+        self.assertTrue(estimated["relative_l2_imputed"])
+        self.assertNotIn("relative_l2_imputed", given)
+
+    def test_eligible_families(self):
+        widths = (1, 4, 5, 8, 9, 16, 17, 24, 32)
+        requests = [projection(self.pci, relative=True, tokens=t, policy=policy)
+                    for policy in ("a8", "a16") for t in widths]
+        for row, answer in zip(requests, self.query(requests)):
+            with self.subTest(tokens=row["tokens"], policy=row["policy"]):
+                names = self.ranked(answer, diagnostic=row["tokens"] > 16)
+                t = row["tokens"]
+                a8 = row["policy"] == "a8"
+                self.assertTrue(any(r.startswith("rmma.") for r in names))
+                self.assertEqual("ggml_mmq" in names, a8 and t >= 5)
+                self.assertEqual(any(r.startswith("ggml_vec") for r in names), a8 and t <= 8)
+                self.assertEqual(any(r.startswith("r8.") for r in names), a8 and t <= 8)
+                self.assertEqual(any(r.startswith("w4a8") for r in names), a8 and t >= 17)
+                if self.pci != BOARDS[120]:
+                    self.assertFalse(any(".c" in r for r in names))
+        # MMQ requires whole 128-row tiles. Use a slice of a larger parent.
+        partial, = self.query([projection(self.pci, relative=True, n=4032, parent_rows=8192,
+                                          tokens=24, epilogue="swiglu")])
+        self.assertNotIn("ggml_mmq", self.ranked(partial, diagnostic=True))
+
+    def test_fallback_keeps_the_evidence_walk(self):
+        cases = [dict(prefill=True), dict(tokens=33), dict(policy="a4"), dict(format="q2k"),
+                 dict(format="iq4xs", tokens=12, lanes=4)]
+        for options in cases:
+            with self.subTest(**options):
+                base = projection(self.pci, **options)
+                release, relative = self.query([base, dict(base, relative=True)])
+                self.assertEqual(relative.pop("relative_fit"), "active")
+                self.assertEqual(relative.pop("shortlist"), [])
+                self.assertEqual(relative.pop("relative_scores"), [])
+                self.assertEqual(relative.pop("route_policy"), "relative")
+                self.assertEqual(release.pop("route_policy"), "evidence")
+                self.assertEqual(release, relative)
+        single, concurrent = self.query([
+            projection(self.pci, relative=True, format="iq4xs", tokens=12, lanes=1),
+            projection(self.pci, relative=True, tokens=4, lanes=4)])
+        self.ranked(single)
+        self.ranked(concurrent)
+
+    def test_cluster_work_and_per_cta_depth(self):
+        names = ["rmma.m1.n1.w1x8", "rmma.m1.n1.w1x8.c2", "rmma.m1.n1.w1x8.c8"]
+        query = projection(self.pci, n=2048, lanes=4, relative=True, features_for=names,
+                           shortlist_candidates=True)
+        result, = self.query([query])
+        vectors = result["relative_inputs"]
+        base = vectors[0]
+        self.assertEqual(base[50], 1)
+        self.assertEqual(base[53], 0)
+        for width, name, vector in zip((2, 8), names[1:], vectors[1:]):
+            if name not in result["shortlist_candidates"]:
+                self.assertNotIn(name, result["shortlist"])
+                continue
+            self.assertIn(name, result["shortlist"])
+            self.assertEqual(vector[50], width)
+            self.assertEqual(vector[29] * width, base[29])
+            self.assertAlmostEqual(vector[32], base[32] * width)
+            self.assertEqual(vector[51], base[51])
+            self.assertGreater(vector[53], 0)
+
+    def test_workspace_filters_without_rescoring(self):
+        for tokens in (4, 24):
+            base = projection(self.pci, relative=True, tokens=tokens)
+            full, *limited, again = self.query(
+                [base, *(dict(base, workspace_bytes=n) for n in (None, 0, 1)), base])
+            self.assertEqual(full, again)
+            self.ranked(full, diagnostic=tokens > 16)
+            expected = [(r, s) for r, s in zip(full["shortlist"], full["relative_scores"])
+                        if r.startswith("rmma.")]
+            self.assertTrue(0 < len(expected) < len(full["shortlist"]))
+            for answer in limited:
+                self.assertEqual(list(zip(answer["shortlist"], answer["relative_scores"])),
+                                 expected)
+                self.assertEqual(answer["workspace_required"], 0)
+                if answer["demotion"] != "none":
+                    self.assertNotIn(answer["asked"], answer["shortlist"])
+
+    def test_training_menu_uses_unscored_admission(self):
+        cases = [projection(self.pci, relative=True, tokens=t, features_for=[TILE], **options)
+                 for t in (1, 4, 17, 24) for options in ({}, {"workspace_bytes": 0})]
+        for q, reply in zip(cases, self.query([dict(q, fit_candidates=True) for q in cases])):
+            with self.subTest(query=q):
+                self.assertEqual(reply["fit_arch"], next(k for k, v in BOARDS.items()
+                                                         if v == self.pci))
+                self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
+                self.assertTrue(reply["fit_candidates"])
+                self.assertCountEqual(reply["fit_candidates"], reply["shortlist"])
+        self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
+
+    def test_features_are_independent_ordered_and_nullable(self):
+        names = ["ggml_vec", TILE, "scalar", "ggml_vec"]
+        base = projection(self.pci)
+        plain, features, combined, unsupported, empty = self.query([
+            base, dict(base, features_for=names), dict(base, relative=True, features_for=names),
+            dict(base, format="q2k", features_for=names), dict(base, features_for=[])])
+        vectors = features.pop("relative_inputs")
+        self.assertEqual(features, plain)
+        self.ranked(combined)
+        self.assertEqual(combined["relative_inputs"], vectors)
+        self.assertEqual(len(vectors), len(names))
+        self.assertEqual(vectors[0], vectors[3])
+        self.assertNotEqual(vectors[0], vectors[1])
+        for vector in vectors[:2]:
+            self.assertEqual(len(vector), 54)
+            self.assertTrue(all(map(finite, vector)))
+        self.assertIsNone(vectors[2])
+        self.assertEqual(unsupported["relative_inputs"], [None] * len(names))
+        self.assertEqual(empty["relative_inputs"], [])
+
+    def test_invalid_rows_do_not_leak_policy(self):
+        base = projection(self.pci)
+        bad = [dict(base, relative=x) for x in (0, 1, None, "true", [])]
+        bad += [dict(base, relative=True, features_for=x) for x in
+                (None, TILE, [3], [""], [TILE, "bogus"], ["x" * 65], [TILE] * 257)]
+        bad += [dict(base, relative=True, lanes=5), dict(base, relative=True, parent_rows=1),
+                dict(base, relative=True, decode_route="r8"),
+                dict(pci_id=self.pci, relative=True, work=[dict(dram_bytes=128)])]
+        *errors, after = self.query([*bad, base], status=2)
+        for request, answer in zip(bad, errors):
+            self.assertTrue(answer.get("error"), request)
+        self.assertEqual(after, self.query([base])[0])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("arch", nargs="?", help="numeric CUDA build architecture, e.g. 89 or 120a")
+    args = parser.parse_args()
+    RelativeSelector.binary = args.binary
+    if args.arch is not None:
+        match = re.fullmatch(r"(\d+)[af]?", args.arch)
+        if not match:
+            parser.error("invalid CUDA build architecture")
+        RelativeSelector.arch = int(match[1])
+    unittest.main(argv=[sys.argv[0]])

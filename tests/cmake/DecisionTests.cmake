@@ -89,6 +89,11 @@ ninferno_add_test(ninferno_generic_routes_host_test LABELS host
   LIBRARIES ninferno_decisions)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_generic_routes_host_test)
 
+ninferno_add_test(ninferno_shortlist_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_shortlist.cpp"
+  LIBRARIES ninferno_decisions)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_shortlist_test)
+
 # The configuration choice: the speed model reproduces the stand measurements its constants were
 # fitted on (tests/fixtures/choice/speed_measured.json), and the rule picks, keeps the pins and
 # explains. CPU.
@@ -198,6 +203,67 @@ add_test(NAME ninferno_route_analyzer_host_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)
+foreach(test IN ITEMS analysis_device resolved_cost execution_analysis tile_work residency_cost)
+  ninferno_add_test(ninferno_${test}_test LABELS host
+    SOURCES "${PROJECT_SOURCE_DIR}/tests/ops/linear/test_${test}.cpp"
+    LIBRARIES ninferno_decisions)
+endforeach()
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_analysis_device_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_resolved_cost_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_execution_analysis_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_tile_work_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_residency_cost_test)
+add_test(NAME ninferno_execution_tool_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
+          $<TARGET_FILE:ninferno_route_analyzer_host>)
+ninferno_label_tests(ninferno_execution_tool_test LABELS host)
+add_test(NAME ninferno_relative_selector_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_selector.py
+          $<TARGET_FILE:ninferno_route_analyzer_host> ${NINFERNO_BUILD_ARCH})
+ninferno_label_tests(ninferno_relative_selector_test LABELS host)
+# A stale fit still has to pass the Evidence fallback and raw-admission checks.
+set_tests_properties(ninferno_relative_selector_test PROPERTIES
+  SKIP_REGULAR_EXPRESSION "Relative model stale. Verified fallback and raw admission")
+add_test(NAME ninferno_relative_fit_digest_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_fit_digest.py
+    --cmake ${CMAKE_COMMAND})
+ninferno_label_tests(ninferno_relative_fit_digest_test LABELS host)
+add_test(NAME ninferno_shortlist_prepare_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_prepare.py
+          --host $<TARGET_FILE:ninferno_route_analyzer_host> --arch ${NINFERNO_BUILD_ARCH})
+ninferno_label_tests(ninferno_shortlist_prepare_test LABELS host)
+add_test(NAME ninferno_shortlist_driver_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_driver.py
+          --host $<TARGET_FILE:ninferno_route_analyzer_host> --arch ${NINFERNO_BUILD_ARCH})
+ninferno_label_tests(ninferno_shortlist_driver_test LABELS host)
+add_test(NAME ninferno_shortlist_rank_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_shiprank.py)
+ninferno_label_tests(ninferno_shortlist_rank_test LABELS host)
+add_test(NAME ninferno_shortlist_qualify_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_qualify.py)
+ninferno_label_tests(ninferno_shortlist_qualify_test LABELS host)
+add_test(NAME ninferno_shortlist_measure_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_measure.py)
+ninferno_label_tests(ninferno_shortlist_measure_test LABELS host)
+add_test(NAME ninferno_shortlist_measure_identity_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_measure_identity.py)
+ninferno_label_tests(ninferno_shortlist_measure_identity_test LABELS host)
+add_test(NAME ninferno_route_race_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_race.py)
+ninferno_label_tests(ninferno_route_race_test LABELS host)
+add_test(NAME ninferno_execution_profile_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_profile.py)
+ninferno_label_tests(ninferno_execution_profile_test LABELS host)
+add_test(NAME ninferno_check_execution_prices_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_check_execution_prices.py
+          $<TARGET_FILE:ninferno_route_analyzer_host>)
+ninferno_label_tests(ninferno_check_execution_prices_test LABELS host)
+add_test(NAME ninferno_execution_trace_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_trace.py)
+ninferno_label_tests(ninferno_execution_trace_test LABELS host)
+add_test(NAME ninferno_fit_execution_transfer_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_fit_execution_transfer.py)
+ninferno_label_tests(ninferno_fit_execution_transfer_test LABELS host)
 # The analyzer's DRAM ceilings (kDramCeiling) equal the rowprobe runs (tools/bench/rowprobe), no GPU.
 add_test(NAME ninferno_rowprobe_ceilings_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)

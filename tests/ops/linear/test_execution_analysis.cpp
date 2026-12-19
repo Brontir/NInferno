@@ -1,0 +1,231 @@
+// Compare with the launch resolver across board, width, epilogue, policy and memory changes.
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/execution_analysis.h"
+
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <string_view>
+
+namespace {
+using namespace ninferno;
+namespace a = ops::route_analyzer;
+namespace g = ops::detail::generic;
+
+int failures = 0;
+
+void check(bool ok, std::string_view what) {
+    if (!ok) {
+        ++failures;
+        std::cerr << "FAIL: " << what << '\n';
+    }
+}
+
+DeviceClass board(unsigned pci) {
+    const auto& row = *find_gpu_facts(pci);
+    return board_class(
+        {.pci_device_id = pci, .major = row.major, .minor = row.minor, .sms = row.sms});
+}
+
+void compare() {
+    const ops::ScopedRoundLanes outer(2);
+    int checked = 0, mismatches = 0, demotions = 0;
+    for (auto pci : {0x1E07, 0x2204, 0x2782, 0x2B85, 0x1DBA}) {
+        const auto d = board(pci);
+        for (auto policy : {ops::LinearPolicy::A16Only, ops::LinearPolicy::AllowA8}) {
+            for (auto ep : {g::Epilogue::Store, g::Epilogue::SwiGlu, g::Epilogue::AddResidual}) {
+                for (int t : {1, 9, 16, 24, 32, 64}) {
+                    a::ExecutionQuery q{{QType::GGML_Q4_K, ep, 4096, 4096, t}, policy};
+                    q.lanes       = t == 1 ? 1 : t == 9 ? 3 : t == 64 ? 0 : 4;
+                    q.prefill     = t == 64;
+                    q.parent_rows = 12288;
+                    for (auto bytes : std::array{q.workspace_free, std::optional<std::size_t>(0),
+                                                 std::optional<std::size_t>()}) {
+                        q.workspace_free = bytes;
+                        const auto result =
+                            a::analyze_execution(d, q, {.launch = a::LaunchMode::Graph});
+                        check(ops::round_lanes() == 2, "query restores outer scope");
+                        const ops::ScopedRoundLanes scoped(q.lanes);
+                        const auto ref = g::resolved_route_query(d, q.call.qtype, policy, ep, 4096,
+                                                                 4096, t, bytes, q.prefill, 12288);
+                        check(ref && result.execution, "supported projection");
+                        if (!ref || !result.execution) continue;
+                        const auto& ran = result.execution->resolved;
+                        check(ran.asked == ref->asked && ran.executed == ref->executed &&
+                                  ran.reason == ref->reason &&
+                                  ran.r8_prequantized == ref->r8_prequantized &&
+                                  ran.group_sums == ref->group_sums,
+                              "same launch and variant as resolver");
+                        ++checked;
+                        if (!(ran.asked == ran.executed)) ++demotions;
+                        if (result.rank_first &&
+                            result.rank_first->route != g::route_name(ran.executed)) {
+                            ++mismatches;
+                        }
+                        check(result.cost.ns.has_value() == result.reason.empty(),
+                              "missing price explained");
+                        if (result.cost.source == a::PriceSource::Analyzer) {
+                            check(result.cost.ns ==
+                                      a::price_ns(*result.device.card, q.call,
+                                                  g::route_name(ran.executed),
+                                                  {.launch      = a::LaunchMode::Graph,
+                                                   .mmq_columns = result.cost.mmq_columns}),
+                                  "price follows the resolved route");
+                        }
+                        if (result.cost.source == a::PriceSource::Selector) {
+                            check(result.execution->cost_seconds &&
+                                      *result.execution->cost_seconds * 1e9 == result.cost.ns,
+                                  "selector estimate on the same schedule");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check(checked == 540 && mismatches && demotions,
+          "exercise both rank and workspace divergences");
+}
+
+void finite_w4a8() {
+    const auto d = board(0x2782);
+    for (auto mode : {a::LaunchMode::Graph, a::LaunchMode::Stream}) {
+        const a::Settings settings{.launch = mode};
+        a::ExecutionQuery q{{QType::GGML_Q4_K, g::Epilogue::Store, 4096, 4096, 24}};
+        q.finite_launch = true;
+        const auto base = a::analyze_execution(d, q, settings);
+        check(base.execution && base.w4a8_finite_wave && base.finite_launch_ns &&
+                  base.execution->workspace_bytes > 0 && base.finite_launch_ns != base.cost.ns,
+              "standalone W4A8 has an independent wave estimate");
+        if (!base.execution || !base.execution->workspace_bytes) continue;
+        const auto ran      = base.execution->resolved.executed;
+        const auto required = base.execution->workspace_bytes;
+        check(ran.family == g::Family::W4a8Mma, "test covers the W4A8 launch");
+        q.compare   = true;
+        auto active = q, whole = q, exact = q, trace = q;
+        active.lanes         = 4;
+        whole.parent_rows    = q.call.n;
+        exact.workspace_free = required;
+        trace.parent_rows    = q.call.n;
+        trace.workspace_free = required;
+        trace.lanes          = 1;
+        for (auto query : {q, active, whole, exact, trace}) {
+            const auto trial = a::analyze_execution(d, query, settings);
+            check(trial.execution && trial.execution->resolved.executed == ran &&
+                      trial.w4a8_finite_wave && trial.finite_launch_ns == base.finite_launch_ns,
+                  "equivalent full-matrix launches have the same W4A8 price");
+            query.finite_launch = false;
+            const auto control  = a::analyze_execution(d, query, settings);
+            check(!control.w4a8_finite_wave && !control.finite_launch_ns &&
+                      control.alternatives.size() == trial.alternatives.size(),
+                  "finite estimate is opt-in and preserves the candidate set");
+            bool found = false;
+            for (std::size_t i = 0;
+                 i < trial.alternatives.size() && i < control.alternatives.size(); ++i) {
+                const auto& row    = trial.alternatives[i];
+                const auto& before = control.alternatives[i];
+                check(row.route == before.route &&
+                          row.residency.has_value() == before.residency.has_value(),
+                      "finite launch preserves the comparison residency scope");
+                if (row.route != g::route_name(ran)) continue;
+                found = true;
+                check(row.finite_launch_ns == base.finite_launch_ns,
+                      "comparison and selected W4A8 wave estimates agree");
+            }
+            check(found, "comparison contains the selected W4A8 route");
+        }
+
+        auto sliced = q, prefill = q, short_workspace = q;
+        sliced.parent_rows             = 2 * q.call.n;
+        prefill.prefill                = true;
+        short_workspace.workspace_free = required - 1;
+        for (const auto& excluded : {sliced, prefill, short_workspace}) {
+            const auto result = a::analyze_execution(d, excluded, settings);
+            check(!result.w4a8_finite_wave,
+                  "no wave estimate for slices, prefill or short workspace");
+            for (const auto& row : result.alternatives) {
+                if (row.route == g::route_name(ran))
+                    check(row.finite_launch_ns == row.cost.ns && !row.residency,
+                          "excluded W4A8 candidate retains only its original price");
+            }
+        }
+    }
+}
+
+void work() {
+    const auto d   = board(0x2782); // 60 SMs
+    const auto bus = a::launch_roofline(d, {.dram_bytes = 1008000});
+    check(bus.ideal_ns && std::abs(*bus.ideal_ns - 2000) < 1e-8 && bus.limiting_term == "dram",
+          "bytes / nominal GB/s");
+    const auto first = a::launch_roofline(d, {.fp32_fma = 600000, .ctas = 60});
+    const auto tail  = a::launch_roofline(d, {.fp32_fma = 610000, .ctas = 61});
+    check(first.fp32_ns && tail.fp32_ns && std::abs(*tail.fp32_ns / *first.fp32_ns - 2) < 1e-10,
+          "one extra uniform CTA puts two on the busiest SM");
+    const auto issue =
+        a::launch_roofline(d, {.dram_bytes = 64, .ctas = 1, .warp_instructions = 4000});
+    check(issue.ideal_ns && issue.ideal_ns == issue.issue_ns && issue.limiting_term == "issue",
+          "instruction intensive new launch");
+    const auto volta = a::launch_roofline(board(0x1DBA), {.dram_bytes = 64, .bf16_ops = 128});
+    check(volta.dram_ns && !volta.bf16_ns && !volta.ideal_ns && volta.limiting_term.empty(),
+          "partial terms never become a complete result");
+    check(!a::launch_roofline(d, {}).ideal_ns, "no work is not a forecast");
+}
+
+void residency() {
+    const auto d = board(0x2782); // 60 SMs, 1536 threads per SM
+    const KernelShape light{.registers = 32, .threads = 128};
+    a::LaunchWork w{.fp32_fma = 610000, .ctas = 61};
+    const auto unchecked = a::launch_roofline(d, w);
+    check(unchecked.geometry.status == a::ResourceStatus::NotRequested &&
+              unchecked.geometry.sm_rounds == 2 && !unchecked.geometry.waves,
+          "grid balance alone does not establish residency");
+    w.resources        = light;
+    const auto checked = a::launch_roofline(d, w);
+    const auto& g      = checked.geometry;
+    check(g.status == a::ResourceStatus::Fits && g.resident_ctas_per_sm == 12 && g.sm_rounds == 2 &&
+              g.last_round_ctas == 1 && g.wave_capacity == 720 && g.waves == 1 &&
+              g.last_wave_ctas == 61,
+          "one resident wave can include more than one CTA per SM");
+    check(checked.ideal_ns && checked.ideal_ns == unchecked.ideal_ns,
+          "extra resident CTAs do not multiply peak throughput");
+    w.ctas          = 720;
+    const auto full = a::launch_roofline(d, w).geometry;
+    check(full.waves == 1 && full.last_wave_ctas == 720 && full.last_round_ctas == 60,
+          "a full final wave is not empty");
+    ++w.ctas;
+    const auto tail = a::launch_roofline(d, w).geometry;
+    check(tail.waves == 2 && tail.last_wave_ctas == 1, "resident wave transition");
+    w.ctas         = std::numeric_limits<std::uint64_t>::max();
+    const auto big = a::launch_roofline(d, w).geometry;
+    check(big.waves == w.ctas / 720 + 1 && big.last_wave_ctas == w.ctas % 720,
+          "large grid does not overflow ceiling division");
+    w.ctas                            = 61;
+    w.resources->dynamic_shared_bytes = 64 * 1024;
+    const auto over                   = a::launch_roofline(d, w);
+    check(over.geometry.status == a::ResourceStatus::ExceedsLimits && over.fp32_ns &&
+              !over.ideal_ns && over.limiting_term.empty() && over.missing_rates.empty(),
+          "resource violation leaves a throughput term, no launch estimate");
+    w.resources->dynamic_shared_opt_in = true;
+    const auto opt_in                  = a::launch_roofline(d, w);
+    check(opt_in.geometry.resident_ctas_per_sm == 1 && opt_in.geometry.waves == 2 &&
+              opt_in.ideal_ns == checked.ideal_ns,
+          "opt-in changes residency without inventing a speed penalty");
+
+    const auto future  = board_class({.major = 99, .sms = 60});
+    const auto unknown = a::launch_roofline(future, w);
+    check(unknown.geometry.status == a::ResourceStatus::Unknown &&
+              unknown.geometry.reason == "unlisted_architecture" &&
+              unknown.geometry.sm_rounds == 2 && !unknown.geometry.wave_capacity &&
+              !unknown.ideal_ns && unknown.missing_rates.size() == 1,
+          "unlisted architectures have no inferred resource limits or arithmetic rates");
+}
+} // namespace
+
+int main() {
+    compare();
+    finite_w4a8();
+    work();
+    residency();
+    return failures == 0 ? 0 : 1;
+}

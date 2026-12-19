@@ -45,7 +45,9 @@ enum class MoePath : std::uint8_t { Auto, Fused, Generic };
 // Transferred: the nearest table is past the carry distance) below the ranker (the cost model, else
 // the rules). Legacy, the selection before F2 and an A/B arm now: the first authority that answers
 // decides, whatever its evidence.
-enum class RoutePolicy : std::uint8_t { Legacy, Evidence };
+// Relative is the experimental per-device ranking arm. Shortlist uses explicit lab picks. Both fall
+// back to Evidence.
+enum class RoutePolicy : std::uint8_t { Legacy, Evidence, Relative, Shortlist };
 
 // How artifact payloads (the weights) are read at load (--artifact-io): Auto reads local disks with
 // O_DIRECT (a 20+ GB payload kept out of the page cache) and network, FUSE and host-shared file
@@ -107,17 +109,23 @@ inline constexpr std::uint32_t kMaximumDecodeSteps = 32;
         return "legacy";
     case RoutePolicy::Evidence:
         return "evidence";
+    case RoutePolicy::Relative:
+        return "relative";
+    case RoutePolicy::Shortlist:
+        return "shortlist";
     }
     return "unknown";
 }
 
-// --route-policy legacy|evidence.
+// --route-policy legacy|evidence|relative|shortlist.
 [[nodiscard]] inline RoutePolicy parse_route_policy(std::string_view text) {
-    for (const RoutePolicy policy : {RoutePolicy::Legacy, RoutePolicy::Evidence}) {
+    for (const RoutePolicy policy : {RoutePolicy::Legacy, RoutePolicy::Evidence,
+                                     RoutePolicy::Relative, RoutePolicy::Shortlist}) {
         if (text == route_policy_name(policy)) { return policy; }
     }
-    throw std::invalid_argument("--route-policy must be legacy or evidence, not '" +
-                                std::string(text) + "'");
+    throw std::invalid_argument(
+        "--route-policy must be legacy, evidence, relative or shortlist, got '" +
+        std::string(text) + "'");
 }
 
 // --prefill-route auto|a16|w4a8|i8|mmq|w4a4.

@@ -14,6 +14,7 @@
 
 #include "core/arena.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/linear/linear_registry.h"
 #include "ops/linear/linear_test_common.h"
 #include "ops/op_tester.h"
@@ -22,7 +23,6 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -64,7 +64,7 @@ const char* name(QType q) {
 // released, and a launch releases where launch_overlap says so for the route it runs (the one
 // side_by_side_admits resolved). The last call releases nothing.
 std::uint64_t granted_joins(const std::vector<Weight>& weights, ops::LinearPolicy policy,
-                            std::int32_t t) {
+                            std::int32_t t, std::size_t capacity) {
     namespace g        = ops::detail::generic;
     const auto overlap = [&](const Weight& w, bool join_asked, bool release_asked) {
         const g::Problem problem{w.qtype, policy, w.n, w.k, g::Epilogue::Store};
@@ -74,9 +74,10 @@ std::uint64_t granted_joins(const std::vector<Weight>& weights, ops::LinearPolic
                                    .rows           = w.n,
                                    .segments       = 1,
                                    .epilogue       = g::Epilogue::Store,
-                                   .workspace_free = std::numeric_limits<std::size_t>::max()};
-        const g::ResolvedRoute resolved = g::resolve_route(
-            g::select_route(problem, w, t, ops::prefill_routes_active()), w, layout);
+                                   .workspace_free = capacity};
+        const auto answer =
+            g::select_launch_answer(problem, w, ops::prefill_routes_active(), layout);
+        const g::ResolvedRoute resolved = g::resolve_route(answer.route, w, layout);
         return g::launch_overlap(resolved, g::Epilogue::Store, t, join_asked, release_asked,
                                  ninferno::device_class().features.pdl);
     };
@@ -115,17 +116,9 @@ int check(const std::vector<Slice>& slices, std::int32_t k, std::int32_t t,
     for (std::size_t i = 0; i < slices.size(); ++i) {
         weights.push_back(host[i].device_weight(payload[i].p));
     }
-    // What the dense pass would do with these weights: join them only where every one admits it.
-    for (std::size_t i = 0; i < slices.size(); ++i) {
-        if (!direct && !ops::detail::side_by_side_admits(weights[i], policy, t)) {
-            std::cout << "refused " << label << ": output " << i << "\n";
-            return 0;
-        }
-    }
-    if (!direct) ++admitted;
     const auto activation = make_linear_activation(k, t, seed + 7U, ActivationCompute::A16);
-    DeviceBuffer x(activation.size() * 2);
-    x.copy_from_host(activation.data(), x.bytes);
+    DeviceBuffer x((activation.size() + 1) * sizeof(std::uint16_t));
+    x.copy_from_host(activation.data(), activation.size() * sizeof(std::uint16_t));
     const Tensor tx(x.p, DType::BF16, {k, t});
 
     std::vector<DeviceBuffer> separate, joined;
@@ -143,33 +136,46 @@ int check(const std::vector<Slice>& slices, std::int32_t k, std::int32_t t,
 
     ops::SegmentedProjectionWeights segmented;
     std::vector<ops::ProjectionOutput> outputs;
+    std::vector<ops::SideBySideProjection> projections;
     std::size_t capacity = 256;
     for (std::size_t i = 0; i < slices.size(); ++i) {
         segmented.slices.push_back({weights[i], 0, slices[i].rows, policy});
         outputs.push_back({&tj[i], 0, slices[i].rows});
+        projections.push_back({&weights[i], policy, &tj[i]});
         capacity = std::max(capacity, ops::linear_workspace_capacity_bytes(
                                           slices[i].qtype, slices[i].rows, k, policy, t, t));
     }
-    capacity = std::max(capacity,
-                        ops::segmented_projection_workspace_capacity_bytes(segmented, t, t));
+    const auto joined_capacity = std::max<std::size_t>(
+        256, ops::segmented_projection_workspace_capacity_bytes(segmented, t, t));
+    capacity = std::max(capacity, joined_capacity);
     DeviceArena workspace(capacity);
 
-    for (std::size_t i = 0; i < slices.size(); ++i) {
-        ops::linear(tx, weights[i], ts[i], policy, workspace, nullptr);
-    }
     const std::uint64_t joins_before = ops::detail::generic::instrumentation_joined_launches();
-    ops::segmented_projection(tx, segmented, outputs, workspace, nullptr);
+    if (direct) {
+        ops::segmented_projection(tx, segmented, outputs, workspace, nullptr);
+    } else {
+        if (!ops::project_side_by_side(tx, projections, workspace, nullptr)) {
+            std::cout << "refused " << label << "\n";
+            return 0;
+        }
+        ++admitted;
+    }
     cuda_check(cudaDeviceSynchronize(), "run");
     // The chain joins exactly where the launches release (the rule, not a flag of its own).
     const std::uint64_t launched =
         ops::detail::generic::instrumentation_joined_launches() - joins_before;
-    const std::uint64_t grants = granted_joins(weights, policy, t);
+    const std::uint64_t grants =
+        granted_joins(weights, policy, t, direct ? capacity : joined_capacity);
     if (launched != grants) {
         std::cerr << "FAIL " << label << ": " << launched << " joined launches, the rule grants "
                   << grants << std::endl;
         return 1;
     }
 
+    for (std::size_t i = 0; i < slices.size(); ++i) {
+        ops::linear(tx, weights[i], ts[i], policy, workspace, nullptr);
+    }
+    cuda_check(cudaDeviceSynchronize(), "separate");
     for (std::size_t i = 0; i < slices.size(); ++i) {
         const std::size_t count = static_cast<std::size_t>(slices[i].rows) * t;
         const auto a            = from_device<std::uint16_t>(separate[i], count);
@@ -181,6 +187,16 @@ int check(const std::vector<Slice>& slices, std::int32_t k, std::int32_t t,
                       << first << " (row " << first % slices[i].rows << ", token "
                       << first / slices[i].rows << "): 0x" << std::hex << a[first] << " vs 0x"
                       << b[first] << std::dec << "\n";
+            return 1;
+        }
+    }
+    // Both families that join require an aligned activation. An otherwise joinable layer
+    // must decline the combined path for a contiguous BF16 view at a non-16-byte address.
+    if (!direct && admitted == 1) {
+        const Tensor shifted(static_cast<std::uint16_t*>(x.p) + 1, DType::BF16, {k, t});
+        if (ops::project_side_by_side(shifted, projections, workspace, nullptr)) {
+            cuda_check(cudaDeviceSynchronize(), "misaligned side by side");
+            std::cerr << "FAIL " << label << ": admitted unaligned activation\n";
             return 1;
         }
     }
