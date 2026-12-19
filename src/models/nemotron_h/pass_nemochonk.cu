@@ -419,7 +419,7 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
                 side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
             }
         }
-        side += static_cast<std::size_t>(h * t) * 2 +
+        side += static_cast<std::size_t>(h * t) * 4 +
                 static_cast<std::size_t>(c.moe.experts) * static_cast<std::size_t>(t) * 2 +
                 static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int) +
                 nemochonk_prefetch_scratch_bytes(model, tokens) + 4 * 256;
@@ -702,22 +702,24 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     const bool overlap            = side != nullptr && t <= kShortcutOverlapRows;
     const Tensor* pending_u       = &u;
     // Expert prefetch (with the cache, beside the overlap): at each layer's start, the next MoE
-    // layer's routing predicted from the streams as they are (its read, router and top-16 on the
-    // prefetch stream) and its missing experts copied into its cache, joined before its routed
-    // half. The streams' next write waits for the prediction's read (pread).
+    // layer's routing predicted from the streams as they are: its read on this stream (into one
+    // of two buffers), its router, top-16 and copies on the prefetch stream, joined before its
+    // routed half. A buffer is read again only after the router two prefetches back has read it
+    // (the prefetch stream never holds this stream back on its copies).
     const bool prefetch = overlap && model.expert_cache() != nullptr;
-    Tensor pf_in, pf_logits;
+    Tensor pf_in[2], pf_logits;
     int* pf_ids = nullptr;
     std::optional<DeviceArena> pf_work;
     if (prefetch) {
-        pf_in     = work.alloc(DType::BF16, {h, t});
+        pf_in[0]  = work.alloc(DType::BF16, {h, t});
+        pf_in[1]  = work.alloc(DType::BF16, {h, t});
         pf_logits = work.alloc(DType::BF16, {c.moe.experts, t});
         pf_ids    = static_cast<int*>(
             work.alloc_bytes(static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int)).data);
         pf_work.emplace(work.alloc_bytes(nemochonk_prefetch_scratch_bytes(model, t)));
     }
-    bool read_pending       = false; // a prediction's read of the streams not yet waited for
-    std::int32_t prefetched = -1;    // the layer whose prefetch the next routed half joins
+    std::int32_t issued     = 0;  // prefetches issued (buffer issued % 2)
+    std::int32_t prefetched = -1; // the layer whose prefetch the next routed half joins
     // Each block's write runs inside the next read (wide_step): `pending` is the port whose write
     // of `u` the next read applies first.
     const WidePort* pending = nullptr;
@@ -725,10 +727,6 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                           const Tensor* nb, Tensor* ob) {
         const WideRead a{&la, &na, &oa};
         const WideRead b{lb, nb, ob};
-        if (read_pending) {
-            side->pread.wait(s);
-            read_pending = false;
-        }
         wide_step(streams, pending, pending != nullptr ? pending_u : nullptr, c.wide.max_forget, a,
                   ob != nullptr ? &b : nullptr, c.rms_norm_eps, s);
         pending = nullptr;
@@ -745,16 +743,18 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         if (!prefetch || j >= c.layers || !w.layers[j].shortcut) return;
         const ShortcutMoe& sj = *w.layers[j].shortcut;
         const cudaStream_t ps = side->prefetch.get();
+        const int b           = issued % 2;
+        if (issued >= 2) side->pgate[b].wait(s); // the router two prefetches back has read it
+        const WideRead r{&sj.read, &sj.norm, &pf_in[b]};
+        wide_step(streams, nullptr, nullptr, c.wide.max_forget, r, nullptr, c.rms_norm_eps, s);
         side->pfork.record(s);
         side->pfork.wait(ps);
-        const WideRead r{&sj.read, &sj.norm, &pf_in};
-        wide_step(streams, nullptr, nullptr, c.wide.max_forget, r, nullptr, c.rms_norm_eps, ps);
-        side->pread.record(ps);
-        read_pending = true;
         {
             auto ls = pf_work->scope();
-            ops::linear(pf_in, sj.gate.weight, pf_logits, sj.gate.policy, *pf_work, ps);
+            ops::linear(pf_in[b], sj.gate.weight, pf_logits, sj.gate.policy, *pf_work, ps);
         }
+        side->pgate[b].record(ps);
+        ++issued;
         route_topk(pf_logits, sj.moe.selection_bias, kPrefetchTopK, pf_ids, ps);
         ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * kPrefetchTopK, 0, ps);
         side->pjoin.record(ps);

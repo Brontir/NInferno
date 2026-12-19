@@ -318,10 +318,14 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     }
     model.offload_ = offload;
     if (device != nullptr) {
-        model.side_ = std::unique_ptr<Model::SideBranch>(new Model::SideBranch{
-            CudaStream(*device), CudaCompletionEvent(*device), CudaCompletionEvent(*device),
-            CudaStream(*device), CudaCompletionEvent(*device), CudaCompletionEvent(*device),
-            CudaCompletionEvent(*device)});
+        model.side_ = std::unique_ptr<Model::SideBranch>(
+            new Model::SideBranch{CudaStream(*device),
+                                  CudaCompletionEvent(*device),
+                                  CudaCompletionEvent(*device),
+                                  CudaStream(*device),
+                                  CudaCompletionEvent(*device),
+                                  CudaCompletionEvent(*device),
+                                  {CudaCompletionEvent(*device), CudaCompletionEvent(*device)}});
     }
     if (offload.mapped && device != nullptr) {
         model.expert_cache_ = std::make_unique<ExpertCache>(

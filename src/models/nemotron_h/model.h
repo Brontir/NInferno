@@ -193,12 +193,14 @@ public:
     // NemoChonk: a stream and its fork/join events for the shortcut MoE's routed half, which runs
     // beside the layer's mixer (its routing is known before the mixer; pass_nemochonk.cu).
     // `prefetch`: the next MoE layer's predicted experts copied into its cache beside the current
-    // layer (pread: its read of the streams is done; pjoin: its copies are).
+    // layer (pfork: its input is read; pgate[b]: its router has read input buffer b; pjoin: its
+    // copies are done).
     struct SideBranch {
         CudaStream stream;
         CudaCompletionEvent fork, join;
         CudaStream prefetch;
-        CudaCompletionEvent pfork, pread, pjoin;
+        CudaCompletionEvent pfork, pjoin;
+        CudaCompletionEvent pgate[2];
     };
 
     [[nodiscard]] SideBranch* side_branch() const noexcept { return side_.get(); }
