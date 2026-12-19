@@ -295,6 +295,10 @@ std::size_t MtpPass::workspace_bytes(const Model& target, const MtpWeights& mtp,
         op = std::max(op, ops::moe_workspace_bytes(mtp.shortcut->moe, c.moe.op, 1, tokens));
         op = std::max(op, ops::linear_workspace_capacity_bytes(mtp.shortcut->shared_up, 1, tokens));
         op = std::max(op, ops::linear_workspace_capacity_bytes(mtp.shortcut->gate, 1, tokens));
+        if (tokens <= kShortcutOverlapRows) {
+            bytes += shortcut_routed_bytes(c, *mtp.shortcut, static_cast<std::int32_t>(tokens)) +
+                     256; // its side arena
+        }
     } else {
         op = std::max(op, ops::moe_workspace_bytes(mtp.moe, c.moe.op, 1, tokens));
     }
@@ -347,12 +351,24 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
         const auto& sc   = *mtp_.shortcut;
         Tensor routed_in = work.alloc(DType::BF16, {H, t});
         Tensor normed    = work.alloc(DType::BF16, {H, t});
+        Tensor u         = work.alloc(DType::BF16, {H, t});
         ops::rmsnorm(out, sc.norm, eps, false, routed_in, s);
+        // The routed half beside the attention, as the trunk's (forward_nemochonk).
+        Model::SideBranch* const side = target_.side_branch();
+        const bool overlap            = side != nullptr && t <= kShortcutOverlapRows;
+        if (overlap) {
+            DeviceArena side_work(work.alloc_bytes(shortcut_routed_bytes(c_, sc, t)));
+            side->fork.record(s);
+            side->fork.wait(side->stream.get());
+            shortcut_routed(side_work, c_, sc, routed_in, u, side->stream.get(), false);
+            side->join.record(side->stream.get());
+        } else {
+            shortcut_routed(work, c_, sc, routed_in, u, s, false);
+        }
         ops::rmsnorm(out, mtp_.attn_norm, eps, false, normed, s);
         attention_block(work, c_, mtp_.attention, normed, pos, kv, batch, envelope, out, s);
         ops::rmsnorm(out, mtp_.ffn_norm, eps, false, normed, s);
-        Tensor u = work.alloc(DType::BF16, {H, t});
-        shortcut_moe(work, c_, sc, routed_in, normed, u, s, false);
+        shortcut_shared_add(work, c_, sc, normed, u, s, overlap ? &side->join : nullptr);
         add_inplace(out, u, s);
         ops::rmsnorm(out, mtp_.final_norm, eps, false, normed, s);
         CUDA_CHECK(
