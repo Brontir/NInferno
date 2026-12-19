@@ -372,8 +372,17 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
         return v != nullptr ? std::atof(v) : 1.0;
     }();
     const double outside = std::max(0.0, row - slope) * rest_scale;
-    return row * double(kPricedVerifyRows) +
-           verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
+    // LAB (#1604): NINFERNO_LAB_BAND_SCALE scales the linears' step from 8 rows to 9-16 (rows
+    // past 16 keep their own step on top of the scaled one; 1 when unset).
+    static const double band_scale = [] {
+        const char* v = std::getenv("NINFERNO_LAB_BAND_SCALE");
+        return v != nullptr ? std::atof(v) : 1.0;
+    }();
+    const std::int32_t band_end = std::min<std::int32_t>(rows, 16);
+    const double band           = std::max(0.0, verify.seconds[band_end - 1] - anchor) * band_scale;
+    const double past =
+        rows > 16 ? std::max(0.0, verify.seconds[rows - 1] - verify.seconds[15]) : 0.0;
+    return row * double(kPricedVerifyRows) + verify.dram_bytes_per_s * (band + past) +
            outside * double(rows - kPricedVerifyRows);
 }
 
