@@ -61,6 +61,7 @@ class RelativeSelector(unittest.TestCase):
         if not matched:
             raise unittest.SkipTest("relative scoring unavailable for this build")
         cls.pci = BOARDS[matched[0]]
+        cls.fitted = matched[0]
         state = answers[list(BOARDS).index(matched[0])]["relative_fit"]
         if state == "stale":
             base = projection(cls.pci)
@@ -127,6 +128,20 @@ class RelativeSelector(unittest.TestCase):
                                        msg=f"{route} of {call}")
                 compared += 1
         self.assertGreater(compared, 60)
+
+    def test_the_fit_was_raced_on_this_builds_kernels(self):
+        # An aged fit keeps ranking, and nothing else would say so before a release ships it:
+        # a kernel change either comes with its races or is listed with its reason.
+        answer = self.query([projection(self.pci, relative=True, features_for=[TILE],
+                                        fit_candidates=True)])[0]
+        if answer["relative_fit_raced"]:
+            return
+        listed = [line.split()[:2] for line in
+                  (ROOT / "src/ops/generic/relative_fit_aged.txt").read_text().splitlines()
+                  if line.strip() and not line.startswith("#")]
+        self.assertIn([str(self.fitted), answer["fit_kernel_sha256"]], listed,
+                      "the dense kernels changed since the fit's races: race them and refit, "
+                      "or list this build in src/ops/generic/relative_fit_aged.txt")
 
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
