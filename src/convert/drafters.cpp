@@ -1659,10 +1659,23 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
     // this start gives that name again: a plan made again (another drafter's retry, a registry
     // update) is made without the flag and would drop it, or put the registry's drafter of that
     // name in its place.
+    // "drafting": an earlier start attached a drafter of this artifact. Kept through a plan that
+    // fails (a refresh's download or conversion), so a later default start retries it (#1622:
+    // a GGUF is otherwise not drafted by default once its manifest holds no attached drafter).
+    const auto drafting_status = [](const Json& d) {
+        const auto status = d.value("status", std::string());
+        return status == "embedded" || status == "converted" || status == "cached" ||
+               status == "attached";
+    };
+    bool drafting =
+        std::any_of(manifest["drafters"].begin(), manifest["drafters"].end(), drafting_status);
     try {
         if (fs::exists(path)) {
-            const auto before = Json::parse(read_file(path));
-            auto& drafters    = manifest["drafters"];
+            const auto before   = Json::parse(read_file(path));
+            const auto old_list = before.value("drafters", Json::array());
+            drafting            = drafting || before.value("drafting", false) ||
+                       std::any_of(old_list.begin(), old_list.end(), drafting_status);
+            auto& drafters = manifest["drafters"];
             for (const auto& old : before.value("drafters", Json::array())) {
                 const auto name = old.value("name", std::string());
                 if (old.value("status", std::string()) != "attached" || name.empty() ||
@@ -1681,6 +1694,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             }
         }
     } catch (const std::exception&) {} // an unreadable earlier manifest holds nothing to keep
+    if (drafting) { manifest["drafting"] = true; }
     write_file_atomic(path, manifest.dump(1) + '\n');
     log_line(options.log, "speculation manifest " + path.string());
     return plan;
@@ -1852,6 +1866,7 @@ ManifestState read_manifest_state(const fs::path& artifact) {
     try {
         const auto manifest    = Json::parse(read_file(path));
         state.bundle_planned   = manifest.value("matched_by", std::string()) == "declaration";
+        state.attached         = manifest.value("drafting", false);
         state.registry_current = manifest.value("registry_sha256", std::string()) ==
                                  spec::Registry::builtin().source_sha256();
         const auto target = manifest.value("target", Json::object());
