@@ -2543,13 +2543,21 @@ std::string unread_quantization(const Json& config) {
     if (!read.contains(method)) { return method; }
     // Model Optimizer names its formats per layer (quant_algo, MIXED_PRECISION's
     // quantized_layers): MXFP8 (FP8 with E8M0 block scales, RadixArk/Muse-Glimmer-NVFP4's down
-    // projections) has no reader.
+    // projections) has no reader. A vision encoder's layers do not count: a text conversion does
+    // not read them (meta-models/Muse-Glimmer-1.5-30B-NVFP4 keeps its encoder in MXFP8, its text
+    // in NVFP4).
+    const auto vision = [](const std::string& layer) {
+        return layer.find("vision_") != std::string::npos ||
+               layer.find(".visual.") != std::string::npos ||
+               layer.find("multi_modal_projector") != std::string::npos;
+    };
     std::set<std::string> algos;
     if (const auto algo = q.find("quant_algo"); algo != q.end() && algo->is_string()) {
         algos.insert(ascii_upper(algo->get<std::string>()));
     }
     if (const auto layers = q.find("quantized_layers"); layers != q.end() && layers->is_object()) {
         for (const auto& [layer, spec] : layers->items()) {
+            if (vision(layer)) { continue; }
             if (const auto algo = spec.find("quant_algo"); algo != spec.end() && algo->is_string()) {
                 algos.insert(ascii_upper(algo->get<std::string>()));
             }

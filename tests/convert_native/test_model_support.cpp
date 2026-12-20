@@ -97,6 +97,11 @@ int main(int argc, char** argv) {
         expect(says(of(f), Verdict::Unsupported, "MXFP8"), "Model Optimizer MXFP8 layers");
         f.config["quantization_config"]["quantized_layers"].erase("model.layers.0.mlp.down_proj");
         expect(of(f).verdict == Verdict::Supported, "Model Optimizer NVFP4 layers");
+        // meta-models/Muse-Glimmer-1.5-30B-NVFP4: MXFP8 only in the vision encoder, which a text
+        // conversion does not read.
+        f.config["quantization_config"]["quantized_layers"]
+                ["model.vision_tower.encoder.layers.0.mlp.fc1"] = {{"quant_algo", "MXFP8"}};
+        expect(of(f).verdict == Verdict::Supported, "MXFP8 only in the vision encoder");
     }
     // The architecture: the converter's lists, a drafter's kind, a GGUF's general.architecture.
     {
