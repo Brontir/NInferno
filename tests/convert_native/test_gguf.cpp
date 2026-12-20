@@ -123,6 +123,33 @@ void test_metadata_and_tensors() {
     check(values[5] == 5.0F && values[32 + 5] == 2.5F, "tensor data is found at its offset");
 }
 
+// Trailing dimensions of 1 are padding: a file that stores every tensor with four (unsloth's Muse
+// Glimmer 1.5 GGUFs, #1617) reads as one that stores two, and its tensor infos are found by the
+// unpadded shape.
+void test_padded_dimensions() {
+    GgufWriter w;
+    w.kv_str("general.architecture", "x");
+    std::vector<std::uint8_t> f32(4 * 6);
+    w.tensor("norm", {6, 1, 1, 1}, ggml::F32, f32);
+    auto q8  = q8_block(true);
+    auto q8b = q8_block(false);
+    q8.insert(q8.end(), q8b.begin(), q8b.end());
+    w.tensor("embd", {32, 2, 1, 1}, ggml::Q8_0, q8);
+    const auto bytes = w.finish();
+    const auto file  = parse(bytes);
+    check(file.tensors[0].ne == std::vector<std::uint64_t>{6} &&
+              file.tensors[1].ne == std::vector<std::uint64_t>{32, 2} &&
+              file.tensors[1].bytes == 2 * 34,
+          "trailing dimensions of 1 are dropped");
+    const auto* data = reinterpret_cast<const std::byte*>(bytes.data());
+    const auto end   = static_cast<std::size_t>(file.data_offset);
+    check(ninferno::convert::gguf_tensor_info_bytes(data, end, "embd", {32, 2}) ==
+              std::optional<std::uint64_t>(2 * 34),
+          "a padded tensor info is found by its unpadded shape");
+    check(!ninferno::convert::gguf_tensor_info_bytes(data, end, "embd", {32, 4}),
+          "and not by another shape");
+}
+
 void test_errors() {
     GgufWriter good;
     good.kv_str("general.architecture", "x");
@@ -407,6 +434,7 @@ int main() {
     test_auxiliary_files();
     test_resources_beside();
     test_metadata_and_tensors();
+    test_padded_dimensions();
     test_errors();
     test_v2();
     test_head();
