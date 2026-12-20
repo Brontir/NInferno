@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 379,
-  "published": "2026-12-19",
+  "version": 380,
+  "published": "2026-12-20",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -7989,18 +7989,47 @@
           "vocab_size": 202048
         }
       },
-      "drafters": [
+      "drafters": [],
+      "evidence": "Muse Glimmer 1.5 (#1617): the 1.0 architecture with its own drafter, the DFlash2DraftModel of meta-models/Muse-Glimmer-1.5-30B-assistant@f8417c127ef82fd30337acd210ea2a89c9f9f65c (5 layers, block 16, target layers 1/13/25/37/49, q8), not listed until the dense family runs DFlash2 (engine_support dense_decoder: dflash2 false). Without this entry the 1.5 GGUFs matched muse-glimmer-30b by shape and vocabulary and took the 1.0 DFlash drafter: RTX 5090 2026-12-20, meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K, dflash:7 accepted 0 of 112 drafts a request, decode 96.6 tok/s against plain 97.8. So its profiles serve plain.",
+      "profiles": [
         {
-          "name": "dflash2",
-          "kind": "dflash2",
-          "repo": "meta-models/Muse-Glimmer-1.5-30B-assistant",
-          "revision": "f8417c127ef82fd30337acd210ea2a89c9f9f65c",
-          "component": "dflash2",
-          "quant": "q8",
-          "license": "apache-2.0"
+          "gpu_class": "gb202",
+          "gpu": "NVIDIA GeForce RTX 5090",
+          "applies_to": [
+            "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+          ],
+          "measured_repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+          "quant": "INT4-Q4_K",
+          "measured_on": "meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K, ninferno-serve default start, 4 greedy prompts x 512 tokens, C=1: plain 97.8 tok/s; the 1.0 DFlash drafter dflash:7 96.6 tok/s at 0 accepted drafts",
+          "measured_at": "2026-12-20",
+          "source": "ninferno-serve A/B on the RTX 5090, not spec-tune",
+          "default": {
+            "config": "plain",
+            "drafter": "",
+            "plain_tok_s": 97.8,
+            "tok_s": 97.8,
+            "speedup": 1.0,
+            "tokens_per_round": 1.0
+          },
+          "non_thinking": {
+            "config": "plain",
+            "drafter": "",
+            "plain_tok_s": 97.8,
+            "tok_s": 97.8,
+            "speedup": 1.0,
+            "tokens_per_round": 1.0
+          },
+          "thinking": {
+            "config": "plain",
+            "drafter": "",
+            "plain_tok_s": 97.8,
+            "tok_s": 97.8,
+            "speedup": 1.0,
+            "tokens_per_round": 1.0
+          },
+          "revision": "51dd53e46764"
         }
-      ],
-      "evidence": "Muse Glimmer 1.5 (#1617): the 1.0 architecture with its own drafter, the DFlash2DraftModel of meta-models/Muse-Glimmer-1.5-30B-assistant (5 layers, block 16, target layers 1/13/25/37/49). Without this entry the 1.5 GGUFs matched muse-glimmer-30b by shape and vocabulary and took the 1.0 DFlash drafter: RTX 5090 2026-12-20, meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K, dflash:7 accepted 0 of 112 drafts a request, decode 96.6 tok/s against plain 97.8. The dense family does not run DFlash2 yet, so a start serves plain."
+      ]
     },
     {
       "id": "gpt-oss-20b",
