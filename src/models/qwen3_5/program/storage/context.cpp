@@ -1428,7 +1428,7 @@ std::uint32_t ProgramImpl::backend_kv_valid(const SequenceState& sequence) const
     if (speculative_backend == SpeculativeBackend::Mtp) {
         return backend_kv_cache() != nullptr ? sequence.mtp_kv_valid : 0U;
     }
-    if (speculative_backend == SpeculativeBackend::DFlash) {
+    if (is_masked_draft_backend(speculative_backend)) {
         return backend_kv_cache() != nullptr ? sequence.dflash_context_frontier : 0U;
     }
     return 0;
