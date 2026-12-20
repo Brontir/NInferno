@@ -54,14 +54,18 @@ __device__ __forceinline__ void keep(float x, std::int32_t row, float (&v)[kTop]
 }
 
 // Eight BF16 rows of one 16-byte word, from row `base`; rows at or past `valid` are not read.
+// One inlined insertion in a rolled loop: unrolling it eight times (twice per iteration) made the
+// scan's code larger than the instruction cache (kernel proposal AL, variant 4).
 __device__ __forceinline__ void keep8(const uint4& w, std::int32_t base, std::int32_t valid,
                                       float (&v)[kTop], std::int32_t (&r)[kTop]) {
-    const unsigned int words[4] = {w.x, w.y, w.z, w.w};
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const std::int32_t row = base + 2 * i;
-        if (row < valid) { keep(__uint_as_float(words[i] << 16), row, v, r); }
-        if (row + 1 < valid) { keep(__uint_as_float(words[i] & 0xFFFF0000U), row + 1, v, r); }
+#pragma unroll 1
+    for (int j = 0; j < 8; ++j) {
+        const std::int32_t row = base + j;
+        if (row >= valid) { break; }
+        const int pair          = j >> 1;
+        const unsigned int word = pair == 0 ? w.x : pair == 1 ? w.y : pair == 2 ? w.z : w.w;
+        const float x = __uint_as_float((j & 1) != 0 ? (word & 0xFFFF0000U) : (word << 16));
+        keep(x, row, v, r);
     }
 }
 

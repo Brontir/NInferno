@@ -2009,4 +2009,21 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     - local-memory bytes: about 0;
     - L2 bytes: about 6.1 MB.
   - Refutation: over 150 µs flushed. The ncu run adds `l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum`.
-- **Decision.** Open until variant 3's measurement.
+- **Measured, variant 3 (ncu, RTX 5090, 202048 × 15).** 321.9 µs with L2 flushed and 291.4 µs
+  warm.
+  - The local-memory loads are gone (0 B). L2 traffic fell to 24.5 MB, and long-scoreboard stalls
+    to 6 %.
+  - The local-memory finding holds: 565 → 322 µs.
+  - **Refuted** all the same: over 150 µs flushed. The kernel is no longer waiting on memory.
+  - At about 10 instructions per rejected row, the scan is about 8k instructions per thread, about
+    7 µs. The remaining 290 µs have a cause not yet measured.
+  - The suspect is code size. The unrolled 16-step insertion is inlined at each of the eight rows of
+    a word, twice per iteration, which is more code than the instruction cache holds.
+- **Variant 4 (frozen 2026-12-20, before its build).**
+  - The eight rows of a word go through a rolled loop with one inlined insertion. The row's half
+    of the word is picked by selects, not by an index, so there is no local array.
+  - Prediction, 202048 × 15: **20-90 µs** with L2 flushed, **15-60 µs** warm.
+  - Refutation: over 150 µs.
+  - The ncu run records variant 3's and variant 4's stall reasons beside the time: no instruction,
+    branch resolving, wait, and barrier. That shows whether the code-size cause holds.
+- **Decision.** Open until variant 4's measurement.
