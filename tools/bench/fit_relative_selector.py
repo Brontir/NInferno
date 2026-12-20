@@ -123,10 +123,13 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
 
 
 def train(x, y, groups):
-    # Sized by --validate shape on eight boards: 200 trees of 23 leaves lost 3.7 % of the summed
-    # time to the best route, these 1.4 %, and neither more leaves nor more trees gained further.
+    # Sized on the races of eight boards. 200 trees of 23 leaves lost 3.7 % of the summed time
+    # to the best route on a projection shape the fit never saw (--validate shape), these
+    # 1.4 %, and on the calls of the served models they hold, 0.3 %. Larger leaves keep a
+    # served shape's own order where its neighbours' differs. Neither more leaves nor more
+    # trees gained further, and 500 trees of 63 leaves fit the 16-bit node index.
     params = dict(objective="lambdarank", lambdarank_truncation_level=5, learning_rate=.06,
-                  num_leaves=47, min_data_in_leaf=26, lambda_l2=.25, max_bin=127, num_threads=6,
+                  num_leaves=63, min_data_in_leaf=8, lambda_l2=.25, max_bin=127, num_threads=6,
                   force_col_wise=True, verbosity=-1, deterministic=True, seed=4837)
     return lgb.train(params, lgb.Dataset(x, label=y, group=groups), num_boost_round=500)
 
