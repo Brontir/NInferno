@@ -1413,6 +1413,15 @@ Model build_dense_model(const Checkpoint& base, const ResourceOverrides& overrid
         // Read as a matrix, so a published encoding of the table (GGUF Q8_0, K-quants) is kept.
         builder.matrix("text/token_embedding", embed, {v, h}, {}, {});
     }
+    // An NVFP4 token embedding (ModelOpt W4A16: meta-models/Muse-Glimmer-1.5-30B-NVFP4) is a
+    // table read row by row, and its BF16 rows are what a W4A16 lookup returns: e2m1 x e4m3 is
+    // exact in BF16, and the global scale's product rounds to BF16 where the lookup's BF16 output
+    // does. Declared as such (1.9 GB more than the NVFP4 table for a 202048 x 6656 vocabulary).
+    if (auto& p = model.parameters[model.at("text/token_embedding")];
+        p.source && p.source->encoding().find("nvfp4") != std::string::npos) {
+        p.source = select_rows(p.source, {{0, v}},
+                               "(a W4A16 lookup's rows: an NVFP4 table has no gather kernel)");
+    }
     const bool tied = c["tie_word_embeddings"].get<bool>();
     const auto head = tied ? embed : find_head(base);
     if (resolved.logits_scaling != 1.0) {
