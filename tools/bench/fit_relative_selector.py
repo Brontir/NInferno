@@ -48,9 +48,11 @@ def project(host, rows, expected_digest, identity, exporters):
         if not eligible or not eligible.issubset(measured):
             raise ValueError(f"incomplete race for {row['query']}")
         # A measured route the inputs do not describe yet stays out of the ranking it cannot
-        # enter. The race keeps its time for the fit that learns to describe it.
+        # enter. The race keeps its time for the fit that learns to describe it. A route
+        # whose repeated passes disagreed was raced, and its time teaches nothing.
+        unstable = set(row.get("unstable", ()))
         for name, vector in zip(q["features_for"], reply["relative_inputs"], strict=True):
-            if name in eligible and vector is not None:
+            if name in eligible and name not in unstable and vector is not None:
                 names.append(name)
                 features.append(vector)
                 times.append(measured[name])
@@ -70,7 +72,7 @@ def batches(sources):
     """Rows of every archive in the order given, in runs of one architecture.
 
     The frozen first archive is known by its bytes, and only its rows may lack an
-    identity. A route whose repeated passes disagreed is left out of its race.
+    identity.
     """
     seen = set()
     pending = []
@@ -84,10 +86,6 @@ def batches(sources):
                     raise ValueError(f"duplicate query {key}")
                 seen.add(key)
                 row["identity"] = measurement_identity(row, historical)
-                for name in row.get("unstable", ()):
-                    row["times_us"].pop(name, None)
-                if len(row["times_us"]) < 2:
-                    continue
                 if pending and (len(pending) >= 128 or pending[0]["arch"] != row["arch"]):
                     yield pending
                     pending = []
