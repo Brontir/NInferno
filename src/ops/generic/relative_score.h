@@ -22,8 +22,7 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 // 0 for a format the races do not hold. Independent of whether the fit is stale.
 [[nodiscard]] int relative_fit_tokens(QType qtype);
 
-// The build's two identities, independent of the stored model. A fit is active when both are
-// the ones it was made with.
+// The build's two identities, independent of the stored model.
 // Kernels: the dense projection CUDA sources and the dense kernel facts embedded for the build
 // architecture. It is what a timing belongs to: races and measured tables carry it, and stay
 // valid for as long as those kernels do.
@@ -33,7 +32,14 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 [[nodiscard]] std::string_view relative_source_digest();
 [[nodiscard]] std::string_view relative_kernel_digest();
 [[nodiscard]] std::string_view relative_feature_digest();
+// "active": the stored fit's trees read this build's inputs, and it ranks. "stale": they do
+// not, and every call keeps Evidence. "unsupported": the races hold no call of the build's
+// architecture.
 [[nodiscard]] std::string_view relative_fit_status();
+// Whether the active fit's races timed this build's kernels. A fit whose kernels changed since
+// keeps ranking: its order is that of the earlier kernels, as a measured table's would be, and
+// every route it can name is still admitted by this build. The start says a refit is due.
+[[nodiscard]] bool relative_fit_raced();
 
 // Lower is better, only within one call. An absent score defers to the other authorities:
 // no active fit, a call outside the fit's scope, or one the inputs cannot describe.

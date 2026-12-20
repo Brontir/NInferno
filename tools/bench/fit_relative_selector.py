@@ -32,7 +32,7 @@ def relevance(times):
     return np.rint(8 * np.exp(-6 * log_ratio)).astype(np.int32)
 
 
-def project(host, rows, expected_digest, identity, exporters):
+def project(host, rows, expected_digest, exporters):
     requests = [dict(r["query"], features_for=sorted(r["times_us"]), relative=True,
                      fit_candidates=True) for r in rows]
     result = subprocess.run(
@@ -42,8 +42,8 @@ def project(host, rows, expected_digest, identity, exporters):
     for row, q, answer in zip(rows, requests, result.stdout.splitlines(), strict=True):
         reply = json.loads(answer)
         measured = row["times_us"]
-        eligible = fit_menu(reply, row["arch"], expected_digest, identity)
-        exporters.add((row["arch"], feature_identity(reply)))
+        eligible = fit_menu(reply, row["arch"], expected_digest)
+        exporters.add((row["arch"], feature_identity(reply), reply["fit_kernel_sha256"]))
         names, features, times = [], [], []
         if not eligible or not eligible.issubset(measured):
             raise ValueError(f"incomplete race for {row['query']}")
@@ -106,8 +106,7 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
             if identity != identities.setdefault(arch, identity):
                 raise ValueError(f"mixed measurement identities for SM{arch}")
             queries.append((arch, row["query"]))
-        for row, names, x, times in project(hosts[arch], batch, expected_digest,
-                                            identities[arch], exporters):
+        for row, names, x, times in project(hosts[arch], batch, expected_digest, exporters):
             features.extend(x)
             labels.extend(relevance(times))
             races.append(Race(arch, row["query"], names, np.asarray(times)))
@@ -116,7 +115,10 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
         raise ValueError("bad feature matrix")
     if len(exporters) != len(identities):
         raise ValueError("an exporter changed its feature identity during the fit")
-    fit = {arch: (identities[arch], features) for arch, features in exporters}
+    fit = {arch: (identities[arch], features) for arch, features, _ in exporters}
+    for arch, _, kernels in sorted(exporters):
+        if kernels != identities[arch]:
+            print(f"SM{arch}: the races timed earlier kernels, this fit will say a refit is due")
     return x, np.asarray(labels), races, fit, fit_scope(queries)
 
 

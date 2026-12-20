@@ -81,17 +81,18 @@ class RelativeFitDigestTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
 
-    def test_native_exporter_identity_and_stale_fit(self):
+    def test_native_exporter_matches_the_checkout_and_names_its_menu(self):
         digest = "d" * 64
         reply = dict(fit_arch=89, fit_source_sha256=digest, fit_kernel_sha256="b" * 64,
                      fit_candidates=["a", "b"],
                      shortlist=[])
-        self.assertEqual(fit_menu(reply, 89, digest, "b" * 64), {"a", "b"})
+        self.assertEqual(fit_menu(reply, 89, digest), {"a", "b"})
+        # The races may have timed earlier kernels: the fit records theirs, not the exporter's.
+        self.assertEqual(fit_menu(dict(reply, fit_kernel_sha256="e" * 64), 89, digest), {"a", "b"})
         for bad in [{}, dict(reply, fit_source_sha256="e" * 64), dict(reply, fit_arch=86),
-                    dict(reply, fit_kernel_sha256="e" * 64),
                     dict(reply, fit_candidates=["a", "a"]), dict(reply, fit_candidates="ab")]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                fit_menu(bad, 89, digest, "b" * 64)
+                fit_menu(bad, 89, digest)
 
     def test_scope_is_the_widest_race_of_each_architecture_and_format(self):
         races = [(86, dict(format="q4k", tokens=8)), (86, dict(format="q4k", tokens=32)),

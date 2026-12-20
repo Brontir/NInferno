@@ -275,22 +275,37 @@ int relative_fit_tokens(QType qtype) {
     return 0;
 }
 
+namespace {
+
+// The stored fit of this build: its architecture and its feature exporter. nullptr where the
+// trees would read other inputs than they were grown on.
+const FitIdentity* build_fit() {
+    static const FitIdentity* const fit = [] {
+        const auto features = relative_feature_digest();
+        const auto* found   = std::find_if(std::begin(kFitIdentities), std::end(kFitIdentities),
+                                           [&](const FitIdentity& f) {
+                                               return f.arch == NINFERNO_BUILD_ARCH &&
+                                                      f.features == features;
+                                           });
+        return found == std::end(kFitIdentities) ? nullptr : found;
+    }();
+    return fit;
+}
+
+} // namespace
+
 std::string_view relative_fit_status() {
     // An architecture the races never measured has no cell, whatever the build compiles.
     static const bool fitted =
         std::any_of(std::begin(kFitCells), std::end(kFitCells),
                     [](const FitCell& c) { return c.arch == NINFERNO_BUILD_ARCH; });
     if (!fitted) return "unsupported";
-    static const bool active = [] {
-        const auto kernels = relative_kernel_digest(), features = relative_feature_digest();
-        return !kernels.empty() && std::any_of(std::begin(kFitIdentities), std::end(kFitIdentities),
-                                               [&](const FitIdentity& fit) {
-                                                   return fit.arch == NINFERNO_BUILD_ARCH &&
-                                                          fit.kernels == kernels &&
-                                                          fit.features == features;
-                                               });
-    }();
-    return active ? "active" : "stale";
+    return build_fit() ? "active" : "stale";
+}
+
+bool relative_fit_raced() {
+    const auto* fit = build_fit();
+    return fit && fit->kernels == relative_kernel_digest();
 }
 
 std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int tokens, Route r) {

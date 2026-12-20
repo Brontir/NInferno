@@ -1824,7 +1824,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         const auto status = ops::detail::generic::relative_fit_status();
         if (status == "active") {
             summary.route_pins.emplace_back(
-                "--route-policy relative: rank covered decode and verify kernels by relative cost");
+                ops::detail::generic::relative_fit_raced()
+                    ? "--route-policy relative: rank covered decode and verify kernels by "
+                      "relative cost"
+                    : "--route-policy relative: rank covered decode and verify kernels by "
+                      "relative cost, from races of earlier kernels (a refit is due)");
         } else {
             const auto shapes = ops::detail::generic::seen_problems().size();
             summary.route_pins.emplace_back(

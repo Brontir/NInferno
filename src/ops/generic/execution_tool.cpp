@@ -488,6 +488,8 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     const g::Problem problem{c.qtype, query.policy, c.n, c.k, c.epilogue};
     if (relative) {
         out["relative_fit"] = g::relative_fit_status();
+        // False where the fit ranks by races of earlier kernels (a refit is due).
+        out["relative_fit_raced"] = g::relative_fit_raced();
         // The widest call of this weight format the fit's races hold, 0 for a format outside it.
         out["fit_tokens"] = g::relative_fit_tokens(c.qtype);
         auto& routes = out["shortlist"] = Json::array();

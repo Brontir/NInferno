@@ -162,6 +162,7 @@ class RelativeSelector(unittest.TestCase):
                 base = projection(self.pci, **options)
                 release, relative = self.query([base, dict(base, relative=True)])
                 self.assertEqual(relative.pop("relative_fit"), "active")
+                self.assertIsInstance(relative.pop("relative_fit_raced"), bool)
                 relative.pop("fit_tokens")
                 self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])

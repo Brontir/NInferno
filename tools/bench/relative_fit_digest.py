@@ -49,15 +49,16 @@ def kernel_digest(root=ROOT):
 
 
 # The frozen archive predates per-row identities. Its races were timed on the kernels below:
-# native exporters with these kernel identities reproduced the reviewed reference fit byte for
-# byte (the combined identity of the first fit, before kernels and features were told apart).
-# Permit only a refit of that exact archive against them. Never infer an identity for an
-# unlabelled race from the executable supplied at refit time.
+# native exporters of these kernels reproduced the reviewed reference fit byte for byte. The
+# identities are restated from that same checkout for the wider source list of
+# relative_fit_inputs.txt (every dense family, not only the first fit's), which names the
+# same kernels by another digest. Permit them only for that exact archive. Never infer an
+# identity for an unlabelled race from the executable supplied at refit time.
 HISTORICAL_ARCHIVE = "4d144326364025bbb35407c4bf52c70498883243f5f469e193dc06f83d3dba7d"
 HISTORICAL_KERNELS = {
-    86: "3eb05ca024c632ddd1062294886b8eddbe4efb10eaee0a190c8ba8985ee1566e",
-    89: "e829d12054e4529282e8c1dd7619f934c42901807a6e124b73249214cd8dd5cb",
-    120: "fdcda884f0cbd8de337725b6bd11a44c1385bf4f67400c4dc886eeb1ca6cf89a",
+    86: "964c704a04eab3a508d4db73a9f995a1ba250314f0ad11db7cad69f1165512b9",
+    89: "7ee4864c4d0a7b915e9a69a9fafeca390c2452e5dcc1cd45e978e166642731b7",
+    120: "09003ecde6d6b5277de76abfd6c7714e36d896212b85e674656f99332c739396",
 }
 
 
@@ -70,12 +71,14 @@ def measurement_identity(row, historical=False):
     return key
 
 
-def fit_menu(reply, arch, expected_digest, measurement):
-    """Match the source checkout and the measured kernels. Return the admitted menu."""
+def fit_menu(reply, arch, expected_digest):
+    """Match the source checkout. Return the admitted menu.
+
+    The exporter's kernels may differ from the ones the races timed: the fit records the
+    races' kernels, and a build of other kernels says a refit is due (relative_fit_raced).
+    """
     if reply.get("fit_arch") != arch or reply.get("fit_source_sha256") != expected_digest:
         raise ValueError(f"feature exporter does not match the current build for SM{arch}")
-    if reply.get("fit_kernel_sha256") != measurement:
-        raise ValueError(f"measured kernels differ for SM{arch}, collect new races")
     routes = reply.get("fit_candidates")
     if (not isinstance(routes, list) or not all(isinstance(r, str) and r for r in routes)
             or len(set(routes)) != len(routes)):

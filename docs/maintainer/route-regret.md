@@ -35,7 +35,8 @@ For example, send this line to `ninferno_route_analyzer_host route-analyzer --ex
 ```
 
 `executed` is the route resolved for the described call. `authority` names its selection
-source. `relative_fit` reports `active`, `stale` or `unsupported` for the build.
+source. `relative_fit` reports `active`, `stale` or `unsupported` for the build, and
+`relative_fit_raced` whether the fit's races timed this build's kernels.
 `relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
 `policy`, `profile` (prefill and invariant calls), `call` (a shape, activation policy or
 layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
@@ -59,19 +60,25 @@ kernel-facts snapshot embedded for that build: it is what a timing belongs to, a
 stay valid for as long as it does. The feature identity combines the architecture label
 and a fixed set of native probes, which record admitted route names and the float32
 feature values presented to the trees: it is what the trees belong to. A fit is active
-when both match the build, so a change of the inputs needs a refit on the stored races and
-no new measurement. The trainer and CMake share the source manifest, using
+when the feature identity matches the build, so a change of the inputs needs a refit on the
+stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
 snapshot's aggregate source tag are outside the identity. Platform-specific snapshots can
 produce different identities for the same architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
-An eligible architecture with no matching fit reports `stale`. An architecture outside
-the fit's scope reports `unsupported`. Both states suppress the relative scores and use
-Evidence for route selection. Startup reports the inactive fit. The analyzer can still
-export raw features and list admitted schedules for lab measurement. The guard checks
-embedded facts and probe output. Verification of locally compiled CUDA kernels is a
-separate check.
+A build whose feature identity differs from the fit's reports `stale`. An architecture
+outside the fit's scope reports `unsupported`. Both states suppress the relative scores and
+use Evidence for route selection. Startup reports the inactive fit. The analyzer can still
+export raw features and list admitted schedules for lab measurement.
+
+A build whose kernels changed since the races keeps ranking. Every route the fit can name
+is still admitted by the build, the order is that of the earlier kernels, as the order of
+a measured route table would be, and falling back to Evidence would replace it with
+tables of the same age. Startup says a refit is due, and the fitter stores the kernel
+identity of the races it was given, never the one of the build that exports the features.
+Race the changed kernels again before a release. The guard checks embedded facts and probe
+output. Verification of locally compiled CUDA kernels is a separate check.
 
 The score combines a pairwise tree ranker with an analytical prior for long grids. The features
 encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
