@@ -35,6 +35,10 @@ struct StagePlan {
 
 static_assert(sizeof(StagePlan) <= kStagePlanBytes);
 
+// The kernel warm-up (set_moe_warm_up; read at every launch, so a graph captured meanwhile is not
+// tied to it): no call copies an expert.
+__device__ int g_moe_warm_up = 0;
+
 __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
     return a.cache.slots > 0
                ? (a.cache.plane[q] != 0 && a.cache.bank[q] != nullptr
@@ -49,7 +53,7 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxExperts]; // distinct routed experts, by expert id
     __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place;
-                                               // -5 prestaged
+                                               // -5 prestaged; -6 the warm-up's zero expert
     __shared__ std::uint8_t* s_dst[kStageMaxExperts];
     __shared__ int rows[kStageMaxExperts];    // a distinct expert's assignments
     __shared__ int order[kStageMaxExperts];   // the misses, most assignments first
@@ -118,6 +122,18 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
     }
     __syncthreads();
+    // The kernel warm-up (#1618): a routed expert the cache does not hold, prestaged or not, reads
+    // the zero expert, so each width's kernels launch without moving a bank over PCIe (the warm-up
+    // ran 288 widths, each staging every layer: 4-7 minutes of a NemoChonk start). The cache, its
+    // clock and the CPU pool are left as they are.
+    if (g_moe_warm_up != 0 && a.zero != nullptr) {
+        for (int j = tid; j < s_count; j += blockDim.x) {
+            if (s_miss[j] == -4 || s_miss[j] == -5) s_miss[j] = -6;
+        }
+        __syncthreads();
+        if (tid == 0) s_missed = 0;
+        __syncthreads();
+    }
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
         // The PCIe share of the misses, those with the most tokens first (Basalt's bus_by_rows);
@@ -250,6 +266,10 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             dst = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
         } else if (s_miss[i] == -2) {
             dst = src != nullptr ? a.zero : nullptr;
+        } else if (s_miss[i] == -6) {
+            // Laid out as a staged expert (a slot, each plane at its offset). A plane is there by
+            // its size, not by the table: a file-resident layer's bank entries are all null.
+            dst = a.chunks[q] > 0 ? a.zero + a.at[q] : nullptr;
         }
         a.out[bank][plane * a.experts + e] = dst;
     }
@@ -319,6 +339,12 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
     auto* plan      = static_cast<StagePlan*>(a.plan);
     const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
     const int first = tid * per, last = min(first + per, a.experts);
+    // The kernel warm-up prestages nothing: the call reads the zero expert (stage_plan_kernel).
+    if (g_moe_warm_up != 0 && a.zero != nullptr) {
+        for (int e = first; e < last; ++e) slot_of[e] = -1;
+        if (tid == 0) plan->count = 0;
+        return;
+    }
     const auto missed = [&](int e) {
         const auto* p = a.tables[0][e];
         return !(p >= a.arena_begin && p < a.arena_end);
@@ -474,3 +500,17 @@ void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state
 }
 
 } // namespace ninferno::ops::detail::moe
+
+namespace ninferno::ops {
+
+void set_moe_warm_up(bool on) {
+    const int value = on ? 1 : 0;
+    // Every stream settled first: no staging kernel is queued when the flag changes (the copy runs
+    // on the legacy stream, which does not order against the Engine's non-blocking streams).
+    if (cudaDeviceSynchronize() != cudaSuccess ||
+        cudaMemcpyToSymbol(detail::moe::g_moe_warm_up, &value, sizeof(value)) != cudaSuccess) {
+        throw std::runtime_error("set_moe_warm_up: cudaMemcpyToSymbol failed");
+    }
+}
+
+} // namespace ninferno::ops

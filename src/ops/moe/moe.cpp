@@ -1792,6 +1792,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin   = w.held_begin;
             s.arena_end     = w.held_end;
             s.staging       = w.staging;
+            s.zero          = w.zero_expert;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
             // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
@@ -2012,6 +2013,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         p.arena_begin   = n.held_begin;
         p.arena_end     = n.held_end;
         p.staging       = pre.bank;
+        p.zero          = n.zero_expert; // the kernel warm-up prestages nothing (#1618)
         p.plan          = pre.plan;
         p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
         if (n.device_cache != nullptr) p.cache = *n.device_cache;
@@ -2261,6 +2263,7 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     s.ids         = ids;
     s.assignments = assignments;
     s.experts     = g.experts;
+    s.zero        = w.zero_expert; // the kernel warm-up prefetches nothing (#1618)
     s.tables[0]   = w.gate_up_experts;
     s.tables[1]   = w.down_experts;
     s.arena_begin = w.held_begin;
