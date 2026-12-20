@@ -460,16 +460,24 @@ std::unique_ptr<DFlashDrafter> DFlashDrafter::load(const std::filesystem::path& 
         layer.down = lift(prepare.projection(l.down));
         if (c.dflash2) {
             // The convolutions' kernel projections run as stored (BF16: dflash_q8 keeps them so).
+            // The base kernels as the Ops read them: BF16 [H, taps, 2] (channel, tap, side).
+            const auto kernel = [&](Id id) {
+                return weight_tensor(prepare.view(id),
+                                     {c.hidden_size, c.dflash2->conv_kernel_size, 2});
+            };
             layer.attention_conv = DFlashLayer::DynamicConv{
-                prepare.tensor(*l.attention_kernel), prepare.projection(*l.attention_projection)};
-            layer.mlp_conv = DFlashLayer::DynamicConv{prepare.tensor(*l.mlp_kernel),
+                kernel(*l.attention_kernel), prepare.projection(*l.attention_projection)};
+            layer.mlp_conv = DFlashLayer::DynamicConv{kernel(*l.mlp_kernel),
                                                       prepare.projection(*l.mlp_projection)};
         }
     }
     if (c.dflash2) {
-        w.selector =
-            DFlashWeights::Selector{prepare.projection(*selector_projection),
-                                    prepare.tensor(*predecessor), prepare.tensor(*successor)};
+        // The codebooks as the selector reads them: BF16 [rank, V] (rank fastest).
+        const auto codebook = [&](Id id) {
+            return weight_tensor(prepare.view(id), {c.dflash2->selector_rank, c.vocab_size});
+        };
+        w.selector = DFlashWeights::Selector{prepare.projection(*selector_projection),
+                                             codebook(*predecessor), codebook(*successor)};
     }
     return drafter;
 }
