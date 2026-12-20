@@ -129,23 +129,21 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
 # 0.55 % of their time to the best route unweighted and 0.30 % at 4, with a projection shape
 # the fit never saw no worse (1.4 %); at 10 the unseen shapes began to pay (1.5 %).
 SERVED_WEIGHT = 4
-# A race's shape as the census spells it: an absent policy or epilogue is the query's default.
-SHAPE_DEFAULTS = tuple(zip(relative_census.SHAPE, (None, "a8", "store", None, None)))
 
 
 def race_weights(races, census):
     """One weight a race: SERVED_WEIGHT where the census marks its shape served, else 1."""
-    return np.asarray([SERVED_WEIGHT if census.get(tuple(race.query.get(name, default)
-                                                         for name, default in SHAPE_DEFAULTS))
-                       else 1 for race in races], dtype=np.float64)
+    return np.asarray([SERVED_WEIGHT if relative_census.served(census, race.query) else 1
+                       for race in races], dtype=np.float64)
 
 
 def train(x, y, groups, weights):
     # Sized on the races of eight boards. 200 trees of 23 leaves lost 3.7 % of the summed time
     # to the best route on a projection shape the fit never saw (--validate shape), these
-    # 1.4 %, and on the calls of the served models they hold, 0.3 %. Larger leaves keep a
-    # served shape's own order where its neighbours' differs. Neither more leaves nor more
-    # trees gained further, and 500 trees of 63 leaves fit the 16-bit node index.
+    # 1.4 %, and on the calls of the served models they hold, 0.3 %. Leaves of eight
+    # candidates keep a served shape's own order where its neighbours' differs. Neither more
+    # leaves nor more trees gained further, and 500 trees of 63 leaves fit the 16-bit node
+    # index.
     params = dict(objective="lambdarank", lambdarank_truncation_level=5, learning_rate=.06,
                   num_leaves=63, min_data_in_leaf=8, lambda_l2=.25, max_bin=127, num_threads=6,
                   force_col_wise=True, verbosity=-1, deterministic=True, seed=4837)

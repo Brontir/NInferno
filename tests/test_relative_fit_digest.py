@@ -81,6 +81,11 @@ class RelativeCensusTest(unittest.TestCase):
             self.assertEqual(calls[0], {"format": "bf16", "policy": "a16", "epilogue": "add",
                                         "n": 2048, "k": 2048, "pci_id": 9860, "tokens": 1})
             self.assertEqual(calls[-1]["tokens"], 128)
+            self.assertTrue(relative_census.served(census, calls[-1]))
+            self.assertTrue(relative_census.served(census, {"format": "q4k", "n": 6144,
+                                                            "k": 3840}))
+            self.assertFalse(relative_census.served(census, calls[0]))
+            self.assertFalse(relative_census.served(census, dict(calls[-1], n=1024)))
             path.write_text(path.read_text() * 2)
             with self.assertRaisesRegex(ValueError, "duplicate census shape"):
                 relative_census.read(path)

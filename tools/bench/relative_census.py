@@ -57,6 +57,16 @@ def recorded_shapes(text):
     return shapes
 
 
+def served(census, query):
+    """Whether the census marks the shape of a race's query served.
+
+    A query without a policy or an epilogue is the execution tool's default one.
+    """
+    shape = (query["format"], query.get("policy", "a8"), query.get("epilogue", "store"),
+             query["n"], query["k"])
+    return census.get(shape, False)
+
+
 def calls(census, pci_id):
     """One query a shape and width, in census order."""
     for shape, served in sorted(census.items()):
