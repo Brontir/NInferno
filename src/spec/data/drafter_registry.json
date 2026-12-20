@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 397,
+  "version": 398,
   "published": "2026-12-20",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -8619,6 +8619,80 @@
             "tokens_per_round": 3.294498381877023
           },
           "revision": "317602e48f8c"
+        },
+        {
+          "applies_to": [
+            "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+          ],
+          "quant": "Q4_K",
+          "default": {
+            "acceptance": 0.4875907662295437,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.7105812074986202,
+            "plain_tok_s": 34.92591388454793,
+            "speedup": 2.8186944648325825,
+            "tok_s": 98.44548014559469,
+            "tokens_per_round": 4.33753709198813
+          },
+          "gpu": "Quadro GV100",
+          "gpu_class": "gv100",
+          "measured_on": "meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K with its DFlash2 drafter (Meta dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf, as published), Quadro GV100, built-in corpus",
+          "measured_at": "2026-12-20",
+          "non_thinking": {
+            "acceptance": 0.6056115392214977,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.711457317403205,
+            "plain_tok_s": 34.95805736121769,
+            "speedup": 2.8822817833826333,
+            "tok_s": 100.75897191468292,
+            "tokens_per_round": 5.114093959731544
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.4875907662295437,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.7105812074986202,
+              "plain_tok_s": 34.92591388454793,
+              "speedup": 2.8186944648325825,
+              "tok_s": 98.44548014559469,
+              "tokens_per_round": 4.33753709198813
+            },
+            "non_thinking": {
+              "acceptance": 0.6056115392214977,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.711457317403205,
+              "plain_tok_s": 34.95805736121769,
+              "speedup": 2.8822817833826333,
+              "tok_s": 100.75897191468292,
+              "tokens_per_round": 5.114093959731544
+            },
+            "thinking": {
+              "acceptance": 0.3442150744119059,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.6942359804014127,
+              "plain_tok_s": 34.32622607927187,
+              "speedup": 1.9968201692381007,
+              "tok_s": 68.54330056891696,
+              "tokens_per_round": 3.3781094527363185
+            }
+          },
+          "source": "spec-tune 2026-12-20T10:13:16Z (ninferno-spec-1, 829 s)",
+          "thinking": {
+            "acceptance": 0.3442150744119059,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.6942359804014127,
+            "plain_tok_s": 34.32622607927187,
+            "speedup": 1.9968201692381007,
+            "tok_s": 68.54330056891696,
+            "tokens_per_round": 3.3781094527363185
+          },
+          "revision": "9a03967c15db"
         }
       ]
     },
