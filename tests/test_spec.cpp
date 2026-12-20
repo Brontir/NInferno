@@ -1764,12 +1764,26 @@ int test_resolve() {
         {"gpu_class": "*", "default": {"config": "mtp:2+head", "drafter": "mtp"}}])");
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "aaaa", rtx5090);
-    failures += check(r.found() && load_label(r.class_load) == "2:3,5:0",
+    failures += check(r.found() && load_label(r.class_load) == "2:3,5:0" && r.class_load_measured,
                       "this class's measured table is attached: " + load_label(r.class_load));
+    // A measured "none" (spec-tune --load found no bound) is attached as measured and unbounded,
+    // not taken for "never measured".
+    manifest["profiles"][0]["load"] = Json::array();
+    write(manifest_path(artifact), manifest);
+    r = resolve_speculation(artifact, "aaaa", rtx5090);
+    failures += check(r.found() && r.class_load.empty() && r.class_load_measured,
+                      "a measured empty table is attached as unbounded");
+    manifest["profiles"][0].erase("load");
+    write(manifest_path(artifact), manifest);
+    r = resolve_speculation(artifact, "aaaa", rtx5090);
+    failures +=
+        check(r.found() && !r.class_load_measured, "a profile without a table measured none");
+    manifest["profiles"][0]["load"] =
+        Json::parse(R"([{"lanes": 2, "depth": 3}, {"lanes": 5, "depth": 0}])");
     manifest["profiles"][0]["gpu_class"] = "ad102";
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "aaaa", rtx5090);
-    failures += check(r.found() && r.class_load.empty(),
+    failures += check(r.found() && r.class_load.empty() && !r.class_load_measured,
                       "another class's measured table is not: " + load_label(r.class_load));
     fs::remove_all(dir);
     return failures;
