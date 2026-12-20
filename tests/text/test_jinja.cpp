@@ -149,9 +149,18 @@ int language_semantics() {
           {"r", Json::array({Json{{"id", "x"}, {"v", 1}}, Json{{"id", "X"}, {"v", 2}},
                              Json{{"id", "x"}, {"v", 3}}})},
           {"m", Json::array({1, 1.0, 2, "a", "a"})},
-          {"p", Json::array({Json::array({"x", 1}), Json::array({"y", 2}),
-                             Json::array({"x", 3})})}},
+          {"p",
+           Json::array({Json::array({"x", 1}), Json::array({"y", 2}), Json::array({"x", 3})})}},
          "3,1,2|a,b|a,A,b,B|4|1|12|3|0|1,2"},
+        // jinja2: a test of one argument without parentheses, and sameas (Muse Glimmer 1.5's
+        // template: "d is not sameas false"); else / and / or after a test stay the expression's.
+        {"{{ false is sameas false }}{{ 0 is sameas false }}{{ x is not sameas false }}"
+         "{{ f is sameas false }}{{ none is sameas none }}{{ 4 is divisibleby 2 }}"
+         "{{ 3 is eq 3 }}{{ 3 is ne 3 }}|{{ 'a' if x is defined else 'b' }}"
+         "{{ 'c' if f is false and true else 'd' }}{{ 'e' if x is defined or true else 'g' }}|"
+         "{{ 4 is divisibleby(2) }}{{ s is eq 'q' }}{{ s is in ['q', 'r'] }}",
+         {{"f", false}, {"s", "q"}},
+         "TrueFalseTrueTrueTrueTrueTrueFalse|bce|TrueTrueTrue"},
         // llama.cpp #30929: \xHH escapes, two digits, code point HH as UTF-8.
         {"{{ message.content | replace(\"\\x00\", \"\") }}|{{ '\\xE9' }}|{{ '\\x414' }}|"
          "{{ '\\\\xE9' }}",

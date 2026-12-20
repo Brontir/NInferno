@@ -384,6 +384,20 @@ const func_builtins& global_builtins() {
              return mk_val<value_bool>(res);
          }},
         {"test_is_undefined", test_type_fn<value_undefined>},
+        // jinja2's sameas, Python's `is`: the same object, which for the singletons true, false
+        // and none means the same constant (0 is not sameas false).
+        {"test_is_sameas",
+         [](const func_args& args) -> value {
+             args.ensure_count(2, 2);
+             const value a = args.get_pos(0);
+             const value b = args.get_pos(1);
+             bool same     = a.get() == b.get();
+             if (!same && is_val<value_bool>(a) && is_val<value_bool>(b)) {
+                 same = a->as_bool() == b->as_bool();
+             }
+             if (!same && is_val<value_none>(a) && is_val<value_none>(b)) same = true;
+             return mk_val<value_bool>(same);
+         }},
         {"test_is_eq", test_compare_fn<value_compare_op::eq>},
         {"test_is_equalto", test_compare_fn<value_compare_op::eq>},
         {"test_is_ge", test_compare_fn<value_compare_op::ge>},
