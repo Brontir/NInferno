@@ -1959,6 +1959,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - The kernel's time must fall inside the band; a time under 25 µs or over 500 µs refutes the law.
   - Byte rule: exact. `ninferno_logits_top16_test` compares every column to a host sort with the
     same tie rule: V 202048 at k 15, Qwen's padded head, and tables full of ties.
-- **A/B.** Not run; there is no other kernel to compare against. The measurement is ncu
-  `gpu__time_duration` of the test's 202048 × 15 call on the RTX 5090.
-- **Decision.** Open until that measurement.
+- **Measured (ncu, RTX 5090, the test's calls, default cache control).**
+
+  | call (V × columns) | time | stalled on long scoreboard |
+  |---|---|---|
+  | 202048 × 15 | **654.7 µs** | 71 % |
+  | 248320 × 3 | 722.0 µs | 74 % |
+  | 4096 × 8 | 50.5 µs | 39 % |
+  | 16 × 2 | 26.1 µs | 2 % |
+
+  - **The frozen band is refuted from above** (654.7 µs against 50-250 µs, and over the 500 µs
+    bound).
+  - The binding term is the one the law named: dependent loads. 71 % of warp time stalls on long
+    scoreboard, SM throughput is 0.8 %, and the time does not grow with the column count (3 columns
+    take as long as 15).
+  - The latency was wrong. ncu flushes L2 before each pass, so the column comes from DRAM, not L2.
+    790 loads × 0.83 µs = 655 µs, about one DRAM round trip per load.
+  - Open: L2 traffic is 75.9 MB for 6.1 MB of logits. One load of 64 B per warp should fetch each
+    sector once; the extra traffic is not explained yet.
+  - In serving, the column comes warm from the head GEMM, at L2 latency. Even so, 790 dependent
+    loads stay at about 1-2 % of a DFlash2 round.
+- **Variant 2 (frozen 2026-12-20, before its build).**
+  - Each thread reads 8 consecutive rows with one 16-byte load, two loads in flight per iteration.
+    That is 99 iterations instead of 790, about 50 latency rounds.
+  - Scalar tail where V is not a multiple of 8; the scalar kernel stays for unaligned columns.
+  - Same results byte for byte: the tie rule is in `before`, not in the scan order.
+  - Prediction:
+    - ncu with L2 flushed: 202048 × 15 in **30-90 µs** (50 × 0.83 µs plus the reductions);
+    - ncu with `--cache-control none` (warm L2, as in serving): **10-40 µs**;
+    - small calls (4096 × 8): no worse than variant 1.
+  - Acceptance: the 202048 × 15 time inside its band, and the test exact.
+  - Refutation: over 150 µs flushed, or over 60 µs warm. That would mean the loads are still
+    serialized by the insertion branch, which ncu's `long_scoreboard` share then shows.
+- **Decision.** Open until variant 2's measurement.

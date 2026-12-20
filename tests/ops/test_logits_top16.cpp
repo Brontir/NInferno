@@ -97,12 +97,14 @@ int main() {
         return 77;
     }
     int failures = 0;
-    // Muse Glimmer 1.5's head (202048 rows) over a DFlash2 block's 15 drafts; Qwen's padded head;
-    // a small table with ties everywhere.
+    // Muse Glimmer 1.5's head (202048 rows) over a DFlash2 block's 15 drafts; Qwen's padded head
+    // (a last word part past the valid rows); a small table with ties everywhere. These read
+    // 16-byte words; a column of 1001 rows is not 16-byte aligned and takes the scalar scan.
     failures += run_case(202048, 202048, 15, false);
     failures += run_case(248320, 248077, 3, false);
     failures += run_case(4096, 4000, 8, true);
     failures += run_case(16, 16, 2, true);
+    failures += run_case(1001, 997, 3, true);
     std::cout << (failures ? "FAIL" : "OK") << " logits_top16\n";
     return failures ? 1 : 0;
 }

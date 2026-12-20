@@ -1,6 +1,8 @@
 // Implements: include/ninferno/ops/logits_top16.h
 // One block per column: every thread keeps the sixteen best of its strided rows, sorted; the
-// block then takes the best of the 256 x 16 kept entries sixteen times.
+// block then takes the best of the 256 x 16 kept entries sixteen times. Where the column allows
+// it, a thread reads eight rows with one 16-byte load, two loads in flight (kernel proposal AL:
+// the scan is bound by dependent load latency, so fewer, wider loads).
 #include "ops/launcher/logits_top16.h"
 
 #include "core/device.h" // CUDA_CHECK
@@ -24,6 +26,35 @@ __device__ __forceinline__ bool before(float av, std::int32_t ar, float bv, std:
     return av > bv || (av == bv && ar < br);
 }
 
+// Keep x (row `row`) among a thread's sixteen best, v[] sorted (ties by the lower row).
+__device__ __forceinline__ void keep(float x, std::int32_t row, float (&v)[kTop],
+                                     std::int32_t (&r)[kTop]) {
+    if (!before(x, row, v[kTop - 1], r[kTop - 1])) { return; }
+    int at = kTop - 1;
+#pragma unroll
+    for (int i = kTop - 1; i > 0; --i) {
+        if (at == i && before(x, row, v[i - 1], r[i - 1])) {
+            v[i] = v[i - 1];
+            r[i] = r[i - 1];
+            at   = i - 1;
+        }
+    }
+    v[at] = x;
+    r[at] = row;
+}
+
+// Eight BF16 rows of one 16-byte word, from row `base`; rows at or past `valid` are not read.
+__device__ __forceinline__ void keep8(const uint4& w, std::int32_t base, std::int32_t valid,
+                                      float (&v)[kTop], std::int32_t (&r)[kTop]) {
+    const unsigned int words[4] = {w.x, w.y, w.z, w.w};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const std::int32_t row = base + 2 * i;
+        if (row < valid) { keep(__uint_as_float(words[i] << 16), row, v, r); }
+        if (row + 1 < valid) { keep(__uint_as_float(words[i] & 0xFFFF0000U), row + 1, v, r); }
+    }
+}
+
 __global__ void __launch_bounds__(kBlock)
     logits_top16_kernel(const __nv_bfloat16* __restrict__ logits, std::int32_t physical_rows,
                         std::int32_t valid_rows, std::int32_t* __restrict__ ids,
@@ -42,21 +73,24 @@ __global__ void __launch_bounds__(kBlock)
         v[i] = -FLT_MAX;
         r[i] = -1;
     }
-    for (std::int32_t row = tid; row < valid_rows; row += kBlock) {
-        const float x = __bfloat162float(source[row]);
-        if (!before(x, row, v[kTop - 1], r[kTop - 1])) { continue; }
-        // Insert, keeping v[] sorted (rows of one thread ascend, so ties keep their order).
-        int at = kTop - 1;
-#pragma unroll
-        for (int i = kTop - 1; i > 0; --i) {
-            if (at == i && before(x, row, v[i - 1], r[i - 1])) {
-                v[i] = v[i - 1];
-                r[i] = r[i - 1];
-                at   = i - 1;
-            }
+    // Sixteen-byte words when every column starts 16-byte aligned: the words cover rows up to
+    // valid_rows rounded up to 8, inside the physical column.
+    const bool wide =
+        physical_rows % 8 == 0 && (reinterpret_cast<std::uintptr_t>(logits) & 15U) == 0;
+    if (wide) {
+        const auto* words         = reinterpret_cast<const uint4*>(source);
+        const std::int32_t groups = (valid_rows + 7) / 8;
+        for (std::int32_t g = tid; g < groups; g += 2 * kBlock) {
+            const std::int32_t g2 = g + kBlock;
+            const uint4 a         = words[g];
+            const uint4 b         = g2 < groups ? words[g2] : make_uint4(0, 0, 0, 0);
+            keep8(a, g * 8, valid_rows, v, r);
+            if (g2 < groups) { keep8(b, g2 * 8, valid_rows, v, r); }
         }
-        v[at] = x;
-        r[at] = row;
+    } else {
+        for (std::int32_t row = tid; row < valid_rows; row += kBlock) {
+            keep(__bfloat162float(source[row]), row, v, r);
+        }
     }
 #pragma unroll
     for (int i = 0; i < kTop; ++i) {
