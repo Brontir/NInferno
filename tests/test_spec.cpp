@@ -1142,6 +1142,27 @@ int test_registry_and_corpus() {
     failures += check(version(R"({"schema": 1, "models": []})") == 0 &&
                           version(R"({"schema": 1, "version": 7, "models": []})") == 7,
                       "a registry without a version reads as 0");
+    // Muse Glimmer 1.5 (#1617): the 1.0 shape and vocabulary, its own entry by repository, no
+    // drafter until the dense family runs its DFlash2 one, and a profile that serves plain (1.0's
+    // DFlash accepted 0 of 112 drafts on 1.5).
+    {
+        const auto* glimmer15 = registry.by_repo("meta-models/Muse-Glimmer-1.5-30B-GGUF");
+        failures +=
+            check(glimmer15 != nullptr && glimmer15->id == "muse-glimmer-1.5-30b" &&
+                      registry.by_repo("unsloth/Muse-Glimmer-1.5-30B-GGUF") == glimmer15 &&
+                      registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF") != glimmer15 &&
+                      glimmer15->drafters.empty() && !registry.supported("dflash2", "dense"),
+                  "Muse Glimmer 1.5 has its own entry, without a drafter");
+        const GpuKey rtx5090{{"gb202:170sm", "gb202", "sm120", "*"}, 32ULL << 30};
+        const auto* published =
+            glimmer15 == nullptr
+                ? nullptr
+                : select_published(glimmer15->profiles, rtx5090,
+                                   "meta-models/Muse-Glimmer-1.5-30B-GGUF", nullptr);
+        failures += check(published != nullptr &&
+                              profile_from_published(*published).overall.config.label() == "plain",
+                          "Muse Glimmer 1.5 on the RTX 5090 serves plain");
+    }
     // Muse Glimmer: the dense engine's DFlash, its drafter published only as a GGUF file.
     if (const auto* muse = registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF")) {
         failures += check(muse->engine == "dense" && registry.supported("dflash", "dense") &&
