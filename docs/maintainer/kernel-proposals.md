@@ -1991,4 +1991,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - Acceptance: the 202048 × 15 time inside its band, and the test exact.
   - Refutation: over 150 µs flushed, or over 60 µs warm. That would mean the loads are still
     serialized by the insertion branch, which ncu's `long_scoreboard` share then shows.
-- **Decision.** Open until variant 2's measurement.
+- **Measured, variant 2 (ncu, RTX 5090, 202048 × 15).** 564.6 µs with L2 flushed and 552.1 µs
+  warm. Against variant 1: 660.8 µs flushed and 506.2 µs warm.
+  - **Refuted:** over 150 µs flushed and over 60 µs warm. Fewer loads barely moved the time.
+  - The term the law missed shows in the L2 traffic. It grew from 75.9 MB to 101.4 MB, 16× the
+    6.1 MB of logits, and is 33 B per row.
+  - The per-thread top 16 is indexed at run time (`v[at] = x`), so `v[]` and `r[]` live in local
+    memory. Every row's rejection test reads `v[15]` and `r[15]` from there.
+  - The long-scoreboard stalls are these local loads. The 16-byte scan put more of them in flight
+    without removing them.
+- **Variant 3 (frozen 2026-12-20, before its build).**
+  - The insertion uses constant indices only: an unrolled shift with a `placed` flag. `v[]` and
+    `r[]` stay in registers.
+  - Variant 2's 16-byte scan is kept.
+  - Prediction, as variant 2's band: the scan becomes the global-load law it was meant to be.
+    - 202048 × 15: **30-90 µs** with L2 flushed, **10-40 µs** warm;
+    - local-memory bytes: about 0;
+    - L2 bytes: about 6.1 MB.
+  - Refutation: over 150 µs flushed. The ncu run adds `l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum`.
+- **Decision.** Open until variant 3's measurement.

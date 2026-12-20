@@ -26,21 +26,31 @@ __device__ __forceinline__ bool before(float av, std::int32_t ar, float bv, std:
     return av > bv || (av == bv && ar < br);
 }
 
-// Keep x (row `row`) among a thread's sixteen best, v[] sorted (ties by the lower row).
+// Keep x (row `row`) among a thread's sixteen best, v[] sorted (ties by the lower row). Every
+// index is a constant after unrolling, so v[] and r[] stay in registers: a runtime index (the
+// first build's `v[at] = x`) put them in local memory, and the scan then waited on its traffic
+// (kernel proposal AL).
 __device__ __forceinline__ void keep(float x, std::int32_t row, float (&v)[kTop],
                                      std::int32_t (&r)[kTop]) {
     if (!before(x, row, v[kTop - 1], r[kTop - 1])) { return; }
-    int at = kTop - 1;
+    bool placed = false;
 #pragma unroll
     for (int i = kTop - 1; i > 0; --i) {
-        if (at == i && before(x, row, v[i - 1], r[i - 1])) {
-            v[i] = v[i - 1];
-            r[i] = r[i - 1];
-            at   = i - 1;
+        if (!placed) {
+            if (before(x, row, v[i - 1], r[i - 1])) {
+                v[i] = v[i - 1];
+                r[i] = r[i - 1];
+            } else {
+                v[i]   = x;
+                r[i]   = row;
+                placed = true;
+            }
         }
     }
-    v[at] = x;
-    r[at] = row;
+    if (!placed) {
+        v[0] = x;
+        r[0] = row;
+    }
 }
 
 // Eight BF16 rows of one 16-byte word, from row `base`; rows at or past `valid` are not read.
