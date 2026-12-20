@@ -2057,4 +2057,27 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - The insertion runs only for set bits; a word that sets none costs about eight compares.
   - Prediction, 202048 × 15 warm: **15-60 µs**, under 20 instructions per row.
   - Refutation: over 100 µs.
-- **Decision.** Open until variant 6's measurement.
+- **Measured, variant 6 (ncu, RTX 5090, warm L2, 202048 × 15).** 147.4 µs with 11.0 M
+  instructions, about 116 per row. **Refuted**: over 100 µs, and over 20 instructions per row.
+- **Every variant on one table** (202048 × 15; times with warm L2 unless marked flushed):
+
+  | variant | time | instructions per row | the term it removed |
+  |---|---|---|---|
+  | 1 | 506 µs (flushed: 661) | – | – |
+  | 2: 16-byte loads | 552 µs (flushed: 565) | – | none: the loads were not the term |
+  | 3: constant indices | 291 µs | 192 | `v[]` and `r[]` in local memory |
+  | 4: one inlined insertion | 220 µs | 166 | instruction-cache misses |
+  | 5: warp floor | 202 µs | 148 | – |
+  | 6: bitmask per word | 147 µs | 116 | the per-row register copies |
+
+- **Decision.** Variant 6 is kept: byte-identical to the host oracle, and 3.4× faster than variant 1
+  with warm L2.
+  - At 147 µs the call is about 0.8 % of a 19 ms DFlash2 K=7 round on the RTX 5090.
+  - Each of the five frozen predictions was refuted, and each refutation named a term the law had
+    missed. Measuring after every variant, not reasoning ahead of it, is what found them.
+  - The remaining 116 instructions per row are not explained yet. A word that sets no bit should
+    cost about 4. The next step is a count of insertions per lane on the test's columns and on
+    served logits, not another variant. The test's 3072 BF16 levels give far more ties near the
+    top than real logits do.
+  - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
+    #1626.
