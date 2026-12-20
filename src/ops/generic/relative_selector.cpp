@@ -270,8 +270,8 @@ std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
         return "lanes";
     case Menu:
         return "menu";
-    case Unserved:
-        return "unserved";
+    case Unverified:
+        return "unverified";
     }
     return "none";
 }
@@ -281,9 +281,8 @@ RelativeAbstain relative_abstain(const Ask& ask, const Problem& problem, const W
     if (!scope.device) return scope.reason;
     if (lookup(ask, problem, weight).empty()) return RelativeAbstain::Menu;
     // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
-    // consumes only verified reference facts, at the widths the fit was accepted for.
-    if (ask.tokens > relative_serve_tokens() || scope.device->facts.source != FactSource::Verified)
-        return RelativeAbstain::Unserved;
+    // consumes only verified reference facts.
+    if (scope.device->facts.source != FactSource::Verified) return RelativeAbstain::Unverified;
     return RelativeAbstain::None;
 }
 

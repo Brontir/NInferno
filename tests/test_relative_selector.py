@@ -76,6 +76,7 @@ class RelativeSelector(unittest.TestCase):
         routes, scores = answer["shortlist"], answer["relative_scores"]
         self.assertEqual(answer["route_policy"], "relative")
         self.assertTrue(routes)
+        self.assertEqual(answer["relative_abstain"], "unverified" if diagnostic else "none")
         if diagnostic:
             self.assertNotEqual(answer["authority"], "relative")
         else:
@@ -120,12 +121,15 @@ class RelativeSelector(unittest.TestCase):
         self.assertNotIn("relative_l2_imputed", given)
 
     def test_eligible_families(self):
-        widths = (1, 4, 5, 8, 9, 16, 17, 24, 32)
+        # Every width the fit's races hold is served: the scope is the fit's, not this test's.
+        widest = self.query([projection(self.pci, relative=True)])[0]["fit_tokens"]
+        widths = [t for t in (1, 4, 5, 8, 9, 16, 17, 24, 32) if t <= widest]
+        self.assertGreaterEqual(len(widths), 6)
         requests = [projection(self.pci, relative=True, tokens=t, policy=policy)
                     for policy in ("a8", "a16") for t in widths]
         for row, answer in zip(requests, self.query(requests)):
             with self.subTest(tokens=row["tokens"], policy=row["policy"]):
-                names = self.ranked(answer, diagnostic=row["tokens"] > 16)
+                names = self.ranked(answer)
                 t = row["tokens"]
                 a8 = row["policy"] == "a8"
                 self.assertTrue(any(r.startswith("rmma.") for r in names))
@@ -138,19 +142,27 @@ class RelativeSelector(unittest.TestCase):
         # MMQ requires whole 128-row tiles. Use a slice of a larger parent.
         partial, = self.query([projection(self.pci, relative=True, n=4032, parent_rows=8192,
                                           tokens=24, epilogue="swiglu")])
-        self.assertNotIn("ggml_mmq", self.ranked(partial, diagnostic=True))
+        self.assertNotIn("ggml_mmq", self.ranked(partial))
 
     def test_fallback_keeps_the_evidence_walk(self):
         # Each abstention names its one reason, and the answer is Evidence's to the field.
-        cases = [(dict(prefill=True), "profile"), (dict(tokens=33), "width"),
-                 (dict(policy="a4"), "call"), (dict(format="q2k"), "format"),
-                 (dict(format="nvfp4", policy="a16"), "format"),
+        # The fit states its own scope (fit_tokens): one call past a format's widest race, and
+        # every format its races do not hold.
+        formats = [dict(format="q2k"), dict(format="nvfp4", policy="a16"),
+                   dict(format="fp8b128", policy="a16")]
+        held = [a["fit_tokens"] for a in self.query(
+            [projection(self.pci, relative=True, **f) for f in [{}, *formats]])]
+        cases = [(dict(prefill=True), "profile"), (dict(tokens=held[0] + 1), "width"),
+                 (dict(policy="a4"), "call"),
+                 *((f, "format") for f, tokens in zip(formats, held[1:]) if not tokens),
                  (dict(format="iq4xs", tokens=12, lanes=4), "lanes")]
+        self.assertGreater(held[0], 0)
         for options, reason in cases:
             with self.subTest(**options):
                 base = projection(self.pci, **options)
                 release, relative = self.query([base, dict(base, relative=True)])
                 self.assertEqual(relative.pop("relative_fit"), "active")
+                relative.pop("fit_tokens")
                 self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
@@ -162,11 +174,6 @@ class RelativeSelector(unittest.TestCase):
             projection(self.pci, relative=True, tokens=4, lanes=4)])
         self.ranked(single)
         self.ranked(concurrent)
-        self.assertEqual(single["relative_abstain"], "none")
-        # Past the served width the order is a diagnosis and Evidence still executes.
-        wide, = self.query([projection(self.pci, relative=True, tokens=24)])
-        self.ranked(wide, diagnostic=True)
-        self.assertEqual(wide["relative_abstain"], "unserved")
 
     def test_cluster_work_and_per_cta_depth(self):
         names = ["rmma.m1.n1.w1x8", "rmma.m1.n1.w1x8.c2", "rmma.m1.n1.w1x8.c8"]
@@ -194,7 +201,7 @@ class RelativeSelector(unittest.TestCase):
             full, *limited, again = self.query(
                 [base, *(dict(base, workspace_bytes=n) for n in (None, 0, 1)), base])
             self.assertEqual(full, again)
-            self.ranked(full, diagnostic=tokens > 16)
+            self.ranked(full)
             # The register MMA and the BF16 tile read the caller's activation in place.
             expected = [(r, s) for r, s in zip(full["shortlist"], full["relative_scores"])
                         if r.startswith(("rmma.", "tiled."))]
@@ -237,15 +244,15 @@ class RelativeSelector(unittest.TestCase):
             self.assertEqual(len(vector), 65)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
-        # A format outside the fit is described, so its races can be collected, and never scored.
-        self.assertEqual([v is None for v in unfitted["relative_inputs"]],
-                         [False, False, True, False])
-        self.assertEqual(unfitted["shortlist"], [])
-        self.assertEqual(unfitted["relative_abstain"], "format")
-        # So is an engine format. A vector grants no launch: admission is the menu's half.
-        self.assertEqual([v is None for v in unsupported["relative_inputs"]],
-                         [False, False, True, False])
-        self.assertEqual(unsupported["relative_abstain"], "format")
+        # A format is described whether or not the fit holds it, so its races can be collected.
+        # Outside the fit it is never scored. A vector grants no launch: admission is the
+        # menu's half.
+        for reply in (unfitted, unsupported):
+            self.assertEqual([v is None for v in reply["relative_inputs"]],
+                             [False, False, True, False])
+            if not reply["fit_tokens"]:
+                self.assertEqual(reply["shortlist"], [])
+                self.assertEqual(reply["relative_abstain"], "format")
         self.assertEqual(empty["relative_inputs"], [])
 
     def test_invalid_rows_do_not_leak_policy(self):

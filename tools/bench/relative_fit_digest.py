@@ -105,16 +105,14 @@ def fit_scope(queries):
     return sorted(cells.items())
 
 
-def scope_lines(cells, serve_tokens):
+def scope_lines(cells):
     """The scope table of relative_model.inc, in the order fit_scope returns."""
-    if not cells or not 1 <= serve_tokens <= max(tokens for _, tokens in cells):
-        raise ValueError("the served width must lie inside the measured widths")
+    if not cells:
+        raise ValueError("a fit without races has no scope")
     return ["// The races' scope: architecture, weight format, widest measured width.",
             "constexpr FitCell kFitCells[] = {",
             *(f'    {{{arch}, "{fmt}", {tokens}}},' for (arch, fmt), tokens in cells),
-            "};",
-            "// The widest call whose ranked answer passed the end-to-end gate and is served.",
-            f"constexpr int kFitServeTokens = {serve_tokens};"]
+            "};"]
 
 
 if __name__ == "__main__":

@@ -21,9 +21,6 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 // that trained them (relative_model.inc kFitCells). The widest measured call of a weight format,
 // 0 for a format the races do not hold. Independent of whether the fit is stale.
 [[nodiscard]] int relative_fit_tokens(QType qtype);
-// The widest call whose ranked answer the engine serves: the widths that passed the end-to-end
-// gate when the fit was accepted. Wider measured widths answer diagnostic queries only.
-[[nodiscard]] int relative_serve_tokens();
 
 // The build's two identities, independent of the stored model. A fit is active when both are
 // the ones it was made with.

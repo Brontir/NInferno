@@ -37,7 +37,7 @@ enum class RelativeAbstain : std::uint8_t {
     Width,        // wider than the widest race of this format
     Lanes,        // a round of several sequences under the measured MMQ verify boundary
     Menu,         // no admitted candidate has a score
-    Unserved,     // ranked for diagnosis only: past the served width, or on unverified facts
+    Unverified,   // ranked for diagnosis only: the board's facts are not its reference row
 };
 
 [[nodiscard]] std::string_view relative_abstain_name(RelativeAbstain reason) noexcept;

@@ -3,8 +3,10 @@
 
 import argparse
 import gzip
+import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -96,24 +98,30 @@ class RelativeFitDigestTest(unittest.TestCase):
                  (86, dict(format="bf16", tokens=4)), (89, dict(format="q4k", tokens=16))]
         cells = fit_scope(races)
         self.assertEqual(cells, [((86, "bf16"), 4), ((86, "q4k"), 32), ((89, "q4k"), 16)])
-        lines = scope_lines(cells, 16)
-        self.assertIn('    {86, "q4k", 32},', lines)
-        self.assertEqual(lines[-1], "constexpr int kFitServeTokens = 16;")
-        for served in (0, 33):
-            with self.subTest(served=served), self.assertRaises(ValueError):
-                scope_lines(cells, served)
+        lines = scope_lines(cells)
+        self.assertEqual(lines[2:-1], ['    {86, "bf16", 4},', '    {86, "q4k", 32},',
+                                       '    {89, "q4k", 16},'])
         with self.assertRaises(ValueError):
-            scope_lines([], 1)
+            scope_lines([])
 
     def test_checked_in_fit_carries_the_scope_of_its_archive(self):
         # The table is derived, never typed: the fit in the tree states the scope of the
-        # frozen races through the functions the fitter writes it with.
+        # archives its header names, through the functions the fitter writes it with.
         fit = (ROOT / GENERIC / "relative_model.inc").read_text(encoding="utf-8")
-        served = int(fit.split("constexpr int kFitServeTokens = ")[1].split(";")[0])
-        with gzip.open(ROOT / "tools/bench/data/relative/train.jsonl.gz", "rt",
-                       encoding="utf-8") as archive:
-            races = [(row["arch"], row["query"]) for row in map(json.loads, archive)]
-        self.assertIn("\n".join(scope_lines(fit_scope(races), served)) + "\n", fit)
+        header = fit.split("constexpr", 1)[0]
+        named = re.findall(r"^// Races SHA-256 ([0-9a-f]{64})$", header, re.M)
+        widest = re.search(r"^// Races wider than (\d+) tokens left out\.$", header, re.M)
+        data = ROOT / "tools/bench/data/relative"
+        stored = {hashlib.sha256(path.read_bytes()).hexdigest(): path
+                  for path in [data / "train.jsonl.gz", *sorted((data / "races").glob("*.gz"))]}
+        self.assertTrue(named)
+        self.assertLessEqual(set(named), set(stored))
+        races = []
+        for digest in named:
+            with gzip.open(stored[digest], "rt", encoding="utf-8") as archive:
+                races += [(row["arch"], row["query"]) for row in map(json.loads, archive)
+                          if not widest or row["query"]["tokens"] <= int(widest.group(1))]
+        self.assertIn("\n".join(scope_lines(fit_scope(races))) + "\n", fit)
 
     def test_training_rows_cannot_inherit_the_current_exporter_identity(self):
         for arch in (None, True, 86.0, "86", -1):

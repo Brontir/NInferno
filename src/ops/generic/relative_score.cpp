@@ -275,8 +275,6 @@ int relative_fit_tokens(QType qtype) {
     return 0;
 }
 
-int relative_serve_tokens() { return kFitServeTokens; }
-
 std::string_view relative_fit_status() {
     // An architecture the races never measured has no cell, whatever the build compiles.
     static const bool fitted =
