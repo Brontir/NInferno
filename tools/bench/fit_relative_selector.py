@@ -33,7 +33,7 @@ def relevance(times):
     return np.rint(8 * np.exp(-6 * log_ratio)).astype(np.int32)
 
 
-def project(host, rows, expected_digest, exporters):
+def project(host, rows, expected_digest, exporters, kept):
     requests = [dict(r["query"], features_for=sorted(r["times_us"]), relative=True,
                      fit_candidates=True) for r in rows]
     result = subprocess.run(
@@ -46,6 +46,11 @@ def project(host, rows, expected_digest, exporters):
         eligible = fit_menu(reply, row["arch"], expected_digest)
         exporters.add((row["arch"], feature_identity(reply), reply["fit_kernel_sha256"]))
         names, features, times = [], [], []
+        # A call another authority keeps by a summation contract (a wide NVFP4 A16 one) has
+        # no menu to rank. An archive raced before that was said may still hold it.
+        if not eligible and reply.get("relative_abstain") == "profile":
+            kept.append(row["query"])
+            continue
         if not eligible or not eligible.issubset(measured):
             raise ValueError(f"incomplete race for {row['query']}")
         # A measured route the inputs do not describe yet stays out of the ranking it cannot
@@ -99,15 +104,15 @@ def batches(sources, max_tokens=None):
 
 def dataset(sources, hosts, expected_digest, max_tokens=None):
     identities, exporters = {}, set()
-    features, labels, races, queries = [], [], [], []
+    features, labels, races, kept = [], [], [], []
     for batch in batches(sources, max_tokens):
         arch = batch[0]["arch"]
         for row in batch:
             identity = row["identity"]
             if identity != identities.setdefault(arch, identity):
                 raise ValueError(f"mixed measurement identities for SM{arch}")
-            queries.append((arch, row["query"]))
-        for row, names, x, times in project(hosts[arch], batch, expected_digest, exporters):
+        for row, names, x, times in project(hosts[arch], batch, expected_digest, exporters,
+                                            kept):
             features.extend(x)
             labels.extend(relevance(times))
             races.append(Race(arch, row["query"], names, np.asarray(times)))
@@ -120,7 +125,10 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
     for arch, _, kernels in sorted(exporters):
         if kernels != identities[arch]:
             print(f"SM{arch}: the races timed earlier kernels, this fit will say a refit is due")
-    return x, np.asarray(labels), races, fit, fit_scope(queries)
+    if kept:
+        print(f"{len(kept)} races left out: calls a summation contract keeps from the ranking")
+    # The scope is what the fit ranks: a race that entered no ranking widens no cell.
+    return x, np.asarray(labels), races, fit, fit_scope((r.arch, r.query) for r in races)
 
 
 # A race of a shape the census records from a served model counts this many times: the trees

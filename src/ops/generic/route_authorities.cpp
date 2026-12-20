@@ -222,14 +222,16 @@ std::optional<RouteAnswer> nvfp4_half_l2(const Ask& ask, const Problem& problem,
     return std::nullopt;
 }
 
-// The Ask the authorities after the half-L2 rule see: an NVFP4 A16 wide call as the prefill
-// profile's.
+} // namespace
+
 Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!nvfp4_a16_wide(ask, problem, weight)) return ask;
     Ask out     = ask;
     out.profile = Profile::Prefill;
     return out;
 }
+
+namespace {
 
 // The W4A8 tile a speed-profile call (a speculative verify round, a decode batch) leaves where the
 // BF16 MMA is native: the 32-token tile, whose grid is one CTA a 128 rows. A 4096-row projection

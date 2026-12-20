@@ -97,6 +97,9 @@ def feature_identity(reply):
 def fit_scope(queries):
     """The cells the races cover: (arch, format) -> widest measured token count.
 
+    queries: (arch, query) of the races that entered the fit. A race the ranking cannot
+    enter (no admitted menu, fewer than two described routes) widens no cell.
+
     The generated fit carries this table, and the selector scores no call outside it.
     A new board generation, format or width enters the scope with its races, not with code.
     The activation policy is no key: an A16 menu is a subset of the format's A8 menu.

@@ -138,7 +138,19 @@ class RelativeFitDigestTest(unittest.TestCase):
             with gzip.open(stored[digest], "rt", encoding="utf-8") as archive:
                 races += [(row["arch"], row["query"]) for row in map(json.loads, archive)
                           if not widest or row["query"]["tokens"] <= int(widest.group(1))]
-        self.assertIn("\n".join(scope_lines(fit_scope(races))) + "\n", fit)
+        # A race enters the scope with the ranking it entered: the fitter leaves out the calls
+        # a summation contract keeps (a wide NVFP4 A16 one) and races of one described route,
+        # so a cell is a raced width of its format and never past the widest.
+        raced = {}
+        for arch, query in races:
+            raced.setdefault((arch, query["format"]), set()).add(query["tokens"])
+        cells = {(int(arch), form): int(tokens) for arch, form, tokens in
+                 re.findall(r'^    \{(\d+), "(\w+)", (\d+)\},$', fit, re.M)}
+        self.assertEqual(set(cells), set(raced))
+        for cell, tokens in cells.items():
+            self.assertIn(tokens, raced[cell], cell)
+        self.assertEqual("\n".join(scope_lines(sorted(cells.items()))) + "\n",
+                         fit[fit.index("// The races' scope"):fit.index("// The score lead")])
 
     def test_training_rows_cannot_inherit_the_current_exporter_identity(self):
         for arch in (None, True, 86.0, "86", -1):

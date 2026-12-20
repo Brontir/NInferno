@@ -170,6 +170,23 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(stood, 0, "no call of the grid left the walk's route in place")
         self.assertGreater(yielded, 0, "no call of the grid overruled the walk's route")
 
+    def test_a_wide_nvfp4_a16_call_keeps_its_summation_order(self):
+        # From 17 tokens such a call is the prefill profile's to every authority (the half-L2
+        # rule: one summation order at every width), whatever a race says of its speed.
+        base = projection(self.pci, format="nvfp4", policy="a16", n=5120, k=5120)
+        for tokens in (17, 32, 64):
+            walk, answer, menu = self.query([
+                dict(base, tokens=tokens), dict(base, tokens=tokens, relative=True),
+                dict(base, tokens=tokens, relative=True, features_for=[TILE],
+                     fit_candidates=True)])
+            self.assertEqual(answer["relative_abstain"], "profile", tokens)
+            self.assertEqual((answer["executed"], answer["authority"], answer["shortlist"]),
+                             (walk["executed"], walk["authority"], []), tokens)
+            self.assertEqual(menu["fit_candidates"], [], tokens)
+        narrow = self.query([dict(base, tokens=16, relative=True)])[0]
+        if narrow["fit_tokens"] >= 16:
+            self.ranked(narrow)
+
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
         trial = dict(base, relative=True)

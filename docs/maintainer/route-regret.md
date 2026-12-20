@@ -40,7 +40,8 @@ For example, send this line to `ninferno_route_analyzer_host route-analyzer --ex
 source. `relative_fit` reports `active`, `stale` or `unsupported` for the build, and
 `relative_fit_raced` whether the fit's races timed this build's kernels.
 `relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
-`policy`, `profile` (prefill and invariant calls), `call` (a shape, activation policy or
+`policy`, `profile` (prefill and invariant calls, and an NVFP4 A16 call of 17 tokens or
+more, which keeps one summation order at every width), `call` (a shape, activation policy or
 layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
 the build's architecture), `stale`, `format`, `width` (past the format's widest race),
 `lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate),

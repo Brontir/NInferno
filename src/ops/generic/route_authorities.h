@@ -256,6 +256,11 @@ struct NamedAuthority {
                                                  const Problem& problem, const Weight& weight);
 
 // select_route, auto_route and heuristic_route with the evidence of the answer.
+// The Ask the authorities after the half-L2 rule see, and the ranking with them: an NVFP4 A16
+// call of 17 tokens or more as the prefill profile's. Such a call takes one summation order at
+// every width (route_authorities.cpp nvfp4_half_l2), which no speed ranking may reorder.
+[[nodiscard]] Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight);
+
 // The evidence walk's route for an ask of any policy: what the call takes where the relative
 // ranking or a shortlist does not overrule it. The ranking measures its own first candidate
 // against this one (relative_selector.h, RelativeAbstain::Margin).

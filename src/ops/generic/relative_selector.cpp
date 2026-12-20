@@ -122,7 +122,8 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     using enum RelativeAbstain;
     constexpr int max_dim = 1 << 24; // as in execution_tool: keep the launch indices representable
     if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
-    if (ask.profile != Profile::Speed) return {nullptr, Profile};
+    // The profile the automatic selection reads: a wide NVFP4 A16 call is the prefill one's.
+    if (nvfp4_promoted(ask, p, w).profile != Profile::Speed) return {nullptr, Profile};
     if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
         ask.lanes > static_cast<int>(kMaximumConcurrency) ||
         (p.policy != LinearPolicy::AllowA8 && p.policy != LinearPolicy::A16Only) ||
