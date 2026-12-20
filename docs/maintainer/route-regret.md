@@ -11,9 +11,14 @@ rows left out.
 Pass `--route-policy relative` to opt into the host ranker in the inference engine. The release
 default is still `evidence`. The ranker reads canonical board facts and compiled schedules.
 It does no startup benchmarking, online learning, model-name lookup or network access.
-Use a build matching the GPU. Its current scope is generic speed-profile decode and verification
-at 1–16 tokens with verified reference facts on SM 86, 89 and 120, with BF16, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K and IQ4_XS
-weights and the A16 or AllowA8 policy. A16 excludes kernels requiring quantized activations.
+Use a build matching the GPU. The scope is not written in the selection code. The fitter
+stores it with the trees in `relative_model.inc`: one cell per build architecture and weight
+format with the widest width its races measured, and the widest width the engine serves.
+The selector scores no call outside those cells, so a new board generation, format or width
+enters with its races and a refit. The stored fit covers generic speed-profile decode and
+verification on SM 86, 89 and 120 with BF16, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K and IQ4_XS weights,
+measured to 32 tokens and served to 16 with verified reference facts, under the A16 or
+AllowA8 policy. A16 excludes kernels requiring quantized activations.
 The speed profile can change reduction order and generated tokens. The invariant profile,
 prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
 existing path. Grouped experts and attention use their existing selectors.
@@ -28,7 +33,14 @@ For example, send this line to `ninferno_route_analyzer_host route-analyzer --ex
 ```
 
 `executed` is the route resolved for the described call. `authority` names its selection
-source. `relative_fit` reports `active`, `stale` or `unsupported` for the build. `shortlist`
+source. `relative_fit` reports `active`, `stale` or `unsupported` for the build.
+`relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
+`policy`, `profile` (prefill and invariant calls), `call` (a shape, activation policy or
+layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
+the build's architecture), `stale`, `format`, `width` (past the format's widest race),
+`lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate) and
+`unserved` (ranked for diagnosis only: past the served width or on unverified facts).
+A coverage report of a model is the tally of this field over its calls. `shortlist`
 contains ranked legal candidates with a parallel `relative_scores` array, lowest first.
 An active fit can still abstain on an individual call. Scores compare candidates of one
 call only. The existing `rank_ns` and `rank_first` still describe the earlier cost model.
@@ -36,7 +48,7 @@ Explicit workspace constraints can demote the selection and filter the list. Whe
 registry and driver lack L2 capacity,
 `relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
 Memory planning never uses this estimate. For diagnostic queries the order is also
-available through width 32 and on extrapolated boards. Outside the serving scope the
+available through the format's widest race and on extrapolated boards. Outside the serving scope the
 reported execution follows evidence even if the diagnostic list has entries.
 
 The fit identity combines the full build architecture label, selected dense projection

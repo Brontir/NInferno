@@ -81,5 +81,31 @@ def fit_menu(reply, arch, expected_digest, measurement):
     return set(routes)
 
 
+def fit_scope(queries):
+    """The cells the races cover: (arch, format) -> widest measured token count.
+
+    The generated fit carries this table, and the selector scores no call outside it.
+    A new board generation, format or width enters the scope with its races, not with code.
+    The activation policy is no key: an A16 menu is a subset of the format's A8 menu.
+    """
+    cells = {}
+    for arch, query in queries:
+        key = (arch, query["format"])
+        cells[key] = max(cells.get(key, 0), query["tokens"])
+    return sorted(cells.items())
+
+
+def scope_lines(cells, serve_tokens):
+    """The scope table of relative_model.inc, in the order fit_scope returns."""
+    if not cells or not 1 <= serve_tokens <= max(tokens for _, tokens in cells):
+        raise ValueError("the served width must lie inside the measured widths")
+    return ["// The races' scope: architecture, weight format, widest measured width.",
+            "constexpr FitCell kFitCells[] = {",
+            *(f'    {{{arch}, "{fmt}", {tokens}}},' for (arch, fmt), tokens in cells),
+            "};",
+            "// The widest call whose ranked answer passed the end-to-end gate and is served.",
+            f"constexpr int kFitServeTokens = {serve_tokens};"]
+
+
 if __name__ == "__main__":
     print(kernel_digest())

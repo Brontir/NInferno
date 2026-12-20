@@ -141,13 +141,17 @@ class RelativeSelector(unittest.TestCase):
         self.assertNotIn("ggml_mmq", self.ranked(partial, diagnostic=True))
 
     def test_fallback_keeps_the_evidence_walk(self):
-        cases = [dict(prefill=True), dict(tokens=33), dict(policy="a4"), dict(format="q2k"),
-                 dict(format="iq4xs", tokens=12, lanes=4)]
-        for options in cases:
+        # Each abstention names its one reason, and the answer is Evidence's to the field.
+        cases = [(dict(prefill=True), "profile"), (dict(tokens=33), "width"),
+                 (dict(policy="a4"), "call"), (dict(format="q2k"), "format"),
+                 (dict(format="nvfp4", policy="a16"), "format"),
+                 (dict(format="iq4xs", tokens=12, lanes=4), "lanes")]
+        for options, reason in cases:
             with self.subTest(**options):
                 base = projection(self.pci, **options)
                 release, relative = self.query([base, dict(base, relative=True)])
                 self.assertEqual(relative.pop("relative_fit"), "active")
+                self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
                 self.assertEqual(relative.pop("route_policy"), "relative")
@@ -158,6 +162,11 @@ class RelativeSelector(unittest.TestCase):
             projection(self.pci, relative=True, tokens=4, lanes=4)])
         self.ranked(single)
         self.ranked(concurrent)
+        self.assertEqual(single["relative_abstain"], "none")
+        # Past the served width the order is a diagnosis and Evidence still executes.
+        wide, = self.query([projection(self.pci, relative=True, tokens=24)])
+        self.ranked(wide, diagnostic=True)
+        self.assertEqual(wide["relative_abstain"], "unserved")
 
     def test_cluster_work_and_per_cta_depth(self):
         names = ["rmma.m1.n1.w1x8", "rmma.m1.n1.w1x8.c2", "rmma.m1.n1.w1x8.c8"]
@@ -211,9 +220,11 @@ class RelativeSelector(unittest.TestCase):
     def test_features_are_independent_ordered_and_nullable(self):
         names = ["ggml_vec", TILE, "scalar", "ggml_vec"]
         base = projection(self.pci)
-        plain, features, combined, unsupported, empty = self.query([
+        plain, features, combined, unfitted, unsupported, empty = self.query([
             base, dict(base, features_for=names), dict(base, relative=True, features_for=names),
-            dict(base, format="q2k", features_for=names), dict(base, features_for=[])])
+            dict(base, format="q2k", relative=True, features_for=names),
+            dict(base, format="nvfp4", policy="a16", features_for=names),
+            dict(base, features_for=[])])
         vectors = features.pop("relative_inputs")
         self.assertEqual(features, plain)
         self.ranked(combined)
@@ -225,6 +236,12 @@ class RelativeSelector(unittest.TestCase):
             self.assertEqual(len(vector), 54)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
+        # A format outside the fit is described, so its races can be collected, and never scored.
+        self.assertEqual([v is None for v in unfitted["relative_inputs"]],
+                         [False, False, True, False])
+        self.assertEqual(unfitted["shortlist"], [])
+        self.assertEqual(unfitted["relative_abstain"], "format")
+        # A format without a stored-size fact has no inputs at all.
         self.assertEqual(unsupported["relative_inputs"], [None] * len(names))
         self.assertEqual(empty["relative_inputs"], [])
 

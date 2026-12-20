@@ -5,6 +5,32 @@ constexpr std::string_view kFitKernels[] = {
     "eaf5105343a074a8d9629e67aed641f1a95feeb368ca4655526847ae952291b3",
     "3cd625d8262346ce9f0412925c5a755d7053cc088e1d40d8c9b60b9e073bacd8",
 };
+// The races' scope: architecture, weight format, widest measured width.
+constexpr FitCell kFitCells[] = {
+    {86, "bf16", 32},
+    {86, "iq4xs", 32},
+    {86, "q3k", 32},
+    {86, "q4k", 32},
+    {86, "q5k", 32},
+    {86, "q6k", 32},
+    {86, "q8", 32},
+    {89, "bf16", 32},
+    {89, "iq4xs", 32},
+    {89, "q3k", 32},
+    {89, "q4k", 32},
+    {89, "q5k", 32},
+    {89, "q6k", 32},
+    {89, "q8", 32},
+    {120, "bf16", 32},
+    {120, "iq4xs", 32},
+    {120, "q3k", 32},
+    {120, "q4k", 32},
+    {120, "q5k", 32},
+    {120, "q6k", 32},
+    {120, "q8", 32},
+};
+// The widest call whose ranked answer passed the end-to-end gate and is served.
+constexpr int kFitServeTokens = 16;
 constexpr std::uint16_t kRoots[] = {
     0, 45, 90, 135, 180, 225, 270, 315, 360, 405, 450, 495,
     540, 585, 630, 675, 720, 765, 810, 855, 900, 945, 990, 1035,

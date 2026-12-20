@@ -1,4 +1,5 @@
 #include "ops/generic/relative_score.h"
+#include "core/format_facts.h"
 #include "core/sha256.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/relative_selector.h"
@@ -31,24 +32,18 @@ double estimated_cache_per_sm() {
     return bytes;
 }
 
-// Bytes of 256 encoded weights, including scales. An unsupported decoder must not
-// silently inherit a measured decoder's performance from its bit width alone.
+// Bytes of 256 encoded weights, including scales: a ggml block format's from the format table,
+// the two engine formats the races hold by their own layout. Zero for a format with no such
+// fact yet. A decoder the races never timed is refused by the fit's scope, not here, so a
+// format does not inherit a measured decoder's order from its bit width alone.
 int block_bytes(QType q) {
+    if (const auto values = ggml_block_values(q))
+        return static_cast<int>(ggml_block_bytes(q) * 256 / values);
     switch (q) {
     case QType::BF16:
         return 512;
     case QType::Q8_G32_FP16:
         return 272;
-    case QType::GGML_Q3_K:
-        return 110;
-    case QType::GGML_Q4_K:
-        return 144;
-    case QType::GGML_Q5_K:
-        return 176;
-    case QType::GGML_Q6_K:
-        return 210;
-    case QType::GGML_IQ4_XS:
-        return 136;
     default:
         return 0;
     }
@@ -60,6 +55,14 @@ struct Node {
     std::int16_t feature; // -1 at a leaf, otherwise the left child follows this node
 };
 
+// One cell of the races' scope: a build architecture, a weight format by its route spelling
+// (core/format_facts.h) and the widest token count measured for it.
+struct FitCell {
+    int arch;
+    std::string_view format;
+    int tokens;
+};
+
 #include "ops/generic/relative_model.inc"
 
 } // namespace
@@ -68,9 +71,8 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
                                               Route r) {
     const int cc    = d.compute_capability();
     const int bytes = block_bytes(p.qtype);
-    if ((cc != 86 && cc != 89 && cc != 120) || cc != NINFERNO_BUILD_ARCH ||
-        !d.facts.has_roofline() || !d.features.mma_bf16_native || d.features.mma_slow || !bytes ||
-        d.sms <= 0 || p.n <= 0 || p.k <= 0 || tokens < 1 || tokens > 32)
+    if (cc != NINFERNO_BUILD_ARCH || !d.facts.has_roofline() || !d.features.mma_bf16_native ||
+        d.features.mma_slow || !bytes || d.sms <= 0 || p.n <= 0 || p.k <= 0 || tokens < 1)
         return std::nullopt;
 
     const double n = p.n, k = p.k, t = tokens, sm = d.sms;
@@ -232,10 +234,22 @@ std::string_view relative_kernel_digest() {
     return identity;
 }
 
+int relative_fit_tokens(QType qtype) {
+    const auto format = format_facts(qtype).route;
+    if (format.empty()) return 0;
+    for (const auto& cell : kFitCells)
+        if (cell.arch == NINFERNO_BUILD_ARCH && cell.format == format) return cell.tokens;
+    return 0;
+}
+
+int relative_serve_tokens() { return kFitServeTokens; }
+
 std::string_view relative_fit_status() {
-    if constexpr (NINFERNO_BUILD_ARCH != 86 && NINFERNO_BUILD_ARCH != 89 &&
-                  NINFERNO_BUILD_ARCH != 120)
-        return "unsupported";
+    // An architecture the races never measured has no cell, whatever the build compiles.
+    static const bool fitted =
+        std::any_of(std::begin(kFitCells), std::end(kFitCells),
+                    [](const FitCell& c) { return c.arch == NINFERNO_BUILD_ARCH; });
+    if (!fitted) return "unsupported";
     static const bool active = [] {
         const auto actual = relative_kernel_digest();
         return !actual.empty() && std::find(std::begin(kFitKernels), std::end(kFitKernels),
@@ -245,7 +259,8 @@ std::string_view relative_fit_status() {
 }
 
 std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int tokens, Route r) {
-    if (relative_fit_status() != "active") return std::nullopt;
+    if (relative_fit_status() != "active" || tokens > relative_fit_tokens(p.qtype))
+        return std::nullopt;
     const auto x = relative_inputs(d, p, tokens, r);
     if (!x) return std::nullopt;
     float sum = 0;

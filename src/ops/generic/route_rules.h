@@ -1162,6 +1162,16 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "taken, and 9 % slower on a 4090 at 1024 groups with 2 rounds either way; the 7 is a "
      "register count, the other numbers are timings that do not place it",
      ""},
+    // --- The relative ranker's served width (relative_model.inc, written by the fitter) ---
+    {"kFitServeTokens", Basis::Measured, "relative_model.inc",
+     "constexpr int kFitServeTokens = 16;", 16, "ga102:82sm", "RTX 3090",
+     "the widest call whose ranked answer the engine takes under --route-policy relative; the "
+     "races reach 32 tokens, but past 16 the menu holds tiles the inputs do not describe yet "
+     "(W4A8 wide-store, tiled, staged), so those widths answer diagnostic queries only. End to "
+     "end against evidence with MTP 5 (verify at 6 tokens a sequence), ABAB: Gemma 4 12B Q4_K_M "
+     "C1 +4.3 %, C2 (T 12) +4.2 %; Qwen3.8-27B UD-Q4_K_S C1 +1.7 %, C2 -0.4 % (repeats within "
+     "0.5 %). The fitter's --serve-tokens sets it with the fit",
+     ""},
 });
 
 } // namespace ninferno::ops::detail::generic::route_rules

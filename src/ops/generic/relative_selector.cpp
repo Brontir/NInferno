@@ -23,7 +23,7 @@ namespace ninferno::ops::detail::generic {
 // route-tune measures some schedules outside their dispatch bands. In particular W4A8
 // gets a full arena in a sweep even at widths where the engine reserves no such planes.
 bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int tokens) {
-    if (tokens < 1 || tokens > 32) return false;
+    if (tokens < 1) return false;
     switch (family) {
     case Family::RegisterMma:
         return true;
@@ -108,43 +108,66 @@ int alignment(const void* plane) {
     return plane ? static_cast<int>(reinterpret_cast<std::uintptr_t>(plane) % 16) : 16;
 }
 
-const DeviceClass* eligible_device(const Ask& ask, const Problem& p, const Weight& w) {
+struct Eligibility {
+    const DeviceClass* device = nullptr;
+    RelativeAbstain reason    = RelativeAbstain::None;
+};
+
+// What the inputs and the admission can describe at all, whatever the stored fit holds. The
+// races of a new fit are collected through this half alone (relative_fit_candidates).
+Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
+    using enum RelativeAbstain;
     constexpr int max_dim = 1 << 24; // as in execution_tool: keep the launch indices representable
-    if (ask.policy != RoutePolicy::Relative || ask.profile != Profile::Speed || ask.tokens < 1 ||
-        ask.tokens > 32 || ask.lanes < 0 || ask.lanes > ask.tokens ||
+    if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
+    if (ask.profile != Profile::Speed) return {nullptr, Profile};
+    if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
         ask.lanes > static_cast<int>(kMaximumConcurrency) ||
         (p.policy != LinearPolicy::AllowA8 && p.policy != LinearPolicy::A16Only) ||
         (p.epilogue != Epilogue::Store && p.epilogue != Epilogue::AddResidual &&
          p.epilogue != Epilogue::SwiGlu) ||
         p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || w.qtype != p.qtype || w.k != p.k ||
         w.n < call_weight_rows(p) || w.k_order != nullptr || !supports(w))
-        return {};
+        return {nullptr, Call};
     const auto pins = route_pins();
     if (route_probe_state.quantized_act >= 0 || route_probe_state.tokens_as != 0 ||
         (ask.tokens <= kDecodePinMaxTokens ? pins.decode != DecodeRoute::Auto
                                            : pins.prefill != PrefillRoute::Auto))
-        return {};
+        return {nullptr, Pin};
     const DeviceClass* device;
     try {
         device = &device_class();
     } catch (const std::exception&) {
-        return {}; // A CPU caller with neither a device nor a scoped board.
+        return {nullptr, Device}; // A CPU caller with neither a device nor a scoped board.
     }
     const auto& d = *device;
-    const int cc  = d.compute_capability();
-    if (cc != NINFERNO_BUILD_ARCH || (cc != 86 && cc != 89 && cc != 120) ||
-        !d.facts.has_roofline() || !d.features.mma_bf16_native || d.features.mma_slow || d.sms < 1)
-        return {};
+    if (d.compute_capability() != NINFERNO_BUILD_ARCH) return {nullptr, Device};
+    if (!d.facts.has_roofline() || !d.features.mma_bf16_native || d.features.mma_slow || d.sms < 1)
+        return {nullptr, Facts};
     // Isolated timings have no round context. Preserve the measured several-sequence
     // verify boundary. Elsewhere lanes change neither the launch nor its admission.
-    if (ask.lanes > 1 && mmq_verify_rule(w, p.policy, p.n, ask.tokens, ask.lanes)) return {};
+    if (ask.lanes > 1 && mmq_verify_rule(w, p.policy, p.n, ask.tokens, ask.lanes))
+        return {nullptr, Lanes};
+    return {device, None};
+}
 
-    return device;
+// The describable calls the stored fit may score: its architecture, its kernels, its formats
+// and their widths, all read from the fit (relative_score.h).
+Eligibility eligible(const Ask& ask, const Problem& p, const Weight& w) {
+    using enum RelativeAbstain;
+    const auto base = describable(ask, p, w);
+    if (!base.device) return base;
+    const auto status = relative_fit_status();
+    if (status == "unsupported") return {nullptr, Architecture};
+    if (status != "active") return {nullptr, Stale};
+    const int widest = relative_fit_tokens(p.qtype);
+    if (widest == 0) return {nullptr, Format};
+    if (ask.tokens > widest) return {nullptr, Width};
+    return base;
 }
 
 std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, const Weight& w) {
-    const auto* device = eligible_device(ask, p, w);
-    if (!device || relative_fit_status() != "active") return {};
+    const auto* device = eligible(ask, p, w).device;
+    if (!device) return {};
     const auto& d = *device;
     // Same shapes recur across layers before graph capture. Bound the thread's cache and
     // discard it on a device change. Substitutes are keyed by content, never by address.
@@ -200,7 +223,7 @@ void append_relative_probe(std::string& bytes, const DeviceClass& d, const Probl
 }
 
 std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, const Weight& w) {
-    const auto* device = eligible_device(ask, p, w);
+    const auto* device = describable(ask, p, w).device;
     if (!device) return {};
     std::vector<Route> routes;
     admitted(p, w, ask.tokens, [&](Route r) {
@@ -215,13 +238,55 @@ std::vector<RelativeCandidate> relative_candidates(const Ask& ask, const Problem
     return {list.begin(), list.end()};
 }
 
-std::optional<Route> relative_route(const Ask& ask, const Problem& problem, const Weight& weight) {
-    const auto list = lookup(ask, problem, weight);
+std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
+    using enum RelativeAbstain;
+    switch (reason) {
+    case None:
+        return "none";
+    case Policy:
+        return "policy";
+    case Profile:
+        return "profile";
+    case Call:
+        return "call";
+    case Pin:
+        return "pin";
+    case Device:
+        return "device";
+    case Facts:
+        return "facts";
+    case Architecture:
+        return "architecture";
+    case Stale:
+        return "stale";
+    case Format:
+        return "format";
+    case Width:
+        return "width";
+    case Lanes:
+        return "lanes";
+    case Menu:
+        return "menu";
+    case Unserved:
+        return "unserved";
+    }
+    return "none";
+}
+
+RelativeAbstain relative_abstain(const Ask& ask, const Problem& problem, const Weight& weight) {
+    const auto scope = eligible(ask, problem, weight);
+    if (!scope.device) return scope.reason;
+    if (lookup(ask, problem, weight).empty()) return RelativeAbstain::Menu;
     // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
-    // consumes only verified reference facts, at the widths in the decision inventory.
-    if (list.empty() || ask.tokens > 16 || device_class().facts.source != FactSource::Verified)
-        return std::nullopt;
-    return list.front().route;
+    // consumes only verified reference facts, at the widths the fit was accepted for.
+    if (ask.tokens > relative_serve_tokens() || scope.device->facts.source != FactSource::Verified)
+        return RelativeAbstain::Unserved;
+    return RelativeAbstain::None;
+}
+
+std::optional<Route> relative_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+    if (relative_abstain(ask, problem, weight) != RelativeAbstain::None) return std::nullopt;
+    return lookup(ask, problem, weight).front().route;
 }
 
 } // namespace ninferno::ops::detail::generic

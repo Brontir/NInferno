@@ -14,8 +14,8 @@ import subprocess
 
 import lightgbm as lgb
 import numpy as np
-from relative_fit_digest import (HISTORICAL_ARCHIVE, fit_menu, kernel_digest,
-                                 measurement_identity)
+from relative_fit_digest import (HISTORICAL_ARCHIVE, fit_menu, fit_scope, kernel_digest,
+                                 measurement_identity, scope_lines)
 
 
 def relevance(times):
@@ -70,13 +70,14 @@ def batches(source):
 
 def dataset(source, hosts, expected_digest, historical):
     identities = {}
-    features, labels, sizes = [], [], []
+    features, labels, sizes, queries = [], [], [], []
     for batch in batches(source):
         arch = batch[0]["arch"]
         for row in batch:
             identity = measurement_identity(row, historical)
             if identity != identities.setdefault(arch, identity):
                 raise ValueError(f"mixed measurement identities for SM{arch}")
+            queries.append((arch, row["query"]))
         for x, y in project(hosts[arch], batch, expected_digest, identities[arch]):
             features.extend(x)
             labels.extend(y)
@@ -84,7 +85,7 @@ def dataset(source, hosts, expected_digest, historical):
     x = np.asarray(features, dtype=np.float32)
     if x.ndim != 2 or x.shape[1] != 54 or not np.isfinite(x).all():
         raise ValueError("bad feature matrix")
-    return x, np.asarray(labels), np.asarray(sizes), identities
+    return x, np.asarray(labels), np.asarray(sizes), identities, fit_scope(queries)
 
 
 def train(x, y, groups):
@@ -99,7 +100,7 @@ def as_float(value):
     return v + ("f" if "." in v or "e" in v else ".0f")
 
 
-def export(model, digest, inputs):
+def export(model, digest, inputs, cells, serve_tokens):
     nodes, roots = [], []
 
     def node(tree):
@@ -129,6 +130,7 @@ def export(model, digest, inputs):
              "constexpr std::string_view kFitKernels[] = {",
              *(f'    "{inputs[arch]}",' for arch in sorted(inputs)),
              "};",
+             *scope_lines(cells, serve_tokens),
              "constexpr std::uint16_t kRoots[] = {"]
     for i in range(0, len(roots), 12):
         lines.append("    " + ", ".join(map(str, roots[i:i + 12])) + ",")
@@ -143,6 +145,8 @@ def main():
     parser.add_argument("--races", type=Path, required=True)
     parser.add_argument("--host", action="append", required=True, metavar="ARCH=PATH")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--serve-tokens", type=int, default=16,
+                        help="widest width the engine serves from this fit (the end-to-end gate)")
     parser.add_argument("--replay-historical", action="store_true",
                         help="reproduce only the frozen, pre-identity archive and reference fit")
     args = parser.parse_args()
@@ -151,11 +155,12 @@ def main():
     digest = hashlib.sha256(args.races.read_bytes()).hexdigest()
     if args.replay_historical and digest != HISTORICAL_ARCHIVE:
         raise ValueError("historical replay requires the exact frozen archive")
-    x, y, groups, identities = dataset(args.races, hosts, inputs, args.replay_historical)
+    x, y, groups, identities, cells = dataset(args.races, hosts, inputs, args.replay_historical)
     model = train(x, y, groups)
     if inputs != kernel_digest() or digest != hashlib.sha256(args.races.read_bytes()).hexdigest():
         raise ValueError("kernel inputs or race archive changed during training")
-    args.out.write_text(export(model, digest, identities), encoding="utf-8", newline="\n")
+    args.out.write_text(export(model, digest, identities, cells, args.serve_tokens),
+                        encoding="utf-8", newline="\n")
     print(f"{len(groups)} races, {len(y)} candidates, {model.num_trees()} trees")
 
 

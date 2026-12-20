@@ -496,6 +496,9 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             }
         }
         if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
+        // The one reason the engine leaves this call to Evidence, "none" where it ranks it.
+        out["relative_abstain"] = g::relative_abstain_name(g::relative_abstain_query(
+            d, problem, c.tokens, query.lanes, query.prefill, query.parent_rows));
     }
     if (fit) {
         out["fit_source_sha256"] = g::relative_source_digest();

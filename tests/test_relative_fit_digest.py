@@ -2,6 +2,8 @@
 """Verify that the offline fit and CMake bind the same kernel and host inputs."""
 
 import argparse
+import gzip
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,8 +13,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
-from relative_fit_digest import (RULES, fit_menu, kernel_digest, measurement_identity,
-                                 selected_inputs)
+from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
+                                 measurement_identity, scope_lines, selected_inputs)
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -36,6 +38,30 @@ class RelativeFitDigestTest(unittest.TestCase):
                     dict(reply, fit_candidates=["a", "a"]), dict(reply, fit_candidates="ab")]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 fit_menu(bad, 89, digest, "b" * 64)
+
+    def test_scope_is_the_widest_race_of_each_architecture_and_format(self):
+        races = [(86, dict(format="q4k", tokens=8)), (86, dict(format="q4k", tokens=32)),
+                 (86, dict(format="bf16", tokens=4)), (89, dict(format="q4k", tokens=16))]
+        cells = fit_scope(races)
+        self.assertEqual(cells, [((86, "bf16"), 4), ((86, "q4k"), 32), ((89, "q4k"), 16)])
+        lines = scope_lines(cells, 16)
+        self.assertIn('    {86, "q4k", 32},', lines)
+        self.assertEqual(lines[-1], "constexpr int kFitServeTokens = 16;")
+        for served in (0, 33):
+            with self.subTest(served=served), self.assertRaises(ValueError):
+                scope_lines(cells, served)
+        with self.assertRaises(ValueError):
+            scope_lines([], 1)
+
+    def test_checked_in_fit_carries_the_scope_of_its_archive(self):
+        # The table is derived, never typed: the fit in the tree states the scope of the
+        # frozen races through the functions the fitter writes it with.
+        fit = (ROOT / GENERIC / "relative_model.inc").read_text(encoding="utf-8")
+        served = int(fit.split("constexpr int kFitServeTokens = ")[1].split(";")[0])
+        with gzip.open(ROOT / "tools/bench/data/relative/train.jsonl.gz", "rt",
+                       encoding="utf-8") as archive:
+            races = [(row["arch"], row["query"]) for row in map(json.loads, archive)]
+        self.assertIn("\n".join(scope_lines(fit_scope(races), served)) + "\n", fit)
 
     def test_training_rows_cannot_inherit_the_current_exporter_identity(self):
         for arch in (None, True, 86.0, "86", -1):

@@ -39,18 +39,20 @@ void describe_weight(DescribedWeight& out, QType qtype, Epilogue epilogue, std::
                      std::optional<QuantLayout> layout = std::nullopt, PlaneOffsets planes = {}) {
     const std::uint64_t own = epilogue == Epilogue::SwiGlu ? 2ULL * static_cast<std::uint64_t>(n)
                                                            : static_cast<std::uint64_t>(n);
-    const bool nvfp4 = qtype == QType::NVFP4;
-    out.parent.data                 = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
+    const bool nvfp4        = qtype == QType::NVFP4;
+    out.parent.data         = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
     out.parent.weight_scale_divisor = nvfp4 ? 1.0F : 0.0F;
     // The stored matrix whole, as the engine passes a projection slice (ops/weight_input.cpp
     // projection_slice: native_weight of the complete parent, the call's rows in Problem::n).
-    const std::uint64_t stored = std::max<std::uint64_t>(own, static_cast<std::uint64_t>(parent_rows));
+    const std::uint64_t stored =
+        std::max<std::uint64_t>(own, static_cast<std::uint64_t>(parent_rows));
     const std::uint64_t shape[2] = {stored, static_cast<std::uint64_t>(k)};
-    out.parent.geometry = weight_geometry(qtype, layout.value_or(default_weight_layout(qtype)), shape);
-    out.view.shape      = {stored, static_cast<std::uint64_t>(k)};
-    out.view.parts      = {WeightRegion{&out.parent, 0, stored * static_cast<std::uint64_t>(k)}};
-    out.weight          = native_weight(out.view, nvfp4 ? 1.0F : 0.0F);
-    const auto shift    = [](const void*& plane, std::uint8_t by) {
+    out.parent.geometry =
+        weight_geometry(qtype, layout.value_or(default_weight_layout(qtype)), shape);
+    out.view.shape   = {stored, static_cast<std::uint64_t>(k)};
+    out.view.parts   = {WeightRegion{&out.parent, 0, stored * static_cast<std::uint64_t>(k)}};
+    out.weight       = native_weight(out.view, nvfp4 ? 1.0F : 0.0F);
+    const auto shift = [](const void*& plane, std::uint8_t by) {
         if (plane != nullptr) plane = static_cast<const std::byte*>(plane) + by;
     };
     shift(out.weight.qdata, planes.qdata);
@@ -214,7 +216,7 @@ std::vector<Candidate> checked_candidates(
     const DeviceClass& device, const Problem& p, int tokens,
     std::optional<std::size_t> workspace_free, int lanes, bool prefill, int parent_rows,
     std::vector<Candidate> (*enumerate)(const Ask&, const Problem&, const Weight&), auto route_of) {
-    if (p.n <= 0 || p.k <= 0 || tokens <= 0 || tokens > 32 || prefill ||
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 || prefill ||
         (parent_rows != 0 && parent_rows < call_weight_rows(p)))
         return {};
     const ScopedDeviceClass scoped(device);
@@ -254,6 +256,19 @@ std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& devi
                               [](const RelativeCandidate& c) { return c.route; });
 }
 
+RelativeAbstain relative_abstain_query(const DeviceClass& device, const Problem& p, int tokens,
+                                       int lanes, bool prefill, int parent_rows) {
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 ||
+        (parent_rows != 0 && parent_rows < call_weight_rows(p)))
+        return RelativeAbstain::Call;
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    return relative_abstain(resolve_ask(tokens, prefill), p, described.weight);
+}
+
 std::vector<Route> relative_fit_candidates_query(const DeviceClass& device, const Problem& p,
                                                  int tokens,
                                                  std::optional<std::size_t> workspace_free,
@@ -284,7 +299,7 @@ namespace {
 RouteDescription describe_resolved(const DescribedWeight& described, const Problem& problem,
                                    const ResolvedRoute& resolved_in, std::int32_t tokens,
                                    std::optional<std::size_t> workspace_free, bool with_kernel) {
-    const Weight& w        = described.weight;
+    const Weight& w               = described.weight;
     const ResolvedRoute& resolved = resolved_in;
     // Volta's prefill band runs a tiled call as CUTLASS over a decoded FP16 copy of the weight
     // rows (run_route, launch_volta_cutlass) when the call has workspace that holds a chunk
