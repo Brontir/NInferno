@@ -8,8 +8,9 @@ rows left out.
 
 ## Relative kernel selection
 
-Pass `--route-policy relative` to opt into the host ranker in the inference engine. The release
-default is still `evidence`. The ranker reads canonical board facts and compiled schedules.
+The release's route policy, `--route-policy relative`, runs the host ranker in the inference
+engine. `--route-policy evidence` selects without it and is deprecated. The ranker reads
+canonical board facts and compiled schedules.
 It does no startup benchmarking, online learning, model-name lookup or network access.
 Use a build matching the GPU. The scope is not written in the selection code. The fitter
 stores it with the trees in `relative_model.inc`: one cell per build architecture and weight

@@ -458,12 +458,13 @@ struct MaintainerOptions {
     PrefillRoute prefill_route = PrefillRoute::Auto;
     DecodeRoute decode_route   = DecodeRoute::Auto;
     MoePath moe_path           = MoePath::Auto;
-    // --route-policy legacy|evidence|relative|shortlist: the generic selector's precedence over
-    // evidence (option_enums.h RoutePolicy, #614). Evidence is the release's selection (F2): it
-    // demotes the route-table entries measured on another board below the ranker; Legacy keeps
-    // them, for an A/B. Relative opts into the deterministic experimental speed ranking. Shortlist
-    // reads exact, premeasured picks under the selected route directory.
-    RoutePolicy route_policy = RoutePolicy::Evidence;
+    // --route-policy relative|evidence|legacy|shortlist: the generic selector's policy
+    // (option_enums.h RoutePolicy, #614). Relative is the release's selection: the fitted ranking
+    // of decode and verify kernels, and the evidence walk for every call it abstains on. Evidence
+    // (deprecated) is that walk alone: it demotes the route-table entries measured on another
+    // board below the cost model; Legacy keeps them, for an A/B. Shortlist reads exact,
+    // premeasured picks under the selected route directory.
+    RoutePolicy route_policy = RoutePolicy::Relative;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;

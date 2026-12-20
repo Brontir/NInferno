@@ -87,6 +87,7 @@
 #include "ops/common/arch_limits.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/mmq_unit.h"
+#include "ops/route_pins.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
@@ -1037,6 +1038,10 @@ void property_atlas_committed(const std::string& atlas) {
 
 int main(int argc, char** argv) {
     try {
+        // The atlas holds the evidence walk's decisions, as the selector goldens do: a build set
+        // serves boards of several architectures, and the relative ranking takes only the
+        // build's own, so its decisions are not one set's to freeze.
+        ops::set_route_policy(RoutePolicy::Evidence);
         const std::vector<Row> rows = rows_of_table();
         // P4's child modes: the atlas, or one row's decision text (by its index in the table's
         // order), and nothing else on stdout.

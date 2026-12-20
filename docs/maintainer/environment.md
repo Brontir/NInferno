@@ -47,7 +47,7 @@ while a tuner is on (it is read only then), and a `--drafter-registry` file in p
 (`drafter_registry`). The route pins enter as `options.maintainer.prefill_route`,
 `options.maintainer.decode_route` and `options.maintainer.moe_path` by their spelling, and each one
 not `auto` is taint by name; `--route-policy` enters as `options.maintainer.route_policy` and is
-taint when not `evidence` (the default since #614 F2). The request log's `server_start` record carries them
+taint when not `relative` (the default). The request log's `server_start` record carries them
 (`engine.decode_pacing`, `engine.maintainer` with `drafter_registry`, the three pins and
 `route_policy`; `--decode-steps` as `auto` or its integer).
 
@@ -153,15 +153,16 @@ record.
 
 ### Route policy
 
-`--route-policy evidence|legacy|relative|shortlist` (`ninferno`, `ninferno-serve`, `ninferno-perplexity` and
-`ninferno-serve route-tune`) sets the generic selector's precedence over evidence (#614 F1,
-`src/ops/generic/route_authorities.h`). The experimental [relative policy](route-regret.md#relative-kernel-selection)
-ranks the admitted schedules of supported speed calls on the current GPU. It uses the evidence
-walk elsewhere. The opt-in [shortlist policy](../../tools/bench/shortlist/README.md)
+`--route-policy relative|evidence|legacy|shortlist` (`ninferno`, `ninferno-serve`, `ninferno-perplexity` and
+`ninferno-serve route-tune`) sets the generic selector's policy (#614 F1,
+`src/ops/generic/route_authorities.h`). `relative`, the default, is the release's selection: the
+[relative ranking](route-regret.md#relative-kernel-selection) orders the admitted schedules of the
+speed calls its fit holds on the current GPU, and the evidence walk answers everywhere else. The opt-in [shortlist policy](../../tools/bench/shortlist/README.md)
 loads a previously measured file from `--route-dir DIR` at engine startup. Its scope is
 single-token decode and ordinary four-sequence decode. The server does no calibration during
-load or service. `evidence`, the default since #614 F2, is the release's
-selection (`ninferno_selector_golden_test` holds it); `legacy` is the selection before F2: the
+load or service. `evidence` is the walk alone, the release's selection from #614 F2 until the
+ranking and deprecated as an option (`ninferno_selector_golden_test` holds the walk, which still
+answers every call the ranking abstains on); `legacy` is the selection before F2: the
 first authority that answers decides, and the expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
 `tools/bench/moe_expert_law.py pick`, #987): under `evidence` they answer a grouped MoE layer at
 decode widths (T 1-8) where the board's table holds no entry for the layer measured on this board

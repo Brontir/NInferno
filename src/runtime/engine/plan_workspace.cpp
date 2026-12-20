@@ -67,10 +67,10 @@ const char* route_override(const EngineOptions& options, bool routes_experts) {
     if (m.route_policy == RoutePolicy::Shortlist) {
         return "--route-policy shortlist: the plan sizes the release's selection";
     }
-    if (m.route_policy == RoutePolicy::Relative) {
-        return "--route-policy relative: the plan sizes the release's selection";
+    if (m.route_policy == RoutePolicy::Evidence) {
+        return "--route-policy evidence (deprecated): the plan sizes the release's selection";
     }
-    if (m.route_policy != RoutePolicy::Evidence) {
+    if (m.route_policy != RoutePolicy::Relative) {
         return "--route-policy legacy: the plan sizes the release's selection";
     }
     if (!m.route_table.empty() || !m.route_dir.empty()) {

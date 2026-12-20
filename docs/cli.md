@@ -126,13 +126,15 @@ choice. `ninferno`, `ninferno-serve` and the serve bench tools (`tools/bench/run
 `--moe-path`. Details, and what each pin does not reach:
 [route pins](maintainer/environment.md#route-pins).
 
-`--route-policy evidence|legacy|relative|shortlist` selects the generic route policy.
-The default, `evidence`, lets the cost model or rules decide where a route table entry
-was measured on another board. `legacy` keeps the first answering authority and predates
-the predicted MoE plans of `routes/moe_pick`. The two experimental policies are for
-maintainer comparisons. `relative` ranks supported calls from device and kernel facts.
-It reports an inactive fit at startup and uses `evidence` when the fit does not match the
-build's architecture and projection facts. `shortlist` requires a measured table in
+`--route-policy relative|evidence|legacy|shortlist` selects the generic route policy.
+The default, `relative`, ranks the kernels of decode and verify calls with a fit of measured
+races on the build architecture's boards, from device and kernel facts, and takes the
+evidence walk for every call the fit does not hold. It reports at startup when the fit is
+inactive or was raced on earlier kernels. `evidence` is that walk alone, where the cost model
+or rules decide wherever a route table entry was measured on another board. It was the
+default before the ranking and is deprecated: it stays for comparisons and will be removed.
+`legacy` keeps the first answering authority and predates the predicted MoE plans of
+`routes/moe_pick`. `shortlist` is for maintainer comparisons. It requires a measured table in
 `--route-dir` and refuses startup if the table's board class differs from the bound CUDA
 device. Calls outside the table's coverage use `evidence`. Both options use existing data
 without running a benchmark.

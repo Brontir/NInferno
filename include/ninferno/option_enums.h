@@ -39,14 +39,15 @@ enum class DecodeRoute : std::uint8_t { Auto, A16, R8, Vec, Mmq };
 // the generic MoE Op (ops::moe) that reads every expert format.
 enum class MoePath : std::uint8_t { Auto, Fused, Generic };
 
-// A maintainer's pin of the generic selector's precedence over evidence (--route-policy; #614 F1,
-// ops/generic/route_authorities.h). Evidence, the release's selection since #614 F2, demotes a
-// route-table answer whose entry was measured on another board (Borrowed: lent by a farther table;
-// Transferred: the nearest table is past the carry distance) below the ranker (the cost model, else
-// the rules). Legacy, the selection before F2 and an A/B arm now: the first authority that answers
-// decides, whatever its evidence.
-// Relative is the experimental per-device ranking arm. Shortlist uses explicit lab picks. Both fall
-// back to Evidence.
+// The generic selector's policy (--route-policy; #614 F1, ops/generic/route_authorities.h).
+// Relative, the release's selection: the ranking fitted to races of the build architecture's
+// boards orders the admitted kernels of a decode or verify call (ops/generic/relative_selector.h),
+// and every call it abstains on takes the evidence walk. Evidence, the release's selection before
+// it and deprecated as an option: that walk alone. It demotes a route-table answer whose entry
+// was measured on another board (Borrowed: lent by a farther table; Transferred: the nearest
+// table is past the carry distance) below the ranker (the cost model, else the rules). Legacy,
+// the selection before F2 and an A/B arm now: the first authority that answers decides, whatever
+// its evidence. Shortlist uses explicit lab picks and falls back to the evidence walk.
 enum class RoutePolicy : std::uint8_t { Legacy, Evidence, Relative, Shortlist };
 
 // How artifact payloads (the weights) are read at load (--artifact-io): Auto reads local disks with

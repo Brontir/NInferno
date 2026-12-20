@@ -458,8 +458,10 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     const bool fit = row.value("fit_candidates", false);
     if (fit && (!relative || !row.contains("features_for")))
         throw std::invalid_argument("fit_candidates requires relative and features_for");
-    std::optional<ops::ScopedRoutePolicy> policy;
-    if (relative) policy.emplace(RoutePolicy::Relative);
+    // A row names its policy whatever the process default is: the relative ranking where it
+    // asks for it, the evidence walk otherwise, so a report of either does not move with the
+    // release's default.
+    const ops::ScopedRoutePolicy policy(relative ? RoutePolicy::Relative : RoutePolicy::Evidence);
     if (lab) {
         if (d.pci_device_id != static_cast<unsigned>(lab->pci_id) || d.facts.memory_share != 1 ||
             !d.chip_from_pci || row.contains("driver") || row.contains("global_bytes") ||
