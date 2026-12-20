@@ -2043,4 +2043,18 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - Prediction, 202048 × 15 warm: **30-100 µs**. Warp insertion steps fall about 5-10×, and the
     scan nears its 10 instructions per row.
   - Refutation: over 150 µs, or instructions per row over 60.
-- **Decision.** Open until variant 5's measurement.
+- **Measured, variant 5 (ncu, RTX 5090, warm L2, 202048 × 15).** 201.8 µs with 14.1 M
+  instructions, against variant 4's 15.7 M. **Refuted**: the floor barely changed the count, so
+  divergence was not the term.
+  - The SASS shows the term. In the rolled loop over a word's eight rows, every row first copies
+    the 32 registers of `v[]` and `r[]`: 30 MOVs, placed ahead of the rejection branch.
+  - With the select chain, the bounds test and the loop step, a rejected row costs about 45
+    instructions. Variant 3's eight inlined copies cost about as much, through instruction-cache
+    misses instead.
+- **Variant 6 (frozen 2026-12-20, before its build).**
+  - Each 16-byte word first builds a bit per row that can enter: not under the warp's floor, and
+    above the lane's sixteenth.
+  - The insertion runs only for set bits; a word that sets none costs about eight compares.
+  - Prediction, 202048 × 15 warm: **15-60 µs**, under 20 instructions per row.
+  - Refutation: over 100 µs.
+- **Decision.** Open until variant 6's measurement.

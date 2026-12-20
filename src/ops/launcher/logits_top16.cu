@@ -54,21 +54,34 @@ __device__ __forceinline__ void keep(float x, std::int32_t row, float (&v)[kTop]
     }
 }
 
+// Row j (0-7) of a 16-byte word of BF16 rows, by selects (no indexed array: that would be local
+// memory).
+__device__ __forceinline__ float row_of(const uint4& w, int j) {
+    const int pair          = j >> 1;
+    const unsigned int word = pair == 0 ? w.x : pair == 1 ? w.y : pair == 2 ? w.z : w.w;
+    return __uint_as_float((j & 1) != 0 ? (word & 0xFFFF0000U) : (word << 16));
+}
+
 // Eight BF16 rows of one 16-byte word, from row `base`; rows at or past `valid` are not read.
-// One inlined insertion in a rolled loop: unrolling it eight times (twice per iteration) made the
-// scan's code larger than the instruction cache (kernel proposal AL, variant 4).
+// First a bit per row that can enter: not under the warp's floor (sixteen rows of one lane are
+// larger), and above this lane's sixteenth (a lane's rows ascend, so an equal value comes later and
+// ranks after it). Most words set no bit and cost eight compares; the insertion runs per set bit.
+// Before this, the rolled loop over all eight rows copied the 32 registers of v[] and r[] on every
+// row (SASS: 30 MOVs ahead of the rejection branch; kernel proposal AL, variant 6).
 __device__ __forceinline__ void keep8(const uint4& w, std::int32_t base, std::int32_t valid,
                                       float floor, float (&v)[kTop], std::int32_t (&r)[kTop]) {
-#pragma unroll 1
+    const bool full    = r[kTop - 1] >= 0;
+    const float last   = v[kTop - 1];
+    unsigned int enter = 0;
+#pragma unroll
     for (int j = 0; j < 8; ++j) {
-        const std::int32_t row = base + j;
-        if (row >= valid) { break; }
-        const int pair          = j >> 1;
-        const unsigned int word = pair == 0 ? w.x : pair == 1 ? w.y : pair == 2 ? w.z : w.w;
-        const float x = __uint_as_float((j & 1) != 0 ? (word & 0xFFFF0000U) : (word << 16));
-        // Under the floor: sixteen rows of one lane are larger, so not among the column's best.
-        if (x < floor) { continue; }
-        keep(x, row, v, r);
+        const float x = row_of(w, j);
+        if (base + j < valid && !(x < floor) && (!full || x > last)) { enter |= 1U << j; }
+    }
+    while (enter != 0) {
+        const int j = __ffs(static_cast<int>(enter)) - 1;
+        enter &= enter - 1;
+        keep(row_of(w, j), base + j, v, r);
     }
 }
 
