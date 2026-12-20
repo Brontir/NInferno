@@ -101,7 +101,7 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
             spec::engine_support("dense_decoder").dflash_depth == spec::kDFlashBlockColumns - 1 &&
             spec::engine_support("moe_decoder").dflash_depth == spec::kDFlashBlockColumns - 1 &&
             spec::engine_support("dense_decoder").dflash2 &&
-            !spec::engine_support("moe_decoder").dflash2 &&
+            spec::engine_support("moe_decoder").dflash2 &&
             !spec::engine_support("dense_decoder").proposal_head &&
             spec::engine_support("dense_decoder").dflash_block_width &&
             spec::engine_support("moe_decoder").dflash_block_width);

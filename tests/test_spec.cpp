@@ -393,12 +393,11 @@ int test_served() {
                       "the dense decoder's Engine runs DFlash and DFlash2 (Muse Glimmer 1.5's, "
                       "#1617) to one block's drafts (15) only");
     const auto moe = engine_support("moe_decoder");
-    failures += check(moe.runs(SpecConfig::parse("dflash:15")) &&
-                          moe.runs(SpecConfig::parse("dflash:3")) &&
-                          !moe.runs(SpecConfig::parse("dflash:16")) &&
-                          !moe.runs(SpecConfig::parse("dflash2:7")) &&
-                          !moe.runs(SpecConfig::parse("mtp:1")),
-                      "the MoE decoder's Engine runs DFlash as the dense decoder's does");
+    failures +=
+        check(moe.runs(SpecConfig::parse("dflash:15")) && moe.runs(SpecConfig::parse("dflash:3")) &&
+                  !moe.runs(SpecConfig::parse("dflash:16")) &&
+                  moe.runs(SpecConfig::parse("dflash2:7")) && !moe.runs(SpecConfig::parse("mtp:1")),
+              "the MoE decoder's Engine runs DFlash as the dense decoder's does");
     failures += check(!engine_support("no_such_family").any() &&
                           !engine_support("no_such_family").runs(SpecConfig::parse("dflash:3")),
                       "a family without speculation runs none");
@@ -1422,13 +1421,14 @@ int test_registry_and_corpus() {
                           !registry.supported("eagle3", "gemma4"),
                       "kinds");
     // What a drafter kind serves with is the Engine's (engine_support), never a list of its own:
-    // Gemma 4's Engine runs its assistant only, the dense decoder DFlash only.
+    // Gemma 4's Engine runs its assistant only, the dense decoder DFlash and DFlash2 (#1617).
     failures += check(
         registry.supported("gemma4_assistant", "gemma4") &&
             !registry.supported("dflash", "gemma4") && registry.supported("dflash", "qwen3_5") &&
             registry.supported("dflash", "dense") && !registry.supported("mtp", "gemma4") &&
             registry.supported("nemotron_h_mtp", "nemotron_h") &&
-            registry.supported("mtp", "nemotron_h") && !registry.supported("dflash2", "dense"),
+            registry.supported("mtp", "nemotron_h") && registry.supported("dflash2", "dense") &&
+            !registry.supported("dflash2", "gemma4"),
         "a kind runs where the family's Engine runs it");
     const std::regex sha("^[0-9a-f]{40}$");
     for (const auto& model : registry.models()) {
