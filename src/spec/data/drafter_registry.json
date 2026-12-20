@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 392,
+  "version": 393,
   "published": "2026-12-20",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -8464,6 +8464,81 @@
             "tokens_per_round": 3.20125786163522
           },
           "revision": "a038263a92eb"
+        },
+        {
+          "applies_to": [
+            "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+          ],
+          "measured_repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+          "quant": "UD-Q5_K_L",
+          "default": {
+            "acceptance": 0.45494708722901467,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.2735764659716207,
+            "plain_tok_s": 46.81272498311087,
+            "speedup": 3.5023511682921513,
+            "tok_s": 163.95460203553753,
+            "tokens_per_round": 4.124911785462245
+          },
+          "gpu": "NVIDIA GeForce RTX 4090",
+          "gpu_class": "ad102",
+          "measured_on": "unsloth/Muse-Glimmer-1.5-30B-GGUF UD-Q5_K_L with its DFlash2 drafter (Meta dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf, as published), NVIDIA GeForce RTX 4090, built-in corpus",
+          "measured_at": "2026-12-20",
+          "non_thinking": {
+            "acceptance": 0.5489229645856152,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.2737251313927465,
+            "plain_tok_s": 46.81365342683672,
+            "speedup": 3.5665237240071925,
+            "tok_s": 166.96200555426378,
+            "tokens_per_round": 4.749376558603491
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.45494708722901467,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.2735764659716207,
+              "plain_tok_s": 46.81272498311087,
+              "speedup": 3.5023511682921513,
+              "tok_s": 163.95460203553753,
+              "tokens_per_round": 4.124911785462245
+            },
+            "non_thinking": {
+              "acceptance": 0.5489229645856152,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.2737251313927465,
+              "plain_tok_s": 46.81365342683672,
+              "speedup": 3.5665237240071925,
+              "tok_s": 166.96200555426378,
+              "tokens_per_round": 4.749376558603491
+            },
+            "thinking": {
+              "acceptance": 0.3339600470035253,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.2707529429572557,
+              "plain_tok_s": 46.79509154685088,
+              "speedup": 2.6103210613168604,
+              "tok_s": 122.15021303099543,
+              "tokens_per_round": 3.310569105691057
+            }
+          },
+          "source": "spec-tune 2026-12-20T08:20:21Z (ninferno-spec-1, 449 s)",
+          "thinking": {
+            "acceptance": 0.3339600470035253,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.2707529429572557,
+            "plain_tok_s": 46.79509154685088,
+            "speedup": 2.6103210613168604,
+            "tok_s": 122.15021303099543,
+            "tokens_per_round": 3.310569105691057
+          },
+          "revision": "c7a0f773b776"
         }
       ]
     },
