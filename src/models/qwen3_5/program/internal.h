@@ -1,5 +1,6 @@
 #pragma once
 
+#include "models/load_options.h"
 #include "models/qwen3_5/execution/parameters.h"
 #include "models/qwen3_5/program/program.h"
 
@@ -22,7 +23,7 @@ using ContractAccess = RuntimeContractAccess;
 [[nodiscard]] inline std::uint32_t backend_frontier_at(SpeculativeBackend backend,
                                                        std::uint32_t main_frontier) noexcept {
     if (backend == SpeculativeBackend::Mtp) { return main_frontier == 0 ? 0U : main_frontier - 1U; }
-    return backend == SpeculativeBackend::DFlash ? main_frontier : 0U;
+    return is_masked_draft_backend(backend) ? main_frontier : 0U;
 }
 
 } // namespace ninferno::models::qwen3_5::detail

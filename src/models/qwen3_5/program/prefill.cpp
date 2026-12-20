@@ -665,8 +665,8 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
             : speculative_backend == SpeculativeBackend::Mtp
                 ? std::min(capacity,
                            prompt_tokens + (initial_mtp_extent == 0 ? 0U : initial_mtp_extent - 1U))
-            : speculative_backend == SpeculativeBackend::DFlash ? prompt_tokens
-                                                                : 0U;
+            : is_masked_draft_backend(speculative_backend) ? prompt_tokens
+                                                           : 0U;
         ensure_sequence_kv_mapped(sequence, prompt_tokens, backend_materialized);
         // A prompt past the context bound decodes plainly (SpeculativeOptions::context_limit).
         RequestSpeculationPlan speculation = request_plan.speculation;
