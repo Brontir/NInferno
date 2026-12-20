@@ -1033,6 +1033,14 @@ void decide_table() {
              return state;
          }(),
          "AAAN AAAN PPPN CCCN"},
+        // A GGUF whose refresh failed after a start had drafted: retried under the default too.
+        {"a drafting GGUF's failed refresh",
+         [&] {
+             auto state     = manifest(true, true, true, false, false, false, true);
+             state.attached = true;
+             return state;
+         }(),
+         "AAAN AAAN PPPN CCCN"},
     };
     const cv::Drafters modes[] = {cv::Drafters::Default, cv::Drafters::Attach,
                                   cv::Drafters::Require, cv::Drafters::Off};
