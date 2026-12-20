@@ -2,10 +2,15 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import re
 import subprocess
 import sys
 import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/bench"))
+import relative_fit_trees
 
 
 BOARDS = {86: 0x2204, 89: 0x2782, 120: 0x2C02}
@@ -100,6 +105,28 @@ class RelativeSelector(unittest.TestCase):
         pairs = list(zip(scores, routes))
         self.assertEqual(pairs, sorted(pairs))
         return routes
+
+    def test_the_score_is_the_sum_of_the_stored_trees(self):
+        # The fitter validates its trees and reads the margin off them, so the engine ranks
+        # by exactly their sum. Long grids on a board of few SMs and short ones alike.
+        fit = relative_fit_trees.read(
+            (ROOT / "src/ops/generic/relative_model.inc").read_text(encoding="utf-8"))
+        calls = [projection(self.pci, n=n, k=k, tokens=tokens, epilogue=epilogue, relative=True)
+                 for n, k, epilogue in ((4096, 4096, "store"), (17408, 5120, "swiglu"),
+                                        (65536, 2048, "store"), (5120, 17408, "add"))
+                 for tokens in (1, 6, 16)]
+        ranked = self.query(calls)
+        listed = self.query([dict(call, features_for=answer["shortlist"])
+                             for call, answer in zip(calls, ranked)])
+        compared = 0
+        for call, answer in zip(calls, listed):
+            self.assertTrue(answer["shortlist"], call)
+            for route, engine, inputs in zip(answer["shortlist"], answer["relative_scores"],
+                                             answer["relative_inputs"], strict=True):
+                self.assertAlmostEqual(engine, relative_fit_trees.score(fit, inputs), delta=2e-3,
+                                       msg=f"{route} of {call}")
+                compared += 1
+        self.assertGreater(compared, 60)
 
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
