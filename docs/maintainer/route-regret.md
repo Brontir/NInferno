@@ -26,7 +26,8 @@ The speed profile can change reduction order and generated tokens. The invariant
 prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
 existing path. Grouped experts and attention use their existing selectors.
 Fused gate/up admission and the lab dense tuner's shared cache keep the Evidence
-policy for both opt-ins. Isolated Store timings cannot price that fused product.
+policy under the ranking and under a shortlist. Isolated Store timings cannot price that
+fused product.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.

@@ -143,6 +143,33 @@ class RelativeSelector(unittest.TestCase):
                       "the dense kernels changed since the fit's races: race them and refit, "
                       "or list this build in src/ops/generic/relative_fit_aged.txt")
 
+    def test_the_walk_stands_inside_the_margin_and_yields_past_it(self):
+        # Both outcomes of the margin, each by its rule, over calls of the fit's own formats.
+        calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, epilogue=epilogue)
+                 for form in ("q4k", "q6k", "iq4xs")
+                 for n, k, epilogue in ((4096, 4096, "store"), (5120, 5120, "store"),
+                                        (5120, 17408, "add"), (17408, 5120, "swiglu"),
+                                        (1024, 5120, "store"))
+                 for tokens in (1, 2, 4, 6, 8, 12, 16)]
+        walks = self.query(calls)
+        answers = self.query([dict(call, relative=True) for call in calls])
+        stood = yielded = 0
+        for call, walk, answer in zip(calls, walks, answers):
+            routes = self.ranked(answer)
+            scores, held = answer["relative_scores"], walk["executed"]
+            if held not in routes or held == routes[0]:
+                self.assertEqual((answer["relative_abstain"], answer["executed"]),
+                                 ("none", routes[0]), call)
+                continue
+            inside = scores[routes.index(held)] - scores[0] < answer["fit_margin"]
+            self.assertEqual((answer["relative_abstain"], answer["executed"]),
+                             ("margin", held) if inside else ("none", routes[0]), call)
+            self.assertEqual(answer["authority"] == "relative", not inside, call)
+            stood += inside
+            yielded += not inside
+        self.assertGreater(stood, 0, "no call of the grid left the walk's route in place")
+        self.assertGreater(yielded, 0, "no call of the grid overruled the walk's route")
+
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
         trial = dict(base, relative=True)

@@ -154,8 +154,8 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     return {device, None};
 }
 
-// The describable calls the stored fit may score: its architecture, its kernels, its formats
-// and their widths, all read from the fit (relative_score.h).
+// The describable calls the stored fit may score: its architecture, the inputs its trees
+// read, its formats and their widths, all read from the fit (relative_score.h).
 Eligibility eligible(const Ask& ask, const Problem& p, const Weight& w) {
     using enum RelativeAbstain;
     const auto base = describable(ask, p, w);
@@ -205,6 +205,30 @@ std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, cons
     if (const auto it = cache.lists.find(key); it != cache.lists.end()) return it->second;
     if (cache.lists.size() >= 512) cache.lists.clear();
     return cache.lists.emplace(key, rank(d, p, w, ask.tokens)).first->second;
+}
+
+// The one decision of the authority: why it leaves the call to the evidence walk, and the
+// ranked list it would otherwise take the first of (empty where nothing is ranked).
+struct Decision {
+    RelativeAbstain reason;
+    std::span<const RelativeCandidate> list;
+};
+
+Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
+    const auto scope = eligible(ask, problem, weight);
+    if (!scope.device) return {scope.reason, {}};
+    const auto list = lookup(ask, problem, weight);
+    if (list.empty()) return {RelativeAbstain::Menu, list};
+    // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
+    // consumes only verified reference facts.
+    if (scope.device->facts.source != FactSource::Verified)
+        return {RelativeAbstain::Unverified, list};
+    const Route walk = evidence_route(ask, problem, weight);
+    const auto held  = std::ranges::find(list, walk, &RelativeCandidate::route);
+    if (held != list.begin() && held != list.end() &&
+        held->score - list.front().score < relative_fit_margin())
+        return {RelativeAbstain::Margin, list};
+    return {RelativeAbstain::None, list};
 }
 
 } // namespace
@@ -280,25 +304,13 @@ std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
 }
 
 RelativeAbstain relative_abstain(const Ask& ask, const Problem& problem, const Weight& weight) {
-    const auto scope = eligible(ask, problem, weight);
-    if (!scope.device) return scope.reason;
-    if (lookup(ask, problem, weight).empty()) return RelativeAbstain::Menu;
-    // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
-    // consumes only verified reference facts.
-    if (scope.device->facts.source != FactSource::Verified) return RelativeAbstain::Unverified;
-    const auto list  = lookup(ask, problem, weight);
-    const auto first = list.front();
-    const Route walk = evidence_route(ask, problem, weight);
-    const auto held  = std::ranges::find(list, walk, &RelativeCandidate::route);
-    if (held != list.end() && held->route != first.route &&
-        held->score - first.score < relative_fit_margin())
-        return RelativeAbstain::Margin;
-    return RelativeAbstain::None;
+    return decide(ask, problem, weight).reason;
 }
 
 std::optional<Route> relative_route(const Ask& ask, const Problem& problem, const Weight& weight) {
-    if (relative_abstain(ask, problem, weight) != RelativeAbstain::None) return std::nullopt;
-    return lookup(ask, problem, weight).front().route;
+    const auto decision = decide(ask, problem, weight);
+    if (decision.reason != RelativeAbstain::None) return std::nullopt;
+    return decision.list.front().route;
 }
 
 } // namespace ninferno::ops::detail::generic

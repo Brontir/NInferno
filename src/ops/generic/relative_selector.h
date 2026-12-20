@@ -52,7 +52,7 @@ struct RelativeCandidate {
     float score; // Lower is better for this call. No unit or meaning across calls.
 };
 
-// The opt-in speed authority's order, with this weight's actual admission and the workspace
+// The ranking's order, with this weight's actual admission and the workspace
 // guaranteed at the exact width. Empty where it defers to the release's evidence walk.
 [[nodiscard]] std::vector<RelativeCandidate>
 relative_candidates(const Ask& ask, const Problem& problem, const Weight& weight);

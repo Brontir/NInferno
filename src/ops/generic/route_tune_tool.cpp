@@ -7,7 +7,7 @@
 //                     [--samples 15] [--prefill-chunk 1024] [--prefill-only 1] [--decode-only 1]
 //                     [--points T,T,...] [--rotate 0|1] [--routes-out FILE.csv]
 //                     [--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1]
-//                     [--group-sums-plane 1] [--route-policy evidence|legacy|relative|shortlist]
+//                     [--group-sums-plane 1] [--route-policy relative|evidence|legacy|shortlist]
 //                     [--route-dir DIR]
 //                     [--graph 1]
 //   ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv [--samples N] [--graph 1]
@@ -269,7 +269,7 @@ int route_tune_main(int argc, char** argv) {
                    "[--routes-out FILE.csv] "
                    "[--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1] "
                    "[--rotate 0|1] [--describe 1] [--group-sums-plane 1] "
-                   "[--route-policy evidence|legacy|relative|shortlist] [--route-dir DIR] [--graph "
+                   "[--route-policy relative|evidence|legacy|shortlist] [--route-dir DIR] [--graph "
                    "1]\n"
                    "       ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv "
                    "[--samples N] [--graph 1] [--fit-races 1]\n";

@@ -1811,8 +1811,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         pins.any()) {
         summary.route_pins = ops::check_route_pin_coverage(pins);
     }
-    // --route-policy legacy (#614: evidence is the release's, F2) is a test setting: printed with
-    // the pins.
+    // A --route-policy other than the release's is a test setting, printed with the pins; the
+    // release's own says only what a maintainer must act on.
     if (coverage) {
         summary.route_pins.emplace_back(
             "--route-policy shortlist: " + std::to_string(coverage->applied()) + " of " +

@@ -154,8 +154,8 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
 std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
-    // The opt-in ranking answers only covered speed calls. Otherwise the ordinary analyzer,
-    // tables, dense tuner and rules retain their precedence under the evidence policy.
+    // The ranking and a shortlist answer only the speed calls they cover. Every other call
+    // keeps the analyzer, tables, dense tuner and rules in the evidence walk's precedence.
     if (ask.policy == RoutePolicy::Shortlist) {
         if (const auto r = shortlist_route(ask, problem, weight))
             return measured_here(*r, "shortlist");
