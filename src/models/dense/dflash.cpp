@@ -224,8 +224,13 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
         const std::size_t verify =
             carved(std::int64_t(traits_.draft_feature_rows) * columns) +
             DensePass::workspace_bytes(model_, context, columns, columns);
-        const std::size_t accept = ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-            traits_.public_tokens, 1, window, batch, batch);
+        // DFlash2 accepts against the selector's proposal distribution (the sparse form).
+        const std::size_t accept =
+            drafter_->config().dflash2
+                ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
+                      traits_.public_tokens, {false}, 1, window, batch, batch)
+                : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                      traits_.public_tokens, 1, window, batch, batch);
         const std::size_t append   = dflash_context_bytes(width, batch, true);
         const std::size_t proposal = dflash_proposal_bytes(plan.capacity, window, batch);
         out.dflash_round_append    = std::max(out.dflash_round_append, append);
@@ -291,7 +296,8 @@ std::size_t DenseExecution::dflash_proposal_bytes(std::uint32_t capacity, std::i
         const std::size_t conv    = carved(h * columns) + carved(groups * 2 * columns);
         attention += conv;
         mlp += conv;
-        tail += 3 * carved(16 * std::int64_t(drafted), 4) +
+        // The candidates and proposal q live in the round frame; the scores here.
+        tail += carved(16 * std::int64_t(drafted), 4) +
                 carved(std::int64_t(dc.dflash2->selector_rank) * drafted);
         for (const auto& layer : dw.layers) {
             for (const auto* branch : {&*layer.attention_conv, &*layer.mlp_conv}) {
@@ -708,16 +714,22 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // DFlash2 graph takes them without a cap of the drafter's own).
     // The round verifies k drafts a row: candidates, scores and the selector's projection are
     // packed [., k, batch] (the frame's own buffers hold a whole block's).
+    // The candidates and the distribution each draft was drawn from stay in the round's frame: the
+    // verify accepts a draft d with probability min(1, p(d)/q(d)) over them (a one-hot proposal
+    // would accept with p(d) only).
     const std::int32_t rank  = dc.dflash2->selector_rank;
     const std::int32_t depth = static_cast<std::int32_t>(k);
-    Tensor candidates        = work.alloc(DType::I32, {16, depth, batch_size});
-    Tensor scores            = work.alloc(DType::FP32, {16, depth, batch_size});
-    Tensor flat_ids          = candidates.view({16, drafted});
-    Tensor flat_scores       = scores.view({16, drafted});
+    if (frame.candidate_ids.data == nullptr || frame.proposal_q.data == nullptr) {
+        throw std::logic_error("dflash2: the round frame has no candidate or proposal buffers");
+    }
+    Tensor candidates  = frame.candidate_ids.slice(2, 0, batch_size);
+    Tensor scores      = work.alloc(DType::FP32, {16, depth, batch_size});
+    Tensor flat_ids    = candidates.view({16, drafted});
+    Tensor flat_scores = scores.view({16, drafted});
     ops::logits_top16(logits, traits_.public_tokens, flat_ids, flat_scores, s);
     Tensor projected = work.alloc(DType::BF16, {rank, drafted});
     project(work, normed, dw.selector->hidden_projection, projected, s);
-    Tensor proposal_q = work.alloc(DType::FP32, {16, depth, batch_size});
+    Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
     Tensor chosen     = drafts.view({depth, batch_size});
     ops::candidate_selector_path(candidates, scores, projected.view({rank, depth, batch_size}),
                                  anchors, dw.selector->predecessor_codebook,
@@ -828,10 +840,18 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         }
         {
             auto scope = work.scope();
-            ops::speculative_accept_greedy_drafts(target_tokens, target_logits, drafts, extents,
-                                                  frontiers, anchors, licensed_tokens,
-                                                  licensed_counts, accepted, traits_.public_tokens,
-                                                  frame.sampling, work, s);
+            if (frame.proposal_q.data != nullptr) {
+                ops::speculative_accept_sparse_drafts(
+                    target_tokens, target_logits, drafts, frame.candidate_ids.slice(2, 0, b),
+                    frame.proposal_q.slice(2, 0, b), extents, frontiers, anchors, licensed_tokens,
+                    licensed_counts, accepted, traits_.public_tokens, frame.sampling, {false}, work,
+                    s);
+            } else {
+                ops::speculative_accept_greedy_drafts(
+                    target_tokens, target_logits, drafts, extents, frontiers, anchors,
+                    licensed_tokens, licensed_counts, accepted, traits_.public_tokens,
+                    frame.sampling, work, s);
+            }
         }
         ops::speculative_select_accepted_hidden(target_hidden, accepted, selected_hidden, s);
         ops::scatter(selected_hidden, destinations, state.continuation_hidden_store, s);
