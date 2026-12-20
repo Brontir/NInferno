@@ -501,9 +501,10 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             d, problem, c.tokens, query.lanes, query.prefill, query.parent_rows));
     }
     if (fit) {
-        out["fit_source_sha256"] = g::relative_source_digest();
-        out["fit_kernel_sha256"] = g::relative_kernel_digest();
-        out["fit_arch"]          = NINFERNO_BUILD_ARCH;
+        out["fit_source_sha256"]  = g::relative_source_digest();
+        out["fit_kernel_sha256"]  = g::relative_kernel_digest();
+        out["fit_feature_sha256"] = g::relative_feature_digest();
+        out["fit_arch"]           = NINFERNO_BUILD_ARCH;
         auto& menu = out["fit_candidates"] = Json::array();
         if (a.execution) {
             for (const auto& route :

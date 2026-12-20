@@ -184,7 +184,10 @@ class RaceTest(unittest.TestCase):
         output = Path(cmd[cmd.index('--routes-out')+1])
         phase = plan.stem
         times = {'screen':{A:12., B:8., C:10.}, 'confirm':{B:8.1,C:10.2},
-                 'verify':{A:4., B:8., C:10.}}[phase]
+                 'verify':{A:4., B:8., C:10.},
+                 # A fit times both orders, and a third time where the two disagree.
+                 'fit':{A:4., B:8., C:10.}, 'fit-reverse':{A:4.1, B:8., C:12.},
+                 'fit-retry':{C:20.}}[phase]
         if phase == 'verify':
             pick = json.loads((output.parent/'choices.jsonl').read_text())
             self.assertEqual(pick['route'], B)
@@ -238,13 +241,19 @@ class RaceTest(unittest.TestCase):
                 return self.fit_analyzer(cmd, **kw)
             return self.fake_tuner(cmd, fit=True, **kw)
 
-        with patch.object(race.subprocess, 'run', side_effect=runner):
-            race.run(args)
+        with patch.object(race.subprocess, 'run', side_effect=runner) as run:
+            summary = race.run(args)
+            # The analyzer, then the two orders and the retry. No screen, no confirmation.
+            self.assertEqual(run.call_count, 4)
+        self.assertEqual((summary['cases'], summary['fit_probes'], summary['unstable_routes']),
+                         (1, 7, 1))
+        self.assertFalse((self.out/'choices.jsonl').exists())
         with gzip.open(self.out/'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
             rows = list(map(json.loads, file))
         self.assertEqual(rows, [dict(query=dict(QUERY, policy='a8', epilogue='store'), arch=89,
                                      fit_kernel_sha256=DIGEST, protocol='graph', calls=2, samples=7,
-                                     times_us={A:4., B:8., C:10.})])
+                                     device='fixture', times_us={A:4.05, B:8., C:12.},
+                                     unstable=[C])])
 
     def test_fit_races_record_single_call_flush(self):
         args = self.args([QUERY], fit_races=True, analyzer='host')
@@ -276,7 +285,7 @@ class RaceTest(unittest.TestCase):
                     return self.fit_analyzer(cmd, **kw)
 
                 def mutate(phase, rows):
-                    if phase == 'verify':
+                    if phase == 'fit-reverse':
                         rows[0].update(bad)
 
                 return self.fake_tuner(cmd, fit=bool(bad), mutate=mutate, **kw)

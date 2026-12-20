@@ -13,7 +13,7 @@ namespace ninferno::ops::detail::generic {
 // The inputs describe any call the build's kernels and the board's facts can describe. They
 // carry no list of architectures, formats or widths: what the stored trees may score is the
 // fit's own scope below, so new races extend the ranker without a change here.
-using RelativeInputs = std::array<float, 54>;
+using RelativeInputs = std::array<float, 65>;
 [[nodiscard]] std::optional<RelativeInputs>
 relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route route);
 
@@ -25,9 +25,17 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 // gate when the fit was accepted. Wider measured widths answer diagnostic queries only.
 [[nodiscard]] int relative_serve_tokens();
 
-// Build identity of the native feature exporter, independent of the stored model.
+// The build's two identities, independent of the stored model. A fit is active when both are
+// the ones it was made with.
+// Kernels: the dense projection CUDA sources and the dense kernel facts embedded for the build
+// architecture. It is what a timing belongs to: races and measured tables carry it, and stay
+// valid for as long as those kernels do.
+// Features: the admitted menus and input vectors of fixed native probes. It is what the trees
+// belong to. A change of the inputs or of admission needs a refit from the stored races, on a
+// CPU, and no new measurement.
 [[nodiscard]] std::string_view relative_source_digest();
 [[nodiscard]] std::string_view relative_kernel_digest();
+[[nodiscard]] std::string_view relative_feature_digest();
 [[nodiscard]] std::string_view relative_fit_status();
 
 // Lower is better, only within one call. An absent score defers to the other authorities:

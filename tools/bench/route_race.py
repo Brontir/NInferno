@@ -121,6 +121,10 @@ def token(value):
     return isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9._-]+', value)
 
 
+# The widest speed-profile call: eight sequences of fifteen drafts and their verified token.
+MAX_TOKENS = 128
+
+
 def read_queries(path):
     queries = {}
     devices = set()
@@ -140,7 +144,7 @@ def read_queries(path):
                     or row['policy'] not in ('a16', 'a8')
                     or row['epilogue'] not in ('store', 'add', 'swiglu')
                     or any(type(row[k]) is not int or not 0 < row[k] <= 2**24
-                           for k in ('n', 'k', 'tokens')) or row['tokens'] > 32):
+                           for k in ('n', 'k', 'tokens')) or row['tokens'] > MAX_TOKENS):
                 raise ValueError(f'line {i}: invalid board, shape or policy')
             devices.add(pci)
             key = tuple(row[k] for k in KEYS)
@@ -458,6 +462,30 @@ def noise_floor(forward, reverse):
                 oracle_summed_time_regret_pct=100 * (picked / fastest - 1))
 
 
+def collect_fit(args, lab, plans, pci):
+    """Time the whole fit menu. Nothing is chosen, so no screen or confirmation runs.
+
+    Each race is timed in both orders, and a route whose two medians differ by more than
+    5 % a third time. The row keeps the median, and names the routes whose three passes
+    still disagree, so a fit can leave a noisy label out without losing the race.
+    """
+    passes = []
+    times, unresolved, probes = repeated(lab, 'fit', plans, True, passes)
+    arch, digest = lab.measured_fit
+    with gzip.open(args.output / 'fit-races.jsonl.gz', 'xt', encoding='utf-8') as file:
+        for key, held in times.items():
+            protocol, calls = lab.protocols[key]
+            row = dict(query=dict(zip(KEYS, key), pci_id=pci), arch=arch, fit_kernel_sha256=digest,
+                       protocol=protocol, calls=calls, samples=args.samples, device=lab.device,
+                       times_us={name: ns / 1000 for name, ns in held.items()},
+                       unstable=sorted(unresolved[key]))
+            print(json.dumps(row, allow_nan=False, sort_keys=True), file=file)
+    return dict(cases=len(plans), device=lab.device, fit_probes=probes,
+                unstable_routes=sum(map(len, unresolved.values())),
+                noise_floor=noise_floor(*passes[0]) if passes else None,
+                scope='fit races, full native menu')
+
+
 def run(args):
     pci, queries = read_queries(args.input)
     fitting = getattr(args, 'fit_races', False)
@@ -473,6 +501,8 @@ def run(args):
     if args.plan_only:
         return {'cases': len(plans), 'plan_only': True}
     lab = Lab(args, pci, expected_fit)
+    if fitting:
+        return collect_fit(args, lab, plans, pci)
     first, noisy, screens = repeated(lab, 'screen', plans, args.stable)
     pairs = {k: p for k, names in plans.items() if (p := finalists(names, first[k]))}
     if args.stable:
@@ -508,15 +538,6 @@ def run(args):
                              verification_unstable=verify_noise[key],
                              regret_pct=100*(ns/times[best]-1)))
     write_rows(args.output / 'verified.jsonl', verified)
-    if fitting:
-        arch, digest = lab.measured_fit
-        with gzip.open(args.output / 'fit-races.jsonl.gz', 'xt', encoding='utf-8') as file:
-            for key, times in held.items():
-                protocol, calls = lab.protocols[key]
-                row = dict(query=dict(zip(KEYS, key), pci_id=pci), arch=arch, fit_kernel_sha256=digest,
-                           protocol=protocol, calls=calls, samples=args.samples,
-                           times_us={name: ns / 1000 for name, ns in times.items()})
-                print(json.dumps(row, allow_nan=False, sort_keys=True), file=file)
     gaps = sorted(r['regret_pct'] for r in verified)
     return dict(cases=len(plans), device=lab.device, confirmed=len(pairs),
                 selection_probes=screens + confirms, verification_probes=checks,

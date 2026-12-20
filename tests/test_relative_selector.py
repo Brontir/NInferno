@@ -195,8 +195,9 @@ class RelativeSelector(unittest.TestCase):
                 [base, *(dict(base, workspace_bytes=n) for n in (None, 0, 1)), base])
             self.assertEqual(full, again)
             self.ranked(full, diagnostic=tokens > 16)
+            # The register MMA and the BF16 tile read the caller's activation in place.
             expected = [(r, s) for r, s in zip(full["shortlist"], full["relative_scores"])
-                        if r.startswith("rmma.")]
+                        if r.startswith(("rmma.", "tiled."))]
             self.assertTrue(0 < len(expected) < len(full["shortlist"]))
             for answer in limited:
                 self.assertEqual(list(zip(answer["shortlist"], answer["relative_scores"])),
@@ -223,7 +224,7 @@ class RelativeSelector(unittest.TestCase):
         plain, features, combined, unfitted, unsupported, empty = self.query([
             base, dict(base, features_for=names), dict(base, relative=True, features_for=names),
             dict(base, format="q2k", relative=True, features_for=names),
-            dict(base, format="nvfp4", policy="a16", features_for=names),
+            dict(base, format="nvfp4", policy="a16", relative=True, features_for=names),
             dict(base, features_for=[])])
         vectors = features.pop("relative_inputs")
         self.assertEqual(features, plain)
@@ -233,7 +234,7 @@ class RelativeSelector(unittest.TestCase):
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 54)
+            self.assertEqual(len(vector), 65)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
         # A format outside the fit is described, so its races can be collected, and never scored.
@@ -241,8 +242,10 @@ class RelativeSelector(unittest.TestCase):
                          [False, False, True, False])
         self.assertEqual(unfitted["shortlist"], [])
         self.assertEqual(unfitted["relative_abstain"], "format")
-        # A format without a stored-size fact has no inputs at all.
-        self.assertEqual(unsupported["relative_inputs"], [None] * len(names))
+        # So is an engine format. A vector grants no launch: admission is the menu's half.
+        self.assertEqual([v is None for v in unsupported["relative_inputs"]],
+                         [False, False, True, False])
+        self.assertEqual(unsupported["relative_abstain"], "format")
         self.assertEqual(empty["relative_inputs"], [])
 
     def test_invalid_rows_do_not_leak_policy(self):

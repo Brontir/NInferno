@@ -43,6 +43,7 @@ bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int
     case Family::StagedMma:
     case Family::TiledMma:
     case Family::Nvfp4TiledMma:
+    case Family::I8Mma:
         return tokens >= kPrefillBandMinTokens;
     default:
         return false;
@@ -83,6 +84,7 @@ void admitted(const Problem& p, const Weight& w, int tokens, Visit visit) {
     consider(Family::StagedMma, staged_schedule_count());
     consider(Family::TiledMma, tiled_schedule_count());
     consider(Family::Nvfp4TiledMma, nvfp4_tiled_schedule_count());
+    consider(Family::I8Mma, i8_schedule_count());
     consider(Family::GgmlVec, ggml_vec_schedule_count());
     consider(Family::GgmlMmq, 1);
 }
