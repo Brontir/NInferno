@@ -19,7 +19,7 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import fold_of, regret_table
+from relative_fit_folds import fold_of, margin_lead, regret_table
 from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
                                  kernel_digest, measurement_identity, scope_lines)
 
@@ -189,29 +189,16 @@ def validate(x, y, races, weights, hosts, by):
 
 
 def margin(model, x, races, percent):
-    """The score lead at which a candidate is typically `percent` slower than the first.
-
-    The engine overrules the evidence walk's route only by a wider lead: an isolated race
-    orders two kernels inside a round to a few percent, not exactly. Read off the fit's own
-    races: every candidate against its race's first by score, in windows of ascending lead,
-    the median lead of the first window whose median slowdown reaches the percentage.
-    """
+    """The fit's margin (relative_fit_folds.margin_lead) over its own races."""
     scores = model.predict(x)
-    leads, slower = [], []
+    pairs = []
     end = 0
     for race in races:
         begin, end = end, end + len(race.names)
         s, first = scores[begin:end], int(np.argmax(scores[begin:end]))
-        others = np.arange(len(s)) != first
-        leads.extend(s[first] - s[others])
-        slower.extend(race.times[others] / race.times[first] - 1)
-    order = np.argsort(leads, kind="stable")
-    leads, slower = np.asarray(leads)[order], np.asarray(slower)[order]
-    window = max(501, len(leads) // 400)
-    for begin in range(0, len(leads) - window + 1, window // 4):
-        if np.median(slower[begin:begin + window]) >= percent / 100:
-            return float(np.median(leads[begin:begin + window]))
-    raise ValueError(f"no score lead of the fit means {percent} % of time")
+        pairs.extend((float(s[first] - s[i]), float(race.times[i] / race.times[first] - 1))
+                     for i in range(len(s)) if i != first)
+    return margin_lead(pairs, percent)
 
 
 def as_float(value):

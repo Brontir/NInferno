@@ -42,12 +42,19 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build,
 `policy`, `profile` (prefill and invariant calls), `call` (a shape, activation policy or
 layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
 the build's architecture), `stale`, `format`, `width` (past the format's widest race),
-`lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate) and
-`unverified` (ranked for diagnosis only: the board's facts are not its reference row).
+`lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate),
+`unverified` (ranked for diagnosis only: the board's facts are not its reference row) and
+`margin` (the evidence walk's route ranks within the fit's margin of the first candidate).
 A coverage report of a model is the tally of this field over its calls. `shortlist`
 contains ranked legal candidates with a parallel `relative_scores` array, lowest first.
 An active fit can still abstain on an individual call. Scores compare candidates of one
-call only. The existing `rank_ns` and `rank_first` still describe the earlier cost model.
+call only. The ranking overrules the evidence walk's route only where its first candidate
+leads that route by more than `fit_margin` score units, or the walk's route is not one it
+ranks. A race times a kernel alone, over rotated weights. Inside a round the same kernels
+held their raced order to a few percent, not exactly (RTX 4090, Qwen3.8-27B UD-Q4_K_S, one
+sequence: the register MMA ran as raced, ggml's vector kernel as raced on most projections
+and 7 to 17 % slower on those of K = 17408). The fitter reads the margin off its own races:
+the lead at which a candidate is typically `--margin-percent` (5) slower than the first. The existing `rank_ns` and `rank_first` still describe the earlier cost model.
 Explicit workspace constraints can demote the selection and filter the list. When both the
 registry and driver lack L2 capacity,
 `relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
@@ -216,7 +223,9 @@ cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
 
 The scope table of the result is the races' own: a format or width enters the fit by being
-raced, and `--max-tokens` leaves wider races out. Before a fit replaces the stored one, the
+raced, and `--max-tokens` leaves wider races out. A race of a shape the census marks as
+served weighs four times one that only spreads the geometry, so the fixed-size trees keep
+the order of the calls a server makes. Before a fit replaces the stored one, the
 same command with `--validate board` or `--validate shape` scores every race with a fit that
 never saw its board, or its projection shape at any width, and writes the summed-time regret
 by architecture and width band beside the regret of the evidence choice on the same races.

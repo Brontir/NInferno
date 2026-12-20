@@ -1,7 +1,8 @@
-"""Held-out folds and the regret table of a relative fit's validation (no training here)."""
+"""Held-out folds, the regret table and the margin of a relative fit (no training here)."""
 import collections
 import hashlib
 import json
+import statistics
 
 BANDS = (4, 8, 16, 32)
 SHAPE_FOLDS = 5
@@ -51,3 +52,21 @@ def regret_table(picks):
              100 * (c[5] / c[4] - 1) if c[3] else None, c[3])
             for (arch, name), c in sorted(cells.items(),
                                           key=lambda kv: (str(kv[0][0]), order.index(kv[0][1])))]
+
+
+def margin_lead(pairs, percent):
+    """The score lead at which a candidate is typically `percent` slower than the first.
+
+    pairs: (lead, slower) of every candidate against its race's first by score: the lead in
+    score units, and the measured time above the first's as a fraction. The engine overrules
+    the evidence walk's route only by a wider lead, because an isolated race orders two
+    kernels inside a round to a few percent, not exactly. Read off in windows of ascending
+    lead: the median lead of the first window whose median slowdown reaches the percentage.
+    """
+    pairs = sorted(pairs)
+    window = max(501, len(pairs) // 400)
+    for begin in range(0, len(pairs) - window + 1, max(1, window // 4)):
+        part = pairs[begin:begin + window]
+        if statistics.median(p[1] for p in part) >= percent / 100:
+            return statistics.median(p[0] for p in part)
+    raise ValueError(f"no score lead of the fit means {percent} % of time")

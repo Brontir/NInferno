@@ -19,7 +19,7 @@ from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
                                  measurement_identity, scope_lines, selected_inputs)
 
 import relative_census
-from relative_fit_folds import SHAPE_FOLDS, band, fold_of, regret_table
+from relative_fit_folds import SHAPE_FOLDS, band, fold_of, margin_lead, regret_table
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -47,6 +47,17 @@ class RelativeFitFoldsTest(unittest.TestCase):
         self.assertEqual(rows[(89, "33+")], [1, 0.0, 0.0, 1])
         self.assertEqual(rows[("all", "all")][0], 3)
         self.assertEqual([key for key in rows if key[0] == 86], [(86, "1-4"), (86, "all")])
+
+
+class RelativeFitMarginTest(unittest.TestCase):
+    def test_the_margin_is_the_lead_where_the_typical_loss_reaches_the_percentage(self):
+        # A lead of g costs g percent of time here, so 5 % is a lead of about 5.
+        pairs = [(lead / 100, lead / 10000) for lead in range(1, 2001)]
+        self.assertAlmostEqual(margin_lead(pairs, 5), 5.0, delta=2.6)
+        self.assertLess(margin_lead(pairs, 5), margin_lead(pairs, 10))
+        self.assertEqual(margin_lead(pairs[::-1], 5), margin_lead(pairs, 5))
+        with self.assertRaisesRegex(ValueError, "no score lead"):
+            margin_lead(pairs, 50)
 
 
 class RelativeCensusTest(unittest.TestCase):
