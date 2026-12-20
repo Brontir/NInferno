@@ -123,6 +123,10 @@ struct ResolvedSpeculation {
     // whichever source resolved the profile. It stands over the price (#1315,
     // product::price_or_measured); empty where the class measured none.
     std::vector<LoadBound> class_load;
+    // The class measured a table (spec-tune --load), even if it is empty: "none" means the
+    // profile's choices draft at every load measured. That is not the same as "never measured",
+    // which an empty class_load alone cannot tell apart.
+    bool class_load_measured = false;
 
     [[nodiscard]] bool found() const noexcept { return !source.empty(); }
 };
