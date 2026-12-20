@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 402,
+  "version": 404,
   "published": "2026-12-20",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -8786,6 +8786,86 @@
           "load_measured_on": "unsloth/Muse-Glimmer-1.5-30B-GGUF UD-IQ3_XXS with its DFlash2 drafter, NVIDIA GeForce RTX 5070 Ti, built-in corpus, 2/4/8 parallel requests, NVIDIA GeForce RTX 5070 Ti, C 2,4 (partial: C 8 not measured), temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:none C4:none, ranking inside the noise at C 2,4, 2026-12-20T11:29:15Z",
           "load_partial": true,
           "revision": "99255b4047ff"
+        },
+        {
+          "applies_to": [
+            "meta-models/Muse-Glimmer-1.5-30B-NVFP4"
+          ],
+          "default": {
+            "acceptance": 0.4658307210031348,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.2780934890010185,
+            "plain_tok_s": 91.42464912427194,
+            "speedup": 3.624318892060527,
+            "tok_s": 331.3520830211037,
+            "tokens_per_round": 4.204888569374551
+          },
+          "gpu": "NVIDIA GeForce RTX 5090",
+          "gpu_class": "gb202",
+          "measured_on": "meta-models/Muse-Glimmer-1.5-30B-NVFP4 (ModelOpt NVFP4) with its DFlash2 drafter (Meta dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf, as published), NVIDIA GeForce RTX 5090, built-in corpus",
+          "measured_at": "2026-12-20",
+          "non_thinking": {
+            "acceptance": 0.5717247879359095,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.2787132499993263,
+            "plain_tok_s": 91.42954264058511,
+            "speedup": 3.699086356183008,
+            "tok_s": 338.20577373384094,
+            "tokens_per_round": 4.908505154639175
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.4658307210031348,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.2780934890010185,
+              "plain_tok_s": 91.42464912427194,
+              "speedup": 3.624318892060527,
+              "tok_s": 331.3520830211037,
+              "tokens_per_round": 4.204888569374551
+            },
+            "non_thinking": {
+              "acceptance": 0.5717247879359095,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.2787132499993263,
+              "plain_tok_s": 91.42954264058511,
+              "speedup": 3.699086356183008,
+              "tok_s": 338.20577373384094,
+              "tokens_per_round": 4.908505154639175
+            },
+            "thinking": {
+              "acceptance": 0.33411488862837047,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.2663306222128632,
+              "plain_tok_s": 91.33177173980498,
+              "speedup": 2.619436908929243,
+              "tok_s": 239.23781385314592,
+              "tokens_per_round": 3.317073170731707
+            }
+          },
+          "source": "spec-tune 2026-12-20T09:38:44Z (ninferno-spec-1, 239 s)",
+          "thinking": {
+            "acceptance": 0.33411488862837047,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.2663306222128632,
+            "plain_tok_s": 91.33177173980498,
+            "speedup": 2.619436908929243,
+            "tok_s": 239.23781385314592,
+            "tokens_per_round": 3.317073170731707
+          },
+          "load": [
+            {
+              "depth": 3,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "meta-models/Muse-Glimmer-1.5-30B-NVFP4 (ModelOpt NVFP4) with its DFlash2 drafter, NVIDIA GeForce RTX 5090, built-in corpus, 2/4/8 parallel requests, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, ranking inside the noise at C 4, 2026-12-20T10:08:02Z",
+          "revision": "4ed3436eaa73"
         }
       ]
     },
