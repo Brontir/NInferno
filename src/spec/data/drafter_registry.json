@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 395,
+  "version": 397,
   "published": "2026-12-20",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -8155,9 +8155,14 @@
             "tok_s": 152.8066261103429,
             "tokens_per_round": 3.3910149750415974
           },
-          "load": [],
-          "load_measured_on": "meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K with its DFlash2 drafter, NVIDIA GeForce RTX 4090, built-in corpus, 2/4/8 parallel requests, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:3 C4:none C8:none, ranking inside the noise at C 4, 2026-12-20T04:59:27Z",
-          "revision": "77359af3e93f"
+          "load": [
+            {
+              "depth": 3,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K with its DFlash2 drafter, NVIDIA GeForce RTX 4090, built-in corpus, 2/4/8 parallel requests, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:3 C4:none C8:none, ranking inside the noise at C 4,8, 2026-12-20T09:05:13Z",
+          "revision": "699d80213ccc"
         },
         {
           "applies_to": [
@@ -8539,6 +8544,81 @@
             "tokens_per_round": 3.310569105691057
           },
           "revision": "c7a0f773b776"
+        },
+        {
+          "applies_to": [
+            "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+          ],
+          "measured_repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+          "quant": "UD-IQ3_XXS",
+          "default": {
+            "acceptance": 0.4605495075168481,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.563768108620833,
+            "plain_tok_s": 46.214573357186076,
+            "speedup": 2.932504549597622,
+            "tok_s": 135.5244466276612,
+            "tokens_per_round": 4.159317211948791
+          },
+          "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+          "gpu_class": "ad103",
+          "measured_on": "unsloth/Muse-Glimmer-1.5-30B-GGUF UD-IQ3_XXS with its DFlash2 drafter (Meta dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf, as published), NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus",
+          "measured_at": "2026-12-20",
+          "non_thinking": {
+            "acceptance": 0.5625,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.5636545368229229,
+            "plain_tok_s": 46.216074895012596,
+            "speedup": 2.994182271288178,
+            "tok_s": 138.37935209917336,
+            "tokens_per_round": 4.83756345177665
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.4605495075168481,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.563768108620833,
+              "plain_tok_s": 46.214573357186076,
+              "speedup": 2.932504549597622,
+              "tok_s": 135.5244466276612,
+              "tokens_per_round": 4.159317211948791
+            },
+            "non_thinking": {
+              "acceptance": 0.5625,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.5636545368229229,
+              "plain_tok_s": 46.216074895012596,
+              "speedup": 2.994182271288178,
+              "tok_s": 138.37935209917336,
+              "tokens_per_round": 4.83756345177665
+            },
+            "thinking": {
+              "acceptance": 0.5861601085481682,
+              "config": "dflash2:3",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.3188105469687883,
+              "plain_tok_s": 46.186062665054834,
+              "speedup": 2.0960005579496195,
+              "tok_s": 96.80601311545102,
+              "tokens_per_round": 2.7560975609756095
+            }
+          },
+          "source": "spec-tune 2026-12-20T09:09:31Z (ninferno-spec-1, 559 s)",
+          "thinking": {
+            "acceptance": 0.3321620988521902,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.5659245714869738,
+            "plain_tok_s": 46.186062665054834,
+            "speedup": 2.1080011987115475,
+            "tok_s": 97.36027546170224,
+            "tokens_per_round": 3.294498381877023
+          },
+          "revision": "317602e48f8c"
         }
       ]
     },
