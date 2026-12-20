@@ -6,6 +6,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
+#include "ops/generic/route_authorities.h"
 
 #include <algorithm>
 #include <bit>
@@ -272,6 +273,8 @@ std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
         return "menu";
     case Unverified:
         return "unverified";
+    case Margin:
+        return "margin";
     }
     return "none";
 }
@@ -283,6 +286,13 @@ RelativeAbstain relative_abstain(const Ask& ask, const Problem& problem, const W
     // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
     // consumes only verified reference facts.
     if (scope.device->facts.source != FactSource::Verified) return RelativeAbstain::Unverified;
+    const auto list  = lookup(ask, problem, weight);
+    const auto first = list.front();
+    const Route walk = evidence_route(ask, problem, weight);
+    const auto held  = std::ranges::find(list, walk, &RelativeCandidate::route);
+    if (held != list.end() && held->route != first.route &&
+        held->score - first.score < relative_fit_margin())
+        return RelativeAbstain::Margin;
     return RelativeAbstain::None;
 }
 

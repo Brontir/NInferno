@@ -21,6 +21,10 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 // that trained them (relative_model.inc kFitCells). The widest measured call of a weight format,
 // 0 for a format the races do not hold. Independent of whether the fit is stale.
 [[nodiscard]] int relative_fit_tokens(QType qtype);
+// The score lead below which the ranking leaves the evidence walk's route in place
+// (relative_model.inc kFitMargin). The fitter reads it off its own races: the gap at which a
+// candidate is typically the fitter's --margin-percent slower than the first.
+[[nodiscard]] float relative_fit_margin();
 
 // The build's two identities, independent of the stored model.
 // Kernels: the dense projection CUDA sources and the dense kernel facts embedded for the build

@@ -494,6 +494,8 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         out["relative_fit_raced"] = g::relative_fit_raced();
         // The widest call of this weight format the fit's races hold, 0 for a format outside it.
         out["fit_tokens"] = g::relative_fit_tokens(c.qtype);
+        // The score lead under which the evidence walk's route stands.
+        out["fit_margin"] = g::relative_fit_margin();
         auto& routes = out["shortlist"] = Json::array();
         auto& scores = out["relative_scores"] = Json::array();
         if (a.execution) {

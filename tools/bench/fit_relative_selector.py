@@ -169,12 +169,38 @@ def validate(x, y, races, hosts, by):
     return regret_table(picks)
 
 
+def margin(model, x, races, percent):
+    """The score lead at which a candidate is typically `percent` slower than the first.
+
+    The engine overrules the evidence walk's route only by a wider lead: an isolated race
+    orders two kernels inside a round to a few percent, not exactly. Read off the fit's own
+    races: every candidate against its race's first by score, in windows of ascending lead,
+    the median lead of the first window whose median slowdown reaches the percentage.
+    """
+    scores = model.predict(x)
+    leads, slower = [], []
+    end = 0
+    for race in races:
+        begin, end = end, end + len(race.names)
+        s, first = scores[begin:end], int(np.argmax(scores[begin:end]))
+        others = np.arange(len(s)) != first
+        leads.extend(s[first] - s[others])
+        slower.extend(race.times[others] / race.times[first] - 1)
+    order = np.argsort(leads, kind="stable")
+    leads, slower = np.asarray(leads)[order], np.asarray(slower)[order]
+    window = max(501, len(leads) // 400)
+    for begin in range(0, len(leads) - window + 1, window // 4):
+        if np.median(slower[begin:begin + window]) >= percent / 100:
+            return float(np.median(leads[begin:begin + window]))
+    raise ValueError(f"no score lead of the fit means {percent} % of time")
+
+
 def as_float(value):
     v = format(float(np.float32(value)), ".9g")
     return v + ("f" if "." in v or "e" in v else ".0f")
 
 
-def export(model, archives, inputs, cells, width, max_tokens=None):
+def export(model, archives, inputs, cells, width, lead, max_tokens=None):
     nodes, roots = [], []
 
     def node(tree):
@@ -208,6 +234,8 @@ def export(model, archives, inputs, cells, width, max_tokens=None):
                for arch in sorted(inputs)),
              "};",
              *scope_lines(cells),
+             "// The score lead under which the evidence walk's route stands (see margin()).",
+             f"constexpr float kFitMargin = {as_float(lead)};",
              "constexpr std::uint16_t kRoots[] = {"]
     for i in range(0, len(roots), 12):
         lines.append("    " + ", ".join(map(str, roots[i:i + 12])) + ",")
@@ -225,6 +253,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--validate", choices=("board", "shape"),
                         help="write the out-of-fold regret table to --out instead of a fit")
+    parser.add_argument("--margin-percent", type=float, default=5,
+                        help="the typical time a candidate must lose to the first before the "
+                             "ranking overrules the evidence walk's route")
     parser.add_argument("--max-tokens", type=int,
                         help="leave wider races out: the fit serves every width it holds")
     args = parser.parse_args()
@@ -246,7 +277,8 @@ def main():
     model = train(x, y, groups)
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
-    args.out.write_text(export(model, archives, identities, cells, x.shape[1], args.max_tokens),
+    args.out.write_text(export(model, archives, identities, cells, x.shape[1],
+                               margin(model, x, races, args.margin_percent), args.max_tokens),
                         encoding="utf-8", newline="\n")
     print(f"{len(groups)} races, {len(y)} candidates, {model.num_trees()} trees")
 

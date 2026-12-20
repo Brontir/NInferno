@@ -32,12 +32,13 @@ enum class RelativeAbstain : std::uint8_t {
     Device,  // no bound device, or a build of another architecture
     Facts,   // the board lacks the facts the inputs read (the roofline's clocks and bus)
     Architecture, // the races hold no board of this build's architecture
-    Stale,        // the build's dense kernels are not the ones the races timed
+    Stale,        // the stored fit's trees read other inputs than this build's
     Format,       // the races hold no weight of this format
     Width,        // wider than the widest race of this format
     Lanes,        // a round of several sequences under the measured MMQ verify boundary
     Menu,         // no admitted candidate has a score
     Unverified,   // ranked for diagnosis only: the board's facts are not its reference row
+    Margin,       // the evidence walk's route ranks within the fit's margin of the first
 };
 
 [[nodiscard]] std::string_view relative_abstain_name(RelativeAbstain reason) noexcept;
@@ -61,7 +62,10 @@ relative_candidates(const Ask& ask, const Problem& problem, const Weight& weight
 [[nodiscard]] std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& problem,
                                                          const Weight& weight);
 
-// The first candidate, without copying the list on the selection path.
+// The route the ranking gives the call: its first candidate, where that overrules the evidence
+// walk's route by more than the fit's margin (relative_fit_margin) or the walk's route is not
+// one it ranks. Isolated races order two kernels of a round only to a few percent, so a
+// narrower lead leaves the walk's route, which nullopt stands for, as every abstention does.
 [[nodiscard]] std::optional<Route> relative_route(const Ask& ask, const Problem& problem,
                                                   const Weight& weight);
 

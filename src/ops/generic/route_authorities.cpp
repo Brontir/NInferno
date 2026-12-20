@@ -732,6 +732,10 @@ RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int
     return select_for_ask(resolve_ask(tokens, prefill), problem, weight);
 }
 
+Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+    return select_for_ask(without_isolated_overrides(ask), problem, weight).route;
+}
+
 Route select_gated_pair_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
                               bool prefill) {
     const Ask ask = without_isolated_overrides(resolve_ask(tokens, prefill));

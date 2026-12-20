@@ -256,6 +256,11 @@ struct NamedAuthority {
                                                  const Problem& problem, const Weight& weight);
 
 // select_route, auto_route and heuristic_route with the evidence of the answer.
+// The evidence walk's route for an ask of any policy: what the call takes where the relative
+// ranking or a shortlist does not overrule it. The ranking measures its own first candidate
+// against this one (relative_selector.h, RelativeAbstain::Margin).
+[[nodiscard]] Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weight);
+
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens, bool prefill);
 // Gate/up pairs have their own kernels. Isolated Store timings cannot decide their fusion.

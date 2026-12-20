@@ -294,6 +294,8 @@ const FitIdentity* build_fit() {
 
 } // namespace
 
+float relative_fit_margin() { return kFitMargin; }
+
 std::string_view relative_fit_status() {
     // An architecture the races never measured has no cell, whatever the build compiles.
     static const bool fitted =

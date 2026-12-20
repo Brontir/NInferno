@@ -76,15 +76,24 @@ class RelativeSelector(unittest.TestCase):
         routes, scores = answer["shortlist"], answer["relative_scores"]
         self.assertEqual(answer["route_policy"], "relative")
         self.assertTrue(routes)
-        self.assertEqual(answer["relative_abstain"], "unverified" if diagnostic else "none")
+        abstain = answer["relative_abstain"]
         if diagnostic:
-            self.assertNotEqual(answer["authority"], "relative")
-        else:
+            self.assertEqual(abstain, "unverified")
+        if abstain == "none":
             self.assertEqual(answer["authority"], "relative")
             self.assertEqual(answer["evidence"], "predicted")
             self.assertEqual(answer["demotion"], "none")
             self.assertEqual(answer["asked"], routes[0])
             self.assertEqual(answer["executed"], routes[0])
+        else:
+            # The evidence walk's route stands: unverified facts, or a lead of the first
+            # candidate over it inside the fit's margin.
+            self.assertIn(abstain, ("unverified", "margin"))
+            self.assertNotEqual(answer["authority"], "relative")
+        if abstain == "margin":
+            lead = scores[routes.index(answer["asked"])] - scores[0]
+            self.assertNotEqual(answer["asked"], routes[0])
+            self.assertTrue(0 <= lead < answer["fit_margin"])
         self.assertEqual(len(routes), len(set(routes)))
         self.assertEqual(len(scores), len(routes))
         self.assertTrue(all(finite(score) for score in scores))
@@ -164,6 +173,7 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("relative_fit"), "active")
                 self.assertIsInstance(relative.pop("relative_fit_raced"), bool)
                 relative.pop("fit_tokens")
+                relative.pop("fit_margin")
                 self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
