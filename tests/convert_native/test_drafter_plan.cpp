@@ -1024,6 +1024,15 @@ void decide_table() {
          "AAFN NAAN PPPN NCCN"},
         {"a GGUF's missing companion", manifest(true, true, false, false, false, true, true),
          "NNFN NNNN NNNN NNNN"},
+        // Drafters an earlier start attached, from another registry: a GGUF's are attached again
+        // under the default too (#1622).
+        {"attached drafters, another registry",
+         [&] {
+             auto state     = manifest(true, false, false, false, false, false, true);
+             state.attached = true;
+             return state;
+         }(),
+         "AAAN AAAN PPPN CCCN"},
     };
     const cv::Drafters modes[] = {cv::Drafters::Default, cv::Drafters::Attach,
                                   cv::Drafters::Require, cv::Drafters::Off};

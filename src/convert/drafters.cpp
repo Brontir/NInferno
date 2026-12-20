@@ -1861,6 +1861,8 @@ ManifestState read_manifest_state(const fs::path& artifact) {
         }
         for (const auto& d : manifest.at("drafters")) {
             const auto status = d.value("status", std::string());
+            state.attached    = state.attached || status == "embedded" || status == "converted" ||
+                             status == "cached" || status == "attached";
             // A file the user gave (--drafter-artifact) is not planned again: a plan made without
             // that flag would drop the entry, which the refresh takes back once its file passes.
             if (status != "attached" && changed_since_attach(d, true)) { state.changed = true; }

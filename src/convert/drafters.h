@@ -278,6 +278,8 @@ struct ManifestState {
     // bundle_planned and a drafter of it failed, or its file changed since attach (the refresh
     // keeps a file that no longer passes the checks out)
     bool bundle_failed = false;
+    // A drafter is attached (embedded, converted, cached, or given): an earlier start drafted.
+    bool attached = false;
     std::vector<std::string> lineage; // the target's base models the plan matched by
 };
 
