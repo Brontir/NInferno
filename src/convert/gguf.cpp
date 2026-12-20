@@ -241,6 +241,10 @@ GgufFile parse(const std::byte* data, std::size_t size, std::uint64_t file_size,
             if (n == 0 || n > (1ULL << 40)) { in.fail(tensor.name + ": invalid dimension"); }
             tensor.ne.push_back(n);
         }
+        // Trailing dimensions of 1 are padding (ggml_n_dims): unsloth's Muse Glimmer 1.5 GGUFs
+        // (revision ed6648bec621, #1617) store every tensor with four, token_embd as
+        // [6656, 202048, 1, 1], where every other writer stores two.
+        while (tensor.ne.size() > 1 && tensor.ne.back() == 1) { tensor.ne.pop_back(); }
         tensor.type   = in.read<std::uint32_t>();
         tensor.offset = in.read<std::uint64_t>();
         const auto traits = ggml::traits(tensor.type);
@@ -393,11 +397,13 @@ std::optional<std::uint64_t> gguf_tensor_info_bytes(const std::byte* data, std::
             continue;
         }
         std::size_t p = at + 8 + name.size();
-        if (u32(p) != ne.size()) { continue; }
+        // The info may pad its shape with trailing 1s (as the parser reads it, ggml_n_dims).
+        const auto dims = u32(p);
+        if (dims < ne.size() || dims > 4 || at + info + 8 * (dims - ne.size()) > size) { continue; }
         p += 4;
         bool same = true;
-        for (const auto n : ne) {
-            same = same && u64(p) == n;
+        for (std::uint32_t d = 0; d < dims; ++d) {
+            same = same && u64(p) == (d < ne.size() ? ne[d] : 1);
             p += 8;
         }
         if (!same) { continue; }
