@@ -18,6 +18,7 @@ import subprocess
 
 import lightgbm as lgb
 import numpy as np
+import relative_census
 from relative_fit_folds import fold_of, regret_table
 from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
                                  kernel_digest, measurement_identity, scope_lines)
@@ -122,7 +123,24 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
     return x, np.asarray(labels), races, fit, fit_scope(queries)
 
 
-def train(x, y, groups):
+# A race of a shape the census records from a served model counts this many times: the trees
+# are a fixed size, and the calls a server really makes must not lose their own order to the
+# many shapes that only spread the geometry. On eight boards the served models' calls lost
+# 0.55 % of their time to the best route unweighted and 0.30 % at 4, with a projection shape
+# the fit never saw no worse (1.4 %); at 10 the unseen shapes began to pay (1.5 %).
+SERVED_WEIGHT = 4
+# A race's shape as the census spells it: an absent policy or epilogue is the query's default.
+SHAPE_DEFAULTS = tuple(zip(relative_census.SHAPE, (None, "a8", "store", None, None)))
+
+
+def race_weights(races, census):
+    """One weight a race: SERVED_WEIGHT where the census marks its shape served, else 1."""
+    return np.asarray([SERVED_WEIGHT if census.get(tuple(race.query.get(name, default)
+                                                         for name, default in SHAPE_DEFAULTS))
+                       else 1 for race in races], dtype=np.float64)
+
+
+def train(x, y, groups, weights):
     # Sized on the races of eight boards. 200 trees of 23 leaves lost 3.7 % of the summed time
     # to the best route on a projection shape the fit never saw (--validate shape), these
     # 1.4 %, and on the calls of the served models they hold, 0.3 %. Larger leaves keep a
@@ -131,7 +149,8 @@ def train(x, y, groups):
     params = dict(objective="lambdarank", lambdarank_truncation_level=5, learning_rate=.06,
                   num_leaves=63, min_data_in_leaf=8, lambda_l2=.25, max_bin=127, num_threads=6,
                   force_col_wise=True, verbosity=-1, deterministic=True, seed=4837)
-    return lgb.train(params, lgb.Dataset(x, label=y, group=groups), num_boost_round=500)
+    data = lgb.Dataset(x, label=y, group=groups, weight=np.repeat(weights, groups))
+    return lgb.train(params, data, num_boost_round=500)
 
 
 def evidence_choice(hosts, races):
@@ -148,7 +167,7 @@ def evidence_choice(hosts, races):
     return chosen
 
 
-def validate(x, y, races, hosts, by):
+def validate(x, y, races, weights, hosts, by):
     """Score every race with a fit that never saw its fold."""
     sizes = np.asarray([len(r.names) for r in races])
     ends = np.cumsum(sizes)
@@ -159,7 +178,7 @@ def validate(x, y, races, hosts, by):
     picks = []
     for fold in sorted(set(folds)):
         inside = np.repeat(folds != fold, sizes)
-        model = train(x[inside], y[inside], sizes[folds != fold])
+        model = train(x[inside], y[inside], sizes[folds != fold], weights[folds != fold])
         for i in np.flatnonzero(folds == fold):
             race = races[i]
             scores = model.predict(x[ends[i] - sizes[i]:ends[i]])
@@ -253,6 +272,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--validate", choices=("board", "shape"),
                         help="write the out-of-fold regret table to --out instead of a fit")
+    parser.add_argument("--census", type=Path, default=relative_census.CENSUS,
+                        help="the shapes recorded from served models weigh SERVED_WEIGHT")
     parser.add_argument("--margin-percent", type=float, default=5,
                         help="the typical time a candidate must lose to the first before the "
                              "ranking overrules the evidence walk's route")
@@ -265,8 +286,9 @@ def main():
     if len(set(archives)) != len(archives):
         raise ValueError("a race archive is named twice")
     x, y, races, identities, cells = dataset(args.races, hosts, inputs, args.max_tokens)
+    weights = race_weights(races, relative_census.read(args.census))
     if args.validate:
-        table = validate(x, y, races, hosts, args.validate)
+        table = validate(x, y, races, weights, hosts, args.validate)
         lines = ["arch\tband\traces\trelative_regret_pct\tevidence_regret_pct\tevidence_races",
                  *("\t".join(str(v) if not isinstance(v, float) else f"{v:.2f}" for v in row)
                    for row in table)]
@@ -274,7 +296,7 @@ def main():
         print(*lines, sep="\n")
         return
     groups = np.asarray([len(r.names) for r in races])
-    model = train(x, y, groups)
+    model = train(x, y, groups, weights)
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
     args.out.write_text(export(model, archives, identities, cells, x.shape[1],
