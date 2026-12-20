@@ -501,9 +501,10 @@ void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view
     }
     try {
         const Profile p = profile_from_published(*published);
-        if (!p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode &&
+        if (p.overall.config.mode == out.profile.overall.config.mode &&
             p.overall.config.proposal_head == out.profile.overall.config.proposal_head) {
-            out.class_load = p.load;
+            out.class_load          = p.load; // empty: measured unbounded
+            out.class_load_measured = true;
         }
     } catch (const std::exception&) {}
 }
