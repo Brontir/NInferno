@@ -51,6 +51,14 @@ public:
     }
     [[nodiscard]] models::LoadOptions load_options() const override;
 
+    // The drafter's backend: DFlash2 for a drafter with a candidate selector, DFlash for another,
+    // None without one.
+    [[nodiscard]] SpeculativeBackend speculative_backend() const noexcept {
+        if (drafter_ == nullptr) { return SpeculativeBackend::None; }
+        return drafter_->config().dflash2 ? SpeculativeBackend::DFlash2
+                                          : SpeculativeBackend::DFlash;
+    }
+
     void validate_options(DeviceContext& device, const EngineOptions& options) const override;
     [[nodiscard]] PersistentLayout persistent_layout(const SequencePlanImpl& plan) const override;
     [[nodiscard]] WorkspacePlan workspace_plan(const SequencePlanImpl& plan) const override;

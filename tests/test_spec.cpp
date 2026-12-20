@@ -386,10 +386,12 @@ int test_served() {
     failures += check(dense.runs(SpecConfig::parse("dflash:15")) &&
                           dense.runs(SpecConfig::parse("dflash:3")) &&
                           !dense.runs(SpecConfig::parse("dflash:16")) &&
-                          !dense.runs(SpecConfig::parse("dflash2:7")) &&
+                          dense.runs(SpecConfig::parse("dflash2:7")) &&
+                          !dense.runs(SpecConfig::parse("dflash2:16")) &&
                           !dense.runs(SpecConfig::parse("dflash:7+head")) &&
                           !dense.runs(SpecConfig::parse("mtp:1")),
-                      "the dense decoder's Engine runs DFlash to one block's drafts (15) only");
+                      "the dense decoder's Engine runs DFlash and DFlash2 (Muse Glimmer 1.5's, "
+                      "#1617) to one block's drafts (15) only");
     const auto moe = engine_support("moe_decoder");
     failures += check(moe.runs(SpecConfig::parse("dflash:15")) &&
                           moe.runs(SpecConfig::parse("dflash:3")) &&

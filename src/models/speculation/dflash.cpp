@@ -131,6 +131,18 @@ DFlashConfig parse_dflash_config(const artifact::Json& c) {
     }
     out.mask_token =
         static_cast<std::int32_t>(json_u32(draft.at("mask_token_id"), "mask token", false));
+    if (draft.contains("selector_rank")) {
+        DFlashConfig::DFlash2 extra;
+        extra.conv_kernel_size = positive(draft, "conv_kernel_size");
+        extra.conv_group_size  = positive(draft, "conv_group_size");
+        extra.selector_rank    = positive(draft, "selector_rank");
+        extra.selector_top_k   = positive(draft, "selector_top_k");
+        if (out.hidden_size % extra.conv_group_size != 0) {
+            throw artifact::ArtifactError("dflash config: hidden width must divide by "
+                                          "conv_group_size");
+        }
+        out.dflash2 = extra;
+    }
     if (out.vocab_size && out.mask_token >= out.vocab_size) {
         throw artifact::ArtifactError("dflash config: mask token outside the vocabulary");
     }
@@ -332,6 +344,7 @@ std::unique_ptr<DFlashDrafter> DFlashDrafter::load(const std::filesystem::path& 
         Id input_norm, post_attention_norm, query_norm, key_norm;
         Id query, key, value, context_key, context_value, output, gate, up, down;
         std::optional<Id> query_bias, key_bias, value_bias, output_bias;
+        std::optional<Id> attention_kernel, attention_projection, mlp_kernel, mlp_projection;
     };
 
     std::vector<Ids> ids(c.layers);
@@ -362,6 +375,29 @@ std::unique_ptr<DFlashDrafter> DFlashDrafter::load(const std::filesystem::path& 
             l.value_bias  = demands.direct(p + "attention/value_bias", {kv_rows}, QType::BF16);
             l.output_bias = demands.direct(p + "attention/output_bias", {h}, QType::BF16);
         }
+        if (c.dflash2) {
+            const auto taps = static_cast<std::uint64_t>(c.dflash2->conv_kernel_size);
+            const auto rows =
+                2 * taps * (h / static_cast<std::uint64_t>(c.dflash2->conv_group_size));
+            l.attention_kernel =
+                demands.direct(p + "attention_conv/base_kernel", {2, taps, h}, QType::BF16);
+            l.attention_projection = demands.matrix(p + "attention_conv/kernel_projection",
+                                                    {rows, h}, p + "attention_conv_input");
+            l.mlp_kernel = demands.direct(p + "mlp_conv/base_kernel", {2, taps, h}, QType::BF16);
+            l.mlp_projection =
+                demands.matrix(p + "mlp_conv/kernel_projection", {rows, h}, p + "mlp_conv_input");
+        }
+    }
+    std::optional<Id> selector_projection, predecessor, successor;
+    if (c.dflash2) {
+        const auto rank     = static_cast<std::uint64_t>(c.dflash2->selector_rank);
+        const auto vocab    = static_cast<std::uint64_t>(c.vocab_size);
+        selector_projection = demands.matrix("text/candidate_selector/hidden_projection", {rank, h},
+                                             "text/final_hidden");
+        predecessor = demands.direct("text/candidate_selector/predecessor_codebook", {vocab, rank},
+                                     QType::BF16);
+        successor   = demands.direct("text/candidate_selector/successor_codebook", {vocab, rank},
+                                     QType::BF16);
     }
     drafter->backing_ = demands.materialize(device);
     // BF16 activations, but A8 where the format verifies a whole draft block on R8 (Q8:
@@ -422,6 +458,18 @@ std::unique_ptr<DFlashDrafter> DFlashDrafter::load(const std::filesystem::path& 
             layer.up   = lift(prepare.projection(l.up));
         }
         layer.down = lift(prepare.projection(l.down));
+        if (c.dflash2) {
+            // The convolutions' kernel projections run as stored (BF16: dflash_q8 keeps them so).
+            layer.attention_conv = DFlashLayer::DynamicConv{
+                prepare.tensor(*l.attention_kernel), prepare.projection(*l.attention_projection)};
+            layer.mlp_conv = DFlashLayer::DynamicConv{prepare.tensor(*l.mlp_kernel),
+                                                      prepare.projection(*l.mlp_projection)};
+        }
+    }
+    if (c.dflash2) {
+        w.selector =
+            DFlashWeights::Selector{prepare.projection(*selector_projection),
+                                    prepare.tensor(*predecessor), prepare.tensor(*successor)};
     }
     return drafter;
 }

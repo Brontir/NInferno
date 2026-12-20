@@ -155,7 +155,7 @@ select kernels. Recipes are Python functions in
 | Dense decoders (Llama, Mistral, Granite, OLMo, Phi-3, SmolLM3, Gemma 3, Seed-OSS, Qwen2/Qwen3, ...) | `dense_published`, `dense_encoded`, `dense_bf16`, `dense_q8`, `dense_fp8`, `dense_nvfp4` | `dense_published` quantizes nothing; `dense_encoded` (the default for a quantized checkpoint) keeps its NVFP4 or FP8 projections and takes Q8 for the projections the checkpoint left unquantized; the last three are NInferno's own quantization | DFlash |
 | MoE decoders (gpt-oss, Qwen3-MoE, Nemotron-H) | `moe_published`, `moe_q8` | `moe_published` keeps MXFP4 and NVFP4 experts as published | DFlash |
 | NemotronH MTP sidecar | `nemotron_h_mtp_published` (default) | GGUF Q4_0/Q8_0 blocks kept word for word, rest as stored | (is a drafter) |
-| Block-diffusion drafter (Muse Glimmer assistant, `dflash` GGUF) | `dflash_published` | Quantizes nothing | (is a drafter) |
+| Block-diffusion drafter (Muse Glimmer assistant, Muse Glimmer 1.5 DFlash2 assistant, `dflash` GGUF) | `dflash_published`, `dflash_q8` | Quantizes nothing; `dflash_q8`: Q8 projections, a DFlash2 drafter's convolution and selector projections BF16 | (is a drafter) |
 
 ¹ Qwen4's engram table is part of the converted file but not of the Device sizes: with
 `--host-table auto` it goes to the card only where a 32K context still fits beside it (a 48 GB card, for one),

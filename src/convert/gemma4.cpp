@@ -481,6 +481,12 @@ bool block_dflash(const OJson& source) {
     if (!architectures) { return false; }
     if (*architectures == OJson::array({"MuseGlimmerAssistantModel"})) { return true; }
     const auto* type = member(source, "model_type");
+    // A DFlash2 drafter as a separate artifact (Muse Glimmer 1.5's assistant, #1617): Qwen3-style
+    // layers, the block bidirectional on every layer (is_causal false, sliding or not), dynamic
+    // convolutions and a candidate selector (block_dflash_config's dflash2 fields).
+    if (*architectures == OJson::array({"DFlash2DraftModel"})) {
+        return type && *type == "qwen3" && !present(member(source, "final_logit_softcapping"));
+    }
     if (*architectures != OJson::array({"DFlashDraftModel"}) || !type) { return false; }
     if (*type == "dflash") { return true; }
     // z-lab's: a Gemma 4 drafter carries the target's soft cap (dflash_config below).
@@ -494,6 +500,7 @@ bool block_dflash(const OJson& source) {
 OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> tokenizer_vocab) {
     const bool muse = *member(source, "architectures") ==
                       OJson::array({"MuseGlimmerAssistantModel"});
+    const bool dflash2 = *member(source, "architectures") == OJson::array({"DFlash2DraftModel"});
     const std::string label = muse ? "muse assistant" : "dflash";
     fixed(source, "hidden_act", "silu", label);
     // q/k/v/o biases (gpt-oss's drafter); the others have none.
@@ -602,7 +609,10 @@ OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> toke
         result["rope"] = std::move(*rope);
     }
     result["rms_norm_eps"] = f32(member(source, "rms_norm_eps"), label + ".rms_norm_eps");
-    result["block_size"]   = positive(member(source, "block_size"), label + ".block_size");
+    // DFlash2's config keeps the block size under dflash_config, the others at the top level.
+    const auto* block_value = member(source, "block_size");
+    result["block_size"]    = positive(
+        present(block_value) ? block_value : member(draft, "block_size"), label + ".block_size");
     // The positions the drafter was trained to address, when its config records them (a serving
     // Engine bounds its context by them).
     if (const auto* limit = member(source, "max_position_embeddings"); present(limit)) {
@@ -613,7 +623,20 @@ OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> toke
     dflash["target_layer_ids"]       = *taps;
     dflash["mask_token_id"]          = *mask;
     dflash["sliding_attention_mask"] = "block";
-    result["dflash_config"]          = std::move(dflash);
+    if (dflash2) {
+        // The dynamic convolutions (kernel over block positions, one per group of channels) and
+        // the candidate selector over the target head's top tokens.
+        for (const char* key :
+             {"conv_kernel_size", "conv_group_size", "selector_rank", "selector_top_k"}) {
+            dflash[key] = positive(member(draft, key), label + ".dflash_config." + key);
+        }
+        if (result["hidden_size"].get<std::uint64_t>() %
+                dflash["conv_group_size"].get<std::uint64_t>() !=
+            0) {
+            throw std::runtime_error(label + ": hidden width must divide by conv_group_size");
+        }
+    }
+    result["dflash_config"] = std::move(dflash);
     return result;
 }
 
@@ -1183,6 +1206,9 @@ Model build_dflash(const Checkpoint& base, const ResourceOverrides& overrides) {
     const auto inter = config["intermediate_size"].get<std::uint64_t>();
     const auto taps  = config["dflash_config"]["target_layer_ids"].size();
     const bool bias  = config.value("attention_bias", false);
+    // A DFlash2 drafter's convolution and selector settings (block_dflash_config), else none.
+    const OJson* dflash2 =
+        config["dflash_config"].contains("selector_rank") ? &config["dflash_config"] : nullptr;
     builder.matrix("text/feature_projection", fc, {h, taps * h}, {"text/target_features"});
     builder.vector("text/context_norm", norm, {h});
     builder.vector("text/final_norm", "norm.weight", {h});
@@ -1227,8 +1253,31 @@ Model build_dflash(const Checkpoint& base, const ResourceOverrides& overrides) {
         }
         builder.group({p + "mlp/gate", p + "mlp/up"});
         builder.matrix(p + "mlp/down", s + "mlp.down_proj.weight", {h, inter}, {p + "mlp/product"});
+        if (dflash2) {
+            // Per branch: the base kernel [2, taps, H] and the kernel projection [2*taps*G, H]
+            // over the normed residual (G = H / conv_group_size groups).
+            const auto taps_conv = dflash2->value("conv_kernel_size", std::uint64_t{0});
+            const auto groups    = h / dflash2->value("conv_group_size", std::uint64_t{1});
+            for (const char* branch : {"attention_conv", "mlp_conv"}) {
+                builder.vector(p + branch + "/base_kernel", s + branch + ".base_kernel",
+                               {2, taps_conv, h});
+                builder.matrix(p + branch + "/kernel_projection",
+                               s + branch + ".kernel_projection.weight",
+                               {2 * taps_conv * groups, h}, {p + branch + "_input"});
+            }
+        }
     }
     builder.group(context);
+    if (dflash2) {
+        const auto rank = dflash2->value("selector_rank", std::uint64_t{0});
+        builder.matrix("text/candidate_selector/hidden_projection",
+                       "candidate_selector.hidden_projection.weight", {rank, h},
+                       {"text/final_hidden"});
+        for (const char* role : {"predecessor_codebook", "successor_codebook"}) {
+            builder.vector(std::string("text/candidate_selector/") + role,
+                           std::string("candidate_selector.") + role, {vocab, rank});
+        }
+    }
     return model;
 }
 
@@ -1353,7 +1402,8 @@ Architecture architecture_of(const OJson& config) {
     if (name == "Gemma4AssistantForCausalLM" || name == "Gemma4UnifiedAssistantForCausalLM") {
         return Architecture::Gemma4Assistant;
     }
-    if (name == "DFlashDraftModel" || name == "MuseGlimmerAssistantModel") {
+    if (name == "DFlashDraftModel" || name == "DFlash2DraftModel" ||
+        name == "MuseGlimmerAssistantModel") {
         return Architecture::Gemma4DFlash;
     }
     throw std::runtime_error("unsupported architecture '" + name + "'");
@@ -1432,6 +1482,21 @@ void apply_recipe(std::string_view name, Model& model, Recipe& recipe, const Che
     } else if (name == "gemma4_dflash_q8") {
         // NInferno's own Q8 of the DFlash drafter (as the registry attaches it).
         drafter_q8(model, recipe, "gemma4_dflash", "DFlash drafter");
+    } else if (name == "dflash_q8") {
+        // NInferno's own Q8 of a block-mask DFlash drafter (the registry attaches DFlash2 drafters
+        // so: kinds' "quant"). A DFlash2 drafter's convolution kernel projections and selector
+        // projection stay BF16, as a Qwen target's DFlash2 component keeps them.
+        if (model.config().value("model_type", std::string()) != "dflash") {
+            throw std::runtime_error("it requires a block-mask DFlash drafter");
+        }
+        for (std::size_t i = 0; i < model.parameters.size(); ++i) {
+            const auto& parameter = model.parameters[i];
+            const bool kept       = parameter.name.ends_with("/kernel_projection") ||
+                              parameter.name.ends_with("/candidate_selector/hidden_projection");
+            if (parameter.projection() && !kept) {
+                recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+            }
+        }
     } else if (name == "dflash_published") {
         // Every weight as published: BF16 as BF16, a GGUF's K-quants as their own words.
         if (model.config().value("model_type", std::string()) != "dflash") {

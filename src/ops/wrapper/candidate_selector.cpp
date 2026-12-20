@@ -16,7 +16,9 @@ namespace {
 
 constexpr std::int32_t kCandidates   = 16;
 constexpr std::int32_t kRank         = 256;
-constexpr std::int32_t kCodebookRows = 248320;
+
+// The codebooks' token rows: any vocabulary (Qwen's 248320, Muse Glimmer 1.5's 202048, #1617); the
+// candidate ids index them, which the vocabulary contract above bounds.
 
 void require_tensor(const Tensor& tensor, DType dtype, std::int32_t d0, std::int32_t d1,
                     std::int32_t d2, std::int32_t d3, const char* label) {
@@ -100,7 +102,10 @@ void run(const Tensor& candidate_ids, const Tensor& unary_scores, const Tensor& 
 }
 
 detail::SelectorCodebook bf16_codebook(const Tensor& tensor, const char* label) {
-    require_tensor(tensor, DType::BF16, kRank, kCodebookRows, 1, 1, label);
+    if (tensor.ne[1] <= 0) {
+        throw std::invalid_argument(std::string("candidate_selector_path: invalid ") + label);
+    }
+    require_tensor(tensor, DType::BF16, kRank, tensor.ne[1], 1, 1, label);
     detail::SelectorCodebook out;
     out.bf16  = tensor.data;
     out.begin = tensor.data;
@@ -108,11 +113,10 @@ detail::SelectorCodebook bf16_codebook(const Tensor& tensor, const char* label) 
     return out;
 }
 
-// A codebook Weight [248320,256]: contiguous BF16 keeps the BF16 kernels; any other format the
+// A codebook Weight [V,256]: contiguous BF16 keeps the BF16 kernels; any other format the
 // generic decode reads is read element by element as its FP32 dequantized value.
 detail::SelectorCodebook weight_codebook(const Weight& weight, const char* label) {
-    if (weight.ndim != 2 || weight.n != kCodebookRows || weight.k != kRank ||
-        weight.payload == nullptr) {
+    if (weight.ndim != 2 || weight.n <= 0 || weight.k != kRank || weight.payload == nullptr) {
         throw std::invalid_argument(std::string("candidate_selector_path: invalid ") + label);
     }
     detail::SelectorCodebook out;
