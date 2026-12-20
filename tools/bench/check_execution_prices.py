@@ -2,7 +2,9 @@
 r"""Check route-analyzer --execution against a fixed route-tune grid, one board per invocation.
 
 Run route-tune with --decode-only 1 --a8-candidates 1 --graph 1 on recorded shapes, with
-the release tables, evidence policy and no group-sums plane. Use the same build for each pass.
+the release tables, --route-policy evidence and no group-sums plane: the check is of the
+analyzer's prices under the evidence walk, whatever policy the release selects with. Use the
+same build for each pass.
 A host analyzer can lack the shipped dense tuner used in production. This check compares
 the predicted schedule with the recorded route-tune selection. It cannot verify a serving launch.
 Example (the optional shapes and points also detect cases absent from *both* CSVs):
@@ -22,6 +24,11 @@ import math
 import statistics
 import subprocess
 import sys
+
+if __package__:
+    from .release_policy import run_route_policy
+else:
+    from release_policy import run_route_policy
 
 
 FORECAST_METHODS = ("unavailable", "execution", "finite_launch", "transfer")
@@ -147,8 +154,10 @@ def measurements(args):
             raise ValueError(f"{sel} and {routes}: mixed runs or devices")
         run, board, pci = identities.pop()
         boards.add((board, pci))
-        if run in runs or len(boards) != 1 or "-policy.legacy" in run or "-routedir." in run:
-            raise ValueError(f"{routes}: repeated run, different board or non-default routing")
+        if (run in runs or len(boards) != 1 or run_route_policy(run) != "evidence"
+                or "-routedir." in run):
+            raise ValueError(f"{routes}: repeated run, different board, a policy other than "
+                             "evidence or another route directory")
         runs.add(run)
     return (pci, board.split()[0], selected, {c: statistics.median(v) for c, v in times.items()},
             {case: value[0] for case, value in protocols.items()})

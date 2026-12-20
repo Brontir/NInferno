@@ -10,12 +10,28 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "bench"))
 import check_execution_prices as check
+from release_policy import release_route_policy
 
 HOST = None
 CASES = [("q4k", "store", 4096, 4096, t) for t in (4, 9, 16, 24)]
 
 
 class ExecutionPrices(unittest.TestCase):
+    @staticmethod
+    def run_id(i, policy="evidence"):
+        # The tuner names an arm's policy in its run id unless it is the release's.
+        return f"run{i}" + ("" if policy == release_route_policy() else f"-policy.{policy}")
+
+    def test_only_passes_selected_under_evidence_are_priced(self):
+        args = self.grid(["ran"] * 4)
+        self.assertEqual(len(check.measurements(args)[2]), 4)
+        for policy in {"relative", "legacy", "evidence", release_route_policy()} - {"evidence"}:
+            other = self.grid(["ran"] * 4)
+            for path in [*other.selected, *other.routes]:
+                path.write_text(path.read_text().replace(self.run_id(0), self.run_id(0, policy)))
+            with self.assertRaisesRegex(ValueError, "a policy other than evidence"):
+                check.measurements(other)
+
     def grid(self, routes):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -29,7 +45,7 @@ class ExecutionPrices(unittest.TestCase):
             picks = header + "asked,selected\n"
             times = header + "route,median_us,protocol,calls,samples\n"
             for case, route in zip(CASES, routes, strict=True):
-                key = f"q4k,a8,store,4096,4096,{case[-1]},run{i},ad104:60sm,0x2782,"
+                key = f"q4k,a8,store,4096,4096,{case[-1]},{self.run_id(i)},ad104:60sm,0x2782,"
                 picks += f"{key}requested,{route}\n"
                 times += f"{key}requested,1,graph,4,7\n{key}{route},{us},graph,4,7\n"
             sel.write_text(picks)

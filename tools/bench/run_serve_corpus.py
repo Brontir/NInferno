@@ -21,6 +21,7 @@ from urllib.parse import quote
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from tools.bench.release_policy import release_route_policy  # noqa: E402
 from tools.ninferno_serve.health import ServeNotReady, wait_healthy  # noqa: E402
 
 
@@ -294,20 +295,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 # The maintainer's route pins (docs/maintainer/environment.md, Route pins): an A/B of the automatic
 # kernel family choice against one family runs the same campaign with and without a pin. The
-# route policy (--route-policy, #614 F1: legacy or evidence) rides along: the first value of each
-# is the release's (auto; evidence since F2), which is never passed. A record or a server_start
+# route policy (--route-policy) rides along: the first value of each is the release's (auto; the
+# engine's kReleaseRoutePolicy), which is never passed. A record or a server_start
 # without every key is refused: it predates the pins (or F1's route policy), and project-owned
 # formats keep no fallback (AGENTS.md).
 ROUTE_PINS = {
     "prefill_route": ("--prefill-route", ("auto", "a16", "w4a8", "i8", "mmq", "w4a4")),
     "decode_route": ("--decode-route", ("auto", "a16", "r8", "vec", "mmq")),
     "moe_path": ("--moe-path", ("auto", "fused", "generic")),
-    "route_policy": ("--route-policy", ("evidence", "legacy")),
+    "route_policy": ("--route-policy", tuple(dict.fromkeys(
+        (release_route_policy(), "relative", "evidence", "legacy")))),
 }
 
 
 def pin_default(name: str) -> str:
-    """The release's value of a pin: auto, evidence for the route policy."""
+    """The release's value of a pin: auto, the engine's own for the route policy."""
     return ROUTE_PINS[name][1][0]
 
 
