@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
                                  measurement_identity, scope_lines, selected_inputs)
 
+import relative_census
 from relative_fit_folds import SHAPE_FOLDS, band, fold_of, regret_table
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
@@ -44,6 +45,32 @@ class RelativeFitFoldsTest(unittest.TestCase):
         self.assertEqual(rows[(89, "33+")], [1, 0.0, 0.0, 1])
         self.assertEqual(rows[("all", "all")][0], 3)
         self.assertEqual([key for key in rows if key[0] == 86], [(86, "1-4"), (86, "all")])
+
+
+class RelativeCensusTest(unittest.TestCase):
+    def test_a_recorded_shape_is_served_and_raced_at_every_round_width(self):
+        record = ("generic.q4k.a8.store.decode.l1 r8.w4r1 1 6144 3840\n"
+                  "capture.7.generic.q4k.a8.store.decode.l2 rmma.m1.n1.w1x4 6 6144 3840\n"
+                  "generic.q6k.a8.swiglu.prefill.l1 tiled.0 512 2048 3840\n"
+                  "attn_input a16 1 2048 3840\n")
+        self.assertEqual(relative_census.recorded_shapes(record),
+                         {("q4k", "a8", "store", 6144, 3840)})
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "census.jsonl"
+            spread = ("bf16", "a16", "add", 2048, 2048)
+            relative_census.write(path, {spread: False, ("q4k", "a8", "store", 6144, 3840): True})
+            census = relative_census.read(path)
+            self.assertEqual(list(census.items()),
+                             [(spread, False), (("q4k", "a8", "store", 6144, 3840), True)])
+            calls = list(relative_census.calls(census, 9860))
+            self.assertEqual(len(calls), len(relative_census.SPREAD_WIDTHS) +
+                             len(relative_census.SERVED_WIDTHS))
+            self.assertEqual(calls[0], {"format": "bf16", "policy": "a16", "epilogue": "add",
+                                        "n": 2048, "k": 2048, "pci_id": 9860, "tokens": 1})
+            self.assertEqual(calls[-1]["tokens"], 128)
+            path.write_text(path.read_text() * 2)
+            with self.assertRaisesRegex(ValueError, "duplicate census shape"):
+                relative_census.read(path)
 
 
 class RelativeFitDigestTest(unittest.TestCase):
