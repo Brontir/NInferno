@@ -657,27 +657,28 @@ void test_capture_placement() {
     struct Row {
         std::uint32_t free_images;
         std::uint32_t idle_lanes;
-        std::uint32_t waiting;
         bool host_tier;
         bool recycles;
         bool device;
         std::string_view what;
     };
+
     constexpr std::array rows{
-        Row{1, 3, 0, true, false, true, "light load keeps the Device fork"},
-        Row{3, 3, 0, true, false, true, "idle lanes alone reserve nothing"},
-        Row{3, 3, 3, true, false, false, "first wave: three waiting take the three free images"},
-        Row{2, 3, 3, true, false, false, "fewer free images than waiting requests"},
-        Row{4, 3, 3, true, false, true, "an image beyond the waiting requests"},
-        Row{2, 1, 3, true, false, true, "waiting beyond idle lanes reserve only the idle lanes"},
-        Row{1, 1, 1, true, false, false, "one waiting request takes the last image"},
-        Row{0, 0, 0, true, false, false, "full pool snapshots to Host"},
-        Row{0, 3, 3, false, false, true, "no Host tier: the fork is the only placement"},
-        Row{0, 3, 3, true, true, true, "recycled Device checkpoint stays on Device"},
+        Row{4, 3, true, false, true, "an image beyond the idle lanes keeps the Device fork"},
+        Row{10, 7, true, false, true, "one request of eight lanes, three cached images: Device"},
+        Row{3, 3, true, false, false,
+            "idle lanes keep their images: a burst's late request "
+            "is admitted without waiting for a finish (#1633)"},
+        Row{1, 3, true, false, false, "fewer free images than idle lanes"},
+        Row{7, 7, true, false, false, "0 cached images: one per lane, the fork goes to Host"},
+        Row{1, 0, true, false, true, "every lane busy: the cached image takes the fork"},
+        Row{0, 0, true, false, false, "full pool snapshots to Host"},
+        Row{0, 3, false, false, true, "no Host tier: the fork is the only placement"},
+        Row{0, 3, true, true, true, "recycled Device checkpoint stays on Device"},
     };
     for (const Row& row : rows) {
-        expect(store::capture_prefers_device(row.free_images, row.idle_lanes, row.waiting,
-                                             row.host_tier, row.recycles) == row.device,
+        expect(store::capture_prefers_device(row.free_images, row.idle_lanes, row.host_tier,
+                                             row.recycles) == row.device,
                row.what);
     }
 }

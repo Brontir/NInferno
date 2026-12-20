@@ -627,7 +627,7 @@ public:
     [[nodiscard]] ActiveCaptureReserveResult
     reserve_active_capture(Program& program, LaneId lane, CaptureOffer&& offer,
                            std::uint32_t blocked_runnable_requests,
-                           std::uint32_t waiting_admissions, CancellationFlagView cancellation) {
+                           CancellationFlagView cancellation) {
         require_lane(lane, LogicalLaneState::Active);
         last_capture_targets_          = 0;
         const bool manager_transaction = !std::holds_alternative<std::monostate>(transaction_);
@@ -644,8 +644,7 @@ public:
         rebuild_prefix_index();
 
         CaptureAssessment private_baseline =
-            program.inspect_capture(offer, nullptr, nullptr, std::nullopt, false,
-                                    waiting_admissions);
+            program.inspect_capture(offer, nullptr, nullptr, std::nullopt, false);
         std::optional<CheckpointRef> private_replacement;
         if (!private_baseline.private_replacement_candidates.empty()) {
             private_replacement =
@@ -656,13 +655,11 @@ public:
                                              std::tuple{rhs.kind, rhs.frontier, rhs.ordinal};
                                   });
             private_baseline =
-                program.inspect_capture(offer, nullptr, nullptr, private_replacement, false,
-                                        waiting_admissions);
+                program.inspect_capture(offer, nullptr, nullptr, private_replacement, false);
         }
 
         CaptureAssessment candidate =
-            program.inspect_capture(offer, nullptr, nullptr, private_replacement, true,
-                                    waiting_admissions);
+            program.inspect_capture(offer, nullptr, nullptr, private_replacement, true);
         const SharedPrefixHandle* exact_shared = nullptr;
         if (candidate.publishes_shared) {
             for (const PrefixIndexEntry& index : prefix_index_) {
@@ -687,8 +684,7 @@ public:
                 .publishes_private = true,
             });
             const ContextTransactionReserveStatus reserved = program.reserve_active_capture(
-                std::move(offer), exact_shared, nullptr, private_replacement, false,
-                waiting_admissions, cancellation);
+                std::move(offer), exact_shared, nullptr, private_replacement, false, cancellation);
             if (reserved == ContextTransactionReserveStatus::Aborted) {
                 transaction_.template emplace<std::monostate>();
                 return ActiveCaptureReserveResult::Skipped;
@@ -948,8 +944,7 @@ public:
                         continue;
                     }
                     CaptureAssessment assessment = program.inspect_capture(
-                        offer, nullptr, &*entry.handle, private_replacement, true,
-                        waiting_admissions);
+                        offer, nullptr, &*entry.handle, private_replacement, true);
                     if (!assessment.publishes_shared) { continue; }
                     scenarios.push_back(CaptureScenario{
                         .assessment           = std::move(assessment),
@@ -1026,8 +1021,7 @@ public:
                 .publishes_private = true,
             });
             const ContextTransactionReserveStatus reserved = program.reserve_active_capture(
-                std::move(offer), nullptr, nullptr, private_replacement, false,
-                waiting_admissions, cancellation);
+                std::move(offer), nullptr, nullptr, private_replacement, false, cancellation);
             if (reserved == ContextTransactionReserveStatus::Aborted) {
                 transaction_.template emplace<std::monostate>();
                 return ActiveCaptureReserveResult::Skipped;
@@ -1136,8 +1130,7 @@ public:
         const ContextTransactionReserveStatus reserved =
             program.reserve_active_capture_with_pressure(
                 std::move(offer), nullptr, selected->scenario.replacement, private_replacement,
-                publishes_shared, waiting_admissions, std::move(*selected->plan.pressure),
-                cancellation);
+                publishes_shared, std::move(*selected->plan.pressure), cancellation);
         if (reserved == ContextTransactionReserveStatus::Aborted) {
             rollback_logical_active_capture(open);
             transaction_.template emplace<std::monostate>();

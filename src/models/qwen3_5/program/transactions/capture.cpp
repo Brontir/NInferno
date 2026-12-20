@@ -34,8 +34,7 @@ CaptureAssessment
 ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                              const SharedPrefixHandle* replacement,
                              std::optional<runtime::CheckpointRef> private_replacement,
-                             bool permit_shared_publication,
-                             std::uint32_t waiting_admissions) const {
+                             bool permit_shared_publication) const {
     if (!valid_capture_offer(offer)) { throw std::logic_error("capture offer is stale"); }
     if (exact_shared != nullptr && replacement != nullptr) {
         throw std::invalid_argument("capture cannot deduplicate and replace simultaneously");
@@ -197,13 +196,11 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     for (std::uint32_t other = 0; other < max_concurrency; ++other) {
         if (requests[other].lifecycle == Lifecycle::Empty) { ++idle_lanes; }
     }
-    // With the automatic 0 cached Device states (the Device pool holds one image per lane) and a
-    // Host tier, a capture forks on Device while the free images outnumber the requests waiting
-    // for admission (at most one per idle lane), and snapshots to Host otherwise: a Device
-    // checkpoint of an active lineage is not reclaimable by admission pressure, so it must not
-    // take an image a waiting request needs.
-    if (capture_prefers_device(free_device_images, idle_lanes, waiting_admissions,
-                               host_state_images != nullptr,
+    // With a Host tier a capture forks on Device only while the free images outnumber the idle
+    // lanes, and snapshots to Host otherwise: a Device checkpoint of an active lineage is not
+    // reclaimable by admission pressure, so it must not take the image of a lane a request can
+    // still be admitted to (capture_prefers_device).
+    if (capture_prefers_device(free_device_images, idle_lanes, host_state_images != nullptr,
                                assessment.recycles_private_state)) {
         assessment.state_placement = qwen3_5::CaptureStatePlacement::DeviceFork;
         added.device.state_slots   = 1;
@@ -361,32 +358,29 @@ ProgramImpl::reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHand
                                     const SharedPrefixHandle* replacement,
                                     std::optional<runtime::CheckpointRef> private_replacement,
                                     bool permit_shared_publication,
-                                    std::uint32_t waiting_admissions,
                                     runtime::CancellationFlagView cancellation) {
     return reserve_active_capture_impl(std::move(offer), exact_shared, replacement,
-                                       private_replacement, permit_shared_publication,
-                                       waiting_admissions, std::nullopt, cancellation);
+                                       private_replacement, permit_shared_publication, std::nullopt,
+                                       cancellation);
 }
 
 runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_with_pressure(
     CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
     const SharedPrefixHandle* replacement,
     std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-    std::uint32_t waiting_admissions, CapturePressureCandidate&& pressure,
-    runtime::CancellationFlagView cancellation) {
+    CapturePressureCandidate&& pressure, runtime::CancellationFlagView cancellation) {
     std::optional<CapturePressureCandidate> owned;
     owned.emplace(std::move(pressure));
     return reserve_active_capture_impl(std::move(offer), exact_shared, replacement,
                                        private_replacement, permit_shared_publication,
-                                       waiting_admissions, std::move(owned), cancellation);
+                                       std::move(owned), cancellation);
 }
 
 runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_impl(
     CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
     const SharedPrefixHandle* replacement,
     std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-    std::uint32_t waiting_admissions, std::optional<CapturePressureCandidate> pressure,
-    runtime::CancellationFlagView cancellation) {
+    std::optional<CapturePressureCandidate> pressure, runtime::CancellationFlagView cancellation) {
     if (has_context_transaction() || has_unsettled_state_fork() || !valid_capture_offer(offer)) {
         throw std::logic_error("capture transaction is not reservable");
     }
@@ -394,9 +388,8 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
     }
-    const CaptureAssessment assessment =
-        inspect_capture(offer, exact_shared, replacement, private_replacement,
-                        permit_shared_publication, waiting_admissions);
+    const CaptureAssessment assessment = inspect_capture(
+        offer, exact_shared, replacement, private_replacement, permit_shared_publication);
     if (!assessment.publishes_private && !assessment.publishes_shared) {
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
