@@ -549,6 +549,13 @@ Without this path, once the catalog fills all State slots, every new request wou
 at finish: the old owner would stay forever and the new checkpoint would never be saved (repeated requests and the next conversation turn
 would all re-prefill from root for a recurrent-state model).
 
+A private checkpoint's State is placed by `capture_prefers_device` (`storage/state_store.h`): with a Host tier it forks on Device
+only while the free Device images outnumber the idle lanes, and otherwise snapshots to Host. A Device checkpoint of an active
+lineage is not reclaimable by admission pressure (only catalogued owners are), so it must never take the image of a lane that a
+request can still be admitted to. Counting only the requests already queued was not enough: the requests of a burst reach the
+queue one by one, after the first ones have captured, and the late ones waited for a finish (#1633: 17 s at 8 lanes and no
+cached image).
+
 ### 7.3 Target
 
 The planner's search node is a complete target, not an isolated eviction action. A target determines at once:

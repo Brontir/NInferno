@@ -1050,9 +1050,7 @@ public:
                                                         const FakeSharedPrefixHandle*,
                                                         const FakeSharedPrefixHandle*,
                                                         std::optional<CheckpointRef>,
-                                                        bool permit_shared_publication,
-                                                        std::uint32_t waiting_admissions) const {
-        inspected_capture_waiting = waiting_admissions;
+                                                        bool permit_shared_publication) const {
         ++capture_inspections;
         FakeCaptureAssessment assessment = capture_assessment;
         if (!permit_shared_publication) { assessment.publishes_shared = false; }
@@ -1114,8 +1112,7 @@ public:
     [[nodiscard]] ContextTransactionReserveStatus
     reserve_active_capture(FakeCaptureOffer&&, const FakeSharedPrefixHandle*,
                            const FakeSharedPrefixHandle*, std::optional<CheckpointRef>, bool,
-                           std::uint32_t waiting_admissions, CancellationFlagView cancellation) {
-        reserved_capture_waiting = waiting_admissions;
+                           CancellationFlagView cancellation) {
         if (cancellation.requested() || abort_capture_start) {
             return ContextTransactionReserveStatus::Aborted;
         }
@@ -1130,10 +1127,8 @@ public:
     [[nodiscard]] ContextTransactionReserveStatus reserve_active_capture_with_pressure(
         FakeCaptureOffer&&, const FakeSharedPrefixHandle*,
         const FakeSharedPrefixHandle* replacement, std::optional<CheckpointRef>,
-        bool publish_shared, std::uint32_t waiting_admissions, FakeResourcePlan&& pressure,
-        CancellationFlagView cancellation) {
+        bool publish_shared, FakeResourcePlan&& pressure, CancellationFlagView cancellation) {
         pending_capture_replaces_shared_ = replacement != nullptr;
-        pressured_capture_waiting = waiting_admissions;
         if (cancellation.requested() || abort_capture_start || pressure.revision != revision_) {
             return ContextTransactionReserveStatus::Aborted;
         }
@@ -1268,10 +1263,7 @@ public:
     std::uint64_t finish_cancelled_calls      = 0;
     std::uint64_t abort_calls                 = 0;
     std::uint64_t skipped_captures            = 0;
-    mutable std::uint32_t inspected_capture_waiting = 0;
-    mutable std::uint32_t capture_inspections       = 0;
-    std::uint32_t reserved_capture_waiting          = 0;
-    std::uint32_t pressured_capture_waiting         = 0;
+    mutable std::uint32_t capture_inspections = 0;
     std::size_t pressure_target_count_peak    = 0;
     std::uint32_t finish_frontier             = 16;
     std::uint32_t started_source_id           = 0;
@@ -3335,12 +3327,9 @@ void test_in_progress_adoption_and_private_capture() {
     program.capture_summary.endpoint = endpoint(12, 24);
     program.capture_summary.long_anchors.push_back(long_anchor(12, 16, 1));
     const auto reserved =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 1}, true, 3,
-                                       {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 1}, true, {});
     require(reserved == FakeManager::ActiveCaptureReserveResult::Reserved,
             "private capture was not reserved");
-    require(program.inspected_capture_waiting == 3 && program.reserved_capture_waiting == 3,
-            "capture placement did not see the requests waiting for admission");
     auto progress = manager.progress_context_transaction(program, {});
     auto outcome  = std::get<FakeManager::ActiveCaptureOutcome>(std::move(progress));
     require(outcome.status == ContextTransactionStatus::Published &&
@@ -3424,8 +3413,8 @@ void publish_shared_capture(FakeManager& manager, FakeProgram& program,
         .physically_feasible    = true,
     };
     require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = offer_id},
-                                           0, 0, {}) ==
-                FakeManager::ActiveCaptureReserveResult::Reserved,
+                                           0,
+                                           {}) == FakeManager::ActiveCaptureReserveResult::Reserved,
             "shared capture was not reserved");
     auto progress = manager.progress_context_transaction(program, {});
     require(std::get<FakeManager::ActiveCaptureOutcome>(std::move(progress)).status ==
@@ -3630,7 +3619,7 @@ void test_capture_decision_targets_are_bounded_over_scenarios() {
             .physically_feasible    = true,
         };
         require(manager.reserve_active_capture(program, seed.lane,
-                                               FakeCaptureOffer{.id = 200U + source}, 0, 0, {}) ==
+                                               FakeCaptureOffer{.id = 200U + source}, 0, {}) ==
                     FakeManager::ActiveCaptureReserveResult::Reserved,
                 "bounded-decision fixture could not publish a shared source");
         auto progress = manager.progress_context_transaction(program, {});
@@ -3659,8 +3648,7 @@ void test_capture_decision_targets_are_bounded_over_scenarios() {
     };
     const std::uint64_t assessed_before = program.pressure_target_assessments;
     program.capture_inspections         = 0;
-    (void)manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 220}, 0, 0,
-                                         {});
+    (void)manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 220}, 0, {});
     const std::uint64_t assessed = program.pressure_target_assessments - assessed_before;
     require(program.capture_inspections >= 3,
             "the bounded-decision fixture did not offer three replacement scenarios");
@@ -3823,8 +3811,8 @@ void test_shared_fanout_keeps_owner_edges_live_across_summary_refresh() {
         .publishes_shared       = true,
         .physically_feasible    = true,
     };
-    require(manager.reserve_active_capture(program, seed.lane, FakeCaptureOffer{.id = 31}, 0, 0,
-                                           {}) == FakeManager::ActiveCaptureReserveResult::Reserved,
+    require(manager.reserve_active_capture(program, seed.lane, FakeCaptureOffer{.id = 31}, 0, {}) ==
+                FakeManager::ActiveCaptureReserveResult::Reserved,
             "shared-fanout fixture could not publish its source");
     auto capture_progress = manager.progress_context_transaction(program, {});
     const auto capture = std::get<FakeManager::ActiveCaptureOutcome>(std::move(capture_progress));
@@ -3877,12 +3865,10 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
     };
     program.capture_summary.endpoint = endpoint(53, 64);
     const auto reserved =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 57}, 0, 2, {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 57}, 0, {});
     require(reserved == FakeManager::ActiveCaptureReserveResult::Reserved &&
                 program.skipped_captures == 0 && program.started_action_ids.size() == 1,
             "a full cache skipped a private checkpoint worth more than an inactive owner");
-    require(program.inspected_capture_waiting == 2 && program.pressured_capture_waiting == 2,
-            "pressured capture placement did not see the requests waiting for admission");
     auto progress      = manager.progress_context_transaction(program, {});
     const auto outcome = std::get<FakeManager::ActiveCaptureOutcome>(std::move(progress));
     require(outcome.status == ContextTransactionStatus::Published &&
@@ -3909,7 +3895,7 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
                   .physically_feasible    = false,
     };
     require(small_manager.reserve_active_capture(small, small_active.lane,
-                                                 FakeCaptureOffer{.id = 63}, 0, 0, {}) ==
+                                                 FakeCaptureOffer{.id = 63}, 0, {}) ==
                     FakeManager::ActiveCaptureReserveResult::Skipped &&
                 small.skipped_captures == 1 &&
                 small_manager.catalog_state(0) == FakeManager::CatalogState::Catalogued,
@@ -3944,7 +3930,7 @@ void test_shared_capture_combines_two_pressure_owners() {
     };
 
     const auto reserved =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 7}, 0, 0, {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 7}, 0, {});
     require(reserved == FakeManager::ActiveCaptureReserveResult::Reserved,
             "shared capture did not reserve a multi-owner pressure target");
     auto progress      = manager.progress_context_transaction(program, {});
@@ -3987,7 +3973,7 @@ void test_aborted_shared_capture_start_rolls_back_logical_claims() {
     program.abort_capture_start = true;
 
     const auto reserved =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 13}, 0, 0, {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 13}, 0, {});
     require(reserved == FakeManager::ActiveCaptureReserveResult::Skipped &&
                 !manager.context_transaction_kind() && !program.has_context_transaction(),
             "aborted shared capture start retained transaction ownership");
@@ -3997,7 +3983,7 @@ void test_aborted_shared_capture_start_rolls_back_logical_claims() {
 
     program.abort_capture_start = false;
     const auto retried =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 14}, 0, 0, {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 14}, 0, {});
     require(retried == FakeManager::ActiveCaptureReserveResult::Reserved,
             "aborted shared capture start leaked the shared publication slot");
     auto progress      = manager.progress_context_transaction(program, {});
@@ -4035,7 +4021,7 @@ void test_capture_result_is_validated_before_any_adoption() {
     };
     program.malform_last_capture_private_victim = true;
 
-    require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 17}, 0, 0,
+    require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 17}, 0,
                                            {}) == FakeManager::ActiveCaptureReserveResult::Reserved,
             "malformed capture fixture could not reserve pressure");
     require(manager.catalog_state(0) == FakeManager::CatalogState::Claimed &&
@@ -4078,7 +4064,7 @@ void test_capture_result_is_adopted_by_owner_identity() {
                   .physically_feasible    = false,
     };
 
-    require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 27}, 0, 0,
+    require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 27}, 0,
                                            {}) == FakeManager::ActiveCaptureReserveResult::Reserved,
             "reordered capture fixture could not reserve pressure");
     auto progress      = manager.progress_context_transaction(program, {});
@@ -4170,8 +4156,7 @@ void test_terminal_settlement_waits_for_open_resource_transaction() {
             "concurrent materialization was not reserved");
 
     const auto capture =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 9}, true, 0,
-                                       {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 9}, true, {});
     require(capture == FakeManager::ActiveCaptureReserveResult::Skipped &&
                 program.skipped_captures == 1 &&
                 manager.context_transaction_kind() ==
@@ -4207,7 +4192,7 @@ void test_open_state_fork_blocks_planning() {
     };
     const std::uint64_t skipped = program.skipped_captures;
     const auto capture =
-        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 43}, 0, 0, {});
+        manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 43}, 0, {});
     require(capture == FakeManager::ActiveCaptureReserveResult::Skipped &&
                 program.skipped_captures == skipped + 1 && !manager.context_transaction_kind(),
             "capture was reserved against an open StateImage Fork");
