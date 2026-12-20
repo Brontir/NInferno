@@ -30,12 +30,28 @@ def fold_of(query, by):
     return int(hashlib.sha256(shape.encode()).hexdigest(), 16) % SHAPE_FOLDS
 
 
+def model_fold(query, shapes):
+    """Where a race stands when the model of `shapes` is held out: "test", "out" or "fit".
+
+    The model's own projections are its test. Every race of one of its geometries (N and K,
+    whatever the format, epilogue, width or board) leaves the fit with them: another
+    quantization of the same model, or its shapes raced only to spread the geometry, would
+    otherwise teach the fit the model it is examined on.
+    """
+    shape = (query["format"], query.get("policy", "a8"), query.get("epilogue", "store"),
+             query["n"], query["k"])
+    if shape in shapes:
+        return "test"
+    return "out" if (query["n"], query["k"]) in {(s[3], s[4]) for s in shapes} else "fit"
+
+
 def regret_table(picks):
     """Rows (arch, band, races, relative %, evidence %, evidence races) of summed-time regret.
 
     picks: (arch, tokens, best, relative, evidence or None), the times of one race. Summed
     time weighs a race by its cost, as a served round does. The evidence column sums only
-    the races whose evidence route was raced, against their own best.
+    the races whose evidence route was raced, against their own best. `arch` is the table's
+    first key: a model's or a board's name where a validation groups by that.
     """
     cells = collections.defaultdict(lambda: [0, 0.0, 0.0, 0, 0.0, 0.0])
     for arch, tokens, best, relative, evidence in picks:

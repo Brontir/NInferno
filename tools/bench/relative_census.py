@@ -56,6 +56,34 @@ def read(path):
     return census
 
 
+def members(path):
+    """{model: {its served shape: calls}} of a census file, from the rows' `models`.
+
+    A row's `models` maps each served model that runs the shape to its layers of it. A
+    measured round does not take every width alike: where a row carries `widths`
+    ({model: {tokens: share of the model's calls of the shape}}), calls is
+    {tokens: layers x share} instead of the layers alone. No census has to carry it.
+    """
+    models = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            shape = tuple(row[key] for key in SHAPE)
+            for name, layers in row.get("models", {}).items():
+                shares = row.get("widths", {}).get(name)
+                models.setdefault(name, {})[shape] = (
+                    {int(tokens): layers * share for tokens, share in shares.items()}
+                    if shares else layers)
+    return models
+
+
+def round_calls(shapes, query):
+    """The calls of a race's query a round of the model makes (members' `shapes`)."""
+    calls = shapes[(query["format"], query.get("policy", "a8"), query.get("epilogue", "store"),
+                    query["n"], query["k"])]
+    return calls.get(query["tokens"], 0) if isinstance(calls, dict) else calls
+
+
 def write(path, census):
     lines = (json.dumps(dict(zip(SHAPE, shape),
                              **({"models": dict(sorted(models.items()))} if models else {})))

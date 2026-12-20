@@ -5,9 +5,10 @@ Use gzip JSONL archives of rows with query, arch, fit_kernel_sha256 and times_us
 medians), and optionally unstable (routes whose repeated timings disagreed).
 Supply --host 86=... --host 89=... --host 120=... for matching host builds.
 The margin of the fit is read off races scored out of fold, so a fit trains six times.
-With --validate the races are scored out of fold instead (a board, or a projection shape, the
-fit never saw): the pick the engine would serve, beside its evidence choice, and no fit is
-written.
+With --validate the races are scored out of fold instead (a board, a projection shape, or a
+served model of the census with every race of its geometries, the fit never saw): the pick
+the engine would serve, beside its evidence choice, and no fit is written. With --test the
+fit of --races scores the boards of another archive that none of them holds.
 See docs/maintainer/route-regret.md for the measurement and evaluation protocol.
 """
 import argparse
@@ -21,7 +22,7 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import (fold_of, margin_lead, margin_pair, race_weight,
+from relative_fit_folds import (fold_of, margin_lead, margin_pair, model_fold, race_weight,
                                 regret_table, served_pick)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
                                  kernel_digest, measurement_identity, scope_lines)
@@ -36,7 +37,7 @@ def relevance(times):
     return np.rint(8 * np.exp(-6 * log_ratio)).astype(np.int32)
 
 
-def project(host, rows, expected_digest, exporters, kept):
+def project(host, rows, expected_digest, exporters, kept, complete=True):
     requests = [dict(r["query"], features_for=sorted(r["times_us"]), relative=True,
                      fit_candidates=True) for r in rows]
     result = subprocess.run(
@@ -54,7 +55,7 @@ def project(host, rows, expected_digest, exporters, kept):
         if not eligible and reply.get("relative_abstain") == "profile":
             kept.append(row["query"])
             continue
-        if not eligible or not eligible.issubset(measured):
+        if not eligible or (complete and not eligible.issubset(measured)):
             raise ValueError(f"incomplete race for {row['query']}")
         # A measured route the inputs do not describe yet stays out of the ranking it cannot
         # enter. The race keeps its time for the fit that learns to describe it. A route
@@ -188,9 +189,83 @@ def held_out(x, y, races, weights, hosts, by):
         model = train(x[inside], y[inside], sizes[folds != fold], weights[folds != fold])
         for i in np.flatnonzero(folds == fold):
             race = races[i]
-            walk = race.names.index(evidence[i]) if evidence[i] in race.names else None
-            scored.append((race, model.predict(x[ends[i] - sizes[i]:ends[i]]), walk))
+            scored.append((race, model.predict(x[ends[i] - sizes[i]:ends[i]]),
+                           walk_of(race, evidence[i])))
     return scored
+
+
+def walk_of(race, route):
+    """The index of the evidence walk's route among the race's candidates, None if not raced."""
+    return race.names.index(route) if route in race.names else None
+
+
+def held_out_models(x, y, races, weights, hosts, models):
+    """{model: [(race, scores, walk)]}: its projections scored without its geometries.
+
+    models: {model: {its served shape: layers}} (relative_census.members). A model leaves
+    the fit with every race of one of its geometries (relative_fit_folds.model_fold).
+    """
+    if not models:
+        raise ValueError("--validate model needs a census that names the models of its shapes")
+    sizes = np.asarray([len(r.names) for r in races])
+    ends = np.cumsum(sizes)
+    evidence = evidence_choice(hosts, races)
+    scored = {}
+    for name, shapes in sorted(models.items()):
+        folds = np.asarray([model_fold(r.query, shapes) for r in races])
+        inside = folds == "fit"
+        if not inside.any() or not (folds == "test").any():
+            raise ValueError(f"--validate model: no races to fit or to test for {name}")
+        rows = np.repeat(inside, sizes)
+        model = train(x[rows], y[rows], sizes[inside], weights[inside])
+        scored[name] = [(races[i], model.predict(x[ends[i] - sizes[i]:ends[i]]),
+                         walk_of(races[i], evidence[i]))
+                        for i in np.flatnonzero(folds == "test")]
+    return scored
+
+
+def unseen_boards(path, races):
+    """The rows of an archive whose board no race of the fit is of, one median a route."""
+    seen = {race.query["pci_id"] for race in races}
+    rows = []
+    with gzip.open(path, "rt", encoding="utf-8") as file:
+        for line in file:
+            row = json.loads(line)
+            if row["query"]["pci_id"] not in seen:
+                row["times_us"] = {name: float(np.median(times))
+                                   for name, times in row["times_us"].items()}
+                rows.append(row)
+    if not rows:
+        raise ValueError(f"{path} holds no board the fit has not seen")
+    return rows
+
+
+def test_boards(model, rows, hosts, expected_digest):
+    """[(race, scores, walk)] of an archive's unseen boards under the fit.
+
+    Such rows were raced by an earlier build, so a route this build admits may be missing:
+    the fit then ranks the routes both raced and admitted.
+    """
+    races, features = [], []
+    for arch in sorted({row["arch"] for row in rows}):
+        part = [row for row in rows if row["arch"] == arch]
+        for begin in range(0, len(part), 128):
+            for row, names, x, times, families in project(
+                    hosts[arch], part[begin:begin + 128], expected_digest, set(), [],
+                    complete=False):
+                races.append(Race(arch, row["query"], names, np.asarray(times), families))
+                features.append(np.asarray(x, dtype=np.float32))
+    evidence = evidence_choice(hosts, races)
+    return [(race, model.predict(x), walk_of(race, route))
+            for race, x, route in zip(races, features, evidence, strict=True)]
+
+
+def write_table(path, key, table):
+    lines = [f"{key}\tband\traces\trelative_regret_pct\tevidence_regret_pct\tevidence_races",
+             *("\t".join(str(v) if not isinstance(v, float) else f"{v:.2f}" for v in row)
+               for row in table)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(*lines, sep="\n")
 
 
 def margin(scored, percent):
@@ -214,13 +289,19 @@ def margin(scored, percent):
     return lead
 
 
-def validate(scored, lead):
-    """The regret table of held-out races under the engine's served pick."""
+def validate(scored, lead, keys=None, calls=None):
+    """The regret table of held-out races under the engine's served pick.
+
+    keys: the table's first key of each race, its architecture where none is given.
+    calls: how many times a round makes each race's call, once where none is given.
+    """
+    keys = keys or [race.arch for race, _, _ in scored]
+    calls = calls or [1] * len(scored)
     return regret_table(
-        (race.arch, race.query["tokens"], race.times.min(),
-         race.times[served_pick(scores, race.families, walk, lead)],
-         None if walk is None else race.times[walk])
-        for race, scores, walk in scored)
+        (key, race.query["tokens"], n * race.times.min(),
+         n * race.times[served_pick(scores, race.families, walk, lead)],
+         None if walk is None else n * race.times[walk])
+        for key, n, (race, scores, walk) in zip(keys, calls, scored, strict=True))
 
 
 def as_float(value):
@@ -280,8 +361,11 @@ def main():
                         help="a race archive; repeat to fit several, in this order")
     parser.add_argument("--host", action="append", required=True, metavar="ARCH=PATH")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--validate", choices=("board", "shape"),
+    parser.add_argument("--validate", choices=("board", "shape", "model"),
                         help="write the out-of-fold regret table to --out instead of a fit")
+    parser.add_argument("--test", type=Path,
+                        help="write to --out, instead of a fit, the regret table of this "
+                             "archive's boards that no --races archive holds")
     parser.add_argument("--census", type=Path, default=relative_census.CENSUS,
                         help="a race weighs by its shape's layers in served models")
     parser.add_argument("--margin-percent", type=float, default=5,
@@ -298,17 +382,31 @@ def main():
         raise ValueError("a race archive is named twice")
     x, y, races, identities, cells = dataset(args.races, hosts, inputs, args.max_tokens)
     weights = race_weights(races, relative_census.read(args.census))
+    if args.validate and args.test:
+        raise ValueError("--validate and --test write one table each: give one")
+    if args.validate == "model":
+        models = relative_census.members(args.census)
+        by_model = held_out_models(x, y, races, weights, hosts, models)
+        scored = [row for rows in by_model.values() for row in rows]
+        # A model's round makes a call once a layer of its shape: the table sums its time so.
+        write_table(args.out, "model", validate(
+            scored, margin(scored, args.margin_percent),
+            [name for name, rows in by_model.items() for _ in rows],
+            [relative_census.round_calls(models[name], race.query)
+             for name, rows in by_model.items() for race, _, _ in rows]))
+        return
     if args.validate:
         scored = held_out(x, y, races, weights, hosts, args.validate)
-        table = validate(scored, margin(scored, args.margin_percent))
-        lines = ["arch\tband\traces\trelative_regret_pct\tevidence_regret_pct\tevidence_races",
-                 *("\t".join(str(v) if not isinstance(v, float) else f"{v:.2f}" for v in row)
-                   for row in table)]
-        args.out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-        print(*lines, sep="\n")
+        write_table(args.out, "arch", validate(scored, margin(scored, args.margin_percent)))
         return
     groups = np.asarray([len(r.names) for r in races])
     model = train(x, y, groups, weights)
+    if args.test:
+        lead = margin(held_out(x, y, races, weights, hosts, "shape"), args.margin_percent)
+        scored = test_boards(model, unseen_boards(args.test, races), hosts, inputs)
+        write_table(args.out, "board", validate(
+            scored, lead, [f"{race.query['pci_id']:#06x}" for race, _, _ in scored]))
+        return
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
     args.out.write_text(export(model, archives, identities, cells, x.shape[1],

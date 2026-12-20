@@ -42,9 +42,17 @@ original tuner build and measurement provenance with new race data. Verifying th
 binary that ran the measurements requires separate evidence.
 
 The original holdout order is the pre-cluster reference. Supply the native hosts to
-evaluate the current fit against the same timings. Changing fit inputs requires independent
-evaluation: `fit_relative_selector.py --validate` scores every race with a fit that never
-saw its board or its projection shape. Keep the final sweep out of the selection rule.
+evaluate the current fit against the same timings. The holdout was held from the first fit
+only. Two of its five boards, the RTX 5090 (`0x2b85`) and the RTX 5070 Ti (`0x2c05`), have
+archives under `races/` now, 1,120 of their held queries among them, so their rows examine
+nothing the fit has not seen. The RTX 3080 (`0x2206`), RTX 3070 (`0x2484`) and RTX 4060 Ti
+(`0x2805`) are in no archive of the fit: `fit_relative_selector.py --test holdout.jsonl.gz`
+scores exactly the boards no `--races` archive holds, and those three are the external
+examination of a fit. Changing fit inputs requires independent evaluation:
+`fit_relative_selector.py --validate` scores every race with a fit that never saw its board,
+its projection shape, or its served model (`census.jsonl` names the models of a shape; a
+model leaves the fit with every race of its geometries). Keep the final sweep out of the
+selection rule.
 
 ## Held service profiles
 

@@ -20,7 +20,12 @@ from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
 
 import relative_census
 from relative_fit_folds import (SHAPE_FOLDS, band, fold_of, margin_lead, margin_pair,
-                                race_weight, regret_table, served_pick)
+                                model_fold, race_weight, regret_table, served_pick)
+try:  # the fitter needs NumPy and LightGBM, which a build host may lack
+    import numpy as np
+    import fit_relative_selector as fitter
+except ImportError:
+    fitter = None
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -48,6 +53,113 @@ class RelativeFitFoldsTest(unittest.TestCase):
         self.assertEqual(rows[(89, "33+")], [1, 0.0, 0.0, 1])
         self.assertEqual(rows[("all", "all")][0], 3)
         self.assertEqual([key for key in rows if key[0] == 86], [(86, "1-4"), (86, "all")])
+
+
+class RelativeFitModelFoldTest(unittest.TestCase):
+    def test_a_held_out_model_takes_every_race_of_its_geometries_out_of_the_fit(self):
+        shapes = {("q4k", "a8", "store", 5120, 5120), ("q6k", "a8", "add", 5120, 17408)}
+        own = {"pci_id": 8708, "format": "q4k", "n": 5120, "k": 5120, "tokens": 6}
+        self.assertEqual(model_fold(own, shapes), "test")
+        self.assertEqual(model_fold(dict(own, pci_id=9860, tokens=48), shapes), "test")
+        # Another quantization or epilogue of the same projection teaches the same model.
+        self.assertEqual(model_fold(dict(own, format="iq4xs"), shapes), "out")
+        self.assertEqual(model_fold(dict(own, epilogue="add"), shapes), "out")
+        self.assertEqual(model_fold(dict(own, k=17408, format="q5k", epilogue="add"), shapes),
+                         "out")
+        self.assertEqual(model_fold(dict(own, n=17408), shapes), "fit")
+        self.assertEqual(model_fold(dict(own, k=6144), shapes), "fit")
+
+    def test_a_table_keys_by_a_model_or_a_board_as_by_an_architecture(self):
+        table = regret_table([("gemma", 2, 100.0, 104.0, 110.0), ("0x2206", 2, 100.0, 100.0, None)])
+        rows = {(key, name): rest for key, name, *rest in table}
+        self.assertAlmostEqual(rows[("gemma", "all")][1], 4.0)
+        self.assertEqual(rows[("0x2206", "all")], [1, 0.0, None, 0])
+        self.assertAlmostEqual(rows[("all", "all")][1], 2.0)
+
+
+@unittest.skipUnless(fitter, "NumPy and LightGBM are not installed")
+class RelativeFitValidationTest(unittest.TestCase):
+    """The scores of --validate model and --test, with a stub for the trees and the hosts."""
+
+    class FirstInput:  # a "fit" that scores a candidate by its first input, higher first
+        def predict(self, x):
+            return x[:, 0]
+
+    def setUp(self):
+        self.fits = []
+        saved = fitter.train, fitter.evidence_choice, fitter.project
+        fitter.train = lambda x, y, sizes, weights: (self.fits.append(len(sizes)),
+                                                     self.FirstInput())[1]
+        fitter.evidence_choice = lambda hosts, races: ["b"] * len(races)
+        for name, value in zip(("train", "evidence_choice", "project"), saved):
+            self.addCleanup(setattr, fitter, name, value)
+
+    @staticmethod
+    def race(times, **query):
+        query = dict({"pci_id": 8708, "format": "q4k", "policy": "a8", "epilogue": "store",
+                      "tokens": 2}, **query)
+        return fitter.Race(86, query, ["a", "b"], np.asarray(times, dtype=np.float64),
+                           ["rmma", "ggml_vec"])
+
+    def test_a_model_is_scored_by_a_fit_without_its_geometries(self):
+        races = [self.race([10.0, 20.0], n=64, k=64),                  # the model's own
+                 self.race([30.0, 20.0], n=64, k=64, format="q6k"),     # its geometry: out
+                 self.race([5.0, 6.0], n=32, k=64), self.race([7.0, 6.0], n=32, k=32)]
+        x = np.asarray([[3, 0], [0, 0]] * 4, dtype=np.float32)          # the stub leads "a" by 3
+        y, weights = np.zeros(8), np.ones(4)
+        scored = fitter.held_out_models(x, y, races, weights, {},
+                                        {"m": {("q4k", "a8", "store", 64, 64): 12}})
+        self.assertEqual(self.fits, [2])
+        self.assertEqual(list(scored), ["m"])
+        (race, scores, walk), = scored["m"]
+        self.assertIs(race, races[0])
+        self.assertEqual((list(scores), walk), ([3.0, 0.0], 1))
+        # The served pick: the first candidate past the margin, the walk's route under it.
+        rows = {(key, name): rest for key, name, *rest in fitter.validate(scored["m"], 1.0, ["m"])}
+        self.assertAlmostEqual(rows[("m", "all")][1], 0.0)
+        self.assertAlmostEqual(rows[("m", "all")][2], 100.0)
+        rows = {(key, name): rest for key, name, *rest in fitter.validate(scored["m"], 5.0, ["m"])}
+        self.assertAlmostEqual(rows[("m", "all")][1], 100.0)
+        # A round's calls weigh a race's time: twelve layers against one of another model.
+        other = (self.race([10.0, 10.0], n=8, k=8), np.asarray([3.0, 0.0]), 1)
+        rows = {(key, name): rest for key, name, *rest in fitter.validate(
+            scored["m"] + [other], 5.0, ["all models"] * 2, [12, 1])}
+        self.assertAlmostEqual(rows[("all models", "all")][1], 100 * (250.0 / 130.0 - 1))
+        with self.assertRaisesRegex(ValueError, "names the models"):
+            fitter.held_out_models(x, y, races, weights, {}, {})
+        with self.assertRaisesRegex(ValueError, "no races to fit or to test for m"):
+            fitter.held_out_models(x, y, races, weights, {},
+                                   {"m": {("q8", "a8", "store", 64, 64): 1}})
+
+    def test_only_boards_the_fit_has_not_seen_are_tested(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "held.jsonl.gz"
+            rows = [{"arch": 86, "query": {"pci_id": pci, "format": "q4k", "n": 64, "k": 64,
+                                           "tokens": 2},
+                     "times_us": {"a": [10.0, 30.0, 20.0], "b": [10.0, 10.0, 10.0]}}
+                    for pci in (0x2204, 0x2206)]
+            with gzip.open(path, "wt", encoding="utf-8") as file:
+                file.writelines(json.dumps(row) + "\n" for row in rows)
+            seen = [self.race([1.0, 2.0], n=64, k=64)]
+            unseen = fitter.unseen_boards(path, seen)
+            self.assertEqual([row["query"]["pci_id"] for row in unseen], [0x2206])
+            self.assertEqual(unseen[0]["times_us"], {"a": 20.0, "b": 10.0})
+            with self.assertRaisesRegex(ValueError, "no board the fit has not seen"):
+                fitter.unseen_boards(path, seen + [self.race([1.0, 2.0], n=64, k=64,
+                                                             pci_id=0x2206)])
+            calls = []
+
+            def project(host, part, digest, exporters, kept, complete=True):
+                calls.append(complete)
+                for row in part:
+                    yield (row, ["a", "b"], [[3.0, 0.0], [0.0, 0.0]],
+                           [row["times_us"]["a"], row["times_us"]["b"]], ["rmma", "ggml_vec"])
+            fitter.project = project
+            scored = fitter.test_boards(self.FirstInput(), unseen, {86: "host"}, "d" * 64)
+            self.assertEqual(calls, [False])   # an older archive's menu may be incomplete
+            (race, scores, walk), = scored
+            self.assertEqual((race.query["pci_id"], list(scores), walk), (0x2206, [3.0, 0.0], 1))
+            self.assertEqual(list(race.times), [20.0, 10.0])
 
 
 class RelativeFitMarginTest(unittest.TestCase):
@@ -117,6 +229,21 @@ class RelativeCensusTest(unittest.TestCase):
                                                              "k": 3840}), 24)
             self.assertEqual(relative_census.layers(census, calls[0]), 0)
             self.assertEqual(relative_census.layers(census, dict(calls[-1], n=1024)), 0)
+            self.assertEqual(relative_census.members(path),
+                             {"a/model:Q4": {self.SERVED: 3}, "b/model:Q4": {self.SERVED: 24}})
+            named = Path(temp) / "named.jsonl"
+            named.write_text('{"format": "q4k", "policy": "a8", "epilogue": "store", "n": 6144, '
+                             '"k": 3840, "models": {"gemma": 24, "qwen": 2}, '
+                             '"widths": {"qwen": {"6": 0.75, "32": 0.25}}}\n'
+                             '{"format": "bf16", "policy": "a16", "epilogue": "add", "n": 2048, '
+                             '"k": 2048}\n')
+            shape = ("q4k", "a8", "store", 6144, 3840)
+            models = relative_census.members(named)
+            self.assertEqual(models, {"gemma": {shape: 24}, "qwen": {shape: {6: 1.5, 32: 0.5}}})
+            query = {"format": "q4k", "n": 6144, "k": 3840, "tokens": 6}
+            self.assertEqual(relative_census.round_calls(models["gemma"], query), 24)
+            self.assertEqual(relative_census.round_calls(models["qwen"], query), 1.5)
+            self.assertEqual(relative_census.round_calls(models["qwen"], dict(query, tokens=8)), 0)
             path.write_text(path.read_text() * 2)
             with self.assertRaisesRegex(ValueError, "duplicate census shape"):
                 relative_census.read(path)

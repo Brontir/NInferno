@@ -263,6 +263,14 @@ the fixed-size trees keep the order of the calls a server makes most. Before a f
 the stored one, the same command with `--validate board` or `--validate shape` scores every race with a fit that
 never saw its board, or its projection shape at any width, and writes the summed-time regret
 by architecture and width band beside the regret of the evidence choice on the same races.
+`--validate model` holds out one served model of the census at a time: its projections are
+scored by a fit that saw no race of their geometries (N and K), whatever the format, so
+neither another quantization of the model nor the weight of its served shapes teaches the
+fit its own examination. A race's time counts once a layer of its shape in the model, as
+a round of the model makes the call; a census row may also carry `widths`, the measured
+share of each width among a model's calls of the shape. This is the figure to quote for a model the fit has not met; the
+regret on the fit's own races is not. `--test tools/bench/data/relative/holdout.jsonl.gz`
+fits the given races and scores the holdout's boards that none of them holds, by board.
 
 Run `python3 tools/bench/check_relative_selector.py tools/bench/data/relative/holdout.jsonl.gz` for the frozen decisions,
 or supply the same three `--host` arguments to recompute the order. The held-out records add
