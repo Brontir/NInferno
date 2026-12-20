@@ -32,10 +32,13 @@ public:
 FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "the dense decoder");
     refuse_expert_offload(options, "the dense decoder");
-    if (options.speculative.backend != SpeculativeBackend::None &&
-        options.speculative.backend != SpeculativeBackend::DFlash) {
-        throw std::invalid_argument(
-            "the dense decoder speculates with a DFlash drafter only (--spec dflash --drafter)");
+    // A DFlash drafter, or a DFlash2 one (dynamic convolutions and a candidate selector: Muse
+    // Glimmer 1.5's assistant, #1617).
+    const bool dflash = options.speculative.backend == SpeculativeBackend::DFlash ||
+                        options.speculative.backend == SpeculativeBackend::DFlash2;
+    if (options.speculative.backend != SpeculativeBackend::None && !dflash) {
+        throw std::invalid_argument("the dense decoder speculates with a DFlash or DFlash2 drafter "
+                                    "only (--spec dflash --drafter)");
     }
     auto loaded = std::make_unique<DenseLoadedModel>();
     std::string drafter_note;
@@ -53,7 +56,7 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
                                        options.activations == ActivationMode::Exact
                                            ? models::dense::ActivationProfile::A16
                                            : models::dense::ActivationProfile::Artifact);
-        if (options.speculative.backend == SpeculativeBackend::DFlash) {
+        if (dflash) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(
                     "dense decoder DFlash speculation needs its drafter artifact: --drafter, or "
@@ -61,6 +64,14 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
             }
             loaded->drafter = models::speculation::DFlashDrafter::load(
                 options.speculative.drafter, device, loaded->model->config());
+            // The backend names the drafter's kind: a DFlash2 drafter drafts through its selector.
+            if (loaded->drafter->config().dflash2.has_value() !=
+                (options.speculative.backend == SpeculativeBackend::DFlash2)) {
+                throw std::invalid_argument(
+                    loaded->drafter->config().dflash2
+                        ? "this drafter is a DFlash2 drafter: --spec dflash2"
+                        : "this drafter is a DFlash (not DFlash2) drafter: --spec dflash");
+            }
             // Split by tap, the drafter's feature projection lets the Program sum a prefill chunk's
             // projection as its forward reaches each tapped layer: the chunk keeps one [H, chunk]
             // sum instead of every tapped layer's [H, chunk] features. Whole (a format that does

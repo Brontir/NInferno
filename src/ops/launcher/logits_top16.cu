@@ -1,0 +1,109 @@
+// Implements: include/ninferno/ops/logits_top16.h
+// One block per column: every thread keeps the sixteen best of its strided rows, sorted; the
+// block then takes the best of the 256 x 16 kept entries sixteen times.
+#include "ops/launcher/logits_top16.h"
+
+#include "core/device.h" // CUDA_CHECK
+
+#include <cuda_bf16.h>
+
+#include <cfloat>
+#include <cstdint>
+
+namespace ninferno::ops::detail {
+namespace {
+
+constexpr int kTop   = 16;
+constexpr int kBlock = 256;
+
+// a ranks before b: the larger value, equal values by the lower row (an empty slot, row -1,
+// ranks last).
+__device__ __forceinline__ bool before(float av, std::int32_t ar, float bv, std::int32_t br) {
+    if (br < 0) { return ar >= 0; }
+    if (ar < 0) { return false; }
+    return av > bv || (av == bv && ar < br);
+}
+
+__global__ void __launch_bounds__(kBlock)
+    logits_top16_kernel(const __nv_bfloat16* __restrict__ logits, std::int32_t physical_rows,
+                        std::int32_t valid_rows, std::int32_t* __restrict__ ids,
+                        float* __restrict__ scores) {
+    __shared__ float values[kBlock * kTop];
+    __shared__ std::int32_t rows[kBlock * kTop];
+    __shared__ float best_value[kBlock];
+    __shared__ std::int32_t best_slot[kBlock];
+    const int tid      = static_cast<int>(threadIdx.x);
+    const auto column  = static_cast<std::int64_t>(blockIdx.x);
+    const auto* source = logits + column * physical_rows;
+    float v[kTop];
+    std::int32_t r[kTop];
+#pragma unroll
+    for (int i = 0; i < kTop; ++i) {
+        v[i] = -FLT_MAX;
+        r[i] = -1;
+    }
+    for (std::int32_t row = tid; row < valid_rows; row += kBlock) {
+        const float x = __bfloat162float(source[row]);
+        if (!before(x, row, v[kTop - 1], r[kTop - 1])) { continue; }
+        // Insert, keeping v[] sorted (rows of one thread ascend, so ties keep their order).
+        int at = kTop - 1;
+#pragma unroll
+        for (int i = kTop - 1; i > 0; --i) {
+            if (at == i && before(x, row, v[i - 1], r[i - 1])) {
+                v[i] = v[i - 1];
+                r[i] = r[i - 1];
+                at   = i - 1;
+            }
+        }
+        v[at] = x;
+        r[at] = row;
+    }
+#pragma unroll
+    for (int i = 0; i < kTop; ++i) {
+        values[tid * kTop + i] = v[i];
+        rows[tid * kTop + i]   = r[i];
+    }
+    // Each thread's head is its next candidate; sixteen rounds of a block-wide best.
+    int head = 0;
+    __syncthreads();
+    for (int k = 0; k < kTop; ++k) {
+        const int slot  = tid * kTop + head;
+        const bool has  = head < kTop;
+        best_value[tid] = has ? values[slot] : -FLT_MAX;
+        best_slot[tid]  = has ? slot : -1;
+        __syncthreads();
+        for (int stride = kBlock / 2; stride > 0; stride >>= 1) {
+            if (tid < stride) {
+                const int a = best_slot[tid], b = best_slot[tid + stride];
+                const std::int32_t ar = a >= 0 ? rows[a] : -1;
+                const std::int32_t br = b >= 0 ? rows[b] : -1;
+                if (before(best_value[tid + stride], br, best_value[tid], ar)) {
+                    best_value[tid] = best_value[tid + stride];
+                    best_slot[tid]  = b;
+                }
+            }
+            __syncthreads();
+        }
+        const int won = best_slot[0];
+        if (tid == 0) {
+            ids[column * kTop + k]    = won >= 0 ? rows[won] : 0;
+            scores[column * kTop + k] = won >= 0 ? values[won] : -FLT_MAX;
+        }
+        if (won >= 0 && won / kTop == tid) { ++head; }
+        __syncthreads();
+    }
+}
+
+} // namespace
+
+void logits_top16_launch(const Tensor& logits, std::int32_t valid_rows, Tensor& ids, Tensor& scores,
+                         cudaStream_t stream) {
+    const std::int32_t columns = logits.ne[1];
+    if (columns == 0) { return; }
+    logits_top16_kernel<<<static_cast<unsigned int>(columns), kBlock, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], valid_rows,
+        static_cast<std::int32_t*>(ids.data), static_cast<float*>(scores.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace ninferno::ops::detail

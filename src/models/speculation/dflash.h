@@ -63,6 +63,19 @@ struct DFlashConfig {
     // (z-lab's Gemma 4 drafters). Full layers always see the whole block.
     bool sliding_block = false;
     std::vector<std::int32_t> taps; // target layers whose outputs feed the context, in order
+
+    // A DFlash2 drafter (Muse Glimmer 1.5's assistant, #1617): around each layer's attention and
+    // MLP a dynamic grouped convolution over the block's positions (kernel conv_kernel_size, one
+    // per group of conv_group_size channels), and a candidate selector that picks each draft among
+    // the target head's selector_top_k tokens.
+    struct DFlash2 {
+        std::int32_t conv_kernel_size = 0;
+        std::int32_t conv_group_size  = 0;
+        std::int32_t selector_rank    = 0;
+        std::int32_t selector_top_k   = 0;
+    };
+
+    std::optional<DFlash2> dflash2;
 };
 
 // model_type "gemma4_dflash" (z-lab's Gemma 4 drafters, causal sliding layers) or "dflash" (the
@@ -84,6 +97,15 @@ struct DFlashLayer {
     Projection output;
     std::optional<Projection> gate_up; // rows [gate; up], when packed
     Projection gate, up, down;
+
+    // DFlash2 (DFlashConfig::dflash2): the attention's and the MLP's dynamic convolutions, each a
+    // base kernel BF16 [H, taps, 2] and a kernel projection [2*taps*G, H] of the normed residual.
+    struct DynamicConv {
+        Tensor base_kernel;
+        Projection kernel_projection;
+    };
+
+    std::optional<DynamicConv> attention_conv, mlp_conv;
 };
 
 struct DFlashWeights {
@@ -98,6 +120,15 @@ struct DFlashWeights {
     // DFlashConfig::rope_inv_freq on the device, FP32 [head_dim/2].
     Tensor rope_inv_freq;
     std::vector<DFlashLayer> layers;
+
+    // DFlash2: the candidate selector, a projection [rank, H] of the final hidden state and two
+    // BF16 codebooks [V, rank] (token rows).
+    struct Selector {
+        Projection hidden_projection;
+        Tensor predecessor_codebook, successor_codebook;
+    };
+
+    std::optional<Selector> selector;
 };
 
 // Reorders a [N, parts*K] projection's device bytes in place into `parts` contiguous [N, K]

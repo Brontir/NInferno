@@ -20,10 +20,12 @@ namespace ninferno::ops {
  *
  * For K in [1,15] and B in [1,8], the inputs are contiguous candidate_ids I32 [16,K,B],
  * unary_scores FP32 [16,K,B], projected_hidden BF16 [256,K,B], anchors I32 [B],
- * predecessor_codebook and successor_codebook BF16 [256,248320], base_positions I32 [B], and a
+ * predecessor_codebook and successor_codebook BF16 [256,V] (V token rows: Qwen's 248320, Muse
+ * Glimmer 1.5's 202048), base_positions I32 [B], and a
  * device-resident SamplingConfig[B]. Candidate rank is the fastest axis. The 16 candidate ids in
- * each row are distinct, and all candidate and anchor token ids lie in [0,248077); the registered
- * vocabulary, artifact binding, and linear_topk producer establish that trusted value contract.
+ * each row are distinct, and all candidate and anchor token ids lie in [0,V) (Qwen: [0,248077));
+ * the registered vocabulary, artifact binding, and linear_topk producer establish that trusted
+ * value contract.
  *
  * Starting with predecessor=anchors[b], each position i in [0,K) computes:
  *
@@ -52,7 +54,7 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              cudaStream_t stream);
 
 /**
- * The same Op over codebooks given as Weights of logical shape [248320,256] (token rows, rank
+ * The same Op over codebooks given as Weights of logical shape [V,256] (token rows, rank
  * columns): contiguous BF16 runs as above; any other format the generic projection path decodes
  * (a published GGUF Q4_0 or Q8_0 codebook, NVFP4, ...) is read element by element as its FP32
  * dequantized value, so every sum above takes the exact dequantized codebook entries. Both
