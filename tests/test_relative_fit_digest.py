@@ -16,9 +16,34 @@ sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
                                  measurement_identity, scope_lines, selected_inputs)
 
+from relative_fit_folds import SHAPE_FOLDS, band, fold_of, regret_table
+
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
 CMAKE = None
+
+
+class RelativeFitFoldsTest(unittest.TestCase):
+    def test_a_shape_leaves_the_fit_whole_and_a_board_is_its_own_fold(self):
+        q = {"pci_id": 8708, "format": "q4k", "epilogue": "store", "n": 5120, "k": 5120, "tokens": 1}
+        wide = dict(q, tokens=48, pci_id=9860)
+        self.assertEqual(fold_of(q, "shape"), fold_of(wide, "shape"))
+        self.assertIn(fold_of(q, "shape"), range(SHAPE_FOLDS))
+        self.assertEqual((fold_of(q, "board"), fold_of(wide, "board")), (8708, 9860))
+        self.assertEqual([band(t) for t in (1, 4, 5, 16, 17, 32, 33, 128)],
+                         ["1-4", "1-4", "5-8", "9-16", "17-32", "17-32", "33+", "33+"])
+
+    def test_regret_sums_time_and_counts_evidence_only_where_it_was_raced(self):
+        table = regret_table([(86, 2, 100.0, 100.0, 110.0), (86, 2, 300.0, 330.0, None),
+                              (89, 40, 50.0, 50.0, 50.0)])
+        rows = {(arch, name): rest for arch, name, *rest in table}
+        races, relative, evidence, raced = rows[(86, "1-4")]
+        self.assertEqual((races, raced), (2, 1))
+        self.assertAlmostEqual(relative, 7.5)
+        self.assertAlmostEqual(evidence, 10.0)
+        self.assertEqual(rows[(89, "33+")], [1, 0.0, 0.0, 1])
+        self.assertEqual(rows[("all", "all")][0], 3)
+        self.assertEqual([key for key in rows if key[0] == 86], [(86, "1-4"), (86, "all")])
 
 
 class RelativeFitDigestTest(unittest.TestCase):

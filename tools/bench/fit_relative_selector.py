@@ -4,9 +4,12 @@
 Use gzip JSONL archives of rows with query, arch, fit_kernel_sha256 and times_us (positive
 medians), and optionally unstable (routes whose repeated timings disagreed).
 Supply --host 86=... --host 89=... --host 120=... for matching host builds.
+With --validate the races are scored out of fold instead (a board, or a projection shape, the
+fit never saw) beside the engine's evidence choice, and no fit is written.
 See docs/maintainer/route-regret.md for the measurement and evaluation protocol.
 """
 import argparse
+import collections
 import gzip
 import hashlib
 import json
@@ -15,6 +18,7 @@ import subprocess
 
 import lightgbm as lgb
 import numpy as np
+from relative_fit_folds import fold_of, regret_table
 from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
                                  kernel_digest, measurement_identity, scope_lines)
 
@@ -40,18 +44,22 @@ def project(host, rows, expected_digest, identity, exporters):
         measured = row["times_us"]
         eligible = fit_menu(reply, row["arch"], expected_digest, identity)
         exporters.add((row["arch"], feature_identity(reply)))
-        features, times = [], []
+        names, features, times = [], [], []
         if not eligible or not eligible.issubset(measured):
             raise ValueError(f"incomplete race for {row['query']}")
         # A measured route the inputs do not describe yet stays out of the ranking it cannot
         # enter. The race keeps its time for the fit that learns to describe it.
         for name, vector in zip(q["features_for"], reply["relative_inputs"], strict=True):
             if name in eligible and vector is not None:
+                names.append(name)
                 features.append(vector)
                 times.append(measured[name])
         if len(times) < 2:
             continue
-        yield features, relevance(times)
+        yield row, names, features, times
+
+
+Race = collections.namedtuple("Race", "arch query names times")
 
 
 def archive_digest(path):
@@ -90,7 +98,7 @@ def batches(sources):
 
 def dataset(sources, hosts, expected_digest):
     identities, exporters = {}, set()
-    features, labels, sizes, queries = [], [], [], []
+    features, labels, races, queries = [], [], [], []
     for batch in batches(sources):
         arch = batch[0]["arch"]
         for row in batch:
@@ -98,17 +106,18 @@ def dataset(sources, hosts, expected_digest):
             if identity != identities.setdefault(arch, identity):
                 raise ValueError(f"mixed measurement identities for SM{arch}")
             queries.append((arch, row["query"]))
-        for x, y in project(hosts[arch], batch, expected_digest, identities[arch], exporters):
+        for row, names, x, times in project(hosts[arch], batch, expected_digest,
+                                            identities[arch], exporters):
             features.extend(x)
-            labels.extend(y)
-            sizes.append(len(x))
+            labels.extend(relevance(times))
+            races.append(Race(arch, row["query"], names, np.asarray(times)))
     x = np.asarray(features, dtype=np.float32)
     if x.ndim != 2 or not np.isfinite(x).all():
         raise ValueError("bad feature matrix")
     if len(exporters) != len(identities):
         raise ValueError("an exporter changed its feature identity during the fit")
     fit = {arch: (identities[arch], features) for arch, features in exporters}
-    return x, np.asarray(labels), np.asarray(sizes), fit, fit_scope(queries)
+    return x, np.asarray(labels), races, fit, fit_scope(queries)
 
 
 def train(x, y, groups):
@@ -116,6 +125,41 @@ def train(x, y, groups):
                   num_leaves=23, min_data_in_leaf=26, lambda_l2=.25, max_bin=127, num_threads=6,
                   force_col_wise=True, verbosity=-1, deterministic=True, seed=4837)
     return lgb.train(params, lgb.Dataset(x, label=y, group=groups), num_boost_round=200)
+
+
+def evidence_choice(hosts, races):
+    """The route the engine's evidence policy executes for each race, by the same exporters."""
+    chosen = [None] * len(races)
+    for arch in sorted({r.arch for r in races}):
+        part = [i for i, r in enumerate(races) if r.arch == arch]
+        result = subprocess.run(
+            [hosts[arch], "route-analyzer", "--execution", "--launch", "graph"],
+            input="".join(json.dumps(races[i].query) + "\n" for i in part),
+            text=True, capture_output=True, check=True)
+        for i, answer in zip(part, result.stdout.splitlines(), strict=True):
+            chosen[i] = json.loads(answer).get("executed")
+    return chosen
+
+
+def validate(x, y, races, hosts, by):
+    """Score every race with a fit that never saw its fold."""
+    sizes = np.asarray([len(r.names) for r in races])
+    ends = np.cumsum(sizes)
+    folds = np.asarray([fold_of(r.query, by) for r in races])
+    if len(set(folds)) < 2:
+        raise ValueError(f"--validate {by} needs at least two folds")
+    evidence = evidence_choice(hosts, races)
+    picks = []
+    for fold in sorted(set(folds)):
+        inside = np.repeat(folds != fold, sizes)
+        model = train(x[inside], y[inside], sizes[folds != fold])
+        for i in np.flatnonzero(folds == fold):
+            race = races[i]
+            scores = model.predict(x[ends[i] - sizes[i]:ends[i]])
+            stock = dict(zip(race.names, race.times)).get(evidence[i])
+            picks.append((race.arch, race.query["tokens"], race.times.min(),
+                          race.times[int(np.argmax(scores))], stock))
+    return regret_table(picks)
 
 
 def as_float(value):
@@ -171,6 +215,8 @@ def main():
                         help="a race archive; repeat to fit several, in this order")
     parser.add_argument("--host", action="append", required=True, metavar="ARCH=PATH")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--validate", choices=("board", "shape"),
+                        help="write the out-of-fold regret table to --out instead of a fit")
     parser.add_argument("--serve-tokens", type=int, default=16,
                         help="widest width the engine serves from this fit (the end-to-end gate)")
     args = parser.parse_args()
@@ -179,7 +225,16 @@ def main():
     archives = [archive_digest(path) for path in args.races]
     if len(set(archives)) != len(archives):
         raise ValueError("a race archive is named twice")
-    x, y, groups, identities, cells = dataset(args.races, hosts, inputs)
+    x, y, races, identities, cells = dataset(args.races, hosts, inputs)
+    if args.validate:
+        table = validate(x, y, races, hosts, args.validate)
+        lines = ["arch\tband\traces\trelative_regret_pct\tevidence_regret_pct\tevidence_races",
+                 *("\t".join(str(v) if not isinstance(v, float) else f"{v:.2f}" for v in row)
+                   for row in table)]
+        args.out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        print(*lines, sep="\n")
+        return
+    groups = np.asarray([len(r.names) for r in races])
     model = train(x, y, groups)
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
