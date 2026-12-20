@@ -758,7 +758,9 @@ struct SparseAcceptSuite {
                 targets[static_cast<std::size_t>(row) * kSparseColumns + column] = token;
                 logits[sparse_logit_index(row, column, token)] = f32_to_bf16(12.0f);
                 if (column > extent) {
-                    const int poison = 240000 + row * kSparseColumns + column;
+                    // Inside every registered domain (Muse Glimmer 1.5's ends at 202048), away
+                    // from the targets above.
+                    const int poison = kSparseTokenDomain - 1 - row * kSparseColumns - column;
                     logits[sparse_logit_index(row, column, poison)] = f32_to_bf16(24.0f);
                     targets[static_cast<std::size_t>(row) * kSparseColumns + column] = poison;
                 }
