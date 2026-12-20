@@ -20,6 +20,7 @@ set(ninferno_op_tests
   layer_norm
   embedding
   argmax
+  logits_top16
   finite_check
   gdn_gating
   gdn_gating_proj
