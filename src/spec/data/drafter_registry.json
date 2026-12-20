@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 394,
+  "version": 395,
   "published": "2026-12-20",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -8234,11 +8234,11 @@
           "load": [
             {
               "depth": 3,
-              "lanes": 5
+              "lanes": 2
             }
           ],
-          "load_measured_on": "meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K with its DFlash2 drafter, NVIDIA GeForce RTX 3090, built-in corpus, 2/4/8 parallel requests, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, ranking inside the noise at C 2, 2026-12-20T04:08:07Z",
-          "revision": "5ada83370629"
+          "load_measured_on": "meta-models/Muse-Glimmer-1.5-30B-GGUF INT4-Q4_K with its DFlash2 drafter, NVIDIA GeForce RTX 3090, built-in corpus, 2/4/8 parallel requests, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:3 C4:none C8:3, ranking inside the noise at C 2,4, 2026-12-20T08:44:54Z",
+          "revision": "ca49b393e76d"
         },
         {
           "applies_to": [
