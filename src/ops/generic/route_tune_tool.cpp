@@ -133,6 +133,9 @@ namespace {
 // 02.12). A wider call keeps the one flushed call.
 constexpr std::int32_t kCopiesMaxTokens = 32;
 static_assert(kCopiesMaxTokens == ninferno::ops::route_analyzer::kMaxTokens);
+// A fit race times every speed-profile width as the round runs it, layer after layer over the
+// weight copies: up to eight sequences of fifteen drafts and their verified token.
+constexpr std::int32_t kFitRaceMaxTokens = 128;
 
 using namespace ninferno;
 namespace generic = ninferno::ops::detail::generic;
@@ -236,7 +239,8 @@ int route_tune_main(int argc, char** argv) {
         const bool measure_only =
             opt.count("--measure-only") ||
             (argc % 2 == 0 && std::string(argv[argc - 1]) == "--measure-only");
-        const bool fit_races = opt.count("--fit-races") != 0;
+        const bool fit_races                 = opt.count("--fit-races") != 0;
+        const std::int32_t copies_max_tokens = fit_races ? kFitRaceMaxTokens : kCopiesMaxTokens;
         if (fit_races && (!measure_only || opt.at("--fit-races") != "1" || !opt.count("--graph") ||
                           opt.at("--graph") != "1")) {
             throw std::invalid_argument("--fit-races 1 requires --measure-only and --graph 1");
@@ -292,8 +296,8 @@ int route_tune_main(int argc, char** argv) {
             ops::detail::generic::load_shortlist(opt["--route-dir"]);
         std::cerr << "route-tune: --route-policy " << route_policy_name(policy) << ", tables "
                   << ops::route_table_dir() << '\n';
-        const int samples       = opt.count("--samples") ? std::stoi(opt["--samples"]) : 15;
-        const int chunk         = opt.count("--prefill-chunk") ? std::stoi(opt["--prefill-chunk"]) : 1024;
+        const int samples = opt.count("--samples") ? std::stoi(opt["--samples"]) : 15;
+        const int chunk   = opt.count("--prefill-chunk") ? std::stoi(opt["--prefill-chunk"]) : 1024;
         const bool prefill_only = opt.count("--prefill-only") && opt["--prefill-only"] == "1";
         const bool decode_only =
             measure_only || (opt.count("--decode-only") && opt["--decode-only"] == "1");
@@ -302,11 +306,11 @@ int route_tune_main(int argc, char** argv) {
         if (prefill_only && decode_only) {
             throw std::invalid_argument("--prefill-only 1 and --decode-only 1 exclude each other");
         }
-        const bool rotate       = !(opt.count("--rotate") && opt["--rotate"] == "0");
+        const bool rotate = !(opt.count("--rotate") && opt["--rotate"] == "0");
         if (opt.count("--group-sums-plane") && opt["--group-sums-plane"] == "1") {
             generic::set_group_sums_plane_enabled(true);
         }
-        const auto& device      = device_class();
+        const auto& device = device_class();
         // On Volta run_route may replace an admitted RMMA schedule with an HMMA
         // or GEMV after resolution. That time cannot be attributed to the plan.
         if (measure_only && !device.features.mma_tensor)
@@ -408,7 +412,7 @@ int route_tune_main(int argc, char** argv) {
             generic::set_dense_tune(ninferno::TuneMode::Off, {});
             generic::enable_dense_tune(true);
         }
-        const int select_reps = opt.count("--select-reps") ? std::stoi(opt["--select-reps"]) : 0;
+        const int select_reps    = opt.count("--select-reps") ? std::stoi(opt["--select-reps"]) : 0;
         const bool a8_candidates = opt.count("--a8-candidates") && opt["--a8-candidates"] == "1";
 
         std::vector<Problem> problems;
@@ -453,7 +457,7 @@ int route_tune_main(int argc, char** argv) {
                     std::string name, extra;
                     if (!(fields >> t >> name) || (fields >> extra) ||
                         (comp != "a16" && comp != "a8") || n <= 0 || k <= 0 || n > (1 << 24) ||
-                        k > (1 << 24) || t <= 0 || t > kCopiesMaxTokens)
+                        k > (1 << 24) || t <= 0 || t > copies_max_tokens)
                         throw std::invalid_argument("invalid measurement: " + line);
                     // Bound the signed launch units used by the MMQ width picker, just
                     // as analyze_execution does before constructing a projection.
@@ -475,9 +479,8 @@ int route_tune_main(int argc, char** argv) {
             if (measure_only && (in.bad() || problems.empty()))
                 throw std::invalid_argument("empty or unreadable measurement plan");
         }
-        std::cerr << "device " << device.name << " class " << device.id() << " (table key "
-                  << key << "), "
-                  << problems.size() << " problems\n";
+        std::cerr << "device " << device.name << " class " << device.id() << " (table key " << key
+                  << "), " << problems.size() << " problems\n";
 
         // --describe 1 (#298): no sweep. For every problem and point (--points, else the decode and
         // wide band points) the route the production path runs and what describes it, one line
@@ -554,14 +557,14 @@ int route_tune_main(int argc, char** argv) {
         const bool times_small_t =
             !prefill_only && (custom_points.empty() ||
                               std::any_of(custom_points.begin(), custom_points.end(),
-                                          [](std::int32_t t) { return t <= kCopiesMaxTokens; }));
+                                          [&](std::int32_t t) { return t <= copies_max_tokens; }));
         std::vector<generic::RouteEntry> entries;
 
         for (const Problem& p : problems) {
-            const bool swiglu     = p.epilogue == generic::Epilogue::SwiGlu;
+            const bool swiglu       = p.epilogue == generic::Epilogue::SwiGlu;
             const std::int32_t rows = swiglu ? 2 * p.n : p.n;
             if (measure_only) preflight(p, rows, t_max);
-            RandomWeight w        = random_weight(p.qtype, rows, p.k, 7U + p.n + p.k);
+            RandomWeight w = random_weight(p.qtype, rows, p.k, 7U + p.n + p.k);
             // A decode or verify sample is one call on each of `copies` weights in turn, between
             // one event pair, as consecutive decode layers read theirs: up to 64 copies spanning
             // 2x L2 and 128 MiB, so a sample holds many calls (a single call of a few microseconds
@@ -661,8 +664,8 @@ int route_tune_main(int argc, char** argv) {
                 return !generic::route_admits(r, w.weight, policy);
             });
             // ggml's matrix kernel where the default policy runs it (the table keys the call a16).
-            const bool mmq = p.compute == generic::ComputeClass::A16 &&
-                             generic::ggml_mmq_format(p.qtype);
+            const bool mmq =
+                p.compute == generic::ComputeClass::A16 && generic::ggml_mmq_format(p.qtype);
 
             // The (route, T) pairs --routes-out holds: a route re-timed at a width under the
             // prefill profile (the prefill bands from 32 tokens) keeps the speed profile's row, as
@@ -694,7 +697,7 @@ int route_tune_main(int argc, char** argv) {
                 // long against both and keeps the one flushed call, and so does every prefill
                 // timing (the prefill route and its bands, T 32 included), whatever else the run
                 // times.
-                const bool over_copies = t <= kCopiesMaxTokens && !ops::prefill_routes_active();
+                const bool over_copies = t <= copies_max_tokens && !ops::prefill_routes_active();
                 // The GPU waits while the host enqueues the sample (20 us a call), so a sample of
                 // short calls times the kernels and not the host's launch rate. Launch overlap
                 // between the calls is the stream's front end only: the tuner sets no PDL joins.
@@ -713,7 +716,7 @@ int route_tune_main(int argc, char** argv) {
                 const bool graphed = graph && over_copies && !spare.empty();
                 if (fit_races && !graphed && !timer.flushes())
                     throw std::invalid_argument("--fit-races requires graph or L2-flushed timing");
-                double us_sum      = 0.0;
+                double us_sum = 0.0;
                 if (graphed) {
                     // One eager pass first: a route's lazy setup (its workspace, a table read)
                     // must not happen inside the capture.
@@ -772,10 +775,10 @@ int route_tune_main(int argc, char** argv) {
                         routes_csv.precision(digits);
                     }
                     routes_csv << ',';
-                    const auto res = r.family == generic::Family::RegisterMma
-                                         ? generic::rmma_resources(r.schedule, w.weight,
-                                                                   p.epilogue, t)
-                                         : std::nullopt;
+                    const auto res =
+                        r.family == generic::Family::RegisterMma
+                            ? generic::rmma_resources(r.schedule, w.weight, p.epilogue, t)
+                            : std::nullopt;
                     if (res) {
                         routes_csv << res->registers << ',' << res->local_bytes;
                     } else {
@@ -862,7 +865,8 @@ int route_tune_main(int argc, char** argv) {
                 continue;
             }
 
-            generic::RouteEntry entry{p.qtype, p.compute, p.epilogue, p.n, p.k, {}, std::nullopt, {}, false};
+            generic::RouteEntry entry{p.qtype, p.compute,    p.epilogue, p.n,  p.k,
+                                      {},      std::nullopt, {},         false};
             std::vector<std::int32_t> points;
             if (!prefill_only) points = custom_points;
             if (!prefill_only && points.empty()) {
@@ -955,13 +959,13 @@ int route_tune_main(int argc, char** argv) {
                         int sink      = 0;
                         const auto t0 = std::chrono::steady_clock::now();
                         for (int i = 0; i < select_reps; ++i) {
-                            sink += generic::select_route(gp, w.weight, t,
-                                                          ops::prefill_routes_active())
-                                        .schedule;
+                            sink +=
+                                generic::select_route(gp, w.weight, t, ops::prefill_routes_active())
+                                    .schedule;
                         }
                         const auto t1 = std::chrono::steady_clock::now();
-                        select_ns     = std::chrono::duration<double, std::nano>(t1 - t0).count() /
-                                    select_reps;
+                        select_ns =
+                            std::chrono::duration<double, std::nano>(t1 - t0).count() / select_reps;
                         if (sink == -1) std::fputc(' ', stderr); // keeps the loop
                     }
                     const generic::CallLayout layout{.x_aligned16    = true,
@@ -1055,12 +1059,13 @@ int route_tune_main(int argc, char** argv) {
             }
             const ops::ScopedPrefillRoutes prefill_profile(true);
             const generic::Ask prefill_ask = generic::ask_below_profiles(17, true);
-            double best_total = 1e30;
+            double best_total              = 1e30;
             for (const auto r : routes) {
                 if (!generic::profile_admits(r, prefill_ask) || !tabled(r)) continue;
                 double total = 0;
                 for (const auto t : prefill_points) total += time_route(r, t);
-                std::printf("  prefill candidate %s %.2f us\n", generic::route_name(r).c_str(), total);
+                std::printf("  prefill candidate %s %.2f us\n", generic::route_name(r).c_str(),
+                            total);
                 if (total < best_total) {
                     best_total    = total;
                     entry.prefill = r;
