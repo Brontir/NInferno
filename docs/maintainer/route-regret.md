@@ -91,14 +91,13 @@ identity of the races it was given, never the one of the build that exports the 
 Race the changed kernels again before a release. The guard checks embedded facts and probe
 output. Verification of locally compiled CUDA kernels is a separate check.
 
-The score combines a pairwise tree ranker with an analytical prior for long grids. The features
-encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
+The score is the sum of a pairwise tree ranker, the same sum the fitter validates and reads
+its margin from. The features encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
 cache pressure, bandwidth per SM clock and cost relative to one reference tile.
 For register MMA a cluster of CTAs shares the output tile. Count the CTAs in
 the launch grid, split the K work per CTA and expose both full-cluster waves
 and a reduction-work proxy. The same scoring path handles one CTA.
-The prior fades in from 16 to 48 logical 16-row tiles per SM. A missing analytical price remains
-distinguishable from a zero cost. The score is evaluated only after policy, build, width,
+A missing analytical price remains distinguishable from a zero cost. The score is evaluated only after policy, build, width,
 layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
 and clears the cache on a device change.
 

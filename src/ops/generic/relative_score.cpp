@@ -324,12 +324,9 @@ std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int 
         }
         sum += kNodes[i].value;
     }
-    // On long grids nearly all SMs can hide latency. Preserve the bandwidth
-    // model's ordering as a soft prior there. Fade it out on underfilled grids.
-    const float saturation = std::clamp(((*x)[8] - 16.0f) / 32.0f, 0.0f, 1.0f);
-    const float ratio      = (*x)[46];
-    const float prior      = ratio > 0 ? std::log(ratio) : 0.2f;
-    return sum + 10.0f * saturation * prior;
+    // The trees alone: the fit's validation and its margin score exactly this sum, and the
+    // races hold the long grids an analytical prior once stood in for.
+    return sum;
 }
 
 } // namespace ninferno::ops::detail::generic
