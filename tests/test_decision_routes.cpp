@@ -31,6 +31,9 @@ using namespace ninferno;
 namespace generic = ops::detail::generic;
 namespace rt      = ninferno::runtime;
 using ops::LinearPolicy;
+// The lines of the evidence walk are the subject here: the ranking of the release's policy
+// (tests/test_relative_selector.py) answers some of these calls on a board it has races for.
+constexpr RoutePolicy kWalk = RoutePolicy::Evidence;
 
 int failures = 0;
 void check(bool ok, const std::string& what) {
@@ -87,7 +90,7 @@ int main() {
     board.memory_bus_bits  = 384;
     board.facts            = machine_facts_of(board);
     for (const DeviceClass& d : {board, device_class()}) {
-        const auto lines = rt::routes_of(d, list, chunk, false);
+        const auto lines = rt::routes_of(d, list, chunk, false, kWalk);
         check(lines.size() == list.size() + 1 && lines.at(rt::kDecisionRouteCount) == "4",
               "one line per problem and the count");
         // Each line is the selector's answer at every width.
@@ -131,9 +134,9 @@ int main() {
         // The problems' order is not an input.
         auto reversed = list;
         std::reverse(reversed.begin(), reversed.end());
-        check(rt::routes_of(d, reversed, chunk, false) == lines, "the problems' order changes nothing");
+        check(rt::routes_of(d, reversed, chunk, false, kWalk) == lines, "the problems' order changes nothing");
         // An exact start's lines are its invariant routes, and say so.
-        const auto exact = rt::routes_of(d, list, chunk, true);
+        const auto exact = rt::routes_of(d, list, chunk, true, kWalk);
         check(rt::replay_routes(d, exact, RoutePolicy::Evidence) == exact,
               "the invariant lines replay to themselves");
         for (const auto& s : list) {
@@ -153,17 +156,17 @@ int main() {
                   found->first + " T=1 under the invariant profile: " + found->second);
         }
     }
-    check(rt::routes_of(device_class(), {}, chunk, false).at(rt::kDecisionRouteCount).starts_with("0 ("),
+    check(rt::routes_of(device_class(), {}, chunk, false, kWalk).at(rt::kDecisionRouteCount).starts_with("0 ("),
           "no problem: the count line says the warm-up did not run");
     std::cout << "lines on the device:\n";
-    for (const auto& [key, value] : rt::routes_of(device_class(), list, chunk, false)) {
+    for (const auto& [key, value] : rt::routes_of(device_class(), list, chunk, false, kWalk)) {
         std::cout << "  " << key << " = " << value << '\n';
     }
 
     // An explicit table (it stands alone: the lookup's other tables go) that moves the Q8 slice's
     // decode route moves its line: the replay of the recorded lines names it, and gives the lines
     // a start under that table writes; the manifest moves while the fingerprint does not.
-    const auto before = rt::routes_of(device_class(), list, chunk, false);
+    const auto before = rt::routes_of(device_class(), list, chunk, false, kWalk);
     const auto q8_key = before.rbegin()->first; // "q8 ..." sorts last
     const auto dir    = std::filesystem::temp_directory_path() / "ninferno_decision_routes";
     std::filesystem::create_directories(dir);
@@ -197,7 +200,7 @@ int main() {
                         << moved << R"("]]}]})";
     (void)ops::load_route_table(path.string());
     const auto after = rt::replay_routes(device_class(), before, RoutePolicy::Evidence);
-    const auto fresh = rt::routes_of(device_class(), list, chunk, false);
+    const auto fresh = rt::routes_of(device_class(), list, chunk, false, kWalk);
     ops::clear_route_table();
     // Without tensor mma.sync (Volta) the HMMA route takes Q8's decode widths before a table.
     if (device_class().features.mma_tensor && table_answers) {
@@ -235,14 +238,14 @@ int main() {
             problem(QType::GGML_IQ4_XS, LinearPolicy::A16Only, generic::Epilogue::Store, 2, 256, 2);
         view.planes = {0, 4, 4};
         const std::vector<generic::SeenProblem> one{view};
-        const auto lines           = rt::routes_of(device_class(), one, chunk, false);
+        const auto lines           = rt::routes_of(device_class(), one, chunk, false, kWalk);
         const auto found           = std::find_if(lines.begin(), lines.end(), [](const auto& kv) {
             return kv.first != rt::kDecisionRouteCount;
         });
         generic::SeenProblem whole = view;
         whole.planes               = {};
         const std::vector<generic::SeenProblem> aligned{whole};
-        const auto whole_lines = rt::routes_of(device_class(), aligned, chunk, false);
+        const auto whole_lines = rt::routes_of(device_class(), aligned, chunk, false, kWalk);
         const auto whole_found =
             std::find_if(whole_lines.begin(), whole_lines.end(),
                          [](const auto& kv) { return kv.first != rt::kDecisionRouteCount; });

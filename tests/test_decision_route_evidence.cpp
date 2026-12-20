@@ -34,6 +34,9 @@ using namespace ninferno;
 namespace generic = ops::detail::generic;
 namespace rt      = ninferno::runtime;
 using ops::LinearPolicy;
+// The lines of the evidence walk are the subject here: the ranking of the release's policy
+// (tests/test_relative_selector.py) answers some of these calls on a board it has races for.
+constexpr RoutePolicy kWalk = RoutePolicy::Evidence;
 
 int failures = 0;
 
@@ -144,8 +147,8 @@ int main() {
         ++boards;
         const DeviceClass d = generic::board_device_class(*fb);
         for (const bool invariant : {false, true}) {
-            const auto routes    = rt::routes_of(d, list, chunk, invariant);
-            const auto evidence  = rt::route_evidence_of(d, list, chunk, invariant);
+            const auto routes    = rt::routes_of(d, list, chunk, invariant, kWalk);
+            const auto evidence  = rt::route_evidence_of(d, list, chunk, invariant, kWalk);
             const std::string at = std::string(name) + (invariant ? " invariant" : "");
             check(routes.size() == evidence.size() && routes.size() == list.size() + 1,
                   at + ": one evidence line per route line and the count");
@@ -273,7 +276,7 @@ int main() {
                   at + ": an edited evidence section replays to the selector's lines");
             auto reversed = list;
             std::reverse(reversed.begin(), reversed.end());
-            check(rt::route_evidence_of(d, reversed, chunk, invariant) == evidence,
+            check(rt::route_evidence_of(d, reversed, chunk, invariant, kWalk) == evidence,
                   at + ": the problems' order changes nothing");
             // The routes section the replay reads is the one before this section existed: its text
             // carries no evidence field.
@@ -355,10 +358,10 @@ int main() {
     rt::DecisionInputs without;
     without.plan["route_breakpoints"] = "17";
     without.facts["sms"]              = "170";
-    without.routes                    = rt::routes_of(d, list, chunk, false);
+    without.routes                    = rt::routes_of(d, list, chunk, false, kWalk);
     without.observed["rung_selected"] = "0";
     rt::DecisionInputs with           = without;
-    with.route_evidence               = rt::route_evidence_of(d, list, chunk, false);
+    with.route_evidence               = rt::route_evidence_of(d, list, chunk, false, kWalk);
     const auto a = rt::decision_fingerprint(without), b = rt::decision_fingerprint(with);
     check(a.value == b.value && a.manifest == b.manifest && a.canonical == b.canonical &&
               a.routes == b.routes && a.observed == b.observed,

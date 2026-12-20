@@ -464,7 +464,7 @@ struct MaintainerOptions {
     // (deprecated) is that walk alone: it demotes the route-table entries measured on another
     // board below the cost model; Legacy keeps them, for an A/B. Shortlist reads exact,
     // premeasured picks under the selected route directory.
-    RoutePolicy route_policy = RoutePolicy::Relative;
+    RoutePolicy route_policy = kReleaseRoutePolicy;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;

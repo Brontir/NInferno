@@ -49,6 +49,8 @@ enum class MoePath : std::uint8_t { Auto, Fused, Generic };
 // the selection before F2 and an A/B arm now: the first authority that answers decides, whatever
 // its evidence. Shortlist uses explicit lab picks and falls back to the evidence walk.
 enum class RoutePolicy : std::uint8_t { Legacy, Evidence, Relative, Shortlist };
+// The policy of a start that names none, and of a process before any start sets one.
+inline constexpr RoutePolicy kReleaseRoutePolicy = RoutePolicy::Relative;
 
 // How artifact payloads (the weights) are read at load (--artifact-io): Auto reads local disks with
 // O_DIRECT (a 20+ GB payload kept out of the page cache) and network, FUSE and host-shared file

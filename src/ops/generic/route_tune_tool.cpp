@@ -71,12 +71,11 @@
 // --group-sums-plane 1 turns on the min-term formats' group-sums plane (#619), off by default since
 // its A/B (#709, docs/maintainer/kernel-proposals.md entry A): a lab switch for the plane's next
 // A/B, which then times the plane where the prefill profile reads it.
-// --route-policy evidence selects as the engine's --route-policy evidence does (#614 F1,
-// route_authorities.h): a route-table entry measured on another board (borrowed, transferred)
-// yields to the ranker. It moves what --selected-out and --describe report as the production pick
-// (the evidence columns then name the authority that answered under it), never what is timed or
-// written to the table: the two arms of an A/B are one sweep each, evidence (the default since
-// #614 F2) and legacy. --route-dir DIR selects with the default lookup in DIR instead of the
+// --route-policy POLICY selects as the engine's --route-policy does (route_authorities.h); the
+// default is the release's (kReleaseRoutePolicy). It moves what --selected-out and --describe
+// report as the production pick (the evidence columns then name the authority that answered
+// under it), never what is timed or written to the table: the two arms of an A/B are one sweep
+// each. --route-dir DIR selects with the default lookup in DIR instead of the
 // shipped routes/ (the engine's --route-dir): a copy of routes/ without the board's own table runs
 // the board as a card the tables do not hold, its nearest table another board's. Both settings are
 // in every row's run id ("-policy.legacy" off the default, "-routedir.<name>"), so a CSV says which
@@ -278,18 +277,18 @@ int route_tune_main(int argc, char** argv) {
         }
 
         // The arm's policy and table directory, for this run alone (the process's are back to
-        // the release's, evidence, and the shipped tables on return).
+        // the release's and the shipped tables on return).
         struct PolicyReset {
             ~PolicyReset() {
                 ops::detail::generic::clear_shortlist();
-                ops::set_route_policy(RoutePolicy::Evidence);
+                ops::set_route_policy(kReleaseRoutePolicy);
                 ops::set_route_table_dir({});
             }
         } policy_reset;
 
         const RoutePolicy policy = opt.count("--route-policy")
                                        ? parse_route_policy(opt["--route-policy"])
-                                       : RoutePolicy::Evidence;
+                                       : kReleaseRoutePolicy;
         ops::set_route_policy(policy);
         if (opt.count("--route-dir")) ops::set_route_table_dir(opt["--route-dir"]);
         if (policy == RoutePolicy::Shortlist)
@@ -344,16 +343,16 @@ int route_tune_main(int argc, char** argv) {
         // Every row names the run that wrote it and the board it ran on, so a collector pairs a
         // pass's --routes-out with its own --selected-out and never mixes boards (#518). An A/B
         // arm's settings are in it too (#614 F1), so its rows say which arm they are:
-        // "-policy.legacy" under --route-policy legacy (before #614 F2, when legacy was the
-        // default,
-        // "-policy.evidence" under evidence), "-routedir.<name>" under --route-dir
+        // "-policy.<name>" under a --route-policy other than the release's (so rows of an
+        // older build may read "-policy.evidence" or none for the same walk),
+        // "-routedir.<name>" under --route-dir
         // (the directory's last component, characters outside [A-Za-z0-9._] as '_').
         const std::string run_id = [&] {
             std::random_device entropy;
             char hex[17];
             std::snprintf(hex, sizeof(hex), "%08x%08x", entropy(), entropy());
             std::string arm;
-            if (policy != RoutePolicy::Evidence)
+            if (policy != kReleaseRoutePolicy)
                 arm += std::string("-policy.") + route_policy_name(policy);
             if (opt.count("--route-dir")) {
                 std::string name = std::filesystem::path(opt["--route-dir"]).filename().string();
