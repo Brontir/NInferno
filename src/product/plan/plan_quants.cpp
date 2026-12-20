@@ -557,6 +557,21 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
         std::uint64_t bytes = 0;
         if (!d.gguf.empty()) {
             bytes = gguf_drafter_bytes(d, listing);
+            // A drafter file in another repository than the target's (Meta's GGUF DFlash2
+            // drafter of an unsloth Muse Glimmer 1.5): its own repository's listing prices it.
+            // Unpriced, the plan fitted a 1.8 GB drafter in nothing and the 16 GB start gave
+            // its context to it (110,208 planned, 8,192 served).
+            if (bytes == 0 && fetch != nullptr && !d.repo.empty()) {
+                try {
+                    const std::string spec = d.repo + (d.revision.empty() ? "" : "@" + d.revision);
+                    for (const auto& q : convert::list_quants(spec, *fetch).quants) {
+                        if (q.drafter &&
+                            ascii_lower(q.quant).find(ascii_lower(d.gguf)) != std::string::npos) {
+                            bytes = std::max(bytes, q.bytes);
+                        }
+                    }
+                } catch (const std::exception&) {}
+            }
             if (fetch != nullptr) { bytes = gguf_restricted_bytes(d, bytes, *fetch); }
         } else if (!d.repo.empty() && fetch != nullptr) {
             const std::string spec = d.repo + (d.revision.empty() ? "" : "@" + d.revision);

@@ -1076,9 +1076,12 @@ void check_named_drafter_config(const DrafterTarget& target, const Json& config,
             if (kind == "dflash" && target.engine == "dense") {
                 d.decl.recipe = "dflash_published";
             }
-            // A DFlash2 drafter of a dense target (Muse Glimmer 1.5's, #1617), published in BF16
-            // only: NInferno's own Q8, its convolution and selector projections BF16.
-            if (kind == "dflash2" && target.engine == "dense") { d.decl.recipe = "dflash_q8"; }
+            // A DFlash2 drafter of a dense target (Muse Glimmer 1.5's, #1617): a GGUF file as
+            // published (its K-quants kept); a BF16 checkpoint by NInferno's own Q8, its
+            // convolution and selector projections BF16.
+            if (kind == "dflash2" && target.engine == "dense") {
+                d.decl.recipe = d.decl.gguf.empty() ? "dflash_q8" : "dflash_published";
+            }
         }
         d.checks.push_back(std::string("note named drafter: ") +
                            (d.decl.component.empty()
@@ -1656,10 +1659,23 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
     // this start gives that name again: a plan made again (another drafter's retry, a registry
     // update) is made without the flag and would drop it, or put the registry's drafter of that
     // name in its place.
+    // "drafting": an earlier start attached a drafter of this artifact. Kept through a plan that
+    // fails (a refresh's download or conversion), so a later default start retries it (#1622:
+    // a GGUF is otherwise not drafted by default once its manifest holds no attached drafter).
+    const auto drafting_status = [](const Json& d) {
+        const auto status = d.value("status", std::string());
+        return status == "embedded" || status == "converted" || status == "cached" ||
+               status == "attached";
+    };
+    bool drafting =
+        std::any_of(manifest["drafters"].begin(), manifest["drafters"].end(), drafting_status);
     try {
         if (fs::exists(path)) {
-            const auto before = Json::parse(read_file(path));
-            auto& drafters    = manifest["drafters"];
+            const auto before   = Json::parse(read_file(path));
+            const auto old_list = before.value("drafters", Json::array());
+            drafting            = drafting || before.value("drafting", false) ||
+                       std::any_of(old_list.begin(), old_list.end(), drafting_status);
+            auto& drafters = manifest["drafters"];
             for (const auto& old : before.value("drafters", Json::array())) {
                 const auto name = old.value("name", std::string());
                 if (old.value("status", std::string()) != "attached" || name.empty() ||
@@ -1678,6 +1694,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             }
         }
     } catch (const std::exception&) {} // an unreadable earlier manifest holds nothing to keep
+    if (drafting) { manifest["drafting"] = true; }
     write_file_atomic(path, manifest.dump(1) + '\n');
     log_line(options.log, "speculation manifest " + path.string());
     return plan;
@@ -1849,6 +1866,7 @@ ManifestState read_manifest_state(const fs::path& artifact) {
     try {
         const auto manifest    = Json::parse(read_file(path));
         state.bundle_planned   = manifest.value("matched_by", std::string()) == "declaration";
+        state.attached         = manifest.value("drafting", false);
         state.registry_current = manifest.value("registry_sha256", std::string()) ==
                                  spec::Registry::builtin().source_sha256();
         const auto target = manifest.value("target", Json::object());
@@ -1858,6 +1876,8 @@ ManifestState read_manifest_state(const fs::path& artifact) {
         }
         for (const auto& d : manifest.at("drafters")) {
             const auto status = d.value("status", std::string());
+            state.attached    = state.attached || status == "embedded" || status == "converted" ||
+                             status == "cached" || status == "attached";
             // A file the user gave (--drafter-artifact) is not planned again: a plan made without
             // that flag would drop the entry, which the refresh takes back once its file passes.
             if (status != "attached" && changed_since_attach(d, true)) { state.changed = true; }

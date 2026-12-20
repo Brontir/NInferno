@@ -1144,8 +1144,8 @@ int test_registry_and_corpus() {
                           version(R"({"schema": 1, "version": 7, "models": []})") == 7,
                       "a registry without a version reads as 0");
     // Muse Glimmer 1.5 (#1617): the 1.0 shape and vocabulary, its own entry by repository, its
-    // DFlash2 drafter as a separate artifact of NInferno's Q8, and the RTX 5090 tune's choice of
-    // it (dflash2:7, x2.99 over plain on the built-in corpus; 1.0's DFlash accepted 0 of 112).
+    // DFlash2 drafter the GGUF file Meta publishes beside the model (1.75 GB, converted as
+    // published; #1627), and the RTX 5090 tune's choice of it (1.0's DFlash accepted 0 of 112).
     {
         const auto* glimmer15 = registry.by_repo("meta-models/Muse-Glimmer-1.5-30B-GGUF");
         failures +=
@@ -1153,7 +1153,8 @@ int test_registry_and_corpus() {
                       registry.by_repo("unsloth/Muse-Glimmer-1.5-30B-GGUF") == glimmer15 &&
                       registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF") != glimmer15 &&
                       glimmer15->drafters.size() == 1 && glimmer15->drafters[0].kind == "dflash2" &&
-                      glimmer15->drafters[0].recipe == "dflash_q8" &&
+                      glimmer15->drafters[0].recipe == "dflash_published" &&
+                      glimmer15->drafters[0].gguf == "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K" &&
                       registry.supported("dflash2", "dense"),
                   "Muse Glimmer 1.5 has its own entry, with its DFlash2 drafter");
         const GpuKey rtx5090{{"gb202:170sm", "gb202", "sm120", "*"}, 32ULL << 30};

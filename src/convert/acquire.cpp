@@ -447,7 +447,17 @@ bool drafters_enabled(Drafters mode, bool gguf) {
 
 DrafterAction decide_drafters(Drafters mode, bool gguf, bool download_present,
                               const ManifestState& manifest, bool components_given) {
-    using Kind            = DrafterActionKind;
+    using Kind = DrafterActionKind;
+    // A GGUF's drafters an earlier start attached, planned from another drafter registry: planned
+    // and attached again under the default too, as the automatic choice would. Else the cached
+    // manifest keeps serving a drafter the registry no longer names (#1622: Muse Glimmer 1.5 kept
+    // 1.0's DFlash, then its own Q8 drafter after the registry named Meta's GGUF one, #1627).
+    // A refresh that failed (a download, a conversion) is retried the same way: the manifest keeps
+    // "drafting" through the failure.
+    if (mode == Drafters::Default && gguf && manifest.parsed && manifest.attached &&
+        (!manifest.registry_current || manifest.failed) && !manifest.bundle_planned) {
+        mode = Drafters::Attach;
+    }
     const bool incomplete = drafters_incomplete(manifest);
     if (!download_present) {
         // A plan the checkpoint's own declaration made cannot be made again without that
