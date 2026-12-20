@@ -162,9 +162,9 @@ def eligible(key, name, *, comparison=False):
     """Reject impossible bands early. The tuner checks the actual build and layout."""
     _, policy, _, _, _, t = key
     family = name.split('.')[0]
-    if policy == 'a16' and family in ('r8', 'w4a8', 'w4a8ws', 'ggml_vec', 'ggml_mmq'):
+    if policy == 'a16' and family in ('r8', 'w4a8', 'w4a8ws', 'i8', 'ggml_vec', 'ggml_mmq'):
         return False
-    if family in ('staged', 'tiled', 'nvfp4t', 'w4a8', 'w4a8ws'):
+    if family in ('staged', 'tiled', 'nvfp4t', 'w4a8', 'w4a8ws', 'w4a4', 'i8'):
         return t >= 17
     if family == 'r8':
         return t <= 8

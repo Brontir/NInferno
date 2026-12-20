@@ -176,6 +176,9 @@ ra::ExecutionQuery projection(const Json& row) {
     const auto fmt = row.at("format").get<std::string>();
     auto type      = ra::format_of_name(fmt);
     if (!type) type = find_format(fmt);
+    // The route spelling of a format the cost law has no row for (u4zp, fp8b128): the name
+    // the route tables, the tuner and the fit's scope use.
+    if (!type) type = find_route(fmt);
     if (!type) throw std::invalid_argument("unknown format");
     ra::ExecutionQuery q;
     auto& c = q.call;
