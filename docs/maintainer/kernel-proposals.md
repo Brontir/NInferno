@@ -1930,3 +1930,35 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     change);
   - a union kernel only if the gathers come to dominate. On 30k-121k prompts the union of 16
     neighbouring columns' sets is 4.1-4.8 x 2048 keys.
+
+### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
+- **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
+  - The drafter's head writes one BF16 logit column per draft position: V = 202048 rows, k = 7-15
+    columns at batch 1.
+  - The candidate selector needs each column's 16 best rows, descending, with ties going to the
+    lower row.
+  - Qwen's DFlash2 takes them from its fused sampler; the dense family had no op for it.
+  - The gap map has no row for it: the op is new.
+- **Law.** One 256-thread block per column. Each thread keeps a sorted top 16 of its strided rows,
+  then the block takes its best 16 times.
+  - The scan issues V / 256 = 790 scalar 2-byte loads per thread.
+  - The rejection branch depends on each load, so about one load per warp is in flight.
+  - The column was just written by the head GEMM and is in L2: 6 MB at k = 15.
+  - So the binding term is L2 latency × 790, not bytes. The 16 block-wide reductions cost
+    16 × 8 `__syncthreads` steps, under 10 µs.
+  - Columns run on separate SMs, so the time does not grow with k up to the SM count.
+- **Variant.** The kernel as built (PR #1625, 133199802). No variant yet.
+- **Prediction (frozen 2026-12-20, before any timing of the kernel).**
+  - RTX 5090, V = 202048, k = 15: **50-250 µs per call**. That is 790 × 0.25-0.5 µs of L2
+    latency at 1-2 loads in flight, plus the reductions.
+  - That is 0.3-1.3 % of a 19 ms DFlash2 K=7 round (219 tok/s at 4.2 tokens a round).
+  - If it measures over 0.5 % of the round, the next variant is a 16-byte vector load with four
+    rows per load in flight. Predicted from per-SM L2 bandwidth: about 404 KB per column at
+    50-100 GB/s, so 4-8 µs.
+- **Acceptance / refutation (frozen).**
+  - The kernel's time must fall inside the band; a time under 25 µs or over 500 µs refutes the law.
+  - Byte rule: exact. `ninferno_logits_top16_test` compares every column to a host sort with the
+    same tie rule: V 202048 at k 15, Qwen's padded head, and tables full of ties.
+- **A/B.** Not run; there is no other kernel to compare against. The measurement is ncu
+  `gpu__time_duration` of the test's 202048 × 15 call on the RTX 5090.
+- **Decision.** Open until that measurement.
