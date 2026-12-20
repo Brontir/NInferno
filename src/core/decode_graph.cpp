@@ -60,9 +60,11 @@ struct Recording {
 };
 
 void record_replay(std::uint64_t id) {
-    // The Linux lab reader uses the same monotonic clock. Launches are buffered, and handed to
-    // the OS once the buffer is a quarter second old: a process that dies keeps all but the
-    // launches of its last quarter second, at a cost of four writes a second.
+    // The Linux lab reader uses the same monotonic clock. Launches are buffered, and a launch
+    // hands the buffer to the OS once a quarter second has passed since the last hand-over, at
+    // a cost of at most four writes a second. A process that dies while launching keeps all
+    // but its last quarter second. Nothing writes between launches: the tail of a burst stays
+    // buffered until the next launch or a clean stop.
     constexpr std::chrono::milliseconds kFlushEvery{250};
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     static std::mutex lock;
