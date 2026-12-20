@@ -13,12 +13,14 @@ default is still `evidence`. The ranker reads canonical board facts and compiled
 It does no startup benchmarking, online learning, model-name lookup or network access.
 Use a build matching the GPU. The scope is not written in the selection code. The fitter
 stores it with the trees in `relative_model.inc`: one cell per build architecture and weight
-format with the widest width its races measured, and the widest width the engine serves.
-The selector scores no call outside those cells, so a new board generation, format or width
-enters with its races and a refit. The stored fit covers generic speed-profile decode and
-verification on SM 86, 89 and 120 with BF16, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K and IQ4_XS weights,
-measured to 32 tokens and served to 16 with verified reference facts, under the A16 or
-AllowA8 policy. A16 excludes kernels requiring quantized activations.
+format with the widest width its races measured. The selector scores no call outside those
+cells and serves every call inside them, so a new board generation, format or width enters
+with its races and a refit. The host tool reports a format's widest raced width as
+`fit_tokens`. The stored fit covers generic speed-profile decode and verification with
+verified reference facts, under the A16 or AllowA8 policy. A16 excludes kernels requiring
+quantized activations. Volta stays outside: without tensor `mma.sync` the launch replaces
+a register-MMA route with the HMMA or GEMV kernel, so a route name does not identify the
+kernel a race would time, and its fixed routes keep the selection.
 The speed profile can change reduction order and generated tokens. The invariant profile,
 prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
 existing path. Grouped experts and attention use their existing selectors.
@@ -39,7 +41,7 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build.
 layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
 the build's architecture), `stale`, `format`, `width` (past the format's widest race),
 `lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate) and
-`unserved` (ranked for diagnosis only: past the served width or on unverified facts).
+`unverified` (ranked for diagnosis only: the board's facts are not its reference row).
 A coverage report of a model is the tally of this field over its calls. `shortlist`
 contains ranked legal candidates with a parallel `relative_scores` array, lowest first.
 An active fit can still abstain on an individual call. Scores compare candidates of one
@@ -48,16 +50,20 @@ Explicit workspace constraints can demote the selection and filter the list. Whe
 registry and driver lack L2 capacity,
 `relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
 Memory planning never uses this estimate. For diagnostic queries the order is also
-available through the format's widest race and on extrapolated boards. Outside the serving scope the
-reported execution follows evidence even if the diagnostic list has entries.
+available on extrapolated boards, where the reported execution follows evidence even if the
+diagnostic list has entries.
 
-The fit identity combines the full build architecture label, selected dense projection
-CUDA sources, the dense sections of the kernel-facts snapshot embedded for that build,
-and a fixed set of native probes. The probes record admitted route names and the float32
-feature values presented to the trees. The trainer and CMake share the source manifest,
-using repository-relative paths and normalized line endings. Unrelated expert sections
-and the snapshot's aggregate source tag are outside the identity. Platform-specific
-snapshots can produce different identities for the same architecture.
+A fit has two identities for each build architecture. The kernel identity combines the
+architecture label, selected dense projection CUDA sources and the dense sections of the
+kernel-facts snapshot embedded for that build: it is what a timing belongs to, and races
+stay valid for as long as it does. The feature identity combines the architecture label
+and a fixed set of native probes, which record admitted route names and the float32
+feature values presented to the trees: it is what the trees belong to. A fit is active
+when both match the build, so a change of the inputs needs a refit on the stored races and
+no new measurement. The trainer and CMake share the source manifest, using
+repository-relative paths and normalized line endings. Unrelated expert sections and the
+snapshot's aggregate source tag are outside the identity. Platform-specific snapshots can
+produce different identities for the same architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
 An eligible architecture with no matching fit reports `stale`. An architecture outside
@@ -157,38 +163,55 @@ exporter whose architecture, source digest or projection identity differs from i
 It checks the source tree and archive again before writing. These comparisons depend on the
 recorded measurement provenance. Collect fresh timings when the measured kernels change.
 
-For new training data, run the matching analyzer and tuner on the measured GPU.
+The projections a fit is raced on are the [census](../../tools/bench/data/relative/census.jsonl):
+weight format, activation policy, epilogue, N and K, one line a shape. A shape recorded from
+a served model is raced at every width a decode or verify round takes, a shape that only
+spreads the geometry at fewer. To bring a model in, run it once with
+`NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes. Then write a board's calls
+and race them with the matching analyzer and tuner on that GPU.
 
 ```sh
+python3 tools/bench/relative_census.py add record.txt
+python3 tools/bench/relative_census.py calls --pci-id 0x2684 > calls.jsonl
 python3 tools/bench/route_race.py --fit-races --input calls.jsonl --output fit-run-01 \
   --analyzer build/tests/ninferno_route_analyzer_host \
   --tuner build/bench/ninferno_route_tune --samples 15
 ```
 
-This races the full native fit menu. It times a graph over rotated weights or a single
-L2-flushed call when one weight already fills the rotation budget. It rejects warm timings
-and changes of protocol between passes. It checks the identity reported by the measuring
-tuner against the analyzer and writes independent verification medians, protocol, sample
-and call counts, and identity to `fit-run-01/fit-races.jsonl.gz`. Each run covers one GPU.
-For a fit spanning multiple GPUs, combine their JSONL rows into one gzip archive with
-distinct queries and supply a matching feature exporter for each architecture.
+This races the full native fit menu to 128 tokens. It times a graph over rotated weights or
+a single L2-flushed call when one weight already fills the rotation budget. It rejects warm
+timings and changes of protocol between passes. Every route is timed in a forward and a
+reverse pass, a route whose passes disagree by more than 5 % once more, and one that still
+disagrees is listed as `unstable` in its row: it was raced, and the fitter leaves its time
+out. The run checks the identity reported by the measuring tuner against the analyzer and
+writes the medians, protocol, sample and call counts, and identity to
+`fit-run-01/fit-races.jsonl.gz`. Each run covers one GPU. A fit takes any number of
+archives with distinct queries and a matching feature exporter for each architecture.
 
-The [reproduction data](../../tools/bench/data/relative/README.md) include `train.jsonl.gz` whose SHA-256 is
-embedded in `src/ops/generic/relative_model.inc`. The file contains 10,176 groups from six
-development GPUs. Each JSON object has an integer `arch`, an execution `query` and a
-`times_us` object keyed by route. This historical archive predates per-row identities.
-`--replay-historical` requires its exact bytes and matches each exporter against the
-recorded reference identity for that architecture. For the byte comparison, use the
-Linux x86-64 Release host builds for 86, 89 and 120a with LightGBM 4.7.0 and NumPy.
+The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
+SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
+10,176 groups from six development GPUs, which predates per-row identities and is known by
+its bytes, and one archive a board under `races/`. Each JSON object has an integer `arch`,
+an execution `query` and a `times_us` object keyed by route. For the byte comparison, use
+Linux x86-64 Release host builds of each architecture with LightGBM 4.7.0 and NumPy, and
+name the archives in the order of the header.
 
 ```sh
-python3 tools/bench/fit_relative_selector.py --replay-historical \
+python3 tools/bench/fit_relative_selector.py \
   --races tools/bench/data/relative/train.jsonl.gz \
+  $(printf -- '--races %s ' tools/bench/data/relative/races/*.jsonl.gz) \
+  --host 75=build-75/tests/ninferno_route_analyzer_host \
   --host 86=build-86/tests/ninferno_route_analyzer_host \
   --host 89=build-89/tests/ninferno_route_analyzer_host \
   --host 120=build-120a/tests/ninferno_route_analyzer_host --out reproduced.inc
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
+
+The scope table of the result is the races' own: a format or width enters the fit by being
+raced, and `--max-tokens` leaves wider races out. Before a fit replaces the stored one, the
+same command with `--validate board` or `--validate shape` scores every race with a fit that
+never saw its board, or its projection shape at any width, and writes the summed-time regret
+by architecture and width band beside the regret of the evidence choice on the same races.
 
 Run `python3 tools/bench/check_relative_selector.py tools/bench/data/relative/holdout.jsonl.gz` for the frozen decisions,
 or supply the same three `--host` arguments to recompute the order. The held-out records add
