@@ -61,9 +61,11 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (model_type == "nemotron_h" || model_type == "nemochonk") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's
     // drafts (the drafter's own block may be narrower, gpt-oss's holds 8; the Engine refuses a
-    // deeper window). Both run DenseExecution's round, block width included.
+    // deeper window). Both run DenseExecution's round, block width included, and a DFlash2 drafter
+    // too (its convolutions and candidate selector: Muse Glimmer 1.5's, #1617).
     if (model_type == "dense_decoder" || model_type == "moe_decoder") {
-        return {.dflash_depth = kDFlashBlockColumns - 1, .dflash_block_width = true};
+        return {
+            .dflash_depth = kDFlashBlockColumns - 1, .dflash2 = true, .dflash_block_width = true};
     }
     return {};
 }

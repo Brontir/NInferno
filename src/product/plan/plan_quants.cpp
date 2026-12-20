@@ -482,8 +482,19 @@ bool restrict_published_head(const spec::DrafterDecl& d, PublishedDrafter& publi
 // A separate DFlash drafter keeps its feature projection [H, taps x H] in BF16 (convert.cpp
 // quantize_drafter); the rest takes the kind's quantization. Without its config its encoding and
 // the projection's size are unknown: the published size stands.
+// The quantization a separate drafter is converted to: its declared quant, else the one its
+// recipe names (dflash_q8: Q8 projections, a DFlash2 drafter of a dense target, #1617). Without
+// one the published BF16 bytes stand, which overprices a Q8 drafter about twice and made a 24 GB
+// start take a larger quantization without room for it (#1617).
+std::string declared_drafter_quant(const spec::DrafterDecl& d) {
+    if (!d.quant.empty()) { return d.quant; }
+    if (d.recipe == "dflash_q8") { return "q8"; }
+    return {};
+}
+
 std::uint64_t separate_drafter_bytes(const spec::DrafterDecl& d, std::string_view target_model_type,
-                                     const PublishedDrafter& published, bool dflash) {
+                                     const PublishedDrafter& published, bool dflash,
+                                     std::string_view declared_quant) {
     std::uint64_t kept = 0;
     if (dflash) {
         const nlohmann::json& config = *published.config;
@@ -495,7 +506,7 @@ std::uint64_t separate_drafter_bytes(const spec::DrafterDecl& d, std::string_vie
         const auto taps = fields.value("target_layer_ids", nlohmann::json::array()).size();
         kept            = std::min<std::uint64_t>(published.bytes, 2 * hidden * hidden * taps);
     }
-    return kept + convert::companion_drafter_bytes(target_model_type, d.kind, d.quant,
+    return kept + convert::companion_drafter_bytes(target_model_type, d.kind, declared_quant,
                                                    published.bytes - kept);
 }
 
@@ -565,8 +576,9 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                 if (out.proposal_planned && d.kind == "dflash") {
                     out.proposal_drafter_bytes = static_cast<double>(bytes);
                 }
-            } else if (!d.quant.empty() && published.config && !published.encoded) {
-                bytes = separate_drafter_bytes(d, target_model_type, published, dflash);
+            } else if (const std::string declared = declared_drafter_quant(d);
+                       !declared.empty() && published.config && !published.encoded) {
+                bytes = separate_drafter_bytes(d, target_model_type, published, dflash, declared);
             }
             if (!out.state && dflash && published.config) {
                 out.state = plan_drafter_state_of_config(*published.config, target_hidden);

@@ -11,11 +11,14 @@
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "ninferno/ops/argmax.h"
+#include "ninferno/ops/candidate_selector.h"
 #include "ninferno/ops/dense_fused.h"
+#include "ninferno/ops/dynamic_grouped_conv.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/kv_cache_append.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
+#include "ninferno/ops/logits_top16.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/prepare_masked_block.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
@@ -66,6 +69,39 @@ void project_add(WorkspaceArena& work, const Tensor& x, const Projection& p, Ten
 }
 
 // A split projection's slice, stored (the first tap) or added (the others).
+// DFlash2's dynamic convolution around a sublayer (ops/dynamic_grouped_conv.h): `prepared` takes
+// the normed residual mixed with its previous block position; the returned finish coefficients
+// [G, 2, block, batch] carry the convolution of the sublayer's output into the residual.
+Tensor conv_prepare(WorkspaceArena& work, const Tensor& residual, const Tensor& norm, float eps,
+                    const speculation::DFlashLayer::DynamicConv& conv, std::int32_t block,
+                    std::int32_t batch, Tensor& prepared, cudaStream_t stream) {
+    const std::int32_t h      = residual.ne[0];
+    const std::int32_t groups = h / 16; // conv_group_size 16 (check_drafter)
+    Tensor delta              = work.alloc(DType::BF16, {groups, 2, block, batch});
+    Tensor out                = prepared.view({h, block, batch});
+    auto scope                = work.scope();
+    WorkspaceArena scratch(
+        work.alloc_bytes(ops::rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
+            conv.kernel_projection.weight.qtype, block, block, batch, batch, h)));
+    ops::rmsnorm_dynamic_grouped_conv_prepare(residual.view({h, block, batch}), norm, eps,
+                                              conv.base_kernel, conv.kernel_projection.weight, out,
+                                              delta, scratch, stream);
+    return delta;
+}
+
+void conv_finish(WorkspaceArena& work, const Tensor& input, const Projection& projection,
+                 const speculation::DFlashLayer::DynamicConv& conv, const Tensor& delta,
+                 Tensor& residual, std::int32_t block, std::int32_t batch, cudaStream_t stream) {
+    const std::int32_t h = residual.ne[0];
+    Tensor sum           = residual.view({h, block, batch});
+    auto scope           = work.scope();
+    WorkspaceArena scratch(
+        work.alloc_bytes(ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
+            projection.weight.qtype, input.ne[0], block, block, batch, batch, h)));
+    ops::linear_dynamic_grouped_conv_add(input, projection.weight, conv.base_kernel, delta, sum,
+                                         scratch, stream);
+}
+
 std::size_t slice_bytes(const Projection& p, std::int32_t tokens) {
     return std::max(ops::linear_workspace_capacity_bytes(p, 1, tokens),
                     ops::linear_add_workspace_capacity_bytes(p, 1, tokens));
@@ -137,6 +173,14 @@ void DenseExecution::check_drafter() const {
                                     " columns; this drafter's is " +
                                     std::to_string(dc.block_size));
     }
+    // DFlash2 runs on the Ops' registered domain: kernel 2, groups of 16 channels, a rank-256
+    // selector over the head's sixteen best tokens (ops/dynamic_grouped_conv.h,
+    // ops/candidate_selector.h).
+    if (dc.dflash2 && (dc.dflash2->conv_kernel_size != 2 || dc.dflash2->conv_group_size != 16 ||
+                       dc.dflash2->selector_rank != 256 || dc.dflash2->selector_top_k != 16)) {
+        throw std::invalid_argument("dflash2: the Program's Ops take conv kernel 2, group 16, "
+                                    "selector rank 256 and top 16");
+    }
     const bool sliding =
         std::any_of(dc.windows.begin(), dc.windows.end(), [](std::int32_t w) { return w != 0; });
     if (sliding && !dc.sliding_block) {
@@ -180,8 +224,13 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
         const std::size_t verify =
             carved(std::int64_t(traits_.draft_feature_rows) * columns) +
             DensePass::workspace_bytes(model_, context, columns, columns);
-        const std::size_t accept = ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-            traits_.public_tokens, 1, window, batch, batch);
+        // DFlash2 accepts against the selector's proposal distribution (the sparse form).
+        const std::size_t accept =
+            drafter_->config().dflash2
+                ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
+                      traits_.public_tokens, {false}, 1, window, batch, batch)
+                : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                      traits_.public_tokens, 1, window, batch, batch);
         const std::size_t append   = dflash_context_bytes(width, batch, true);
         const std::size_t proposal = dflash_proposal_bytes(plan.capacity, window, batch);
         out.dflash_round_append    = std::max(out.dflash_round_append, append);
@@ -238,9 +287,37 @@ std::size_t DenseExecution::dflash_proposal_bytes(std::uint32_t capacity, std::i
     std::size_t attention = 3 * carved(q_rows * columns) + 4 * carved(kv_rows * columns) +
                             carved(h * columns);
     std::size_t mlp = carved(h * columns) + 3 * carved(inter * columns);
-    const std::size_t tail =
-        2 * carved(h * drafted) + carved(std::int64_t(c_.vocab_size) * drafted);
-    std::size_t op = 0;
+    std::size_t tail = 2 * carved(h * drafted) + carved(std::int64_t(c_.vocab_size) * drafted);
+    std::size_t op   = 0;
+    if (dc.dflash2) {
+        // Each sublayer's convolution: the prepared input and its finish coefficients; the tail's
+        // candidates and their scores, the selector's projection, and the Ops' own scratch.
+        const std::int64_t groups = h / dc.dflash2->conv_group_size;
+        const std::size_t conv    = carved(h * columns) + carved(groups * 2 * columns);
+        attention += conv;
+        mlp += conv;
+        // The candidates and proposal q live in the round frame; the scores here.
+        tail += carved(16 * std::int64_t(drafted), 4) +
+                carved(std::int64_t(dc.dflash2->selector_rank) * drafted);
+        for (const auto& layer : dw.layers) {
+            for (const auto* branch : {&*layer.attention_conv, &*layer.mlp_conv}) {
+                op =
+                    std::max(op, ops::rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
+                                     branch->kernel_projection.weight.qtype, block, block, batch,
+                                     batch, static_cast<std::int32_t>(h)));
+            }
+            op = std::max({op,
+                           ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
+                               layer.output.weight.qtype, static_cast<std::int32_t>(q_rows), block,
+                               block, batch, batch, static_cast<std::int32_t>(h)),
+                           ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
+                               layer.down.weight.qtype, static_cast<std::int32_t>(inter), block,
+                               block, batch, batch, static_cast<std::int32_t>(h))});
+        }
+        op = std::max(
+            {op, ops::linear_workspace_capacity_bytes(dw.selector->hidden_projection, 1, drafted),
+             ops::candidate_selector_path_workspace_capacity_bytes(drafts, drafts, batch, batch)});
+    }
     const ops::AttentionHeadGeometry geometry{dc.head_dim, dc.query_heads, dc.kv_heads};
     if (drafter_local_layers_ != 0) {
         op = ops::sliding_window_attention_workspace_capacity_bytes(
@@ -491,11 +568,20 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
                                               nvtx::Category::Attention,
                                               static_cast<std::uint64_t>(layer));
             auto scope = work.scope();
+            // DFlash2: the attention reads the normed residual through its dynamic convolution
+            // (attention_conv), and its output returns through the convolution's finish.
+            Tensor input = hn;
+            Tensor delta;
+            if (dc.dflash2) {
+                input = work.alloc(DType::BF16, {h, columns});
+                delta = conv_prepare(work, residual, weights.input_norm, eps,
+                                     *weights.attention_conv, block, batch_size, input, s);
+            }
             // The projected q/k/v: row slices of the packed projection, or each its own.
             Tensor query_src, key_src, value_src;
             if (weights.qkv) {
                 Tensor packed = work.alloc(DType::BF16, {q_rows + 2 * kv_rows, columns});
-                project(work, hn, *weights.qkv, packed, s);
+                project(work, input, *weights.qkv, packed, s);
                 query_src = packed.slice(0, 0, q_rows);
                 key_src   = packed.slice(0, q_rows, kv_rows);
                 value_src = packed.slice(0, q_rows + kv_rows, kv_rows);
@@ -503,9 +589,9 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
                 query_src = work.alloc(DType::BF16, {q_rows, columns});
                 key_src   = work.alloc(DType::BF16, {kv_rows, columns});
                 value_src = work.alloc(DType::BF16, {kv_rows, columns});
-                project(work, hn, weights.query, query_src, s);
-                project(work, hn, weights.key, key_src, s);
-                project(work, hn, weights.value, value_src, s);
+                project(work, input, weights.query, query_src, s);
+                project(work, input, weights.key, key_src, s);
+                project(work, input, weights.value, value_src, s);
             }
             Tensor query = work.alloc(DType::BF16, {d, dc.query_heads, block, batch_size});
             Tensor key   = work.alloc(DType::BF16, {d, dc.kv_heads, block, batch_size});
@@ -541,34 +627,53 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
                                                state.dflash.full_batch_layer(index),
                                                envelopes.full, work, attention, s);
             }
-            Tensor branch = work.alloc(DType::BF16, {h, columns});
-            project(work, attention.view({q_rows, columns}), weights.output, branch, s);
-            // residual += branch (+ the output bias); hn = post_attention_norm(residual).
-            ops::residual_norm({.x          = residual,
-                                .branch     = branch,
-                                .bias       = weights.output_bias,
-                                .eps        = eps,
-                                .out_weight = weights.post_attention_norm,
-                                .out        = hn},
-                               s);
+            if (dc.dflash2) {
+                // residual += the convolution of o_proj(attention); the MLP norms it itself.
+                conv_finish(work, attention.view({q_rows, block, batch_size}), weights.output,
+                            *weights.attention_conv, delta, residual, block, batch_size, s);
+            } else {
+                Tensor branch = work.alloc(DType::BF16, {h, columns});
+                project(work, attention.view({q_rows, columns}), weights.output, branch, s);
+                // residual += branch (+ the output bias); hn = post_attention_norm(residual).
+                ops::residual_norm({.x          = residual,
+                                    .branch     = branch,
+                                    .bias       = weights.output_bias,
+                                    .eps        = eps,
+                                    .out_weight = weights.post_attention_norm,
+                                    .out        = hn},
+                                   s);
+            }
         }
         {
             nvtx::ScopedRange mlp_range(nvtx::Name::DFlashMlp, nvtx::Category::PostMixer,
                                         static_cast<std::uint64_t>(layer));
             auto scope               = work.scope();
             const std::int32_t inter = dc.intermediate_size;
+            // DFlash2: the MLP reads the normed residual through its dynamic convolution.
+            Tensor input = hn;
+            Tensor delta;
+            if (dc.dflash2) {
+                input = work.alloc(DType::BF16, {h, columns});
+                delta = conv_prepare(work, residual, weights.post_attention_norm, eps,
+                                     *weights.mlp_conv, block, batch_size, input, s);
+            }
             Tensor product = work.alloc(DType::BF16, {inter, columns});
             if (weights.gate_up) {
                 Tensor gate_up = work.alloc(DType::BF16, {2 * inter, columns});
-                project(work, hn, *weights.gate_up, gate_up, s);
+                project(work, input, *weights.gate_up, gate_up, s);
                 ops::silu_mul(gate_up.slice(0, 0, inter), gate_up.slice(0, inter, inter), product,
                               s);
             } else {
                 Tensor gate = work.alloc(DType::BF16, {inter, columns});
                 Tensor up   = work.alloc(DType::BF16, {inter, columns});
-                project(work, hn, weights.gate, gate, s);
-                project(work, hn, weights.up, up, s);
+                project(work, input, weights.gate, gate, s);
+                project(work, input, weights.up, up, s);
                 ops::silu_mul(gate, up, product, s);
+            }
+            if (dc.dflash2) {
+                conv_finish(work, product.view({inter, block, batch_size}), weights.down,
+                            *weights.mlp_conv, delta, residual, block, batch_size, s);
+                continue;
             }
             Tensor branch = work.alloc(DType::BF16, {h, columns});
             project(work, product, weights.down, branch, s);
@@ -600,7 +705,36 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     Tensor logits = work.alloc(DType::BF16, {c_.vocab_size, drafted});
     pass_.uncapped_head(work, normed, logits, Activations::Recorded);
     Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
-    ops::argmax(logits, drafts, traits_.public_tokens, s);
+    if (!dc.dflash2) {
+        ops::argmax(logits, drafts, traits_.public_tokens, s);
+        return;
+    }
+    // DFlash2: each draft is one of the head's sixteen best tokens of its column, chosen along the
+    // block by the candidate selector (the uncapped logits are its unary scores, as llama.cpp's
+    // DFlash2 graph takes them without a cap of the drafter's own).
+    // The round verifies k drafts a row: candidates, scores and the selector's projection are
+    // packed [., k, batch] (the frame's own buffers hold a whole block's).
+    // The candidates and the distribution each draft was drawn from stay in the round's frame: the
+    // verify accepts a draft d with probability min(1, p(d)/q(d)) over them (a one-hot proposal
+    // would accept with p(d) only).
+    const std::int32_t rank  = dc.dflash2->selector_rank;
+    const std::int32_t depth = static_cast<std::int32_t>(k);
+    if (frame.candidate_ids.data == nullptr || frame.proposal_q.data == nullptr) {
+        throw std::logic_error("dflash2: the round frame has no candidate or proposal buffers");
+    }
+    Tensor candidates  = frame.candidate_ids.slice(2, 0, batch_size);
+    Tensor scores      = work.alloc(DType::FP32, {16, depth, batch_size});
+    Tensor flat_ids    = candidates.view({16, drafted});
+    Tensor flat_scores = scores.view({16, drafted});
+    ops::logits_top16(logits, traits_.public_tokens, flat_ids, flat_scores, s);
+    Tensor projected = work.alloc(DType::BF16, {rank, drafted});
+    project(work, normed, dw.selector->hidden_projection, projected, s);
+    Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
+    Tensor chosen     = drafts.view({depth, batch_size});
+    ops::candidate_selector_path(candidates, scores, projected.view({rank, depth, batch_size}),
+                                 anchors, dw.selector->predecessor_codebook,
+                                 dw.selector->successor_codebook, frontiers, frame.sampling, chosen,
+                                 proposal_q, work, s);
 }
 
 std::function<void()>
@@ -706,10 +840,18 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         }
         {
             auto scope = work.scope();
-            ops::speculative_accept_greedy_drafts(target_tokens, target_logits, drafts, extents,
-                                                  frontiers, anchors, licensed_tokens,
-                                                  licensed_counts, accepted, traits_.public_tokens,
-                                                  frame.sampling, work, s);
+            if (frame.proposal_q.data != nullptr) {
+                ops::speculative_accept_sparse_drafts(
+                    target_tokens, target_logits, drafts, frame.candidate_ids.slice(2, 0, b),
+                    frame.proposal_q.slice(2, 0, b), extents, frontiers, anchors, licensed_tokens,
+                    licensed_counts, accepted, traits_.public_tokens, frame.sampling, {false}, work,
+                    s);
+            } else {
+                ops::speculative_accept_greedy_drafts(
+                    target_tokens, target_logits, drafts, extents, frontiers, anchors,
+                    licensed_tokens, licensed_counts, accepted, traits_.public_tokens,
+                    frame.sampling, work, s);
+            }
         }
         ops::speculative_select_accepted_hidden(target_hidden, accepted, selected_hidden, s);
         ops::scatter(selected_hidden, destinations, state.continuation_hidden_store, s);

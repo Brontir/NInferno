@@ -94,8 +94,10 @@ struct AcceptExpected {
     std::int32_t token;
 };
 
-constexpr int kSparsePhysicalRows = 248320;
-constexpr int kSparseTokenDomain  = 248077;
+// Qwen 3.5 / Qwen4's padded head; Muse Glimmer 1.5's (202048 rows, all valid) runs the same
+// suite (#1617).
+constexpr int kQwenSparseRows     = 248320;
+constexpr int kQwenSparseDomain   = 248077;
 constexpr int kSparseCandidates   = 16;
 constexpr int kTargetCandidateCap = 20;
 
@@ -103,10 +105,14 @@ struct SparseAcceptSuite {
     const int kSparseDrafts;
     const int kSparseColumns;
     const int kSparseBatch;
+    const int kSparsePhysicalRows;
+    const int kSparseTokenDomain;
     std::size_t observed_workspace = 0;
 
-    SparseAcceptSuite(int drafts, int batch)
-        : kSparseDrafts(drafts), kSparseColumns(drafts + 1), kSparseBatch(batch) {}
+    SparseAcceptSuite(int drafts, int batch, int physical_rows = kQwenSparseRows,
+                      int token_domain = kQwenSparseDomain)
+        : kSparseDrafts(drafts), kSparseColumns(drafts + 1), kSparseBatch(batch),
+          kSparsePhysicalRows(physical_rows), kSparseTokenDomain(token_domain) {}
 
     std::size_t sparse_logit_index(int row, int column, int token) {
         return (static_cast<std::size_t>(row) * kSparseColumns + column) * kSparsePhysicalRows +
@@ -752,7 +758,9 @@ struct SparseAcceptSuite {
                 targets[static_cast<std::size_t>(row) * kSparseColumns + column] = token;
                 logits[sparse_logit_index(row, column, token)] = f32_to_bf16(12.0f);
                 if (column > extent) {
-                    const int poison = 240000 + row * kSparseColumns + column;
+                    // Inside every registered domain (Muse Glimmer 1.5's ends at 202048), away
+                    // from the targets above.
+                    const int poison = kSparseTokenDomain - 1 - row * kSparseColumns - column;
                     logits[sparse_logit_index(row, column, poison)] = f32_to_bf16(24.0f);
                     targets[static_cast<std::size_t>(row) * kSparseColumns + column] = poison;
                 }
@@ -1403,16 +1411,16 @@ int main(int argc, char** argv) {
         }
     }
     if (ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-            kSparseTokenDomain, {false}, 1, 15, 1, 8) != sparse_peak ||
-        ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(kSparseTokenDomain, {true},
-                                                                       1, 15, 1, 8) != 0) {
+            kQwenSparseDomain, {false}, 1, 15, 1, 8) != sparse_peak ||
+        ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(kQwenSparseDomain, {true}, 1,
+                                                                       15, 1, 8) != 0) {
         std::cerr << "sparse interval workspace does not cover the observed domain\n";
         ++failures;
     }
     for (bool raw : {false, true}) {
         try {
             (void)ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-                kSparseTokenDomain, {raw}, 1, 16, 1, 8);
+                kQwenSparseDomain, {raw}, 1, 16, 1, 8);
             std::cerr << "sparse query admitted K=16\n";
             ++failures;
         } catch (const std::invalid_argument&) {}
@@ -1423,6 +1431,12 @@ int main(int argc, char** argv) {
         failures += suite.sparse_greedy_direct_case(0, true);
         failures += SparseAcceptSuite(k, 1).repeated_history_case(false);
         failures += SparseAcceptSuite(k, 1).repeated_history_case(true);
+    }
+    // Muse Glimmer 1.5's vocabulary (its DFlash2 drafter, #1617): no padded rows.
+    for (int k : {7, 15}) {
+        SparseAcceptSuite glimmer(k, 8, 202048, 202048);
+        failures += glimmer.sparse_general_mixed_case();
+        failures += glimmer.sparse_greedy_direct_case(0, true);
     }
 
     if (failures != 0) {

@@ -1076,6 +1076,9 @@ void check_named_drafter_config(const DrafterTarget& target, const Json& config,
             if (kind == "dflash" && target.engine == "dense") {
                 d.decl.recipe = "dflash_published";
             }
+            // A DFlash2 drafter of a dense target (Muse Glimmer 1.5's, #1617), published in BF16
+            // only: NInferno's own Q8, its convolution and selector projections BF16.
+            if (kind == "dflash2" && target.engine == "dense") { d.decl.recipe = "dflash_q8"; }
         }
         d.checks.push_back(std::string("note named drafter: ") +
                            (d.decl.component.empty()

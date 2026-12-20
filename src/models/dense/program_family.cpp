@@ -79,7 +79,7 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
 
 models::LoadOptions DenseExecution::load_options() const {
     return {.purpose     = purpose_,
-            .speculative = drafter_ ? SpeculativeBackend::DFlash : SpeculativeBackend::None,
+            .speculative = speculative_backend(),
             .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
 }
 
@@ -87,25 +87,24 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
     if (options.enable_vision) {
         throw std::invalid_argument("dense decoder artifacts carry no Vision encoder");
     }
-    if (options.speculative.backend !=
-        (drafter_ ? SpeculativeBackend::DFlash : SpeculativeBackend::None)) {
+    if (options.speculative.backend != speculative_backend()) {
         throw std::invalid_argument(
-            "the dense decoder speculates only with a DFlash drafter (--spec dflash --drafter "
-            "DRAFTER)");
+            "the dense decoder speculates only with its DFlash or DFlash2 drafter (--spec dflash "
+            "or dflash2 --drafter DRAFTER)");
     }
     if (drafter_ != nullptr) {
         // spec/engine_support.h tells the products the family's DFlash window; it must name the
         // Program's round.
-        static_assert(spec::kDFlashBlockColumns ==
-                          static_cast<std::int32_t>(qwen3_5::kDFlashDecodeMaximumWidth) &&
-                      spec::engine_support("dense_decoder").dflash_depth ==
-                          spec::kDFlashBlockColumns - 1 &&
-                      spec::engine_support("moe_decoder").dflash_depth ==
-                          spec::kDFlashBlockColumns - 1 &&
-                      !spec::engine_support("dense_decoder").dflash2 &&
-                      !spec::engine_support("dense_decoder").proposal_head &&
-                      spec::engine_support("dense_decoder").dflash_block_width &&
-                      spec::engine_support("moe_decoder").dflash_block_width);
+        static_assert(
+            spec::kDFlashBlockColumns ==
+                static_cast<std::int32_t>(qwen3_5::kDFlashDecodeMaximumWidth) &&
+            spec::engine_support("dense_decoder").dflash_depth == spec::kDFlashBlockColumns - 1 &&
+            spec::engine_support("moe_decoder").dflash_depth == spec::kDFlashBlockColumns - 1 &&
+            spec::engine_support("dense_decoder").dflash2 &&
+            spec::engine_support("moe_decoder").dflash2 &&
+            !spec::engine_support("dense_decoder").proposal_head &&
+            spec::engine_support("dense_decoder").dflash_block_width &&
+            spec::engine_support("moe_decoder").dflash_block_width);
         // A round verifies at most the drafts one block holds.
         const auto deepest = static_cast<std::uint32_t>(drafter_->config().block_size - 1);
         const auto within  = [&](std::uint32_t k) { return k <= deepest; };

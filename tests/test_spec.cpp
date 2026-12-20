@@ -386,17 +386,18 @@ int test_served() {
     failures += check(dense.runs(SpecConfig::parse("dflash:15")) &&
                           dense.runs(SpecConfig::parse("dflash:3")) &&
                           !dense.runs(SpecConfig::parse("dflash:16")) &&
-                          !dense.runs(SpecConfig::parse("dflash2:7")) &&
+                          dense.runs(SpecConfig::parse("dflash2:7")) &&
+                          !dense.runs(SpecConfig::parse("dflash2:16")) &&
                           !dense.runs(SpecConfig::parse("dflash:7+head")) &&
                           !dense.runs(SpecConfig::parse("mtp:1")),
-                      "the dense decoder's Engine runs DFlash to one block's drafts (15) only");
+                      "the dense decoder's Engine runs DFlash and DFlash2 (Muse Glimmer 1.5's, "
+                      "#1617) to one block's drafts (15) only");
     const auto moe = engine_support("moe_decoder");
-    failures += check(moe.runs(SpecConfig::parse("dflash:15")) &&
-                          moe.runs(SpecConfig::parse("dflash:3")) &&
-                          !moe.runs(SpecConfig::parse("dflash:16")) &&
-                          !moe.runs(SpecConfig::parse("dflash2:7")) &&
-                          !moe.runs(SpecConfig::parse("mtp:1")),
-                      "the MoE decoder's Engine runs DFlash as the dense decoder's does");
+    failures +=
+        check(moe.runs(SpecConfig::parse("dflash:15")) && moe.runs(SpecConfig::parse("dflash:3")) &&
+                  !moe.runs(SpecConfig::parse("dflash:16")) &&
+                  moe.runs(SpecConfig::parse("dflash2:7")) && !moe.runs(SpecConfig::parse("mtp:1")),
+              "the MoE decoder's Engine runs DFlash as the dense decoder's does");
     failures += check(!engine_support("no_such_family").any() &&
                           !engine_support("no_such_family").runs(SpecConfig::parse("dflash:3")),
                       "a family without speculation runs none");
@@ -1142,26 +1143,29 @@ int test_registry_and_corpus() {
     failures += check(version(R"({"schema": 1, "models": []})") == 0 &&
                           version(R"({"schema": 1, "version": 7, "models": []})") == 7,
                       "a registry without a version reads as 0");
-    // Muse Glimmer 1.5 (#1617): the 1.0 shape and vocabulary, its own entry by repository, no
-    // drafter until the dense family runs its DFlash2 one, and a profile that serves plain (1.0's
-    // DFlash accepted 0 of 112 drafts on 1.5).
+    // Muse Glimmer 1.5 (#1617): the 1.0 shape and vocabulary, its own entry by repository, its
+    // DFlash2 drafter as a separate artifact of NInferno's Q8, and the RTX 5090 tune's choice of
+    // it (dflash2:7, x2.99 over plain on the built-in corpus; 1.0's DFlash accepted 0 of 112).
     {
         const auto* glimmer15 = registry.by_repo("meta-models/Muse-Glimmer-1.5-30B-GGUF");
         failures +=
             check(glimmer15 != nullptr && glimmer15->id == "muse-glimmer-1.5-30b" &&
                       registry.by_repo("unsloth/Muse-Glimmer-1.5-30B-GGUF") == glimmer15 &&
                       registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF") != glimmer15 &&
-                      glimmer15->drafters.empty() && !registry.supported("dflash2", "dense"),
-                  "Muse Glimmer 1.5 has its own entry, without a drafter");
+                      glimmer15->drafters.size() == 1 && glimmer15->drafters[0].kind == "dflash2" &&
+                      glimmer15->drafters[0].recipe == "dflash_q8" &&
+                      registry.supported("dflash2", "dense"),
+                  "Muse Glimmer 1.5 has its own entry, with its DFlash2 drafter");
         const GpuKey rtx5090{{"gb202:170sm", "gb202", "sm120", "*"}, 32ULL << 30};
         const auto* published =
             glimmer15 == nullptr
                 ? nullptr
                 : select_published(glimmer15->profiles, rtx5090,
                                    "meta-models/Muse-Glimmer-1.5-30B-GGUF", nullptr);
-        failures += check(published != nullptr &&
-                              profile_from_published(*published).overall.config.label() == "plain",
-                          "Muse Glimmer 1.5 on the RTX 5090 serves plain");
+        failures +=
+            check(published != nullptr &&
+                      profile_from_published(*published).overall.config.label() == "dflash2:7",
+                  "Muse Glimmer 1.5 on the RTX 5090 serves dflash2:7");
     }
     // Muse Glimmer: the dense engine's DFlash, its drafter published only as a GGUF file.
     if (const auto* muse = registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF")) {
@@ -1420,13 +1424,14 @@ int test_registry_and_corpus() {
                           !registry.supported("eagle3", "gemma4"),
                       "kinds");
     // What a drafter kind serves with is the Engine's (engine_support), never a list of its own:
-    // Gemma 4's Engine runs its assistant only, the dense decoder DFlash only.
+    // Gemma 4's Engine runs its assistant only, the dense decoder DFlash and DFlash2 (#1617).
     failures += check(
         registry.supported("gemma4_assistant", "gemma4") &&
             !registry.supported("dflash", "gemma4") && registry.supported("dflash", "qwen3_5") &&
             registry.supported("dflash", "dense") && !registry.supported("mtp", "gemma4") &&
             registry.supported("nemotron_h_mtp", "nemotron_h") &&
-            registry.supported("mtp", "nemotron_h") && !registry.supported("dflash2", "dense"),
+            registry.supported("mtp", "nemotron_h") && registry.supported("dflash2", "dense") &&
+            !registry.supported("dflash2", "gemma4"),
         "a kind runs where the family's Engine runs it");
     const std::regex sha("^[0-9a-f]{40}$");
     for (const auto& model : registry.models()) {

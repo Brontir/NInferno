@@ -1930,3 +1930,154 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     change);
   - a union kernel only if the gathers come to dominate. On 30k-121k prompts the union of 16
     neighbouring columns' sets is 4.1-4.8 x 2048 keys.
+
+### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
+- **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
+  - The drafter's head writes one BF16 logit column per draft position: V = 202048 rows, k = 7-15
+    columns at batch 1.
+  - The candidate selector needs each column's 16 best rows, descending, with ties going to the
+    lower row.
+  - Qwen's DFlash2 takes them from its fused sampler; the dense family had no op for it.
+  - The gap map has no row for it: the op is new.
+- **Law.** One 256-thread block per column. Each thread keeps a sorted top 16 of its strided rows,
+  then the block takes its best 16 times.
+  - The scan issues V / 256 = 790 scalar 2-byte loads per thread.
+  - The rejection branch depends on each load, so about one load per warp is in flight.
+  - The column was just written by the head GEMM and is in L2: 6 MB at k = 15.
+  - So the binding term is L2 latency × 790, not bytes. The 16 block-wide reductions cost
+    16 × 8 `__syncthreads` steps, under 10 µs.
+  - Columns run on separate SMs, so the time does not grow with k up to the SM count.
+- **Variant.** The kernel as built (PR #1625, 133199802). No variant yet.
+- **Prediction (frozen 2026-12-20, before any timing of the kernel).**
+  - RTX 5090, V = 202048, k = 15: **50-250 µs per call**. That is 790 × 0.25-0.5 µs of L2
+    latency at 1-2 loads in flight, plus the reductions.
+  - That is 0.3-1.3 % of a 19 ms DFlash2 K=7 round (219 tok/s at 4.2 tokens a round).
+  - If it measures over 0.5 % of the round, the next variant is a 16-byte vector load with four
+    rows per load in flight. Predicted from per-SM L2 bandwidth: about 404 KB per column at
+    50-100 GB/s, so 4-8 µs.
+- **Acceptance / refutation (frozen).**
+  - The kernel's time must fall inside the band; a time under 25 µs or over 500 µs refutes the law.
+  - Byte rule: exact. `ninferno_logits_top16_test` compares every column to a host sort with the
+    same tie rule: V 202048 at k 15, Qwen's padded head, and tables full of ties.
+- **Measured (ncu, RTX 5090, the test's calls, default cache control).**
+
+  | call (V × columns) | time | stalled on long scoreboard |
+  |---|---|---|
+  | 202048 × 15 | **654.7 µs** | 71 % |
+  | 248320 × 3 | 722.0 µs | 74 % |
+  | 4096 × 8 | 50.5 µs | 39 % |
+  | 16 × 2 | 26.1 µs | 2 % |
+
+  - **The frozen band is refuted from above** (654.7 µs against 50-250 µs, and over the 500 µs
+    bound).
+  - The binding term is the one the law named: dependent loads. 71 % of warp time stalls on long
+    scoreboard, SM throughput is 0.8 %, and the time does not grow with the column count (3 columns
+    take as long as 15).
+  - The latency was wrong. ncu flushes L2 before each pass, so the column comes from DRAM, not L2.
+    790 loads × 0.83 µs = 655 µs, about one DRAM round trip per load.
+  - Open: L2 traffic is 75.9 MB for 6.1 MB of logits. One load of 64 B per warp should fetch each
+    sector once; the extra traffic is not explained yet.
+  - In serving, the column comes warm from the head GEMM, at L2 latency. Even so, 790 dependent
+    loads stay at about 1-2 % of a DFlash2 round.
+- **Variant 2 (frozen 2026-12-20, before its build).**
+  - Each thread reads 8 consecutive rows with one 16-byte load, two loads in flight per iteration.
+    That is 99 iterations instead of 790, about 50 latency rounds.
+  - Scalar tail where V is not a multiple of 8; the scalar kernel stays for unaligned columns.
+  - Same results byte for byte: the tie rule is in `before`, not in the scan order.
+  - Prediction:
+    - ncu with L2 flushed: 202048 × 15 in **30-90 µs** (50 × 0.83 µs plus the reductions);
+    - ncu with `--cache-control none` (warm L2, as in serving): **10-40 µs**;
+    - small calls (4096 × 8): no worse than variant 1.
+  - Acceptance: the 202048 × 15 time inside its band, and the test exact.
+  - Refutation: over 150 µs flushed, or over 60 µs warm. That would mean the loads are still
+    serialized by the insertion branch, which ncu's `long_scoreboard` share then shows.
+- **Measured, variant 2 (ncu, RTX 5090, 202048 × 15).** 564.6 µs with L2 flushed and 552.1 µs
+  warm. Against variant 1: 660.8 µs flushed and 506.2 µs warm.
+  - **Refuted:** over 150 µs flushed and over 60 µs warm. Fewer loads barely moved the time.
+  - The term the law missed shows in the L2 traffic. It grew from 75.9 MB to 101.4 MB, 16× the
+    6.1 MB of logits, and is 33 B per row.
+  - The per-thread top 16 is indexed at run time (`v[at] = x`), so `v[]` and `r[]` live in local
+    memory. Every row's rejection test reads `v[15]` and `r[15]` from there.
+  - The long-scoreboard stalls are these local loads. The 16-byte scan put more of them in flight
+    without removing them.
+- **Variant 3 (frozen 2026-12-20, before its build).**
+  - The insertion uses constant indices only: an unrolled shift with a `placed` flag. `v[]` and
+    `r[]` stay in registers.
+  - Variant 2's 16-byte scan is kept.
+  - Prediction, as variant 2's band: the scan becomes the global-load law it was meant to be.
+    - 202048 × 15: **30-90 µs** with L2 flushed, **10-40 µs** warm;
+    - local-memory bytes: about 0;
+    - L2 bytes: about 6.1 MB.
+  - Refutation: over 150 µs flushed. The ncu run adds `l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum`.
+- **Measured, variant 3 (ncu, RTX 5090, 202048 × 15).** 321.9 µs with L2 flushed and 291.4 µs
+  warm.
+  - The local-memory loads are gone (0 B). L2 traffic fell to 24.5 MB, and long-scoreboard stalls
+    to 6 %.
+  - The local-memory finding holds: 565 → 322 µs.
+  - **Refuted** all the same: over 150 µs flushed. The kernel is no longer waiting on memory.
+  - At about 10 instructions per rejected row, the scan is about 8k instructions per thread, about
+    7 µs. The remaining 290 µs have a cause not yet measured.
+  - The suspect is code size. The unrolled 16-step insertion is inlined at each of the eight rows of
+    a word, twice per iteration, which is more code than the instruction cache holds.
+- **Variant 4 (frozen 2026-12-20, before its build).**
+  - The eight rows of a word go through a rolled loop with one inlined insertion. The row's half
+    of the word is picked by selects, not by an index, so there is no local array.
+  - Prediction, 202048 × 15: **20-90 µs** with L2 flushed, **15-60 µs** warm.
+  - Refutation: over 150 µs.
+  - The ncu run records variant 3's and variant 4's stall reasons beside the time: no instruction,
+    branch resolving, wait, and barrier. That shows whether the code-size cause holds.
+- **Measured, variant 4 (ncu, RTX 5090, warm L2, 202048 × 15).** 220.5 µs against variant 3's
+  292.3 µs.
+  - The code-size cause holds: no-instruction stalls fell from 36.8 % to 5.5 %.
+  - **Refuted** all the same: over 150 µs.
+  - The count shows why. 15.7 M instructions for 15 blocks is about 166 instructions per row and
+    thread, not 10.
+  - A lane inserts at its n-th row with probability about 16/n. A warp runs the insertion whenever
+    any of its 32 lanes does, which is almost every row for the first 512 rows of the 790. About 500
+    warp-steps of a 16-step insertion fit the count.
+  - So the missing term is warp divergence on the lane-local threshold.
+- **Variant 5 (frozen 2026-12-20, before its build).**
+  - Every 16 rows, the warp shares a floor: the largest of its lanes' sixteenth values. That lane
+    holds 16 rows at or above the floor, so a smaller row cannot be among the column's 16.
+  - The comparison is strict and empty slots set no floor, so the result is byte-identical.
+  - Prediction, 202048 × 15 warm: **30-100 µs**. Warp insertion steps fall about 5-10×, and the
+    scan nears its 10 instructions per row.
+  - Refutation: over 150 µs, or instructions per row over 60.
+- **Measured, variant 5 (ncu, RTX 5090, warm L2, 202048 × 15).** 201.8 µs with 14.1 M
+  instructions, against variant 4's 15.7 M. **Refuted**: the floor barely changed the count, so
+  divergence was not the term.
+  - The SASS shows the term. In the rolled loop over a word's eight rows, every row first copies
+    the 32 registers of `v[]` and `r[]`: 30 MOVs, placed ahead of the rejection branch.
+  - With the select chain, the bounds test and the loop step, a rejected row costs about 45
+    instructions. Variant 3's eight inlined copies cost about as much, through instruction-cache
+    misses instead.
+- **Variant 6 (frozen 2026-12-20, before its build).**
+  - Each 16-byte word first builds a bit per row that can enter: not under the warp's floor, and
+    above the lane's sixteenth.
+  - The insertion runs only for set bits; a word that sets none costs about eight compares.
+  - Prediction, 202048 × 15 warm: **15-60 µs**, under 20 instructions per row.
+  - Refutation: over 100 µs.
+- **Measured, variant 6 (ncu, RTX 5090, warm L2, 202048 × 15).** 147.4 µs with 11.0 M
+  instructions, about 116 per row. **Refuted**: over 100 µs, and over 20 instructions per row.
+- **Every variant on one table** (202048 × 15; times with warm L2 unless marked flushed):
+
+  | variant | time | instructions per row | the term it removed |
+  |---|---|---|---|
+  | 1 | 506 µs (flushed: 661) | – | – |
+  | 2: 16-byte loads | 552 µs (flushed: 565) | – | none: the loads were not the term |
+  | 3: constant indices | 291 µs | 192 | `v[]` and `r[]` in local memory |
+  | 4: one inlined insertion | 220 µs | 166 | instruction-cache misses |
+  | 5: warp floor | 202 µs | 148 | – |
+  | 6: bitmask per word | 147 µs | 116 | the per-row register copies |
+
+- **Decision.** Variant 6 is kept: byte-identical to the host oracle, and 3.4× faster than variant 1
+  with warm L2.
+  - At 147 µs the call is about 0.8 % of a 19 ms DFlash2 K=7 round on the RTX 5090.
+  - Each of the five frozen predictions was refuted, and each refutation named a term the law had
+    missed. Measuring after every variant, not reasoning ahead of it, is what found them.
+  - The remaining 116 instructions per row are not explained yet. A word that sets no bit should
+    cost about 4. The next step is a count of insertions per lane on the test's columns and on
+    served logits, not another variant. The test's 3072 BF16 levels give far more ties near the
+    top than real logits do.
+  - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
+    #1626.
