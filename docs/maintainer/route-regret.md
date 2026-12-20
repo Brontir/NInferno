@@ -54,10 +54,11 @@ ranks. A race times a kernel alone, over rotated weights. Inside a round the sam
 held their raced order to a few percent, not exactly (RTX 4090, Qwen3.8-27B UD-Q4_K_S, one
 sequence: the register MMA ran as raced, ggml's vector kernel as raced on most projections
 and 7 to 17 % slower on those of K = 17408). The fitter reads the margin off its own races:
-the lead at which a candidate is typically `--margin-percent` (5) slower than the first. The existing `rank_ns` and `rank_first` still describe the earlier cost model.
-Explicit workspace constraints can demote the selection and filter the list. When both the
-registry and driver lack L2 capacity,
-`relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
+the lead at which a candidate is typically `--margin-percent` (5) slower than the first.
+The existing `rank_ns` and `rank_first` still describe the earlier cost model. Explicit
+workspace constraints can demote the selection and filter the list. When both the registry
+and driver lack L2 capacity, `relative_l2_imputed` marks the median cache per SM of the
+same architecture used for ranking.
 Memory planning never uses this estimate. For diagnostic queries the order is also
 available on extrapolated boards, where the reported execution follows evidence even if the
 diagnostic list has entries.
