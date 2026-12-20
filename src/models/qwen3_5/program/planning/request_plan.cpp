@@ -303,7 +303,7 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
         const std::uint32_t mtp_tokens    = static_cast<std::uint32_t>(std::min<std::uint64_t>(
             capacity, static_cast<std::uint64_t>(reserved_context_tokens) + draft_window - 1ULL));
         base->backend_kv_page_entitlement = paged_kv_pages(mtp_tokens);
-    } else if (speculative_backend == SpeculativeBackend::DFlash) {
+    } else if (is_masked_draft_backend(speculative_backend)) {
         base->backend_kv_page_entitlement = paged_kv_pages(reserved_context_tokens);
     }
     detail::PhysicalDeviceResources root_active{
