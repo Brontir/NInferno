@@ -2026,4 +2026,21 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - Refutation: over 150 µs.
   - The ncu run records variant 3's and variant 4's stall reasons beside the time: no instruction,
     branch resolving, wait, and barrier. That shows whether the code-size cause holds.
-- **Decision.** Open until variant 4's measurement.
+- **Measured, variant 4 (ncu, RTX 5090, warm L2, 202048 × 15).** 220.5 µs against variant 3's
+  292.3 µs.
+  - The code-size cause holds: no-instruction stalls fell from 36.8 % to 5.5 %.
+  - **Refuted** all the same: over 150 µs.
+  - The count shows why. 15.7 M instructions for 15 blocks is about 166 instructions per row and
+    thread, not 10.
+  - A lane inserts at its n-th row with probability about 16/n. A warp runs the insertion whenever
+    any of its 32 lanes does, which is almost every row for the first 512 rows of the 790. About 500
+    warp-steps of a 16-step insertion fit the count.
+  - So the missing term is warp divergence on the lane-local threshold.
+- **Variant 5 (frozen 2026-12-20, before its build).**
+  - Every 16 rows, the warp shares a floor: the largest of its lanes' sixteenth values. That lane
+    holds 16 rows at or above the floor, so a smaller row cannot be among the column's 16.
+  - The comparison is strict and empty slots set no floor, so the result is byte-identical.
+  - Prediction, 202048 × 15 warm: **30-100 µs**. Warp insertion steps fall about 5-10×, and the
+    scan nears its 10 instructions per row.
+  - Refutation: over 150 µs, or instructions per row over 60.
+- **Decision.** Open until variant 5's measurement.

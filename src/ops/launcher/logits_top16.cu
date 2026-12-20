@@ -10,6 +10,7 @@
 #include <cuda_bf16.h>
 
 #include <cfloat>
+#include <cmath>
 #include <cstdint>
 
 namespace ninferno::ops::detail {
@@ -57,7 +58,7 @@ __device__ __forceinline__ void keep(float x, std::int32_t row, float (&v)[kTop]
 // One inlined insertion in a rolled loop: unrolling it eight times (twice per iteration) made the
 // scan's code larger than the instruction cache (kernel proposal AL, variant 4).
 __device__ __forceinline__ void keep8(const uint4& w, std::int32_t base, std::int32_t valid,
-                                      float (&v)[kTop], std::int32_t (&r)[kTop]) {
+                                      float floor, float (&v)[kTop], std::int32_t (&r)[kTop]) {
 #pragma unroll 1
     for (int j = 0; j < 8; ++j) {
         const std::int32_t row = base + j;
@@ -65,6 +66,8 @@ __device__ __forceinline__ void keep8(const uint4& w, std::int32_t base, std::in
         const int pair          = j >> 1;
         const unsigned int word = pair == 0 ? w.x : pair == 1 ? w.y : pair == 2 ? w.z : w.w;
         const float x = __uint_as_float((j & 1) != 0 ? (word & 0xFFFF0000U) : (word << 16));
+        // Under the floor: sixteen rows of one lane are larger, so not among the column's best.
+        if (x < floor) { continue; }
         keep(x, row, v, r);
     }
 }
@@ -94,12 +97,26 @@ __global__ void __launch_bounds__(kBlock)
     if (wide) {
         const auto* words         = reinterpret_cast<const uint4*>(source);
         const std::int32_t groups = (valid_rows + 7) / 8;
-        for (std::int32_t g = tid; g < groups; g += 2 * kBlock) {
+        // The warp's floor is the largest of its lanes' sixteenth values: that lane holds sixteen
+        // rows at or above it, so a smaller row cannot be among the column's sixteen. A lane's own
+        // sixteenth rejects too few rows, and a warp then runs the insertion whenever any of its
+        // 32 lanes inserts (kernel proposal AL, variant 5). The loop is warp-uniform for the
+        // shuffles.
+        float floor = -INFINITY;
+        for (std::int32_t first = 0; first < groups; first += 2 * kBlock) {
+            const std::int32_t g  = first + tid;
             const std::int32_t g2 = g + kBlock;
-            const uint4 a         = words[g];
+            const uint4 a         = g < groups ? words[g] : make_uint4(0, 0, 0, 0);
             const uint4 b         = g2 < groups ? words[g2] : make_uint4(0, 0, 0, 0);
-            keep8(a, g * 8, valid_rows, v, r);
-            if (g2 < groups) { keep8(b, g2 * 8, valid_rows, v, r); }
+            if (g < groups) { keep8(a, g * 8, valid_rows, floor, v, r); }
+            if (g2 < groups) { keep8(b, g2 * 8, valid_rows, floor, v, r); }
+            // A lane with fewer than sixteen rows kept sets no floor (an empty slot is not a row).
+            float lane = r[kTop - 1] >= 0 ? v[kTop - 1] : -INFINITY;
+#pragma unroll
+            for (int offset = 16; offset > 0; offset >>= 1) {
+                lane = fmaxf(lane, __shfl_xor_sync(0xFFFFFFFFU, lane, offset));
+            }
+            floor = lane;
         }
     } else {
         for (std::int32_t row = tid; row < valid_rows; row += kBlock) {
