@@ -1671,10 +1671,10 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
         std::any_of(manifest["drafters"].begin(), manifest["drafters"].end(), drafting_status);
     try {
         if (fs::exists(path)) {
-            const auto before = Json::parse(read_file(path));
-            drafting          = drafting || before.value("drafting", false) ||
-                       std::any_of(before.value("drafters", Json::array()).begin(),
-                                   before.value("drafters", Json::array()).end(), drafting_status);
+            const auto before   = Json::parse(read_file(path));
+            const auto old_list = before.value("drafters", Json::array());
+            drafting            = drafting || before.value("drafting", false) ||
+                       std::any_of(old_list.begin(), old_list.end(), drafting_status);
             auto& drafters = manifest["drafters"];
             for (const auto& old : before.value("drafters", Json::array())) {
                 const auto name = old.value("name", std::string());
