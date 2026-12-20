@@ -2691,10 +2691,12 @@ void test_spec_not_run() {
           "Gemma 4 runs its MTP assistant, not DFlash");
     pr::PlanSourceFacts gptoss;
     gptoss.model = gptoss20b(12 * kGiB);
+    // gpt-oss's MoE decoder runs the dense family's round: DFlash, and DFlash2 since #1617 (Muse
+    // Glimmer 1.5's), never MTP.
     check(pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash, 7)).empty() &&
               !pr::spec_refusal(gptoss, ask(SpeculativeBackend::Mtp, 3)).empty() &&
-              !pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash2, 3)).empty(),
-          "gpt-oss runs DFlash only");
+              pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash2, 3)).empty(),
+          "gpt-oss runs DFlash and DFlash2, not MTP");
     // --lm-head-draft (the optimized proposal head): Qwen runs it, Gemma 4 and gpt-oss refuse it.
     const auto with_head = [&](SpeculativeBackend backend, std::uint32_t k) {
         pr::SpeculationAsk a  = ask(backend, k);
