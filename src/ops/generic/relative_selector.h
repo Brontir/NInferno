@@ -30,7 +30,7 @@ enum class RelativeAbstain : std::uint8_t {
     Call,    // a shape, activation policy, epilogue or weight layout the ranker does not describe
     Pin,     // a maintainer's route pin or probe decides the call
     Device,  // no bound device, or a build of another architecture
-    Facts,   // the board lacks the facts the inputs read (roofline, a native BF16 MMA)
+    Facts,   // the board lacks the facts the inputs read (the roofline's clocks and bus)
     Architecture, // the races hold no board of this build's architecture
     Stale,        // the build's dense kernels are not the ones the races timed
     Format,       // the races hold no weight of this format

@@ -143,8 +143,9 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     }
     const auto& d = *device;
     if (d.compute_capability() != NINFERNO_BUILD_ARCH) return {nullptr, Device};
-    if (!d.facts.has_roofline() || !d.features.mma_bf16_native || d.features.mma_slow || d.sms < 1)
-        return {nullptr, Facts};
+    // An emulated or slow BF16 MMA is an input of the ranking, not a refusal: the races of
+    // such a board teach its order.
+    if (!d.facts.has_roofline() || d.sms < 1) return {nullptr, Facts};
     // Isolated timings have no round context. Preserve the measured several-sequence
     // verify boundary. Elsewhere lanes change neither the launch nor its admission.
     if (ask.lanes > 1 && mmq_verify_rule(w, p.policy, p.n, ask.tokens, ask.lanes))
