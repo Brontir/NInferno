@@ -76,12 +76,11 @@ struct FitCell {
     int tokens;
 };
 
-// A board the races timed: its build architecture, chip and multiprocessors (the board's
-// class as DeviceClass keys it; boards of one chip and SM count share their races).
+// A board the races timed: its build architecture and what the trees read of it
+// (relative_score.h RelativeBoard).
 struct FitBoard {
     int arch;
-    std::string_view chip;
-    int sms;
+    RelativeBoard inputs;
 };
 
 // A band of widths the fit is carried to a board of an architecture it has no race of
@@ -95,21 +94,47 @@ struct FitCarry {
 
 } // namespace
 
-std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Problem& p, int tokens,
-                                              Route r) {
-    const int cc    = d.compute_capability();
-    const int bytes = block_bytes(p.qtype);
-    if (cc != NINFERNO_BUILD_ARCH || !d.facts.has_roofline() || !bytes || d.sms <= 0 || p.n <= 0 ||
-        p.k <= 0 || tokens < 1)
-        return std::nullopt;
+namespace {
 
-    const double n = p.n, k = p.k, t = tokens, sm = d.sms;
-    const double swiglu = p.epilogue == Epilogue::SwiGlu ? 1 : 0;
-    const double planes = 1 + swiglu;
+// What the inputs read of the board, whatever the call: the one definition behind a
+// candidate's inputs (relative_inputs) and the board's own (relative_board).
+struct BoardFacts {
+    double sm, bw, ghz, l2; // multiprocessors, DRAM GB/s, reference clock GHz, L2 bytes
+    double emulated, slow;  // the BF16 MMA: 1 where emulated, 1 where slow
+};
+
+std::optional<BoardFacts> board_facts(const DeviceClass& d) {
+    if (d.compute_capability() != NINFERNO_BUILD_ARCH || !d.facts.has_roofline() || d.sms <= 0)
+        return std::nullopt;
+    const double sm = d.sms;
     const double bw = d.facts.dram_gbps(), ghz = d.facts.reference_clock_hz() / 1e9;
     const double cache = static_cast<double>(class_l2_bytes(d));
     const double l2    = cache > 0 ? cache : estimated_cache_per_sm() * sm;
     if (!(bw > 0 && ghz > 0 && l2 > 0)) return std::nullopt;
+    return BoardFacts{
+        sm, bw, ghz, l2, d.features.mma_bf16_native ? 0.0 : 1.0, d.features.mma_slow ? 1.0 : 0.0};
+}
+
+} // namespace
+
+std::optional<RelativeBoard> relative_board(const DeviceClass& d) {
+    const auto b = board_facts(d);
+    if (!b) return std::nullopt;
+    return RelativeBoard{float(b->sm),         float(b->bw),       float(b->ghz),
+                         float(b->l2 / b->sm), float(b->emulated), float(b->slow)};
+}
+
+std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Problem& p, int tokens,
+                                              Route r) {
+    const int cc     = d.compute_capability();
+    const int bytes  = block_bytes(p.qtype);
+    const auto board = board_facts(d);
+    if (!board || !bytes || p.n <= 0 || p.k <= 0 || tokens < 1) return std::nullopt;
+
+    const double n = p.n, k = p.k, t = tokens, sm = board->sm;
+    const double swiglu = p.epilogue == Epilogue::SwiGlu ? 1 : 0;
+    const double planes = 1 + swiglu;
+    const double bw = board->bw, ghz = board->ghz, l2 = board->l2;
 
     // Tile geometry, not a route number. MMQ uses a persistent grid, so express its
     // work in logical row tiles, not in the number of CTAs resident in the launch.
@@ -256,7 +281,7 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
         // Appended with the wider scope. A fit reads inputs by index.
         tiled, staged, w4a4, nvfp4_tiled, i8, stages, has_subblock_scales(p.qtype) ? 1.0 : 0.0,
         codebook(p.qtype) ? 1.0 : 0.0, format_facts(p.qtype).int8_input ? 1.0 : 0.0,
-        d.features.mma_bf16_native ? 0.0 : 1.0, d.features.mma_slow ? 1.0 : 0.0};
+        board->emulated, board->slow};
     RelativeInputs inputs;
     static_assert(raw.size() == inputs.size());
     std::transform(raw.begin(), raw.end(), inputs.begin(), [](double v) { return float(v); });
@@ -293,7 +318,7 @@ int relative_fit_tokens(QType qtype) {
 
 bool relative_fit_holds(const DeviceClass& d) {
     return std::ranges::any_of(kFitBoards, [&](const FitBoard& b) {
-        return b.arch == NINFERNO_BUILD_ARCH && b.chip == d.chip && b.sms == d.sms;
+        return b.arch == NINFERNO_BUILD_ARCH && b.inputs == relative_board(d);
     });
 }
 

@@ -103,22 +103,24 @@ constexpr FitCell kFitCells[] = {
     {120, "q6k", 64},
     {120, "q8", 64},
 };
-// The boards the races timed: architecture, chip, multiprocessors.
+// The boards the races timed: architecture, then what the trees read of the board
+// (multiprocessors, DRAM GB/s, clock GHz, L2 bytes a multiprocessor, BF16 MMA
+// emulated, slow).
 constexpr FitBoard kFitBoards[] = {
-    {75, "tu102", 68},
-    {86, "ga102", 82},
-    {86, "ga106", 28},
-    {89, "ad102", 128},
-    {89, "ad103", 66},
-    {89, "ad104", 60},
-    {120, "gb202", 170},
-    {120, "gb203", 70},
-    {120, "gb203", 84},
-    {120, "gb206", 36},
+    {75, {68.0f, 616.0f, 1.54499996f, 84811.2969f, 1.0f, 0.0f}}, // tu102:68
+    {86, {28.0f, 360.0f, 1.77699995f, 84260.5703f, 0.0f, 0.0f}}, // ga106:28
+    {86, {82.0f, 936.0f, 1.69500005f, 76725.0703f, 0.0f, 0.0f}}, // ga102:82
+    {89, {60.0f, 504.0f, 2.6099999f, 838860.812f, 0.0f, 0.0f}}, // ad104:60
+    {89, {66.0f, 672.0f, 2.6099999f, 762600.75f, 0.0f, 0.0f}}, // ad103:66
+    {89, {128.0f, 1008.0f, 2.51999998f, 589824.0f, 0.0f, 0.0f}}, // ad102:128
+    {120, {36.0f, 448.0f, 2.57200003f, 932067.562f, 0.0f, 0.0f}}, // gb206:36
+    {120, {70.0f, 896.0f, 2.4519999f, 719023.562f, 0.0f, 0.0f}}, // gb203:70
+    {120, {84.0f, 960.0f, 2.6170001f, 798915.062f, 0.0f, 0.0f}}, // gb203:84
+    {120, {170.0f, 1792.0f, 2.40700006f, 592137.062f, 0.0f, 0.0f}}, // gb202:170
 };
-// The widths the fit is carried to another board of an architecture: those a
-// held-out board of it ranked no worse than the evidence walk (0: no upper bound).
-constexpr std::array<FitCarry, 15> kFitCarried = {{
+// The widths the fit is carried to another board of an architecture: those every
+// held-out board of it ranked better than the evidence walk (0: no upper bound).
+constexpr std::array<FitCarry, 14> kFitCarried = {{
     {86, 1, 4},
     {86, 5, 8},
     {86, 9, 16},
@@ -126,7 +128,6 @@ constexpr std::array<FitCarry, 15> kFitCarried = {{
     {86, 33, 0},
     {89, 1, 4},
     {89, 5, 8},
-    {89, 9, 16},
     {89, 17, 32},
     {89, 33, 0},
     {120, 1, 4},

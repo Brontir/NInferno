@@ -35,8 +35,8 @@ enum class RelativeAbstain : std::uint8_t {
     Stale,        // the stored fit's trees read other inputs than this build's
     Format,       // the races hold no weight of this format
     Width,        // wider than the widest race of this format
-    Board,        // the races hold no board of this chip, and no held-out board of its
-                  // architecture carried this width
+    Board,        // the races do not hold this board, and the held-out boards of its
+                  // architecture did not carry this width
     Lanes,        // a round of several sequences: the measured MMQ verify boundary, or a
                   // walk's ggml matrix kernel the ranking would leave
     Menu,         // no admitted candidate has a score

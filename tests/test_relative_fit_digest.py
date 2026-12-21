@@ -20,8 +20,8 @@ from relative_fit_digest import (RULES, board_lines, fit_menu, fit_scope, kernel
                                  measurement_identity, scope_lines, selected_inputs)
 
 import relative_census
-from relative_fit_folds import (SHAPE_FOLDS, band, carried_bands, fold_of, margin_lead,
-                                margin_pair, model_fold, race_weight, regret_table,
+from relative_fit_folds import (SHAPE_FOLDS, band, carried_bands, carry_votes, fold_of,
+                                margin_lead, margin_pair, model_fold, race_weight, regret_table,
                                 served_pick)
 try:  # the fitter needs NumPy and LightGBM, which a build host may lack
     import numpy as np
@@ -205,29 +205,56 @@ class RelativeRaceWeightTest(unittest.TestCase):
 
 
 class RelativeFitCarryTest(unittest.TestCase):
-    def test_a_band_is_carried_where_a_held_out_board_did_no_worse_than_evidence(self):
-        table = [(86, "1-4", 10, 1.0, 3.0, 10), (86, "9-16", 10, 5.0, 4.0, 10),
-                 (86, "17-32", 10, 2.0, 2.0, 10), (86, "33+", 10, 1.0, 9.0, 8),
-                 (86, "all", 40, 2.0, 4.0, 38), ("all", "1-4", 10, 1.0, 3.0, 10),
-                 (75, "1-4", 10, 1.0, 3.0, 10), (89, "5-8", 10, 1.0, None, 0)]
-        boards = {86: {("ga102", 82), ("ga106", 28)}, 75: {("tu102", 68)},
-                  89: {("ad102", 128), ("ad104", 60)}}
-        # A tie carries. A band worse than evidence, a band evidence never raced and the
-        # summary rows do not. An architecture of one board was examined with none of its
-        # own in the fit: nothing of it is carried, whatever its figures.
-        self.assertEqual(carried_bands(table, boards),
-                         [(86, 1, 4), (86, 17, 32), (86, 33, None)])
-        self.assertEqual(carried_bands(table, {86: {("ga102", 82)}}), [])
+    @staticmethod
+    def picks(arch, board, tokens, races, relative, evidence, untimed=0):
+        # `races` races of best time 100 whose pick and evidence route lose these percents,
+        # and `untimed` more whose evidence route was not raced.
+        return ([(arch, board, tokens, 100.0, 100.0 + relative, 100.0 + evidence)] * races +
+                [(arch, board, tokens, 100.0, 500.0, None)] * untimed)
+
+    def test_a_vote_sums_one_boards_band_over_the_races_that_timed_evidence(self):
+        votes = carry_votes(self.picks(86, "a", 12, 150, 2.0, 5.0, untimed=40) +
+                            self.picks(86, "a", 64, 100, 1.0, 1.0) +
+                            self.picks(86, "b", 16, 120, 4.0, 3.0))
+        self.assertEqual([vote[:5] for vote in votes],
+                         [(86, "a", 9, 16, 150), (86, "b", 9, 16, 120), (86, "a", 33, None, 100)])
+        # The races without an evidence time enter neither regret.
+        self.assertEqual([tuple(round(v, 6) for v in vote[5:]) for vote in votes],
+                         [(2.0, 5.0), (4.0, 3.0), (1.0, 1.0)])
+
+    def test_a_band_is_carried_where_every_held_out_board_beats_evidence_past_the_noise(self):
+        votes = [(86, "a", 1, 4, 300, 1.0, 3.0), (86, "b", 1, 4, 300, 2.0, 2.5),
+                 # One board of two is worse than the evidence walk: the band is refused.
+                 (86, "a", 5, 8, 300, 1.0, 3.0), (86, "b", 5, 8, 300, 4.0, 3.5),
+                 # Better, by less than the noise of two regrets.
+                 (86, "a", 9, 16, 300, 1.29, 1.33), (86, "b", 9, 16, 300, 1.0, 3.0),
+                 # A board of too few races does not testify, for or against.
+                 (86, "a", 17, 32, 300, 1.0, 3.0), (86, "b", 17, 32, 20, 9.0, 1.0),
+                 (86, "a", 33, None, 20, 1.0, 3.0), (86, "b", 33, None, 20, 1.0, 3.0),
+                 # An architecture of one board was examined with none of its own in the fit.
+                 (75, "t", 1, 4, 300, 1.0, 3.0)]
+        self.assertEqual(carried_bands(votes), [(86, 1, 4), (86, 17, 32)])
+        self.assertEqual(carried_bands(votes, floor=10), [(86, 1, 4), (86, 33, None)])
+        self.assertEqual(carried_bands(votes, noise=0),
+                         [(86, 1, 4), (86, 9, 16), (86, 17, 32)])
+        self.assertEqual(carried_bands([]), [])
 
     def test_the_board_tables_name_each_raced_board_and_each_carried_band(self):
-        lines = board_lines({89: {("ad104", 60), ("ad102", 128)}, 75: {("tu102", 68)}},
+        big = (128.0, 1008.0, 2.52, 562500.0, 0.0, 0.0)
+        small = (60.0, 504.0, 2.61, 800000.0, 0.0, 0.0)
+        lines = board_lines({(89, small): "ad104:60", (89, big): "ad102:128",
+                             (75, (68.0, 616.0, 1.545, 87000.5, 0.0, 0.0)): "tu102:68"},
                             [(89, 1, 4), (89, 33, None)])
-        self.assertIn('    {75, "tu102", 68},', lines)
-        self.assertLess(lines.index('    {89, "ad102", 128},'), lines.index('    {89, "ad104", 60},'))
+        self.assertIn("    {75, {68.0f, 616.0f, 1.545f, 87000.5f, 0.0f, 0.0f}}, // tu102:68",
+                      lines)
+        self.assertLess(lines.index("    {89, {60.0f, 504.0f, 2.61f, 800000.0f, 0.0f, 0.0f}}, "
+                                    "// ad104:60"),
+                        lines.index("    {89, {128.0f, 1008.0f, 2.52f, 562500.0f, 0.0f, 0.0f}}, "
+                                    "// ad102:128"))
         self.assertIn("constexpr std::array<FitCarry, 2> kFitCarried = {{", lines)
         self.assertEqual(lines[-3:], ["    {89, 1, 4},", "    {89, 33, 0},", "}};"])
         # A fit that carries nothing still compiles: an empty array, not an empty brace list.
-        self.assertEqual(board_lines({75: {("tu102", 68)}}, [])[-2:],
+        self.assertEqual(board_lines({(75, small): "tu102:68"}, [])[-2:],
                          ["constexpr std::array<FitCarry, 0> kFitCarried = {{", "}};"])
         with self.assertRaisesRegex(ValueError, "holds no board"):
             board_lines({}, [])
@@ -369,22 +396,24 @@ class RelativeFitDigestTest(unittest.TestCase):
         for cell, tokens in cells.items():
             self.assertIn(tokens, raced[cell], cell)
         self.assertEqual("\n".join(scope_lines(sorted(cells.items()))) + "\n", scope)
-        # The board tables too: every architecture of the scope has its raced boards, no
-        # more of them than its races name PCI ids, and a width is carried past them only
-        # where a second board made the carry measurable.
-        held = collections.defaultdict(set)
-        for arch, chip, sms in re.findall(r'^    \{(\d+), "(\w+)", (\d+)\},$', boards, re.M):
-            held[int(arch)].add((chip, int(sms)))
+        # The board tables too, through the function the fitter writes them with: every
+        # architecture of the scope has its raced boards, no more of them than its races
+        # name PCI ids, and a width is carried past them only where a second board made the
+        # carry measurable.
+        held = {(int(arch), tuple(float(v.rstrip("f")) for v in inputs.split(", "))): name
+                for arch, inputs, name in
+                re.findall(r"^    \{(\d+), \{([^}]+)\}\}, // (\S+)$", boards, re.M)}
         carried = [(int(arch), int(low), int(high) or None) for arch, low, high in
                    re.findall(r"^    \{(\d+), (\d+), (\d+)\},$", boards, re.M)]
         ids = collections.defaultdict(set)
         for arch, query in races:
             ids[arch].add(query["pci_id"])
-        self.assertEqual(set(held), {arch for arch, _ in cells})
-        for arch, chips in held.items():
-            self.assertLessEqual(len(chips), len(ids[arch]), arch)
+        count = collections.Counter(arch for arch, _ in held)
+        self.assertEqual(set(count), {arch for arch, _ in cells})
+        for arch, boards_of in count.items():
+            self.assertLessEqual(boards_of, len(ids[arch]), arch)
         self.assertLessEqual({arch for arch, _, _ in carried},
-                             {arch for arch, chips in held.items() if len(chips) > 1})
+                             {arch for arch, boards_of in count.items() if boards_of > 1})
         self.assertEqual("\n".join(board_lines(held, carried)) + "\n", boards)
 
     def test_training_rows_cannot_inherit_the_current_exporter_identity(self):

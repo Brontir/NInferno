@@ -284,6 +284,7 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("relative_fit"), "active")
                 self.assertIsInstance(relative.pop("relative_fit_raced"), bool)
                 relative.pop("fit_tokens")
+                self.assertEqual(len(relative.pop("relative_board")), 6)
                 relative.pop("fit_board")
                 relative.pop("fit_carried")
                 relative.pop("fit_margin")

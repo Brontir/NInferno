@@ -19,21 +19,36 @@ cells and serves every call inside them, so a new board generation, format or wi
 with its races and a refit. The host tool reports a format's widest raced width as
 `fit_tokens`.
 
-The fit also says which boards it serves. It lists the boards its races timed, by chip and
-multiprocessor count, and ranks those at every width of its cells (`fit_board`). Whether it
-ranks another board of the architecture is measured, not assumed: the fitter holds every
-raced board out in turn, ranks it with the fit of the others, and carries a band of widths
-(1 to 4, 5 to 8, 9 to 16, 17 to 32, wider) to boards without races only where the held-out
-boards lost no more of their summed time than the evidence walk on the same races
-(`fit_carried`). With the stored races every band of SM86, SM89 and SM120 is carried: a
-held-out board lost 0.7 to 4.2 % by band where the evidence walk lost 1.4 to 26 %. Three
-boards the fit never raced bear that out (RTX 3080, RTX 3070 and RTX 4060 Ti: no worse
-than the evidence walk in any band, 2.5 % against 5.5 % in all). Turing has one raced
-board, the RTX 2080 Ti. Held out, nothing of SM75 is left in the fit, so the validation
-measured no carry within the architecture and none is stored: the ranking serves the
-RTX 2080 Ti alone, and another Turing board keeps the evidence walk (`board`) until a
-second SM75 board is raced. Ranked by other architectures alone the RTX 2080 Ti lost
-13.7 % at widths 9 to 16 where the evidence walk lost 4.1 %.
+The fit also says which boards it serves. It lists the boards its races timed, each by what
+the trees read of a board (multiprocessors, DRAM bandwidth, reference clock, L2 a
+multiprocessor, and whether the BF16 MMA is emulated or slow; `relative_board`), and ranks
+those at every width of its cells (`fit_board`). Two boards equal in these are one board to
+the trees whatever their PCI id; a variant of a chip with another memory bus is another
+board. Whether the fit ranks a board without races is measured, not assumed. The fitter
+holds every raced board out in turn and ranks it with the fit of the others. A band of
+widths (1 to 4, 5 to 8, 9 to 16, 17 to 32, wider) is carried to the other boards of an
+architecture (`fit_carried`) where every held-out board of it with at least 100 races in
+the band beat the evidence walk on the races that timed the walk's route, by more than
+0.1 % of the summed time: the fastest route of one pass of a race loses 0.05 to 0.06 % in
+its repeat pass, and two regrets are compared. A board held out at either end of its
+architecture's range is ranked from one side only, so the same votes measure the carry
+below the smallest and above the largest raced board, and no bound on the multiprocessor
+count is added.
+
+With the stored races every band of SM86 and SM120 is carried (a held-out board lost 0.7 to
+4.8 % by band, the evidence walk 2.6 to 12.1 %). On SM89 widths 9 to 16 are not: the
+RTX 4090, ranked by the two smaller boards, lost 6.1 % there against 4.9 %, so another
+Ada board keeps the evidence walk at those widths and is ranked at the others (0.7 to
+3.8 % against 1.2 to 29.7 %). Three boards the fit never raced agree: the RTX 3080 and
+RTX 3070 beat the evidence walk in every band, the RTX 4060 Ti in every band but 9 to 16,
+where it ties (1.29 % against 1.33 %). Turing has one raced board, the RTX 2080 Ti. Held
+out, nothing of SM75 is left in the fit, so the validation measured no carry within the
+architecture and none is stored: the ranking serves the RTX 2080 Ti alone, and another
+Turing board keeps the evidence walk (`board`) until a second SM75 board is raced. Ranked
+by other architectures alone the RTX 2080 Ti lost 11.4 % at widths 9 to 16 where the
+evidence walk lost 4.1 %. A held-out board's figure in one band moves by a point or two
+between fits, so a band near the line may change sides with a refit; the fitter prints
+every vote.
 
 The stored fit covers generic speed-profile decode and verification with
 verified reference facts, under the A16 or AllowA8 policy. A16 excludes kernels requiring
@@ -64,8 +79,8 @@ layout the ranker does not describe), `pin` (a maintainer's probe; a route pin a
 of the ranking where its family can take the call and leaves every other call ranked),
 `device`, `facts`, `architecture` (no races for the build's architecture), `stale`,
 `format`, `width` (past the format's widest race),
-`board` (the races hold no board of this chip and multiprocessor count, and no held-out
-board of its architecture carried this width),
+`board` (the races do not hold this board, and the held-out boards of its architecture did
+not carry this width),
 `lanes` (a round of several sequences: the measured MMQ verify boundary, or a walk's ggml
 matrix kernel the first candidate would leave), `menu` (no scored candidate),
 `unverified` (ranked for diagnosis only: the board's facts are not its reference row),

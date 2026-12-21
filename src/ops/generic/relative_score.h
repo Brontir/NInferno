@@ -14,6 +14,12 @@ namespace ninferno::ops::detail::generic {
 // carry no list of architectures, formats or widths: what the stored trees may score is the
 // fit's own scope below, so new races extend the ranker without a change here.
 using RelativeInputs = std::array<float, 65>;
+// What the inputs read of the board itself, the same for every call and candidate:
+// multiprocessors, DRAM GB/s, reference clock GHz, L2 bytes a multiprocessor, and whether the
+// BF16 MMA is emulated and slow. Two boards equal in these are one board to the trees,
+// whatever their chip, PCI id or memory size. nullopt where relative_inputs has none.
+using RelativeBoard = std::array<float, 6>;
+[[nodiscard]] std::optional<RelativeBoard> relative_board(const DeviceClass& d);
 [[nodiscard]] std::optional<RelativeInputs>
 relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route route);
 
@@ -21,13 +27,14 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 // that trained them (relative_model.inc kFitCells). The widest measured call of a weight format,
 // 0 for a format the races do not hold. Independent of whether the fit is stale.
 [[nodiscard]] int relative_fit_tokens(QType qtype);
-// Whether the races timed a board of this one's chip and multiprocessors (relative_model.inc
-// kFitBoards): the fit ranks such a board at every width of its scope.
+// Whether the races timed this board (relative_model.inc kFitBoards): one the trees read the
+// same inputs of (relative_board), so its ranking is the measured one. The fit ranks such a
+// board at every width of its scope.
 [[nodiscard]] bool relative_fit_holds(const DeviceClass& d);
 // Whether the fit is carried at this width to a board of the build's architecture it has no
 // race of (kFitCarried). The fitter holds every raced board out in turn and keeps the width
-// bands where the board, ranked by its architecture's other boards, lost no more time than
-// the evidence walk. An architecture of one raced board has no such measurement and carries
+// bands where each of them, ranked by the fit of the others, beat the evidence walk on the
+// same races. An architecture of one raced board has no such measurement and carries
 // nothing: the ranking then serves that board alone.
 [[nodiscard]] bool relative_fit_carries(int tokens);
 // The score lead below which the ranking leaves an evidence walk's route of another kernel

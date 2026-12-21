@@ -124,20 +124,28 @@ def scope_lines(cells):
 def board_lines(boards, carried):
     """The board tables of relative_model.inc: the raced boards, the widths carried past them.
 
-    boards: {arch: {(chip, sms)}}; carried: relative_fit_folds.carried_bands' rows.
+    boards: {(arch, inputs): name}, a raced board by what the trees read of it (the host
+    tool's relative_board) with its chip and multiprocessors for the reader; carried:
+    relative_fit_folds.carried_bands' rows.
     """
-    rows = sorted((arch, chip, sms) for arch, held in boards.items() for chip, sms in held)
-    if not rows:
+    if not boards:
         raise ValueError("a fit without races holds no board")
-    return ["// The boards the races timed: architecture, chip, multiprocessors.",
+
+    def number(value):
+        text = format(float(value), ".9g")
+        return text + ("f" if "." in text or "e" in text else ".0f")
+
+    return ["// The boards the races timed: architecture, then what the trees read of the board",
+            "// (multiprocessors, DRAM GB/s, clock GHz, L2 bytes a multiprocessor, BF16 MMA",
+            "// emulated, slow).",
             "constexpr FitBoard kFitBoards[] = {",
-            *(f'    {{{arch}, "{chip}", {sms}}},' for arch, chip, sms in rows),
+            *(f"    {{{arch}, {{{', '.join(map(number, inputs))}}}}}, // {boards[arch, inputs]}"
+              for arch, inputs in sorted(boards)),
             "};",
-            "// The widths the fit is carried to another board of an architecture: those a",
-            "// held-out board of it ranked no worse than the evidence walk (0: no upper bound).",
+            "// The widths the fit is carried to another board of an architecture: those every",
+            "// held-out board of it ranked better than the evidence walk (0: no upper bound).",
             f"constexpr std::array<FitCarry, {len(carried)}> kFitCarried = {{{{",
-            *(f"    {{{arch}, {low}, {high or 0}}}," for arch, low, high in sorted(
-                carried, key=lambda row: row[:2])),
+            *(f"    {{{arch}, {low}, {high or 0}}}," for arch, low, high in carried),
             "}};"]
 
 

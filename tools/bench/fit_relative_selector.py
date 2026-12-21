@@ -24,8 +24,8 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import (carried_bands, fold_of, margin_lead, margin_pair, model_fold,
-                                race_weight, regret_table, served_pick)
+from relative_fit_folds import (carried_bands, carry_votes, fold_of, margin_lead, margin_pair,
+                                model_fold, race_weight, regret_table, served_pick)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, board_lines, feature_identity, fit_menu,
                                  fit_scope, kernel_digest, measurement_identity, scope_lines)
 
@@ -72,7 +72,9 @@ def project(host, rows, expected_digest, exporters, kept, complete=True):
                 families.append(family)
         if len(times) < 2:
             continue
-        yield row, names, features, times, families, (reply["chip"], reply["sms"])
+        # The board as the trees read it, and its name for the reader of the fit.
+        yield (row, names, features, times, families,
+               (tuple(reply["relative_board"]), f"{reply['chip']}:{reply['sms']}"))
 
 
 Race = collections.namedtuple("Race", "arch query names times families board")
@@ -306,20 +308,29 @@ def validate(scored, lead, keys=None, calls=None):
         for key, n, (race, scores, walk) in zip(keys, calls, scored, strict=True))
 
 
-def carry(scored, lead, races):
+def carry(scored, lead):
     """The fit's boards and the widths it is carried past them (carried_bands).
 
-    scored: the races held out a board at a time. Returns ({arch: {(chip, sms)}}, rows).
+    scored: the races held out a board at a time. Returns ({(arch, inputs): name}, rows).
     """
-    boards = collections.defaultdict(set)
-    for race in races:
-        boards[race.arch].add(race.board)
-    carried = carried_bands(validate(scored, lead), boards)
-    for arch in sorted(boards):
-        widths = ", ".join(f"{low}-{high}" if high else f"{low}+"
-                           for a, low, high in carried if a == arch)
-        print(f"SM{arch}: {len(boards[arch])} boards, carried to another at "
-              f"{widths or 'no width'}")
+    boards = {(race.arch, race.board[0]): race.board[1] for race, _, _ in scored}
+    votes = carry_votes(
+        (race.arch, race.board[0], race.query["tokens"], race.times.min(),
+         race.times[served_pick(scores, race.families, walk, lead)],
+         None if walk is None else race.times[walk])
+        for race, scores, walk in scored)
+    carried = carried_bands(votes)
+
+    def widths(low, high):
+        return f"{low}-{high}" if high else f"{low}+"
+
+    for arch, inputs, low, high, races, relative, evidence in votes:
+        print(f"  SM{arch} {boards[arch, inputs]:>10} {widths(low, high):>5}: {races} races, "
+              f"{relative:.2f} % against {evidence:.2f} %")
+    for arch in sorted({arch for arch, _ in boards}):
+        bands = ", ".join(widths(low, high) for a, low, high in carried if a == arch)
+        print(f"SM{arch}: {sum(a == arch for a, _ in boards)} boards, carried to another at "
+              f"{bands or 'no width'}")
     return boards, carried
 
 
@@ -430,7 +441,7 @@ def main():
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
     lead = margin(held_out(x, y, races, weights, hosts, "shape"), args.margin_percent)
-    boards, carried = carry(held_out(x, y, races, weights, hosts, "board"), lead, races)
+    boards, carried = carry(held_out(x, y, races, weights, hosts, "board"), lead)
     args.out.write_text(export(model, archives, identities, cells, boards, carried, x.shape[1],
                                lead, args.max_tokens),
                         encoding="utf-8", newline="\n")

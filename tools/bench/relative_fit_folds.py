@@ -71,21 +71,54 @@ def regret_table(picks):
                                           key=lambda kv: (str(kv[0][0]), order.index(kv[0][1])))]
 
 
-def carried_bands(table, boards):
+# A held-out board testifies for a band with this many races: fewer are a handful of shapes.
+CARRY_RACES = 100
+# And it must beat the evidence walk by this much summed time, in percent. The fastest route
+# of one pass of a race, scored on its repeat pass, loses 0.05 to 0.06 % to that pass's
+# fastest; a comparison of two regrets carries that twice.
+CARRY_NOISE = 0.1
+
+
+def carry_votes(picks):
+    """Rows (arch, board, low, high, races, relative %, evidence %) of held-out boards.
+
+    picks: (arch, board, tokens, best, relative, evidence or None) of races scored with
+    their board out of the fit: the times of the best route, of the served pick and of the
+    evidence walk's route. A row sums one board's races of a width band, and only those that
+    timed the evidence route: both regrets are of the same races. `high` is None past BANDS.
+    """
+    lows = dict(zip((*BANDS, None), (1, *(b + 1 for b in BANDS))))
+    cells = collections.defaultdict(lambda: [0, 0.0, 0.0, 0.0])
+    for arch, board, tokens, best, relative, evidence in picks:
+        if evidence is not None:
+            high = next((b for b in BANDS if tokens <= b), None)
+            cell = cells[arch, board, lows[high], high]
+            for i, value in enumerate((1, best, relative, evidence)):
+                cell[i] += value
+    return [(*key, c[0], 100 * (c[2] / c[1] - 1), 100 * (c[3] / c[1] - 1))
+            for key, c in sorted(cells.items(), key=lambda kv: (kv[0][0], kv[0][2], kv[0][1]))]
+
+
+def carried_bands(votes, floor=CARRY_RACES, noise=CARRY_NOISE):
     """The widths a fit is carried to boards it has no race of: [(arch, low, high)].
 
-    table: the regret_table rows, keyed by architecture, of a validation that held out one
-    board at a time; boards: {arch: its raced boards}. A band of an architecture is carried
-    where the held-out boards lost no more of their time than the evidence walk on the same
-    races. That measures a carry only while another board of the architecture stays in the
-    fit: an architecture of one raced board was examined with none of its own, so nothing
-    of it is carried. `high` is None in the band past BANDS.
+    votes: carry_votes' rows. A band of an architecture is carried where every held-out
+    board of it with `floor` races there beat the evidence walk by `noise`, and one did. A
+    board held out at either end of its architecture's range is ranked from one side only,
+    so the vote of each board is also the measure of carrying past the raced range. The
+    measure exists only while another board of the architecture stays in the fit: an
+    architecture of one raced board was examined with none of its own, so nothing of it is
+    carried.
     """
-    bounds = {band(high): (low, high) for low, high in zip((1, *(b + 1 for b in BANDS)), BANDS)}
-    bounds[band(BANDS[-1] + 1)] = (BANDS[-1] + 1, None)
-    return [(arch, *bounds[name]) for arch, name, _, relative, evidence, _ in table
-            if name in bounds and len(boards.get(arch, ())) > 1
-            and evidence is not None and relative <= evidence]
+    boards = collections.defaultdict(set)
+    for arch, board, *_ in votes:
+        boards[arch].add(board)
+    bands = collections.defaultdict(list)
+    for arch, _, low, high, races, relative, evidence in votes:
+        if races >= floor and len(boards[arch]) > 1:
+            bands[arch, low, high].append(relative + noise <= evidence)
+    return sorted((key for key, passed in bands.items() if all(passed)),
+                  key=lambda key: key[:2])
 
 
 def race_weight(layers):
