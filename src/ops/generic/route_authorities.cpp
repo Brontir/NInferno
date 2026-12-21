@@ -224,6 +224,13 @@ std::optional<RouteAnswer> nvfp4_half_l2(const Ask& ask, const Problem& problem,
 
 } // namespace
 
+std::optional<int> nvfp4_wide_k_warps(const Ask& ask, const Problem& problem,
+                                      const Weight& weight) {
+    if (!nvfp4_a16_wide(ask, problem, weight)) return std::nullopt;
+    const auto kept = nvfp4_half_l2(ask, problem, weight);
+    return kept ? rmma_schedule_info(kept->route.schedule).warps_k : 0;
+}
+
 Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!nvfp4_a16_wide(ask, problem, weight)) return ask;
     Ask out     = ask;

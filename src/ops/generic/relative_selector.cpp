@@ -53,8 +53,10 @@ bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int
 
 namespace {
 
+// `k_warps`: only the register-MMA schedules of this K split (a wide NVFP4 A16 call's one
+// summation order, nvfp4_wide_k_warps); 0: every admitted route.
 template <class Visit>
-void admitted(const Problem& p, const Weight& w, int tokens, Visit visit) {
+void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit visit) {
     const auto capacity = workspace_capacity_bytes(p, &w, tokens, tokens);
     // As in route_query, select for a contiguous, aligned engine call. The actual launch
     // still resolves its own stride, segments, alignment and remaining arena.
@@ -66,6 +68,9 @@ void admitted(const Problem& p, const Weight& w, int tokens, Visit visit) {
     const auto consider = [&](Family family, int schedules) {
         for (int i = 0; i < schedules; ++i) {
             const Route r{family, static_cast<std::uint8_t>(i)};
+            if (k_warps != 0 && (family != Family::RegisterMma ||
+                                 rmma_schedule_info(i).warps_k != k_warps))
+                continue;
             if (!route_admits(r, w, p.policy)) continue;
             if (!candidate_speed_width(family, p, w, tokens)) return;
             const auto resolved = resolve_route(r, w, call);
@@ -91,9 +96,9 @@ void admitted(const Problem& p, const Weight& w, int tokens, Visit visit) {
 }
 
 std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, const Weight& w,
-                                    int tokens) {
+                                    int tokens, int k_warps) {
     std::vector<RelativeCandidate> candidates;
-    admitted(p, w, tokens, [&](Route r) {
+    admitted(p, w, tokens, k_warps, [&](Route r) {
         const auto score = relative_score(d, p, tokens, r);
         if (score && std::isfinite(*score)) candidates.push_back({r, *score});
     });
@@ -122,8 +127,7 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     using enum RelativeAbstain;
     constexpr int max_dim = 1 << 24; // as in execution_tool: keep the launch indices representable
     if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
-    // The profile the automatic selection reads: a wide NVFP4 A16 call is the prefill one's.
-    if (nvfp4_promoted(ask, p, w).profile != Profile::Speed) return {nullptr, Profile};
+    if (ask.profile != Profile::Speed) return {nullptr, Profile};
     if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
         ask.lanes > static_cast<int>(kMaximumConcurrency) ||
         (p.policy != LinearPolicy::AllowA8 && p.policy != LinearPolicy::A16Only) ||
@@ -148,9 +152,17 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     // An emulated or slow BF16 MMA is an input of the ranking, not a refusal: the races of
     // such a board teach its order.
     if (!d.facts.has_roofline() || d.sms < 1) return {nullptr, Facts};
+    // A wide NVFP4 A16 call keeps one summation order at every width. Where that is a
+    // register MMA's K split, the schedules of the split are the menu (wide_k_warps);
+    // where it is the prefill profile's route, the call is that profile's.
+    if (nvfp4_wide_k_warps(ask, p, w) == 0) return {nullptr, Profile};
     // Isolated timings have no round context. Preserve the measured several-sequence
-    // verify boundary. Elsewhere lanes change neither the launch nor its admission.
-    if (ask.lanes > 1 && mmq_verify_rule(w, p.policy, p.n, ask.tokens, ask.lanes))
+    // verify boundary where the evidence walk runs it: there the round's matrix kernel
+    // holds what one timed call does not show. Where another authority of the walk answers
+    // ahead of the rule (the analyzer's lists on the verify chips), no boundary is kept
+    // and the call is ranked. Elsewhere lanes change neither the launch nor its admission.
+    if (ask.lanes > 1 && mmq_verify_rule(w, p.policy, p.n, ask.tokens, ask.lanes) &&
+        evidence_route(ask, p, w).family == Family::GgmlMmq)
         return {nullptr, Lanes};
     return {device, None};
 }
@@ -207,7 +219,9 @@ std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, cons
     }
     if (const auto it = cache.lists.find(key); it != cache.lists.end()) return it->second;
     if (cache.lists.size() >= 512) cache.lists.clear();
-    return cache.lists.emplace(key, rank(d, p, w, ask.tokens)).first->second;
+    return cache.lists
+        .emplace(key, rank(d, p, w, ask.tokens, nvfp4_wide_k_warps(ask, p, w).value_or(0)))
+        .first->second;
 }
 
 // The one decision of the authority: why it leaves the call to the evidence walk, and the
@@ -258,7 +272,7 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
 void append_relative_probe(std::string& bytes, const DeviceClass& d, const Problem& p,
                            const Weight& w, int tokens) {
     // Use float32 bits as consumed by the trees. The byte order is fixed on all hosts.
-    admitted(p, w, tokens, [&](Route route) {
+    admitted(p, w, tokens, 0, [&](Route route) {
         const auto inputs = relative_inputs(d, p, tokens, route);
         if (!inputs) return;
         bytes += route_name(route);
@@ -276,7 +290,7 @@ std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, con
     const auto* device = describable(ask, p, w).device;
     if (!device) return {};
     std::vector<Route> routes;
-    admitted(p, w, ask.tokens, [&](Route r) {
+    admitted(p, w, ask.tokens, nvfp4_wide_k_warps(ask, p, w).value_or(0), [&](Route r) {
         if (relative_inputs(*device, p, ask.tokens, r)) routes.push_back(r);
     });
     return routes;

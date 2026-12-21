@@ -187,6 +187,8 @@ class RelativeSelector(unittest.TestCase):
         for call, walk, answer, single in zip(calls, walks, answers, alone):
             self.assertNotEqual(single["relative_abstain"], "lanes", call)
             if walk["executed"] != "ggml_mmq":
+                # No boundary to keep: the walk's own authorities left the matrix kernel.
+                self.assertNotEqual(answer["relative_abstain"], "lanes", call)
                 continue
             kept += 1
             self.assertEqual(answer["executed"], "ggml_mmq", call)
@@ -196,18 +198,38 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(kept, 0, "the walk took the matrix kernel for no call of the grid")
 
     def test_a_wide_nvfp4_a16_call_keeps_its_summation_order(self):
-        # From 17 tokens such a call is the prefill profile's to every authority (the half-L2
-        # rule: one summation order at every width), whatever a race says of its speed.
+        # From 17 tokens such a call takes one summation order at every width (the half-L2
+        # rule), whatever a race says of another's speed. Where the rule gives a register
+        # MMA, a token's order is its K split's, so the menu is the schedules of that split
+        # and nothing else. Where it leaves the call to the prefill profile, nothing is ranked.
+        split = lambda route: route.rsplit("x", 1)[1].split(".")[0]
         base = projection(self.pci, format="nvfp4", policy="a16", n=5120, k=5120)
-        for tokens in (17, 32, 64):
-            walk, answer, menu = self.query([
-                dict(base, tokens=tokens), dict(base, tokens=tokens, relative=True),
-                dict(base, tokens=tokens, relative=True, features_for=[TILE],
-                     fit_candidates=True)])
-            self.assertEqual(answer["relative_abstain"], "profile", tokens)
-            self.assertEqual((answer["executed"], answer["authority"], answer["shortlist"]),
-                             (walk["executed"], walk["authority"], []), tokens)
-            self.assertEqual(menu["fit_candidates"], [], tokens)
+        ranked = kept = 0
+        for n, k in ((5120, 5120), (1024, 2048), (2048, 768), (43008, 5376)):
+            for tokens in (17, 32, 64):
+                call = dict(base, n=n, k=k, tokens=tokens)
+                walk, answer, menu = self.query([
+                    call, dict(call, relative=True),
+                    dict(call, relative=True, features_for=[TILE], fit_candidates=True)])
+                if walk["authority"] != "nvfp4-half-l2":
+                    kept += 1
+                    self.assertEqual(answer["relative_abstain"], "profile", call)
+                    self.assertEqual((answer["executed"], answer["shortlist"]),
+                                     (walk["executed"], []), call)
+                    self.assertEqual(menu["fit_candidates"], [], call)
+                    continue
+                ranked += 1
+                self.assertIn(walk["executed"], menu["fit_candidates"], call)
+                for route in menu["fit_candidates"]:
+                    self.assertTrue(route.startswith("rmma."), (call, route))
+                    self.assertEqual(split(route), split(walk["executed"]), (call, route))
+                self.assertNotEqual(answer["relative_abstain"], "profile", call)
+                if answer["relative_abstain"] == "none":
+                    self.assertIn(answer["executed"], menu["fit_candidates"], call)
+                else:
+                    self.assertEqual(answer["executed"], walk["executed"], call)
+        self.assertGreater(ranked, 0, "the half-L2 rule answered no call of the grid")
+        self.assertGreater(kept, 0, "no call of the grid was left to the prefill profile")
         narrow = self.query([dict(base, tokens=16, relative=True)])[0]
         if narrow["fit_tokens"] >= 16:
             self.ranked(narrow)
@@ -272,10 +294,22 @@ class RelativeSelector(unittest.TestCase):
                    dict(format="fp8b128", policy="a16")]
         held = [a["fit_tokens"] for a in self.query(
             [projection(self.pci, relative=True, **f) for f in [{}, *formats]])]
+        # A round of several sequences abstains where the walk runs the matrix kernel of the
+        # measured verify band; where another authority of the walk answers ahead of that
+        # rule there is no boundary to keep, and the board has no such case.
+        band = [dict(format=form, n=n, k=k, tokens=tokens, lanes=4)
+                for form in ("iq4xs", "iq3s") for n, k in ((6144, 5120), (17408, 5120))
+                for tokens in (12, 16)]
+        kept = [options for options, answer in zip(band, self.query(
+                    [projection(self.pci, relative=True, **options) for options in band]))
+                if answer["relative_abstain"] == "lanes"]
+        for options in kept:
+            self.assertEqual(self.query([projection(self.pci, **options)])[0]["executed"],
+                             "ggml_mmq", options)
         cases = [(dict(prefill=True), "profile"), (dict(tokens=held[0] + 1), "width"),
                  (dict(policy="a4"), "call"),
                  *((f, "format") for f, tokens in zip(formats, held[1:]) if not tokens),
-                 (dict(format="iq4xs", tokens=12, lanes=4), "lanes")]
+                 *((options, "lanes") for options in kept[:1])]
         self.assertGreater(held[0], 0)
         for options, reason in cases:
             with self.subTest(**options):

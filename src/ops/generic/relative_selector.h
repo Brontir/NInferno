@@ -26,7 +26,8 @@ void append_relative_probe(std::string& bytes, const DeviceClass& d, const Probl
 enum class RelativeAbstain : std::uint8_t {
     None,    // it ranks the call
     Policy,  // the route policy is not `relative`
-    Profile, // a prefill, invariant or wide NVFP4 A16 call: summation contracts, other authorities
+    Profile, // a prefill or invariant call, or a wide NVFP4 A16 one the prefill profile's
+             // route takes: summation contracts, other authorities
     Call,    // a shape, activation policy, epilogue or weight layout the ranker does not describe
     Pin,     // a maintainer's probe changes what the call computes in
     Device,  // no bound device, or a build of another architecture

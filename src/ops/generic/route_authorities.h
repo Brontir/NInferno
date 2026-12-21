@@ -261,6 +261,15 @@ struct NamedAuthority {
 // every width (route_authorities.cpp nvfp4_half_l2), which no speed ranking may reorder.
 [[nodiscard]] Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight);
 
+// The summation order such a call keeps, for the ranking: nullopt for any other call; the K
+// warps of the register MMA the half-L2 rule gives it (a token's order of summation depends
+// on the K split alone, generic_select.cpp invariant_rmma), so every register-MMA schedule
+// of that split writes the same bytes at every width and the ranking may order them; 0 where
+// the rule leaves the call to the prefill profile's route, which nothing reorders. Reads
+// the device's L2.
+[[nodiscard]] std::optional<int> nvfp4_wide_k_warps(const Ask& ask, const Problem& problem,
+                                                    const Weight& weight);
+
 // Whether the dense tuner (--dense-tune, generic_tune.cpp) timed this call's width and its entry
 // answers the evidence walk: a timing made on this board, in this start or its tune cache, at
 // the maintainer's request. The ranking, fitted to races of other boards' kernels alone,
