@@ -329,9 +329,9 @@ int main() {
             } catch (const std::invalid_argument&) { refused = true; }
             check(recorded == RoutePolicy::Evidence &&
                       rt::route_policy_of(rt::options_of(EngineOptions{}, "id", "s", "")) ==
-                          RoutePolicy::Evidence &&
+                          kReleaseRoutePolicy &&
                       refused,
-                  "route_policy_of: the options' policy (evidence by default since F2); a section "
+                  "route_policy_of: the options' policy (the release's by default); a section "
                   "that records none is refused");
             check(rt::replay_route_evidence(d4090, evidence, recorded) == evidence,
                   "evidence policy: the lines replay to themselves under the recorded policy");
