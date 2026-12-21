@@ -101,7 +101,7 @@ class RelativeFitValidationTest(unittest.TestCase):
         query = dict({"pci_id": 8708, "format": "q4k", "policy": "a8", "epilogue": "store",
                       "tokens": 2}, **query)
         return fitter.Race(86, query, ["a", "b"], np.asarray(times, dtype=np.float64),
-                           ["rmma", "ggml_vec"])
+                           ["rmma", "ggml_vec"], ("ga102", 82))
 
     def test_a_model_is_scored_by_a_fit_without_its_geometries(self):
         races = [self.race([10.0, 20.0], n=64, k=64),                  # the model's own
@@ -155,7 +155,8 @@ class RelativeFitValidationTest(unittest.TestCase):
                 calls.append(complete)
                 for row in part:
                     yield (row, ["a", "b"], [[3.0, 0.0], [0.0, 0.0]],
-                           [row["times_us"]["a"], row["times_us"]["b"]], ["rmma", "ggml_vec"])
+                           [row["times_us"]["a"], row["times_us"]["b"]], ["rmma", "ggml_vec"],
+                           ("ga102", 82))
             fitter.project = project
             scored = fitter.test_boards(self.FirstInput(), unseen, {86: "host"}, "d" * 64)
             self.assertEqual(calls, [False])   # an older archive's menu may be incomplete

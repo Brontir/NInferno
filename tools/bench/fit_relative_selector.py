@@ -252,10 +252,10 @@ def test_boards(model, rows, hosts, expected_digest):
     for arch in sorted({row["arch"] for row in rows}):
         part = [row for row in rows if row["arch"] == arch]
         for begin in range(0, len(part), 128):
-            for row, names, x, times, families in project(
+            for row, names, x, times, families, board in project(
                     hosts[arch], part[begin:begin + 128], expected_digest, set(), [],
                     complete=False):
-                races.append(Race(arch, row["query"], names, np.asarray(times), families))
+                races.append(Race(arch, row["query"], names, np.asarray(times), families, board))
                 features.append(np.asarray(x, dtype=np.float32))
     evidence = evidence_choice(hosts, races)
     return [(race, model.predict(x), walk_of(race, route))
