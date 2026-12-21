@@ -80,6 +80,11 @@ changes the family of the evidence route, and takes the lead at which that route
 typically `--margin-percent` (5) slower. One margin serves every architecture and width:
 read per architecture and width band the same lead came out within the windows' noise, and
 a table of them moved no held-out figure.
+
+The evidence walk's route is the release's own and the same at every start. A maintainer's
+`--dense-tune` start is the exception: the walk then reads the dense tuner's entry, so its
+route and the margin's outcome follow what the tuner timed. Such a start is tainted and
+stays out of a comparison of policies.
 The existing `rank_ns` and `rank_first` still describe the earlier cost model. Explicit
 workspace constraints can demote the selection and filter the list. When both the registry
 and driver lack L2 capacity, `relative_l2_imputed` marks the median cache per SM of the
@@ -551,6 +556,9 @@ python3 tools/bench/check_execution_prices.py --analyzer "$HOST89" --policy a16 
 ```
 
 Use a matching release build. Host-only builds can omit dense tuning authorities.
+`check_execution_prices.py` prices passes selected under `--route-policy evidence` only.
+The tuner names its policy in every run id (`-policy.<name>`); for passes of an earlier
+tuner, whose run ids name none, say which policy selected them with `--unlabelled-policy`.
 A warm-up inventory gives unique problems and selector answers. It does not record
 the number of times a projection ran or prove the launched schedule. A timing
 sweep can also flush a large weight and use a stream even when the server uses

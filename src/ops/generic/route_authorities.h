@@ -263,7 +263,9 @@ struct NamedAuthority {
 
 // The evidence walk's route for an ask of any policy: what the call takes where the relative
 // ranking or a shortlist does not overrule it. The ranking measures its own first candidate
-// against this one (relative_selector.h, RelativeAbstain::Margin).
+// against this one (relative_selector.h, RelativeAbstain::Margin). Under --dense-tune the walk
+// reads the tuner's entry (dense-tune, off by default and a tainted start), so the walk's
+// route and the margin's outcome with it follow what the tuner has timed.
 [[nodiscard]] Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weight);
 
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,

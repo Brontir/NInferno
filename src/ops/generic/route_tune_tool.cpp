@@ -78,8 +78,8 @@
 // each. --route-dir DIR selects with the default lookup in DIR instead of the
 // shipped routes/ (the engine's --route-dir): a copy of routes/ without the board's own table runs
 // the board as a card the tables do not hold, its nearest table another board's. Both settings are
-// in every row's run id ("-policy.legacy" off the default, "-routedir.<name>"), so a CSV says which
-// arm wrote it.
+// in every row's run id ("-policy.<name>" always, "-routedir.<name>"), so a CSV says which arm
+// wrote it whatever the release selected with on the day.
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
@@ -343,17 +343,16 @@ int route_tune_main(int argc, char** argv) {
         // Every row names the run that wrote it and the board it ran on, so a collector pairs a
         // pass's --routes-out with its own --selected-out and never mixes boards (#518). An A/B
         // arm's settings are in it too (#614 F1), so its rows say which arm they are:
-        // "-policy.<name>" under a --route-policy other than the release's (so rows of an
-        // older build may read "-policy.evidence" or none for the same walk),
+        // "-policy.<name>" always, the release's policy included: the release's has changed
+        // twice (legacy, evidence, relative), and a row without the label says nothing of the
+        // policy that selected it (a build before this wrote none for the release's of its day),
         // "-routedir.<name>" under --route-dir
         // (the directory's last component, characters outside [A-Za-z0-9._] as '_').
         const std::string run_id = [&] {
             std::random_device entropy;
             char hex[17];
             std::snprintf(hex, sizeof(hex), "%08x%08x", entropy(), entropy());
-            std::string arm;
-            if (policy != kReleaseRoutePolicy)
-                arm += std::string("-policy.") + route_policy_name(policy);
+            std::string arm = std::string("-policy.") + route_policy_name(policy);
             if (opt.count("--route-dir")) {
                 std::string name = std::filesystem::path(opt["--route-dir"]).filename().string();
                 if (name.empty()) {

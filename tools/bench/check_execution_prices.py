@@ -154,8 +154,8 @@ def measurements(args):
             raise ValueError(f"{sel} and {routes}: mixed runs or devices")
         run, board, pci = identities.pop()
         boards.add((board, pci))
-        if (run in runs or len(boards) != 1 or run_route_policy(run) != "evidence"
-                or "-routedir." in run):
+        policy_arm = run_route_policy(run, getattr(args, "unlabelled_policy", None))
+        if run in runs or len(boards) != 1 or policy_arm != "evidence" or "-routedir." in run:
             raise ValueError(f"{routes}: repeated run, different board, a policy other than "
                              "evidence or another route directory")
         runs.add(run)
@@ -318,6 +318,9 @@ def main():
     mode.add_argument("--residency", action="store_true", help="also check selected-route wave estimates")
     for name in ("--selected", "--routes"):
         parser.add_argument(name, required=True, action="extend", nargs="+", metavar="CSV")
+    parser.add_argument("--unlabelled-policy", choices=("evidence", "legacy", "relative"),
+                        help="the route policy of passes whose run ids name none (a tuner "
+                             "before the label was unconditional)")
     parser.add_argument("--shapes")
     parser.add_argument("--points")
     parser.add_argument("--details", action="store_true", help="include per-case predictions and measurements")

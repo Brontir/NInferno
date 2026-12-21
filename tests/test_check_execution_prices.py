@@ -19,18 +19,30 @@ CASES = [("q4k", "store", 4096, 4096, t) for t in (4, 9, 16, 24)]
 class ExecutionPrices(unittest.TestCase):
     @staticmethod
     def run_id(i, policy="evidence"):
-        # The tuner names an arm's policy in its run id unless it is the release's.
-        return f"run{i}" + ("" if policy == release_route_policy() else f"-policy.{policy}")
+        # The tuner names the policy it selected under in every run id; None is a run id of
+        # a tuner before that, which named only a policy other than the release's of its day.
+        return f"run{i}" + (f"-policy.{policy}" if policy else "")
+
+    def relabelled(self, policy):
+        args = self.grid(["ran"] * 4)
+        for path in [*args.selected, *args.routes]:
+            path.write_text(path.read_text().replace(self.run_id(0), self.run_id(0, policy)))
+        return args
 
     def test_only_passes_selected_under_evidence_are_priced(self):
-        args = self.grid(["ran"] * 4)
-        self.assertEqual(len(check.measurements(args)[2]), 4)
-        for policy in {"relative", "legacy", "evidence", release_route_policy()} - {"evidence"}:
-            other = self.grid(["ran"] * 4)
-            for path in [*other.selected, *other.routes]:
-                path.write_text(path.read_text().replace(self.run_id(0), self.run_id(0, policy)))
+        self.assertEqual(len(check.measurements(self.grid(["ran"] * 4))[2]), 4)
+        for policy in {"relative", "legacy", release_route_policy()} - {"evidence"}:
             with self.assertRaisesRegex(ValueError, "a policy other than evidence"):
-                check.measurements(other)
+                check.measurements(self.relabelled(policy))
+        # A run id without the label names no policy, whatever the release selects with now.
+        old = self.relabelled(None)
+        with self.assertRaisesRegex(ValueError, "names no route policy"):
+            check.measurements(old)
+        old.unlabelled_policy = "legacy"
+        with self.assertRaisesRegex(ValueError, "a policy other than evidence"):
+            check.measurements(old)
+        old.unlabelled_policy = "evidence"
+        self.assertEqual(len(check.measurements(old)[2]), 4)
 
     def grid(self, routes):
         tmp = tempfile.TemporaryDirectory()
