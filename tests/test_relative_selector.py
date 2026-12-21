@@ -22,11 +22,6 @@ def projection(pci_id, **options):
     return dict(base, **options)
 
 
-def family(route):
-    """A route's kernel family by its spelling (generic_routes.cpp route_name)."""
-    return route.split(".")[0].removesuffix("ws")
-
-
 def finite(x):
     return type(x) in (float, int) and math.isfinite(x)
 
@@ -103,7 +98,7 @@ class RelativeSelector(unittest.TestCase):
             self.assertNotEqual(answer["authority"], "relative")
         if abstain == "margin":
             lead = scores[routes.index(answer["asked"])] - scores[0]
-            self.assertNotEqual(family(answer["asked"]), family(routes[0]))
+            self.assertNotEqual(answer["asked"], routes[0])
             self.assertTrue(0 <= lead < answer["fit_margin"])
         self.assertEqual(len(routes), len(set(routes)))
         self.assertEqual(len(scores), len(routes))
@@ -159,11 +154,15 @@ class RelativeSelector(unittest.TestCase):
                  for tokens in (1, 2, 4, 6, 8, 12, 16)]
         walks = self.query(calls)
         answers = self.query([dict(call, relative=True) for call in calls])
+        # The tool names a route's kernel family; the test reads no spelling.
+        pairs = self.query([dict(call, features_for=[walk["executed"], answer["shortlist"][0]])
+                            for call, walk, answer in zip(calls, walks, answers)])
         stood = yielded = rescheduled = 0
-        for call, walk, answer in zip(calls, walks, answers):
+        for call, walk, answer, pair in zip(calls, walks, answers, pairs):
             routes = self.ranked(answer)
             scores, held = answer["relative_scores"], walk["executed"]
-            changes = family(held) != family(routes[0])
+            held_family, first_family = pair["relative_families"]
+            changes = held_family != first_family
             inside = (changes and held in routes and
                       scores[routes.index(held)] - scores[0] < answer["fit_margin"])
             self.assertEqual((answer["relative_abstain"], answer["executed"]),
@@ -337,9 +336,15 @@ class RelativeSelector(unittest.TestCase):
             dict(base, format="nvfp4", policy="a16", relative=True, features_for=names),
             dict(base, features_for=[])])
         vectors = features.pop("relative_inputs")
+        # Beside each row its route's kernel family, whether or not the inputs describe it.
+        families = features.pop("relative_families")
         self.assertEqual(features, plain)
         self.ranked(combined)
         self.assertEqual(combined["relative_inputs"], vectors)
+        self.assertEqual(combined["relative_families"], families)
+        self.assertEqual(len(families), len(names))
+        self.assertEqual(families[0], families[3])
+        self.assertEqual(len(set(families)), 3)
         self.assertEqual(len(vectors), len(names))
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
@@ -357,6 +362,7 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(reply["shortlist"], [])
                 self.assertEqual(reply["relative_abstain"], "format")
         self.assertEqual(empty["relative_inputs"], [])
+        self.assertEqual(empty["relative_families"], [])
 
     def test_invalid_rows_do_not_leak_policy(self):
         base = projection(self.pci)

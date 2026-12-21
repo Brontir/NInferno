@@ -54,6 +54,22 @@ def regret_table(picks):
                                           key=lambda kv: (str(kv[0][0]), order.index(kv[0][1])))]
 
 
+def served_pick(scores, families, walk, margin):
+    """The candidate the engine serves for a call, by index (relative_selector.cpp decide).
+
+    scores: a candidate's score, higher first; families: its kernel family; walk: the index
+    of the evidence walk's route, None where the candidates do not hold it; margin: the
+    fit's. The first candidate, unless it changes the walk's family by a lead under the
+    margin: then the walk's route stands. A race has no round, so the rule of a round of
+    several sequences (the walk's ggml matrix kernel stands) is not part of this pick.
+    """
+    first = max(range(len(scores)), key=scores.__getitem__)
+    if (walk is not None and families[first] != families[walk]
+            and scores[first] - scores[walk] < margin):
+        return walk
+    return first
+
+
 def margin_pair(scores, times, families, walk):
     """A race's (lead, slower) pair for margin_lead, None where the race holds no margin.
 

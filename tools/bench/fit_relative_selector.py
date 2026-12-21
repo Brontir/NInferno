@@ -6,7 +6,8 @@ medians), and optionally unstable (routes whose repeated timings disagreed).
 Supply --host 86=... --host 89=... --host 120=... for matching host builds.
 The margin of the fit is read off races scored out of fold, so a fit trains six times.
 With --validate the races are scored out of fold instead (a board, or a projection shape, the
-fit never saw) beside the engine's evidence choice, and no fit is written.
+fit never saw): the pick the engine would serve, beside its evidence choice, and no fit is
+written.
 See docs/maintainer/route-regret.md for the measurement and evaluation protocol.
 """
 import argparse
@@ -20,7 +21,8 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import fold_of, margin_lead, margin_pair, regret_table
+from relative_fit_folds import (fold_of, margin_lead, margin_pair, regret_table,
+                                served_pick)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
                                  kernel_digest, measurement_identity, scope_lines)
 
@@ -46,7 +48,7 @@ def project(host, rows, expected_digest, exporters, kept):
         measured = row["times_us"]
         eligible = fit_menu(reply, row["arch"], expected_digest)
         exporters.add((row["arch"], feature_identity(reply), reply["fit_kernel_sha256"]))
-        names, features, times = [], [], []
+        names, features, times, families = [], [], [], []
         # A call another authority keeps by a summation contract (a wide NVFP4 A16 one) has
         # no menu to rank. An archive raced before that was said may still hold it.
         if not eligible and reply.get("relative_abstain") == "profile":
@@ -58,17 +60,19 @@ def project(host, rows, expected_digest, exporters, kept):
         # enter. The race keeps its time for the fit that learns to describe it. A route
         # whose repeated passes disagreed was raced, and its time teaches nothing.
         unstable = set(row.get("unstable", ()))
-        for name, vector in zip(q["features_for"], reply["relative_inputs"], strict=True):
+        for name, vector, family in zip(q["features_for"], reply["relative_inputs"],
+                                        reply["relative_families"], strict=True):
             if name in eligible and name not in unstable and vector is not None:
                 names.append(name)
                 features.append(vector)
                 times.append(measured[name])
+                families.append(family)
         if len(times) < 2:
             continue
-        yield row, names, features, times
+        yield row, names, features, times, families
 
 
-Race = collections.namedtuple("Race", "arch query names times")
+Race = collections.namedtuple("Race", "arch query names times families")
 
 
 def archive_digest(path):
@@ -112,11 +116,11 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
             identity = row["identity"]
             if identity != identities.setdefault(arch, identity):
                 raise ValueError(f"mixed measurement identities for SM{arch}")
-        for row, names, x, times in project(hosts[arch], batch, expected_digest, exporters,
-                                            kept):
+        for row, names, x, times, families in project(hosts[arch], batch, expected_digest,
+                                                      exporters, kept):
             features.extend(x)
             labels.extend(relevance(times))
-            races.append(Race(arch, row["query"], names, np.asarray(times)))
+            races.append(Race(arch, row["query"], names, np.asarray(times), families))
     x = np.asarray(features, dtype=np.float32)
     if x.ndim != 2 or not np.isfinite(x).all():
         raise ValueError("bad feature matrix")
@@ -174,62 +178,57 @@ def evidence_choice(hosts, races):
     return chosen
 
 
-# A candidate's kernel family, one input of each set (relative_score.cpp relative_inputs).
-FAMILY_INPUTS = (14, 15, 16, 18, 19, 54, 55, 56, 57, 58)
+def held_out(x, y, races, weights, hosts, by):
+    """[(race, scores, walk)]: every race scored by a fit that never saw its fold.
 
-
-def families(x):
-    """One kernel family index a candidate, read from its inputs."""
-    hot = x[:, FAMILY_INPUTS]
-    if not (hot.sum(axis=1) == 1).all():
-        raise ValueError("a candidate's inputs name no single kernel family")
-    return hot.argmax(axis=1)
-
-
-def held_out(x, y, races, weights, by):
-    """(race index, first row, scores) of every race, scored by a fit that never saw its fold."""
+    walk is the index of the route the engine's evidence walk executes for the race's call,
+    None where the race did not time it.
+    """
     sizes = np.asarray([len(r.names) for r in races])
     ends = np.cumsum(sizes)
     folds = np.asarray([fold_of(r.query, by) for r in races])
     if len(set(folds)) < 2:
         raise ValueError(f"held-out {by} scores need at least two folds")
+    evidence = evidence_choice(hosts, races)
+    scored = []
     for fold in sorted(set(folds)):
         inside = np.repeat(folds != fold, sizes)
         model = train(x[inside], y[inside], sizes[folds != fold], weights[folds != fold])
         for i in np.flatnonzero(folds == fold):
-            begin = ends[i] - sizes[i]
-            yield i, begin, model.predict(x[begin:ends[i]])
+            race = races[i]
+            walk = race.names.index(evidence[i]) if evidence[i] in race.names else None
+            scored.append((race, model.predict(x[ends[i] - sizes[i]:ends[i]]), walk))
+    return scored
 
 
-def validate(x, y, races, weights, hosts, by):
-    """Score every race with a fit that never saw its fold."""
-    evidence = evidence_choice(hosts, races)
-    picks = []
-    for i, _, scores in held_out(x, y, races, weights, by):
-        race = races[i]
-        stock = dict(zip(race.names, race.times)).get(evidence[i])
-        picks.append((race.arch, race.query["tokens"], race.times.min(),
-                      race.times[int(np.argmax(scores))], stock))
-    return regret_table(picks)
-
-
-def margin(x, y, races, weights, hosts, percent):
+def margin(scored, percent):
     """The fit's margin: relative_fit_folds.margin_lead over the races' family changes.
 
-    A pair is a race whose first candidate, by a fit that never saw the race's projection
-    shape, is a kernel of another family than the evidence walk's route: the only choice the
-    engine holds a margin on, scored as the engine scores a shape it was not fitted on.
+    A pair is a held-out race whose first candidate is a kernel of another family than the
+    evidence walk's route: the only choice the engine holds a margin on, scored as the
+    engine scores a call it was not fitted on. One margin serves every architecture; each
+    one's own reading is printed beside it.
     """
-    evidence = evidence_choice(hosts, races)
-    family = families(x)
-    pairs = []
-    for i, begin, scores in held_out(x, y, races, weights, "shape"):
-        race = races[i]
-        walk = race.names.index(evidence[i]) if evidence[i] in race.names else None
-        pair = margin_pair(scores, race.times, family[begin:begin + len(scores)], walk)
-        if pair:
-            pairs.append(pair)
-    return margin_lead(pairs, percent)
+    pairs = [(race.arch, pair) for race, scores, walk in scored
+             if (pair := margin_pair(scores, race.times, race.families, walk))]
+    lead = margin_lead([pair for _, pair in pairs], percent)
+    print(f"margin {lead:.3f} from {len(pairs)} family changes of {len(scored)} races")
+    for arch in sorted({arch for arch, _ in pairs}):
+        own = [pair for a, pair in pairs if a == arch]
+        try:
+            print(f"  SM{arch}: {len(own)} pairs, {margin_lead(own, percent):.3f} alone")
+        except ValueError:
+            print(f"  SM{arch}: {len(own)} pairs, no reading alone")
+    return lead
+
+
+def validate(scored, lead):
+    """The regret table of held-out races under the engine's served pick."""
+    return regret_table(
+        (race.arch, race.query["tokens"], race.times.min(),
+         race.times[served_pick(scores, race.families, walk, lead)],
+         None if walk is None else race.times[walk])
+        for race, scores, walk in scored)
 
 
 def as_float(value):
@@ -308,7 +307,8 @@ def main():
     x, y, races, identities, cells = dataset(args.races, hosts, inputs, args.max_tokens)
     weights = race_weights(races, relative_census.read(args.census))
     if args.validate:
-        table = validate(x, y, races, weights, hosts, args.validate)
+        scored = held_out(x, y, races, weights, hosts, args.validate)
+        table = validate(scored, margin(scored, args.margin_percent))
         lines = ["arch\tband\traces\trelative_regret_pct\tevidence_regret_pct\tevidence_races",
                  *("\t".join(str(v) if not isinstance(v, float) else f"{v:.2f}" for v in row)
                    for row in table)]
@@ -320,7 +320,8 @@ def main():
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
     args.out.write_text(export(model, archives, identities, cells, x.shape[1],
-                               margin(x, y, races, weights, hosts, args.margin_percent),
+                               margin(held_out(x, y, races, weights, hosts, "shape"),
+                                      args.margin_percent),
                                args.max_tokens),
                         encoding="utf-8", newline="\n")
     print(f"{len(groups)} races, {len(y)} candidates, {model.num_trees()} trees")

@@ -20,7 +20,7 @@ from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
 
 import relative_census
 from relative_fit_folds import (SHAPE_FOLDS, band, fold_of, margin_lead, margin_pair,
-                                regret_table)
+                                regret_table, served_pick)
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -70,6 +70,17 @@ class RelativeFitMarginTest(unittest.TestCase):
         self.assertIsNone(margin_pair(scores, times, [0, 1, 1], 2))
         self.assertIsNone(margin_pair(scores, times, [0, 1, 0], 1))
         self.assertIsNone(margin_pair(scores, times, [0, 1, 0], None))
+
+    def test_the_served_pick_holds_the_walk_only_on_a_narrow_change_of_family(self):
+        scores, families = [2.0, 3.5, 1.0], ["rmma", "ggml_vec", "rmma"]
+        # The walk's route (index 0) is another family, 1.5 behind the first.
+        self.assertEqual(served_pick(scores, families, 0, 1.6), 0)
+        self.assertEqual(served_pick(scores, families, 0, 1.5), 1)
+        self.assertEqual(served_pick(scores, families, 0, 0), 1)
+        # A schedule of the first's family yields at any lead, as does a walk not raced.
+        self.assertEqual(served_pick(scores, ["rmma", "rmma", "r8"], 0, 99), 1)
+        self.assertEqual(served_pick(scores, families, None, 99), 1)
+        self.assertEqual(served_pick(scores, families, 1, 99), 1)
 
 
 class RelativeCensusTest(unittest.TestCase):

@@ -402,17 +402,25 @@ LabTiming timing_of(const Json& data) {
 
 // Offline feature extraction is independent of route admission and of the active policy.
 // Preserve the caller's order, including repeated names and unsupported feature rows.
-Json features(const Json& names, const DeviceClass& d, const g::Problem& p, int tokens) {
+// Beside each row, the route's kernel family: the selector holds its margin on a change of
+// family, and the fitter reads the family here, never off a route's spelling.
+struct Features {
+    Json inputs   = Json::array();
+    Json families = Json::array();
+};
+
+Features features(const Json& names, const DeviceClass& d, const g::Problem& p, int tokens) {
     if (!names.is_array() || names.size() > 256)
         throw std::invalid_argument("features_for expects an array of at most 256 route names");
-    auto rows = Json::array();
+    Features rows;
     for (const auto& value : names) {
         if (!value.is_string() || value.get_ref<const std::string&>().size() > 64)
             throw std::invalid_argument("invalid route name in features_for");
         const auto route = g::parse_route(value.get_ref<const std::string&>());
         if (!route) throw std::invalid_argument("unknown route in features_for");
         const auto inputs = g::relative_inputs(d, p, tokens, *route);
-        rows.push_back(inputs ? Json(*inputs) : Json(nullptr));
+        rows.inputs.push_back(inputs ? Json(*inputs) : Json(nullptr));
+        rows.families.push_back(g::family_name(route->family));
     }
     return rows;
 }
@@ -534,8 +542,11 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             menu.push_back(g::route_name(route));
         }
     }
-    if (row.contains("features_for"))
-        out["relative_inputs"] = features(row.at("features_for"), d, problem, c.tokens);
+    if (row.contains("features_for")) {
+        auto rows                = features(row.at("features_for"), d, problem, c.tokens);
+        out["relative_inputs"]   = std::move(rows.inputs);
+        out["relative_families"] = std::move(rows.families);
+    }
     if (lab) {
         out["timing_source"]     = "lab";
         out["narrow_load_facts"] = lab->card.nr_bank > 0;
