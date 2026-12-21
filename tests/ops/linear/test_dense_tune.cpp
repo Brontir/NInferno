@@ -158,6 +158,10 @@ int check_case(const Case& c, cudaStream_t stream) {
                                    .value_or(generic::heuristic_route(problem, d.weight, t, false));
         const auto chosen    = generic::select_route(problem, d.weight, t, false);
         if (!tuned[t]) {
+            // A width the release's ranking answers is the ranking's (relative_selector.h): the
+            // tuner left it untimed as the evidence walk's, and nothing here models the ranking.
+            if (generic::select_answer(problem, d.weight, t, false).evidence.source == "relative")
+                continue;
             // A width the engine's analyzer answers (route_analyzer.h device_routes: T 1-8 off
             // the held chips and formats and T 9-16 on kVerifyChips, ahead of the tuner's entry and
             // the heuristic, #1227) takes its first admitted route; any other width keeps the

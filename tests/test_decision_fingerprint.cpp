@@ -541,18 +541,27 @@ int maintainer_options() {
         failures += check(rt::options_of(pinned, "id", "sig", "").at(key) == value,
                           std::string("the options section spells ") + key + " as its option");
     }
-    // --route-policy (#614 F1, F2): evidence is the release's and clean; legacy is taint by name.
+    // --route-policy: the release's (kReleaseRoutePolicy) is clean; every other policy, the
+    // deprecated evidence included, is taint by name.
     {
-        ninferno::EngineOptions legacy;
-        legacy.maintainer.route_policy = ninferno::RoutePolicy::Legacy;
-        failures += check(
-            taints(legacy).contains("maintainer") &&
-                taints(legacy).at("maintainer") == "route_policy" &&
-                rt::options_of(legacy, "id", "sig", "").at("maintainer.route_policy") == "legacy" &&
-                !taints(ninferno::EngineOptions{}).contains("maintainer") &&
-                rt::options_of(ninferno::EngineOptions{}, "id", "sig", "")
-                        .at("maintainer.route_policy") == "evidence",
-            "--route-policy legacy is not taint by name, or evidence is");
+        const std::string named = ninferno::route_policy_name(ninferno::kReleaseRoutePolicy);
+        failures += check(!taints(ninferno::EngineOptions{}).contains("maintainer") &&
+                              rt::options_of(ninferno::EngineOptions{}, "id", "sig", "")
+                                      .at("maintainer.route_policy") == named,
+                          "the release's --route-policy is taint, or not the default");
+        for (const auto policy : {ninferno::RoutePolicy::Legacy, ninferno::RoutePolicy::Evidence,
+                                  ninferno::RoutePolicy::Relative}) {
+            if (policy == ninferno::kReleaseRoutePolicy) continue;
+            ninferno::EngineOptions other;
+            other.maintainer.route_policy = policy;
+            failures += check(
+                taints(other).contains("maintainer") &&
+                    taints(other).at("maintainer") == "route_policy" &&
+                    rt::options_of(other, "id", "sig", "").at("maintainer.route_policy") ==
+                        ninferno::route_policy_name(policy),
+                std::string("--route-policy ") + ninferno::route_policy_name(policy) +
+                    " is not taint by name");
+        }
     }
     // --tune-cache is read only while a tuner is on: alone it is not taint.
     ninferno::EngineOptions cache_only;

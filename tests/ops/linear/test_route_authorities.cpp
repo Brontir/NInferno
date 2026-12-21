@@ -907,6 +907,10 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
 
 int main() {
     try {
+        // The authorities of the evidence walk and their precedence are the subject. The
+        // release's ranking answers ahead of them where it has races
+        // (tests/test_relative_selector.py), and names none of these sources.
+        const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
         const auto names = listed_sources();
         check_lists();
         check_words();

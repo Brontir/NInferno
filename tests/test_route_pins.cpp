@@ -98,21 +98,23 @@ void engine_flags() {
         check(std::string_view(product::kEngineFlagsUsage).find(flag) != std::string_view::npos,
               std::string("the engine usage omits ") + flag);
     }
-    // --route-policy (#614 F1, F2): evidence by default, parsed into the maintainer options, which
-    // the process-options lease compares; a scoring program takes it too.
+    // --route-policy: the release's by default (kReleaseRoutePolicy), parsed into the maintainer
+    // options, which the process-options lease compares; a scoring program takes it too.
     {
         MaintainerOptions p;
-        check(p.route_policy == RoutePolicy::Evidence, "--route-policy is not evidence by default");
+        check(p.route_policy == kReleaseRoutePolicy,
+              "--route-policy is not the release's by default");
         check(product::parse_engine_flag(
                   "--route-policy", [] { return std::string("legacy"); }, pacing, p,
                   product::TunerFlags::Refused) &&
                   p.route_policy == RoutePolicy::Legacy && !(p == MaintainerOptions{}),
               "--route-policy legacy was not parsed into MaintainerOptions");
         check(product::parse_engine_flag(
-                  "--route-policy", [] { return std::string("evidence"); }, pacing, p,
+                  "--route-policy",
+                  [] { return std::string(route_policy_name(kReleaseRoutePolicy)); }, pacing, p,
                   product::TunerFlags::Refused) &&
-                  p.route_policy == RoutePolicy::Evidence && p == MaintainerOptions{},
-              "--route-policy evidence did not restore the default");
+                  p.route_policy == kReleaseRoutePolicy && p == MaintainerOptions{},
+              "--route-policy with the release's name did not restore the default");
         check(std::string_view(product::kScoringEngineFlagsUsage).find("--route-policy") !=
                       std::string_view::npos &&
                   !product::is_decode_only_flag("--route-policy"),

@@ -132,6 +132,9 @@ std::string route_part(const std::string& named) {
 } // namespace
 
 int main() {
+    // The evidence of the walk's answers is the subject: the selector asked beside the lines is
+    // the walk's too, whatever the release selects with.
+    const ops::ScopedRoutePolicy walk(kWalk);
     const auto list = problems();
     const int chunk = 1024;
     std::set<std::string> seen_sources;
