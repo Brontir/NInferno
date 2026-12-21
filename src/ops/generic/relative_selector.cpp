@@ -224,11 +224,20 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
     // consumes only verified reference facts.
     if (scope.device->facts.source != FactSource::Verified)
         return {RelativeAbstain::Unverified, list};
-    const Route walk = evidence_route(ask, problem, weight);
-    const auto held  = std::ranges::find(list, walk, &RelativeCandidate::route);
-    if (held != list.begin() && held != list.end() &&
-        held->score - list.front().score < relative_fit_margin())
-        return {RelativeAbstain::Margin, list};
+    // The margin guards a change of kernel family, and nothing else. A race times a kernel
+    // alone, and what it leaves out belongs to the family: the kernel a round runs before it
+    // (ggml's vector kernel of a K = 17408 projection took 6 to 7 us more behind another
+    // family's kernel than behind its own on an RTX 4090, 4 us on an RTX 5090), and the
+    // activation preparation a family shares across the projections of a round. Two
+    // schedules of one family run the same code over the same prepared input, so their raced
+    // order is the round's and the first candidate needs no lead.
+    const Route walk  = evidence_route(ask, problem, weight);
+    const auto& first = list.front();
+    if (walk.family != first.route.family) {
+        const auto held = std::ranges::find(list, walk, &RelativeCandidate::route);
+        if (held != list.end() && held->score - first.score < relative_fit_margin())
+            return {RelativeAbstain::Margin, list};
+    }
     return {RelativeAbstain::None, list};
 }
 

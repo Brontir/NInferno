@@ -928,8 +928,9 @@ const std::vector<NotRule>& not_rules() {
          "the widest speed-profile call a fit race times over the weight copies (a lab protocol's "
          "bound: eight sequences of fifteen drafts and a verified token); it selects no route"},
         {"relative_model.inc", "kFitMargin", 1,
-         "generated with the trees: the score lead at which the fit's own races are typically the "
-         "fitter's --margin-percent apart (fit_relative_selector.py margin); a refit rewrites it"},
+         "generated with the trees: the score lead at which an evidence route of another kernel "
+         "family than the first candidate is typically the fitter's --margin-percent slower, on "
+         "races scored out of fold (fit_relative_selector.py margin); a refit rewrites it"},
         {"scratch_lifetime.h", "kMaxScratchUses", 1, "scratch lifetime bookkeeping"},
         {"selector_facts.cpp", "kExactMinor", 2, "a build switch (an 'a' / 'f' target's minor)"},
         {"selector_facts.cpp", "kMinor", 1, "the build architecture's minor (a build switch)"},

@@ -46,17 +46,32 @@ layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (
 the build's architecture), `stale`, `format`, `width` (past the format's widest race),
 `lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate),
 `unverified` (ranked for diagnosis only: the board's facts are not its reference row) and
-`margin` (the evidence walk's route ranks within the fit's margin of the first candidate).
+`margin` (the evidence walk's route is a kernel of another family than the first candidate
+and ranks within the fit's margin of it).
 A coverage report of a model is the tally of this field over its calls. `shortlist`
 contains ranked legal candidates with a parallel `relative_scores` array, lowest first.
 An active fit can still abstain on an individual call. Scores compare candidates of one
-call only. The ranking overrules the evidence walk's route only where its first candidate
-leads that route by more than `fit_margin` score units, or the walk's route is not one it
-ranks. A race times a kernel alone, over rotated weights. Inside a round the same kernels
-held their raced order to a few percent, not exactly (RTX 4090, Qwen3.8-27B UD-Q4_K_S, one
-sequence: the register MMA ran as raced, ggml's vector kernel as raced on most projections
-and 7 to 17 % slower on those of K = 17408). The fitter reads the margin off its own races:
-the lead at which a candidate is typically `--margin-percent` (5) slower than the first.
+call only.
+
+The first candidate takes the call. Where it is a kernel of another family than the
+evidence walk's route, it needs a lead over that route of `fit_margin` score units. A
+schedule of the walk's own family needs none, and neither does a walk's route the ranking
+does not hold. A race times a kernel alone, over rotated weights, and what it leaves out
+belongs to the family: the kernel a round runs before it, and the activation preparation a
+family shares across the projections of a round. On an RTX 4090 (Qwen3.8-27B UD-Q4_K_S,
+one sequence) every register-MMA schedule ran in the round as raced, while ggml's vector
+kernel ran as raced on most projections and 7 to 17 % slower on those of K = 17408. On
+races scored out of fold, changes of schedule inside a family carry most of the time the
+ranking gains over the walk, so the margin costs little: a projection shape the fit never
+saw loses 1.5 % of its summed time to the best route with the margin on family changes,
+1.4 % without a margin, and 2.0 % with the margin on every change.
+
+The fitter reads the margin off races no tree of the scoring fit saw. It scores every race
+with a fit that left the race's projection shape out, keeps the races whose first candidate
+changes the family of the evidence route, and takes the lead at which that route is
+typically `--margin-percent` (5) slower. One margin serves every architecture and width:
+read per architecture and width band the same lead came out within the windows' noise, and
+a table of them moved no held-out figure.
 The existing `rank_ns` and `rank_first` still describe the earlier cost model. Explicit
 workspace constraints can demote the selection and filter the list. When both the registry
 and driver lack L2 capacity, `relative_l2_imputed` marks the median cache per SM of the

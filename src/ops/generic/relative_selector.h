@@ -38,7 +38,8 @@ enum class RelativeAbstain : std::uint8_t {
     Lanes,        // a round of several sequences under the measured MMQ verify boundary
     Menu,         // no admitted candidate has a score
     Unverified,   // ranked for diagnosis only: the board's facts are not its reference row
-    Margin,       // the evidence walk's route ranks within the fit's margin of the first
+    Margin,       // the evidence walk's route, of another kernel family than the first
+                  // candidate, ranks within the fit's margin of it
 };
 
 [[nodiscard]] std::string_view relative_abstain_name(RelativeAbstain reason) noexcept;
@@ -62,10 +63,12 @@ relative_candidates(const Ask& ask, const Problem& problem, const Weight& weight
 [[nodiscard]] std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& problem,
                                                          const Weight& weight);
 
-// The route the ranking gives the call: its first candidate, where that overrules the evidence
-// walk's route by more than the fit's margin (relative_fit_margin) or the walk's route is not
-// one it ranks. Isolated races order two kernels of a round only to a few percent, so a
-// narrower lead leaves the walk's route, which nullopt stands for, as every abstention does.
+// The route the ranking gives the call: its first candidate. Where that is a kernel of another
+// family than the evidence walk's route, it needs a lead over the walk's route of the fit's
+// margin (relative_fit_margin): isolated races order the kernels of two families inside a
+// round only to a few percent. A narrower lead leaves the walk's route, which nullopt stands
+// for, as every abstention does. A schedule of the walk's own family, and a walk's route the
+// ranking does not hold, need no lead.
 [[nodiscard]] std::optional<Route> relative_route(const Ask& ask, const Problem& problem,
                                                   const Weight& weight);
 

@@ -19,7 +19,8 @@ from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
                                  measurement_identity, scope_lines, selected_inputs)
 
 import relative_census
-from relative_fit_folds import SHAPE_FOLDS, band, fold_of, margin_lead, regret_table
+from relative_fit_folds import (SHAPE_FOLDS, band, fold_of, margin_lead, margin_pair,
+                                regret_table)
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -58,6 +59,17 @@ class RelativeFitMarginTest(unittest.TestCase):
         self.assertEqual(margin_lead(pairs[::-1], 5), margin_lead(pairs, 5))
         with self.assertRaisesRegex(ValueError, "no score lead"):
             margin_lead(pairs, 50)
+
+    def test_only_a_change_of_kernel_family_makes_a_margin_pair(self):
+        scores, times = [2.0, 3.5, 1.0], [11.0, 10.0, 12.0]
+        # The first candidate (index 1) against a walk's route of another family.
+        self.assertEqual(margin_pair(scores, times, [0, 1, 0], 0), (1.5, 11.0 / 10.0 - 1))
+        # The race contradicts the order: the pair says so with a negative slowdown.
+        self.assertLess(margin_pair(scores, [9.0, 10.0, 12.0], [0, 1, 0], 0)[1], 0)
+        # A schedule of the first's own family, the first itself, an untimed walk's route.
+        self.assertIsNone(margin_pair(scores, times, [0, 1, 1], 2))
+        self.assertIsNone(margin_pair(scores, times, [0, 1, 0], 1))
+        self.assertIsNone(margin_pair(scores, times, [0, 1, 0], None))
 
 
 class RelativeCensusTest(unittest.TestCase):

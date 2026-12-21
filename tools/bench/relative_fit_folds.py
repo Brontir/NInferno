@@ -54,17 +54,34 @@ def regret_table(picks):
                                           key=lambda kv: (str(kv[0][0]), order.index(kv[0][1])))]
 
 
-def margin_lead(pairs, percent):
-    """The score lead at which a candidate is typically `percent` slower than the first.
+def margin_pair(scores, times, families, walk):
+    """A race's (lead, slower) pair for margin_lead, None where the race holds no margin.
 
-    pairs: (lead, slower) of every candidate against its race's first by score: the lead in
-    score units, and the measured time above the first's as a fraction. The engine overrules
-    the evidence walk's route only by a wider lead, because an isolated race orders two
-    kernels inside a round to a few percent, not exactly. Read off in windows of ascending
-    lead: the median lead of the first window whose median slowdown reaches the percentage.
+    scores: a candidate's held-out score, higher first; times: its measured time; families:
+    its kernel family; walk: the index of the evidence walk's route, None where the race did
+    not time it. The engine holds a margin only where the first candidate changes the family.
+    """
+    if walk is None:
+        return None
+    first = max(range(len(scores)), key=scores.__getitem__)
+    if families[first] == families[walk]:
+        return None
+    return float(scores[first] - scores[walk]), float(times[walk] / times[first] - 1)
+
+
+def margin_lead(pairs, percent):
+    """The score lead at which the evidence walk's route is typically `percent` slower.
+
+    pairs: (lead, slower) of a race's evidence route against the first candidate by score,
+    where the two are kernels of different families: the lead in score units, and the
+    route's measured time above the first's as a fraction (negative where the race
+    contradicts the order). The engine changes the family only by a wider lead, because an
+    isolated race orders the kernels of two families inside a round to a few percent, not
+    exactly. Read off in windows of ascending lead: the median lead of the first window
+    whose median slowdown reaches the percentage.
     """
     pairs = sorted(pairs)
-    window = max(501, len(pairs) // 400)
+    window = max(201, len(pairs) // 40)
     for begin in range(0, len(pairs) - window + 1, max(1, window // 4)):
         part = pairs[begin:begin + window]
         if statistics.median(p[1] for p in part) >= percent / 100:

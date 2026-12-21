@@ -22,6 +22,11 @@ def projection(pci_id, **options):
     return dict(base, **options)
 
 
+def family(route):
+    """A route's kernel family by its spelling (generic_routes.cpp route_name)."""
+    return route.split(".")[0].removesuffix("ws")
+
+
 def finite(x):
     return type(x) in (float, int) and math.isfinite(x)
 
@@ -92,13 +97,13 @@ class RelativeSelector(unittest.TestCase):
             self.assertEqual(answer["asked"], routes[0])
             self.assertEqual(answer["executed"], routes[0])
         else:
-            # The evidence walk's route stands: unverified facts, or a lead of the first
-            # candidate over it inside the fit's margin.
+            # The evidence walk's route stands: unverified facts, or a first candidate of
+            # another kernel family whose lead over it is inside the fit's margin.
             self.assertIn(abstain, ("unverified", "margin"))
             self.assertNotEqual(answer["authority"], "relative")
         if abstain == "margin":
             lead = scores[routes.index(answer["asked"])] - scores[0]
-            self.assertNotEqual(answer["asked"], routes[0])
+            self.assertNotEqual(family(answer["asked"]), family(routes[0]))
             self.assertTrue(0 <= lead < answer["fit_margin"])
         self.assertEqual(len(routes), len(set(routes)))
         self.assertEqual(len(scores), len(routes))
@@ -143,8 +148,9 @@ class RelativeSelector(unittest.TestCase):
                       "the dense kernels changed since the fit's races: race them and refit, "
                       "or list this build in src/ops/generic/relative_fit_aged.txt")
 
-    def test_the_walk_stands_inside_the_margin_and_yields_past_it(self):
-        # Both outcomes of the margin, each by its rule, over calls of the fit's own formats.
+    def test_the_margin_guards_a_change_of_kernel_family_only(self):
+        # Every outcome by its rule, over calls of the fit's own formats: a schedule of the
+        # walk's own family needs no lead, another family needs the fit's margin.
         calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, epilogue=epilogue)
                  for form in ("q4k", "q6k", "iq4xs")
                  for n, k, epilogue in ((4096, 4096, "store"), (5120, 5120, "store"),
@@ -153,22 +159,22 @@ class RelativeSelector(unittest.TestCase):
                  for tokens in (1, 2, 4, 6, 8, 12, 16)]
         walks = self.query(calls)
         answers = self.query([dict(call, relative=True) for call in calls])
-        stood = yielded = 0
+        stood = yielded = rescheduled = 0
         for call, walk, answer in zip(calls, walks, answers):
             routes = self.ranked(answer)
             scores, held = answer["relative_scores"], walk["executed"]
-            if held not in routes or held == routes[0]:
-                self.assertEqual((answer["relative_abstain"], answer["executed"]),
-                                 ("none", routes[0]), call)
-                continue
-            inside = scores[routes.index(held)] - scores[0] < answer["fit_margin"]
+            changes = family(held) != family(routes[0])
+            inside = (changes and held in routes and
+                      scores[routes.index(held)] - scores[0] < answer["fit_margin"])
             self.assertEqual((answer["relative_abstain"], answer["executed"]),
                              ("margin", held) if inside else ("none", routes[0]), call)
             self.assertEqual(answer["authority"] == "relative", not inside, call)
             stood += inside
-            yielded += not inside
-        self.assertGreater(stood, 0, "no call of the grid left the walk's route in place")
-        self.assertGreater(yielded, 0, "no call of the grid overruled the walk's route")
+            yielded += changes and not inside
+            rescheduled += not changes and held != routes[0]
+        self.assertGreater(stood, 0, "no call of the grid left the walk's family in place")
+        self.assertGreater(yielded, 0, "no call of the grid changed the walk's family")
+        self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
 
     def test_a_wide_nvfp4_a16_call_keeps_its_summation_order(self):
         # From 17 tokens such a call is the prefill profile's to every authority (the half-L2
