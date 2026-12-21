@@ -39,6 +39,24 @@ private:
 };
 
 /**
+ * A scope in which a prefill pass resolves the speed profile's routes: ScopedPrefillRoutes(true)
+ * inside it selects nothing. A scoring pass that runs its targets a decode step's or a
+ * speculative round's tokens per call (ScoreDetailRequest::step_tokens) scores the routes a
+ * decode or verify call of that width takes, the release's ranking among them.
+ */
+class ScopedSpeedRoutesOnly {
+public:
+    explicit ScopedSpeedRoutesOnly(bool active = true) noexcept;
+    ~ScopedSpeedRoutesOnly();
+
+    ScopedSpeedRoutesOnly(const ScopedSpeedRoutesOnly&)            = delete;
+    ScopedSpeedRoutesOnly& operator=(const ScopedSpeedRoutesOnly&) = delete;
+
+private:
+    bool previous_;
+};
+
+/**
  * Invariant route profile (ActivationMode::Exact, ninferno/types.h).
  *
  * Inside a ScopedInvariantRoutes a token's bytes do not depend on the call that carries it at any
