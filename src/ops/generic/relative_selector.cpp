@@ -167,6 +167,8 @@ Eligibility eligible(const Ask& ask, const Problem& p, const Weight& w) {
     const int widest = relative_fit_tokens(p.qtype);
     if (widest == 0) return {nullptr, Format};
     if (ask.tokens > widest) return {nullptr, Width};
+    if (!relative_fit_holds(*base.device) && !relative_fit_carries(ask.tokens))
+        return {nullptr, Board};
     return base;
 }
 
@@ -310,6 +312,8 @@ std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
         return "format";
     case Width:
         return "width";
+    case Board:
+        return "board";
     case Lanes:
         return "lanes";
     case Menu:

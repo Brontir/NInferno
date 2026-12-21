@@ -4,7 +4,9 @@
 Use gzip JSONL archives of rows with query, arch, fit_kernel_sha256 and times_us (positive
 medians), and optionally unstable (routes whose repeated timings disagreed).
 Supply --host 86=... --host 89=... --host 120=... for matching host builds.
-The margin of the fit is read off races scored out of fold, so a fit trains six times.
+The margin of the fit is read off races scored with their projection shape held out, and
+the widths it is carried to a board without races off races scored with their board held
+out, so a fit trains once a fold of each beside the stored one.
 With --validate the races are scored out of fold instead (a board, a projection shape, or a
 served model of the census with every race of its geometries, the fit never saw): the pick
 the engine would serve, beside its evidence choice, and no fit is written. With --test the
@@ -22,10 +24,10 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import (fold_of, margin_lead, margin_pair, model_fold, race_weight,
-                                regret_table, served_pick)
-from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
-                                 kernel_digest, measurement_identity, scope_lines)
+from relative_fit_folds import (carried_bands, fold_of, margin_lead, margin_pair, model_fold,
+                                race_weight, regret_table, served_pick)
+from relative_fit_digest import (HISTORICAL_ARCHIVE, board_lines, feature_identity, fit_menu,
+                                 fit_scope, kernel_digest, measurement_identity, scope_lines)
 
 
 def relevance(times):
@@ -70,10 +72,10 @@ def project(host, rows, expected_digest, exporters, kept, complete=True):
                 families.append(family)
         if len(times) < 2:
             continue
-        yield row, names, features, times, families
+        yield row, names, features, times, families, (reply["chip"], reply["sms"])
 
 
-Race = collections.namedtuple("Race", "arch query names times families")
+Race = collections.namedtuple("Race", "arch query names times families board")
 
 
 def archive_digest(path):
@@ -117,11 +119,11 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
             identity = row["identity"]
             if identity != identities.setdefault(arch, identity):
                 raise ValueError(f"mixed measurement identities for SM{arch}")
-        for row, names, x, times, families in project(hosts[arch], batch, expected_digest,
-                                                      exporters, kept):
+        for row, names, x, times, families, board in project(hosts[arch], batch,
+                                                             expected_digest, exporters, kept):
             features.extend(x)
             labels.extend(relevance(times))
-            races.append(Race(arch, row["query"], names, np.asarray(times), families))
+            races.append(Race(arch, row["query"], names, np.asarray(times), families, board))
     x = np.asarray(features, dtype=np.float32)
     if x.ndim != 2 or not np.isfinite(x).all():
         raise ValueError("bad feature matrix")
@@ -304,12 +306,29 @@ def validate(scored, lead, keys=None, calls=None):
         for key, n, (race, scores, walk) in zip(keys, calls, scored, strict=True))
 
 
+def carry(scored, lead, races):
+    """The fit's boards and the widths it is carried past them (carried_bands).
+
+    scored: the races held out a board at a time. Returns ({arch: {(chip, sms)}}, rows).
+    """
+    boards = collections.defaultdict(set)
+    for race in races:
+        boards[race.arch].add(race.board)
+    carried = carried_bands(validate(scored, lead), boards)
+    for arch in sorted(boards):
+        widths = ", ".join(f"{low}-{high}" if high else f"{low}+"
+                           for a, low, high in carried if a == arch)
+        print(f"SM{arch}: {len(boards[arch])} boards, carried to another at "
+              f"{widths or 'no width'}")
+    return boards, carried
+
+
 def as_float(value):
     v = format(float(np.float32(value)), ".9g")
     return v + ("f" if "." in v or "e" in v else ".0f")
 
 
-def export(model, archives, inputs, cells, width, lead, max_tokens=None):
+def export(model, archives, inputs, cells, boards, carried, width, lead, max_tokens=None):
     nodes, roots = [], []
 
     def node(tree):
@@ -343,6 +362,7 @@ def export(model, archives, inputs, cells, width, lead, max_tokens=None):
                for arch in sorted(inputs)),
              "};",
              *scope_lines(cells),
+             *board_lines(boards, carried),
              "// The score lead under which an evidence walk's route of another kernel family",
              "// than the first candidate stands (see margin()).",
              f"constexpr float kFitMargin = {as_float(lead)};",
@@ -409,10 +429,10 @@ def main():
         return
     if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
         raise ValueError("kernel inputs or a race archive changed during training")
-    args.out.write_text(export(model, archives, identities, cells, x.shape[1],
-                               margin(held_out(x, y, races, weights, hosts, "shape"),
-                                      args.margin_percent),
-                               args.max_tokens),
+    lead = margin(held_out(x, y, races, weights, hosts, "shape"), args.margin_percent)
+    boards, carried = carry(held_out(x, y, races, weights, hosts, "board"), lead, races)
+    args.out.write_text(export(model, archives, identities, cells, boards, carried, x.shape[1],
+                               lead, args.max_tokens),
                         encoding="utf-8", newline="\n")
     print(f"{len(groups)} races, {len(y)} candidates, {model.num_trees()} trees")
 

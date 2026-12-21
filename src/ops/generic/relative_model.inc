@@ -103,6 +103,38 @@ constexpr FitCell kFitCells[] = {
     {120, "q6k", 64},
     {120, "q8", 64},
 };
+// The boards the races timed: architecture, chip, multiprocessors.
+constexpr FitBoard kFitBoards[] = {
+    {75, "tu102", 68},
+    {86, "ga102", 82},
+    {86, "ga106", 28},
+    {89, "ad102", 128},
+    {89, "ad103", 66},
+    {89, "ad104", 60},
+    {120, "gb202", 170},
+    {120, "gb203", 70},
+    {120, "gb203", 84},
+    {120, "gb206", 36},
+};
+// The widths the fit is carried to another board of an architecture: those a
+// held-out board of it ranked no worse than the evidence walk (0: no upper bound).
+constexpr std::array<FitCarry, 15> kFitCarried = {{
+    {86, 1, 4},
+    {86, 5, 8},
+    {86, 9, 16},
+    {86, 17, 32},
+    {86, 33, 0},
+    {89, 1, 4},
+    {89, 5, 8},
+    {89, 9, 16},
+    {89, 17, 32},
+    {89, 33, 0},
+    {120, 1, 4},
+    {120, 5, 8},
+    {120, 9, 16},
+    {120, 17, 32},
+    {120, 33, 0},
+}};
 // The score lead under which an evidence walk's route of another kernel family
 // than the first candidate stands (see margin()).
 constexpr float kFitMargin = 0.888049245f;

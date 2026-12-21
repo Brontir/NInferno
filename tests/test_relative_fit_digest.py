@@ -2,6 +2,7 @@
 """Verify that the offline fit and CMake bind the same kernel and host inputs."""
 
 import argparse
+import collections
 import gzip
 import hashlib
 import json
@@ -15,12 +16,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
-from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
+from relative_fit_digest import (RULES, board_lines, fit_menu, fit_scope, kernel_digest,
                                  measurement_identity, scope_lines, selected_inputs)
 
 import relative_census
-from relative_fit_folds import (SHAPE_FOLDS, band, fold_of, margin_lead, margin_pair,
-                                model_fold, race_weight, regret_table, served_pick)
+from relative_fit_folds import (SHAPE_FOLDS, band, carried_bands, fold_of, margin_lead,
+                                margin_pair, model_fold, race_weight, regret_table,
+                                served_pick)
 try:  # the fitter needs NumPy and LightGBM, which a build host may lack
     import numpy as np
     import fit_relative_selector as fitter
@@ -201,6 +203,35 @@ class RelativeRaceWeightTest(unittest.TestCase):
         self.assertLess(race_weight(48), race_weight(52))
 
 
+class RelativeFitCarryTest(unittest.TestCase):
+    def test_a_band_is_carried_where_a_held_out_board_did_no_worse_than_evidence(self):
+        table = [(86, "1-4", 10, 1.0, 3.0, 10), (86, "9-16", 10, 5.0, 4.0, 10),
+                 (86, "17-32", 10, 2.0, 2.0, 10), (86, "33+", 10, 1.0, 9.0, 8),
+                 (86, "all", 40, 2.0, 4.0, 38), ("all", "1-4", 10, 1.0, 3.0, 10),
+                 (75, "1-4", 10, 1.0, 3.0, 10), (89, "5-8", 10, 1.0, None, 0)]
+        boards = {86: {("ga102", 82), ("ga106", 28)}, 75: {("tu102", 68)},
+                  89: {("ad102", 128), ("ad104", 60)}}
+        # A tie carries. A band worse than evidence, a band evidence never raced and the
+        # summary rows do not. An architecture of one board was examined with none of its
+        # own in the fit: nothing of it is carried, whatever its figures.
+        self.assertEqual(carried_bands(table, boards),
+                         [(86, 1, 4), (86, 17, 32), (86, 33, None)])
+        self.assertEqual(carried_bands(table, {86: {("ga102", 82)}}), [])
+
+    def test_the_board_tables_name_each_raced_board_and_each_carried_band(self):
+        lines = board_lines({89: {("ad104", 60), ("ad102", 128)}, 75: {("tu102", 68)}},
+                            [(89, 1, 4), (89, 33, None)])
+        self.assertIn('    {75, "tu102", 68},', lines)
+        self.assertLess(lines.index('    {89, "ad102", 128},'), lines.index('    {89, "ad104", 60},'))
+        self.assertIn("constexpr std::array<FitCarry, 2> kFitCarried = {{", lines)
+        self.assertEqual(lines[-3:], ["    {89, 1, 4},", "    {89, 33, 0},", "}};"])
+        # A fit that carries nothing still compiles: an empty array, not an empty brace list.
+        self.assertEqual(board_lines({75: {("tu102", 68)}}, [])[-2:],
+                         ["constexpr std::array<FitCarry, 0> kFitCarried = {{", "}};"])
+        with self.assertRaisesRegex(ValueError, "holds no board"):
+            board_lines({}, [])
+
+
 class RelativeCensusTest(unittest.TestCase):
     SERVED = ("q4k", "a8", "store", 6144, 3840)
 
@@ -329,13 +360,31 @@ class RelativeFitDigestTest(unittest.TestCase):
         raced = {}
         for arch, query in races:
             raced.setdefault((arch, query["format"]), set()).add(query["tokens"])
+        scope = fit[fit.index("// The races' scope"):fit.index("// The boards the races timed")]
+        boards = fit[fit.index("// The boards the races timed"):fit.index("// The score lead")]
         cells = {(int(arch), form): int(tokens) for arch, form, tokens in
-                 re.findall(r'^    \{(\d+), "(\w+)", (\d+)\},$', fit, re.M)}
+                 re.findall(r'^    \{(\d+), "(\w+)", (\d+)\},$', scope, re.M)}
         self.assertEqual(set(cells), set(raced))
         for cell, tokens in cells.items():
             self.assertIn(tokens, raced[cell], cell)
-        self.assertEqual("\n".join(scope_lines(sorted(cells.items()))) + "\n",
-                         fit[fit.index("// The races' scope"):fit.index("// The score lead")])
+        self.assertEqual("\n".join(scope_lines(sorted(cells.items()))) + "\n", scope)
+        # The board tables too: every architecture of the scope has its raced boards, no
+        # more of them than its races name PCI ids, and a width is carried past them only
+        # where a second board made the carry measurable.
+        held = collections.defaultdict(set)
+        for arch, chip, sms in re.findall(r'^    \{(\d+), "(\w+)", (\d+)\},$', boards, re.M):
+            held[int(arch)].add((chip, int(sms)))
+        carried = [(int(arch), int(low), int(high) or None) for arch, low, high in
+                   re.findall(r"^    \{(\d+), (\d+), (\d+)\},$", boards, re.M)]
+        ids = collections.defaultdict(set)
+        for arch, query in races:
+            ids[arch].add(query["pci_id"])
+        self.assertEqual(set(held), {arch for arch, _ in cells})
+        for arch, chips in held.items():
+            self.assertLessEqual(len(chips), len(ids[arch]), arch)
+        self.assertLessEqual({arch for arch, _, _ in carried},
+                             {arch for arch, chips in held.items() if len(chips) > 1})
+        self.assertEqual("\n".join(board_lines(held, carried)) + "\n", boards)
 
     def test_training_rows_cannot_inherit_the_current_exporter_identity(self):
         for arch in (None, True, 86.0, "86", -1):

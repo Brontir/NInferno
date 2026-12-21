@@ -17,7 +17,25 @@ stores it with the trees in `relative_model.inc`: one cell per build architectur
 format with the widest width its races measured. The selector scores no call outside those
 cells and serves every call inside them, so a new board generation, format or width enters
 with its races and a refit. The host tool reports a format's widest raced width as
-`fit_tokens`. The stored fit covers generic speed-profile decode and verification with
+`fit_tokens`.
+
+The fit also says which boards it serves. It lists the boards its races timed, by chip and
+multiprocessor count, and ranks those at every width of its cells (`fit_board`). Whether it
+ranks another board of the architecture is measured, not assumed: the fitter holds every
+raced board out in turn, ranks it with the fit of the others, and carries a band of widths
+(1 to 4, 5 to 8, 9 to 16, 17 to 32, wider) to boards without races only where the held-out
+boards lost no more of their summed time than the evidence walk on the same races
+(`fit_carried`). With the stored races every band of SM86, SM89 and SM120 is carried: a
+held-out board lost 0.7 to 4.2 % by band where the evidence walk lost 1.4 to 26 %. Three
+boards the fit never raced bear that out (RTX 3080, RTX 3070 and RTX 4060 Ti: no worse
+than the evidence walk in any band, 2.5 % against 5.5 % in all). Turing has one raced
+board, the RTX 2080 Ti. Held out, nothing of SM75 is left in the fit, so the validation
+measured no carry within the architecture and none is stored: the ranking serves the
+RTX 2080 Ti alone, and another Turing board keeps the evidence walk (`board`) until a
+second SM75 board is raced. Ranked by other architectures alone the RTX 2080 Ti lost
+13.7 % at widths 9 to 16 where the evidence walk lost 4.1 %.
+
+The stored fit covers generic speed-profile decode and verification with
 verified reference facts, under the A16 or AllowA8 policy. A16 excludes kernels requiring
 quantized activations. Volta stays outside: without tensor `mma.sync` the launch replaces
 a register-MMA route with the HMMA or GEMV kernel, so a route name does not identify the
@@ -44,6 +62,8 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build,
 more, which keeps one summation order at every width), `call` (a shape, activation policy or
 layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
 the build's architecture), `stale`, `format`, `width` (past the format's widest race),
+`board` (the races hold no board of this chip and multiprocessor count, and no held-out
+board of its architecture carried this width),
 `lanes` (a round of several sequences: the measured MMQ verify boundary, or a walk's ggml
 matrix kernel the first candidate would leave), `menu` (no scored candidate),
 `unverified` (ranked for diagnosis only: the board's facts are not its reference row) and

@@ -71,6 +71,23 @@ def regret_table(picks):
                                           key=lambda kv: (str(kv[0][0]), order.index(kv[0][1])))]
 
 
+def carried_bands(table, boards):
+    """The widths a fit is carried to boards it has no race of: [(arch, low, high)].
+
+    table: the regret_table rows, keyed by architecture, of a validation that held out one
+    board at a time; boards: {arch: its raced boards}. A band of an architecture is carried
+    where the held-out boards lost no more of their time than the evidence walk on the same
+    races. That measures a carry only while another board of the architecture stays in the
+    fit: an architecture of one raced board was examined with none of its own, so nothing
+    of it is carried. `high` is None in the band past BANDS.
+    """
+    bounds = {band(high): (low, high) for low, high in zip((1, *(b + 1 for b in BANDS)), BANDS)}
+    bounds[band(BANDS[-1] + 1)] = (BANDS[-1] + 1, None)
+    return [(arch, *bounds[name]) for arch, name, _, relative, evidence, _ in table
+            if name in bounds and len(boards.get(arch, ())) > 1
+            and evidence is not None and relative <= evidence]
+
+
 def race_weight(layers):
     """How many times a race counts in the fit, by its shape's layers in the census.
 

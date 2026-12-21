@@ -284,6 +284,8 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("relative_fit"), "active")
                 self.assertIsInstance(relative.pop("relative_fit_raced"), bool)
                 relative.pop("fit_tokens")
+                relative.pop("fit_board")
+                relative.pop("fit_carried")
                 relative.pop("fit_margin")
                 self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
@@ -396,6 +398,39 @@ class RelativeSelector(unittest.TestCase):
         for request, answer in zip(bad, errors):
             self.assertTrue(answer.get("error"), request)
         self.assertEqual(after, self.query([base])[0])
+
+
+class RelativeBoards(unittest.TestCase):
+    """The fit ranks the boards it raced, and another only where a held-out board carried."""
+    # Reference boards of each architecture: the first of a row has races in every fit.
+    BOARDS = (0x1E07, 0x1E84, 0x1E87, 0x2204, 0x2206, 0x2484, 0x2782, 0x2805, 0x2704,
+              0x2B85, 0x2C02, 0x2F04)
+
+    def test_a_board_without_races_is_ranked_only_at_a_carried_width(self):
+        if not RelativeSelector.binary:
+            self.skipTest("requires ninferno_route_analyzer_host")
+        calls = [projection(pci, tokens=tokens) for pci in self.BOARDS for tokens in (4, 12, 24)]
+        walks = RelativeSelector.query(calls)
+        answers = RelativeSelector.query(
+            [dict(call, relative=True, features_for=[TILE]) for call in calls])
+        raced = others = 0
+        for call, walk, answer in zip(calls, walks, answers):
+            # A board of another architecture than the build's has no inputs and no say here.
+            if answer["relative_inputs"][0] is None or answer["relative_fit"] != "active":
+                continue
+            self.assertEqual(answer["facts"], "verified", call)
+            raced += answer["fit_board"]
+            others += not answer["fit_board"]
+            if answer["fit_board"] or answer["fit_carried"]:
+                self.assertNotEqual(answer["relative_abstain"], "board", call)
+            else:
+                self.assertEqual(answer["relative_abstain"], "board", call)
+                self.assertEqual((answer["shortlist"], answer["relative_scores"]), ([], []), call)
+                self.assertEqual((answer["executed"], answer["authority"]),
+                                 (walk["executed"], walk["authority"]), call)
+        if raced + others:
+            self.assertGreater(raced, 0, "the fit holds no reference board of its architecture")
+            self.assertGreater(others, 0, "every reference board of the architecture has races")
 
 
 if __name__ == "__main__":

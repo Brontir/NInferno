@@ -121,5 +121,25 @@ def scope_lines(cells):
             "};"]
 
 
+def board_lines(boards, carried):
+    """The board tables of relative_model.inc: the raced boards, the widths carried past them.
+
+    boards: {arch: {(chip, sms)}}; carried: relative_fit_folds.carried_bands' rows.
+    """
+    rows = sorted((arch, chip, sms) for arch, held in boards.items() for chip, sms in held)
+    if not rows:
+        raise ValueError("a fit without races holds no board")
+    return ["// The boards the races timed: architecture, chip, multiprocessors.",
+            "constexpr FitBoard kFitBoards[] = {",
+            *(f'    {{{arch}, "{chip}", {sms}}},' for arch, chip, sms in rows),
+            "};",
+            "// The widths the fit is carried to another board of an architecture: those a",
+            "// held-out board of it ranked no worse than the evidence walk (0: no upper bound).",
+            f"constexpr std::array<FitCarry, {len(carried)}> kFitCarried = {{{{",
+            *(f"    {{{arch}, {low}, {high or 0}}}," for arch, low, high in sorted(
+                carried, key=lambda row: row[:2])),
+            "}};"]
+
+
 if __name__ == "__main__":
     print(kernel_digest())

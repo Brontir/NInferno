@@ -7,6 +7,7 @@
 #include "ops/generic/route_query.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
@@ -73,6 +74,21 @@ struct FitCell {
     int arch;
     std::string_view format;
     int tokens;
+};
+
+// A board the races timed: its build architecture, chip and multiprocessors (the board's
+// class as DeviceClass keys it; boards of one chip and SM count share their races).
+struct FitBoard {
+    int arch;
+    std::string_view chip;
+    int sms;
+};
+
+// A band of widths the fit is carried to a board of an architecture it has no race of
+// (relative_score.h relative_fit_carries); `high` 0 has no upper bound.
+struct FitCarry {
+    int arch;
+    int low, high;
 };
 
 #include "ops/generic/relative_model.inc"
@@ -275,6 +291,19 @@ int relative_fit_tokens(QType qtype) {
     return 0;
 }
 
+bool relative_fit_holds(const DeviceClass& d) {
+    return std::ranges::any_of(kFitBoards, [&](const FitBoard& b) {
+        return b.arch == NINFERNO_BUILD_ARCH && b.chip == d.chip && b.sms == d.sms;
+    });
+}
+
+bool relative_fit_carries(int tokens) {
+    return std::ranges::any_of(kFitCarried, [&](const FitCarry& c) {
+        return c.arch == NINFERNO_BUILD_ARCH && tokens >= c.low &&
+               (c.high == 0 || tokens <= c.high);
+    });
+}
+
 namespace {
 
 // The stored fit of this build: its architecture and its feature exporter. nullptr where the
@@ -282,11 +311,10 @@ namespace {
 const FitIdentity* build_fit() {
     static const FitIdentity* const fit = [] {
         const auto features = relative_feature_digest();
-        const auto* found   = std::find_if(std::begin(kFitIdentities), std::end(kFitIdentities),
-                                           [&](const FitIdentity& f) {
-                                               return f.arch == NINFERNO_BUILD_ARCH &&
-                                                      f.features == features;
-                                           });
+        const auto* found   = std::find_if(
+            std::begin(kFitIdentities), std::end(kFitIdentities), [&](const FitIdentity& f) {
+                return f.arch == NINFERNO_BUILD_ARCH && f.features == features;
+            });
         return found == std::end(kFitIdentities) ? nullptr : found;
     }();
     return fit;

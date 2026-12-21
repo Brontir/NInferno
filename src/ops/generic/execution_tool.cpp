@@ -502,6 +502,9 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         out["relative_fit_raced"] = g::relative_fit_raced();
         // The widest call of this weight format the fit's races hold, 0 for a format outside it.
         out["fit_tokens"] = g::relative_fit_tokens(c.qtype);
+        // Whether the races hold this board, and whether another board carries the width.
+        out["fit_board"]   = g::relative_fit_holds(d);
+        out["fit_carried"] = g::relative_fit_carries(c.tokens);
         // The score lead under which the evidence walk's route stands.
         out["fit_margin"] = g::relative_fit_margin();
         auto& routes = out["shortlist"] = Json::array();

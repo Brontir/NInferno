@@ -21,6 +21,15 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 // that trained them (relative_model.inc kFitCells). The widest measured call of a weight format,
 // 0 for a format the races do not hold. Independent of whether the fit is stale.
 [[nodiscard]] int relative_fit_tokens(QType qtype);
+// Whether the races timed a board of this one's chip and multiprocessors (relative_model.inc
+// kFitBoards): the fit ranks such a board at every width of its scope.
+[[nodiscard]] bool relative_fit_holds(const DeviceClass& d);
+// Whether the fit is carried at this width to a board of the build's architecture it has no
+// race of (kFitCarried). The fitter holds every raced board out in turn and keeps the width
+// bands where the board, ranked by its architecture's other boards, lost no more time than
+// the evidence walk. An architecture of one raced board has no such measurement and carries
+// nothing: the ranking then serves that board alone.
+[[nodiscard]] bool relative_fit_carries(int tokens);
 // The score lead below which the ranking leaves an evidence walk's route of another kernel
 // family in place (relative_model.inc kFitMargin). The fitter reads it off races no tree of
 // the scoring fit saw: the lead at which the walk's route is typically the fitter's
