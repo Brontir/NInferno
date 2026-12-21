@@ -791,7 +791,7 @@
 {"format": "q8", "policy": "a16", "epilogue": "store", "n": 3840, "k": 1024, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1}}
 {"format": "q8", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2048, "models": {"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M": 1}}
 {"format": "q8", "policy": "a16", "epilogue": "store", "n": 262144, "k": 2816, "models": {"unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL": 1}}
-{"format": "q8", "policy": "a16", "epilogue": "swiglu", "n": 8192, "k": 1024, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1, "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL": 4}}
+{"format": "q8", "policy": "a16", "epilogue": "swiglu", "n": 8192, "k": 1024, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 4, "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL": 4}}
 {"format": "q8", "policy": "a8", "epilogue": "store", "n": 16, "k": 768}
 {"format": "q8", "policy": "a8", "epilogue": "store", "n": 16, "k": 1024}
 {"format": "q8", "policy": "a8", "epilogue": "store", "n": 16, "k": 2048}

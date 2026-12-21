@@ -16,7 +16,8 @@ served with a drafter of its own artifact needs both conversion files.
                                             merge one served model: the generic decode
                                             shapes of its records, with their layers; a
                                             shape none of the artifacts has a weight of is
-                                            printed and counts once
+                                            printed and counts once, as every shape does
+                                            without a conversion.json
   relative_census.py calls --pci-id 0x2684  the board's races, the input of
                                             route_race.py --fit-races
 
@@ -127,7 +128,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add")
     add.add_argument("--model", required=True, help="the served model's name in the census")
-    add.add_argument("--conversion", type=Path, nargs="+", required=True,
+    add.add_argument("--conversion", type=Path, nargs="*", default=[],
                      help="the conversion.json of every artifact the records were taken with")
     add.add_argument("records", type=Path, nargs="+")
     out = commands.add_parser("calls")
@@ -140,9 +141,11 @@ def main():
                          for path in args.conversion), route_formats())
         shapes = set().union(*(recorded_shapes(record.read_text(encoding="utf-8"))
                                for record in args.records))
+        if not args.conversion:
+            print(f"no conversion.json of {args.model}: every shape counted once")
         for shape in sorted(shapes):
             found = layers_of(shape, count)
-            if not found:
+            if not found and args.conversion:
                 print("no weight of", *shape, "in the artifacts: counted once")
             census.setdefault(shape, {})[args.model] = found or 1
         write(args.census, census)
