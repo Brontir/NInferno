@@ -18,8 +18,18 @@ served with a drafter of its own artifact needs both conversion files.
                                             shape none of the artifacts has a weight of is
                                             printed and counts once, as every shape does
                                             without a conversion.json
+  relative_census.py widths --model NAME PROJECTION_RECORD GRAPH_RECORD...
+                                            merge how one served model's rounds spread
+                                            over the widths: a pair of records a load
+                                            (NINFERNO_PROJECTION_RECORD and
+                                            NINFERNO_GRAPH_RECORD of one server run),
+                                            every load counting alike
   relative_census.py calls --pci-id 0x2684  the board's races, the input of
                                             route_race.py --fit-races
+
+A model's spread over the widths is its speculation profile's and its load's, not the
+board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 gave the same
+shares to three percent of the calls, while two loads of one board share a tenth of them.
 
 See docs/maintainer/route-regret.md for the collection and the fit.
 """
@@ -37,7 +47,7 @@ SHAPE = ("format", "policy", "epilogue", "n", "k")
 SERVED_WIDTHS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 16, 18, 20, 21, 24, 25, 28, 30, 32,
                  40, 48, 64, 96, 128)
 SPREAD_WIDTHS = (1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, 64)
-RECORD = re.compile(r"^(?:capture\.\d+\.)?generic\.(\w+)\.(a\d+)\.(\w+)\.decode\.l\d+$")
+RECORD = re.compile(r"^(?:capture\.(\d+)\.)?generic\.(\w+)\.(a\d+)\.(\w+)\.decode\.l\d+$")
 
 
 def read(path):
@@ -84,10 +94,26 @@ def round_calls(shapes, query):
     return calls.get(query["tokens"], 0) if isinstance(calls, dict) else calls
 
 
-def write(path, census):
-    lines = (json.dumps(dict(zip(SHAPE, shape),
-                             **({"models": dict(sorted(models.items()))} if models else {})))
-             for shape, models in sorted(census.items()))
+def read_widths(path):
+    """{shape: {model: {tokens: share}}} of a census file, for the rows that carry `widths`."""
+    widths = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if "widths" in row:
+                widths[tuple(row[name] for name in SHAPE)] = row["widths"]
+    return widths
+
+
+def write(path, census, widths):
+    """One line a shape: its models' layers, and their width shares where measured."""
+    def row(shape, models):
+        shares = {name: widths[shape][name] for name in sorted(widths.get(shape, {}))
+                  if name in models}
+        return dict(zip(SHAPE, shape),
+                    **({"models": dict(sorted(models.items()))} if models else {}),
+                    **({"widths": shares} if shares else {}))
+    lines = (json.dumps(row(shape, models)) for shape, models in sorted(census.items()))
     path.write_text("".join(line + "\n" for line in lines), encoding="utf-8", newline="\n")
 
 
@@ -98,8 +124,35 @@ def recorded_shapes(text):
         fields = line.split()
         match = RECORD.match(fields[0]) if len(fields) == 5 else None
         if match:
-            shapes.add((*match.groups(), int(fields[3]), int(fields[4])))
+            shapes.add((*match.groups()[1:], int(fields[3]), int(fields[4])))
     return shapes
+
+
+def width_shares(loads):
+    """{shape: {tokens: share of the shape's calls}} over loads, every load counting alike.
+
+    loads: (projection record, graph record) texts, a pair a server run. The projection
+    record names the shapes and width of each captured graph, the graph record one line a
+    replay with the graph's number last, so a shape's calls at a width are the replays of
+    the graphs that ran it there. A load counts by its shares, not by its rounds: eight
+    sequences finish the same prompts in a sixth of the rounds one sequence takes.
+    """
+    calls = collections.defaultdict(collections.Counter)
+    for projections, graphs in loads:
+        replays = collections.Counter(line.split()[-1] for line in graphs.splitlines() if line)
+        rounds = sum(replays.values())
+        ran = set()
+        for line in projections.splitlines():
+            fields = line.split()
+            match = RECORD.match(fields[0]) if len(fields) == 5 else None
+            if match and match.group(1):
+                ran.add((match.group(1), (*match.groups()[1:], int(fields[3]), int(fields[4])),
+                         int(fields[2])))
+        for graph, shape, tokens in ran:
+            calls[shape][tokens] += replays[graph] / rounds if rounds else 0
+    return {shape: {str(tokens): round(count / sum(by.values()), 4)
+                    for tokens, count in sorted(by.items()) if count}
+            for shape, by in calls.items() if sum(by.values())}
 
 
 def route_formats(header=FORMAT_FACTS):
@@ -159,10 +212,35 @@ def main():
     add.add_argument("--conversion", type=Path, nargs="*", default=[],
                      help="the conversion.json of every artifact the records were taken with")
     add.add_argument("records", type=Path, nargs="+")
+    spread = commands.add_parser("widths")
+    spread.add_argument("--model", required=True, help="the served model's name in the census")
+    spread.add_argument("records", type=Path, nargs="+",
+                        help="PROJECTION_RECORD GRAPH_RECORD of each load")
     out = commands.add_parser("calls")
     out.add_argument("--pci-id", type=lambda s: int(s, 0), required=True)
     args = parser.parse_args()
     census = read(args.census)
+    widths = read_widths(args.census)
+    if args.command == "widths":
+        if len(args.records) % 2:
+            raise ValueError("widths takes a projection record and a graph record a load")
+        texts = [path.read_text(encoding="utf-8") for path in args.records]
+        shares = width_shares(zip(texts[::2], texts[1::2]))
+        served = [shape for shape, models in census.items() if args.model in models]
+        for shape in served:
+            widths.setdefault(shape, {}).pop(args.model, None)
+            if shape in shares:
+                widths[shape][args.model] = shares[shape]
+        write(args.census, census, widths)
+        missing = [shape for shape in served if shape not in shares]
+        raced = sum(share for shape in served for tokens, share in shares.get(shape, {}).items()
+                    if int(tokens) in SERVED_WIDTHS)
+        print(f"{len(served) - len(missing)} of {len(served)} shapes of {args.model} got widths; "
+              f"{100 * raced / max(len(served) - len(missing), 1):.1f} % of a shape's calls are "
+              "at raced widths")
+        for shape in sorted(missing):
+            print("no round of the loads ran", *shape, ": every width alike")
+        return
     if args.command == "add":
         before = sum(map(bool, census.values()))
         count = weights((json.loads(path.read_text(encoding="utf-8"))
@@ -176,7 +254,7 @@ def main():
             if not found and args.conversion:
                 print("no weight of", *shape, "in the artifacts: counted once")
             census.setdefault(shape, {})[args.model] = found or 1
-        write(args.census, census)
+        write(args.census, census, widths)
         print(f"{sum(map(bool, census.values())) - before} shapes became served, "
               f"{len(census)} in the census")
         return

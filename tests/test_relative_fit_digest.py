@@ -273,7 +273,7 @@ class RelativeCensusTest(unittest.TestCase):
             path = Path(temp) / "census.jsonl"
             spread = ("bf16", "a16", "add", 2048, 2048)
             models = {"b/model:Q4": 24, "a/model:Q4": 3}
-            relative_census.write(path, {spread: {}, self.SERVED: models})
+            relative_census.write(path, {spread: {}, self.SERVED: models}, {})
             census = relative_census.read(path)
             self.assertEqual(list(census.items()), [(spread, {}), (self.SERVED, models)])
             self.assertIn('"models": {"a/model:Q4": 3, "b/model:Q4": 24}', path.read_text())
@@ -306,6 +306,30 @@ class RelativeCensusTest(unittest.TestCase):
             path.write_text(path.read_text() * 2)
             with self.assertRaisesRegex(ValueError, "duplicate census shape"):
                 relative_census.read(path)
+
+    def test_width_shares_count_every_load_alike_and_survive_a_rewrite(self):
+        one = ("capture.1.generic.q4k.a8.store.decode.l1 r8.w4r1 6 6144 3840\n"
+               "capture.2.generic.q4k.a8.store.decode.l1 r8.w4r1 1 6144 3840\n"
+               "capture.2.generic.q4k.a8.store.decode.l1 rmma.m1.n1.w1x4 1 6144 3840\n"
+               "generic.q4k.a8.store.decode.l1 r8.w4r1 5 6144 3840\n"
+               "capture.3.generic.q6k.a8.add.decode.l1 r8.w4r1 6 3840 6144\n")
+        eight = "capture.1.generic.q4k.a8.store.decode.l8 ggml_mmq 32 6144 3840\n"
+        # Three of four rounds of the first load at six tokens; the second, a tenth as
+        # long, all at 32. The never replayed graph and the uncaptured launch count nothing.
+        loads = [(one, "100 1\n101 1\n102 1\n103 2\n"), (eight, "7 1\n" * 40)]
+        shares = relative_census.width_shares(loads)
+        self.assertEqual(shares, {self.SERVED: {"1": 0.125, "6": 0.375, "32": 0.5}})
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "census.jsonl"
+            census = {self.SERVED: {"qwen": 24, "gemma": 2}, ("bf16", "a16", "add", 8, 8): {}}
+            widths = {self.SERVED: {"qwen": shares[self.SERVED], "gone": {"1": 1.0}}}
+            relative_census.write(path, census, widths)
+            self.assertEqual(relative_census.read(path), census)
+            self.assertEqual(relative_census.read_widths(path),
+                             {self.SERVED: {"qwen": shares[self.SERVED]}})
+            calls = relative_census.members(path)
+            self.assertEqual(calls["qwen"][self.SERVED], {1: 3.0, 6: 9.0, 32: 12.0})
+            self.assertEqual(calls["gemma"][self.SERVED], 2)
 
     def test_layers_are_the_weights_of_the_shape_in_the_artifact(self):
         formats = relative_census.route_formats()

@@ -417,6 +417,9 @@ def main():
         raise ValueError("--validate and --test write one table each: give one")
     if args.validate == "model":
         models = relative_census.members(args.census)
+        for name, shapes in sorted(models.items()):
+            if not any(isinstance(calls, dict) for calls in shapes.values()):
+                print(f"{name}: no widths in the census, its rounds count every width alike")
         by_model = held_out_models(x, y, races, weights, hosts, models)
         scored = [row for rows in by_model.values() for row in rows]
         # A model's round makes a call once a layer of its shape: the table sums its time so.

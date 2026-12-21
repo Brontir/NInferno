@@ -305,10 +305,25 @@ by architecture and width band beside the regret of the evidence choice on the s
 scored by a fit that saw no race of their geometries (N and K), whatever the format, so
 neither another quantization of the model nor the weight of its served shapes teaches the
 fit its own examination. A race's time counts once a layer of its shape in the model, as
-a round of the model makes the call; a census row may also carry `widths`, the measured
-share of each width among a model's calls of the shape. This is the figure to quote for a model the fit has not met; the
-regret on the fit's own races is not. `--test tools/bench/data/relative/holdout.jsonl.gz`
-fits the given races and scores the holdout's boards that none of them holds, by board.
+a round of the model makes the call, times the share of the race's width among the model's
+calls of the shape where the census row carries `widths`. A model without them is named,
+and its rounds count every raced width alike. This is the figure to quote for a model the
+fit has not met; the regret on the fit's own races is not.
+`--test tools/bench/data/relative/holdout.jsonl.gz` fits the given races and scores the
+holdout's boards that none of them holds, by board.
+
+The widths come from the served model itself: one server run a load, each with
+`NINFERNO_PROJECTION_RECORD` and `NINFERNO_GRAPH_RECORD`, then
+
+```sh
+python3 tools/bench/relative_census.py widths --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S \
+  projections-c1.txt graphs-c1.txt projections-c8.txt graphs-c8.txt
+```
+
+Every load counts alike. The shares are the speculation profile's and the load's, not the
+board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 agreed to 3 % of
+the calls (Qwen3.8-27B UD-Q4_K_S, Gemma 4 12B Q4_K_M), while one sequence puts 87 % of the
+calls at 6 tokens and eight put half at 32.
 
 Run `python3 tools/bench/check_relative_selector.py tools/bench/data/relative/holdout.jsonl.gz` for the frozen decisions,
 or supply the same three `--host` arguments to recompute the order. The held-out records add
