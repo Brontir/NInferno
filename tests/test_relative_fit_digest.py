@@ -125,15 +125,15 @@ class RelativeCensusTest(unittest.TestCase):
                                   *[weight("ggml_q4_k", 30720, 3840)] * 2,
                                   weight("ggml_q6_k", 6144, 3840), weight("fp32", 6144, 3840),
                                   {"format": "ggml_q4_k", "shape": [3840]}]}
-        count = relative_census.weights(conversion, formats)
+        count = relative_census.weights([conversion, {"methods": []}], formats)
         self.assertEqual(count, {("q4k", 6144, 3840): 3, ("q4k", 30720, 3840): 2,
                                  ("q6k", 6144, 3840): 1})
         self.assertEqual(relative_census.layers_of(self.SERVED, count), 3)
         # A fused gate and up call has the rows of one of the two, an unfused one of both.
         self.assertEqual(relative_census.layers_of(("q4k", "a8", "swiglu", 15360, 3840), count), 2)
         self.assertEqual(relative_census.layers_of(("q4k", "a8", "store", 30720, 3840), count), 2)
-        # A slice of a weight, or a drafter's weight, still runs once.
-        self.assertEqual(relative_census.layers_of(("q4k", "a8", "store", 1024, 3840), count), 1)
+        # A drafter's weight is in its own artifact: named with it, or reported.
+        self.assertEqual(relative_census.layers_of(("q4k", "a8", "store", 1024, 3840), count), 0)
 
     def test_the_checked_in_census_names_every_served_shape_s_layers(self):
         census = relative_census.read(relative_census.CENSUS)
