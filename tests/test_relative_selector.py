@@ -175,6 +175,26 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(yielded, 0, "no call of the grid changed the walk's family")
         self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
 
+    def test_a_round_of_several_sequences_keeps_the_walks_matrix_kernel(self):
+        calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, lanes=8)
+                 for form in ("q4k", "q5k", "q6k", "iq4xs")
+                 for n, k in ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096))
+                 for tokens in (16, 24, 32)]
+        walks = self.query(calls)
+        answers = self.query([dict(call, relative=True) for call in calls])
+        alone = self.query([dict(call, relative=True, lanes=1) for call in calls])
+        kept = 0
+        for call, walk, answer, single in zip(calls, walks, answers, alone):
+            self.assertNotEqual(single["relative_abstain"], "lanes", call)
+            if walk["executed"] != "ggml_mmq":
+                continue
+            kept += 1
+            self.assertEqual(answer["executed"], "ggml_mmq", call)
+            if answer["shortlist"] and answer["shortlist"][0] != "ggml_mmq":
+                self.assertEqual(answer["relative_abstain"], "lanes", call)
+                self.assertNotEqual(answer["authority"], "relative", call)
+        self.assertGreater(kept, 0, "the walk took the matrix kernel for no call of the grid")
+
     def test_a_wide_nvfp4_a16_call_keeps_its_summation_order(self):
         # From 17 tokens such a call is the prefill profile's to every authority (the half-L2
         # rule: one summation order at every width), whatever a race says of its speed.

@@ -233,6 +233,15 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
     // order is the round's and the first candidate needs no lead.
     const Route walk  = evidence_route(ask, problem, weight);
     const auto& first = list.front();
+    // A round of several sequences keeps the walk's ggml matrix kernel, whatever the lead.
+    // End to end it holds what one timed call does not show (generic_select.cpp, the MMQ
+    // verify band), and the races repeat that: on an RTX 3090 (Qwen3.8-27B UD-Q4_K_S, eight
+    // sequences) the register MMA raced level with it or 12 % ahead on the 1024x5120
+    // projections at T 32, with score leads of 1.9 and 3.3, and the round lost 0.9 to 1.3 %.
+    // No margin separates those leads from the changes towards the matrix kernel that gain
+    // 8 to 13 % of a round on an RTX 4090 at leads of 2.1 to 2.6.
+    if (ask.lanes > 1 && walk.family == Family::GgmlMmq && first.route.family != walk.family)
+        return {RelativeAbstain::Lanes, list};
     if (walk.family != first.route.family) {
         const auto held = std::ranges::find(list, walk, &RelativeCandidate::route);
         if (held != list.end() && held->score - first.score < relative_fit_margin())

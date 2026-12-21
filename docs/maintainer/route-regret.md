@@ -44,7 +44,8 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build,
 more, which keeps one summation order at every width), `call` (a shape, activation policy or
 layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
 the build's architecture), `stale`, `format`, `width` (past the format's widest race),
-`lanes` (the measured several-sequence MMQ boundary), `menu` (no scored candidate),
+`lanes` (a round of several sequences: the measured MMQ verify boundary, or a walk's ggml
+matrix kernel the first candidate would leave), `menu` (no scored candidate),
 `unverified` (ranked for diagnosis only: the board's facts are not its reference row) and
 `margin` (the evidence walk's route is a kernel of another family than the first candidate
 and ranks within the fit's margin of it).
@@ -65,6 +66,13 @@ races scored out of fold, changes of schedule inside a family carry most of the 
 ranking gains over the walk, so the margin costs little: a projection shape the fit never
 saw loses 1.5 % of its summed time to the best route with the margin on family changes,
 1.4 % without a margin, and 2.0 % with the margin on every change.
+
+One change of family has no margin at all: in a round of several sequences the walk's ggml
+matrix kernel stands. On an RTX 3090 (Qwen3.8-27B UD-Q4_K_S, eight sequences) the register
+MMA raced level with it or 12 % ahead on the 1024x5120 projections at T 32 and the round
+lost 0.9 to 1.3 %, at score leads no margin separates from the changes towards the matrix
+kernel that gain 8 to 13 % of a round on an RTX 4090. Over the recorded calls of four
+models on six boards the rule gives up at most 0.6 % of raced time.
 
 The fitter reads the margin off races no tree of the scoring fit saw. It scores every race
 with a fit that left the race's projection shape out, keeps the races whose first candidate
