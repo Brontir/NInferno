@@ -2,6 +2,7 @@
 import collections
 import hashlib
 import json
+import math
 import statistics
 
 BANDS = (4, 8, 16, 32)
@@ -52,6 +53,20 @@ def regret_table(picks):
              100 * (c[5] / c[4] - 1) if c[3] else None, c[3])
             for (arch, name), c in sorted(cells.items(),
                                           key=lambda kv: (str(kv[0][0]), order.index(kv[0][1])))]
+
+
+def race_weight(layers):
+    """How many times a race counts in the fit, by its shape's layers in the census.
+
+    The trees are a fixed size, and the calls a server really makes must not lose their own
+    order to the many shapes that only spread the geometry: a served shape counts twice,
+    and once more for every doubling of the calls a round makes of it. On eight boards the
+    calls of five served models, each weighed by its calls a round, lost 0.23 % of their
+    time to the best route with every served shape at 4, at 1 + log2(layers) and at
+    min(layers, 8) alike, and 0.16 % with this; with their shapes held out of the fit,
+    1.5 % (1.8 % unweighted). Over all races alike a held-out shape lost 1.6 % (1.4 % at 4).
+    """
+    return 2 + math.log2(layers) if layers else 1
 
 
 def served_pick(scores, families, walk, margin):

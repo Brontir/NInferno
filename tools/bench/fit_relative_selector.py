@@ -21,8 +21,8 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import (fold_of, margin_lead, margin_pair, regret_table,
-                                served_pick)
+from relative_fit_folds import (fold_of, margin_lead, margin_pair, race_weight,
+                                regret_table, served_pick)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, feature_identity, fit_menu, fit_scope,
                                  kernel_digest, measurement_identity, scope_lines)
 
@@ -136,17 +136,9 @@ def dataset(sources, hosts, expected_digest, max_tokens=None):
     return x, np.asarray(labels), races, fit, fit_scope((r.arch, r.query) for r in races)
 
 
-# A race of a shape the census records from a served model counts this many times: the trees
-# are a fixed size, and the calls a server really makes must not lose their own order to the
-# many shapes that only spread the geometry. On eight boards the served models' calls lost
-# 0.55 % of their time to the best route unweighted and 0.30 % at 4, with a projection shape
-# the fit never saw no worse (1.4 %); at 10 the unseen shapes began to pay (1.5 %).
-SERVED_WEIGHT = 4
-
-
 def race_weights(races, census):
-    """One weight a race: SERVED_WEIGHT where the census marks its shape served, else 1."""
-    return np.asarray([SERVED_WEIGHT if relative_census.layers(census, race.query) else 1
+    """One weight a race, by the layers of its shape in the census (race_weight)."""
+    return np.asarray([race_weight(relative_census.layers(census, race.query))
                        for race in races], dtype=np.float64)
 
 
@@ -291,7 +283,7 @@ def main():
     parser.add_argument("--validate", choices=("board", "shape"),
                         help="write the out-of-fold regret table to --out instead of a fit")
     parser.add_argument("--census", type=Path, default=relative_census.CENSUS,
-                        help="the shapes recorded from served models weigh SERVED_WEIGHT")
+                        help="a race weighs by its shape's layers in served models")
     parser.add_argument("--margin-percent", type=float, default=5,
                         help="the typical time the evidence walk's route must lose to a first "
                              "candidate of another kernel family before the ranking changes "

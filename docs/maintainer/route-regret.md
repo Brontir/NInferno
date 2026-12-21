@@ -257,10 +257,10 @@ cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
 
 The scope table of the result is the races' own: a format or width enters the fit by being
-raced, and `--max-tokens` leaves wider races out. A race of a shape the census marks as
-served weighs four times one that only spreads the geometry, so the fixed-size trees keep
-the order of the calls a server makes. Before a fit replaces the stored one, the
-same command with `--validate board` or `--validate shape` scores every race with a fit that
+raced, and `--max-tokens` leaves wider races out. A race of a shape served models run weighs
+twice one that only spreads the geometry, and once more for every doubling of its layers, so
+the fixed-size trees keep the order of the calls a server makes most. Before a fit replaces
+the stored one, the same command with `--validate board` or `--validate shape` scores every race with a fit that
 never saw its board, or its projection shape at any width, and writes the summed-time regret
 by architecture and width band beside the regret of the evidence choice on the same races.
 

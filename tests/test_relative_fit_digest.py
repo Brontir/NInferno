@@ -20,7 +20,7 @@ from relative_fit_digest import (RULES, fit_menu, fit_scope, kernel_digest,
 
 import relative_census
 from relative_fit_folds import (SHAPE_FOLDS, band, fold_of, margin_lead, margin_pair,
-                                regret_table, served_pick)
+                                race_weight, regret_table, served_pick)
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -81,6 +81,12 @@ class RelativeFitMarginTest(unittest.TestCase):
         self.assertEqual(served_pick(scores, ["rmma", "rmma", "r8"], 0, 99), 1)
         self.assertEqual(served_pick(scores, families, None, 99), 1)
         self.assertEqual(served_pick(scores, families, 1, 99), 1)
+
+
+class RelativeRaceWeightTest(unittest.TestCase):
+    def test_a_served_shape_counts_twice_and_once_more_a_doubling_of_its_layers(self):
+        self.assertEqual([race_weight(layers) for layers in (0, 1, 2, 64)], [1, 2, 3, 8])
+        self.assertLess(race_weight(48), race_weight(52))
 
 
 class RelativeCensusTest(unittest.TestCase):
