@@ -712,6 +712,11 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
            keeps_mmq_boundary(table->route, ranked, tokens);
 }
 
+bool dense_tuned_here(const Ask& ask, const Problem& problem, const Weight& weight) {
+    return tuned_dense_route(problem, ask.tokens).has_value() &&
+           dense_tune_entry(ask, problem, weight).has_value();
+}
+
 RouteAnswer ranker_answer(const Ask& ask, const Problem& problem, const Weight& weight) {
     const Ask asked = nvfp4_promoted(ask, problem, weight);
     if (auto answer = nvfp4_half_l2(asked, problem, weight)) {

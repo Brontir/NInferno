@@ -60,13 +60,16 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build,
 `relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
 `policy`, `profile` (prefill and invariant calls, and an NVFP4 A16 call of 17 tokens or
 more, which keeps one summation order at every width), `call` (a shape, activation policy or
-layout the ranker does not describe), `pin`, `device`, `facts`, `architecture` (no races for
-the build's architecture), `stale`, `format`, `width` (past the format's widest race),
+layout the ranker does not describe), `pin` (a maintainer's probe; a route pin answers ahead
+of the ranking where its family can take the call and leaves every other call ranked),
+`device`, `facts`, `architecture` (no races for the build's architecture), `stale`,
+`format`, `width` (past the format's widest race),
 `board` (the races hold no board of this chip and multiprocessor count, and no held-out
 board of its architecture carried this width),
 `lanes` (a round of several sequences: the measured MMQ verify boundary, or a walk's ggml
 matrix kernel the first candidate would leave), `menu` (no scored candidate),
-`unverified` (ranked for diagnosis only: the board's facts are not its reference row) and
+`unverified` (ranked for diagnosis only: the board's facts are not its reference row),
+`tuned` (the dense tuner of a `--dense-tune` start timed the call on this board) and
 `margin` (the evidence walk's route is a kernel of another family than the first candidate
 and ranks within the fit's margin of it).
 A coverage report of a model is the tally of this field over its calls. `shortlist`

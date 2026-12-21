@@ -132,10 +132,10 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
         p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || w.qtype != p.qtype || w.k != p.k ||
         w.n < call_weight_rows(p) || w.k_order != nullptr || !supports(w))
         return {nullptr, Call};
-    const auto pins = route_pins();
-    if (route_probe_state.quantized_act >= 0 || route_probe_state.tokens_as != 0 ||
-        (ask.tokens <= kDecodePinMaxTokens ? pins.decode != DecodeRoute::Auto
-                                           : pins.prefill != PrefillRoute::Auto))
+    // A probe changes what a call computes in, which no race describes. A route pin needs no
+    // word here: it answers ahead of the ranking where its family can compute the call
+    // (route-pin), and leaves every other call on its automatic route, the ranking's included.
+    if (route_probe_state.quantized_act >= 0 || route_probe_state.tokens_as != 0)
         return {nullptr, Pin};
     const DeviceClass* device;
     try {
@@ -220,6 +220,7 @@ struct Decision {
 Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
     const auto scope = eligible(ask, problem, weight);
     if (!scope.device) return {scope.reason, {}};
+    if (dense_tuned_here(ask, problem, weight)) return {RelativeAbstain::Tuned, {}};
     const auto list = lookup(ask, problem, weight);
     if (list.empty()) return {RelativeAbstain::Menu, list};
     // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
@@ -322,6 +323,8 @@ std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
         return "unverified";
     case Margin:
         return "margin";
+    case Tuned:
+        return "tuned";
     }
     return "none";
 }

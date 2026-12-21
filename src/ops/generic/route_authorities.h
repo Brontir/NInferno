@@ -261,6 +261,12 @@ struct NamedAuthority {
 // every width (route_authorities.cpp nvfp4_half_l2), which no speed ranking may reorder.
 [[nodiscard]] Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight);
 
+// Whether the dense tuner (--dense-tune, generic_tune.cpp) timed this call's width and its entry
+// answers the evidence walk: a timing made on this board, in this start or its tune cache, at
+// the maintainer's request. The ranking, fitted to races of other boards' kernels alone,
+// leaves such a call to it (RelativeAbstain::Tuned).
+[[nodiscard]] bool dense_tuned_here(const Ask& ask, const Problem& problem, const Weight& weight);
+
 // The evidence walk's route for an ask of any policy: what the call takes where the relative
 // ranking or a shortlist does not overrule it. The ranking measures its own first candidate
 // against this one (relative_selector.h, RelativeAbstain::Margin). Under --dense-tune the walk
