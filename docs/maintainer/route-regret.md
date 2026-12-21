@@ -211,12 +211,16 @@ recorded measurement provenance. Collect fresh timings when the measured kernels
 The projections a fit is raced on are the [census](../../tools/bench/data/relative/census.jsonl):
 weight format, activation policy, epilogue, N and K, one line a shape. A shape recorded from
 a served model is raced at every width a decode or verify round takes, a shape that only
-spreads the geometry at fewer. To bring a model in, run it once with
-`NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes. Then write a board's calls
-and race them with the matching analyzer and tuner on that GPU.
+spreads the geometry at fewer. A served shape names its models, each with its layers: the
+weights of that shape in the model, which is how many calls of it one round makes. The
+record alone cannot say that, since it names a shape once a graph capture. To bring a model
+in, run it once with `NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes with
+the `conversion.json` of its artifact. Then write a board's calls and race them with the
+matching analyzer and tuner on that GPU.
 
 ```sh
-python3 tools/bench/relative_census.py add record.txt
+python3 tools/bench/relative_census.py add --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S \
+  --conversion Qwen3.8-27B-UD-Q4_K_S.qwen3_5_bf16.ninferno.conversion.json record.txt
 python3 tools/bench/relative_census.py calls --pci-id 0x2684 > calls.jsonl
 python3 tools/bench/route_race.py --fit-races --input calls.jsonl --output fit-run-01 \
   --analyzer build/tests/ninferno_route_analyzer_host \

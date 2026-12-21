@@ -146,7 +146,7 @@ SERVED_WEIGHT = 4
 
 def race_weights(races, census):
     """One weight a race: SERVED_WEIGHT where the census marks its shape served, else 1."""
-    return np.asarray([SERVED_WEIGHT if relative_census.served(census, race.query) else 1
+    return np.asarray([SERVED_WEIGHT if relative_census.layers(census, race.query) else 1
                        for race in races], dtype=np.float64)
 
 

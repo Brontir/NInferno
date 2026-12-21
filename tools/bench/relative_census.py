@@ -2,23 +2,32 @@
 """The projections a relative fit is raced on, and the calls of one board.
 
 The census (tools/bench/data/relative/census.jsonl) lists projection shapes: weight format,
-activation policy, epilogue, N and K. A shape recorded from a served model is raced at every
-width a decode or verify round takes; a shape that only spreads the geometry, at fewer.
+activation policy, epilogue, N and K. A shape served models run names them under `models`,
+each with its layers: the calls of the shape one round of that model makes, which are the
+model's weights of that shape. A served shape is raced at every width a decode or verify
+round takes; a shape that only spreads the geometry, at fewer.
 
-  relative_census.py add RECORD...          merge the generic decode shapes of projection
-                                            records (NINFERNO_PROJECTION_RECORD) as served
+A projection record (NINFERNO_PROJECTION_RECORD) says which shapes go through the generic
+decode projection, each once a graph capture however many layers have it. The artifact's
+conversion.json beside it lists the weights, so the two together give the layers.
+
+  relative_census.py add --model NAME --conversion ARTIFACT.conversion.json RECORD...
+                                            merge one served model: the generic decode
+                                            shapes of its records, with their layers
   relative_census.py calls --pci-id 0x2684  the board's races, the input of
                                             route_race.py --fit-races
 
 See docs/maintainer/route-regret.md for the collection and the fit.
 """
 import argparse
+import collections
 import json
 from pathlib import Path
 import re
 import sys
 
 CENSUS = Path(__file__).resolve().parent / "data/relative/census.jsonl"
+FORMAT_FACTS = Path(__file__).resolve().parents[2] / "src/core/format_facts.h"
 SHAPE = ("format", "policy", "epilogue", "n", "k")
 # Every width of 1..32 a speculative round reaches (rows x (depth + 1)), then the wide bands.
 SERVED_WIDTHS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 16, 18, 20, 21, 24, 25, 28, 30, 32,
@@ -28,7 +37,10 @@ RECORD = re.compile(r"^(?:capture\.\d+\.)?generic\.(\w+)\.(a\d+)\.(\w+)\.decode\
 
 
 def read(path):
-    """{shape: served} of a census file; a missing file is an empty census."""
+    """{shape: {model: layers}} of a census file, no model for a shape none serves.
+
+    A missing file is an empty census.
+    """
     census = {}
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -36,13 +48,14 @@ def read(path):
             shape = tuple(row[name] for name in SHAPE)
             if shape in census:
                 raise ValueError(f"duplicate census shape {line}")
-            census[shape] = bool(row.get("served", False))
+            census[shape] = dict(row.get("models", {}))
     return census
 
 
 def write(path, census):
-    lines = (json.dumps(dict(zip(SHAPE, shape), **({"served": True} if served else {})))
-             for shape, served in sorted(census.items()))
+    lines = (json.dumps(dict(zip(SHAPE, shape),
+                             **({"models": dict(sorted(models.items()))} if models else {})))
+             for shape, models in sorted(census.items()))
     path.write_text("".join(line + "\n" for line in lines), encoding="utf-8", newline="\n")
 
 
@@ -57,14 +70,43 @@ def recorded_shapes(text):
     return shapes
 
 
-def served(census, query):
-    """Whether the census marks the shape of a race's query served.
+def route_formats(header=FORMAT_FACTS):
+    """{a weight format's name: its route spelling}, as core/format_facts.h pairs them."""
+    return dict(re.findall(r'\.name\s*=\s*"([^"]+)",\s*\.route\s*=\s*"([^"]+)"',
+                           header.read_text(encoding="utf-8")))
+
+
+def weights(conversion, formats):
+    """{(format, rows, K): weights} of an artifact's conversion.json, formats as routes spell.
+
+    One matrix weight is one projection call a round; a weight of a format without a route
+    spelling is no projection's.
+    """
+    count = collections.Counter()
+    for weight in conversion["methods"]:
+        if len(weight["shape"]) == 2 and weight["format"] in formats:
+            count[(formats[weight["format"]], *weight["shape"])] += 1
+    return count
+
+
+def layers_of(shape, count):
+    """The weights a recorded shape is the call of, 1 where the artifact lists none.
+
+    A fused gate and up call is recorded with the rows of one of the two: its weight holds
+    both. A shape without a weight of its own is a slice of one, or another artifact's.
+    """
+    kind, _, epilogue, n, k = shape
+    return count.get((kind, 2 * n if epilogue == "swiglu" else n, k), 0) or 1
+
+
+def layers(census, query):
+    """The layers of a race's query in the served model that has most, 0 where none runs it.
 
     A query without a policy or an epilogue is the execution tool's default one.
     """
     shape = (query["format"], query.get("policy", "a8"), query.get("epilogue", "store"),
              query["n"], query["k"])
-    return census.get(shape, False)
+    return max(census.get(shape, {}).values(), default=0)
 
 
 def calls(census, pci_id):
@@ -80,18 +122,24 @@ def main():
     parser.add_argument("--census", type=Path, default=CENSUS)
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add")
+    add.add_argument("--model", required=True, help="the served model's name in the census")
+    add.add_argument("--conversion", type=Path, required=True,
+                     help="the conversion.json of the artifact the records were taken with")
     add.add_argument("records", type=Path, nargs="+")
     out = commands.add_parser("calls")
     out.add_argument("--pci-id", type=lambda s: int(s, 0), required=True)
     args = parser.parse_args()
     census = read(args.census)
     if args.command == "add":
-        before = sum(census.values())
+        before = sum(map(bool, census.values()))
+        count = weights(json.loads(args.conversion.read_text(encoding="utf-8")),
+                        route_formats())
         for record in args.records:
             for shape in recorded_shapes(record.read_text(encoding="utf-8")):
-                census[shape] = True
+                census.setdefault(shape, {})[args.model] = layers_of(shape, count)
         write(args.census, census)
-        print(f"{sum(census.values()) - before} shapes became served, {len(census)} in the census")
+        print(f"{sum(map(bool, census.values())) - before} shapes became served, "
+              f"{len(census)} in the census")
         return
     for call in calls(census, args.pci_id):
         sys.stdout.write(json.dumps(call) + "\n")

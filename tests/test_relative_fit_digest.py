@@ -84,34 +84,63 @@ class RelativeFitMarginTest(unittest.TestCase):
 
 
 class RelativeCensusTest(unittest.TestCase):
+    SERVED = ("q4k", "a8", "store", 6144, 3840)
+
     def test_a_recorded_shape_is_served_and_raced_at_every_round_width(self):
         record = ("generic.q4k.a8.store.decode.l1 r8.w4r1 1 6144 3840\n"
                   "capture.7.generic.q4k.a8.store.decode.l2 rmma.m1.n1.w1x4 6 6144 3840\n"
                   "generic.q6k.a8.swiglu.prefill.l1 tiled.0 512 2048 3840\n"
                   "attn_input a16 1 2048 3840\n")
-        self.assertEqual(relative_census.recorded_shapes(record),
-                         {("q4k", "a8", "store", 6144, 3840)})
+        self.assertEqual(relative_census.recorded_shapes(record), {self.SERVED})
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "census.jsonl"
             spread = ("bf16", "a16", "add", 2048, 2048)
-            relative_census.write(path, {spread: False, ("q4k", "a8", "store", 6144, 3840): True})
+            models = {"b/model:Q4": 24, "a/model:Q4": 3}
+            relative_census.write(path, {spread: {}, self.SERVED: models})
             census = relative_census.read(path)
-            self.assertEqual(list(census.items()),
-                             [(spread, False), (("q4k", "a8", "store", 6144, 3840), True)])
+            self.assertEqual(list(census.items()), [(spread, {}), (self.SERVED, models)])
+            self.assertIn('"models": {"a/model:Q4": 3, "b/model:Q4": 24}', path.read_text())
             calls = list(relative_census.calls(census, 9860))
             self.assertEqual(len(calls), len(relative_census.SPREAD_WIDTHS) +
                              len(relative_census.SERVED_WIDTHS))
             self.assertEqual(calls[0], {"format": "bf16", "policy": "a16", "epilogue": "add",
                                         "n": 2048, "k": 2048, "pci_id": 9860, "tokens": 1})
             self.assertEqual(calls[-1]["tokens"], 128)
-            self.assertTrue(relative_census.served(census, calls[-1]))
-            self.assertTrue(relative_census.served(census, {"format": "q4k", "n": 6144,
-                                                            "k": 3840}))
-            self.assertFalse(relative_census.served(census, calls[0]))
-            self.assertFalse(relative_census.served(census, dict(calls[-1], n=1024)))
+            self.assertEqual(relative_census.layers(census, calls[-1]), 24)
+            self.assertEqual(relative_census.layers(census, {"format": "q4k", "n": 6144,
+                                                             "k": 3840}), 24)
+            self.assertEqual(relative_census.layers(census, calls[0]), 0)
+            self.assertEqual(relative_census.layers(census, dict(calls[-1], n=1024)), 0)
             path.write_text(path.read_text() * 2)
             with self.assertRaisesRegex(ValueError, "duplicate census shape"):
                 relative_census.read(path)
+
+    def test_layers_are_the_weights_of_the_shape_in_the_artifact(self):
+        formats = relative_census.route_formats()
+        self.assertEqual((formats["ggml_iq4_xs"], formats["q8_g32_fp16"], formats["bf16"]),
+                         ("iq4xs", "q8", "bf16"))
+        self.assertNotIn("fp32", formats)
+        weight = lambda kind, rows, k: {"format": kind, "shape": [rows, k]}
+        conversion = {"methods": [*[weight("ggml_q4_k", 6144, 3840)] * 3,
+                                  *[weight("ggml_q4_k", 30720, 3840)] * 2,
+                                  weight("ggml_q6_k", 6144, 3840), weight("fp32", 6144, 3840),
+                                  {"format": "ggml_q4_k", "shape": [3840]}]}
+        count = relative_census.weights(conversion, formats)
+        self.assertEqual(count, {("q4k", 6144, 3840): 3, ("q4k", 30720, 3840): 2,
+                                 ("q6k", 6144, 3840): 1})
+        self.assertEqual(relative_census.layers_of(self.SERVED, count), 3)
+        # A fused gate and up call has the rows of one of the two, an unfused one of both.
+        self.assertEqual(relative_census.layers_of(("q4k", "a8", "swiglu", 15360, 3840), count), 2)
+        self.assertEqual(relative_census.layers_of(("q4k", "a8", "store", 30720, 3840), count), 2)
+        # A slice of a weight, or a drafter's weight, still runs once.
+        self.assertEqual(relative_census.layers_of(("q4k", "a8", "store", 1024, 3840), count), 1)
+
+    def test_the_checked_in_census_names_every_served_shape_s_layers(self):
+        census = relative_census.read(relative_census.CENSUS)
+        served = [models for models in census.values() if models]
+        self.assertTrue(served and len(served) < len(census))
+        self.assertTrue(all(layers >= 1 for models in served for layers in models.values()))
+        self.assertGreater(max(max(models.values()) for models in served), 1)
 
 
 class RelativeFitDigestTest(unittest.TestCase):
