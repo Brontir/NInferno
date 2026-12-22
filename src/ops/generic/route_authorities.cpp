@@ -406,8 +406,8 @@ std::optional<RouteAnswer> r8_schedule(const Ask& ask, const Problem& problem,
                             Evidence{Evidence::Kind::Ranker, Evidence::Ranker::Cost, "r8-law"}}
               : by_rule(r8_rules_route(problem, ask.tokens), "r8-rules");
     if (hit) {
-        answer.evidence.ranker = Evidence::Ranker::None;
-        answer.evidence.source = "r8-table";
+        answer.evidence.ranker   = Evidence::Ranker::None;
+        answer.evidence.source   = "r8-table";
         // A table of this board's own class is its measurement: distance 0 whatever the facts'
         // small differences (r8_hit_here).
         answer.evidence.distance = here ? 0.0 : hit->distance;

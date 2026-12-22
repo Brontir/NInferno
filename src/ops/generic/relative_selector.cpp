@@ -68,8 +68,8 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
     const auto consider = [&](Family family, int schedules) {
         for (int i = 0; i < schedules; ++i) {
             const Route r{family, static_cast<std::uint8_t>(i)};
-            if (k_warps != 0 &&
-                (family != Family::RegisterMma || rmma_schedule_info(i).warps_k != k_warps))
+            if (k_warps != 0 && (family != Family::RegisterMma ||
+                                 rmma_schedule_info(i).warps_k != k_warps))
                 continue;
             if (!route_admits(r, w, p.policy)) continue;
             if (!candidate_speed_width(family, p, w, tokens)) return;
