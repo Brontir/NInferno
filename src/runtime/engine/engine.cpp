@@ -17,6 +17,7 @@
 #include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/kernel_facts.h"
+#include "ops/generic/route_duel.h"
 #include "runtime/contract/sampling.h"
 #include "runtime/contract/request.h"
 #include "ninferno/ops/moe.h"
@@ -208,6 +209,9 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
     }
     for (auto& [key, value] : ops::detail::generic::dense_tune_sources()) {
         in.sources[key] = std::move(value);
+    }
+    if (ops::detail::generic::route_duel_mode() != TuneMode::Off) {
+        in.sources["route_duel"] = ops::detail::generic::route_duel_source();
     }
     for (auto& [key, value] : ops::moe_tune_sources()) { in.sources[key] = std::move(value); }
     in.sources["context_cost.presets"] =

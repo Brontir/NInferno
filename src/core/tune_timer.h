@@ -50,6 +50,19 @@ public:
         return median();
     }
 
+    // One timed run(i, stream) for each i below `count` (at most warm + reps), each after a flush:
+    // the times of a turn between several candidates, in their order.
+    template <class Run>
+    std::vector<double> each_us(std::size_t count, Run&& run) {
+        for (std::size_t i = 0; i < count; ++i) {
+            flush();
+            record(start_.at(i));
+            run(i, stream_);
+            record(stop_.at(i));
+        }
+        return elapsed_us(0, count);
+    }
+
     // A wait of `us` microseconds on the stream before each sample's start, outside the timed
     // window (0, the default: none): a sample of many short calls is enqueued by the host while
     // the GPU waits, so the times are the GPU's and not the host's launch rate.
@@ -63,6 +76,7 @@ private:
     void flush();
     void lead();
     void record(cudaEvent_t event);
+    std::vector<double> elapsed_us(std::size_t first, std::size_t count); // waits for the stream
     float median();
 
     cudaStream_t stream_;
@@ -71,5 +85,12 @@ private:
     DeviceBuffer flush_;
     std::vector<cudaEvent_t> start_, stop_;
 };
+
+// Launches kernels that compute nothing and are 132 KB of straight code together. A kernel launched
+// after them fetches its own code from memory, as inside a model's round, where the other kernels
+// of a layer have pushed it out of the multiprocessors' instruction caches. Timed after itself a
+// kernel finds its code there: ggml's vector kernel of a K = 17408 projection, 110 to 130 KB, took
+// 4 to 8 us less that way on an RTX 3060 and an RTX 3090 than in a round of other calls.
+void launch_foreign_code(cudaStream_t stream);
 
 } // namespace ninferno

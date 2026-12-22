@@ -439,8 +439,11 @@ struct MaintainerOptions {
     std::filesystem::path route_dir;
     TuneMode dense_tune = TuneMode::Off; // --dense-tune
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
-    // --tune-cache DIR: where the tuners keep dense_tune.json and moe_tune.json, read only while
-    // a tuner is on. Empty: NInferno's cache directory.
+    // --route-duel: a start times the routes the relative ranking puts first for the model's decode
+    // and verify calls, for a few seconds, and serves the winners; later starts read them.
+    TuneMode route_duel = TuneMode::Off;
+    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
+    // read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;
     // --debug-prefill-cuts p1,p2,...: Qwen 3.5 ends a prefill call at each of these absolute
     // positions, the way a restored or continued context meets the cache off the chunk grid.
@@ -2092,8 +2095,8 @@ struct LoadSummary {
     std::string route_table; // what the per-GPU-class route table is: loaded, absent, or refused
     // The device facts guessed or unreported, with the conservative choice taken (device_fact_notes).
     std::vector<std::string> device_facts;
-    // The load-time route tuners: one line per tuned MoE layer shape (ops::tune_moe) and per dense
-    // problem the generic path's tuner timed during the warm-up.
+    // The load-time route tuners: one line per tuned MoE layer shape (ops::tune_moe), per dense
+    // problem the generic path's tuner timed during the warm-up, and for a start's route duels.
     std::vector<std::string> moe_tune;
     // The route pins given (--prefill-route, --decode-route, --moe-path): one line per pin, with
     // what the startup's calls in its band took (ops/route_pins.h), and a line for a

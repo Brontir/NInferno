@@ -68,6 +68,8 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
         maintainer.dense_tune = parse_tune_mode(value(), "--dense-tune");
     } else if (arg == "--moe-tune") {
         maintainer.moe_tune = parse_tune_mode(value(), "--moe-tune");
+    } else if (arg == "--route-duel") {
+        maintainer.route_duel = parse_tune_mode(value(), "--route-duel");
     } else if (arg == "--tune-cache") {
         maintainer.tune_cache = value();
     } else if (arg == "--debug-prefill-cuts") {
@@ -109,7 +111,7 @@ inline constexpr const char* kEngineFlagsUsage =
     "       [--artifact-io auto|direct|buffered]\n"
     "       [--prefill-route auto|a16|w4a8|i8|mmq|w4a4] [--decode-route auto|a16|r8|vec|mmq]\n"
     "       [--moe-path auto|fused|generic] [--route-policy relative|evidence|legacy|shortlist]\n"
-    "       [--expert-file-layers N]\n";
+    "       [--expert-file-layers N] [--route-duel off|on|retune]\n";
 
 // Without the decode pacing and the decode route pin, and with the tuners, for a program that
 // only scores (ninferno-perplexity, a tuner host).

@@ -16,6 +16,7 @@
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
+#include "ops/generic/route_duel_run.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/shortlist.h"
 #include "ops/route_pins.h"
@@ -1208,6 +1209,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
+    record_dense_call(problem, call);
     tune_dense(problem, call, stream);
     const auto layout  = call_layout(call, workspace);
     const bool prefill = prefill_routes_active();

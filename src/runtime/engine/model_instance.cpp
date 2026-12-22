@@ -31,6 +31,8 @@
 #include "ops/generic/shortlist.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_duel.h"
+#include "ops/generic/route_duel_run.h"
 #include "ops/route_options.h"
 #include "ops/route_pins.h"
 
@@ -192,6 +194,9 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
         line("sources.shortlist", ops::detail::generic::shortlist_source());
     }
     add("sources", ops::detail::generic::dense_tune_file_sources());
+    if (ops::detail::generic::route_duel_mode() != TuneMode::Off) {
+        line("sources.route_duel", ops::detail::generic::route_duel_source());
+    }
     return text;
 }
 
@@ -650,6 +655,20 @@ std::string grouped_count(std::uint64_t value) {
     return digits;
 }
 
+// What a start may spend on the duels of its dense routes (ops/generic/route_duel_run.h). On eight
+// boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of it:
+// the calls left out cost at most 0.04 % of a round.
+constexpr double kRouteDuelSeconds = 3.0;
+
+std::string route_duel_text(const ops::detail::generic::DuelReport& r) {
+    char text[200];
+    std::snprintf(text, sizeof(text),
+                  "route duel: %d calls timed in %.1f s, %d of them took another route; %d known "
+                  "from an earlier start, %d left out by the budget",
+                  r.held, r.seconds, r.changed, r.known, r.left);
+    return text;
+}
+
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
 // rung the free memory picks (no tuner, no kernel warm-up, no Program).
 ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& device,
@@ -673,6 +692,14 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         }
     }
+    // The duels order speed routes of the relative ranking: an exact start has none, and neither has
+    // another route policy.
+    const bool route_duels = options.maintainer.route_duel != TuneMode::Off &&
+                             options.maintainer.route_policy == RoutePolicy::Relative &&
+                             options.activations != ActivationMode::Exact;
+    ops::detail::generic::set_route_duel(
+        route_duels ? options.maintainer.route_duel : TuneMode::Off, options.maintainer.tune_cache,
+        nvidia_driver_release());
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
     if (!loaded.execution || !loaded.make_frontend) {
@@ -1571,7 +1598,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             // warm-up's planned ones (ninferno-serve's --spec auto, #1480) too, before the free
             // memory is read: they are part of the cold loop's measurement, so they leave the
             // process cold.
-            g_kernels_launched                                = true;
+            g_kernels_launched = true;
+            // The probe's graphs are the served Program's at a short context: what they launch is
+            // what a round will.
+            std::optional<ops::detail::generic::DenseCallRecorder> recorder;
+            if (route_duels) { recorder.emplace(); }
             std::unique_ptr<models::qwen3_5::Program> program = probe_program(probe_context);
             note_stack_limit("the decode graphs at a " + std::to_string(probe_context) +
                              "-token context");
@@ -1645,6 +1676,16 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 free_before_probe > free_after_probe ? free_before_probe - free_after_probe : 0;
             warm_up.allowance_reserve_bytes =
                 warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
+            if (recorder) {
+                // Before the served Program captures its graphs, which take the winners.
+                try {
+                    summary.moe_tune.push_back(route_duel_text(ops::detail::generic::hold_duels(
+                        recorder->calls(), kRouteDuelSeconds, device.stream)));
+                } catch (const std::exception& error) {
+                    // A start serves without them: every call keeps the route it had.
+                    summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
+                }
+            }
             // Every completed loop writes the record: a cold one its measurement (confirmed once
             // a second cold loop measured the same, at the larger of the two), a warm one its
             // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
