@@ -397,6 +397,7 @@ Kind classify(Route executed, const Weight& w, std::int32_t tokens, bool invaria
     case Family::StagedMma:
     case Family::Nvfp4TiledMma:
     case Family::I8Mma:
+    case Family::RingMma:
         return emulating ? Kind::Emulated : Kind::Native;
     }
     return Kind::None;

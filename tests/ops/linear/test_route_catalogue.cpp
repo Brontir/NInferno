@@ -90,6 +90,8 @@ const char* catalogue_family_name(Family f) {
         return "i8";
     case Family::Fp8BlockMma:
         return "fp8b";
+    case Family::RingMma:
+        return "ring";
     }
     return "?";
 }
@@ -105,6 +107,7 @@ Activation activation_of(Family f) {
     case Family::GgmlVec:
     case Family::I8Mma:
     case Family::Fp8BlockMma:
+    case Family::RingMma:
         return Activation::A8;
     case Family::RegisterMma:
     case Family::Scalar:
@@ -149,10 +152,11 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
     {Family::Fp8BlockMma, 1, fp8_block_schedules},
+    {Family::RingMma, 1, generic::ring_schedule_count},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.
-static_assert(static_cast<std::size_t>(Family::Fp8BlockMma) + 1 == std::size(kCatalogue));
+static_assert(static_cast<std::size_t>(Family::RingMma) + 1 == std::size(kCatalogue));
 
 // Every (family, schedule) of this build, after the pinned counts have been compared with the
 // implementation's.
@@ -266,8 +270,9 @@ void check_invariance(const std::vector<Route>& routes, const std::string& board
             if (!invariant)
                 fail(where + ": a family whose sums are a token's own is not invariant");
             break;
-        case Family::GgmlMmq:
-            if (invariant) fail(where + ": stream-k splits K by the call, yet token-invariant");
+        case Family::GgmlMmq: // stream-k
+        case Family::RingMma: // ring_shape
+            if (invariant) fail(where + ": K split by the call, yet token-invariant");
             break;
         case Family::Nvfp4TiledMma:
             if (invariant != (generic::nvfp4_tiled_schedule_info(r.schedule).classes == 1)) {
@@ -308,7 +313,8 @@ void check_workspace(const std::vector<Route>& routes, const std::string& board)
             case Family::GgmlMmq: // its own query (ggml_mmq_workspace_bytes), not asked here: the
                                   // query bounds its stream-k fixup by the device's SM count
                                   // (cudaGetDeviceProperties), which a host test has no board for
-                if (bytes != 0) fail(where + ": ggml's matrix kernel in route_workspace_bytes");
+            case Family::RingMma: // the same: ring_workspace_bytes, by the board's SMs
+                if (bytes != 0) fail(where + ": sized by rows and board in route_workspace_bytes");
                 break;
             case Family::RegisterMma:
             case Family::Scalar:

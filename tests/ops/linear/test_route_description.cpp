@@ -281,6 +281,38 @@ int main() {
               "FP8 tile: an activation off 8 bytes takes the A16 stand-in (fp8 layout)");
     }
 
+    // The ring tile's quantizer reads x in 16-byte words and its planes lie in the workspace: a
+    // call that gives both keeps the tile, one that lacks either runs the A16 register MMA and says
+    // why.
+    {
+        const ScopedDeviceClass substitute(device);
+        const auto host = quantized_weight::make_patterned_weight(QType::GGML_Q4_K, n, k, 7U, {});
+        const Weight w  = host.device_weight(payload);
+        const generic::Route ring{generic::Family::RingMma, 0};
+        const generic::CallLayout fits{.x_aligned16    = true,
+                                       .ldx            = k,
+                                       .tokens         = 16,
+                                       .rows           = n,
+                                       .segments       = 1,
+                                       .epilogue       = generic::Epilogue::Store,
+                                       .workspace_free = generic::executed_workspace_bytes(
+                                           ring, false, k, n, generic::Epilogue::Store, 16)};
+        const auto kept = generic::resolve_route(ring, w, fits);
+        check(kept.executed == ring && kept.reason == generic::Demotion::None,
+              "ring: a call with its planes runs");
+        const auto demoted = [&](const generic::CallLayout& call, generic::Demotion why) {
+            const auto took = generic::resolve_route(ring, w, call);
+            return took.executed.family == generic::Family::RegisterMma && took.reason == why;
+        };
+        generic::CallLayout stride = fits, small = fits;
+        stride.ldx           = k + 4;
+        small.workspace_free = *fits.workspace_free - 1;
+        check(demoted(stride, generic::Demotion::Alignment),
+              "ring: tokens off 16 bytes take the register MMA (alignment)");
+        check(demoted(small, generic::Demotion::Workspace),
+              "ring: a workspace a byte short takes the register MMA (workspace)");
+    }
+
     if (failures == 0) std::cout << "route description: all checks passed\n";
     return failures == 0 ? 0 : 1;
 }

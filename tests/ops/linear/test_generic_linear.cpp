@@ -21,6 +21,7 @@
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/r8_decode_table.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/linear/linear_registry.h"
@@ -432,6 +433,10 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     if (route != nullptr && route->family == generic::Family::GgmlMmq) {
         capacity = std::max(capacity, generic::ggml_mmq_workspace_bytes(k, weight_rows_n, t));
     }
+    if (route != nullptr && route->family == generic::Family::RingMma) {
+        const auto epilogue = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+        capacity = std::max(capacity, generic::ring_workspace_bytes(k, out_rows, epilogue, t));
+    }
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
 
     const std::string label = std::string(f.name) + " " + op_name(op) + " [" +
@@ -539,7 +544,8 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     // (AllowA8 permits int8, it does not require it), x stays BF16.
     const bool a8_route = mmq_route || taken.family == generic::Family::W4a8Mma ||
                           taken.family == generic::Family::R8Mma ||
-                          taken.family == generic::Family::I8Mma;
+                          taken.family == generic::Family::I8Mma ||
+                          taken.family == generic::Family::RingMma;
     const bool predicted =
         route == nullptr &&
         (!ops::route_analyzer::device_routes(problem, t).empty() ||
@@ -1445,6 +1451,122 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k
                   << "]: ggml_vec.mma within " << worst << " of its bound of ggml_vec, T 1-8\n";
+    }
+    return failures;
+}
+
+// The int8 ring tile (Family::RingMma) with its K split over 1 to 4 CTAs. A tile's K is split where
+// the matrix has fewer tiles than the board has SMs (ring_shape), so a substituted class of few SMs
+// asks each split of one weight. Each split launches the CTAs it says, gives the same bytes twice
+// (its last part adds the others' sums in part order, whichever ended first) and in two output
+// segments, and rounds to the unsplit tile's outputs or a neighbour of theirs: the parts only group
+// one sum otherwise.
+int check_ring_parts(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
+                     std::uint32_t seed) {
+    const generic::Route ring{generic::Family::RingMma, 0};
+    const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
+                                       : op == Op::Add ? generic::Epilogue::AddResidual
+                                                       : generic::Epilogue::Store;
+    const Weight& weight =
+        cached_weight(f.qtype, gated(op) ? 2 * out_rows : out_rows, k, seed).device->weight;
+    const auto activation = make_linear_activation(k, t, seed + 3U, ActivationCompute::A8);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * t);
+    {
+        std::mt19937 rng(seed + 11U);
+        std::uniform_real_distribution<float> u(-0.5F, 0.5F);
+        for (auto& v : residual) v = f32_to_bf16(u(rng));
+    }
+    // The outputs [rows, T] of the call whose rows go to `segments` tensors, one after another.
+    const auto run = [&](const std::vector<std::int32_t>& segments) {
+        Tensor tx(x.p, DType::BF16, {k, t});
+        generic::Call call;
+        call.x         = &tx;
+        call.weight    = &weight;
+        call.rows      = out_rows;
+        call.up_offset = gated(op) ? out_rows : 0;
+        call.gelu_gate = op == Op::GeGlu;
+        call.relu2     = op == Op::Relu2;
+        call.epilogue  = epilogue;
+        call.segments  = static_cast<int>(segments.size());
+        std::deque<DeviceBuffer> buffers;
+        std::deque<Tensor> tensors;
+        // Copies rows [begin, begin + n) of every token between the contiguous array and a segment.
+        const auto each_token = [&](std::int32_t begin, std::int32_t n, const auto& copy) {
+            for (std::int32_t token = 0; token < t; ++token) {
+                copy(static_cast<std::ptrdiff_t>(token) * out_rows + begin,
+                     static_cast<std::ptrdiff_t>(token) * n);
+            }
+        };
+        std::int32_t begin = 0;
+        for (std::size_t s = 0; s < segments.size(); ++s) {
+            const std::int32_t n = segments[s];
+            std::vector<std::uint16_t> part(static_cast<std::size_t>(n) * t);
+            each_token(begin, n, [&](std::ptrdiff_t whole, std::ptrdiff_t own) {
+                std::copy_n(residual.begin() + whole, n, part.begin() + own);
+            });
+            buffers.emplace_back(part.size() * 2);
+            buffers.back().copy_from_host(part.data(), buffers.back().bytes);
+            tensors.emplace_back(buffers.back().p, DType::BF16,
+                                 std::initializer_list<std::int32_t>{n, t});
+            call.out[s]          = &tensors.back();
+            call.segment_rows[s] = n;
+            begin += n;
+        }
+        DeviceArena workspace(generic::ring_workspace_bytes(k, out_rows, epilogue, t));
+        const std::uint64_t demotions = generic::route_demotion_count();
+        generic::run_route(ring, call, &workspace, nullptr);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        if (generic::route_demotion_count() != demotions) throw std::runtime_error("ring demoted");
+        std::vector<std::uint16_t> out(residual.size());
+        begin = 0;
+        for (std::size_t s = 0; s < segments.size(); ++s) {
+            const std::int32_t n = segments[s];
+            const auto part      = download_bf16(buffers[s].p, static_cast<std::size_t>(n) * t);
+            each_token(begin, n, [&](std::ptrdiff_t whole, std::ptrdiff_t own) {
+                std::copy_n(part.begin() + own, n, out.begin() + whole);
+            });
+            begin += n;
+        }
+        return out;
+    };
+    const int tiles = generic::ring_launch(k, out_rows, epilogue, t).tiles;
+    int failures    = 0;
+    std::vector<std::uint16_t> whole;
+    for (int parts = 1; parts <= generic::kRingMaxParts; ++parts) {
+        DeviceClass board = current_device_class();
+        board.sms         = tiles * parts;
+        const ScopedDeviceClass substitute(board);
+        const std::string label = std::string(f.name) + " ring " + op_name(op) + " [" +
+                                  std::to_string(out_rows) + "," + std::to_string(k) +
+                                  "] T=" + std::to_string(t) + " parts " + std::to_string(parts);
+        const auto launched = generic::route_resources(ring, weight, epilogue, t);
+        if (!launched || launched->grid_x != static_cast<unsigned>(tiles * parts)) {
+            std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U)
+                      << " CTAs for " << tiles << " tiles\n";
+            ++failures;
+        }
+        const auto got = run({out_rows});
+        if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
+            std::cerr << label << ": two runs or two output segments give other bytes\n";
+            ++failures;
+        }
+        if (parts == 1) whole = got;
+        float largest = 0.0F;
+        for (const std::uint16_t v : whole) largest = std::max(largest, std::fabs(bf16_to_f32(v)));
+        std::size_t off = 0;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            const float a = bf16_to_f32(whole[i]), b = bf16_to_f32(got[i]);
+            const float bound =
+                std::ldexp(std::max(std::fabs(a), std::fabs(b)), -7) + std::ldexp(largest, -16);
+            off += !(std::fabs(a - b) <= bound);
+        }
+        if (off > 0) {
+            std::cerr << label << ": " << off << " of " << got.size()
+                      << " outputs are no neighbours of the unsplit tile's\n";
+            ++failures;
+        }
     }
     return failures;
 }
@@ -2703,6 +2825,36 @@ int main() {
             ++failures;
         }
         std::cout << "ggml_vec.mma against ggml_vec: " << compared << " calls compared\n";
+    }
+
+    // 2e. The int8 ring tile (Family::RingMma) for the formats it has a codec of, against the
+    // oracle of W4A8's int8 activation: every width of its token tiles, one and several slices of a
+    // wider call, rows that fill no tile, K of one superblock and of odd and even counts a part.
+    {
+        const generic::Route ring{generic::Family::RingMma, 0};
+        for (const Format& f : kFormats) {
+            if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
+            if (!generic::route_admits(ring, cached_weight(f.qtype, 128, 512, 5U).device->weight,
+                                       ops::LinearPolicy::AllowA8)) {
+                std::cout << f.name << " ring: not admitted on this device\n";
+                continue;
+            }
+            for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
+                     {60, 256}, {128, 512}, {196, 2816}, {640, 5120}}) {
+                for (const std::int32_t t : {1, 5, 8, 13, 16, 24, 32, 40, 47, 56, 64, 130}) {
+                    for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                        failures += check_case(f, op, n, k, t, ops::LinearPolicy::AllowA8,
+                                               static_cast<std::uint32_t>(47U + t + k), &ring,
+                                               ActivationCompute::A8);
+                    }
+                }
+            }
+            for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                for (const std::int32_t t : {8, 29}) {
+                    failures += check_ring_parts(f, op, 200, 2560, t, 53U);
+                }
+            }
+        }
     }
 
     // 2c'. A prefill chunk past the 65535 tokens of a grid's y extent: every token's epilogue runs.
