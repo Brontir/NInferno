@@ -84,6 +84,12 @@ void gemma4_attention_set_prefill_chain(Gemma4PrefillChain chain) noexcept;
 void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::int32_t batch,
                                      void* chain, std::size_t chain_capacity, cudaStream_t stream);
 
+// The batch rows whose partials fit the arena's free bytes, 1 to `batch`: a decode launch's rows.
+[[nodiscard]] std::int32_t gemma4_rows_per_launch(const WorkspaceArena& workspace,
+                                                  const Gemma4DecodePlan& plan,
+                                                  std::int32_t head_dim, std::int32_t kv_heads,
+                                                  std::int32_t batch);
+
 // A batched decode call runs its rows in launches of up to rows_per_launch rows (partials hold
 // that many rows' splits); every row does the single-row call's work, so its bytes do not depend
 // on rows_per_launch.
