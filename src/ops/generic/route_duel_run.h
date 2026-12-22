@@ -2,35 +2,26 @@
 
 // A start's duels (route_duel.h), with a device: the dense calls its round graphs launch are
 // recorded while a Program captures them, and those no earlier start has settled are timed on the
-// model's own weights before the served Program captures its own.
+// model's own weights (round_timer.h) before the served Program captures its graphs.
 
-#include "core/tensor.h"
-#include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/round_timer.h"
 
 #include <cuda_runtime.h>
 
-#include <array>
-#include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace ninferno::ops::detail::generic {
 
-// A dense call of a decode or verify round. Its activation and outputs were the Program's, which
-// may be gone: their shapes count and not their addresses. Its weights are the model's.
-struct RecordedCall {
-    Problem problem;
-    std::int32_t tokens = 0;
-    int lanes           = 1; // the sequences of the round
-    int launches        = 0; // over every graph recorded
-    Call call;
-    Tensor x;
-    std::array<Tensor, kMaxSegments> out;
-    std::vector<Weight> weights; // of different layers, one launch of a timed graph each
+// A dense call of a decode or verify round, with the weights of its first layers.
+struct RecordedCall : TimedCall {
+    int lanes    = 1; // the sequences of the round
+    int launches = 0; // over every graph recorded
 };
 
-// Records the calls the calling thread makes while it lives. One a thread at a time.
+// Records the calls the calling thread captures into graphs while it lives. One a thread at a time.
 class DenseCallRecorder {
 public:
     DenseCallRecorder();
@@ -41,18 +32,20 @@ public:
     [[nodiscard]] std::span<const RecordedCall> calls() const noexcept { return calls_; }
 
 private:
-    friend void record_dense_call(const Problem& problem, const Call& call);
+    friend void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
     std::vector<RecordedCall> calls_;
 };
 
 // The dispatcher's hook (generic::run): nothing on a thread without a recorder.
-void record_dense_call(const Problem& problem, const Call& call);
+void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
 
 struct DuelReport {
-    int held       = 0; // duels this start timed
-    int changed    = 0; // of them won by another route than the one the call took
-    int left       = 0; // calls the budget did not reach: they keep their route in later starts
-    int known      = 0; // calls an earlier start settled
+    int held    = 0;   // duels this start timed
+    int changed = 0;   // of them won by another route than the one the call took
+    int left    = 0;   // calls the budget did not reach: they keep their route in later starts
+    int known   = 0;   // calls an earlier start settled
+    int failed  = 0;   // duels that threw: their calls keep their route too
+    std::string error; // what the first of them threw
     double seconds = 0;
 };
 

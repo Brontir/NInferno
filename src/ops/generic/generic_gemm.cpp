@@ -1209,7 +1209,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
-    record_dense_call(problem, call);
+    record_dense_call(problem, call, stream);
     tune_dense(problem, call, stream);
     const auto layout  = call_layout(call, workspace);
     const bool prefill = prefill_routes_active();

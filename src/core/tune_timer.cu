@@ -43,12 +43,9 @@ __device__ __forceinline__ void straight_code(float (&v)[4]) {
     }
 }
 
-// 33 KB of code, run once by one warp. It lets the next launch start under it and waits for the one
-// before, as the engine's norms do (core/pdl.cuh).
+// 33 KB of code, run once by one warp.
 template <int Kernel>
 __global__ void foreign_code_kernel(float seed, float* never) {
-    if (threadIdx.x == 0) pdl::trigger_dependents();
-    pdl::wait_for_dependencies();
     float v[4] = {seed, seed + 1, seed + 2, seed + 3};
     straight_code<4 * Kernel, 64>(v);
     straight_code<4 * Kernel + 1, 64>(v);
@@ -58,22 +55,33 @@ __global__ void foreign_code_kernel(float seed, float* never) {
     if (v[0] + v[1] + v[2] + v[3] == 12345.0F) *never = v[0];
 }
 
-} // namespace
+template <bool Norm>
+__global__ void write_activations_kernel(uint4* x, std::size_t n) {
+    if constexpr (Norm) {
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+        pdl::wait_for_dependencies();
+    }
+    constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
+    for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x; i < n;
+         i += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+        x[i] = make_uint4(kTwoValues, kTwoValues, kTwoValues, kTwoValues);
+    }
+}
 
-void launch_foreign_code(cudaStream_t stream) {
+int multiprocessors() {
     int device = 0, sms = 0;
     CUDA_CHECK(cudaGetDevice(&device));
     CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
-    const pdl::LaunchConfig one_warp_an_sm{dim3(sms), dim3(32), 0, stream};
-    const auto launch = [&](void (*kernel)(float, float*)) {
-        CUDA_CHECK(
-            pdl::launch_dependent(one_warp_an_sm, kernel, 1.0F, static_cast<float*>(nullptr)));
-    };
-    launch(foreign_code_kernel<0>);
-    launch(foreign_code_kernel<1>);
-    launch(foreign_code_kernel<2>);
-    launch(foreign_code_kernel<3>);
+    return sms;
 }
+
+void read_bytes(const void* p, std::size_t bytes, int sms, cudaStream_t stream) {
+    read_flush_kernel<<<sms * 4, 512, 0, stream>>>(static_cast<const uint4*>(p), bytes / 16,
+                                                   nullptr);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace
 
 TuneTimer::TuneTimer(cudaStream_t stream, int warm, int reps)
     : stream_(stream), warm_(warm), reps_(reps), start_(static_cast<std::size_t>(warm + reps)),
@@ -102,13 +110,25 @@ TuneTimer::~TuneTimer() {
 }
 
 void TuneTimer::flush() {
-    if (flush_.bytes == 0) { return; }
-    int device = 0, sms = 0;
-    CUDA_CHECK(cudaGetDevice(&device));
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
-    read_flush_kernel<<<sms * 4, 512, 0, stream_>>>(static_cast<const uint4*>(flush_.p),
-                                                    flush_.bytes / 16, nullptr);
+    if (flush_.bytes > 0) { read_bytes(flush_.p, flush_.bytes, multiprocessors(), stream_); }
+}
+
+void TuneTimer::fill_round(int i, void* x, std::size_t bytes, bool norm) {
+    const int sms = multiprocessors();
+    // Two regions in turn: neither is in the L2 when it is read, whatever ran between.
+    if (const std::size_t half = flush_.bytes / 2; half > 0) {
+        read_bytes(static_cast<const std::byte*>(flush_.p) + (i % 2) * half, half, sms, stream_);
+    }
+    foreign_code_kernel<0><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
+    foreign_code_kernel<1><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
+    foreign_code_kernel<2><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
+    foreign_code_kernel<3><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
     CUDA_CHECK(cudaGetLastError());
+    const std::size_t words = bytes / 16;
+    const auto blocks       = std::clamp<std::size_t>((words + 255) / 256, 1, sms * 4);
+    const pdl::LaunchConfig writer{dim3(static_cast<unsigned>(blocks)), dim3(256), 0, stream_};
+    const auto kernel = norm ? write_activations_kernel<true> : write_activations_kernel<false>;
+    CUDA_CHECK(pdl::launch(writer, norm, false, kernel, static_cast<uint4*>(x), words));
 }
 
 void TuneTimer::lead() {

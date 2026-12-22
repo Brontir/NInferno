@@ -666,7 +666,9 @@ std::string route_duel_text(const ops::detail::generic::DuelReport& r) {
                   "route duel: %d calls timed in %.1f s, %d of them took another route; %d known "
                   "from an earlier start, %d left out by the budget",
                   r.held, r.seconds, r.changed, r.known, r.left);
-    return text;
+    return r.failed == 0
+               ? std::string(text)
+               : text + (", " + std::to_string(r.failed) + " failed (" + r.error + ")");
 }
 
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
@@ -922,6 +924,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const bool warm_up_cacheable = [&] {
         MaintainerOptions steering = options.maintainer;
         steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
+        steering.route_duel        = MaintainerOptions{}.route_duel;  // its results are in the key
         const std::string commit   = build_of()["git_commit"];
         return steering == MaintainerOptions{} && !commit.ends_with("-dirty") &&
                commit != "unknown";
@@ -1671,13 +1674,23 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             warm_up.prefill_widths = widths;
             program.reset();
             device.synchronize();
-            const std::size_t free_after_probe = current_free_device_bytes();
-            const std::size_t left =
-                free_before_probe > free_after_probe ? free_before_probe - free_after_probe : 0;
-            warm_up.allowance_reserve_bytes =
-                warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
+            const auto taken_since_probe = [&] {
+                const std::size_t now = current_free_device_bytes();
+                return free_before_probe > now ? free_before_probe - now : std::size_t{0};
+            };
+            std::size_t left = taken_since_probe();
+            // Every completed loop writes the record: a cold one its measurement (confirmed once
+            // a second cold loop measured the same, at the larger of the two), a warm one its
+            // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
+            std::optional<WarmUpRecord> record;
+            if (!use_kept && !in.key_text.empty()) {
+                record = merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
+                                            warm_up.stack_limit_source, warm_up.cold);
+                write_warm_up_record(in.key_text, *record);
+            }
             if (recorder) {
                 // Before the served Program captures its graphs, which take the winners.
+                const std::size_t loop_stack = current_stack_limit_bytes();
                 try {
                     summary.moe_tune.push_back(route_duel_text(ops::detail::generic::hold_duels(
                         recorder->calls(), kRouteDuelSeconds, device.stream)));
@@ -1685,15 +1698,16 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     // A start serves without them: every call keeps the route it had.
                     summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
                 }
+                // The losers launch no more: their frames are given back, their code is not.
+                if (current_stack_limit_bytes() > loop_stack) {
+                    CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, loop_stack));
+                }
+                left = taken_since_probe();
+                // The next start reads the winners, so its record has another key.
+                if (record) { write_warm_up_record(warm_up_inputs(resolved).key_text, *record); }
             }
-            // Every completed loop writes the record: a cold one its measurement (confirmed once
-            // a second cold loop measured the same, at the larger of the two), a warm one its
-            // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
-            if (!use_kept && !in.key_text.empty()) {
-                write_warm_up_record(in.key_text,
-                                     merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
-                                                        warm_up.stack_limit_source, warm_up.cold));
-            }
+            warm_up.allowance_reserve_bytes =
+                warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
         std::uint32_t probed = 0;
