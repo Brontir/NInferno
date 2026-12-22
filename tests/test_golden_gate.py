@@ -201,7 +201,10 @@ NOT_DECIDING = {
     "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
-    "src/ops/generic/generic_ring_codecs.cuh",
+    "src/ops/generic/generic_ring_codecs.cuh", "src/ops/generic/generic_ring_launch.cuh",
+    "src/ops/generic/generic_ring_iq3s.cu", "src/ops/generic/generic_ring_iq3xxs.cu",
+    "src/ops/generic/generic_ring_iq4xs.cu", "src/ops/generic/generic_ring_q4k.cu",
+    "src/ops/generic/generic_ring_q5k.cu", "src/ops/generic/generic_ring_q6k.cu",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,

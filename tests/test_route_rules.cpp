@@ -976,8 +976,8 @@ const std::map<std::string_view, std::string_view>& structural_roots() {
         {"kSlotWarps", "the register file in warps of 128 registers a thread: 65536 / (32 * 128)"},
         {"kVecWarps", "the vector kernel's CTA size in warps, a count of the kernel"},
         {"kRingMaxColumns",
-         "the register file: a lane keeps four sums of each 8-token tile, and past five tiles the "
-         "sums, one block's codes and its scales pass 128 registers and spill"},
+         "shared memory: a block holds two slots of 128 rows of the widest format (Q6_K, 212 bytes "
+         "a superblock) and of 64 activation columns, 91 of its 99 KiB"},
         {"kVecBoundedBlocks",
          "resident CTAs the 72-register instance holds on a 64K-register SM: 65536 / (128 * 72)"},
     };

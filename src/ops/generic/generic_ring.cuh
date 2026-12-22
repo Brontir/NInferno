@@ -1,7 +1,7 @@
 #pragma once
 
-// The int8 ring tile (Family::RingMma): block-quantized weights times int8 activations at the
-// speculative-verify widths, 5 to 40 tokens.
+// The int8 ring tile (Family::RingMma): block-quantized weights times int8 or 16-bit activations at
+// the speculative-verify widths, 5 to 64 tokens (16-bit: to 32).
 //
 // At these widths a call takes as long as its weight takes to read: without its arithmetic the
 // kernel runs no shorter (lab, RTX 3060 at eight tokens: 166.6 against 166.0 us). So the tile reads
@@ -20,6 +20,11 @@
 // exactly, and FP32 adds it times the two scales. The mins of a K-quant are a second matrix
 // product, the groups' negated mins times the activation's group sums (its scale times the sum of
 // its codes), on BF16 MMAs of 16 groups.
+//   A 16-bit activation (RingTile::planes 2) is two int8 columns, the high and the low byte of its
+// code, the high one's scale 256 times the other's: the same MMAs, and a token's output is the sum
+// of its two columns. Its group sum and the mins each go in two parts of BF16, a value and what the
+// rounding of it dropped. So the call computes in A16: a value is off by 1 / 65278 of its block's
+// largest at most, half a BF16 unit of the values down to 1 / 128 of it.
 //
 // A tile cut by the end of a CTA's share is finished by the CTA it began in; the others leave their
 // sums in the workspace. A word of them is its own signal: the quantizer sets the parts to
@@ -33,7 +38,8 @@
 //
 // Standalone but for CUDA's headers: the launch (generic_ring.cu) and the lab harness instantiate
 // the same templates. `Args` is the call: the codec's a.codes, a.high, a.scales, a.k and a.row(r),
-// and a.tokens and a.store(r, t, sums), which writes one lane's outputs (generic_ring.cu CallArgs).
+// and a.tokens and a.store<Planes>(r, c, sums), which writes one lane's outputs
+// (generic_ring_launch.cuh CallArgs).
 
 #include "ops/generic/generic_ring_codecs.cuh"
 #include "ops/generic/generic_ring_shape.h"
@@ -46,15 +52,15 @@
 
 namespace ninferno::ops::detail::generic::ring {
 
-// The call's scratch: the quantized activation, `columns` token columns (RingTile), and the sums
-// the CTAs leave one another.
-//   codes   [tokens, K] int8. A token's 256 values of a superblock are 16 chunks of 16 bytes, chunk
-//           4j + c the eight values of the first block of pair j (the codec's kPair) that lane
-//           column c takes (its kOrder), then of its second: the two words of an int8 MMA's B
-//           operand.
-//   scales  [K / 32, columns] FP32, the block's amax / 127.
-//   sums    [K / 256, columns, 8] BF16, a block's scale times the sum of its codes; null for a
-//           codec without mins.
+// The call's scratch: the quantized activation, `columns` int8 columns (RingTile; a token's planes
+// side by side), and the sums the CTAs leave one another.
+//   codes   [tokens x planes, K] int8. A column's 256 values of a superblock are 16 chunks of 16
+//           bytes, chunk 4j + c the eight values of the first block of pair j (the codec's kPair)
+//           that lane column c takes (its kOrder), then of its second: the two words of an int8
+//           MMA's B operand.
+//   scales  [K / 32, columns] FP32.
+//   sums    [K / 256, columns, 8] BF16, a block's scale times the sum of its codes, of a second
+//           plane what BF16 dropped of that; null for a codec without mins.
 //   parts   [ctas, rows / 16, columns / 8, 32] FP32 x 4: what a CTA leaves of the tile its share
 //           begins in.
 struct Activation {
@@ -80,8 +86,54 @@ __device__ __forceinline__ void release_dependents() {
 #endif
 }
 
-// A thread quantizes one 32-value block of a token, rint(x 127 / amax), and the grid's threads set
-// the `parts` words of out.parts to kMissing.
+// 32 values of a token in `Planes` int8 columns, amax their largest magnitude: of one plane the
+// codes rint(x 127 / amax); of two the high and the low byte, both signed, of
+// rint(x 32639 / amax).
+template <int Planes>
+struct QuantizedBlock {
+    unsigned words[Planes][8]; // four codes each
+    float scales[Planes];
+    std::uint16_t sums[Planes]; // Activation::sums
+};
+
+template <int Planes>
+__device__ __forceinline__ QuantizedBlock<Planes> quantize_block(const float (&v)[32]) {
+    constexpr float kSteps = Planes == 2 ? 32639.0F : 127.0F;
+    float amax             = 0.0F;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[i]));
+    const float inverse = amax > 0.0F ? kSteps / amax : 0.0F, scale = amax / kSteps;
+    QuantizedBlock<Planes> out;
+    int total = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        unsigned high = 0, low = 0;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int q = __float2int_rn(v[4 * i + j] * inverse);
+            low |= (static_cast<unsigned>(q) & 255U) << (8 * j);
+            high |= (static_cast<unsigned>((q + 128) >> 8) & 255U) << (8 * j);
+            total += q;
+        }
+        out.words[0][i]          = Planes == 2 ? high : low;
+        out.words[Planes - 1][i] = low;
+    }
+    out.scales[0]          = Planes == 2 ? 256.0F * scale : scale;
+    out.scales[Planes - 1] = scale;
+    float left             = scale * static_cast<float>(total);
+#pragma unroll
+    for (int plane = 0; plane < Planes; ++plane) {
+        const __nv_bfloat16 part = __float2bfloat16_rn(left);
+        left -= __bfloat162float(part);
+        out.sums[plane] = *reinterpret_cast<const std::uint16_t*>(&part);
+    }
+    return out;
+}
+
+// A thread quantizes one 32-value block of a token for a codec of that kPair and kOrder, and the
+// grid's threads set the `parts` words of out.parts to kMissing. A template so that the codecs'
+// translation units share one kernel.
+template <int Planes>
 __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const __nv_bfloat16* x,
                                                                          int ldx, int k, int tokens,
                                                                          int columns, int pair,
@@ -99,7 +151,7 @@ __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const _
     const int token = task / blocks, b = task - token * blocks;
     const auto* from = reinterpret_cast<const uint4*>(x + static_cast<std::size_t>(token) * ldx +
                                                       static_cast<std::size_t>(b) * 32);
-    float v[32], amax = 0.0F;
+    float v[32];
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const uint4 w       = from[i];
@@ -110,42 +162,27 @@ __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const _
             v[8 * i + 2 * j + 1] = __uint_as_float(u[j] & 0xffff0000U);
         }
     }
-#pragma unroll
-    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[i]));
-    const float inverse = amax > 0.0F ? 127.0F / amax : 0.0F;
-    int sum             = 0;
-    unsigned word[8];
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        unsigned w = 0;
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const int q = __float2int_rn(v[4 * i + j] * inverse);
-            w |= (static_cast<unsigned>(q) & 255U) << (8 * j);
-            sum += q;
-        }
-        word[i] = w;
-    }
-    // The pair of blocks this one belongs to (the codec's kPair), and its place in it; a lane
-    // column's two words of it (kOrder).
+    const QuantizedBlock<Planes> q = quantize_block<Planes>(v);
+    // The pair of blocks this one belongs to (the codec's kPair), and its place in it.
     const int stage = b >> 3, block = b & 7;
     const int of    = pair == 1 ? block >> 1 : (block >> 2) * 2 + (block & 1);
     const int which = pair == 1 ? block & 1 : (block >> 1) & 1;
-    std::uint8_t* to =
-        out.codes + static_cast<std::size_t>(token) * k + stage * 256 + of * 64 + which * 8;
 #pragma unroll
-    for (int c = 0; c < 4; ++c) {
-        *reinterpret_cast<uint2*>(to + 16 * c) = order == 1
-                                                     ? make_uint2(word[2 * c], word[2 * c + 1])
-                                                     : make_uint2(word[c], word[4 + c]);
-    }
-    const float scale = amax / 127.0F;
-
-    out.scales[static_cast<std::size_t>(b) * columns + token] = scale;
-    if (out.sums != nullptr) {
-        const __nv_bfloat16 s = __float2bfloat16_rn(scale * static_cast<float>(sum));
-        out.sums[(static_cast<std::size_t>(stage) * columns + token) * 8 + block] =
-            *reinterpret_cast<const std::uint16_t*>(&s);
+    for (int plane = 0; plane < Planes; ++plane) {
+        const int column = token * Planes + plane;
+        std::uint8_t* to =
+            out.codes + static_cast<std::size_t>(column) * k + stage * 256 + of * 64 + which * 8;
+        const auto& w = q.words[plane];
+#pragma unroll
+        for (int c = 0; c < 4; ++c) { // a lane column's two words (kOrder)
+            *reinterpret_cast<uint2*>(to + 16 * c) =
+                order == 1 ? make_uint2(w[2 * c], w[2 * c + 1]) : make_uint2(w[c], w[4 + c]);
+        }
+        out.scales[static_cast<std::size_t>(b) * columns + column] = q.scales[plane];
+        if (out.sums != nullptr) {
+            out.sums[(static_cast<std::size_t>(stage) * columns + column) * 8 + block] =
+                q.sums[plane];
+        }
     }
 }
 
@@ -225,9 +262,9 @@ struct TileMemory {
                   ring_shared_bytes(kCodec, {Columns, Rows, Superblocks}));
 };
 
-// The tile RingTile{Columns, Rows, Superblocks} of codec C. A lane holds, for the eight columns of
-// each n, the sums of its half's rows 16 warp + q (0, 1) and that + 8 (2, 3) for tokens 8n + 2c
-// (0, 2) and 8n + 2c + 1.
+// The tile RingTile{Columns, Rows, Superblocks, Planes} of codec C. A lane holds, for the eight
+// columns of each n, the sums of its half's rows 16 warp + q (0, 1) and that + 8 (2, 3) for columns
+// 8n + 2c (0, 2) and 8n + 2c + 1.
 //
 // A CTA waits at the end of its share, for the later CTAs its last tile goes on in. They leave
 // their sums before they wait themselves, and those that lie inside the tile wait for none, so at
@@ -236,7 +273,7 @@ struct TileMemory {
 // index, which CUDA does not promise, and on nothing past it; ring grids of other priorities
 // started meanwhile take a place more each. check_ring_cuts (test_generic_linear.cpp) runs every
 // cut with all SMs but two held by other kernels: a board that starts CTAs otherwise stops there.
-template <class C, int Columns, int Rows, int Superblocks, class Args>
+template <class C, int Columns, int Rows, int Superblocks, int Planes, class Args>
 __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Activation x,
                                                                       RingGrid grid) {
     using M                     = TileMemory<C, Columns, Rows, Superblocks>;
@@ -270,8 +307,9 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
             C::stage(copies, a, tile * Rows + row_at, s, weight_stage(slot), l.tid, M::kHalfRows);
         }
     };
-    // 16-byte copies: a token's 16 chunks (odd tokens' swapped by four, two bank groups of the
-    // LDS), then four tokens' scales a copy, then a token's eight sums.
+    // 16-byte copies: a column's 16 chunks (odd columns' swapped by four, two bank groups of the
+    // LDS), then four columns' scales a copy, then a column's eight sums. The columns past the last
+    // token's repeat it.
     const auto load_activation = [&](int step, int slot) {
         const int s = Superblocks * step + block_at;
         if (s >= superblocks) return;
@@ -280,10 +318,9 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
         for (int i = thread % kActivationBy; i < Columns * (C::kMin ? 19 : 18);
              i += kActivationBy) {
             if (i < Columns * 16) {
-                const int t = i >> 4, chunk = i & 15;
+                const int t = i >> 4, chunk = i & 15, last = a.tokens * Planes - 1;
                 copies.copy16_cached(to + t * 256 + ((chunk ^ ((t & 1) << 2)) << 4),
-                                     x.codes +
-                                         static_cast<std::size_t>(min(t, a.tokens - 1)) * a.k +
+                                     x.codes + static_cast<std::size_t>(min(t, last)) * a.k +
                                          s * 256 + chunk * 16);
             } else if (i < Columns * 18) {
                 const int f = i - Columns * 16;
@@ -336,7 +373,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
 #pragma unroll
                     for (int n = 0; n < kTiles; ++n) add_sums(sum[n], left[n]);
                 }
-                a.store(tile * Rows + row_at + l.warp * 16 + l.q, 2 * l.c, sum);
+                a.template store<Planes>(tile * Rows + row_at + l.warp * 16 + l.q, l.c, sum);
             }
         }
 #pragma unroll
@@ -426,7 +463,18 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
                     }
                 }
             }
-            if constexpr (C::kMin) {
+            if constexpr (C::kMin && Planes == 2) {
+                // A stage a product: the mins of its eight groups and what BF16 dropped of them,
+                // on the same group sums.
+                const unsigned both[4] = {C::min2(state, 0, l.c), C::min2(state, 1, l.c),
+                                          C::min2_rest(state, 0, l.c), C::min2_rest(state, 1, l.c)};
+#pragma unroll
+                for (int n = 0; n < kTiles; ++n) {
+                    const unsigned b =
+                        shared_load<unsigned>(act + M::kGroupSumsAt + (n * 8 + l.q) * 16 + 4 * l.c);
+                    mma_bf16_k16(sum[n], both, b, b);
+                }
+            } else if constexpr (C::kMin) {
                 const unsigned m0 = C::min2(state, 0, l.c), m1 = C::min2(state, 1, l.c);
                 if (!odd) {
                     mins[0] = m0;

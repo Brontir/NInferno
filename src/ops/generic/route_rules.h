@@ -194,17 +194,17 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "timed from six tokens on",
      ""},
     {"kRingVerifyMinTokens", Basis::Structural, "generic_ring.h",
-     "inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;", 41, kUnknown,
+     "inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;", 65, kUnknown,
      kUnknown,
      "off: past the widest tile, so ring_verify_rule holds for no call. 9 by the call timings (one "
      "kernel for every call of 9 to 40 tokens within 0.1 % of the best pick, RTX 3060, 4070 Ti "
      "SUPER, 4090, 5070 Ti); set once the tile's model runs are read",
      ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
-     "inline constexpr int kRingMaxColumns = 40;", 40, "none recorded", "none recorded",
-     "the widest tile the kernel is compiled for: a warp's sums of five 8-token tiles are the most "
-     "128 registers hold without spills. A wider call reads the weight once per 40 tokens, the "
-     "prefill tiles' ground",
+     "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
+     "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
+     "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
+     "call reads the weight once per 64 columns, the prefill tiles' ground",
      ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",

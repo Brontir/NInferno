@@ -341,17 +341,16 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 }
 
 bool ring_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
-    return tokens >= kRingVerifyMinTokens && tokens <= kRingMaxColumns &&
-           ring_refusal(kRingPair, w, policy) == ScheduleRefusal::None;
+    return tokens >= kRingVerifyMinTokens && tokens <= ring_pass_tokens(kRingA8) &&
+           ring_refusal(kRingA8, w, policy) == ScheduleRefusal::None;
 }
 
 int heuristic_ring(QType qtype, std::int32_t tokens) {
-    if (!ring_schedule_runs(kRingPair, qtype, tokens)) return kRingSplit;
     const auto& d = device_class();
     return ga10x_cc(d.major, d.minor) && ring_schedule_runs(kRingSplit, qtype, tokens) &&
                    format_rules::holds(format_rules::Rule::RingSplitRowsGa10x, qtype)
                ? kRingSplit
-               : kRingPair;
+               : kRingA8;
 }
 
 namespace {

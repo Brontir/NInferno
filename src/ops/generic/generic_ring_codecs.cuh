@@ -14,7 +14,7 @@
 //   kPair     which two 32-value blocks lie in the same code bytes and are decoded together:
 //             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
 //   kMin      whether a group has a min: its product with the activation's group sums is a second,
-//             BF16 matrix product (min2);
+//             BF16 matrix product (min2, and min2_rest, what BF16 drops of it);
 //   kOrder    which values of a 32-value block a lane multiplies, in the two words of its operands:
 //             0, values 4c .. 4c + 3 and 16 + 4c .. 19 + 4c (the K-quants' nibbles); 1, values 8c
 //             .. 8c + 7 (a grid index is eight values). The quantizer lays the activation out
@@ -224,11 +224,23 @@ struct Q45K : NoTable {
         return x.d[i] * static_cast<float>(byte_of(x.scale[i][block >> 2], block & 3));
     }
 
-    // The negated mins of groups 2c and 2c + 1 of the lane's row i.
-    __device__ __forceinline__ static unsigned min2(const St& x, int i, int c) {
+    // The negated mins of groups 2c and 2c + 1 of the lane's row i, an FP16 times six bits: exact
+    // in FP32.
+    __device__ __forceinline__ static float2 mins_of(const St& x, int i, int c) {
         const unsigned w = ((c & 2) != 0 ? x.min[i][1] : x.min[i][0]) >> (16 * (c & 1));
-        return bf16_pair(x.dmin[i] * static_cast<float>(w & 255U),
-                         x.dmin[i] * static_cast<float>((w >> 8) & 255U));
+        return {x.dmin[i] * static_cast<float>(w & 255U),
+                x.dmin[i] * static_cast<float>((w >> 8) & 255U)};
+    }
+
+    __device__ __forceinline__ static unsigned min2(const St& x, int i, int c) {
+        const float2 m = mins_of(x, i, c);
+        return bf16_pair(m.x, m.y);
+    }
+
+    __device__ __forceinline__ static unsigned min2_rest(const St& x, int i, int c) {
+        const float2 m  = mins_of(x, i, c);
+        const auto rest = [](float v) { return v - __bfloat162float(__float2bfloat16_rn(v)); };
+        return bf16_pair(rest(m.x), rest(m.y));
     }
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,

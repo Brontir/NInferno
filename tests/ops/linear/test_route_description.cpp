@@ -289,7 +289,7 @@ int main() {
         const ScopedDeviceClass substitute(device);
         const auto host = quantized_weight::make_patterned_weight(QType::GGML_Q4_K, n, k, 7U, {});
         const Weight w  = host.device_weight(payload);
-        const generic::Route ring{generic::Family::RingMma, generic::kRingPair};
+        const generic::Route ring{generic::Family::RingMma, generic::kRingA8};
         const generic::CallLayout fits{
             .x_aligned16    = true,
             .ldx            = k,

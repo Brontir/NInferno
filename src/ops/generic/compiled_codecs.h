@@ -202,9 +202,9 @@
 // The int8 ring tile of the verify widths, X(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES).
 // ---------------------------------------------------------------------------------------------
 
-// generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's. ROW_BYTES, MINS and
-// TABLE_BYTES are what the codec keeps in shared memory (RingCodec): the host counts the launch's
-// CTAs from it.
+// generic_ring_q4k.cu and the rest, a file a codec (Family::RingMma); the codecs are
+// generic_ring_codecs.cuh's. ROW_BYTES, MINS and TABLE_BYTES are what the codec keeps in shared
+// memory (RingCodec): the host counts the launch's CTAs from it.
 #define NINFERNO_RING_CODECS(X)                                                                    \
     X(GgmlQ4K, ring::Q45K<4>, 144, true, 0)                                                        \
     X(GgmlQ5K, ring::Q45K<5>, 176, true, 0)                                                        \

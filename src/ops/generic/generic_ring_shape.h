@@ -10,10 +10,17 @@ namespace ninferno::ops::detail::generic {
 
 // K values of a weight superblock: what a stage of the ring holds of every row and token.
 inline constexpr int kRingStageK = 256;
-// The token columns of the widest tile compiled: a wider call runs that many tokens at a time.
-inline constexpr int kRingMaxColumns = 40;
+// The activation columns of the widest tile compiled: a wider call runs a pass of them at a time
+// (ring_pass_tokens).
+inline constexpr int kRingMaxColumns = 64;
 // The shared memory every board with the tile's instructions gives a block.
 inline constexpr int kRingBlockBytes = 99 * 1024;
+// The architecture this tree compiles its kernels for; 0, a lab harness, compiles every one.
+#ifdef NINFERNO_BUILD_ARCH
+inline constexpr int kRingBuildArch = NINFERNO_BUILD_ARCH;
+#else
+inline constexpr int kRingBuildArch = 0;
+#endif
 
 // What a weight codec (generic_ring_codecs.cuh) keeps in shared memory: the bytes of a weight row a
 // stage, whether a stage holds the activation's group sums (a format with mins), and its tables.
@@ -26,14 +33,15 @@ struct RingCodec {
 };
 
 // What a CTA multiplies at a time, its unit of work: `rows` weight rows of `superblocks`
-// superblocks of K by `columns` tokens. The CTA's warps are two halves of a unit. Of a pair of
-// superblocks each half takes one: a row's 512 values leave DRAM together. Of one superblock each
-// takes half the rows, and both multiply the one copy of its activation: a weight byte brings half
-// the activation bytes with it.
+// superblocks of K by `columns` int8 columns of the activation, `planes` of them a token. The CTA's
+// warps are two halves of a unit. Of a pair of superblocks each half takes one: a row's 512 values
+// leave DRAM together. Of one superblock each takes half the rows, and both multiply the one copy
+// of its activation: a weight byte brings half the activation bytes with it.
 struct RingTile {
     int columns     = 8;
     int rows        = 32;
     int superblocks = 2;
+    int planes      = 1;
 
     // A warp multiplies 16 rows of a superblock.
     [[nodiscard]] constexpr int threads() const noexcept { return 2 * rows * superblocks; }
@@ -41,8 +49,25 @@ struct RingTile {
     friend constexpr bool operator==(const RingTile&, const RingTile&) = default;
 };
 
-// The schedules of the family: a pair of superblocks a unit, or one with its rows split.
-inline constexpr int kRingPair = 0, kRingSplit = 1, kRingSchedules = 2;
+// The schedules of the family.
+//   kRingA8     int8 activations. A unit is a pair of superblocks while the pair's stages fit a
+//               block, past that one superblock with its rows split.
+//   kRingSplit  int8 activations and split rows at the widths where the pair fits too, from 24
+//               columns, where a pair's activation is as many bytes as its weight. Its kernels are
+//               compiled for Ampere, the one architecture a rule takes it on (heuristic_ring).
+//   kRingExact  16-bit activations, for a call that computes in A16, on the tiles of kRingA8. A
+//               value is 256 h + l times its block's scale, h and l of int8, so a token is two
+//               columns of the same multiplication and its output is their sum.
+inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules = 3;
+
+[[nodiscard]] constexpr int ring_planes_of(int schedule) noexcept {
+    return schedule == kRingExact ? 2 : 1;
+}
+
+// The tokens one pass over the weight takes.
+[[nodiscard]] constexpr int ring_pass_tokens(int schedule) noexcept {
+    return kRingMaxColumns / ring_planes_of(schedule);
+}
 
 // The activation a stage multiplies: the int8 codes, an FP32 scale a 32 values, the BF16 group
 // sums. On 128 bytes: the chunks' swizzle is an XOR of the address.
@@ -60,30 +85,34 @@ inline constexpr int kRingPair = 0, kRingSplit = 1, kRingSchedules = 2;
            (tile.superblocks - 1) * 4 * tile.rows * tile.columns;
 }
 
-// The tile of a schedule at a width (`columns` a multiple of eight, kRingMaxColumns at most). From
-// 24 columns one CTA fits an SM, and it takes eight warps to keep the SM's units fed.
-[[nodiscard]] constexpr RingTile ring_schedule_tile(int schedule, int columns) noexcept {
-    return schedule == kRingPair ? RingTile{columns, columns > 16 ? 64 : 32, 2}
-                                 : RingTile{columns, 128, 1};
+// The unit of a pair of superblocks. From 24 columns one CTA fits an SM, and it takes eight warps
+// to keep the SM's units fed.
+[[nodiscard]] constexpr RingTile ring_pair_tile(int columns, int planes) noexcept {
+    return {columns, columns > 16 ? 64 : 32, 2, planes};
 }
 
-// Whether the schedule has a kernel of its own at the width: a pair's stages must fit a block (a
-// format of long rows leaves it past 32 columns), and split rows start at 24 columns, where a
-// pair's activation is as many bytes as its weight.
-[[nodiscard]] constexpr bool ring_compiled(const RingCodec& codec, int schedule,
-                                           int columns) noexcept {
-    return schedule == kRingPair
-               ? ring_shared_bytes(codec, ring_schedule_tile(schedule, columns)) <= kRingBlockBytes
-               : columns > 16;
+[[nodiscard]] constexpr bool ring_pair_fits(const RingCodec& codec, int columns) noexcept {
+    return ring_shared_bytes(codec, ring_pair_tile(columns, 1)) <= kRingBlockBytes;
 }
 
-// The tile `tokens` tokens run on, kRingMaxColumns at most: the schedule's, else the other's.
-[[nodiscard]] constexpr RingTile ring_tile(const RingCodec& codec, int schedule,
-                                           int tokens) noexcept {
-    const int columns = (tokens + 7) / 8 * 8;
-    return ring_schedule_tile(
-        ring_compiled(codec, schedule, columns) ? schedule : kRingSchedules - 1 - schedule,
-        columns);
+// Whether kRingSplit has kernels of its own at the width. Elsewhere it runs kRingA8's.
+[[nodiscard]] constexpr bool ring_split_compiled(const RingCodec& codec, int columns) noexcept {
+    return kRingBuildArch < 89 && columns > 16 && ring_pair_fits(codec, columns);
+}
+
+// The tile of a schedule at `columns` columns, a multiple of eight.
+[[nodiscard]] constexpr RingTile ring_schedule_tile(const RingCodec& codec, int schedule,
+                                                    int columns) noexcept {
+    const bool split = !ring_pair_fits(codec, columns) ||
+                       (schedule == kRingSplit && ring_split_compiled(codec, columns));
+    return split ? RingTile{columns, 128, 1, ring_planes_of(schedule)}
+                 : ring_pair_tile(columns, ring_planes_of(schedule));
+}
+
+// The columns `tokens` tokens of a pass take: whole eights, and eight tokens at least.
+[[nodiscard]] constexpr int ring_columns(int schedule, int tokens) noexcept {
+    const int planes = ring_planes_of(schedule), columns = (tokens * planes + 7) / 8 * 8;
+    return columns > 8 * planes ? columns : 8 * planes;
 }
 
 // The work of a call is a row of units, `steps` of them a tile's K, cut evenly over the CTAs: no

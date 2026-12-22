@@ -15,23 +15,23 @@
 namespace ninferno::ops::detail::generic {
 
 // The narrowest call the tile is a candidate for, past the four tokens R8 and the vector kernel
-// verify. The widest is one pass over the weight, kRingMaxColumns tokens; a launch takes any width,
-// that many tokens at a time.
+// verify. The widest is one pass over the weight, ring_pass_tokens; a launch takes any width, a
+// pass at a time.
 inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
-// The width from which the tile takes every verify of its formats (ring_verify_rule), 9 by the
+// The width from which the tile takes every int8 verify of its formats (ring_verify_rule), 9 by the
 // timings of its calls. Past the widest tile, so for none, until its model runs are read.
 inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
 [[nodiscard]] bool ring_supports(QType qtype);
 
-// Whether the schedule is a kernel of its own for a call of `tokens` tokens (ring_compiled; a call
-// of a wider one: its first pass). The other widths run on the other schedule's tile.
+// Whether the schedule runs a kernel of its own for a call of `tokens` tokens, by its first pass:
+// kRingSplit does at some widths (ring_split_compiled), the others at every one.
 [[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens);
 
-// The launch of `tokens` tokens (kRingMaxColumns at most) into `rows` output rows on the current
-// device. SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds
-// the two factors of an output.
+// The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
+// SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two
+// factors of an output.
 struct RingLaunch {
     RingCodec codec;
     RingTile tile;

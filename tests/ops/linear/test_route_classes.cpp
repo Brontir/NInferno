@@ -381,7 +381,8 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
                                 w.qtype == QType::GGML_Q6_K))) &&
                generic::ggml_vec_admits(w, policy);
     case generic::Family::RingMma: // a plane the format does not have is null
-        return index < 2 && generic::ring_supports(w.qtype) && allows_a8(policy) &&
+        // Schedule 2 computes in A16.
+        return index < 3 && generic::ring_supports(w.qtype) && (index == 2 || allows_a8(policy)) &&
                features.mma_bf16_native && aligned(w.qdata, 16) &&
                (w.qhigh == nullptr || aligned(w.qhigh, 16)) &&
                (w.scales == nullptr || aligned(w.scales, 16)) && w.k % 256 == 0 && w.k >= 512;
@@ -1074,7 +1075,7 @@ int run_resources(bool detail) {
         {generic::Family::Nvfp4TiledMma, generic::nvfp4_tiled_schedule_count, "nvfp4t", {64, 512}},
         {generic::Family::GgmlMmq, one, "mmq", {8, 64}},
         {generic::Family::GgmlVec, one, "vec", {1, 8}},
-        {generic::Family::RingMma, one, "ring", {5, 40}}};
+        {generic::Family::RingMma, generic::ring_schedule_count, "ring", {5, 64}}};
     // The kFormats and BF16, which the staged tile takes alone.
     std::vector<QType> tile_formats(std::begin(kFormats), std::end(kFormats));
     tile_formats.push_back(QType::BF16);

@@ -38,8 +38,9 @@ CARRIES = re.compile(r"^U?(ISETP|PSETP|PLOP3|LOP3|MOV|IMAD|SEL|VOTE|VOTEU|IADD\d
 
 @dataclass(frozen=True)
 class Wait:
-    """A line of the waits file: in `source` (under src/), every kernel whose name `kernel`
-    matches polls with the loads `load` matches: each of them waits, or one at least."""
+    """A line of the waits file: in each file of the glob `source` (under src/), every kernel whose
+    name `kernel` matches polls with the loads `load` matches: each of them waits, or one at
+    least."""
 
     source: str
     kernel: re.Pattern
@@ -167,24 +168,21 @@ def main() -> int:
             objects = [o for o in args.objects if o.exists()]
         else:
             source = args.source.resolve()
-            objects = sass.objects_for(args.build, source, {source / "src" / wait.source})
-        found = 0
+            objects = sass.objects_for(args.build, source, set((source / "src").glob(wait.source)))
         for obj in objects:
             if obj not in listings:
                 listings[obj] = sass.disassemble(obj)
             arches = [int(a) for a in re.findall(r"arch = sm_(\d+)", listings[obj])]
             if arches and max(arches) < wait.arch:
-                found = -1  # the architecture has none
-                continue
+                continue  # the architecture has none
             audited += 1
             count, bad = audit(listings[obj], wait, args.list, obj.name)
-            found += count
+            kernels += count
             broken += bad
-        kernels += max(found, 0)
-        if objects and found == 0:
-            absent.append(wait.kernel.pattern)
-            print(f"VIOLATION {wait.source}: no kernel '{wait.kernel.pattern}' polls with "
-                  f"'{wait.load.pattern}': renamed, or its wait is gone")
+            if count == 0:
+                absent.append(wait.kernel.pattern)
+                print(f"VIOLATION {obj.name}: no kernel '{wait.kernel.pattern}' polls with "
+                      f"'{wait.load.pattern}': renamed, or its wait is gone")
     if not listings:
         print("wait audit: no built objects to audit; skipped")
         return 77

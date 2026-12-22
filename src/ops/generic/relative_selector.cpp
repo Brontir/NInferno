@@ -41,7 +41,7 @@ bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int t
                    ? mmq_call(w, p.policy, p.n, tokens)
                    : p.n % ggml_mmq::kRowMultiple == 0 && mmq_admits(w, p.policy);
     case Family::RingMma:
-        return tokens >= kRingMinTokens && tokens <= kRingMaxColumns &&
+        return tokens >= kRingMinTokens && tokens <= ring_pass_tokens(route.schedule) &&
                ring_schedule_runs(route.schedule, w.qtype, tokens);
     case Family::W4a8Mma:
     case Family::W4a4Mma:

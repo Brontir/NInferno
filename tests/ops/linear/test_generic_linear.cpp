@@ -2853,42 +2853,54 @@ int main() {
         std::cout << "ggml_vec.mma against ggml_vec: " << compared << " calls compared\n";
     }
 
-    // 2e. The int8 ring tile (Family::RingMma) for the formats it has a codec of, against the
-    // oracle of W4A8's int8 activation: every width of its token tiles, one and several slices of a
-    // wider call, rows that fill no tile, K of odd and even superblocks.
-    {
-        for (const Format& f : kFormats) {
-            if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
-            for (int schedule = 0; schedule < generic::ring_schedule_count(); ++schedule) {
-                const generic::Route ring{generic::Family::RingMma,
-                                          static_cast<std::uint8_t>(schedule)};
-                if (!generic::route_admits(ring,
-                                           cached_weight(f.qtype, 128, 512, 5U).device->weight,
-                                           ops::LinearPolicy::AllowA8)) {
-                    std::cout << f.name << " ring: not admitted on this device\n";
-                    continue;
-                }
+    // 2e. The ring tile (Family::RingMma) for the formats it has a codec of, against the oracle:
+    // its int8 schedules on W4A8's int8 activation, the 16-bit one in A16. Every width of tile,
+    // whole and short of its last columns, and a call of three passes; rows that fill no tile, K of
+    // odd and even superblocks. Every epilogue on one of the shapes.
+    int ring_calls = 0;
+    for (const Format& f : kFormats) {
+        if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
+        for (int schedule = 0; schedule < generic::ring_schedule_count(); ++schedule) {
+            const bool exact = schedule == generic::kRingExact;
+            const generic::Route ring{generic::Family::RingMma,
+                                      static_cast<std::uint8_t>(schedule)};
+            const auto policy  = exact ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
+            const auto compute = exact ? ActivationCompute::A16 : ActivationCompute::A8;
+            if (!generic::route_admits(ring, cached_weight(f.qtype, 128, 512, 5U).device->weight,
+                                       policy)) {
+                std::cout << f.name << " " << generic::route_name(ring)
+                          << ": not admitted on this device\n";
+                continue;
+            }
+            const auto check = [&](Op op, std::int32_t n, std::int32_t k, std::int32_t t) {
+                failures += check_case(f, op, n, k, t, policy,
+                                       static_cast<std::uint32_t>(47U + t + k), &ring, compute);
+                ++ring_calls;
+            };
+            for (const std::int32_t columns :
+                 {5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 48, 55, 56, 63, 64, 130}) {
+                const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
+                                       generic::ring_planes_of(schedule);
+                if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
                 for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
-                         {60, 512}, {128, 768}, {196, 2816}, {640, 5120}}) {
-                    for (const std::int32_t t : {1, 5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 130}) {
-                        if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
-                        for (const Op op :
-                             {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                            failures += check_case(f, op, n, k, t, ops::LinearPolicy::AllowA8,
-                                                   static_cast<std::uint32_t>(47U + t + k), &ring,
-                                                   ActivationCompute::A8);
-                        }
-                    }
+                         {60, 512}, {128, 768}, {640, 5120}}) {
+                    check(Op::Linear, n, k, t);
                 }
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                    for (const std::int32_t t : {8, 16, 24, 29, 37}) {
-                        if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
-                        failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
-                    }
+                    check(op, 196, 2816, t);
+                }
+            }
+            for (const std::int32_t columns : {8, 16, 24, 40, 56}) {
+                const std::int32_t t = columns / generic::ring_planes_of(schedule);
+                if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    if (op != Op::Linear && columns != 24) continue;
+                    failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
                 }
             }
         }
     }
+    std::cout << "ring tile: " << ring_calls << " calls against the oracle\n";
 
     // 2c'. A prefill chunk past the 65535 tokens of a grid's y extent: every token's epilogue runs.
     // Each SwiGLU half is a whole 128-row tile, as the kernel takes it (a 64-row half runs A16).

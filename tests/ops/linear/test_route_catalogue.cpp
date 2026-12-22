@@ -23,6 +23,7 @@
 
 #include "core/device_class.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/selector_facts.h"
@@ -96,9 +97,9 @@ const char* catalogue_family_name(Family f) {
     return "?";
 }
 
-// The activation class of a family, as its header comment states it.
-Activation activation_of(Family f) {
-    switch (f) {
+// The activation class of a route, as its family's header comment states it.
+Activation activation_of(Route r) {
+    switch (r.family) {
     case Family::W4a4Mma:
         return Activation::A4;
     case Family::W4a8Mma:
@@ -107,8 +108,9 @@ Activation activation_of(Family f) {
     case Family::GgmlVec:
     case Family::I8Mma:
     case Family::Fp8BlockMma:
-    case Family::RingMma:
         return Activation::A8;
+    case Family::RingMma:
+        return r.schedule == generic::kRingExact ? Activation::A16 : Activation::A8;
     case Family::RegisterMma:
     case Family::Scalar:
     case Family::TiledMma:
@@ -152,7 +154,7 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
     {Family::Fp8BlockMma, 1, fp8_block_schedules},
-    {Family::RingMma, 2, generic::ring_schedule_count},
+    {Family::RingMma, 3, generic::ring_schedule_count},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.
@@ -364,11 +366,11 @@ void check_activation(const std::vector<Route>& routes, const std::string& board
             const std::string where = board + " " + generic::qtype_name(f.qtype) + " " + label(r);
             try {
                 if (generic::route_admits(r, w, LinearPolicy::A16Only) &&
-                    activation_of(r.family) != Activation::A16) {
+                    activation_of(r) != Activation::A16) {
                     fail(where + ": admitted under A16Only, yet an int8/FP4 activation route");
                 }
                 if (generic::route_admits(r, w, LinearPolicy::AllowA8) &&
-                    activation_of(r.family) == Activation::A4) {
+                    activation_of(r) == Activation::A4) {
                     fail(where + ": an A4 route admitted under AllowA8");
                 }
             } catch (const std::exception& error) { fail(where + ": threw " + error.what()); }

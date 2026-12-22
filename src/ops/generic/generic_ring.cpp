@@ -46,14 +46,16 @@ bool ring_supports(QType qtype) { return compiled(Variant::Ring, qtype); }
 int ring_schedule_count() noexcept { return kRingSchedules; }
 
 bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens) {
-    return ring_compiled(shared_of(*format_facts(qtype).codec), schedule,
-                         (std::min(tokens, kRingMaxColumns) + 7) / 8 * 8);
+    if (schedule != kRingSplit) return true;
+    return ring_split_compiled(
+        shared_of(*format_facts(qtype).codec),
+        ring_columns(schedule, std::min(tokens, ring_pass_tokens(schedule))));
 }
 
 ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
     if (index < 0 || index >= ring_schedule_count()) return ScheduleRefusal::NotDeclared;
     if (!supports(w) || !ring_supports(w.qtype)) return ScheduleRefusal::Format;
-    if (!allows_a8(policy)) return ScheduleRefusal::Policy;
+    if (index != kRingExact && !allows_a8(policy)) return ScheduleRefusal::Policy;
     if (!ring_on_device()) return ScheduleRefusal::Instruction;
     if (!on_16_bytes(w.qdata) || !on_16_bytes(w.qhigh) || !on_16_bytes(w.scales)) {
         return ScheduleRefusal::Alignment;
@@ -65,7 +67,7 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
                        Epilogue epilogue, std::int32_t tokens) {
     const DeviceClass& board = device_class();
     RingLaunch out{.codec = shared_of(codec)};
-    out.tile = ring_tile(out.codec, schedule, tokens);
+    out.tile = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens));
     out.grid =
         ring_grid(out.codec, out.tile, epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k,
                   board.sms, static_cast<int>(board.smem_per_sm));
@@ -84,8 +86,9 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
 
 std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                                  Epilogue epilogue, std::int32_t tokens) {
-    const RingPlanes p = ring_planes(
-        ring_launch(schedule, codec, k, rows, epilogue, std::min(tokens, kRingMaxColumns)), k);
+    const RingPlanes p = ring_planes(ring_launch(schedule, codec, k, rows, epilogue,
+                                                 std::min(tokens, ring_pass_tokens(schedule))),
+                                     k);
     WorkspaceLayoutBuilder layout;
     for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
         (void)layout.alloc_bytes(bytes, 256);
@@ -95,18 +98,24 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
 
 std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
                                 std::int32_t max_tokens) {
-    const bool takes =
-        weight != nullptr
-            ? ring_refusal(0, *weight, p.policy) == ScheduleRefusal::None
-            : ring_supports(p.qtype) && allows_a8(p.policy) && ring_k(p.k) && ring_on_device();
-    if (!takes) return 0;
-    // Every width: the CTAs, and with them the parts, need not grow with the call.
+    const auto takes = [&](int schedule) {
+        if (weight != nullptr) {
+            return ring_refusal(schedule, *weight, p.policy) == ScheduleRefusal::None;
+        }
+        return ring_supports(p.qtype) && (schedule == kRingExact || allows_a8(p.policy)) &&
+               ring_k(p.k) && ring_on_device();
+    };
     std::size_t most = 0;
-    for (std::int32_t t = std::max(min_tokens, kRingMinTokens);
-         t <= std::min(max_tokens, kRingMaxColumns); ++t) {
-        for (int schedule = 0; schedule < ring_schedule_count(); ++schedule) {
-            most = std::max(most, ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k,
-                                                       p.n, p.epilogue, t));
+    for (int schedule = 0; schedule < ring_schedule_count(); ++schedule) {
+        const std::int32_t from = std::max(min_tokens, kRingMinTokens);
+        const std::int32_t to   = std::min(max_tokens, ring_pass_tokens(schedule));
+        if (from > to || !takes(schedule)) continue;
+        // Every width of tile: the CTAs, and with them the parts, need not grow with the call.
+        for (int columns = ring_columns(schedule, from); columns <= ring_columns(schedule, to);
+             columns += 8) {
+            most = std::max(most,
+                            ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k, p.n,
+                                                 p.epilogue, columns / ring_planes_of(schedule)));
         }
     }
     return most;
