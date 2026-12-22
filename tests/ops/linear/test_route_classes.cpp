@@ -380,10 +380,11 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
                                (w.qtype == QType::GGML_Q4_K || w.qtype == QType::GGML_Q5_K ||
                                 w.qtype == QType::GGML_Q6_K))) &&
                generic::ggml_vec_admits(w, policy);
-    case generic::Family::RingMma:
+    case generic::Family::RingMma: // a plane the format does not have is null
         return index < 2 && generic::ring_supports(w.qtype) && allows_a8(policy) &&
-               features.mma_bf16_native && aligned(w.qdata, 16) && aligned(w.qhigh, 16) &&
-               aligned(w.scales, 16) && w.k % 256 == 0 && w.k >= 512;
+               features.mma_bf16_native && aligned(w.qdata, 16) &&
+               (w.qhigh == nullptr || aligned(w.qhigh, 16)) &&
+               (w.scales == nullptr || aligned(w.scales, 16)) && w.k % 256 == 0 && w.k >= 512;
     default:
         return false;
     }

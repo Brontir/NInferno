@@ -34,7 +34,7 @@ bool ring_k(std::int32_t k) { return (k % kRingStageK) == 0 && k >= 2 * kRingSta
 
 RingCodec shared_of(WeightCodec codec) {
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
-        if (c.codec == codec) return {c.row_bytes, c.mins};
+        if (c.codec == codec) return {c.row_bytes, c.mins, c.table_bytes};
     }
     throw std::invalid_argument("generic ring: the format has no ring codec");
 }

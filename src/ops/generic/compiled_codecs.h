@@ -199,12 +199,13 @@
     X(Bf16, Bf16Rows)
 
 // ---------------------------------------------------------------------------------------------
-// The int8 ring tile of the verify widths, X(CODEC, TYPE, ROW_BYTES, MINS).
+// The int8 ring tile of the verify widths, X(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES).
 // ---------------------------------------------------------------------------------------------
 
-// generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's. ROW_BYTES and MINS
-// are what the codec keeps in shared memory (RingCodec): the host counts the launch's CTAs from it.
-#define NINFERNO_RING_CODECS(X) X(GgmlQ4K, ring::Q45K<4>, 144, true)
+// generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's. ROW_BYTES, MINS and
+// TABLE_BYTES are what the codec keeps in shared memory (RingCodec): the host counts the launch's
+// CTAs from it.
+#define NINFERNO_RING_CODECS(X) X(GgmlQ4K, ring::Q45K<4>, 144, true, 0)
 
 namespace ninferno::ops::detail::generic {
 
@@ -230,6 +231,7 @@ struct RingCompiledCodec {
     WeightCodec codec;
     int row_bytes;
     bool mins;
+    int table_bytes;
 };
 
 namespace compiled_lists {
@@ -250,8 +252,8 @@ inline constexpr std::array kVoltaHmma =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_COMPILED_ROW)});
 inline constexpr std::array kVoltaGemv =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_GEMV_CODECS(NINFERNO_COMPILED_ROW)});
-#define NINFERNO_COMPILED_RING_ROW(CODEC, TYPE, ROW_BYTES, MINS)                                   \
-    RingCompiledCodec{WeightCodec::CODEC, ROW_BYTES, MINS},
+#define NINFERNO_COMPILED_RING_ROW(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES)                      \
+    RingCompiledCodec{WeightCodec::CODEC, ROW_BYTES, MINS, TABLE_BYTES},
 inline constexpr std::array kRing =
     std::to_array<RingCompiledCodec>({NINFERNO_RING_CODECS(NINFERNO_COMPILED_RING_ROW)});
 #undef NINFERNO_COMPILED_RING_ROW

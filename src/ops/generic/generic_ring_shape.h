@@ -14,11 +14,13 @@ inline constexpr int kRingStageK = 256;
 inline constexpr int kRingMaxColumns = 40;
 // The shared memory every board with the tile's instructions gives a block.
 inline constexpr int kRingBlockBytes = 99 * 1024;
+
 // What a weight codec (generic_ring_codecs.cuh) keeps in shared memory: the bytes of a weight row a
-// stage, and whether a stage holds the activation's group sums (a format with mins).
+// stage, whether a stage holds the activation's group sums (a format with mins), and its tables.
 struct RingCodec {
-    int row_bytes = 0;
-    bool mins     = false;
+    int row_bytes   = 0;
+    bool mins       = false;
+    int table_bytes = 0;
 
     friend constexpr bool operator==(const RingCodec&, const RingCodec&) = default;
 };
@@ -48,11 +50,12 @@ inline constexpr int kRingPair = 0, kRingSplit = 1, kRingSchedules = 2;
     return (columns * (kRingStageK + 32 + (codec.mins ? 16 : 0)) + 127) / 128 * 128;
 }
 
-// A CTA's shared memory: two slots of a unit's weight and activation, and one half's sums of the
-// tile where the halves take a superblock each.
+// A CTA's shared memory: the codec's tables, two slots of a unit's weight and activation, and one
+// half's sums of the tile where the halves take a superblock each.
 [[nodiscard]] constexpr int ring_shared_bytes(const RingCodec& codec,
                                               const RingTile& tile) noexcept {
-    return 2 * tile.superblocks *
+    return codec.table_bytes +
+           2 * tile.superblocks *
                (tile.rows * codec.row_bytes + ring_activation_bytes(codec, tile.columns)) +
            (tile.superblocks - 1) * 4 * tile.rows * tile.columns;
 }

@@ -152,7 +152,7 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
     {Family::Fp8BlockMma, 1, fp8_block_schedules},
-    {Family::RingMma, 1, generic::ring_schedule_count},
+    {Family::RingMma, 2, generic::ring_schedule_count},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.

@@ -50,8 +50,9 @@ namespace ninferno::ops::detail::generic::ring {
 // The call's scratch: the quantized activation, `columns` token columns (RingTile), and the sums
 // the CTAs leave one another.
 //   codes   [tokens, K] int8. A token's 256 values of a superblock are 16 chunks of 16 bytes, chunk
-//           4j + c the values 4c .. 4c + 3 and 16 + 4c .. 19 + 4c of the first block of pair j
-//           (the codec's kPair), then of its second: the two words of an int8 MMA's B operand.
+//           4j + c the eight values of the first block of pair j (the codec's kPair) that lane
+//           column c takes (its kOrder), then of its second: the two words of an int8 MMA's B
+//           operand.
 //   scales  [K / 32, columns] FP32, the block's amax / 127.
 //   sums    [K / 256, columns, 8] BF16, a block's scale times the sum of its codes; null for a
 //           codec without mins.
@@ -85,7 +86,7 @@ __device__ __forceinline__ void release_dependents() {
 __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const __nv_bfloat16* x,
                                                                          int ldx, int k, int tokens,
                                                                          int columns, int pair,
-                                                                         Activation out,
+                                                                         int order, Activation out,
                                                                          int parts) {
     wait_for_producer();
     release_dependents();
@@ -126,7 +127,8 @@ __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const _
         }
         word[i] = w;
     }
-    // The pair of blocks this one belongs to (the codec's kPair), and its place in it.
+    // The pair of blocks this one belongs to (the codec's kPair), and its place in it; a lane
+    // column's two words of it (kOrder).
     const int stage = b >> 3, block = b & 7;
     const int of    = pair == 1 ? block >> 1 : (block >> 2) * 2 + (block & 1);
     const int which = pair == 1 ? block & 1 : (block >> 1) & 1;
@@ -134,7 +136,9 @@ __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const _
         out.codes + static_cast<std::size_t>(token) * k + stage * 256 + of * 64 + which * 8;
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
-        *reinterpret_cast<uint2*>(to + 16 * c) = make_uint2(word[c], word[4 + c]);
+        *reinterpret_cast<uint2*>(to + 16 * c) = order == 1
+                                                     ? make_uint2(word[2 * c], word[2 * c + 1])
+                                                     : make_uint2(word[c], word[4 + c]);
     }
     const float scale = amax / 127.0F;
 
@@ -173,21 +177,20 @@ __device__ __forceinline__ void mma_bf16_k16(float (&c)[4], const unsigned (&a)[
 
 __device__ __forceinline__ bool is_missing(float v) { return __float_as_uint(v) == kMissing; }
 
-// Leaves four sums for another CTA at `p`, and takes them once they are there. Relaxed, not weak:
-// ptxas takes weak memory for unchanged within a kernel and drops the loop, asm volatile or not.
+// Leaves four sums for another CTA at `p`, and reads what is there of them. Relaxed, not weak:
+// ptxas takes weak memory for unchanged within a kernel and drops the loop that waits for them, asm
+// volatile or not.
 __device__ __forceinline__ void leave_sums(float4* p, const float (&sum)[4]) {
     const auto sent = [](float v) { return is_missing(v) ? __uint_as_float(0x7fffffffU) : v; };
     asm volatile("st.relaxed.gpu.global.v4.f32 [%0], {%1,%2,%3,%4};\n" ::"l"(p), "f"(sent(sum[0])),
                  "f"(sent(sum[1])), "f"(sent(sum[2])), "f"(sent(sum[3])));
 }
 
-__device__ __forceinline__ float4 take_sums(const float4* p) {
+__device__ __forceinline__ float4 load_sums(const float4* p) {
     float4 v;
-    do {
-        asm volatile("ld.relaxed.gpu.global.v4.f32 {%0,%1,%2,%3}, [%4];\n"
-                     : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
-                     : "l"(p));
-    } while (is_missing(v.x) || is_missing(v.y) || is_missing(v.z) || is_missing(v.w));
+    asm volatile("ld.relaxed.gpu.global.v4.f32 {%0,%1,%2,%3}, [%4];\n"
+                 : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
+                 : "l"(p));
     return v;
 }
 
@@ -198,20 +201,27 @@ __device__ __forceinline__ void add_sums(float (&sum)[4], float4 v) {
     sum[3] += v.w;
 }
 
-// The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: a weight stage a slot
-// and half, an activation stage a slot and superblock of the unit, the second half's sums.
+template <class C>
+[[nodiscard]] constexpr RingCodec shared_of() {
+    return {C::kRow, C::kMin, C::kTable};
+}
+
+// The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the codec's tables, a
+// weight stage a slot and half, an activation stage a slot and superblock of the unit, the second
+// half's sums.
 template <class C, int Columns, int Rows, int Superblocks>
 struct TileMemory {
-    static constexpr RingCodec kCodec{C::kRow, C::kMin};
+    static constexpr RingCodec kCodec  = shared_of<C>();
     static constexpr int kHalfRows   = Rows * Superblocks / 2; // the weight rows a half multiplies
     static constexpr int kWeight     = kHalfRows * C::kRow;
     static constexpr int kActivation = ring_activation_bytes(kCodec, Columns);
-    static constexpr int kActivationAt = 4 * kWeight;
+    static constexpr int kActivationAt = C::kTable + 4 * kWeight;
     static constexpr int kSumsAt       = kActivationAt + 2 * Superblocks * kActivation;
     // Within an activation stage, past its codes.
     static constexpr int kScalesAt    = Columns * 256;
     static constexpr int kGroupSumsAt = kScalesAt + Columns * 32;
-    static_assert(kWeight % 128 == 0, "the chunks' swizzle is an XOR of the address");
+    static_assert(kWeight % 128 == 0 && C::kTable % 128 == 0,
+                  "the chunks' swizzle is an XOR of the address");
     static_assert(kSumsAt + (Superblocks - 1) * 4 * Rows * Columns ==
                   ring_shared_bytes(kCodec, {Columns, Rows, Superblocks}));
 };
@@ -239,11 +249,12 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
                                 static_cast<unsigned>(grid.tiles * grid.steps) / gridDim.x);
     };
     const int first = share(cta), end = share(cta + 1);
-    const auto weight_stage     = [&](int slot) { return (2 * slot + half) * M::kWeight; };
+    const auto weight_stage = [&](int slot) { return C::kTable + (2 * slot + half) * M::kWeight; };
     const auto activation_stage = [&](int slot) {
         return M::kActivationAt + (Superblocks * slot + block_at) * M::kActivation;
     };
 
+    C::tables(thread, 2 * kHalfThreads);
     AsyncCopies copies;
     // The copies of a unit into a slot: an odd K ends with the first superblock of a pair.
     const auto load_weight = [&](int tile, int step, int slot) {
@@ -302,8 +313,21 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
             } else {
                 for (int i = cta + 1;
                      i < static_cast<int>(gridDim.x) && share(i) < begin + grid.steps; ++i) {
+                    // Every sum is asked for at once: one trip to L2 a try, not one a sum.
+                    float4 left[kTiles];
+                    bool missing;
+                    do {
+                        missing = false;
 #pragma unroll
-                    for (int n = 0; n < kTiles; ++n) add_sums(sum[n], take_sums(parts_of(i, n)));
+                        for (int n = 0; n < kTiles; ++n) left[n] = load_sums(parts_of(i, n));
+#pragma unroll
+                        for (int n = 0; n < kTiles; ++n) {
+                            missing |= is_missing(left[n].x) || is_missing(left[n].y) ||
+                                       is_missing(left[n].z) || is_missing(left[n].w);
+                        }
+                    } while (missing);
+#pragma unroll
+                    for (int n = 0; n < kTiles; ++n) add_sums(sum[n], left[n]);
                 }
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, 2 * l.c, sum);
             }

@@ -81,7 +81,7 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
                  cudaStream_t stream) {
     constexpr RingTile tile{Columns, Rows, Superblocks};
     const auto kernel = ring::ring_kernel<C, Columns, Rows, Superblocks, ring::CallArgs<Gated>>;
-    const std::size_t shared{ring_shared_bytes({C::kRow, C::kMin}, tile)};
+    const std::size_t shared{ring_shared_bytes(ring::shared_of<C>(), tile)};
     const dim3 grid(static_cast<unsigned>(l.grid.ctas));
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
@@ -100,7 +100,7 @@ template <class C, int Columns, int Schedule, bool Gated>
 void launch_schedule(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                      cudaStream_t stream) {
     constexpr RingTile tile = ring_schedule_tile(Schedule, Columns);
-    if constexpr (ring_compiled({C::kRow, C::kMin}, Schedule, Columns)) {
+    if constexpr (ring_compiled(ring::shared_of<C>(), Schedule, Columns)) {
         if (l.tile == tile) launch_tile<C, Columns, tile.rows, tile.superblocks>(a, x, l, stream);
     }
 }
@@ -141,7 +141,7 @@ void launch_slice(const ring::CallArgs<Gated>& a, const RingLaunch& l, Workspace
     CUDA_CHECK(pdl::launch_dependent({blocks, dim3(ring::kQuantizeThreads), 0, stream},
                                      ring::ring_quantize_kernel,
                                      static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens,
-                                     l.tile.columns, C::kPair, x, parts));
+                                     l.tile.columns, C::kPair, C::kOrder, x, parts));
     launch_widths<C>(a, x, l, stream, every);
 }
 
@@ -159,9 +159,9 @@ void launch_codec(Epilogue epilogue, const GemmArgs& args, const RingLaunch& l,
 void launch_any_codec(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                       const RingLaunch& l, WorkspaceArena* workspace, cudaStream_t stream) {
     switch (codec) {
-#    define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS)                                       \
+#    define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES)                          \
     case WeightCodec::CODEC:                                                                       \
-        static_assert(RingCodec{TYPE::kRow, TYPE::kMin} == RingCodec{ROW_BYTES, MINS});            \
+        static_assert(ring::shared_of<TYPE>() == RingCodec{ROW_BYTES, MINS, TABLE_BYTES});         \
         return launch_codec<TYPE>(epilogue, args, l, workspace, stream);
         NINFERNO_RING_CODECS(NINFERNO_RING_CASE)
 #    undef NINFERNO_RING_CASE

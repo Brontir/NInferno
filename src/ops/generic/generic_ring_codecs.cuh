@@ -15,6 +15,13 @@
 //             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
 //   kMin      whether a group has a min: its product with the activation's group sums is a second,
 //             BF16 matrix product (min2);
+//   kOrder    which values of a 32-value block a lane multiplies, in the two words of its operands:
+//             0, values 4c .. 4c + 3 and 16 + 4c .. 19 + 4c (the K-quants' nibbles); 1, values 8c
+//             .. 8c + 7 (a grid index is eight values). The quantizer lays the activation out
+//             alike;
+//   kTable    bytes of the codec's tables, a multiple of 128 at the start of the CTA's shared
+//   memory,
+//             and tables(tid, threads), a thread's part of filling them (NoTable: none);
 //   stage     the copies one thread of the half issues for a stage, through `copies`;
 //   St, begin the lane's scales and what else it keeps for a stage;
 //   pair      blocks pair j of the lane's two rows as int8 MMA operands, with their scales.
@@ -53,6 +60,10 @@ struct AsyncCopies {
                      "l"(from));
     }
 
+    __device__ __forceinline__ void copy8(unsigned to, const void* from) {
+        asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(shared_address(to)),
+                     "l"(from));
+    }
     __device__ __forceinline__ void copy4(unsigned to, const void* from) {
         asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(shared_address(to)),
                      "l"(from));
@@ -145,10 +156,17 @@ __device__ __forceinline__ uint4 load_chunks(unsigned plane, const Lane& l, int 
     return ldmatrix4((plane + mine) ^ (chunk << 4));
 }
 
+// A codec whose codes are the values themselves.
+struct NoTable {
+    static constexpr int kOrder = 0, kTable = 0;
+
+    __device__ __forceinline__ static void tables(int /*tid*/, int /*threads*/) {}
+};
+
 // Q4_K / Q5_K: superblocks of 16 bytes of head (d, dmin, the 6-bit scales and mins), Q5_K's 32
 // bytes of high bits, 128 bytes of low nibbles.
 template <int Bits>
-struct Q45K {
+struct Q45K : NoTable {
     static constexpr int kGroup = 32, kPair = 1;
     static constexpr bool kMin = true;
     static constexpr int kHigh = Bits == 5 ? 32 : 0;
@@ -227,7 +245,7 @@ struct Q45K {
 
 // Q6_K: 128 bytes of low nibbles and 64 of high bit pairs a superblock (codes), 16 int8 scales
 // (high), an FP16 d (scales, two bytes a block: copied by the aligned word that holds it).
-struct Q6K {
+struct Q6K : NoTable {
     static constexpr int kGroup = 16, kPair = 2;
     static constexpr bool kMin = false;
     static constexpr int kRow  = 128 + 64 + 16 + 4;
@@ -308,7 +326,7 @@ struct Q6K {
 
 // IQ4_XS: 128 bytes of nibbles into ggml's kvalues_iq4nl a superblock (codes), the low four bits of
 // its eight scales (high), its FP16 d and the scales' two high bits (scales).
-struct Iq4Xs {
+struct Iq4Xs : NoTable {
     static constexpr int kGroup = 32, kPair = 1;
     static constexpr bool kMin = false;
     static constexpr int kRow  = 128 + 8;
