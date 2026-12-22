@@ -35,6 +35,7 @@ void destroy_graph(cudaGraph_t& graph) noexcept {
 
 std::atomic<std::uint64_t> g_graph_kernels{0};
 std::atomic<std::uint64_t> g_graph_launches{0};
+std::atomic<std::uint64_t> g_graph_uploads_unlaunched{0};
 
 // Optional, write-only lab telemetry. A definition, including each successful update,
 // has a process-local number. Never use a graph address as a persistent identifier.
@@ -166,7 +167,7 @@ DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
 
 DecodeGraphExecutable::DecodeGraphExecutable(DecodeGraphExecutable&& other) noexcept
     : exec_(other.exec_), trace_id_(std::exchange(other.trace_id_, 0)),
-      kernel_nodes_(other.kernel_nodes_) {
+      kernel_nodes_(other.kernel_nodes_), uploaded_(std::exchange(other.uploaded_, false)) {
     other.exec_         = nullptr;
     other.kernel_nodes_ = 0;
 }
@@ -178,6 +179,7 @@ DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& 
     trace_id_           = std::exchange(other.trace_id_, 0);
     exec_               = other.exec_;
     kernel_nodes_       = other.kernel_nodes_;
+    uploaded_           = std::exchange(other.uploaded_, false);
     other.exec_         = nullptr;
     other.kernel_nodes_ = 0;
     return *this;
@@ -282,6 +284,9 @@ void DecodeGraphExecutable::upload(cudaStream_t stream) {
     nvtx::ScopedRange upload_range(nvtx::Name::CudaGraphUpload, nvtx::Category::Graph);
     if (!ready()) { throw std::logic_error("cannot upload an empty CUDA Graph executable"); }
     CUDA_CHECK(cudaGraphUpload(exec_, stream));
+    if (!std::exchange(uploaded_, true)) {
+        g_graph_uploads_unlaunched.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void DecodeGraphExecutable::launch(cudaStream_t stream) {
@@ -289,6 +294,9 @@ void DecodeGraphExecutable::launch(cudaStream_t stream) {
     nvtx::ScopedRange launch_range(nvtx::Name::CudaGraphLaunch, nvtx::Category::Graph);
     if (!ready()) { throw std::logic_error("cannot launch an empty CUDA Graph executable"); }
     CUDA_CHECK(cudaGraphLaunch(exec_, stream));
+    if (std::exchange(uploaded_, false)) {
+        g_graph_uploads_unlaunched.fetch_sub(1, std::memory_order_relaxed);
+    }
     if (trace_id_ != 0) { record_replay(trace_id_); }
     g_graph_kernels.fetch_add(kernel_nodes_, std::memory_order_relaxed);
     g_graph_launches.fetch_add(1, std::memory_order_relaxed);
@@ -302,12 +310,17 @@ std::uint64_t graph_kernels_launched() noexcept {
 
 std::uint64_t graph_launches() noexcept { return g_graph_launches.load(std::memory_order_relaxed); }
 
+std::uint64_t graph_uploads_unlaunched() noexcept {
+    return g_graph_uploads_unlaunched.load(std::memory_order_relaxed);
+}
+
 bool DecodeGraphExecutable::ready() const noexcept { return exec_ != nullptr; }
 
 void DecodeGraphExecutable::reset() noexcept {
     destroy_graph_exec(exec_);
     trace_id_     = 0;
     kernel_nodes_ = 0;
+    uploaded_     = false; // an upload never launched stays counted
 }
 
 } // namespace ninferno
