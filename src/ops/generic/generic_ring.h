@@ -22,29 +22,28 @@ inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
 [[nodiscard]] bool ring_supports(QType qtype);
 
-// The launch of `tokens` tokens (kRingMaxColumns at most) on the current device: ring_shape of its
-// board, the tiles of the grid of weight rows (SwiGLU's gate and up rows interleaved in eights, so
-// one lane holds both factors of an output) and the token columns.
+// The launch of `tokens` tokens (kRingMaxColumns at most) into `rows` output rows on the current
+// device. SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds
+// the two factors of an output.
 struct RingLaunch {
-    RingShape shape;
-    int tiles   = 0;
-    int columns = 0;
+    RingCodec codec;
+    RingTile tile;
+    RingGrid grid;
 };
 
-[[nodiscard]] RingLaunch ring_launch(std::int32_t k, std::int32_t rows, Epilogue epilogue,
-                                     std::int32_t tokens);
+[[nodiscard]] RingLaunch ring_launch(WeightCodec codec, std::int32_t k, std::int32_t rows,
+                                     Epilogue epilogue, std::int32_t tokens);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
-// allocates them, each 256-aligned. The sums are counted for every format: a sixteenth of the
-// codes. The parts' sums and flags are 0 where K is not split.
+// allocates them, each 256-aligned; no group sums for a codec without mins.
 struct RingPlanes {
-    std::size_t codes = 0, scales = 0, sums = 0, parts = 0, flags = 0;
+    std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
 };
 
 [[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k);
 // Their bytes for a call of any width.
-[[nodiscard]] std::size_t ring_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue,
-                                               std::int32_t tokens);
+[[nodiscard]] std::size_t ring_workspace_bytes(WeightCodec codec, std::int32_t k, std::int32_t rows,
+                                               Epilogue epilogue, std::int32_t tokens);
 // The most a call of [min_tokens, max_tokens] takes at the tile's own widths; 0 where the tile
 // takes none of them (`weight` null: the format, policy and K decide).
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,

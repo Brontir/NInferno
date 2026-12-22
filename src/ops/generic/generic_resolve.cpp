@@ -384,8 +384,8 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
          route.family == Family::I8Mma || route.family == Family::Fp8BlockMma ||
          route.family == Family::RingMma) &&
         call.workspace_free &&
-        *call.workspace_free <
-            executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue, call.tokens)) {
+        *call.workspace_free < executed_workspace_bytes(route, false, w.qtype, w.k, call.rows,
+                                                        call.epilogue, call.tokens)) {
         demote(route.family == Family::Fp8BlockMma ? fp8_a16() : a16(), Demotion::Workspace);
     }
     // ggml's matrix kernel needs its planes in the workspace and x in 8-byte words; a call it
@@ -400,16 +400,16 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
             demote(a16(), Demotion::Alignment);
         } else if ((call.rows % ggml_mmq::kRowMultiple) != 0) {
             demote(a16(), Demotion::GgmlLayout);
-        } else if (!free_for(executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue,
-                                                      call.tokens))) {
+        } else if (!free_for(executed_workspace_bytes(route, false, w.qtype, w.k, call.rows,
+                                                      call.epilogue, call.tokens))) {
             demote(a16(), Demotion::GgmlWorkspace);
         }
         out.ggml_fallback = route.family != Family::GgmlMmq;
     } else if (route.family == Family::GgmlVec) {
         if (call.segments > ggml_mmq::kVecMaxSegments) {
             demote(a16(), Demotion::GgmlLayout);
-        } else if (!free_for(executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue,
-                                                      call.tokens))) {
+        } else if (!free_for(executed_workspace_bytes(route, false, w.qtype, w.k, call.rows,
+                                                      call.epilogue, call.tokens))) {
             demote(a16(), Demotion::GgmlWorkspace);
         }
         out.ggml_fallback = route.family != Family::GgmlVec;

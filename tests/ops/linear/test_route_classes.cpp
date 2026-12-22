@@ -383,7 +383,7 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
     case generic::Family::RingMma:
         return index == 0 && generic::ring_supports(w.qtype) && allows_a8(policy) &&
                features.mma_bf16_native && aligned(w.qdata, 16) && aligned(w.qhigh, 16) &&
-               aligned(w.scales, 16) && w.k % 256 == 0;
+               aligned(w.scales, 16) && w.k % 256 == 0 && w.k >= 512;
     default:
         return false;
     }
@@ -1073,7 +1073,7 @@ int run_resources(bool detail) {
         {generic::Family::Nvfp4TiledMma, generic::nvfp4_tiled_schedule_count, "nvfp4t", {64, 512}},
         {generic::Family::GgmlMmq, one, "mmq", {8, 64}},
         {generic::Family::GgmlVec, one, "vec", {1, 8}},
-        {generic::Family::RingMma, one, "ring", {5, 64}}};
+        {generic::Family::RingMma, one, "ring", {5, 40}}};
     // The kFormats and BF16, which the staged tile takes alone.
     std::vector<QType> tile_formats(std::begin(kFormats), std::end(kFormats));
     tile_formats.push_back(QType::BF16);

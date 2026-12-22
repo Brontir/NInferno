@@ -271,7 +271,7 @@ void check_invariance(const std::vector<Route>& routes, const std::string& board
                 fail(where + ": a family whose sums are a token's own is not invariant");
             break;
         case Family::GgmlMmq: // stream-k
-        case Family::RingMma: // ring_shape
+        case Family::RingMma: // ring_grid
             if (invariant) fail(where + ": K split by the call, yet token-invariant");
             break;
         case Family::Nvfp4TiledMma:

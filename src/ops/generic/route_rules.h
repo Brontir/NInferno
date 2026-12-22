@@ -194,9 +194,9 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "timed from six tokens on",
      ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
-     "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
-     "the widest tile the kernel is compiled for, held to the widest speculative verify "
-     "(kExactMaxTokens, generic_ring.cpp): a wider call reads the weight once per 64 tokens, the "
+     "inline constexpr int kRingMaxColumns = 40;", 40, "none recorded", "none recorded",
+     "the widest tile the kernel is compiled for: a warp's sums of five 8-token tiles are the most "
+     "128 registers hold without spills. A wider call reads the weight once per 40 tokens, the "
      "prefill tiles' ground",
      ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",

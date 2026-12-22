@@ -260,7 +260,7 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
     const std::int32_t rows =
         rows_asked > 0 ? rows_asked : (epilogue == Epilogue::SwiGlu ? w.n / 2 : w.n);
     const std::size_t workspace =
-        executed_workspace_bytes(route, false, w.k, rows, epilogue, tokens);
+        executed_workspace_bytes(route, false, w.qtype, w.k, rows, epilogue, tokens);
     const ResolvedRoute resolved =
         resolve_route(route, w,
                       CallLayout{.x_aligned16    = true,

@@ -57,7 +57,7 @@ struct CallArgs : GemmArgs {
 #    pragma unroll
             for (int i = 0; i < 2 * NT; ++i) {
                 const int token = (i >> 1) * 8 + t + (i & 1);
-                if (token >= tokens) return;
+                if (token >= tokens) break;
                 const float value = sum[i >> 1][2 * half + (i & 1)];
                 if constexpr (Gated) {
                     store_output<Epilogue::SwiGlu>(
@@ -79,31 +79,33 @@ namespace {
 template <class C, int NT, bool Gated>
 void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
-    const auto kernel = ring::ring_kernel<C, NT, ring::CallArgs<Gated>>;
-    const auto shared =
-        static_cast<std::size_t>(l.shape.stages * ring::stage_bytes<C>(l.shape.warps, 8 * NT));
-    const dim3 grid(static_cast<unsigned>(l.tiles * l.shape.parts));
+    constexpr RingCodec codec{C::kRow, C::kMin};
+    constexpr RingTile tile = ring_tile(codec, 8 * NT);
+    const auto kernel       = ring::ring_kernel<C, NT, tile.rows / 16, ring::CallArgs<Gated>>;
+    const std::size_t shared{ring_shared_bytes(codec, tile)};
+    const dim3 grid(static_cast<unsigned>(l.grid.ctas));
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
-        describe_kernel(*described, attributes, grid, l.shape.threads(), shared, false);
+        describe_kernel(*described, attributes, grid, tile.threads(), shared, false);
         return;
     }
-    // The launch's shape decides the shared memory: the kernel may take all a block can have.
     static ::ninferno::PerDevice<bool> raised;
-    ::ninferno::allow_dynamic_smem(raised, kernel, device_class().smem_per_block_optin);
-    CUDA_CHECK(pdl::launch_dependent({grid, dim3(l.shape.threads()), shared, stream}, kernel, a, x,
-                                     l.shape));
+    ::ninferno::allow_dynamic_smem(raised, kernel, shared);
+    CUDA_CHECK(
+        pdl::launch_dependent({grid, dim3(tile.threads()), shared, stream}, kernel, a, x, l.grid));
 }
 
 template <class C, bool Gated, int... Tiles>
 void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                     cudaStream_t stream, std::integer_sequence<int, Tiles...>) {
-    ((l.columns == 8 * (Tiles + 1) ? launch_tile<C, Tiles + 1>(a, x, l, stream) : void()), ...);
+    ((l.tile.columns == 8 * (Tiles + 1) ? launch_tile<C, Tiles + 1>(a, x, l, stream) : void()),
+     ...);
 }
 
 // One slice of the call, at most kRingMaxColumns tokens: the activation into the workspace, then
-// the tile. A kernel describe reads the tile's launch only.
+// the tile. The quantizer has as many threads as blocks to quantize, and enough that the parts it
+// also sets take each four stores at most. A kernel describe reads the tile's launch only.
 template <class C, bool Gated>
 void launch_slice(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceArena* workspace,
                   cudaStream_t stream) {
@@ -123,15 +125,14 @@ void launch_slice(const ring::CallArgs<Gated>& a, const RingLaunch& l, Workspace
     x.scales = static_cast<float*>(allocate(p.scales));
     x.sums   = static_cast<std::uint16_t*>(allocate(p.sums));
     x.parts  = static_cast<float4*>(allocate(p.parts));
-    x.flags  = static_cast<int*>(allocate(p.flags));
-    if (!C::kMin) x.sums = nullptr;
-    const int flags = x.flags != nullptr ? l.tiles : 0;
-    const int tasks = std::max(a.k / 32 * a.tokens, flags);
+    const int parts   = static_cast<int>(p.parts / sizeof(float4));
+    const int threads = std::max(a.k / 32 * a.tokens, (parts + 3) / 4);
     const dim3 blocks(
-        static_cast<unsigned>((tasks + ring::kQuantizeThreads - 1) / ring::kQuantizeThreads));
-    CUDA_CHECK(pdl::launch_dependent(
-        {blocks, dim3(ring::kQuantizeThreads), 0, stream}, ring::ring_quantize_kernel,
-        static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, C::kPair, x, flags));
+        static_cast<unsigned>((threads + ring::kQuantizeThreads - 1) / ring::kQuantizeThreads));
+    CUDA_CHECK(pdl::launch_dependent({blocks, dim3(ring::kQuantizeThreads), 0, stream},
+                                     ring::ring_quantize_kernel,
+                                     static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens,
+                                     l.tile.columns, C::kPair, x, parts));
     launch_columns<C>(a, x, l, stream, every);
 }
 
@@ -149,8 +150,9 @@ void launch_codec(Epilogue epilogue, const GemmArgs& args, const RingLaunch& l,
 void launch_any_codec(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                       const RingLaunch& l, WorkspaceArena* workspace, cudaStream_t stream) {
     switch (codec) {
-#    define NINFERNO_RING_CASE(CODEC, TYPE)                                                        \
+#    define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS)                                       \
     case WeightCodec::CODEC:                                                                       \
+        static_assert(RingCodec{TYPE::kRow, TYPE::kMin} == RingCodec{ROW_BYTES, MINS});            \
         return launch_codec<TYPE>(epilogue, args, l, workspace, stream);
         NINFERNO_RING_CODECS(NINFERNO_RING_CASE)
 #    undef NINFERNO_RING_CASE
@@ -168,7 +170,8 @@ void launch_ring(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
         const GemmArgs part =
             token_slice(args, first, std::min(kRingMaxColumns, args.tokens - first));
         launch_any_codec(codec, epilogue, part,
-                         ring_launch(args.k, args.rows, epilogue, part.tokens), workspace, stream);
+                         ring_launch(codec, args.k, args.rows, epilogue, part.tokens), workspace,
+                         stream);
         if (kernel_describe_target() != nullptr) return;
     }
 }

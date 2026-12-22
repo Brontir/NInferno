@@ -77,7 +77,7 @@ std::size_t route_workspace_bytes(Route route, std::int32_t k, std::int32_t toke
     return layout.peak_bytes(1);
 }
 
-std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, std::int32_t k,
+std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qtype, std::int32_t k,
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens) {
     switch (route.family) {
     case Family::GgmlMmq:
@@ -86,7 +86,7 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, std::int
     case Family::GgmlVec:
         return vec_workspace_bytes(k, std::min(tokens, ggml_mmq::kVecMaxColumns));
     case Family::RingMma:
-        return ring_workspace_bytes(k, rows, epilogue, tokens);
+        return ring_workspace_bytes(*format_facts(qtype).codec, k, rows, epilogue, tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:

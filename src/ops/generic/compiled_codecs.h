@@ -10,7 +10,8 @@
 //
 // An entry is X(CODEC, TYPE) with CODEC a WeightCodec enumerator and TYPE the codec struct (or
 // decoder) the launch file instantiates for it; the R8 lists add PREQUANT, whether the codec also
-// has R8's pre-quantized verify form (r8_kernel's kPre, generic_r8.cuh). TYPE is spelled only where
+// has R8's pre-quantized verify form (r8_kernel's kPre, generic_r8.cuh), the ring list what the
+// codec keeps in shared memory. TYPE is spelled only where
 // a launch file expands the list (its own includes name it); host code reads CODEC and PREQUANT.
 //
 // Not listed: generic_volta_cutlass.cu decodes every codec (launch_decode_rows over the whole
@@ -198,11 +199,12 @@
     X(Bf16, Bf16Rows)
 
 // ---------------------------------------------------------------------------------------------
-// The int8 ring tile of the verify widths, X(CODEC, TYPE).
+// The int8 ring tile of the verify widths, X(CODEC, TYPE, ROW_BYTES, MINS).
 // ---------------------------------------------------------------------------------------------
 
-// generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's.
-#define NINFERNO_RING_CODECS(X) X(GgmlQ4K, ring::Q45K<4>)
+// generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's. ROW_BYTES and MINS
+// are what the codec keeps in shared memory (RingCodec): the host counts the launch's CTAs from it.
+#define NINFERNO_RING_CODECS(X) X(GgmlQ4K, ring::Q45K<4>, 144, true)
 
 namespace ninferno::ops::detail::generic {
 
@@ -224,6 +226,12 @@ struct R8CompiledCodec {
     bool prequant;
 };
 
+struct RingCompiledCodec {
+    WeightCodec codec;
+    int row_bytes;
+    bool mins;
+};
+
 namespace compiled_lists {
 #define NINFERNO_COMPILED_R8_ROW(CODEC, TYPE, PREQUANT)                                            \
     R8CompiledCodec{WeightCodec::CODEC, PREQUANT},
@@ -242,14 +250,21 @@ inline constexpr std::array kVoltaHmma =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_COMPILED_ROW)});
 inline constexpr std::array kVoltaGemv =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_GEMV_CODECS(NINFERNO_COMPILED_ROW)});
+#define NINFERNO_COMPILED_RING_ROW(CODEC, TYPE, ROW_BYTES, MINS)                                   \
+    RingCompiledCodec{WeightCodec::CODEC, ROW_BYTES, MINS},
 inline constexpr std::array kRing =
-    std::to_array<WeightCodec>({NINFERNO_RING_CODECS(NINFERNO_COMPILED_ROW)});
+    std::to_array<RingCompiledCodec>({NINFERNO_RING_CODECS(NINFERNO_COMPILED_RING_ROW)});
+#undef NINFERNO_COMPILED_RING_ROW
 #undef NINFERNO_COMPILED_ROW
 #undef NINFERNO_COMPILED_R8_ROW
 
 constexpr WeightCodec codec_of_entry(WeightCodec codec) noexcept { return codec; }
 
 constexpr WeightCodec codec_of_entry(const R8CompiledCodec& entry) noexcept { return entry.codec; }
+
+constexpr WeightCodec codec_of_entry(const RingCompiledCodec& entry) noexcept {
+    return entry.codec;
+}
 
 template <class List>
 constexpr bool holds(const List& list, WeightCodec codec) noexcept {

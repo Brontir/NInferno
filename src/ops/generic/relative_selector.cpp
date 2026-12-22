@@ -78,7 +78,7 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
             if (!candidate_speed_width(family, p, w, tokens)) return;
             const auto resolved = resolve_route(r, w, call);
             if (resolved.reason != Demotion::None || !(resolved.executed == r)) continue;
-            if (executed_workspace_bytes(r, resolved.r8_prequantized, p.k, p.n, p.epilogue,
+            if (executed_workspace_bytes(r, resolved.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
                                          tokens) > capacity)
                 continue;
             visit(r);

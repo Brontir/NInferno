@@ -15,7 +15,7 @@
 //             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
 //   kMin      whether a group has a min: its product with the activation's group sums is a second,
 //             BF16 matrix product (min2);
-//   stage     the copies one thread issues for a stage;
+//   stage     the copies one thread of the half issues for a stage;
 //   St, begin the lane's scales and what else it keeps for a stage;
 //   pair      blocks pair j of the lane's two rows as int8 MMA operands, with their scales.
 //
@@ -74,14 +74,15 @@ __device__ __forceinline__ unsigned byte_of(unsigned word, int i) {
     return (word >> (8 * i)) & 255U;
 }
 
-// A lane's place in its warp's fragments: q its row of an eight-row matrix, c its column there. The
-// lane holds the values of tile rows 16 warp + q and that + 8.
+// A lane's place in its half of the CTA (two threads a tile row): `tid` the thread there, q its row
+// of its warp's eight-row matrices, c its column there. The lane holds the values of tile rows
+// 16 warp + q and that + 8.
 struct Lane {
     int tid, lane, warp, q, c;
 };
 
-__device__ __forceinline__ Lane this_lane() {
-    const int tid = static_cast<int>(threadIdx.x), lane = tid & 31;
+__device__ __forceinline__ Lane lane_of(int tid) {
+    const int lane = tid & 31;
     return {tid, lane, tid >> 5, lane >> 2, lane & 3};
 }
 

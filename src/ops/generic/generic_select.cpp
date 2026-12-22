@@ -2060,7 +2060,7 @@ bool route_is_token_invariant(Route route) {
     case Family::Scalar:
         return true;      // one lane order per element, independent of T
     case Family::GgmlMmq: // stream-k splits K by the call's tile count
-    case Family::RingMma: // ring_shape may split K by the call's width
+    case Family::RingMma: // ring_grid cuts K by the call's width
         return false;
     case Family::GgmlVec: // a lane's slices and one butterfly per token, whatever T
         return true;

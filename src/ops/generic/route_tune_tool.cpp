@@ -191,8 +191,8 @@ bool measurable(generic::Route r, const generic::Problem& p, const Weight& w, st
                                      .workspace_free = workspace};
     const auto ran = generic::resolve_route(r, w, layout);
     return ran.executed == r && ran.reason == generic::Demotion::None &&
-           generic::executed_workspace_bytes(r, ran.r8_prequantized, p.k, p.n, p.epilogue, t) <=
-               workspace;
+           generic::executed_workspace_bytes(r, ran.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
+                                             t) <= workspace;
 }
 
 // Every format the route table names (qtype_name), so a recording of any artifact tunes.

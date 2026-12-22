@@ -180,8 +180,8 @@ bool shortlist_launch_admits(Route r, const Problem& p, const Weight& w, int tok
     const auto ran = resolve_route(r, w, call);
     return ran.executed == r && ran.reason == Demotion::None &&
            ran.r8_prequantized == r8_prequantized_takes(r, p.qtype, p.k, tokens, capacity) &&
-           executed_workspace_bytes(r, ran.r8_prequantized, p.k, p.n, p.epilogue, tokens) <=
-               workspace_free.value_or(0);
+           executed_workspace_bytes(r, ran.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
+                                    tokens) <= workspace_free.value_or(0);
 }
 
 } // namespace

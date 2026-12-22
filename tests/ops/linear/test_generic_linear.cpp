@@ -435,7 +435,8 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     }
     if (route != nullptr && route->family == generic::Family::RingMma) {
         const auto epilogue = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
-        capacity = std::max(capacity, generic::ring_workspace_bytes(k, out_rows, epilogue, t));
+        capacity = std::max(capacity, generic::ring_workspace_bytes(generic::codec_of(w), k,
+                                                                    out_rows, epilogue, t));
     }
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
 
@@ -1455,14 +1456,14 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     return failures;
 }
 
-// The int8 ring tile (Family::RingMma) with its K split over 1 to 4 CTAs. A tile's K is split where
-// the matrix has fewer tiles than the board has SMs (ring_shape), so a substituted class of few SMs
-// asks each split of one weight. Each split launches the CTAs it says, gives the same bytes twice
-// (its last part adds the others' sums in part order, whichever ended first) and in two output
-// segments, and rounds to the unsplit tile's outputs or a neighbour of theirs: the parts only group
-// one sum otherwise.
-int check_ring_parts(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
-                     std::uint32_t seed) {
+// The int8 ring tile (Family::RingMma) cut at other places. A launch cuts its units evenly over the
+// CTAs the board holds (ring_grid), so a substituted class of a few SMs of one CTA each moves the
+// cuts: tiles left whole, cut once, and cut into CTAs of one unit. Each cut launches the CTAs it
+// says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
+// and in two output segments, and rounds to the whole tiles' outputs or a neighbour of theirs: a
+// cut only groups one sum otherwise.
+int check_ring_cuts(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
+                    std::uint32_t seed) {
     const generic::Route ring{generic::Family::RingMma, 0};
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
                                        : op == Op::Add ? generic::Epilogue::AddResidual
@@ -1514,7 +1515,8 @@ int check_ring_parts(const Format& f, Op op, std::int32_t out_rows, std::int32_t
             call.segment_rows[s] = n;
             begin += n;
         }
-        DeviceArena workspace(generic::ring_workspace_bytes(k, out_rows, epilogue, t));
+        DeviceArena workspace(
+            generic::ring_workspace_bytes(generic::codec_of(weight), k, out_rows, epilogue, t));
         const std::uint64_t demotions = generic::route_demotion_count();
         generic::run_route(ring, call, &workspace, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
@@ -1531,20 +1533,24 @@ int check_ring_parts(const Format& f, Op op, std::int32_t out_rows, std::int32_t
         }
         return out;
     };
-    const int tiles = generic::ring_launch(k, out_rows, epilogue, t).tiles;
-    int failures    = 0;
+    const auto planned = generic::ring_launch(generic::codec_of(weight), k, out_rows, epilogue, t);
+    const int units    = planned.grid.tiles * planned.grid.pairs;
+    int failures       = 0;
     std::vector<std::uint16_t> whole;
-    for (int parts = 1; parts <= generic::kRingMaxParts; ++parts) {
+    for (const int ctas : {1, 2, 3, planned.grid.tiles + 1, units - 1, units}) {
         DeviceClass board = current_device_class();
-        board.sms         = tiles * parts;
+        board.sms         = ctas;
+        board.smem_per_sm =
+            static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
+            1024;
         const ScopedDeviceClass substitute(board);
         const std::string label = std::string(f.name) + " ring " + op_name(op) + " [" +
                                   std::to_string(out_rows) + "," + std::to_string(k) +
-                                  "] T=" + std::to_string(t) + " parts " + std::to_string(parts);
+                                  "] T=" + std::to_string(t) + " on " + std::to_string(ctas) +
+                                  " CTAs";
         const auto launched = generic::route_resources(ring, weight, epilogue, t);
-        if (!launched || launched->grid_x != static_cast<unsigned>(tiles * parts)) {
-            std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U)
-                      << " CTAs for " << tiles << " tiles\n";
+        if (!launched || launched->grid_x != static_cast<unsigned>(ctas)) {
+            std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U) << "\n";
             ++failures;
         }
         const auto got = run({out_rows});
@@ -1552,7 +1558,7 @@ int check_ring_parts(const Format& f, Op op, std::int32_t out_rows, std::int32_t
             std::cerr << label << ": two runs or two output segments give other bytes\n";
             ++failures;
         }
-        if (parts == 1) whole = got;
+        if (ctas == 1) whole = got;
         float largest = 0.0F;
         for (const std::uint16_t v : whole) largest = std::max(largest, std::fabs(bf16_to_f32(v)));
         std::size_t off = 0;
@@ -1564,7 +1570,7 @@ int check_ring_parts(const Format& f, Op op, std::int32_t out_rows, std::int32_t
         }
         if (off > 0) {
             std::cerr << label << ": " << off << " of " << got.size()
-                      << " outputs are no neighbours of the unsplit tile's\n";
+                      << " outputs are no neighbours of the whole tiles'\n";
             ++failures;
         }
     }
@@ -2829,7 +2835,7 @@ int main() {
 
     // 2e. The int8 ring tile (Family::RingMma) for the formats it has a codec of, against the
     // oracle of W4A8's int8 activation: every width of its token tiles, one and several slices of a
-    // wider call, rows that fill no tile, K of one superblock and of odd and even counts a part.
+    // wider call, rows that fill no tile, K of odd and even superblocks.
     {
         const generic::Route ring{generic::Family::RingMma, 0};
         for (const Format& f : kFormats) {
@@ -2840,8 +2846,8 @@ int main() {
                 continue;
             }
             for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
-                     {60, 256}, {128, 512}, {196, 2816}, {640, 5120}}) {
-                for (const std::int32_t t : {1, 5, 8, 13, 16, 24, 32, 40, 47, 56, 64, 130}) {
+                     {60, 512}, {128, 768}, {196, 2816}, {640, 5120}}) {
+                for (const std::int32_t t : {1, 5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 130}) {
                     for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
                         failures += check_case(f, op, n, k, t, ops::LinearPolicy::AllowA8,
                                                static_cast<std::uint32_t>(47U + t + k), &ring,
@@ -2850,8 +2856,8 @@ int main() {
                 }
             }
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                for (const std::int32_t t : {8, 29}) {
-                    failures += check_ring_parts(f, op, 200, 2560, t, 53U);
+                for (const std::int32_t t : {8, 16, 29}) {
+                    failures += check_ring_cuts(f, op, 200, 2816, t, 53U);
                 }
             }
         }

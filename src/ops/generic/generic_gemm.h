@@ -183,8 +183,8 @@ enum class Family : std::uint8_t {
     // generic_fp8_block.cu: FP8 E4M3 weights with 128 x 128 block scales times E4M3 activations
     // scaled per token and 128 values, on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
     Fp8BlockMma,
-    // generic_ring.cuh: block-quantized weights with int8 activations at 5 to 64 tokens, both in a
-    // ring of shared-memory stages over K, the weight's raw blocks decoded in registers (AllowA8).
+    // generic_ring.cuh: block-quantized weights with int8 activations at 5 to 40 tokens, both in a
+    // ring of shared-memory slots over K, the weight's raw blocks decoded in registers (AllowA8).
     RingMma,
 };
 
@@ -675,9 +675,9 @@ struct R8Coverage {
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
                                                 LinearPolicy policy);
-// The int8 ring tile (RingMma, one schedule: the launch's shape follows the call and the board,
-// ring_shape): a format with a ring codec (NINFERNO_RING_CODECS), a policy that allows A8, the int8
-// MMA, its planes on 16 bytes, K whole 256-value superblocks.
+// The int8 ring tile (RingMma, one schedule: the call's width gives its tile, the board its CTAs,
+// ring_grid): a format with a ring codec (NINFERNO_RING_CODECS), a policy that allows A8, the int8
+// MMA, its planes on 16 bytes, K two whole 256-value superblocks or more.
 [[nodiscard]] int ring_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal
@@ -1052,7 +1052,7 @@ struct BuildManifest {
 // kVecMaxColumns tokens, R8 the pre-quantized planes only where `r8_prequantized` (else it
 // quantizes inside the CTA and takes none), every other family route_workspace_bytes. `rows` is
 // the call's output rows (SwiGLU: the gate's).
-[[nodiscard]] std::size_t executed_workspace_bytes(Route route, bool r8_prequantized,
+[[nodiscard]] std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qtype,
                                                    std::int32_t k, std::int32_t rows,
                                                    Epilogue epilogue, std::int32_t tokens);
 
