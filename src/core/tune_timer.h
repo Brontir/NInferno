@@ -63,17 +63,23 @@ public:
         return elapsed_us(0, count);
     }
 
-    // Launches what a model's round runs between two launches of one kernel, without the model: a
-    // read of one L2 of other bytes, 132 KB of straight code, and a kernel that writes the `bytes`
-    // of activations at `x` the next launch reads. `i` counts the launches of a row. `norm`: the
-    // writer lets the next launch start under it, as the engine's norms do (core/pdl.cuh).
+    // Launches what a model's round leaves of a kernel's traces before it runs the kernel again: a
+    // read of one L2 of other bytes and 132 KB of straight code. `i` counts the launches of a row.
     //
     // A kernel launched over and over finds its code in the caches. In a round the other calls'
     // kernels have taken its place on the multiprocessors and their weights its place in the L2,
     // and it comes from memory each time: ggml's vector kernel of a K = 17408 projection, 100 to
     // 200 KB of code, took 4 to 8 us more in a round of other calls than in a row of its own on
     // an RTX 3060 and an RTX 3090, 5 to 15 us more on an RTX 5090, 6 to 20 us on an RTX 4070 Ti.
-    void fill_round(int i, void* x, std::size_t bytes, bool norm);
+    void evict(int i);
+
+    // Launches a kernel that writes `bytes` at `x`, for the next launch to find in the L2.
+    void write(void* x, std::size_t bytes);
+
+    // The same as a long kernel does that is written to be followed (core/pdl.cuh): the next launch
+    // may start at once, and waits `us` microseconds for what this one writes at its end. Under it
+    // a dependent's launch and the first read of its code cost nothing.
+    void write_late(void* x, std::size_t bytes, double us);
 
     // A wait of `us` microseconds on the stream before each sample's start, outside the timed
     // window (0, the default: none): a sample of many short calls is enqueued by the host while

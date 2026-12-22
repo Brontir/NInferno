@@ -22,13 +22,16 @@ __global__ void read_flush_kernel(const uint4* p, std::size_t n, unsigned* never
     if (acc == 0x9e3779b9U && never != nullptr) { *never = acc; }
 }
 
-// One thread holding the stream for `ns` nanoseconds (the GPU's global timer), outside the timed
-// window: the host enqueues a sample's calls meanwhile (TuneTimer::set_lead_us).
-__global__ void lead_kernel(unsigned long long ns) {
+// Waits `ns` nanoseconds of the GPU's global timer.
+__device__ void hold(unsigned long long ns) {
     unsigned long long t0 = 0, t = 0;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
     do { asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); } while (t - t0 < ns);
 }
+
+// One thread holding the stream, outside the timed window: the host enqueues a sample's calls
+// meanwhile (TuneTimer::set_lead_us).
+__global__ void lead_kernel(unsigned long long ns) { hold(ns); }
 
 // N times four independent multiply-adds, each with constants of its own: 64 bytes of code a step.
 template <int Kernel, int N>
@@ -55,11 +58,12 @@ __global__ void foreign_code_kernel(float seed, float* never) {
     if (v[0] + v[1] + v[2] + v[3] == 12345.0F) *never = v[0];
 }
 
-template <bool Norm>
-__global__ void write_activations_kernel(uint4* x, std::size_t n) {
-    if constexpr (Norm) {
+template <bool Late>
+__global__ void write_activations_kernel(uint4* x, std::size_t n, unsigned long long ns) {
+    if constexpr (Late) {
         if (threadIdx.x == 0) pdl::trigger_dependents();
         pdl::wait_for_dependencies();
+        hold(ns);
     }
     constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
     for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x; i < n;
@@ -113,7 +117,7 @@ void TuneTimer::flush() {
     if (flush_.bytes > 0) { read_bytes(flush_.p, flush_.bytes, multiprocessors(), stream_); }
 }
 
-void TuneTimer::fill_round(int i, void* x, std::size_t bytes, bool norm) {
+void TuneTimer::evict(int i) {
     const int sms = multiprocessors();
     // Two regions in turn: neither is in the L2 when it is read, whatever ran between.
     if (const std::size_t half = flush_.bytes / 2; half > 0) {
@@ -124,11 +128,20 @@ void TuneTimer::fill_round(int i, void* x, std::size_t bytes, bool norm) {
     foreign_code_kernel<2><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
     foreign_code_kernel<3><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
     CUDA_CHECK(cudaGetLastError());
+}
+
+void TuneTimer::write(void* x, std::size_t bytes) {
     const std::size_t words = bytes / 16;
-    const auto blocks       = std::clamp<std::size_t>((words + 255) / 256, 1, sms * 4);
-    const pdl::LaunchConfig writer{dim3(static_cast<unsigned>(blocks)), dim3(256), 0, stream_};
-    const auto kernel = norm ? write_activations_kernel<true> : write_activations_kernel<false>;
-    CUDA_CHECK(pdl::launch(writer, norm, false, kernel, static_cast<uint4*>(x), words));
+    const auto blocks = std::clamp<std::size_t>((words + 255) / 256, 1, multiprocessors() * 4);
+    write_activations_kernel<false>
+        <<<static_cast<unsigned>(blocks), 256, 0, stream_>>>(static_cast<uint4*>(x), words, 0);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void TuneTimer::write_late(void* x, std::size_t bytes, double us) {
+    CUDA_CHECK(pdl::launch_dependent({dim3(multiprocessors()), dim3(256), 0, stream_},
+                                     write_activations_kernel<true>, static_cast<uint4*>(x),
+                                     bytes / 16, static_cast<unsigned long long>(us * 1000.0)));
 }
 
 void TuneTimer::lead() {

@@ -1,9 +1,16 @@
 #pragma once
 
-// Times routes of a dense call as a model's round runs them: launches in a row on the weights of
-// different layers, each behind what a round runs between two launches of one kernel
-// (TuneTimer::fill_round), replayed as a CUDA graph. A start's duels (route_duel_run.h) and the
-// races the ranking is fitted on (route_tune_tool.cpp, --round 1) both time with it.
+// Times routes of a dense call as a model's round runs them, replayed as a CUDA graph: launches in
+// a row on the weights of different layers, each with nothing of the one before left in the caches
+// (TuneTimer::evict) and right behind the kernel that writes its activations. A start's duels
+// (route_duel_run.h) and the races the ranking is fitted on (route_tune_tool.cpp, --round 1) both
+// time with it.
+//
+// The kernel before counts on the boards that let a launch start under it (sm_90 and up): a
+// projection of two launches, a quantizer and the product, hides both under a long one and one
+// under a short one. On an RTX 5090 thirty calls timed behind a kernel that only wrote their
+// activations put another route first than a round of their neighbours in seven, at 1.0 % of its
+// time; behind a norm or a projection in five, at 0.2 %. On an RTX 4070 Ti either agreed.
 
 #include "core/arena.h"
 #include "core/decode_graph.h"
@@ -80,8 +87,9 @@ private:
     RoundTimer& timer_;
     Call call_;
     int launches_;
-    bool norm_; // a norm wrote the activations
     Tensor x_;
+    std::optional<Tensor> hidden_; // what a norm makes the activations of, where one does
+    Tensor gain_;
     std::array<Tensor, kMaxSegments> out_;
     std::vector<Weight> weights_;
     std::optional<DeviceArena> workspace_;

@@ -2,6 +2,7 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
+#include "ninferno/ops/rmsnorm.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,6 +23,15 @@ constexpr std::size_t kScratchAlign = 256;
 // A board that has rested this long has lowered its clocks, and takes about so long to raise them.
 constexpr std::chrono::milliseconds kRest{50};
 constexpr std::chrono::milliseconds kWarm{150};
+// The activations of a call come from the layer's norm, or from another projection where the call
+// adds to the residual (a feed-forward's or an attention's last) or reads more values than any
+// model's hidden state has. A projection runs this long at least.
+constexpr std::int32_t kWidestHidden = 8192;
+constexpr double kProjectionUs       = 8;
+
+bool behind_a_norm(const TimedCall& c) {
+    return c.problem.epilogue != Epilogue::AddResidual && c.x_values <= kWidestHidden;
+}
 
 int launches_of(const TimedCall& c) {
     return c.weights.front().payload_bytes < kSmallBytes ? kLaunchesOfSmall : kLaunches;
@@ -49,11 +59,12 @@ std::size_t workspace_bytes(const TimedCall& c) {
 std::size_t scratch_bytes(const TimedCall& c, std::size_t l2_bytes) {
     std::size_t values = static_cast<std::size_t>(c.x_values);
     for (int s = 0; s < c.call.segments; ++s) values += static_cast<std::size_t>(c.out_values[s]);
+    if (behind_a_norm(c)) values += static_cast<std::size_t>(c.x_values) * 2; // and its gain
     return values * static_cast<std::size_t>(c.tokens) * 2 +
            static_cast<std::size_t>(copies_needed(c, l2_bytes)) *
                aligned(c.weights.front().payload_bytes) +
            aligned(workspace_bytes(c)) +
-           static_cast<std::size_t>(c.call.segments + 2) * kScratchAlign;
+           static_cast<std::size_t>(c.call.segments + 4) * kScratchAlign;
 }
 
 // Moves every plane of `w` that lies in its payload to the same place in a copy of it.
@@ -85,8 +96,7 @@ void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
 }
 
 RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
-    : timer_(timer), call_(c.call), launches_(launches_of(c)),
-      norm_(c.problem.epilogue != Epilogue::AddResidual), weights_(c.weights) {
+    : timer_(timer), call_(c.call), launches_(launches_of(c)), weights_(c.weights) {
     const std::size_t l2_bytes = device_class().l2_bytes;
     if (const auto bytes = scratch_bytes(c, l2_bytes);
         !timer.scratch_ || bytes > timer.scratch_->capacity()) {
@@ -95,8 +105,13 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
     }
     DeviceArena& scratch = *timer.scratch_;
     scratch.reset();
-    x_                  = scratch.alloc(DType::BF16, {c.x_values, c.tokens});
-    call_.x             = &x_;
+    x_      = scratch.alloc(DType::BF16, {c.x_values, c.tokens});
+    call_.x = &x_;
+    if (behind_a_norm(c)) {
+        hidden_ = scratch.alloc(DType::BF16, {c.x_values, c.tokens});
+        gain_   = scratch.alloc(DType::BF16, {c.x_values});
+        CUDA_CHECK(cudaMemsetAsync(gain_.data, 0, gain_.bytes(), timer.stream_));
+    }
     call_.prepared      = nullptr;
     call_.join_previous = call_.release_next = false;
     for (int s = 0; s < call_.segments; ++s) {
@@ -114,7 +129,16 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
     workspace_.emplace(scratch.alloc_bytes(workspace_bytes(c), kScratchAlign));
 }
 
-void RoundRace::fill(int i) { timer_.timer_.fill_round(i, x_.data, x_.bytes(), norm_); }
+void RoundRace::fill(int i) {
+    TuneTimer& timer = timer_.timer_;
+    timer.evict(i);
+    if (hidden_) {
+        timer.write(hidden_->data, hidden_->bytes()); // the residual the layer before added to
+        ops::rmsnorm(*hidden_, gain_, 1e-6F, true, x_, timer_.stream_);
+    } else {
+        timer.write_late(x_.data, x_.bytes(), kProjectionUs);
+    }
+}
 
 void RoundRace::launch(Route route, int i) {
     fill(i);
