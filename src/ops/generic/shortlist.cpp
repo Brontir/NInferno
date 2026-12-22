@@ -169,8 +169,7 @@ bool shortlist_launch_admits(Route r, const Problem& p, const Weight& w, int tok
     // Limit this contract to the lab's ordinary T1/T4 projection families.
     if (r.family != Family::RegisterMma && r.family != Family::R8Mma && r.family != Family::GgmlVec)
         return false;
-    if (!route_admits(r, w, p.policy) || !candidate_speed_width(r.family, p, w, tokens))
-        return false;
+    if (!route_admits(r, w, p.policy) || !candidate_speed_width(r, p, w, tokens)) return false;
 
     const CallLayout call{.ldx            = p.k,
                           .tokens         = tokens,

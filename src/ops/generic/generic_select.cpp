@@ -27,6 +27,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_i8_schedules.h"
 #include "ops/generic/generic_schedule_tables.h"
@@ -337,6 +338,20 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens) {
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
+}
+
+bool ring_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
+    return tokens >= kRingVerifyMinTokens && tokens <= kRingMaxColumns &&
+           ring_refusal(kRingPair, w, policy) == ScheduleRefusal::None;
+}
+
+int heuristic_ring(QType qtype, std::int32_t tokens) {
+    if (!ring_schedule_runs(kRingPair, qtype, tokens)) return kRingSplit;
+    const auto& d = device_class();
+    return ga10x_cc(d.major, d.minor) && ring_schedule_runs(kRingSplit, qtype, tokens) &&
+                   format_rules::holds(format_rules::Rule::RingSplitRowsGa10x, qtype)
+               ? kRingSplit
+               : kRingPair;
 }
 
 namespace {

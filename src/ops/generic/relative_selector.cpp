@@ -24,9 +24,9 @@ namespace ninferno::ops::detail::generic {
 
 // route-tune measures some schedules outside their dispatch bands. In particular W4A8
 // gets a full arena in a sweep even at widths where the engine reserves no such planes.
-bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int tokens) {
+bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int tokens) {
     if (tokens < 1) return false;
-    switch (family) {
+    switch (route.family) {
     case Family::RegisterMma:
         return true;
     case Family::R8Mma:
@@ -41,7 +41,8 @@ bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int
                    ? mmq_call(w, p.policy, p.n, tokens)
                    : p.n % ggml_mmq::kRowMultiple == 0 && mmq_admits(w, p.policy);
     case Family::RingMma:
-        return tokens >= kRingMinTokens && tokens <= kRingMaxColumns;
+        return tokens >= kRingMinTokens && tokens <= kRingMaxColumns &&
+               ring_schedule_runs(route.schedule, w.qtype, tokens);
     case Family::W4a8Mma:
     case Family::W4a4Mma:
     case Family::StagedMma:
@@ -75,7 +76,7 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
                                  rmma_schedule_info(i).warps_k != k_warps))
                 continue;
             if (!route_admits(r, w, p.policy)) continue;
-            if (!candidate_speed_width(family, p, w, tokens)) return;
+            if (!candidate_speed_width(r, p, w, tokens)) continue;
             const auto resolved = resolve_route(r, w, call);
             if (resolved.reason != Demotion::None || !(resolved.executed == r)) continue;
             if (executed_workspace_bytes(r, resolved.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,

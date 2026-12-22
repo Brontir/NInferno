@@ -18,9 +18,16 @@ namespace ninferno::ops::detail::generic {
 // verify. The widest is one pass over the weight, kRingMaxColumns tokens; a launch takes any width,
 // that many tokens at a time.
 inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
+// The width from which the tile takes every verify of its formats (ring_verify_rule), 9 by the
+// timings of its calls. Past the widest tile, so for none, until its model runs are read.
+inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
 [[nodiscard]] bool ring_supports(QType qtype);
+
+// Whether the schedule is a kernel of its own for a call of `tokens` tokens (ring_compiled; a call
+// of a wider one: its first pass). The other widths run on the other schedule's tile.
+[[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens);
 
 // The launch of `tokens` tokens (kRingMaxColumns at most) into `rows` output rows on the current
 // device. SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds
@@ -31,8 +38,8 @@ struct RingLaunch {
     RingGrid grid;
 };
 
-[[nodiscard]] RingLaunch ring_launch(WeightCodec codec, std::int32_t k, std::int32_t rows,
-                                     Epilogue epilogue, std::int32_t tokens);
+[[nodiscard]] RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k,
+                                     std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
 // allocates them, each 256-aligned; no group sums for a codec without mins.
@@ -42,16 +49,17 @@ struct RingPlanes {
 
 [[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k);
 // Their bytes for a call of any width.
-[[nodiscard]] std::size_t ring_workspace_bytes(WeightCodec codec, std::int32_t k, std::int32_t rows,
-                                               Epilogue epilogue, std::int32_t tokens);
-// The most a call of [min_tokens, max_tokens] takes at the tile's own widths; 0 where the tile
-// takes none of them (`weight` null: the format, policy and K decide).
+[[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
+                                               std::int32_t rows, Epilogue epilogue,
+                                               std::int32_t tokens);
+// The most a call of [min_tokens, max_tokens] takes on any schedule at the tile's own widths; 0
+// where the tile takes none of them (`weight` null: the format, policy and K decide).
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 
 // Quantizes the activation into `workspace` and runs the tile. Under a kernel describe
 // (kernel_describe_target) it describes the first slice's tile and reads no workspace.
-void launch_ring(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
+void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                  WorkspaceArena* workspace, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail::generic

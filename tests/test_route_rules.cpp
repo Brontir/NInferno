@@ -762,7 +762,8 @@ std::size_t definition_count(const std::string& file, const std::string& name) {
 // The files a constant's initialiser may name constants of, after the file that holds it.
 const std::vector<std::string>& lookup_files() {
     static const std::vector<std::string> files = {"generic_gemm.h", "generic_gemm_internal.h",
-                                                   "../route_pins.h", "../../core/units.h"};
+                                                   "generic_ring_shape.h", "../route_pins.h",
+                                                   "../../core/units.h"};
     return files;
 }
 
@@ -825,7 +826,7 @@ const std::vector<NotRule>& not_rules() {
         {"generic_fp8_block.cu", "kSmemBytes", 1, "a kernel's shared memory use (counted)"},
         {"generic_fp8_block.h", "kFp8BlockRows", 1,
          "the FP8 tile's weight rows, one 128-row scale block (a layout fact)"},
-        {"generic_ring.cuh", "kColumns", 1, "a kernel's tile columns (a tile shape, counted)"},
+        {"generic_ring.cuh", "kHalfRows", 1, "a kernel's tile rows (a tile shape, counted)"},
         {"generic_ring_codecs.cuh", "kMin", 3, "a codec flag (the format carries a min)"},
         {"generic_ring_shape.h", "kRingBlockBytes", 1,
          "the shared memory a board gives a block (a device limit)"},
@@ -974,6 +975,9 @@ const std::map<std::string_view, std::string_view>& structural_roots() {
          "(test_moe)"},
         {"kSlotWarps", "the register file in warps of 128 registers a thread: 65536 / (32 * 128)"},
         {"kVecWarps", "the vector kernel's CTA size in warps, a count of the kernel"},
+        {"kRingMaxColumns",
+         "the register file: a lane keeps four sums of each 8-token tile, and past five tiles the "
+         "sums, one block's codes and its scales pass 128 registers and spill"},
         {"kVecBoundedBlocks",
          "resident CTAs the 72-register instance holds on a 64K-register SM: 65536 / (128 * 72)"},
     };

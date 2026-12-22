@@ -435,8 +435,9 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     }
     if (route != nullptr && route->family == generic::Family::RingMma) {
         const auto epilogue = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
-        capacity = std::max(capacity, generic::ring_workspace_bytes(generic::codec_of(w), k,
-                                                                    out_rows, epilogue, t));
+        capacity =
+            std::max(capacity, generic::ring_workspace_bytes(route->schedule, generic::codec_of(w),
+                                                             k, out_rows, epilogue, t));
     }
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
 
@@ -1462,9 +1463,8 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
 // says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
 // and in two output segments, and rounds to the whole tiles' outputs or a neighbour of theirs: a
 // cut only groups one sum otherwise.
-int check_ring_cuts(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
-                    std::uint32_t seed) {
-    const generic::Route ring{generic::Family::RingMma, 0};
+int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
+                    std::int32_t k, std::int32_t t, std::uint32_t seed) {
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
                                        : op == Op::Add ? generic::Epilogue::AddResidual
                                                        : generic::Epilogue::Store;
@@ -1515,8 +1515,8 @@ int check_ring_cuts(const Format& f, Op op, std::int32_t out_rows, std::int32_t 
             call.segment_rows[s] = n;
             begin += n;
         }
-        DeviceArena workspace(
-            generic::ring_workspace_bytes(generic::codec_of(weight), k, out_rows, epilogue, t));
+        DeviceArena workspace(generic::ring_workspace_bytes(
+            ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t));
         const std::uint64_t demotions = generic::route_demotion_count();
         generic::run_route(ring, call, &workspace, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
@@ -1533,8 +1533,9 @@ int check_ring_cuts(const Format& f, Op op, std::int32_t out_rows, std::int32_t 
         }
         return out;
     };
-    const auto planned = generic::ring_launch(generic::codec_of(weight), k, out_rows, epilogue, t);
-    const int units    = planned.grid.tiles * planned.grid.pairs;
+    const auto planned =
+        generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
+    const int units    = planned.grid.tiles * planned.grid.steps;
     int failures       = 0;
     std::vector<std::uint16_t> whole;
     for (const int ctas : {1, 2, 3, planned.grid.tiles + 1, units - 1, units}) {
@@ -1544,10 +1545,10 @@ int check_ring_cuts(const Format& f, Op op, std::int32_t out_rows, std::int32_t 
             static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
             1024;
         const ScopedDeviceClass substitute(board);
-        const std::string label = std::string(f.name) + " ring " + op_name(op) + " [" +
-                                  std::to_string(out_rows) + "," + std::to_string(k) +
-                                  "] T=" + std::to_string(t) + " on " + std::to_string(ctas) +
-                                  " CTAs";
+        const std::string label = std::string(f.name) + " " + generic::route_name(ring) + " " +
+                                  op_name(op) + " [" + std::to_string(out_rows) + "," +
+                                  std::to_string(k) + "] T=" + std::to_string(t) + " on " +
+                                  std::to_string(ctas) + " CTAs";
         const auto launched = generic::route_resources(ring, weight, epilogue, t);
         if (!launched || launched->grid_x != static_cast<unsigned>(ctas)) {
             std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U) << "\n";
@@ -2837,27 +2838,34 @@ int main() {
     // oracle of W4A8's int8 activation: every width of its token tiles, one and several slices of a
     // wider call, rows that fill no tile, K of odd and even superblocks.
     {
-        const generic::Route ring{generic::Family::RingMma, 0};
         for (const Format& f : kFormats) {
             if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
-            if (!generic::route_admits(ring, cached_weight(f.qtype, 128, 512, 5U).device->weight,
-                                       ops::LinearPolicy::AllowA8)) {
-                std::cout << f.name << " ring: not admitted on this device\n";
-                continue;
-            }
-            for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
-                     {60, 512}, {128, 768}, {196, 2816}, {640, 5120}}) {
-                for (const std::int32_t t : {1, 5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 130}) {
-                    for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                        failures += check_case(f, op, n, k, t, ops::LinearPolicy::AllowA8,
-                                               static_cast<std::uint32_t>(47U + t + k), &ring,
-                                               ActivationCompute::A8);
+            for (int schedule = 0; schedule < generic::ring_schedule_count(); ++schedule) {
+                const generic::Route ring{generic::Family::RingMma,
+                                          static_cast<std::uint8_t>(schedule)};
+                if (!generic::route_admits(ring,
+                                           cached_weight(f.qtype, 128, 512, 5U).device->weight,
+                                           ops::LinearPolicy::AllowA8)) {
+                    std::cout << f.name << " ring: not admitted on this device\n";
+                    continue;
+                }
+                for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
+                         {60, 512}, {128, 768}, {196, 2816}, {640, 5120}}) {
+                    for (const std::int32_t t : {1, 5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 130}) {
+                        if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                        for (const Op op :
+                             {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                            failures += check_case(f, op, n, k, t, ops::LinearPolicy::AllowA8,
+                                                   static_cast<std::uint32_t>(47U + t + k), &ring,
+                                                   ActivationCompute::A8);
+                        }
                     }
                 }
-            }
-            for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                for (const std::int32_t t : {8, 16, 29}) {
-                    failures += check_ring_cuts(f, op, 200, 2816, t, 53U);
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    for (const std::int32_t t : {8, 16, 24, 29, 37}) {
+                        if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                        failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
+                    }
                 }
             }
         }

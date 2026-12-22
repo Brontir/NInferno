@@ -675,9 +675,9 @@ struct R8Coverage {
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
                                                 LinearPolicy policy);
-// The int8 ring tile (RingMma, one schedule: the call's width gives its tile, the board its CTAs,
-// ring_grid): a format with a ring codec (NINFERNO_RING_CODECS), a policy that allows A8, the int8
-// MMA, its planes on 16 bytes, K two whole 256-value superblocks or more.
+// The int8 ring tile (RingMma, two schedules: what the halves of a CTA split, ring_schedule_tile;
+// the board gives its CTAs, ring_grid): a format with a ring codec (NINFERNO_RING_CODECS), a policy
+// that allows A8, the int8 MMA, its planes on 16 bytes, K two whole 256-value superblocks or more.
 [[nodiscard]] int ring_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal

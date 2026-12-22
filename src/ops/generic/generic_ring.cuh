@@ -6,10 +6,11 @@
 // At these widths a call takes as long as its weight takes to read: without its arithmetic the
 // kernel runs no shorter (lab, RTX 3060 at eight tokens: 166.6 against 166.0 us). So the tile reads
 // the weight once, in whole DRAM sectors, and keeps every SM reading to the end.
-//   - The work is a row of units, a tile of weight rows by a pair of superblocks of K, and CTA i of
-//     g takes units [i U / g, (i + 1) U / g) (ring_grid): every CTA resident, all with one share.
-//   - A CTA's warps are two halves, one a superblock of the pair, so a row's two blocks leave DRAM
-//     together. The halves add up in shared memory at a tile's end.
+//   - The work is a row of units, a tile of weight rows by a pair of superblocks of K or by one,
+//     and CTA i of g takes units [i U / g, (i + 1) U / g) (ring_grid): every CTA resident, all with
+//     one share.
+//   - A CTA's warps are two halves (RingTile). The two of a pair of superblocks add up in shared
+//     memory at a tile's end.
 //   - Shared memory is a ring of two slots. cp.async fills one with the raw weight blocks and the
 //     quantized activation of the next unit while the MMAs run on the other, on across the tiles.
 //   - The codes are decoded after ldmatrix, in registers (generic_ring_codecs.cuh): the weight
@@ -54,7 +55,7 @@ namespace ninferno::ops::detail::generic::ring {
 //   scales  [K / 32, columns] FP32, the block's amax / 127.
 //   sums    [K / 256, columns, 8] BF16, a block's scale times the sum of its codes; null for a
 //           codec without mins.
-//   parts   [ctas, columns / 8, rows / 16, 32] FP32 x 4: what a CTA leaves of the tile its share
+//   parts   [ctas, rows / 16, columns / 8, 32] FP32 x 4: what a CTA leaves of the tile its share
 //           begins in.
 struct Activation {
     std::uint8_t* codes = nullptr;
@@ -145,16 +146,6 @@ __global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const _
     }
 }
 
-// 16 bytes through L1: an activation chunk is read by every CTA of the SM.
-__device__ __forceinline__ void copy16_cached(unsigned to, const void* from) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(to)),
-                 "l"(from));
-}
-
-__device__ __forceinline__ void commit_copies() { asm volatile("cp.async.commit_group;\n" ::); }
-
-__device__ __forceinline__ void wait_copies() { asm volatile("cp.async.wait_group 0;\n" ::); }
-
 // c = a b over 32 values of K, and over 16. Not volatile: the compiler schedules them.
 __device__ __forceinline__ void mma_s8_k32(int (&c)[4], const unsigned (&a)[4], unsigned b0,
                                            unsigned b1) {
@@ -182,16 +173,18 @@ __device__ __forceinline__ void mma_bf16_k16(float (&c)[4], const unsigned (&a)[
 
 __device__ __forceinline__ bool is_missing(float v) { return __float_as_uint(v) == kMissing; }
 
-// A sum as it is left for another CTA.
-__device__ __forceinline__ float left_sum(float v) {
-    return is_missing(v) ? __uint_as_float(0x7fffffffU) : v;
+// Leaves four sums for another CTA at `p`, and takes them once they are there. Relaxed, not weak:
+// ptxas takes weak memory for unchanged within a kernel and drops the loop, asm volatile or not.
+__device__ __forceinline__ void leave_sums(float4* p, const float (&sum)[4]) {
+    const auto sent = [](float v) { return is_missing(v) ? __uint_as_float(0x7fffffffU) : v; };
+    asm volatile("st.relaxed.gpu.global.v4.f32 [%0], {%1,%2,%3,%4};\n" ::"l"(p), "f"(sent(sum[0])),
+                 "f"(sent(sum[1])), "f"(sent(sum[2])), "f"(sent(sum[3])));
 }
 
-// The four sums another CTA leaves at `p`, once they are there (read from L2).
 __device__ __forceinline__ float4 take_sums(const float4* p) {
     float4 v;
     do {
-        asm volatile("ld.global.cg.v4.f32 {%0,%1,%2,%3}, [%4];\n"
+        asm volatile("ld.relaxed.gpu.global.v4.f32 {%0,%1,%2,%3}, [%4];\n"
                      : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
                      : "l"(p));
     } while (is_missing(v.x) || is_missing(v.y) || is_missing(v.z) || is_missing(v.w));
@@ -205,148 +198,166 @@ __device__ __forceinline__ void add_sums(float (&sum)[4], float4 v) {
     sum[3] += v.w;
 }
 
-// The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the weight stages, the
-// activation stages, the second half's sums of the tile. A half's stage of a slot is stage
-// 2 slot + half; an activation stage holds the codes, then the scales, then the group sums.
-template <class C, int NT, int RT>
+// The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: a weight stage a slot
+// and half, an activation stage a slot and superblock of the unit, the second half's sums.
+template <class C, int Columns, int Rows, int Superblocks>
 struct TileMemory {
     static constexpr RingCodec kCodec{C::kRow, C::kMin};
-    static constexpr int kWeight       = ring_weight_bytes(kCodec, 16 * RT);
-    static constexpr int kActivation   = ring_activation_bytes(kCodec, 8 * NT);
-    static constexpr int kActivationAt = 4 * kWeight, kSumsAt = kActivationAt + 4 * kActivation;
-    static constexpr int kScalesAt = 8 * NT * 256, kGroupSumsAt = kScalesAt + 8 * NT * 32;
+    static constexpr int kHalfRows   = Rows * Superblocks / 2; // the weight rows a half multiplies
+    static constexpr int kWeight     = kHalfRows * C::kRow;
+    static constexpr int kActivation = ring_activation_bytes(kCodec, Columns);
+    static constexpr int kActivationAt = 4 * kWeight;
+    static constexpr int kSumsAt       = kActivationAt + 2 * Superblocks * kActivation;
+    // Within an activation stage, past its codes.
+    static constexpr int kScalesAt    = Columns * 256;
+    static constexpr int kGroupSumsAt = kScalesAt + Columns * 32;
     static_assert(kWeight % 128 == 0, "the chunks' swizzle is an XOR of the address");
-    static_assert(kSumsAt + 512 * NT * RT == ring_shared_bytes(kCodec, {8 * NT, 16 * RT}));
+    static_assert(kSumsAt + (Superblocks - 1) * 4 * Rows * Columns ==
+                  ring_shared_bytes(kCodec, {Columns, Rows, Superblocks}));
 };
 
-// The tile of codec C: 8 NT token columns by 16 RT weight rows, two halves of RT warps. A lane
-// holds, for each column tile n, the sums of tile rows 16 warp + q (0, 1) and that + 8 (2, 3) for
-// tokens 8n + 2c (0, 2) and 8n + 2c + 1.
-template <class C, int NT, int RT, class Args>
-__global__ __launch_bounds__(64 * RT) void ring_kernel(Args a, Activation x, RingGrid grid) {
-    using M                = TileMemory<C, NT, RT>;
-    constexpr int kColumns = 8 * NT, kTileRows = 16 * RT, kHalfThreads = 32 * RT;
+// The tile RingTile{Columns, Rows, Superblocks} of codec C. A lane holds, for the eight columns of
+// each n, the sums of its half's rows 16 warp + q (0, 1) and that + 8 (2, 3) for tokens 8n + 2c
+// (0, 2) and 8n + 2c + 1.
+template <class C, int Columns, int Rows, int Superblocks, class Args>
+__global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Activation x,
+                                                                      RingGrid grid) {
+    using M                     = TileMemory<C, Columns, Rows, Superblocks>;
+    constexpr bool kPair        = Superblocks == 2;
+    constexpr int kTiles        = Columns / 8;
+    constexpr int kHalfThreads  = Rows * Superblocks;
+    constexpr int kActivationBy = kPair ? kHalfThreads : 2 * kHalfThreads; // the threads a stage
 
     const int thread = static_cast<int>(threadIdx.x), half = thread >= kHalfThreads ? 1 : 0;
-    const Lane l  = lane_of(thread - half * kHalfThreads);
+    const Lane l = lane_of(thread - half * kHalfThreads);
+    // The half's part of a unit: its superblock, or its first row.
+    const int block_at = kPair ? half : 0, row_at = kPair ? 0 : half * M::kHalfRows;
     const int cta = static_cast<int>(blockIdx.x), superblocks = a.k / kRingStageK;
     // The first unit of CTA i's share.
     const auto share = [&](int i) {
         return static_cast<int>(static_cast<unsigned>(i) *
-                                static_cast<unsigned>(grid.tiles * grid.pairs) / gridDim.x);
+                                static_cast<unsigned>(grid.tiles * grid.steps) / gridDim.x);
     };
     const int first = share(cta), end = share(cta + 1);
+    const auto weight_stage     = [&](int slot) { return (2 * slot + half) * M::kWeight; };
+    const auto activation_stage = [&](int slot) {
+        return M::kActivationAt + (Superblocks * slot + block_at) * M::kActivation;
+    };
 
-    // The copies of a unit's superblock into a slot: K may end with the first half's.
-    const auto load_weight = [&](int tile, int pair, int slot) {
-        const int s = 2 * pair + half;
+    AsyncCopies copies;
+    // The copies of a unit into a slot: an odd K ends with the first superblock of a pair.
+    const auto load_weight = [&](int tile, int step, int slot) {
+        const int s = Superblocks * step + block_at;
         if (s < superblocks) {
-            C::stage(a, tile * kTileRows, s, (2 * slot + half) * M::kWeight, l.tid, kTileRows);
+            C::stage(copies, a, tile * Rows + row_at, s, weight_stage(slot), l.tid, M::kHalfRows);
         }
     };
     // 16-byte copies: a token's 16 chunks (odd tokens' swapped by four, two bank groups of the
     // LDS), then four tokens' scales a copy, then a token's eight sums.
-    const auto load_activation = [&](int pair, int slot) {
-        const int s = 2 * pair + half;
+    const auto load_activation = [&](int step, int slot) {
+        const int s = Superblocks * step + block_at;
         if (s >= superblocks) return;
-        const unsigned to = M::kActivationAt + (2 * slot + half) * M::kActivation;
-        const auto at     = static_cast<std::size_t>(s) * kColumns;
-        for (int i = l.tid; i < kColumns * (C::kMin ? 19 : 18); i += kHalfThreads) {
-            if (i < kColumns * 16) {
+        const unsigned to = activation_stage(slot);
+        const auto at     = static_cast<std::size_t>(s) * Columns;
+        for (int i = thread % kActivationBy; i < Columns * (C::kMin ? 19 : 18);
+             i += kActivationBy) {
+            if (i < Columns * 16) {
                 const int t = i >> 4, chunk = i & 15;
-                copy16_cached(to + t * 256 + ((chunk ^ ((t & 1) << 2)) << 4),
-                              x.codes + static_cast<std::size_t>(min(t, a.tokens - 1)) * a.k +
-                                  s * 256 + chunk * 16);
-            } else if (i < kColumns * 18) {
-                const int f = i - kColumns * 16;
-                copy16_cached(to + M::kScalesAt + f * 16, x.scales + at * 8 + f * 4);
+                copies.copy16_cached(to + t * 256 + ((chunk ^ ((t & 1) << 2)) << 4),
+                                     x.codes +
+                                         static_cast<std::size_t>(min(t, a.tokens - 1)) * a.k +
+                                         s * 256 + chunk * 16);
+            } else if (i < Columns * 18) {
+                const int f = i - Columns * 16;
+                copies.copy16_cached(to + M::kScalesAt + f * 16, x.scales + at * 8 + f * 4);
             } else {
-                const int t = i - kColumns * 18;
-                copy16_cached(to + M::kGroupSumsAt + t * 16, x.sums + (at + t) * 8);
+                const int t = i - Columns * 18;
+                copies.copy16_cached(to + M::kGroupSumsAt + t * 16, x.sums + (at + t) * 8);
             }
         }
     };
 
-    float sum[NT][4]       = {};
+    float sum[kTiles][4]   = {};
     const auto shared_sums = [&](int n) {
         return reinterpret_cast<float4*>(ring_smem + M::kSumsAt +
-                                         ((l.warp * NT + n) * 32 + l.lane) * sizeof(float4));
+                                         ((l.warp * kTiles + n) * 32 + l.lane) * sizeof(float4));
     };
     const auto parts_of = [&](int i, int n) {
-        return x.parts + static_cast<std::size_t>((i * RT + l.warp) * NT + n) * 32 + l.lane;
+        const int warp = row_at / 16 + l.warp;
+        return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles + n) * 32 +
+               l.lane;
     };
-    // Ends a tile whose units of this share are done and lie in both halves: into the outputs with
-    // the sums of the shares it goes on in, or for the CTA it began in.
+    // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
+    // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
     const auto close = [&](int tile) {
-        const int begin = tile * grid.pairs;
-        if (half == 0) {
+        const int begin = tile * grid.steps;
+        if (!kPair || half == 0) {
+            if constexpr (kPair) {
 #pragma unroll
-            for (int n = 0; n < NT; ++n) add_sums(sum[n], *shared_sums(n));
+                for (int n = 0; n < kTiles; ++n) add_sums(sum[n], *shared_sums(n));
+            }
             if (begin < first) {
 #pragma unroll
-                for (int n = 0; n < NT; ++n) {
-                    *parts_of(cta, n) = make_float4(left_sum(sum[n][0]), left_sum(sum[n][1]),
-                                                    left_sum(sum[n][2]), left_sum(sum[n][3]));
-                }
+                for (int n = 0; n < kTiles; ++n) leave_sums(parts_of(cta, n), sum[n]);
             } else {
                 for (int i = cta + 1;
-                     i < static_cast<int>(gridDim.x) && share(i) < begin + grid.pairs; ++i) {
+                     i < static_cast<int>(gridDim.x) && share(i) < begin + grid.steps; ++i) {
 #pragma unroll
-                    for (int n = 0; n < NT; ++n) add_sums(sum[n], take_sums(parts_of(i, n)));
+                    for (int n = 0; n < kTiles; ++n) add_sums(sum[n], take_sums(parts_of(i, n)));
                 }
-                a.store(tile * kTileRows + l.warp * 16 + l.q, 2 * l.c, sum);
+                a.store(tile * Rows + row_at + l.warp * 16 + l.q, 2 * l.c, sum);
             }
         }
 #pragma unroll
-        for (int n = 0; n < NT; ++n) sum[n][0] = sum[n][1] = sum[n][2] = sum[n][3] = 0.0F;
+        for (int n = 0; n < kTiles; ++n) sum[n][0] = sum[n][1] = sum[n][2] = sum[n][3] = 0.0F;
     };
 
-    int tile = first / grid.pairs, pair = first - tile * grid.pairs;
+    int tile = first / grid.steps, step = first - tile * grid.steps;
     // The weight does not depend on the quantizer: the first unit's loads while that still runs.
-    load_weight(tile, pair, 0);
+    load_weight(tile, step, 0);
     wait_for_producer();
-    load_activation(pair, 0);
-    commit_copies();
+    load_activation(step, 0);
+    copies.commit();
 
     int closing = -1; // the tile to close
-    // The min product's operands of the last even superblock: its MMA takes two stages' groups.
-    unsigned mins[4] = {}, held[NT] = {};
+    // The min product's operands of the half's last even superblock: an MMA takes two stages'
+    // groups.
+    unsigned mins[4] = {}, held[kTiles] = {};
     bool odd = false;
     for (int unit = first;; ++unit) {
         const int slot       = (unit - first) & 1;
-        const bool tile_ends = pair == grid.pairs - 1;
+        const bool tile_ends = step == grid.steps - 1;
         const bool closes    = tile_ends || unit == end - 1;
-        const int next_tile = tile_ends ? tile + 1 : tile, next_pair = tile_ends ? 0 : pair + 1;
-        wait_copies();
+        const int next_tile = tile_ends ? tile + 1 : tile, next_step = tile_ends ? 0 : step + 1;
+        copies.wait();
         __syncthreads();
         if (unit + 1 < end) {
-            load_weight(next_tile, next_pair, slot ^ 1);
-            load_activation(next_pair, slot ^ 1);
+            load_weight(next_tile, next_step, slot ^ 1);
+            load_activation(next_step, slot ^ 1);
         }
-        commit_copies();
+        copies.commit();
         if (unit == end) release_dependents();
         if (closing >= 0) {
             close(closing);
             closing = -1;
-            // This unit closes a tile too: its sums come where the last ones were read.
-            if (closes) __syncthreads();
+            // This unit closes a tile too: a pair's sums come where the last ones were read.
+            if (kPair && closes) __syncthreads();
         }
         if (unit == end) break;
 
-        const int s = 2 * pair + half;
+        const int s = Superblocks * step + block_at;
         if (s < superblocks) {
-            const unsigned weight = (2 * slot + half) * M::kWeight;
-            const unsigned act    = M::kActivationAt + (2 * slot + half) * M::kActivation;
+            const unsigned weight = weight_stage(slot), act = activation_stage(slot);
             typename C::St state;
-            C::begin(a, tile * kTileRows, s, weight, kTileRows, l, state);
+            C::begin(a, tile * Rows + row_at, s, weight, M::kHalfRows, l, state);
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 unsigned codes[2][4];
                 float scales[2][2][2];
-                C::pair(weight, kTileRows, l, j, state, codes, scales);
+                C::pair(weight, M::kHalfRows, l, j, state, codes, scales);
                 const int block = C::kPair == 1 ? 2 * j : 4 * (j >> 1) + (j & 1);
 #pragma unroll
-                for (int n = 0; n < NT; ++n) {
+                for (int n = 0; n < kTiles; ++n) {
                     const int t = n * 8 + l.q;
                     const uint4 b =
                         shared_load<uint4>(act + t * 256 + (((j * 4 + l.c) ^ ((t & 1) << 2)) << 4));
@@ -355,7 +366,7 @@ __global__ __launch_bounds__(64 * RT) void ring_kernel(Args a, Activation x, Rin
                     for (int g = 0; g < 2; ++g) {
                         const float2 xs = shared_load<float2>(
                             act + M::kScalesAt +
-                            4 * ((block + g * C::kPair) * kColumns + n * 8 + 2 * l.c));
+                            4 * ((block + g * C::kPair) * Columns + n * 8 + 2 * l.c));
                         int d[4];
                         if constexpr (C::kGroup == 32) {
                             mma_s8_k32(d, codes[g], v[g][0], v[g][1]);
@@ -391,7 +402,7 @@ __global__ __launch_bounds__(64 * RT) void ring_kernel(Args a, Activation x, Rin
                     mins[3] = m1;
                 }
 #pragma unroll
-                for (int n = 0; n < NT; ++n) {
+                for (int n = 0; n < kTiles; ++n) {
                     const unsigned b =
                         shared_load<unsigned>(act + M::kGroupSumsAt + (n * 8 + l.q) * 16 + 4 * l.c);
                     if (odd) {
@@ -405,23 +416,23 @@ __global__ __launch_bounds__(64 * RT) void ring_kernel(Args a, Activation x, Rin
         }
         if (closes) {
             if constexpr (C::kMin) {
-                if (odd) { // an odd number of superblocks
+                if (odd) { // the half's superblocks of the tile were odd
                     mins[2] = mins[3] = 0;
 #pragma unroll
-                    for (int n = 0; n < NT; ++n) mma_bf16_k16(sum[n], mins, held[n], 0U);
+                    for (int n = 0; n < kTiles; ++n) mma_bf16_k16(sum[n], mins, held[n], 0U);
                     odd = false;
                 }
             }
-            if (half == 1) {
+            if (kPair && half == 1) {
 #pragma unroll
-                for (int n = 0; n < NT; ++n) {
+                for (int n = 0; n < kTiles; ++n) {
                     *shared_sums(n) = make_float4(sum[n][0], sum[n][1], sum[n][2], sum[n][3]);
                 }
             }
             closing = tile;
         }
         tile = next_tile;
-        pair = next_pair;
+        step = next_step;
     }
 }
 

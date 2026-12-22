@@ -169,7 +169,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
     for (const auto& [t, r] : p.probes) {
         if (!generic::supports(w) || !generic::route_admits(r, w, policy) ||
-            !generic::candidate_speed_width(r.family, gp, w, t))
+            !generic::candidate_speed_width(r, gp, w, t))
             throw std::invalid_argument("inadmissible measurement: " + generic::route_name(r) +
                                         " at T=" + std::to_string(t));
     }
@@ -179,8 +179,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
 // actual launch variant again on this device before attributing a time to its name.
 bool measurable(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t,
                 std::size_t workspace) {
-    if (!generic::route_admits(r, w, p.policy) ||
-        !generic::candidate_speed_width(r.family, p, w, t))
+    if (!generic::route_admits(r, w, p.policy) || !generic::candidate_speed_width(r, p, w, t))
         return false;
     const generic::CallLayout layout{.x_aligned16    = true,
                                      .ldx            = p.k,
@@ -914,12 +913,15 @@ int route_tune_main(int argc, char** argv) {
                     time_route({generic::Family::GgmlMmq, 0}, t);
                 }
                 // The int8 ring tile at every width it is a candidate at, timed and never tabled.
-                const generic::Route ring{generic::Family::RingMma, 0};
-                if (a8_sweep && generic::route_admits(ring, w.weight, ops::LinearPolicy::AllowA8) &&
-                    generic::candidate_speed_width(
-                        ring.family, generic::Problem{p.qtype, policy, p.n, p.k, p.epilogue},
-                        w.weight, t)) {
-                    time_route(ring, t);
+                for (int i = 0; a8_sweep && i < generic::ring_schedule_count(); ++i) {
+                    const generic::Route ring{generic::Family::RingMma,
+                                              static_cast<std::uint8_t>(i)};
+                    const generic::Problem a8{p.qtype, ops::LinearPolicy::AllowA8, p.n, p.k,
+                                              p.epilogue};
+                    if (generic::route_admits(ring, w.weight, a8.policy) &&
+                        generic::candidate_speed_width(ring, a8, w.weight, t)) {
+                        time_route(ring, t);
+                    }
                 }
                 // ggml's vector kernel at every width it runs (generic::vec_call), timed and never
                 // tabled, like the A8 routes: otherwise it was timed only where the selection or

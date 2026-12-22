@@ -22,7 +22,7 @@ namespace ninferno::ops::detail::generic {
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 80
 
 // No int8 m16n8k32 MMA and no cp.async on this architecture: ring_refusal admits nothing.
-void launch_ring(WeightCodec, Epilogue, const GemmArgs&, WorkspaceArena*, cudaStream_t) {
+void launch_ring(int, WeightCodec, Epilogue, const GemmArgs&, WorkspaceArena*, cudaStream_t) {
     throw std::logic_error("generic ring: this build has no kernels of it");
 }
 
@@ -76,13 +76,12 @@ struct CallArgs : GemmArgs {
 
 namespace {
 
-template <class C, int NT, bool Gated>
+template <class C, int Columns, int Rows, int Superblocks, bool Gated>
 void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
-    constexpr RingCodec codec{C::kRow, C::kMin};
-    constexpr RingTile tile = ring_tile(codec, 8 * NT);
-    const auto kernel       = ring::ring_kernel<C, NT, tile.rows / 16, ring::CallArgs<Gated>>;
-    const std::size_t shared{ring_shared_bytes(codec, tile)};
+    constexpr RingTile tile{Columns, Rows, Superblocks};
+    const auto kernel = ring::ring_kernel<C, Columns, Rows, Superblocks, ring::CallArgs<Gated>>;
+    const std::size_t shared{ring_shared_bytes({C::kRow, C::kMin}, tile)};
     const dim3 grid(static_cast<unsigned>(l.grid.ctas));
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
@@ -96,11 +95,21 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
         pdl::launch_dependent({grid, dim3(tile.threads()), shared, stream}, kernel, a, x, l.grid));
 }
 
+// The kernel of the launch's tile, where schedule `Schedule` has it at this width.
+template <class C, int Columns, int Schedule, bool Gated>
+void launch_schedule(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+                     cudaStream_t stream) {
+    constexpr RingTile tile = ring_schedule_tile(Schedule, Columns);
+    if constexpr (ring_compiled({C::kRow, C::kMin}, Schedule, Columns)) {
+        if (l.tile == tile) launch_tile<C, Columns, tile.rows, tile.superblocks>(a, x, l, stream);
+    }
+}
+
 template <class C, bool Gated, int... Tiles>
-void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
-                    cudaStream_t stream, std::integer_sequence<int, Tiles...>) {
-    ((l.tile.columns == 8 * (Tiles + 1) ? launch_tile<C, Tiles + 1>(a, x, l, stream) : void()),
-     ...);
+void launch_widths(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+                   cudaStream_t stream, std::integer_sequence<int, Tiles...>) {
+    (launch_schedule<C, 8 * (Tiles + 1), kRingPair>(a, x, l, stream), ...);
+    (launch_schedule<C, 8 * (Tiles + 1), kRingSplit>(a, x, l, stream), ...);
 }
 
 // One slice of the call, at most kRingMaxColumns tokens: the activation into the workspace, then
@@ -111,7 +120,7 @@ void launch_slice(const ring::CallArgs<Gated>& a, const RingLaunch& l, Workspace
                   cudaStream_t stream) {
     const std::make_integer_sequence<int, kRingMaxColumns / 8> every{};
     if (kernel_describe_target() != nullptr) {
-        launch_columns<C>(a, ring::Activation{}, l, stream, every);
+        launch_widths<C>(a, ring::Activation{}, l, stream, every);
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
@@ -133,7 +142,7 @@ void launch_slice(const ring::CallArgs<Gated>& a, const RingLaunch& l, Workspace
                                      ring::ring_quantize_kernel,
                                      static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens,
                                      l.tile.columns, C::kPair, x, parts));
-    launch_columns<C>(a, x, l, stream, every);
+    launch_widths<C>(a, x, l, stream, every);
 }
 
 template <class C>
@@ -164,14 +173,14 @@ void launch_any_codec(WeightCodec codec, Epilogue epilogue, const GemmArgs& args
 
 } // namespace
 
-void launch_ring(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
+void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                  WorkspaceArena* workspace, cudaStream_t stream) {
     for (int first = 0; first < args.tokens; first += kRingMaxColumns) {
         const GemmArgs part =
             token_slice(args, first, std::min(kRingMaxColumns, args.tokens - first));
         launch_any_codec(codec, epilogue, part,
-                         ring_launch(codec, args.k, args.rows, epilogue, part.tokens), workspace,
-                         stream);
+                         ring_launch(schedule, codec, args.k, args.rows, epilogue, part.tokens),
+                         workspace, stream);
         if (kernel_describe_target() != nullptr) return;
     }
 }

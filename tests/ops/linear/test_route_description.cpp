@@ -12,6 +12,7 @@
 #include "core/units.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 
@@ -288,7 +289,7 @@ int main() {
         const ScopedDeviceClass substitute(device);
         const auto host = quantized_weight::make_patterned_weight(QType::GGML_Q4_K, n, k, 7U, {});
         const Weight w  = host.device_weight(payload);
-        const generic::Route ring{generic::Family::RingMma, 0};
+        const generic::Route ring{generic::Family::RingMma, generic::kRingPair};
         const generic::CallLayout fits{.x_aligned16    = true,
                                        .ldx            = k,
                                        .tokens         = 16,

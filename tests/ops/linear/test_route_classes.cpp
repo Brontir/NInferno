@@ -381,7 +381,7 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
                                 w.qtype == QType::GGML_Q6_K))) &&
                generic::ggml_vec_admits(w, policy);
     case generic::Family::RingMma:
-        return index == 0 && generic::ring_supports(w.qtype) && allows_a8(policy) &&
+        return index < 2 && generic::ring_supports(w.qtype) && allows_a8(policy) &&
                features.mma_bf16_native && aligned(w.qdata, 16) && aligned(w.qhigh, 16) &&
                aligned(w.scales, 16) && w.k % 256 == 0 && w.k >= 512;
     default:

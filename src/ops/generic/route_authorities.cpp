@@ -178,12 +178,23 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
     return RouteAnswer{*r, std::move(e)};
 }
 
+// The int8 ring tile where it takes the verify band whole (ring_verify_rule), ahead of what ranks
+// or times the routes of a call.
+std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
+                                       const Weight& weight) {
+    if (ask.prefill() || !ring_verify_rule(weight, problem.policy, ask.tokens)) return std::nullopt;
+    return by_rule(
+        Route{Family::RingMma, static_cast<std::uint8_t>(heuristic_ring(weight.qtype, ask.tokens))},
+        "ring-verify-rule");
+}
+
 constexpr NamedAuthority kSelectAuthorities[] = {
     {"invariant-profile", invariant_profile},
     {"route-probe", route_probe},
     {"volta-tiled", volta_tiled},
     {"route-pin", route_pin},
     {"volta-hmma", volta_hmma},
+    {"ring-verify-rule", ring_verify},
     {"analyzer", analyzer_entry},
 };
 
@@ -697,9 +708,9 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
                            bool prefill, Route ranked) {
     const Ask asked = nvfp4_promoted(
         without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
-    // The analyzer's list answers in the select list, ahead of the tuner's entry: its widths are
-    // not timed.
-    if (analyzer_entry(asked, problem, weight)) return true;
+    // The ring rule and the analyzer's list answer in the select list, ahead of the tuner's entry:
+    // their widths are not timed.
+    if (ring_verify(asked, problem, weight) || analyzer_entry(asked, problem, weight)) return true;
     // auto_answer's order: the half-L2 rule, then the table, then the tuner's entry.
     if (nvfp4_half_l2(asked, problem, weight)) return true;
     // With a native BF16 MMA the MMQ verify rule is measured end to end at rounds of several

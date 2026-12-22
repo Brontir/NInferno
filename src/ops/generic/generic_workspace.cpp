@@ -86,7 +86,8 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qt
     case Family::GgmlVec:
         return vec_workspace_bytes(k, std::min(tokens, ggml_mmq::kVecMaxColumns));
     case Family::RingMma:
-        return ring_workspace_bytes(*format_facts(qtype).codec, k, rows, epilogue, tokens);
+        return ring_workspace_bytes(route.schedule, *format_facts(qtype).codec, k, rows, epilogue,
+                                    tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:

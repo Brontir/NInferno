@@ -1161,7 +1161,7 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         launch_fp8_block_a8(call.epilogue, args, workspace, stream);
         return;
     case Family::RingMma:
-        launch_ring(codec, call.epilogue, args, workspace, stream);
+        launch_ring(route.schedule, codec, call.epilogue, args, workspace, stream);
         return;
     case Family::I8Mma: {
         if (workspace == nullptr) {

@@ -58,7 +58,8 @@ int main() {
     }
     for (const gen::Route fixed :
          {gen::Route{gen::Family::Scalar, 0}, gen::Route{gen::Family::GgmlMmq, 0},
-          gen::Route{gen::Family::GgmlVec, 0}, gen::Route{gen::Family::RingMma, 0}}) {
+          gen::Route{gen::Family::GgmlVec, 0}, gen::Route{gen::Family::RingMma, 0},
+          gen::Route{gen::Family::RingMma, 1}}) {
         const auto parsed = gen::parse_route(gen::route_name(fixed));
         check(parsed && *parsed == fixed, "fixed route parses back: " + gen::route_name(fixed));
     }

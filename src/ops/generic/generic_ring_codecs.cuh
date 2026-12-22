@@ -2,7 +2,7 @@
 
 // The weight codecs of the int8 ring tile (generic_ring.cuh), and the lane geometry they share.
 //
-// A codec copies the raw blocks of one 256-value stage into shared memory (cp.async) and decodes
+// A codec copies the raw blocks of one 256-value stage into shared memory (AsyncCopies) and decodes
 // them after ldmatrix, in registers: nothing decoded is written back. It reads of the launch's
 // arguments `a` only a.codes, a.high, a.scales, a.k and a.row(r), the weight row behind row r of
 // the grid of tiles: neighbouring grid rows need not be neighbours in the weight (SwiGLU
@@ -15,7 +15,7 @@
 //             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
 //   kMin      whether a group has a min: its product with the activation's group sums is a second,
 //             BF16 matrix product (min2);
-//   stage     the copies one thread of the half issues for a stage;
+//   stage     the copies one thread of the half issues for a stage, through `copies`;
 //   St, begin the lane's scales and what else it keeps for a stage;
 //   pair      blocks pair j of the lane's two rows as int8 MMA operands, with their scales.
 //
@@ -38,14 +38,30 @@ __device__ __forceinline__ unsigned shared_address(unsigned offset) {
     return offset + static_cast<unsigned>(__cvta_generic_to_shared(ring_smem));
 }
 
-__device__ __forceinline__ void copy16(unsigned to, const void* from) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(to)),
-                 "l"(from));
-}
+// A thread's copies from global into shared memory, issued under the arithmetic of the unit before
+// and waited for at once: all a codec and the kernel know of how the bytes get there (cp.async; an
+// architecture without it holds them in registers and stores them in wait).
+struct AsyncCopies {
+    __device__ __forceinline__ void copy16(unsigned to, const void* from) {
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(to)),
+                     "l"(from));
+    }
 
-__device__ __forceinline__ void copy4(unsigned to, const void* from) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(shared_address(to)), "l"(from));
-}
+    // The same through L1: bytes that every CTA of the SM copies.
+    __device__ __forceinline__ void copy16_cached(unsigned to, const void* from) {
+        asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(to)),
+                     "l"(from));
+    }
+
+    __device__ __forceinline__ void copy4(unsigned to, const void* from) {
+        asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(shared_address(to)),
+                     "l"(from));
+    }
+
+    __device__ __forceinline__ void commit() { asm volatile("cp.async.commit_group;\n" ::); }
+
+    __device__ __forceinline__ void wait() { asm volatile("cp.async.wait_group 0;\n" ::); }
+};
 
 template <class T>
 __device__ __forceinline__ T shared_load(unsigned offset) {
@@ -101,20 +117,21 @@ __device__ __forceinline__ unsigned chunk_at(int row, int chunk) {
 
 // One thread's copies of a plane's stage, two threads a row: grid row row0 + r from
 // `from + weight row * stride` to shared offset `to`.
-template <int Chunks, class Args>
-__device__ __forceinline__ void stage_plane(const Args& a, const std::uint8_t* from,
+template <int Chunks, class Copies, class Args>
+__device__ __forceinline__ void stage_plane(Copies& copies, const Args& a, const std::uint8_t* from,
                                             std::size_t stride, int row0, unsigned to, int tid,
                                             int rows) {
     if constexpr (Chunks == 1) {
         if (tid < rows) {
-            copy16(to + tid * 16, from + static_cast<std::size_t>(a.row(row0 + tid)) * stride);
+            copies.copy16(to + tid * 16,
+                          from + static_cast<std::size_t>(a.row(row0 + tid)) * stride);
         }
     } else {
 #pragma unroll
         for (int i = 0; i < Chunks / 2; ++i) {
             const int copy = i * 2 * rows + tid, r = copy / Chunks, chunk = copy % Chunks;
-            copy16(to + chunk_at<Chunks>(r, chunk),
-                   from + static_cast<std::size_t>(a.row(row0 + r)) * stride + chunk * 16);
+            copies.copy16(to + chunk_at<Chunks>(r, chunk),
+                          from + static_cast<std::size_t>(a.row(row0 + r)) * stride + chunk * 16);
         }
     }
 }
@@ -144,16 +161,16 @@ struct Q45K {
         uint4 high;
     };
 
-    template <class Args>
-    __device__ __forceinline__ static void stage(const Args& a, int row0, int s, unsigned to,
-                                                 int tid, int rows) {
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
         const std::uint8_t* block = a.codes + static_cast<std::size_t>(s) * kRow;
         const std::size_t stride  = static_cast<std::size_t>(a.k / 256) * kRow;
-        stage_plane<8>(a, block + 16 + kHigh, stride, row0, to, tid, rows);
+        stage_plane<8>(copies, a, block + 16 + kHigh, stride, row0, to, tid, rows);
         if constexpr (Bits == 5) {
-            stage_plane<2>(a, block + 16, stride, row0, to + rows * 128, tid, rows);
+            stage_plane<2>(copies, a, block + 16, stride, row0, to + rows * 128, tid, rows);
         }
-        stage_plane<1>(a, block, stride, row0, to + rows * (128 + kHigh), tid, rows);
+        stage_plane<1>(copies, a, block, stride, row0, to + rows * (128 + kHigh), tid, rows);
     }
 
     __device__ __forceinline__ static void head(uint4 h, int i, St& x) {
@@ -221,18 +238,18 @@ struct Q6K {
         uint4 high;
     };
 
-    template <class Args>
-    __device__ __forceinline__ static void stage(const Args& a, int row0, int s, unsigned to,
-                                                 int tid, int rows) {
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
         const auto blocks         = static_cast<std::size_t>(a.k / 256);
         const std::uint8_t* block = a.codes + static_cast<std::size_t>(s) * 192;
-        stage_plane<8>(a, block, blocks * 192, row0, to, tid, rows);
-        stage_plane<4>(a, block + 128, blocks * 192, row0, to + rows * 128, tid, rows);
-        stage_plane<1>(a, a.high + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
+        stage_plane<8>(copies, a, block, blocks * 192, row0, to, tid, rows);
+        stage_plane<4>(copies, a, block + 128, blocks * 192, row0, to + rows * 128, tid, rows);
+        stage_plane<1>(copies, a, a.high + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
                        to + rows * 192, tid, rows);
         if (tid < rows) {
             const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
-            copy4(to + rows * 208 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
+            copies.copy4(to + rows * 208 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
         }
     }
 
@@ -301,16 +318,16 @@ struct Iq4Xs {
         float d[2];
     };
 
-    template <class Args>
-    __device__ __forceinline__ static void stage(const Args& a, int row0, int s, unsigned to,
-                                                 int tid, int rows) {
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
         const auto blocks = static_cast<std::size_t>(a.k / 256);
-        stage_plane<8>(a, a.codes + static_cast<std::size_t>(s) * 128, blocks * 128, row0, to, tid,
-                       rows);
+        stage_plane<8>(copies, a, a.codes + static_cast<std::size_t>(s) * 128, blocks * 128, row0,
+                       to, tid, rows);
         if (tid < rows) {
             const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
-            copy4(to + rows * 128 + tid * 8, a.high + b * 4);
-            copy4(to + rows * 128 + tid * 8 + 4, a.scales + b * 4);
+            copies.copy4(to + rows * 128 + tid * 8, a.high + b * 4);
+            copies.copy4(to + rows * 128 + tid * 8 + 4, a.scales + b * 4);
         }
     }
 

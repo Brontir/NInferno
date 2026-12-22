@@ -1,8 +1,8 @@
 #pragma once
 
-// The geometry of the int8 ring tile (generic_ring.cuh, Family::RingMma): the tile a call's width
-// takes, its shared memory, and how a launch cuts the work over its CTAs. One copy for the kernel,
-// the launch, the workspace and the price.
+// The geometry of the int8 ring tile (generic_ring.cuh, Family::RingMma): the tile a schedule gives
+// a call's width, its shared memory, and how a launch cuts the work over its CTAs. One copy for the
+// kernel, the launch, the workspace and the price.
 //
 // Plain C++ with no include of the engine's, so the lab harness of the kernel times the same law.
 
@@ -14,7 +14,6 @@ inline constexpr int kRingStageK = 256;
 inline constexpr int kRingMaxColumns = 40;
 // The shared memory every board with the tile's instructions gives a block.
 inline constexpr int kRingBlockBytes = 99 * 1024;
-
 // What a weight codec (generic_ring_codecs.cuh) keeps in shared memory: the bytes of a weight row a
 // stage, and whether a stage holds the activation's group sums (a format with mins).
 struct RingCodec {
@@ -24,49 +23,71 @@ struct RingCodec {
     friend constexpr bool operator==(const RingCodec&, const RingCodec&) = default;
 };
 
-// The tile of a call's width: token columns by weight rows. The CTA's warps are two halves, one a
-// superblock of a pair, each warp 16 rows by every column.
+// What a CTA multiplies at a time, its unit of work: `rows` weight rows of `superblocks`
+// superblocks of K by `columns` tokens. The CTA's warps are two halves of a unit. Of a pair of
+// superblocks each half takes one: a row's 512 values leave DRAM together. Of one superblock each
+// takes half the rows, and both multiply the one copy of its activation: a weight byte brings half
+// the activation bytes with it.
 struct RingTile {
-    int columns = 8;
-    int rows    = 32;
+    int columns     = 8;
+    int rows        = 32;
+    int superblocks = 2;
 
-    [[nodiscard]] constexpr int threads() const noexcept { return 4 * rows; }
+    // A warp multiplies 16 rows of a superblock.
+    [[nodiscard]] constexpr int threads() const noexcept { return 2 * rows * superblocks; }
 
     friend constexpr bool operator==(const RingTile&, const RingTile&) = default;
 };
 
-// The shared bytes of one half's stage: its weight rows, and the activation it multiplies (the int8
-// codes, an FP32 scale a 32 values, the BF16 group sums). Each lies on 128 bytes: the chunks'
-// swizzle is an XOR of the address.
-[[nodiscard]] constexpr int ring_weight_bytes(const RingCodec& codec, int rows) noexcept {
-    return rows * codec.row_bytes;
-}
+// The schedules of the family: a pair of superblocks a unit, or one with its rows split.
+inline constexpr int kRingPair = 0, kRingSplit = 1, kRingSchedules = 2;
 
+// The activation a stage multiplies: the int8 codes, an FP32 scale a 32 values, the BF16 group
+// sums. On 128 bytes: the chunks' swizzle is an XOR of the address.
 [[nodiscard]] constexpr int ring_activation_bytes(const RingCodec& codec, int columns) noexcept {
     return (columns * (kRingStageK + 32 + (codec.mins ? 16 : 0)) + 127) / 128 * 128;
 }
 
-// A CTA's: two slots of both halves' stages, and one half's sums of the tile.
+// A CTA's shared memory: two slots of a unit's weight and activation, and one half's sums of the
+// tile where the halves take a superblock each.
 [[nodiscard]] constexpr int ring_shared_bytes(const RingCodec& codec,
                                               const RingTile& tile) noexcept {
-    return 4 * (ring_weight_bytes(codec, tile.rows) + ring_activation_bytes(codec, tile.columns)) +
-           4 * tile.rows * tile.columns;
+    return 2 * tile.superblocks *
+               (tile.rows * codec.row_bytes + ring_activation_bytes(codec, tile.columns)) +
+           (tile.superblocks - 1) * 4 * tile.rows * tile.columns;
 }
 
-// The tile of `tokens` tokens, kRingMaxColumns at most. From 24 columns one CTA fits an SM, and it
-// takes 64 rows to keep the SM's units fed, where the codec's stages leave room for them.
-[[nodiscard]] constexpr RingTile ring_tile(const RingCodec& codec, int tokens) noexcept {
+// The tile of a schedule at a width (`columns` a multiple of eight, kRingMaxColumns at most). From
+// 24 columns one CTA fits an SM, and it takes eight warps to keep the SM's units fed.
+[[nodiscard]] constexpr RingTile ring_schedule_tile(int schedule, int columns) noexcept {
+    return schedule == kRingPair ? RingTile{columns, columns > 16 ? 64 : 32, 2}
+                                 : RingTile{columns, 128, 1};
+}
+
+// Whether the schedule has a kernel of its own at the width: a pair's stages must fit a block (a
+// format of long rows leaves it past 32 columns), and split rows start at 24 columns, where a
+// pair's activation is as many bytes as its weight.
+[[nodiscard]] constexpr bool ring_compiled(const RingCodec& codec, int schedule,
+                                           int columns) noexcept {
+    return schedule == kRingPair
+               ? ring_shared_bytes(codec, ring_schedule_tile(schedule, columns)) <= kRingBlockBytes
+               : columns > 16;
+}
+
+// The tile `tokens` tokens run on, kRingMaxColumns at most: the schedule's, else the other's.
+[[nodiscard]] constexpr RingTile ring_tile(const RingCodec& codec, int schedule,
+                                           int tokens) noexcept {
     const int columns = (tokens + 7) / 8 * 8;
-    const RingTile tall{columns, 64};
-    if (columns > 16 && ring_shared_bytes(codec, tall) <= kRingBlockBytes) return tall;
-    return {columns, 32};
+    return ring_schedule_tile(
+        ring_compiled(codec, schedule, columns) ? schedule : kRingSchedules - 1 - schedule,
+        columns);
 }
 
-// The work of a call is a row of units, a tile by a pair of superblocks of K, cut evenly over the
-// CTAs: no last wave and no idle SM, whatever the matrix.
+// The work of a call is a row of units, `steps` of them a tile's K, cut evenly over the CTAs: no
+// last wave and no idle SM, whatever the matrix.
 struct RingGrid {
     int tiles = 0;
-    int pairs = 0; // units a tile
+    int steps = 0;
     int ctas  = 0;
 };
 
@@ -79,8 +100,9 @@ struct RingGrid {
     const int by_registers = 16 * 32 / tile.threads();
     const int an_sm        = by_memory < by_registers ? by_memory : by_registers;
     const int most         = sms * (an_sm > 1 ? an_sm : 1);
-    RingGrid grid{.tiles = (rows + tile.rows - 1) / tile.rows, .pairs = (k / kRingStageK + 1) / 2};
-    const int units = grid.tiles * grid.pairs;
+    RingGrid grid{.tiles = (rows + tile.rows - 1) / tile.rows,
+                  .steps = (k / kRingStageK + tile.superblocks - 1) / tile.superblocks};
+    const int units = grid.tiles * grid.steps;
     grid.ctas       = units < most ? units : most;
     return grid;
 }
