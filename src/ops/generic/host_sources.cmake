@@ -51,6 +51,7 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/relative_selector.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/route_duel.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/shortlist.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tile_work.cpp"

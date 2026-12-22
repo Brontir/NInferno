@@ -269,6 +269,19 @@ RelativeAbstain relative_abstain_query(const DeviceClass& device, const Problem&
     return relative_abstain(resolve_ask(tokens, prefill), p, described.weight);
 }
 
+DuelMenu duel_menu_query(const DeviceClass& device, const Problem& p, int tokens, int lanes,
+                         bool prefill, int parent_rows) {
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 ||
+        (parent_rows != 0 && parent_rows < call_weight_rows(p)))
+        return {};
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    return duel_menu(resolve_ask(tokens, prefill), p, described.weight);
+}
+
 std::vector<Route> relative_fit_candidates_query(const DeviceClass& device, const Problem& p,
                                                  int tokens,
                                                  std::optional<std::size_t> workspace_free,

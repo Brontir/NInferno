@@ -10,6 +10,7 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
+#include "ops/generic/route_duel.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
@@ -161,6 +162,8 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
             return measured_here(*r, "shortlist");
     }
     if (ask.policy == RoutePolicy::Relative) {
+        // The ranking's first routes timed on this board (--route-duel) before their order.
+        if (const auto r = dueled_route(ask, problem, weight)) return measured_here(*r, "duel");
         if (const auto r = relative_route(ask, problem, weight)) {
             return RouteAnswer{
                 *r, Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
@@ -403,8 +406,8 @@ std::optional<RouteAnswer> r8_schedule(const Ask& ask, const Problem& problem,
                             Evidence{Evidence::Kind::Ranker, Evidence::Ranker::Cost, "r8-law"}}
               : by_rule(r8_rules_route(problem, ask.tokens), "r8-rules");
     if (hit) {
-        answer.evidence.ranker   = Evidence::Ranker::None;
-        answer.evidence.source   = "r8-table";
+        answer.evidence.ranker = Evidence::Ranker::None;
+        answer.evidence.source = "r8-table";
         // A table of this board's own class is its measurement: distance 0 whatever the facts'
         // small differences (r8_hit_here).
         answer.evidence.distance = here ? 0.0 : hit->distance;
@@ -767,11 +770,10 @@ static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
 
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
                                  const CallLayout& call) {
-    auto ask    = resolve_ask(call.tokens, prefill);
-    auto answer = select_for_ask(ask, problem, weight);
-    if (answer.evidence.source != "shortlist" && answer.evidence.source != "relative") {
-        return answer;
-    }
+    auto ask          = resolve_ask(call.tokens, prefill);
+    auto answer       = select_for_ask(ask, problem, weight);
+    const auto source = answer.evidence.source;
+    if (source != "shortlist" && source != "relative" && source != "duel") { return answer; }
 
     const auto r = answer.route;
     if (workspace_free_route(r, problem, weight, call.tokens, prefill,

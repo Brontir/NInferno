@@ -521,6 +521,14 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             }
         }
         if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
+        // What a duel (--route-duel) would time for this call, the route it takes without one
+        // first.
+        auto& duel = out["duel"] = Json::array();
+        for (const auto route :
+             g::duel_menu_query(d, problem, c.tokens, query.lanes, query.prefill, query.parent_rows)
+                 .routes) {
+            duel.push_back(g::route_name(route));
+        }
         // The one reason the engine leaves this call to Evidence, "none" where it ranks it.
         out["relative_abstain"] = g::relative_abstain_name(g::relative_abstain_query(
             d, problem, c.tokens, query.lanes, query.prefill, query.parent_rows));
