@@ -92,7 +92,9 @@ FamilyCoverage other_family_coverage(Family family, const Weight& w, LinearPolic
         for (int i = 0; i < c.declared; ++i) {
             const ScheduleRefusal why = ring_refusal(i, w, policy);
             c.schedules.push_back({i, why});
-            c.compiled += ring_supports(w.qtype);
+            // Compiled out below sm_80 (as the manifest says).
+            c.compiled += ring_supports(w.qtype) &&
+                          (NINFERNO_BUILD_ARCH == 0 || NINFERNO_BUILD_ARCH >= 80);
             c.legal += why == ScheduleRefusal::None;
         }
         return c;
@@ -256,7 +258,7 @@ BuildManifest build_manifest() {
         s.compiled     = m.arch == 0 || m.arch >= 89;
         s.only_formats = {QType::FP8_E4M3FN_B128_F32};
     });
-    // generic_ring.cu: the int8 m16n8k32 and cp.async, sm_80 on; below, empty bodies.
+    // generic_ring.cu: the int8 m16n8k32 and cp.async, sm_80 on; below, no kernels.
     add(Family::RingMma, ring_schedule_count(), [&](int, ManifestSchedule& s) {
         s.compiled = m.arch == 0 || m.arch >= 80;
         for (const auto& [qtype, codec] : formats) {

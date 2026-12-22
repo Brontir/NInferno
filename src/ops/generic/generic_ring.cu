@@ -18,6 +18,16 @@
 #include <utility>
 
 namespace ninferno::ops::detail::generic {
+
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 80
+
+// No int8 m16n8k32 MMA and no cp.async on this architecture: ring_refusal admits nothing.
+void launch_ring(WeightCodec, Epilogue, const GemmArgs&, WorkspaceArena*, cudaStream_t) {
+    throw std::logic_error("generic ring: this build has no kernels of it");
+}
+
+#else
+
 namespace ring {
 
 // The call as the kernel reads it (generic_ring.cuh Args): its weight rows and its outputs. Gated
@@ -40,11 +50,11 @@ struct CallArgs : GemmArgs {
     // one after it.
     template <int NT>
     __device__ __forceinline__ void store(int r, int t, const float (&sum)[NT][4]) const {
-#pragma unroll
+#    pragma unroll
         for (int half = 0; half < (Gated ? 1 : 2); ++half) {
             const int l = Gated ? (r >> 4) * 8 + (r & 7) : r + 8 * half;
             if (l >= rows) return;
-#pragma unroll
+#    pragma unroll
             for (int i = 0; i < 2 * NT; ++i) {
                 const int token = (i >> 1) * 8 + t + (i & 1);
                 if (token >= tokens) return;
@@ -139,11 +149,11 @@ void launch_codec(Epilogue epilogue, const GemmArgs& args, const RingLaunch& l,
 void launch_any_codec(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                       const RingLaunch& l, WorkspaceArena* workspace, cudaStream_t stream) {
     switch (codec) {
-#define NINFERNO_RING_CASE(CODEC, TYPE)                                                            \
+#    define NINFERNO_RING_CASE(CODEC, TYPE)                                                        \
     case WeightCodec::CODEC:                                                                       \
         return launch_codec<TYPE>(epilogue, args, l, workspace, stream);
         NINFERNO_RING_CODECS(NINFERNO_RING_CASE)
-#undef NINFERNO_RING_CASE
+#    undef NINFERNO_RING_CASE
     default:
         break;
     }
@@ -162,5 +172,7 @@ void launch_ring(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
         if (kernel_describe_target() != nullptr) return;
     }
 }
+
+#endif
 
 } // namespace ninferno::ops::detail::generic
