@@ -142,6 +142,13 @@ q4_ksplit_mma_kernel<.*> ?
 # is that table's address. The activations, the weight and the outputs are read after the wait.
 ggml_mmq::detail::vec_kernel< ?
 
+# The int8 ring tile (generic_ring.cuh ring_kernel): before the wait a CTA copies its first stages of
+# the weight into shared memory: the planes - codes (24), high (32), scales (40) - at K (12), placed
+# by row_begin (76), rows (80), SwiGLU's up_offset (84) and the launch's shape (256, 260, 264). '?':
+# the audit does not trace those cp.async addresses through the row map. The quantized activation,
+# the parts' sums and flags (216..248), written by the launch before it, are read after the wait.
+generic::ring::ring_kernel< 12,24,32,40,76,80,84,256,260,264,?
+
 # Qwen4 hyper-connection mixer (ops/qwen4_hc/qwen4_hc.cu): the down / up projections (SIMT and
 # register-MMA) stream their weight rows before the wait - the WRef's codes (0), high bits (8),
 # scales (16), row stride (24) and block count (32) - with the row clamped by the call's row count
