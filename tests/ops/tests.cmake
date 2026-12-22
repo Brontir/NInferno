@@ -276,6 +276,26 @@ add_test(NAME ninferno_pdl_sass_audit_sabotage_test
 ninferno_label_tests(ninferno_pdl_sass_audit_sabotage_test LABELS host)
 set_tests_properties(ninferno_pdl_sass_audit_sabotage_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# The kernels that wait inside for a word another CTA or the host writes (tools/cta_waits.txt) still
+# loop over the load in the built SASS: ptxas drops the loop around a weak load, and outputs do not
+# show it while the word comes first. No GPU. The sabotage fixture carries a kernel that looks once,
+# which the audit must flag, and a twin that waits.
+add_test(NAME ninferno_wait_sass_audit_test
+  COMMAND ${Python3_EXECUTABLE} -B "${PROJECT_SOURCE_DIR}/tools/wait_sass_audit.py"
+    --build "${PROJECT_BINARY_DIR}" --source "${PROJECT_SOURCE_DIR}"
+    --cuobjdump "${NINFERNO_CUDA_BIN}/cuobjdump")
+ninferno_label_tests(ninferno_wait_sass_audit_test LABELS host slow)
+set_tests_properties(ninferno_wait_sass_audit_test PROPERTIES SKIP_RETURN_CODE 77)
+add_library(ninferno_wait_audit_sabotage OBJECT "${CMAKE_CURRENT_LIST_DIR}/wait_audit_sabotage.cu")
+ninferno_test_includes(ninferno_wait_audit_sabotage)
+add_test(NAME ninferno_wait_sass_audit_sabotage_test
+  COMMAND ${Python3_EXECUTABLE} -B "${PROJECT_SOURCE_DIR}/tools/wait_sass_audit.py"
+    --objects $<TARGET_OBJECTS:ninferno_wait_audit_sabotage>
+    --waits "${CMAKE_CURRENT_LIST_DIR}/wait_audit_sabotage_waits.txt"
+    --expect wait_audit_one_look --cuobjdump "${NINFERNO_CUDA_BIN}/cuobjdump")
+ninferno_label_tests(ninferno_wait_sass_audit_sabotage_test LABELS host)
+set_tests_properties(ninferno_wait_sass_audit_sabotage_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # The generic MoE op's plans on the substituted boards of the selector goldens (#616): host only,
 # against moe_plan_golden/<build set>/<board>.txt; --update rewrites them.
 ninferno_add_op_test(ninferno_moe_plan_golden_test LABELS host golden

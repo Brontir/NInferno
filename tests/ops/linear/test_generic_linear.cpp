@@ -6,6 +6,7 @@
 // size, start or route. W4A8 (AllowA8, int8 activations with a scale per 32 values) against the
 // same oracle under the A8 criterion, per format, entry point and compiled schedule.
 #include "ops/linear/linear_test_common.h"
+#include "ops/linear/sm_hold.h"
 
 #include "core/arena.h"
 #include "core/device.h"
@@ -33,12 +34,14 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -1462,7 +1465,10 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
 // cuts: tiles left whole, cut once, and cut into CTAs of one unit. Each cut launches the CTAs it
 // says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
 // and in two output segments, and rounds to the whole tiles' outputs or a neighbour of theirs: a
-// cut only groups one sum otherwise.
+// cut only groups one sum otherwise. With other kernels on every SM but two the CTAs run a few at a
+// time, so the end of a tile waits for one that has not started: the grid still ends, on the same
+// bytes (without such a wait a reader finds the sums there already, and the loop around its look at
+// them can be missing unseen).
 int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
                     std::int32_t k, std::int32_t t, std::uint32_t seed) {
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
@@ -1479,8 +1485,9 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
         for (auto& v : residual) v = f32_to_bf16(u(rng));
     }
-    // The outputs [rows, T] of the call whose rows go to `segments` tensors, one after another.
-    const auto run = [&](const std::vector<std::int32_t>& segments) {
+    // The outputs [rows, T] of the call whose rows go to `segments` tensors, one after another;
+    // none when it does not end while others hold the board (`crowded`).
+    const auto run = [&](const std::vector<std::int32_t>& segments, bool crowded = false) {
         Tensor tx(x.p, DType::BF16, {k, t});
         generic::Call call;
         call.x         = &tx;
@@ -1518,10 +1525,17 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         DeviceArena workspace(generic::ring_workspace_bytes(
             ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t));
         const std::uint64_t demotions = generic::route_demotion_count();
-        generic::run_route(ring, call, &workspace, nullptr);
+        bool ended                    = true;
+        {
+            std::optional<SmHold> others;
+            if (crowded) others.emplace(2);
+            generic::run_route(ring, call, &workspace, nullptr);
+            if (crowded) ended = SmHold::ends(nullptr, std::chrono::seconds(5));
+        }
         cuda_check(cudaDeviceSynchronize(), "run");
         if (generic::route_demotion_count() != demotions) throw std::runtime_error("ring demoted");
         std::vector<std::uint16_t> out(residual.size());
+        if (!ended) return std::vector<std::uint16_t>{};
         begin = 0;
         for (std::size_t s = 0; s < segments.size(); ++s) {
             const std::int32_t n = segments[s];
@@ -1557,6 +1571,11 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         const auto got = run({out_rows});
         if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
             std::cerr << label << ": two runs or two output segments give other bytes\n";
+            ++failures;
+        }
+        if (const auto crowded = run({out_rows}, true); crowded != got) {
+            std::cerr << label << (crowded.empty() ? ": stops" : ": gives other bytes")
+                      << " while other kernels hold every SM but two\n";
             ++failures;
         }
         if (ctas == 1) whole = got;

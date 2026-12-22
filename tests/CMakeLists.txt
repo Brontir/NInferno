@@ -249,6 +249,12 @@ add_test(NAME ninferno_affected_arches_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_affected_arches.py)
 set_tests_properties(ninferno_affected_arches_test PROPERTIES LABELS host)
 
+# tools/wait_sass_audit.py: which pieces of SASS wait for another CTA's word and which look once, no
+# GPU and no toolkit.
+add_test(NAME ninferno_wait_sass_audit_unit_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_wait_sass_audit.py)
+set_tests_properties(ninferno_wait_sass_audit_unit_test PROPERTIES LABELS host)
+
 # tools/route_table_retime.py: one route over a re-timed range, untimed table routes kept (#1073),
 # no GPU.
 add_test(NAME ninferno_route_table_retime_test

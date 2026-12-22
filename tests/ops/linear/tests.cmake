@@ -110,6 +110,7 @@ set_tests_properties(ninferno_route_table_moe_pick_precedence_test PROPERTIES LA
 # against an FP64 reference GEMM, plus the token invariance of the prefill-admissible routes.
 ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_generic_linear.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/sm_hold.cu"
   LIBRARIES ninferno_linear_test_support)
 
 # A generic launch's overlap with its neighbours (#309): join, release and prefetch with the

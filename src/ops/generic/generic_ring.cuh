@@ -24,9 +24,8 @@
 // A tile cut by the end of a CTA's share is finished by the CTA it began in; the others leave their
 // sums in the workspace. A word of them is its own signal: the quantizer sets the parts to
 // kMissing, a NaN no sum is left as, and the reader takes a word once it holds anything else. The
-// reader adds them in K order, so the bytes do not depend on which came first. It waits at the end
-// of its share only, and only for CTAs that wait for none before they leave their sums: with CTAs
-// dispatched in order the grid ends wherever two of them fit the device.
+// reader adds them in K order, so the bytes do not depend on which came first (ring_kernel: what
+// the wait counts on).
 //
 // Launch order. The quantizer waits for the kernel that wrote x, then lets the tile start: the tile
 // copies its first weights before it waits for the quantizer. It lets the next kernel start when
@@ -229,6 +228,14 @@ struct TileMemory {
 // The tile RingTile{Columns, Rows, Superblocks} of codec C. A lane holds, for the eight columns of
 // each n, the sums of its half's rows 16 warp + q (0, 1) and that + 8 (2, 3) for tokens 8n + 2c
 // (0, 2) and 8n + 2c + 1.
+//
+// A CTA waits at the end of its share, for the later CTAs its last tile goes on in. They leave
+// their sums before they wait themselves, and those that lie inside the tile wait for none, so at
+// most one CTA of a grid waits for one that has not started: two places on the device are enough
+// for the grid to end, whatever else runs. This counts on CTAs starting in the order of their
+// index, which CUDA does not promise, and on nothing past it; ring grids of other priorities
+// started meanwhile take a place more each. check_ring_cuts (test_generic_linear.cpp) runs every
+// cut with all SMs but two held by other kernels: a board that starts CTAs otherwise stops there.
 template <class C, int Columns, int Rows, int Superblocks, class Args>
 __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Activation x,
                                                                       RingGrid grid) {

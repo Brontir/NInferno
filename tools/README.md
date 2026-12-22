@@ -35,7 +35,7 @@ python3 -m tools.smoke.serve_contract --base-url http://127.0.0.1:8080 --model q
 | Store the plan facts of every bench recipe for the offline plan test | `python3 tools/plan/bench_models.py --serve BUILD/apps/ninferno-serve [--all] [--check]` |
 | Maintain the drafter registry and speculation corpus | [`spec/`](#maintainer-tools) |
 | Generate or check documentation | [`docs/`](#maintainer-tools) |
-| Audit the source tree | [`audit/`, `check_file_modes.sh`, `specializations.sh`, `pdl_sass_audit.py`](#maintainer-tools) |
+| Audit the source tree | [`audit/`, `check_file_modes.sh`, `specializations.sh`, `pdl_sass_audit.py`, `wait_sass_audit.py`](#maintainer-tools) |
 | Build and publish a release (archives, installer, WSL root file system, update manifest) | `release/`: `package.sh`, `install.sh`, `ninferno-update`, `ninferno-start`, `pdfium.sh`, `ffmpeg.sh` (with `ffmpeg_check.py`), `manifest.py`, `recommend.py`, `windows/` (`build.sh`, `package-native.ps1`, `make_rootfs.sh`), `server/` ([README](release/server/README.md)) |
 | Talk to a running server from Python | `ninferno_serve/` (public-protocol clients), `streaming_http/` (timestamped HTTP and SSE) |
 | Regenerate the dense RoPE test fixture from transformers | `convert/dense_rope_fixture.py <fixture.json> <name> <config.json>` |
@@ -184,3 +184,4 @@ nvcc -O3 -std=c++17 -arch=native tools/hbm_bandwidth_probe.cu -o build/hbm_bandw
 | `check_file_modes.sh` | Fails when a tracked non-script file is committed executable (exit 77 outside a git checkout). |
 | `specializations.sh [axis]` | Lists `NINFERNO-SPECIAL(axis:value)` tags (chip, arch, mem, model, format, workaround) with file, line and reason. |
 | `pdl_sass_audit.py --build BUILD --source SOURCE [--allow FILE] [--list]` | SASS audit of programmatic dependent launch: global loads a consumer kernel issues before its wait. `--objects OBJ... --allow FILE` audits given objects. |
+| `wait_sass_audit.py --build BUILD --source SOURCE [--list]` | SASS audit of the kernels that wait inside (`cta_waits.txt`): the load of the word another CTA or the host writes still stands in a loop. `--objects OBJ... --waits FILE` audits given objects. |
