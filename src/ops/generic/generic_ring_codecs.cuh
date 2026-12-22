@@ -3,7 +3,7 @@
 // The weight codecs of the int8 ring tile (generic_ring.cuh), and the lane geometry they share.
 //
 // A codec copies the raw blocks of one 256-value stage into shared memory (AsyncCopies) and decodes
-// them after ldmatrix, in registers: nothing decoded is written back. It reads of the launch's
+// them after their load, in registers: nothing decoded is written back. It reads of the launch's
 // arguments `a` only a.codes, a.high, a.scales, a.k and a.row(r), the weight row behind row r of
 // the grid of tiles: neighbouring grid rows need not be neighbours in the weight (SwiGLU
 // interleaves its gate and up rows in eights, and the rows past the last repeat it).
@@ -20,8 +20,7 @@
 //             .. 8c + 7 (a grid index is eight values). The quantizer lays the activation out
 //             alike;
 //   kTable    bytes of the codec's tables, a multiple of 128 at the start of the CTA's shared
-//   memory,
-//             and tables(tid, threads), a thread's part of filling them (NoTable: none);
+//             memory, and tables(tid, threads), a thread's part of filling them (NoTable: none);
 //   stage     the copies one thread of the half issues for a stage, through `copies`;
 //   St, begin the lane's scales and what else it keeps for a stage;
 //   pair      blocks pair j of the lane's two rows as int8 MMA operands, with their scales.
@@ -29,6 +28,15 @@
 // Every load of shared memory is a plain dereference and every MMA an asm without volatile, so the
 // compiler schedules them over each other; a local array is never indexed by a variable (it would
 // go to the stack and cost a quarter of the speed).
+//
+// What a decode costs (SM cycles a warp instruction, the same on Ampere, Ada and Blackwell): a load
+// of shared memory 2.4 whatever its width, of a table of 256 words and more 3.5, an ldmatrix of
+// four chunks 4.5, integer and FP arithmetic 0.33, a byte permute or an int to float 0.6, the int8
+// MMA 4.8. So a decode pays for its loads, and a table that saves arithmetic loses. Every weight
+// byte comes by a 16-byte copy past L1: one 8-byte copy through L1 in each row of IQ3_S cost 2 to
+// 6 % of the kernel's time at 8 tokens and up to 21 % at 32.
+
+#include "ops/generic/ggml_iq_tables.cuh"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -60,10 +68,7 @@ struct AsyncCopies {
                      "l"(from));
     }
 
-    __device__ __forceinline__ void copy8(unsigned to, const void* from) {
-        asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(shared_address(to)),
-                     "l"(from));
-    }
+    // A word that lies apart from its row's chunks.
     __device__ __forceinline__ void copy4(unsigned to, const void* from) {
         asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(shared_address(to)),
                      "l"(from));
@@ -99,6 +104,12 @@ __device__ __forceinline__ unsigned bf16_pair(float lo, float hi) {
 
 __device__ __forceinline__ unsigned byte_of(unsigned word, int i) {
     return (word >> (8 * i)) & 255U;
+}
+
+// The FP16 d of a block where the scale plane holds two bytes a block: out of the aligned word a
+// stage copies of it.
+__device__ __forceinline__ float block_d(unsigned word, int block) {
+    return half_value(((block & 1) != 0 ? word >> 16 : word) & 0xffffU);
 }
 
 // A lane's place in its half of the CTA (two threads a tile row): `tid` the thread there, q its row
@@ -276,11 +287,10 @@ struct Q6K : NoTable {
                                                  int rows, const Lane& l, St& x) {
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            const int r      = l.warp * 16 + l.q + 8 * i;
-            const unsigned d = shared_load<unsigned>(at + rows * 208 + r * 4);
-            const int block  = a.row(row0 + r) * (a.k / 256) + s;
-            x.scale[i]       = shared_load<uint4>(at + rows * 192 + r * 16);
-            x.d[i]           = half_value(((block & 1) != 0 ? d >> 16 : d) & 0xffffU);
+            const int r     = l.warp * 16 + l.q + 8 * i;
+            const int block = a.row(row0 + r) * (a.k / 256) + s;
+            x.scale[i]      = shared_load<uint4>(at + rows * 192 + r * 16);
+            x.d[i]          = block_d(shared_load<unsigned>(at + rows * 208 + r * 4), block);
         }
     }
 
@@ -392,6 +402,196 @@ struct Iq4Xs : NoTable {
                 const int scale = static_cast<int>(((x.low[i] >> (4 * b)) & 15U) |
                                                    (((x.d_high[i] >> (16 + 2 * b)) & 3U) << 4));
                 scales[g][0][i] = x.d[i] * static_cast<float>(scale - 32);
+            }
+        }
+    }
+};
+
+// The signs of four values of an i-quant, a bit a value: the four low bits of `signs` as the low
+// bits of four bytes.
+__device__ __forceinline__ unsigned sign_bytes(unsigned signs) {
+    return ((signs & 0xfU) * 0x00204081U) & 0x01010101U;
+}
+
+// Four magnitudes, bytes of 1 .. 127, with those signs as int8: -x is ~x + 1, and a byte that is
+// not zero carries nothing into the next.
+__device__ __forceinline__ unsigned with_signs(unsigned magnitudes, unsigned signs) {
+    const unsigned minus = sign_bytes(signs);
+    return (magnitudes ^ (minus * 0xffU)) + minus;
+}
+
+// The same of odd magnitudes: -x is x ^ 0xfe.
+__device__ __forceinline__ unsigned odd_with_signs(unsigned magnitudes, unsigned signs) {
+    return magnitudes ^ (sign_bytes(signs) * 0xfeU);
+}
+
+// IQ3_XXS: a superblock's 64 indices into ggml's iq3xxs_grid, four magnitudes each (codes), a word
+// a 32-value block of four 7-bit indices into ggml's ksigns, the signs of eight values each, under
+// the block's 4-bit ls (high), and an FP16 d (scales, two bytes a block). A value is
+// d (2 ls + 1) / 4 times its magnitude with its sign. The tables: the grid, then ksigns (the
+// eighth sign makes the count of minus signs even).
+struct Iq3Xxs {
+    static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
+    static constexpr bool kMin    = false;
+    static constexpr int kRow     = 64 + 32 + 4;
+    static constexpr int kSignsAt = 4 * 256, kTable = kSignsAt + 128;
+
+    // Rows q (0) and q + 8 (1): where the lane's two indices of block 0 and the row's sign words
+    // lie, and d / 4.
+    struct St {
+        unsigned index[2], signs[2];
+        float d[2];
+    };
+
+    __device__ __forceinline__ static void tables(int tid, int threads) {
+        for (int i = tid; i < 256; i += threads) {
+            *reinterpret_cast<std::uint32_t*>(ring_smem + 4 * i) = ggml_iq::kIq3xxsGrid[i];
+        }
+        for (int i = tid; i < 128; i += threads) {
+            ring_smem[kSignsAt + i] = static_cast<std::uint8_t>(i | ((__popc(i) & 1) << 7));
+        }
+    }
+
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        const auto blocks = static_cast<std::size_t>(a.k / 256);
+        stage_plane<4>(copies, a, a.codes + static_cast<std::size_t>(s) * 64, blocks * 64, row0, to,
+                       tid, rows);
+        stage_plane<2>(copies, a, a.high + static_cast<std::size_t>(s) * 32, blocks * 32, row0,
+                       to + rows * 64, tid, rows);
+        if (tid < rows) {
+            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            copies.copy4(to + rows * 96 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
+        }
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int s, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int r     = l.warp * 16 + l.q + 8 * i;
+            const int block = a.row(row0 + r) * (a.k / 256) + s;
+            x.index[i]      = at + chunk_at<4>(r, 0) + 2 * l.c;
+            x.signs[i]      = at + rows * 64 + chunk_at<2>(r, 0);
+            x.d[i]          = block_d(shared_load<unsigned>(at + rows * 96 + r * 4), block) * 0.25F;
+        }
+    }
+
+    // Block 2j + g is chunk j of the indices, eight bytes of it, and word 2 (j % 2) + g of chunk
+    // j / 2 of the sign words: the lane's eight values are indices 2c and 2c + 1 and the signs of
+    // bits 7c .. 7c + 6.
+    __device__ __forceinline__ static void pair(unsigned /*at*/, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                float (&scales)[2][2][2]) {
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const unsigned index = shared_load<std::uint16_t>((x.index[i] ^ (j << 4)) + 8 * g);
+                const unsigned word =
+                    shared_load<unsigned>((x.signs[i] ^ ((j >> 1) << 4)) + 8 * (j & 1) + 4 * g);
+                const unsigned signs =
+                    shared_load<std::uint8_t>(kSignsAt + ((word >> (7 * l.c)) & 127U));
+                codes[g][i] = with_signs(shared_load<unsigned>((index << 2) & 0x3fcU), signs);
+                codes[g][2 + i] =
+                    with_signs(shared_load<unsigned>((index >> 6) & 0x3fcU), signs >> 4);
+                scales[g][0][i] = fmaf(static_cast<float>(word >> 28), x.d[i] + x.d[i], x.d[i]);
+            }
+        }
+    }
+};
+
+// IQ3_S: a superblock's 104 bytes (codes: the low bytes of its 64 indices into ggml's iq3s_grid,
+// four odd magnitudes each, eight bytes of the indices' ninth bits, 32 bytes of signs, a bit a
+// value), its eight 4-bit ls (high) and an FP16 d (scales, two bytes a block). A value is
+// d (2 ls + 1) times its magnitude with its sign. The table is the grid.
+//
+// A superblock begins 8 (block % 2) bytes past a 16-byte boundary of its plane. A stage copies the
+// seven chunks from that boundary, so the eight bytes beside the block come with it: a
+// neighbour's, or past the last block the padding before the next plane (a weight's planes begin
+// on 256 bytes, weight_view.cpp). A row's seven chunks lie in a row, 28 words apart: the eight
+// rows of a warp's loads fall in eight bank groups without a swizzle.
+struct Iq3S {
+    static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
+    static constexpr bool kMin  = false;
+    static constexpr int kRow   = 7 * 16 + 8;
+    static constexpr int kTable = 4 * 512;
+
+    // Rows q (0) and q + 8 (1): the row's block in shared memory plus the lane's column, the ninth
+    // bits of the lane's two indices (bits 0 and 1 of a byte a block, four blocks a word), the ls
+    // and d.
+    struct St {
+        unsigned at[2], ninth[2][2], ls[2];
+        float d[2];
+    };
+
+    __device__ __forceinline__ static void tables(int tid, int threads) {
+        for (int i = tid; i < 512; i += threads) {
+            *reinterpret_cast<std::uint32_t*>(ring_smem + 4 * i) = ggml_iq::kIq3sGrid[i];
+        }
+    }
+
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        const auto blocks = static_cast<std::size_t>(a.k / 256);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int copy = i * 2 * rows + tid, r = copy / 7;
+            if (copy < 7 * rows) {
+                const std::size_t b = static_cast<std::size_t>(a.row(row0 + r)) * blocks + s;
+                copies.copy16(to + copy * 16,
+                              a.codes + ((b * 104) & ~std::size_t{15}) + (copy - 7 * r) * 16);
+            }
+        }
+        if (tid < rows) {
+            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            copies.copy4(to + rows * 112 + tid * 8, a.high + b * 4);
+            copies.copy4(to + rows * 112 + tid * 8 + 4, a.scales + ((b * 2) & ~std::size_t{3}));
+        }
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int s, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int r          = l.warp * 16 + l.q + 8 * i;
+            const int block      = a.row(row0 + r) * (a.k / 256) + s;
+            const unsigned codes = at + r * 112 + 8 * (block & 1);
+            const uint2 ninth    = shared_load<uint2>(codes + 64);
+            const uint2 scale    = shared_load<uint2>(at + rows * 112 + r * 8);
+            x.at[i]              = codes + l.c;
+            x.ninth[i][0]        = ninth.x >> (2 * l.c);
+            x.ninth[i][1]        = ninth.y >> (2 * l.c);
+            x.ls[i]              = scale.x;
+            x.d[i]               = block_d(scale.y, block);
+        }
+    }
+
+    // Block b = 2j + g: the lane's eight values are indices 8b + 2c and 8b + 2c + 1, with bits 2c
+    // and 2c + 1 of ninth byte b, and sign byte 4b + c.
+    __device__ __forceinline__ static void pair(unsigned /*at*/, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                float (&scales)[2][2][2]) {
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const int b          = 2 * j + g;
+                const unsigned index = shared_load<std::uint16_t>(x.at[i] + l.c + 8 * b);
+                const unsigned signs = shared_load<std::uint8_t>(x.at[i] + 72 + 4 * b);
+                const unsigned ninth = (j < 2 ? x.ninth[i][0] : x.ninth[i][1]) >> (8 * (b & 3));
+                codes[g][i]          = odd_with_signs(
+                    shared_load<unsigned>(((index << 2) & 0x3fcU) | ((ninth << 10) & 0x400U)),
+                    signs);
+                codes[g][2 + i] = odd_with_signs(
+                    shared_load<unsigned>(((index >> 6) & 0x3fcU) | ((ninth << 9) & 0x400U)),
+                    signs >> 4);
+                scales[g][0][i] =
+                    fmaf(static_cast<float>((x.ls[i] >> (4 * b)) & 15U), x.d[i] + x.d[i], x.d[i]);
             }
         }
     }

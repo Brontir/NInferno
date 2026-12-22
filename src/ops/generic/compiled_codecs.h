@@ -205,7 +205,13 @@
 // generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's. ROW_BYTES, MINS and
 // TABLE_BYTES are what the codec keeps in shared memory (RingCodec): the host counts the launch's
 // CTAs from it.
-#define NINFERNO_RING_CODECS(X) X(GgmlQ4K, ring::Q45K<4>, 144, true, 0)
+#define NINFERNO_RING_CODECS(X)                                                                    \
+    X(GgmlQ4K, ring::Q45K<4>, 144, true, 0)                                                        \
+    X(GgmlQ5K, ring::Q45K<5>, 176, true, 0)                                                        \
+    X(GgmlQ6K, ring::Q6K, 212, false, 0)                                                           \
+    X(GgmlIq4Xs, ring::Iq4Xs, 136, false, 0)                                                       \
+    X(GgmlIq3Xxs, ring::Iq3Xxs, 100, false, 1152)                                                  \
+    X(GgmlIq3S, ring::Iq3S, 120, false, 2048)
 
 namespace ninferno::ops::detail::generic {
 
