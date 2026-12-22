@@ -122,6 +122,8 @@ std::vector<std::size_t> Duel::turn() const {
         return samples_[r].size() < turns || median_us(r) > best * (1 + kDrop);
     });
     if (turns >= kTurns || in.size() < 2) in.clear();
+    // Every other turn runs the other way: a drift of the clocks falls on all alike.
+    if (turns % 2 == 1) std::ranges::reverse(in);
     return in;
 }
 

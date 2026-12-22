@@ -49,7 +49,7 @@ void check_duel() {
     Duel noisy(2);
     check(noisy.turn() == Routes{0, 1}, "the first turn times every route");
     noisy.add(0, 100), noisy.add(1, 104);
-    check(noisy.turn() == Routes{0, 1}, "a route 4 % behind stays in");
+    check(noisy.turn() == Routes{1, 0}, "a route 4 % behind stays in, and the turn runs back");
     noisy.add(0, 101), noisy.add(1, 90);
     noisy.add(0, 180), noisy.add(1, 91);
     check(noisy.turn().empty() && noisy.median_us(0) == 101 && noisy.median_us(1) == 91 &&
@@ -59,7 +59,7 @@ void check_duel() {
     // The first sample of route 1 was an outlier on the fast side: route 0 was dropped on it.
     Duel dropped(3);
     dropped.add(0, 100), dropped.add(1, 80), dropped.add(2, 82);
-    check(dropped.turn() == Routes{1, 2}, "the call's own route can be dropped");
+    check(dropped.turn() == Routes{2, 1}, "the call's own route can be dropped");
     dropped.add(1, 99), dropped.add(2, 82), dropped.add(1, 99), dropped.add(2, 82);
     check(dropped.winner() == 2, "a route that was dropped does not win");
 }
