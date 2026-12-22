@@ -48,8 +48,21 @@ struct CallArgs : GemmArgs {
 
     // A lane's outputs: sum[n] holds grid rows r (0, 1) and r + 8 (2, 3) at tokens 8n + t and the
     // one after it.
+    //
+    // A call of one output segment without an epilogue flag has a path of its own: a CTA has
+    // nothing else to issue at its last tile's end, so a small call sees every instruction here
+    // (RTX 5090, Q4_K 3840x4096 at 8 tokens: 9.44 us by the general path, 9.18 by this).
     template <int NT>
     __device__ __forceinline__ void store(int r, int t, const float (&sum)[NT][4]) const {
+        if (segments == 1 && relu2 == 0 && gelu_gate == 0) {
+            store_rows<true>(r, t, sum);
+        } else {
+            store_rows<false>(r, t, sum);
+        }
+    }
+
+    template <bool Plain, int NT>
+    __device__ __forceinline__ void store_rows(int r, int t, const float (&sum)[NT][4]) const {
 #    pragma unroll
         for (int half = 0; half < (Gated ? 1 : 2); ++half) {
             const int l = Gated ? (r >> 4) * 8 + (r & 7) : r + 8 * half;
@@ -58,16 +71,31 @@ struct CallArgs : GemmArgs {
             for (int i = 0; i < 2 * NT; ++i) {
                 const int token = (i >> 1) * 8 + t + (i & 1);
                 if (token >= tokens) break;
-                const float value = sum[i >> 1][2 * half + (i & 1)];
-                if constexpr (Gated) {
-                    store_output<Epilogue::SwiGlu>(
-                        *this, l, token, generic_gate(*this, value) * sum[i >> 1][2 + (i & 1)]);
-                } else if (add_residual != 0) {
-                    store_output<Epilogue::AddResidual>(*this, l, token, value);
-                } else {
-                    store_output<Epilogue::Store>(*this, l, token, value);
-                }
+                // The up factor of a gated row, else unused.
+                store_value<Plain>(l, token, sum[i >> 1][2 * half + (i & 1)],
+                                   sum[i >> 1][2 + (i & 1)]);
             }
+        }
+    }
+
+    // The general path's operations in its order (store_output), so the same bytes.
+    template <bool Plain>
+    __device__ __forceinline__ void store_value(int l, int token, float value, float up) const {
+        if constexpr (Plain) {
+            auto* p =
+                static_cast<__nv_bfloat16*>(out[0]) + static_cast<std::int64_t>(token) * ld[0] + l;
+            if constexpr (Gated) {
+                value = generic_silu(value) * up;
+            } else if (add_residual != 0) {
+                value = __fadd_rn(value, __bfloat162float(*p));
+            }
+            *p = __float2bfloat16_rn(value);
+        } else if constexpr (Gated) {
+            store_output<Epilogue::SwiGlu>(*this, l, token, generic_gate(*this, value) * up);
+        } else if (add_residual != 0) {
+            store_output<Epilogue::AddResidual>(*this, l, token, value);
+        } else {
+            store_output<Epilogue::Store>(*this, l, token, value);
         }
     }
 };
