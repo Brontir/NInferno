@@ -34,8 +34,12 @@ constexpr std::size_t kTurns = 3;
 // What a winner has to gain on the route the call takes without a duel. Two timings of one
 // kernel differ by less; a smaller gain is not worth other bytes.
 constexpr double kLead = 0.01;
-// The share of a call's time a duel gains falls by this rate over the gap of the first two scores.
+// The share of a call's time a duel saves: this much where the ranking's first two scores are
+// equal, and less by this rate over their gap.
+constexpr double kGain     = 0.037;
 constexpr double kGainRate = 0.8;
+// Calls whose duels would save less than this share of the rounds together keep their routes.
+constexpr double kWorth = 0.0025;
 
 constexpr std::string_view kSchema = "ninferno-route-duel/1";
 constexpr const char* kSection     = "duels";
@@ -146,15 +150,20 @@ std::size_t Duel::winner() const {
     return median_us(best) <= median_us(0) * (1 - kLead) ? best : 0;
 }
 
-std::vector<std::size_t> duel_order(std::span<const DuelBid> bids) {
+std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us) {
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
-    const auto worth = [&](std::size_t i) {
-        const auto& b = bids[i];
-        return b.round_us * std::exp(-kGainRate * b.gap) / std::max(b.timing_us, 1.0);
+    const auto saved = [&](std::size_t i) {
+        return bids[i].round_us * kGain * std::exp(-kGainRate * bids[i].gap);
     };
+    const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };
     std::ranges::stable_sort(order,
-                             [&](std::size_t a, std::size_t b) { return worth(a) > worth(b); });
+                             [&](std::size_t a, std::size_t b) { return rate(a) > rate(b); });
+    double left = 0;
+    while (!order.empty() && left + saved(order.back()) < kWorth * rounds_us) {
+        left += saved(order.back());
+        order.pop_back();
+    }
     return order;
 }
 

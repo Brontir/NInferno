@@ -66,8 +66,10 @@ struct DuelBid {
     float gap        = 0; // DuelMenu::gap
 };
 
-// The order the budget is spent in: the most time expected back for a microsecond of timing first.
-[[nodiscard]] std::vector<std::size_t> duel_order(std::span<const DuelBid> bids);
+// The calls worth a duel, in the order the budget is spent in: the most time expected back for a
+// microsecond of timing first, until all that are left would save next to nothing of the rounds,
+// whose dense calls take `rounds_us` together.
+[[nodiscard]] std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us);
 
 // What a duel left of one call at one width.
 struct DuelResult {

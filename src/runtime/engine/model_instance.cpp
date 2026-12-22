@@ -664,7 +664,7 @@ std::string route_duel_text(const ops::detail::generic::DuelReport& r) {
     char text[200];
     std::snprintf(text, sizeof(text),
                   "route duel: %d calls timed in %.1f s, %d of them took another route; %d known "
-                  "from an earlier start, %d left out by the budget",
+                  "from an earlier start, %d not worth timing",
                   r.held, r.seconds, r.changed, r.known, r.left);
     return r.failed == 0
                ? std::string(text)

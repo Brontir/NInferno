@@ -69,8 +69,11 @@ void check_order() {
                           DuelBid{.round_us = 900, .timing_us = 300, .gap = 0},
                           DuelBid{.round_us = 900, .timing_us = 300, .gap = 3},
                           DuelBid{.round_us = 100, .timing_us = 100, .gap = 0}};
-    check(duel_order(bids) == Routes{1, 0, 3, 2},
+    check(duel_order(bids, 1000) == Routes{1, 0, 3, 2},
           "time back for a microsecond of timing first, close scores before clear ones");
+    // The last two would save 3.7 us and 3.0 us together: too little of rounds of 2700 us.
+    check(duel_order(bids, 2700) == Routes{1, 0}, "what saves next to nothing is not timed");
+    check(duel_order({}, 0).empty(), "no call, no duel");
 }
 
 void check_width() {

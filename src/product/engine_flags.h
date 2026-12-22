@@ -32,7 +32,8 @@ namespace ninferno::product {
 // The lab tuners' flags (--dense-tune, --moe-tune and their cache, --tune-cache): they time
 // kernels on the machine and store choices per machine, so only the maintainer tools take them
 // (kTunerHosts); ninferno and ninferno-serve refuse them
-// (docs/maintainer/deterministic-decisions.md: no timing at startup).
+// (docs/maintainer/deterministic-decisions.md: no timing at startup). --route-duel, off by default,
+// is the one they take.
 [[nodiscard]] inline bool is_tuner_flag(std::string_view arg) noexcept {
     return arg == "--dense-tune" || arg == "--moe-tune" || arg == "--tune-cache";
 }

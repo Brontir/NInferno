@@ -42,16 +42,16 @@ void record_dense_call(const Problem& problem, const Call& call, cudaStream_t st
 struct DuelReport {
     int held    = 0;   // duels this start timed
     int changed = 0;   // of them won by another route than the one the call took
-    int left    = 0;   // calls the budget did not reach: they keep their route in later starts
+    int left    = 0;   // calls not worth one, or past the budget: they keep their route later too
     int known   = 0;   // calls an earlier start settled
     int failed  = 0;   // duels that threw: their calls keep their route too
     std::string error; // what the first of them threw
     double seconds = 0;
 };
 
-// Holds the duels of `calls` on the current device for about `budget_seconds`, those expected to
-// save the most of a round first, and keeps and writes the results. The calling thread's route
-// policy, device and `stream` are the engine's; nothing else may use the device meanwhile.
+// Holds the duels of `calls` that are worth one (duel_order) on the current device, for
+// `budget_seconds` at most, and keeps and writes the results. The calling thread's route policy,
+// device and `stream` are the engine's; nothing else may use the device meanwhile.
 DuelReport hold_duels(std::span<const RecordedCall> calls, double budget_seconds,
                       cudaStream_t stream);
 

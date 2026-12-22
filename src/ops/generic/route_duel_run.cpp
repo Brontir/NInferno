@@ -77,20 +77,25 @@ std::vector<Group> groups_of(std::span<const RecordedCall> calls) {
     return out;
 }
 
-// What a duel is worth to the budget and what it takes of it. Reading the weight bounds the time
-// of any route from below, and that is all the order of the budget needs.
+// Reading the weight bounds the time of any route from below, and that is all the choice of the
+// duels needs of it.
+double call_us(const Problem& p, const DeviceClass& device) {
+    return static_cast<double>(described_weight_bytes(p.qtype, p.epilogue, p.n, p.k)) * 1e-3 /
+               std::max(device.dram_gbps(), 1.0) +
+           2;
+}
+
+// What a duel is worth to the budget and what it takes of it.
 DuelBid bid_of(const Group& g, const DeviceClass& device) {
     // What a route costs beside its launches: its kernel's first load, its graph (RTX 3060, 3090).
     constexpr double kRouteUs = 1000;
-    const auto read_us        = [&](std::uint64_t bytes) {
-        return static_cast<double>(bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0);
-    };
-    const auto& p         = g.call->problem;
-    const double call_us  = read_us(described_weight_bytes(p.qtype, p.epilogue, p.n, p.k)) + 2;
-    const double launches = 2.0 * kLayers; // one turn of every route and two of about half
-    return {.round_us  = g.launches * call_us,
-            .timing_us = static_cast<double>(g.menu.routes.size()) *
-                         (launches * (call_us + read_us(device.l2_bytes) + 10) + kRouteUs),
+    constexpr double launches = 2.0 * kLayers; // one turn of every route and two of about half
+    const double us           = call_us(g.call->problem, device);
+    const double evict_us =
+        static_cast<double>(device.l2_bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0) + 10;
+    return {.round_us = g.launches * us,
+            .timing_us =
+                static_cast<double>(g.menu.routes.size()) * (launches * (us + evict_us) + kRouteUs),
             .gap = g.menu.gap};
 }
 
@@ -166,7 +171,9 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, double budget_seconds
     DuelReport report;
     std::vector<Group> groups;
     std::vector<DuelBid> bids;
+    double rounds_us = 0;
     for (Group& g : groups_of(calls)) {
+        rounds_us += g.launches * call_us(g.call->problem, device_class());
         if (duel_result(g.call->problem, g.width)) {
             ++report.known;
             continue;
@@ -180,22 +187,22 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, double budget_seconds
     if (groups.empty()) return report;
 
     RoundTimer timer(stream);
-    for (const std::size_t i : duel_order(bids)) {
+    std::vector<DuelResult> results(groups.size()); // of a call without a duel: no route
+    for (const std::size_t i : duel_order(bids, rounds_us)) {
+        if (seconds() >= budget_seconds) break;
         const Group& g = groups[i];
-        DuelResult result;
-        if (seconds() >= budget_seconds) {
-            ++report.left;
-        } else {
-            try {
-                result = hold(g, timer);
-                ++report.held;
-                const Route without = g.menu.routes.front();
-                if (!(result.route.value_or(without) == without)) ++report.changed;
-            } catch (const std::exception& error) {
-                if (report.failed++ == 0) report.error = error.what();
-            }
+        try {
+            results[i] = hold(g, timer);
+            ++report.held;
+            const Route without = g.menu.routes.front();
+            if (!(results[i].route.value_or(without) == without)) ++report.changed;
+        } catch (const std::exception& error) {
+            if (report.failed++ == 0) report.error = error.what();
         }
-        keep_duel_result(g.call->problem, g.width, std::move(result));
+    }
+    report.left = static_cast<int>(groups.size()) - report.held - report.failed;
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        keep_duel_result(groups[i].call->problem, groups[i].width, std::move(results[i]));
     }
     save_duel_results();
     report.seconds = seconds();
