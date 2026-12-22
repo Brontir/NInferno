@@ -290,14 +290,15 @@ int main() {
         const auto host = quantized_weight::make_patterned_weight(QType::GGML_Q4_K, n, k, 7U, {});
         const Weight w  = host.device_weight(payload);
         const generic::Route ring{generic::Family::RingMma, generic::kRingPair};
-        const generic::CallLayout fits{.x_aligned16    = true,
-                                       .ldx            = k,
-                                       .tokens         = 16,
-                                       .rows           = n,
-                                       .segments       = 1,
-                                       .epilogue       = generic::Epilogue::Store,
-                                       .workspace_free = generic::executed_workspace_bytes(
-                                           ring, false, qtype, k, n, generic::Epilogue::Store, 16)};
+        const generic::CallLayout fits{
+            .x_aligned16    = true,
+            .ldx            = k,
+            .tokens         = 16,
+            .rows           = n,
+            .segments       = 1,
+            .epilogue       = generic::Epilogue::Store,
+            .workspace_free = generic::executed_workspace_bytes(ring, false, w.qtype, k, n,
+                                                                generic::Epilogue::Store, 16)};
         const auto kept = generic::resolve_route(ring, w, fits);
         check(kept.executed == ring && kept.reason == generic::Demotion::None,
               "ring: a call with its planes runs");

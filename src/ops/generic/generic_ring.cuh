@@ -29,8 +29,10 @@
 // dispatched in order the grid ends wherever two of them fit the device.
 //
 // Launch order. The quantizer waits for the kernel that wrote x, then lets the tile start: the tile
-// copies its first weights before it waits for the quantizer. It lets the next kernel start when
-// its last unit is multiplied, which like every dependent waits for it before it reads or writes.
+// copies its first weights before it waits for the quantizer. Past that wait it lets the next
+// kernel start, whose launch then runs under this one's work. The next one gets on the device only
+// once every CTA here has said so, so it takes no place a CTA of the grid still needs; and like
+// every dependent it waits for the tile to end before it touches what the tile reads or writes.
 //
 // Standalone but for CUDA's headers: the launch (generic_ring.cu) and the lab harness instantiate
 // the same templates. `Args` is the call: the codec's a.codes, a.high, a.scales, a.k and a.row(r),
@@ -316,6 +318,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     // The weight does not depend on the quantizer: the first unit's loads while that still runs.
     load_weight(tile, step, 0);
     wait_for_producer();
+    release_dependents();
     load_activation(step, 0);
     copies.commit();
 
@@ -336,7 +339,6 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
             load_activation(next_step, slot ^ 1);
         }
         copies.commit();
-        if (unit == end) release_dependents();
         if (closing >= 0) {
             close(closing);
             closing = -1;

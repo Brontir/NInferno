@@ -435,9 +435,9 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     }
     if (route != nullptr && route->family == generic::Family::RingMma) {
         const auto epilogue = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
-        capacity =
-            std::max(capacity, generic::ring_workspace_bytes(route->schedule, generic::codec_of(w),
-                                                             k, out_rows, epilogue, t));
+        capacity            = std::max(capacity, generic::ring_workspace_bytes(route->schedule,
+                                                                               generic::codec_of(weight), k,
+                                                                               out_rows, epilogue, t));
     }
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
 
