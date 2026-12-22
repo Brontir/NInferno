@@ -5,8 +5,8 @@
     python3 tools/bench/route_race.py --fit-races --round --samples 3 --input calls.jsonl ...
 
 A race row (tools/bench/data/relative/README.md) becomes its query with a shortlist: the eight
-routes the earlier race timed fastest, and the fastest of every other family that took at most
-three times as long as the race's first. A route further back keeps the label it has.
+routes the earlier race timed fastest, and the fastest of every other family it holds. A route
+further back keeps the label it has.
 """
 import argparse
 import gzip
@@ -15,7 +15,6 @@ from pathlib import Path
 import sys
 
 FIRST = 8
-WITHIN = 3.
 
 
 def front(times):
@@ -24,7 +23,7 @@ def front(times):
     held = {name.split('.')[0] for name in routes}
     for name in order[FIRST:]:
         family = name.split('.')[0]
-        if family not in held and times[name] <= WITHIN * times[order[0]]:
+        if family not in held:
             routes.append(name)
             held.add(family)
     return routes

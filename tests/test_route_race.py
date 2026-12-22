@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools' / 'bench'))
+import race_front
 import route_race as race
 import check_relative_selector as replay
 
@@ -36,7 +37,7 @@ class RaceTest(unittest.TestCase):
         self.queries.write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
         args = dict(input=self.queries, output=self.out, tuner='lab', launch='graph', samples=7,
                     k=6, analyzer=None, relative=False, serve=False, plan_only=False, stable=False,
-                    explore=False, fit_races=False)
+                    explore=False, fit_races=False, round=False)
         return race.argparse.Namespace(**dict(args, **kw))
 
     def test_bad_queries(self):
@@ -302,6 +303,55 @@ class RaceTest(unittest.TestCase):
                 race.run(args)
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.out.exists())
+
+    def test_fit_races_as_in_a_round(self):
+        # The front an earlier race left, and every family of the menu it does not name.
+        args = self.args([dict(QUERY, shortlist=[B])], fit_races=True, round=True, analyzer='host',
+                         samples=3)
+        times = {'round': {B: (8., .01), C: (10., .2)}, 'round-again': {C: (12., .01)}}
+
+        def runner(cmd, **kw):
+            if cmd[0] == 'host':
+                return self.fit_analyzer(cmd, **kw)
+            self.assertEqual(cmd[cmd.index('--round') + 1], '1')
+            plan = Path(cmd[cmd.index('--measure-only') + 1])
+            header = HEADER + ['fit_arch', 'fit_kernel_sha256', 'spread']
+            with Path(cmd[cmd.index('--routes-out') + 1]).open('w', newline='') as file:
+                writer = csv.writer(file)
+                writer.writerow(header)
+                for line in plan.read_text().splitlines():
+                    us, spread = times[plan.stem][line.split()[-1]]
+                    writer.writerow(line.split() + [us, plan.stem, 'fixture', 'round', 8, 3,
+                                                    '0x2782', 89, DIGEST, spread])
+
+        with patch.object(race.subprocess, 'run', side_effect=runner) as run:
+            summary = race.run(args)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual((summary['fit_probes'], summary['unstable_routes']), (3, 1))
+        with gzip.open(self.out/'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
+            row = json.loads(file.readline())
+        self.assertEqual((row['protocol'], row['calls'], row['samples']), ('round', 8, 3))
+        self.assertEqual((row['times_us'], row['unstable']), ({B: 8., C: 11.}, [C]))
+
+        args = self.args([dict(QUERY, shortlist=[D])], fit_races=True, round=True, analyzer='host',
+                         output=self.root/'other')
+        with patch.object(race.subprocess, 'run', side_effect=self.fit_analyzer):
+            with self.assertRaisesRegex(ValueError, 'leaves the native fit menu'):
+                race.run(args)
+
+    def test_front_of_an_earlier_race(self):
+        times = {f'rmma.m1.n1.w{i}x1': 100. + i for i in range(1, 11)}
+        # The fastest of another family, and no other of it.
+        times.update({'r8.w4r1': 250., 'r8.w4r2': 251., 'staged': 400.})
+        self.assertEqual(race_front.front(times), list(times)[:8] + ['r8.w4r1', 'staged'])
+        archive = self.root/'races.jsonl.gz'
+        with gzip.open(archive, 'wt', encoding='utf-8') as file:
+            for board in (0x2782, 0x2684):
+                print(json.dumps(dict(query=dict(QUERY, pci_id=board), times_us={A: 2., B: 1.})),
+                      file=file)
+        self.assertEqual(list(race_front.rows([archive], 0x2782)), [dict(QUERY, shortlist=[B, A])])
+        with self.assertRaisesRegex(ValueError, 'raced twice'):
+            list(race_front.rows([archive, archive], 0x2782))
 
     def test_singleton_still_verified_via_serve(self):
         args = self.args([dict(QUERY, shortlist=[B])], serve=True)

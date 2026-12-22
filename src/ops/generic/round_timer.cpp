@@ -19,7 +19,8 @@ constexpr int kLaunchesOfSmall      = 24;
 constexpr std::uint64_t kSmallBytes = 8U << 20;
 constexpr int kRowsAtOnce           = 64; // the rows of one time() call
 constexpr std::size_t kScratchAlign = 256;
-// A board at rest takes about this long to raise its clocks; the first times would be of slow ones.
+// A board that has rested this long has lowered its clocks, and takes about so long to raise them.
+constexpr std::chrono::milliseconds kRest{50};
 constexpr std::chrono::milliseconds kWarm{150};
 
 int launches_of(const TimedCall& c) {
@@ -74,12 +75,13 @@ Weight at_copy(Weight w, const void* copy) {
 RoundTimer::RoundTimer(cudaStream_t stream) : stream_(stream), timer_(stream, 0, kRowsAtOnce) {}
 
 void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
-    using Clock = std::chrono::steady_clock;
-    for (const auto start = Clock::now(); !warm_ && Clock::now() - start < kWarm;) {
+    using Clock      = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    if (start - busy_ < kRest) return;
+    while (Clock::now() - start < kWarm) {
         row.launch(stream_);
         CUDA_CHECK(cudaStreamSynchronize(stream_));
     }
-    warm_ = true;
 }
 
 RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
@@ -139,22 +141,16 @@ bool RoundRace::add(Route route) {
 }
 
 std::vector<double> RoundRace::time(std::span<const std::size_t> routes) {
-    const auto rows_us = [&](std::span<DecodeGraphExecutable* const> rows) {
-        return timer_.timer_.each_us(rows.size(),
-                                     [&](std::size_t i, cudaStream_t s) { rows[i]->launch(s); });
-    };
-    if (filler_us_ < 0) {
-        Row filler = row([&](int i) { fill(i); });
-        timer_.raise_clocks(rows_.at(routes.front()).graph);
-        DecodeGraphExecutable* const thrice[] = {&filler.graph, &filler.graph, &filler.graph};
-        auto us                               = rows_us(thrice);
-        std::ranges::sort(us);
-        filler_us_ = us[1];
-    }
-    std::vector<DecodeGraphExecutable*> rows;
+    if (!filler_) filler_ = row([&](int i) { fill(i); });
+    std::vector<DecodeGraphExecutable*> rows{&filler_->graph};
     for (const std::size_t r : routes) rows.push_back(&rows_.at(r).graph);
-    auto us = rows_us(rows);
-    for (double& t : us) t = (t - filler_us_) / launches_;
+    timer_.raise_clocks(*rows.back());
+    auto us             = timer_.timer_.each_us(rows.size(),
+                                                [&](std::size_t i, cudaStream_t s) { rows[i]->launch(s); });
+    timer_.busy_        = std::chrono::steady_clock::now();
+    const double filler = us.front();
+    us.erase(us.begin());
+    for (double& t : us) t = (t - filler) / launches_;
     return us;
 }
 

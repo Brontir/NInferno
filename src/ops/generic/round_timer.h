@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -41,13 +42,13 @@ public:
 private:
     friend class RoundRace;
 
-    // Launches rows until the board has raised its clocks, once.
+    // Launches the row until a board that has rested raises its clocks again.
     void raise_clocks(DecodeGraphExecutable& row);
 
     cudaStream_t stream_;
     TuneTimer timer_;
-    std::optional<DeviceArena> scratch_; // grows to the largest call timed
-    bool warm_ = false;
+    std::optional<DeviceArena> scratch_;           // grows to the largest call timed
+    std::chrono::steady_clock::time_point busy_{}; // when the last timed row ended
 };
 
 // The routes of one call on a timer; one race a timer at a time.
@@ -58,7 +59,8 @@ public:
     // Readies a route: false where the call's own layout does not take it and another would run.
     [[nodiscard]] bool add(Route route);
 
-    // Times each of the routes named, by the order they were added in, once: microseconds a launch.
+    // Times each of the routes named, by the order they were added in, once: microseconds a launch,
+    // less what the same row takes without the call.
     [[nodiscard]] std::vector<double> time(std::span<const std::size_t> routes);
 
     [[nodiscard]] int launches() const noexcept { return launches_; } // in a row
@@ -84,7 +86,7 @@ private:
     std::vector<Weight> weights_;
     std::optional<DeviceArena> workspace_;
     std::vector<Row> rows_;
-    double filler_us_ = -1; // a row's time without the call
+    std::optional<Row> filler_; // a row without the call
 };
 
 } // namespace ninferno::ops::detail::generic
