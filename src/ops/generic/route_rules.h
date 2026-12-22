@@ -186,6 +186,19 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "tokens; Muse Q4_K_M -7..14 %, 4080 SUPER ISTA -12 % at 8; 5080 IQ3_S even; below the band it "
      "loses to R8 (5090 C1 -11 %); the band ends where the W4A8 tiles' 17 tokens begin",
      ""},
+    {"kRingMinTokens", Basis::Structural, "generic_ring.h",
+     "inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;", 5, "see kMmqMinTokens",
+     "see kMmqMinTokens",
+     "defined from the matrix kernel's lower edge: past the four tokens the one-warp-a-row kernels "
+     "verify. An edge of the candidate list (candidate_speed_width), not a choice: the tile was "
+     "timed from six tokens on",
+     ""},
+    {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
+     "the widest tile the kernel is compiled for, held to the widest speculative verify "
+     "(kExactMaxTokens, generic_ring.cpp): a wider call reads the weight once per 64 tokens, the "
+     "prefill tiles' ground",
+     ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",
      "see kMmqMaxTokens",

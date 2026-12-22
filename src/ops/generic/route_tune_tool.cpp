@@ -913,6 +913,14 @@ int route_tune_main(int argc, char** argv) {
                            generic::ggml_mmq_admits(w.weight, ops::LinearPolicy::AllowA8)) {
                     time_route({generic::Family::GgmlMmq, 0}, t);
                 }
+                // The int8 ring tile at every width it is a candidate at, timed and never tabled.
+                const generic::Route ring{generic::Family::RingMma, 0};
+                if (a8_sweep && generic::route_admits(ring, w.weight, ops::LinearPolicy::AllowA8) &&
+                    generic::candidate_speed_width(
+                        ring.family, generic::Problem{p.qtype, policy, p.n, p.k, p.epilogue},
+                        w.weight, t)) {
+                    time_route(ring, t);
+                }
                 // ggml's vector kernel at every width it runs (generic::vec_call), timed and never
                 // tabled, like the A8 routes: otherwise it was timed only where the selection or
                 // the ranker took it, and a sweep could not say where the vec rule leaves it out

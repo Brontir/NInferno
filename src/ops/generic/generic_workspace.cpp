@@ -11,6 +11,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/route_pins.h"
@@ -84,6 +85,8 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, std::int
                                    std::min(tokens, kMmqPrefillSlice));
     case Family::GgmlVec:
         return vec_workspace_bytes(k, std::min(tokens, ggml_mmq::kVecMaxColumns));
+    case Family::RingMma:
+        return ring_workspace_bytes(k, rows, epilogue, tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:
@@ -240,6 +243,12 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
             mmq, vec_workspace_bytes(problem.k,
                                      std::min<std::int32_t>(max_tokens, ggml_mmq::kVecMaxColumns)) +
                      kGgmlArenaSlack);
+    }
+    // The int8 ring tile at its verify widths.
+    if (const std::size_t ring =
+            forced != 0 ? ring_capacity_bytes(problem, weight, min_tokens, max_tokens) : 0;
+        ring > 0) {
+        mmq = std::max(mmq, ring + kGgmlArenaSlack);
     }
     // Volta's tiled route decodes into FP16 rows for CUTLASS (volta_cutlass_runs).
     const bool only = weight != nullptr ? volta_cutlass_only(codec_of(*weight))

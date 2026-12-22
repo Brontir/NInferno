@@ -183,6 +183,9 @@ enum class Family : std::uint8_t {
     // generic_fp8_block.cu: FP8 E4M3 weights with 128 x 128 block scales times E4M3 activations
     // scaled per token and 128 values, on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
     Fp8BlockMma,
+    // generic_ring.cuh: block-quantized weights with int8 activations at 5 to 64 tokens, both in a
+    // ring of shared-memory stages over K, the weight's raw blocks decoded in registers (AllowA8).
+    RingMma,
 };
 
 struct Route {
@@ -210,6 +213,8 @@ bool operator==(Route a, Route b);
         return kI8MmaFacts;
     case Family::Fp8BlockMma:
         return kFp8BlockMmaFacts;
+    case Family::RingMma:
+        return kRingMmaFacts;
     default:
         return {};
     }
@@ -670,6 +675,11 @@ struct R8Coverage {
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
                                                 LinearPolicy policy);
+// The int8 ring tile (RingMma, one schedule: the launch's shape follows the call and the board,
+// ring_shape): a format with a ring codec (NINFERNO_RING_CODECS), a policy that allows A8, the int8
+// MMA, its planes on 16 bytes, K whole 256-value superblocks.
+[[nodiscard]] int ring_schedule_count() noexcept;
+[[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal
 // (compiled: every schedule for Q4 / Q5 / Q6 G64), and the family's pick, the tile with the
 // fewest weighted waves of those that fit the build (i8_route takes it where the weight is

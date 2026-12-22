@@ -1,0 +1,364 @@
+#pragma once
+
+// The weight codecs of the int8 ring tile (generic_ring.cuh), and the lane geometry they share.
+//
+// A codec copies the raw blocks of one 256-value stage into shared memory (cp.async) and decodes
+// them after ldmatrix, in registers: nothing decoded is written back. It reads of the launch's
+// arguments `a` only a.codes, a.high, a.scales, a.k and a.row(r), the weight row behind row r of
+// the grid of tiles: neighbouring grid rows need not be neighbours in the weight (SwiGLU
+// interleaves its gate and up rows in eights, and the rows past the last repeat it).
+//
+// What a codec states:
+//   kRow      shared bytes a stage holds for one weight row;
+//   kGroup    values that share a scale (32, or 16: two MMAs of 16 values instead of one of 32);
+//   kPair     which two 32-value blocks lie in the same code bytes and are decoded together:
+//             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
+//   kMin      whether a group has a min: its product with the activation's group sums is a second,
+//             BF16 matrix product (min2);
+//   stage     the copies one thread issues for a stage;
+//   St, begin the lane's scales and what else it keeps for a stage;
+//   pair      blocks pair j of the lane's two rows as int8 MMA operands, with their scales.
+//
+// Every load of shared memory is a plain dereference and every MMA an asm without volatile, so the
+// compiler schedules them over each other; a local array is never indexed by a variable (it would
+// go to the stack and cost a quarter of the speed).
+
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ninferno::ops::detail::generic::ring {
+
+extern __shared__ __align__(128) std::uint8_t ring_smem[];
+
+__device__ __forceinline__ unsigned shared_address(unsigned offset) {
+    return offset + static_cast<unsigned>(__cvta_generic_to_shared(ring_smem));
+}
+
+__device__ __forceinline__ void copy16(unsigned to, const void* from) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(to)),
+                 "l"(from));
+}
+
+__device__ __forceinline__ void copy4(unsigned to, const void* from) {
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(shared_address(to)), "l"(from));
+}
+
+template <class T>
+__device__ __forceinline__ T shared_load(unsigned offset) {
+    return *reinterpret_cast<const T*>(ring_smem + offset);
+}
+
+__device__ __forceinline__ uint4 ldmatrix4(unsigned offset) {
+    uint4 r;
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+                 : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                 : "r"(shared_address(offset)));
+    return r;
+}
+
+__device__ __forceinline__ float half_value(unsigned bits) {
+    return __half2float(*reinterpret_cast<const __half*>(&bits));
+}
+
+__device__ __forceinline__ unsigned bf16_pair(float lo, float hi) {
+    const __nv_bfloat16 a = __float2bfloat16_rn(lo), b = __float2bfloat16_rn(hi);
+    return *reinterpret_cast<const std::uint16_t*>(&a) |
+           (static_cast<unsigned>(*reinterpret_cast<const std::uint16_t*>(&b)) << 16);
+}
+
+__device__ __forceinline__ unsigned byte_of(unsigned word, int i) {
+    return (word >> (8 * i)) & 255U;
+}
+
+// A lane's place in its warp's fragments: q its row of an eight-row matrix, c its column there. The
+// lane holds the values of tile rows 16 warp + q and that + 8.
+struct Lane {
+    int tid, lane, warp, q, c;
+};
+
+__device__ __forceinline__ Lane this_lane() {
+    const int tid = static_cast<int>(threadIdx.x), lane = tid & 31;
+    return {tid, lane, tid >> 5, lane >> 2, lane & 3};
+}
+
+// A plane holds Chunks 16-byte chunks a row and stage. Chunk ch of row r lies at place
+// ch ^ bank_shift(r) of its row, so the eight rows of one chunk that an ldmatrix reads fall in
+// eight bank groups.
+template <int Chunks>
+__device__ __forceinline__ int bank_shift(int row) {
+    return Chunks == 8 ? row & 7 : Chunks == 4 ? (row >> 1) & 3 : Chunks == 2 ? (row >> 2) & 1 : 0;
+}
+
+template <int Chunks>
+__device__ __forceinline__ unsigned chunk_at(int row, int chunk) {
+    return row * 16 * Chunks + ((chunk ^ bank_shift<Chunks>(row)) << 4);
+}
+
+// One thread's copies of a plane's stage, two threads a row: grid row row0 + r from
+// `from + weight row * stride` to shared offset `to`.
+template <int Chunks, class Args>
+__device__ __forceinline__ void stage_plane(const Args& a, const std::uint8_t* from,
+                                            std::size_t stride, int row0, unsigned to, int tid,
+                                            int rows) {
+    if constexpr (Chunks == 1) {
+        if (tid < rows) {
+            copy16(to + tid * 16, from + static_cast<std::size_t>(a.row(row0 + tid)) * stride);
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < Chunks / 2; ++i) {
+            const int copy = i * 2 * rows + tid, r = copy / Chunks, chunk = copy % Chunks;
+            copy16(to + chunk_at<Chunks>(r, chunk),
+                   from + static_cast<std::size_t>(a.row(row0 + r)) * stride + chunk * 16);
+        }
+    }
+}
+
+// Chunks ch and ch + 1 (ch even) of the warp's 16 rows of a plane: words x and y are rows q and
+// q + 8 of chunk ch, z and w those of chunk ch + 1, bytes 4c .. 4c + 3 of each.
+template <int Chunks>
+__device__ __forceinline__ uint4 load_chunks(unsigned plane, const Lane& l, int chunk) {
+    const int r         = l.warp * 16 + ((l.lane >> 3) & 1) * 8 + (l.lane & 7);
+    const unsigned mine = r * 16 * Chunks + (((l.lane >> 4) ^ bank_shift<Chunks>(r)) << 4);
+    return ldmatrix4((plane + mine) ^ (chunk << 4));
+}
+
+// Q4_K / Q5_K: superblocks of 16 bytes of head (d, dmin, the 6-bit scales and mins), Q5_K's 32
+// bytes of high bits, 128 bytes of low nibbles.
+template <int Bits>
+struct Q45K {
+    static constexpr int kGroup = 32, kPair = 1;
+    static constexpr bool kMin = true;
+    static constexpr int kHigh = Bits == 5 ? 32 : 0;
+    static constexpr int kRow  = 16 + kHigh + 128;
+
+    // Rows q (0) and q + 8 (1): eight 6-bit scales and mins in bytes, d and -dmin.
+    struct St {
+        unsigned scale[2][2], min[2][2];
+        float d[2], dmin[2];
+        uint4 high;
+    };
+
+    template <class Args>
+    __device__ __forceinline__ static void stage(const Args& a, int row0, int s, unsigned to,
+                                                 int tid, int rows) {
+        const std::uint8_t* block = a.codes + static_cast<std::size_t>(s) * kRow;
+        const std::size_t stride  = static_cast<std::size_t>(a.k / 256) * kRow;
+        stage_plane<8>(a, block + 16 + kHigh, stride, row0, to, tid, rows);
+        if constexpr (Bits == 5) {
+            stage_plane<2>(a, block + 16, stride, row0, to + rows * 128, tid, rows);
+        }
+        stage_plane<1>(a, block, stride, row0, to + rows * (128 + kHigh), tid, rows);
+    }
+
+    __device__ __forceinline__ static void head(uint4 h, int i, St& x) {
+        x.d[i]        = half_value(h.x & 0xffffU);
+        x.dmin[i]     = -half_value(h.x >> 16);
+        x.scale[i][0] = h.y & 0x3f3f3f3fU;
+        x.scale[i][1] = (h.w & 0x0f0f0f0fU) | ((h.y >> 2) & 0x30303030U);
+        x.min[i][0]   = h.z & 0x3f3f3f3fU;
+        x.min[i][1]   = ((h.w >> 4) & 0x0f0f0f0fU) | ((h.z >> 2) & 0x30303030U);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args&, int /*row0*/, int /*s*/, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+        const unsigned heads = at + rows * (128 + kHigh) + (l.warp * 16 + l.q) * 16;
+        head(shared_load<uint4>(heads), 0, x);
+        head(shared_load<uint4>(heads + 128), 1, x);
+        if constexpr (Bits == 5) x.high = load_chunks<2>(at + rows * 128, l, 0);
+    }
+
+    __device__ __forceinline__ static float scale(const St& x, int i, int block) {
+        return x.d[i] * static_cast<float>(byte_of(x.scale[i][block >> 2], block & 3));
+    }
+
+    // The negated mins of groups 2c and 2c + 1 of the lane's row i.
+    __device__ __forceinline__ static unsigned min2(const St& x, int i, int c) {
+        const unsigned w = ((c & 2) != 0 ? x.min[i][1] : x.min[i][0]) >> (16 * (c & 1));
+        return bf16_pair(x.dmin[i] * static_cast<float>(w & 255U),
+                         x.dmin[i] * static_cast<float>((w >> 8) & 255U));
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                float (&scales)[2][2][2]) {
+        const uint4 low       = load_chunks<8>(at, l, 2 * j);
+        const unsigned v[4]   = {low.x, low.y, low.z, low.w};
+        const unsigned bit[4] = {x.high.x, x.high.y, x.high.z, x.high.w};
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            codes[0][i] = v[i] & 0x0f0f0f0fU;
+            codes[1][i] = (v[i] >> 4) & 0x0f0f0f0fU;
+            if constexpr (Bits == 5) {
+                codes[0][i] |= ((bit[i] >> (2 * j)) & 0x01010101U) << 4;
+                codes[1][i] |= ((bit[i] >> (2 * j + 1)) & 0x01010101U) << 4;
+            }
+        }
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+            scales[g][0][0] = scale(x, 0, 2 * j + g);
+            scales[g][0][1] = scale(x, 1, 2 * j + g);
+        }
+    }
+};
+
+// Q6_K: 128 bytes of low nibbles and 64 of high bit pairs a superblock (codes), 16 int8 scales
+// (high), an FP16 d (scales, two bytes a block: copied by the aligned word that holds it).
+struct Q6K {
+    static constexpr int kGroup = 16, kPair = 2;
+    static constexpr bool kMin = false;
+    static constexpr int kRow  = 128 + 64 + 16 + 4;
+
+    struct St {
+        uint4 scale[2];
+        float d[2];
+        uint4 high;
+    };
+
+    template <class Args>
+    __device__ __forceinline__ static void stage(const Args& a, int row0, int s, unsigned to,
+                                                 int tid, int rows) {
+        const auto blocks         = static_cast<std::size_t>(a.k / 256);
+        const std::uint8_t* block = a.codes + static_cast<std::size_t>(s) * 192;
+        stage_plane<8>(a, block, blocks * 192, row0, to, tid, rows);
+        stage_plane<4>(a, block + 128, blocks * 192, row0, to + rows * 128, tid, rows);
+        stage_plane<1>(a, a.high + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
+                       to + rows * 192, tid, rows);
+        if (tid < rows) {
+            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            copy4(to + rows * 208 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
+        }
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int s, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int r      = l.warp * 16 + l.q + 8 * i;
+            const unsigned d = shared_load<unsigned>(at + rows * 208 + r * 4);
+            const int block  = a.row(row0 + r) * (a.k / 256) + s;
+            x.scale[i]       = shared_load<uint4>(at + rows * 192 + r * 16);
+            x.d[i]           = half_value(((block & 1) != 0 ? d >> 16 : d) & 0xffffU);
+        }
+    }
+
+    // Four codes less 32, as signed bytes: bit 5 flipped is the sign, and v + 6 (v & 0x20) copies
+    // it into bits 6 and 7.
+    __device__ __forceinline__ static unsigned code(unsigned low, unsigned high, int low_at,
+                                                    int high_at) {
+        const unsigned v =
+            (((low >> low_at) & 0x0f0f0f0fU) | (((high >> high_at) & 0x03030303U) << 4)) ^
+            0x20202020U;
+        return v + (v & 0x20202020U) * 6U;
+    }
+
+    __device__ __forceinline__ static float scale(const St& x, int i, int group) {
+        const unsigned w[4] = {x.scale[i].x, x.scale[i].y, x.scale[i].z, x.scale[i].w};
+        return x.d[i] *
+               static_cast<float>(static_cast<int>(w[group >> 2] << (24 - 8 * (group & 3))) >> 24);
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int rows, const Lane& l, int j, St& x,
+                                                unsigned (&codes)[2][4], float (&scales)[2][2][2]) {
+        const int half = j >> 1, u = j & 1;
+        if (u == 0) x.high = load_chunks<4>(at + rows * 128, l, 2 * half);
+        const uint4 low       = load_chunks<8>(at, l, 2 * j);
+        const unsigned v[4]   = {low.x, low.y, low.z, low.w};
+        const unsigned bit[4] = {x.high.x, x.high.y, x.high.z, x.high.w};
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            codes[0][i] = code(v[i], bit[i], 0, 2 * u);
+            codes[1][i] = code(v[i], bit[i], 4, 2 * u + 4);
+        }
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+#pragma unroll
+            for (int e = 0; e < 2; ++e) {
+                const int group = 8 * half + 2 * (u + 2 * g) + e;
+                scales[g][e][0] = scale(x, 0, group);
+                scales[g][e][1] = scale(x, 1, group);
+            }
+        }
+    }
+};
+
+// IQ4_XS: 128 bytes of nibbles into ggml's kvalues_iq4nl a superblock (codes), the low four bits of
+// its eight scales (high), its FP16 d and the scales' two high bits (scales).
+struct Iq4Xs {
+    static constexpr int kGroup = 32, kPair = 1;
+    static constexpr bool kMin = false;
+    static constexpr int kRow  = 128 + 8;
+
+    struct St {
+        unsigned low[2], d_high[2];
+        float d[2];
+    };
+
+    template <class Args>
+    __device__ __forceinline__ static void stage(const Args& a, int row0, int s, unsigned to,
+                                                 int tid, int rows) {
+        const auto blocks = static_cast<std::size_t>(a.k / 256);
+        stage_plane<8>(a, a.codes + static_cast<std::size_t>(s) * 128, blocks * 128, row0, to, tid,
+                       rows);
+        if (tid < rows) {
+            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            copy4(to + rows * 128 + tid * 8, a.high + b * 4);
+            copy4(to + rows * 128 + tid * 8 + 4, a.scales + b * 4);
+        }
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args&, int /*row0*/, int /*s*/, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const unsigned p = at + rows * 128 + (l.warp * 16 + l.q + 8 * i) * 8;
+            x.low[i]         = shared_load<unsigned>(p);
+            x.d_high[i]      = shared_load<unsigned>(p + 4);
+            x.d[i]           = half_value(x.d_high[i] & 0xffffU);
+        }
+    }
+
+    // kvalues_iq4nl of four nibbles held in bytes: a byte permute picks among the eight values of
+    // each half of the table, a second the half by the nibble's top bit.
+    __device__ __forceinline__ static unsigned values(unsigned nibbles) {
+        const unsigned t = nibbles | (nibbles >> 4), c = __byte_perm(t, 0U, 0x4420U);
+        const unsigned pick = c & 0x7777U, half = ((c & 0x8888U) >> 1) | 0x3210U;
+        return __byte_perm(__byte_perm(0xbfad9881U, 0xf6eaddcfU, pick),
+                           __byte_perm(0x26190d01U, 0x71594535U, pick), half);
+    }
+
+    // Block 2j is words x and y (its values 0 .. 15 the low nibbles, 16 .. 31 the high ones),
+    // block 2j + 1 words z and w.
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                float (&scales)[2][2][2]) {
+        const uint4 w = load_chunks<8>(at, l, 2 * j);
+        codes[0][0]   = values(w.x & 0x0f0f0f0fU);
+        codes[0][1]   = values(w.y & 0x0f0f0f0fU);
+        codes[0][2]   = values((w.x >> 4) & 0x0f0f0f0fU);
+        codes[0][3]   = values((w.y >> 4) & 0x0f0f0f0fU);
+        codes[1][0]   = values(w.z & 0x0f0f0f0fU);
+        codes[1][1]   = values(w.w & 0x0f0f0f0fU);
+        codes[1][2]   = values((w.z >> 4) & 0x0f0f0f0fU);
+        codes[1][3]   = values((w.w >> 4) & 0x0f0f0f0fU);
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const int b     = 2 * j + g;
+                const int scale = static_cast<int>(((x.low[i] >> (4 * b)) & 15U) |
+                                                   (((x.d_high[i] >> (16 + 2 * b)) & 3U) << 4));
+                scales[g][0][i] = x.d[i] * static_cast<float>(scale - 32);
+            }
+        }
+    }
+};
+
+} // namespace ninferno::ops::detail::generic::ring

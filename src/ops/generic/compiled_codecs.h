@@ -197,6 +197,13 @@
     X(Q8, Q8G32)                                                                                   \
     X(Bf16, Bf16Rows)
 
+// ---------------------------------------------------------------------------------------------
+// The int8 ring tile of the verify widths, X(CODEC, TYPE).
+// ---------------------------------------------------------------------------------------------
+
+// generic_ring.cu (Family::RingMma); the codecs are generic_ring_codecs.cuh's.
+#define NINFERNO_RING_CODECS(X) X(GgmlQ4K, ring::Q45K<4>)
+
 namespace ninferno::ops::detail::generic {
 
 // A kernel variant a list above compiles a codec for.
@@ -209,6 +216,7 @@ enum class Variant : std::uint8_t {
     TiledVolta, // NINFERNO_TILED_VOLTA_CODECS
     VoltaHmma,  // NINFERNO_VOLTA_HMMA_CODECS
     VoltaGemv,  // NINFERNO_VOLTA_GEMV_CODECS
+    Ring,       // NINFERNO_RING_CODECS
 };
 
 struct R8CompiledCodec {
@@ -234,6 +242,8 @@ inline constexpr std::array kVoltaHmma =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_COMPILED_ROW)});
 inline constexpr std::array kVoltaGemv =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_GEMV_CODECS(NINFERNO_COMPILED_ROW)});
+inline constexpr std::array kRing =
+    std::to_array<WeightCodec>({NINFERNO_RING_CODECS(NINFERNO_COMPILED_ROW)});
 #undef NINFERNO_COMPILED_ROW
 #undef NINFERNO_COMPILED_R8_ROW
 
@@ -262,7 +272,8 @@ constexpr bool each_once(const List& list) noexcept {
 }
 
 static_assert(each_once(kR8) && each_once(kW4a8) && each_once(kW4a8Ws) && each_once(kTiled) &&
-                  each_once(kTiledVolta) && each_once(kVoltaHmma) && each_once(kVoltaGemv),
+                  each_once(kTiledVolta) && each_once(kVoltaHmma) && each_once(kVoltaGemv) &&
+                  each_once(kRing),
               "compiled_codecs.h: a codec listed twice for one variant");
 
 // The producer-warp tile reads the classic tile's codec; the Volta tiles are not the others.
@@ -288,6 +299,7 @@ inline constexpr const auto& kCompiledTiledCodecs      = compiled_lists::kTiled;
 inline constexpr const auto& kCompiledTiledVoltaCodecs = compiled_lists::kTiledVolta;
 inline constexpr const auto& kCompiledVoltaHmmaCodecs  = compiled_lists::kVoltaHmma;
 inline constexpr const auto& kCompiledVoltaGemvCodecs  = compiled_lists::kVoltaGemv;
+inline constexpr const auto& kCompiledRingCodecs       = compiled_lists::kRing;
 
 // Whether this binary compiles the variant's kernels for the codec.
 constexpr bool compiled(Variant variant, WeightCodec codec) noexcept {
@@ -312,6 +324,8 @@ constexpr bool compiled(Variant variant, WeightCodec codec) noexcept {
         return holds(kVoltaHmma, codec);
     case Variant::VoltaGemv:
         return holds(kVoltaGemv, codec);
+    case Variant::Ring:
+        return holds(kRing, codec);
     }
     return false;
 }

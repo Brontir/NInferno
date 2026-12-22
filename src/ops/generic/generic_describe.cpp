@@ -10,6 +10,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include <algorithm>
@@ -243,6 +244,7 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
     case Family::W4a8Mma:
     case Family::I8Mma:
     case Family::Fp8BlockMma:
+    case Family::RingMma:
     case Family::W4a4Mma:
     case Family::Nvfp4TiledMma:
     case Family::GgmlMmq:
@@ -301,6 +303,9 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
             break;
         case Family::Fp8BlockMma:
             launch_fp8_block_a8(epilogue, args, nullptr, nullptr);
+            break;
+        case Family::RingMma:
+            launch_ring(codec, epilogue, args, nullptr, nullptr);
             break;
 #ifndef NINFERNO_WITHOUT_NVFP4
         case Family::W4a4Mma:

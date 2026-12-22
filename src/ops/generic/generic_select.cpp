@@ -1692,7 +1692,8 @@ DeviceFeatures route_requires(Route route) {
         f.mma_bf16        = route.schedule == 1;
         f.mma_bf16_native = route.schedule == 1;
         return f;
-    case Family::I8Mma: // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
+    case Family::I8Mma:   // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
+    case Family::RingMma: // the same with s8 x s8, and the BF16 MMA of the mins
         f.mma_bf16        = true;
         f.mma_bf16_native = true;
         return f;
@@ -2011,6 +2012,9 @@ bool route_admits(Route route, const Weight& w, LinearPolicy policy) {
     if (route.family == Family::Fp8BlockMma) {
         return fp8_block_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
+    if (route.family == Family::RingMma) {
+        return ring_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
+    }
     if (route.family == Family::W4a4Mma) {
         return w4a4_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
@@ -2056,6 +2060,7 @@ bool route_is_token_invariant(Route route) {
     case Family::Scalar:
         return true;      // one lane order per element, independent of T
     case Family::GgmlMmq: // stream-k splits K by the call's tile count
+    case Family::RingMma: // ring_shape may split K by the call's width
         return false;
     case Family::GgmlVec: // a lane's slices and one butterfly per token, whatever T
         return true;

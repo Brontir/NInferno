@@ -80,6 +80,10 @@ inline constexpr FamilyFacts kFp8BlockMmaFacts{.mma_k             = 32,
 // the Pascal tables, which use 64, are not served).
 inline constexpr FamilyFacts kGgmlMmqFacts{.step_k = 256, .tile_rows = 128, .column_step = 8};
 
+// RingMma (generic_ring.cuh): a stage is one 256-value superblock of K, the weight's raw block
+// bytes the codec's, for every weight row and token column of the tile; the columns come in eights.
+inline constexpr FamilyFacts kRingMmaFacts{.step_k = 256, .stage_k = 256, .column_step = 8};
+
 // The other families (R8, the FP4 tiles, ggml's vector kernel, scalar) export nothing yet: no
 // price reads a counted fact of theirs.
 

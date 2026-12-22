@@ -258,7 +258,7 @@ Route workspace_free_route(Route selected, const Problem& problem, const Weight&
     // for its layout and short-workspace demotions (resolve_route's fp8_a16).
     if (selected.family == Family::Fp8BlockMma) return auto_route(a16, weight, tokens, prefill);
     if (selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
-        selected.family == Family::I8Mma) {
+        selected.family == Family::I8Mma || selected.family == Family::RingMma) {
         return heuristic_route(a16, weight, tokens, prefill);
     }
     return selected;
@@ -327,6 +327,8 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     if ((route.family == Family::W4a8Mma || route.family == Family::I8Mma) && !staged) {
         demote(Route{Family::Scalar, 0}, Demotion::Alignment);
     }
+    // The ring's quantizer reads x in 16-byte words too.
+    if (route.family == Family::RingMma && !staged) demote(a16(), Demotion::Alignment);
     // A producer-warp W4A8 tile the weight is not admitted to (another format, an IQ3_XXS sign
     // plane off 8 bytes) runs the classic tile of its shape: the same bytes.
     demote(w4a8_executed_route(route, w), Demotion::W4a8Admission);
@@ -379,7 +381,8 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     // they need, the call runs A16 (said as a demotion) instead of failing to allocate at the
     // launch. Without any workspace run() already took A16 (workspace_free_route).
     if ((route.family == Family::W4a4Mma || route.family == Family::W4a8Mma ||
-         route.family == Family::I8Mma || route.family == Family::Fp8BlockMma) &&
+         route.family == Family::I8Mma || route.family == Family::Fp8BlockMma ||
+         route.family == Family::RingMma) &&
         call.workspace_free &&
         *call.workspace_free <
             executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue, call.tokens)) {
