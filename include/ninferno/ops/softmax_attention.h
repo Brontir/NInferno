@@ -141,6 +141,13 @@ void packed_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
  * gate, when given, is contiguous BF16 shaped like out, and out becomes exactly what
  * ops::sigmoid_mul(*gate, out) would make of the ungated result. Routes whose merge owns the final
  * store fold the multiply into it; the others apply the standalone kernel inside the Op.
+ *
+ * places, when given, is contiguous device I32 [W,B] and puts columns beside a row's chain: a
+ * verify's side drafts, stored after it. Column j stands in its text at places[j,b], a row of the
+ * cache as positions[j,b] is; its own key and value are stored at positions[j,b] like every
+ * column's. places = positions is a column of the chain. One with places < positions sees the
+ * chain's keys before its place, and its own: J = [0,places) + {positions}. valid_columns is given
+ * then, W is 2 to 16, and the invariant route profile (prefill_routes.h) has no such calls.
  */
 void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               const Tensor& positions, const Tensor& valid_columns,
@@ -148,7 +155,7 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               float scale, PagedKVBatchLayerView cache,
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                               Tensor& out, DeviceExecutionView execution,
-                              const Tensor* gate = nullptr);
+                              const Tensor* gate = nullptr, const Tensor* places = nullptr);
 
 /**
  * Read-only single-sequence causal attention over an already populated cache.

@@ -4,6 +4,7 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/softmax.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/split_policy.h"
 #include "ops/common/arch_limits.h"
+#include "ops/softmax_attention/common/causal_row_keys.cuh"
 #include "ops/softmax_attention/common/key_block_mask.h"
 
 namespace ninferno::ops::detail {
@@ -45,7 +46,7 @@ bf16_kv_load_grouped_tile(__nv_bfloat16* key_tile, __half* value_tile, const __n
 // has one append owner; all query CTAs read new rows from the immutable inputs.
 // KeyMask: key_mask (Qwen4 QSA's selection) restricts every row's keys further.
 template <class G, class S, bool MultiBatch, bool Masked, class Input, bool Aligned = false,
-          bool KeyMask = false>
+          bool KeyMask = false, bool Sides = false>
 __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     void bf16_kv_grouped_mma_kernel(const __nv_bfloat16* q, Input input, const int* positions,
                                     typename Bf16KvCacheView<Input::writes_cache>::Key* cache_k,
@@ -53,7 +54,7 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
                                     const int* tables, const int* validity, const int* table_rows,
                                     int table_stride, int runtime_width, float scale,
                                     Bf16KvPartition partition, CausalPartialView partial,
-                                    CausalKeyBlockMask key_mask = {}) {
+                                    CausalKeyBlockMask key_mask, const int* places) {
     static_assert(!KeyMask || !Aligned);
     const int width = S::kFixedWidth ? S::kFixedWidth : runtime_width;
     constexpr int D = G::kHeadDim, M = S::kQueryRows, N = S::kKeyRows;
@@ -102,6 +103,7 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     const int live = Masked ? validity[batch] : width;
     q += static_cast<std::int64_t>(batch) * width * D * G::QHeads;
     positions += batch * width;
+    if constexpr (Sides) places += batch * width;
     if constexpr (Input::writes_cache) {
         input.k += static_cast<std::int64_t>(batch) * width * D * G::KVHeads;
         input.v += static_cast<std::int64_t>(batch) * width * D * G::KVHeads;
@@ -208,6 +210,8 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     const int tokens[2] = {rows[0] / G::GroupSize, rows[1] / G::GroupSize};
     const int qabs[2]   = {tokens[0] < live ? positions[tokens[0]] : -1,
                          tokens[1] < live ? positions[tokens[1]] : -1};
+    const CausalRowKeys<Sides> sees[2] = {{qabs[0], places, tokens[0]},
+                                          {qabs[1], places, tokens[1]}};
     // Aligned (the invariant route profile): a row runs its own splits, those of a decode of the
     // row alone (CausalKvPartition::aligned_row). This CTA's split spans 2^tile_shift keys; a row
     // whose own splits are finer stores one at each of their boundaries inside it and starts the
@@ -319,7 +323,7 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
 #pragma unroll
             for (int j = 0; j < 2 * kRowHalves; ++j) {
                 const int key = k0 + warp_kv * NK + n * 8 + 2 * lid + (j & 1);
-                if (key >= end || key > qabs[j / 2]) score[n][j] = -CUDART_INF_F;
+                if (key >= end || !sees[j / 2](key)) score[n][j] = -CUDART_INF_F;
                 if constexpr (KeyMask) {
                     if (key < end && key <= qabs[j / 2] &&
                         !key_mask.allows(static_cast<std::int64_t>(batch) * width + tokens[j / 2],

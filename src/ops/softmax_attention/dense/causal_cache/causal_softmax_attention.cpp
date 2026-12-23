@@ -1,5 +1,6 @@
 // ninferno::ops - causal cached Softmax Attention validation and finite route dispatch.
 #include "ninferno/ops/softmax_attention.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sigmoid_mul.h"
 
 #include "core/layout.h"
@@ -330,7 +331,8 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               const Tensor& kv_table_rows, AttentionHeadGeometry geometry,
                               float scale, PagedKVBatchLayerView cache,
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
-                              Tensor& out, DeviceExecutionView execution, const Tensor* gate) {
+                              Tensor& out, DeviceExecutionView execution, const Tensor* gate,
+                              const Tensor* places) {
     constexpr const char* op = "causal_softmax_attention";
     if (execution.multiprocessor_count <= 0) {
         throw std::invalid_argument(std::string(op) + ": SM count must be positive");
@@ -353,27 +355,39 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
         require_shape(*gate, kHeadDim, q.ne[1], width, batch, op, "gate");
         require_contiguous_nonnull(*gate, op, "gate");
     }
+    if (places) {
+        if (places->dtype != DType::I32)
+            throw std::invalid_argument("causal_softmax_attention: places must be I32");
+        require_shape(*places, width, batch, 1, 1, op, "places");
+        require_contiguous_nonnull(*places, op, "places");
+        if (valid_columns.data == nullptr || width < 2 || width > detail::kCausalMaxBatchedWidth)
+            throw std::invalid_argument("causal_softmax_attention: places need 2 to 16 columns "
+                                        "and the live ones");
+        if (invariant_routes_active())
+            throw std::invalid_argument(
+                "causal_softmax_attention: no places under the invariant route profile");
+    }
 
     tell_companion(cache.storage, kv_heads, batch, envelope, execution.stream);
     bool gated = false;
     if (cache.storage == KvCacheStorage::BFloat16) {
         gated = detail::bf16_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows,
                                                  scale, cache, envelope, workspace, out, execution,
-                                                 gate);
+                                                 gate, places);
     } else if (cache.storage == KvCacheStorage::Fp8E4M3Row256) {
-        gated =
-            detail::fp8_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows, scale,
-                                            cache, envelope, workspace, out, execution, gate);
+        gated = detail::fp8_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows,
+                                                scale, cache, envelope, workspace, out, execution,
+                                                gate, places);
     } else if (cache.storage == KvCacheStorage::Int8Group64) {
         gated = detail::int8_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows,
                                                  scale, cache, envelope, workspace, out, execution,
-                                                 gate);
+                                                 gate, places);
     } else if (cache.storage == KvCacheStorage::Nvfp4Group16) {
         detail::nvfp4_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows, scale,
-                                          cache, envelope, workspace, out, execution);
+                                          cache, envelope, workspace, out, execution, places);
     } else {
         detail::k8v4_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows, scale,
-                                         cache, envelope, workspace, out, execution);
+                                         cache, envelope, workspace, out, execution, places);
     }
     if (gate && !gated) sigmoid_mul(*gate, out, execution.stream);
 }
