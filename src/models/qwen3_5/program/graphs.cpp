@@ -137,40 +137,27 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
     }
     report_mismatches();
 
-    const auto install_and_upload = [&](DecodeGraphTopology& topology, std::size_t profile_index) {
-        DecodeGraphProfile& profile = family.profiles[profile_index];
-        if (topology.installed_profile != profile_index) {
-            topology.executable.update(profile.definition);
-            topology.installed_profile = profile_index;
-        }
-        topology.executable.upload(device.stream);
-        device.synchronize();
-    };
-
+    // Each executable is left with its first profile, uploaded and then launched. No other profile
+    // is uploaded: an upload its executable's launch does not follow slows every kernel of the
+    // process (DecodeGraphExecutable::upload), and a replay launches the profile it installs.
     for (DecodeGraphTopology& topology : family.topologies) {
-        std::optional<std::size_t> first_profile;
-        for (std::size_t i = 0; i < family.profiles.size(); ++i) {
-            if (family.profiles[i].topology_class == topology.topology_class) {
-                if (!first_profile) {
-                    first_profile = i;
-                    install_and_upload(topology, i);
-
-                    DecodeGraphProfile& profile = family.profiles[i];
-                    prepare(profile.min_execution_frontier, profile.batch_size);
-                    device.synchronize();
-                    topology.executable.launch(device.stream);
-                    device.synchronize();
-                    continue;
-                }
-                install_and_upload(topology, i);
-            }
-        }
-        if (!first_profile) {
+        const auto first = std::find_if(
+            family.profiles.begin(), family.profiles.end(), [&](const DecodeGraphProfile& profile) {
+                return profile.topology_class == topology.topology_class;
+            });
+        if (first == family.profiles.end()) {
             throw std::logic_error(std::string(label) + " CUDA Graph topology has no definitions");
         }
-        if (topology.installed_profile != *first_profile) {
-            install_and_upload(topology, *first_profile);
+        const auto first_index = static_cast<std::size_t>(first - family.profiles.begin());
+        if (topology.installed_profile != first_index) {
+            topology.executable.update(first->definition);
+            topology.installed_profile = first_index;
         }
+        prepare(first->min_execution_frontier, first->batch_size); // may throw: before the upload
+        topology.executable.upload(device.stream);
+        device.synchronize();
+        topology.executable.launch(device.stream);
+        device.synchronize();
     }
 }
 
