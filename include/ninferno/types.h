@@ -133,10 +133,11 @@ parse_kv_cache_storage(std::string_view text) noexcept {
 
 // How quantized linears treat their activations (--activations exact|fast|int8): the user's
 // choice of 16, automatic (down to 4) or 8 bits.
-// - Exact: BF16 activations on every quantized linear at every width. A request's tokens do not
-//   depend on its batch neighbours, where its prompt is cut, the prefix cache or speculation
-//   (greedy agrees up to BF16 logit ties). A model whose kernels have no BF16-activation route
-//   refuses to load under Exact rather than run another one.
+// - Exact: 16-bit activations on every quantized linear at every width, BF16 or the ring kernel's
+//   integers with a scale per 256 values (docs/cli.md). A request's tokens do not depend on its
+//   batch neighbours, where its prompt is cut, the prefix cache or speculation (greedy agrees up
+//   to BF16 logit ties). A model whose kernels have no 16-bit route refuses to load under Exact
+//   rather than run another one.
 // - Fast: each weight's recorded policy with the width-dependent routes: wide calls may encode
 //   activations in four (NVFP4) or eight bits, so the answer can depend on the load.
 enum class ActivationMode : std::uint8_t {

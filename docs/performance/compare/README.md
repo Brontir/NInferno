@@ -88,7 +88,7 @@ Median ratio over every comparison on the GPU at the protocol's KV, batch and co
 
 ## NInferno's exact preset
 
-`--activations exact` with a BF16 KV cache (the UI's *exact* precision): every quantized linear keeps BF16 activations, so an answer does not depend on the load. Its tokens per second over each other engine's; the *NInferno exact* rows of the summary above give the default's speed over it.
+`--activations exact` with a BF16 KV cache (the UI's *exact* precision): every quantized linear keeps 16-bit activations, so an answer does not depend on the load. These rows are of builds that kept them in BF16 everywhere, before [the ring kernel](../../cli.md#activation-precision). Its tokens per second over each other engine's; the *NInferno exact* rows of the summary above give the default's speed over it.
 
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|

@@ -253,7 +253,7 @@ std::string serve_usage_text(const char* argv0) {
            "       --tool-choice-none drop-tools removes the tool declarations from a tool_choice\n"
            "       none prompt (the cached prefix is lost); steer keeps them and ends the last\n"
            "       user turn with a line saying that tools are unavailable (default: steer).\n"
-           "       --activations exact keeps BF16 activations on every quantized linear: an\n"
+           "       --activations exact keeps 16-bit activations on every quantized linear: an\n"
            "       answer does not depend on batch neighbours, prompt cuts, the prefix cache or\n"
            "       speculation; fast encodes NVFP4 activations in four bits on wide calls; int8\n"
            "       (Qwen) also gives int8 activations to the sites the artifact kept BF16 (heads\n"
