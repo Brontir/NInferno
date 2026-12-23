@@ -78,12 +78,12 @@ bool ring_supports(QType qtype) {
 
 int ring_schedule_count() noexcept { return kRingSchedules; }
 
-bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens) {
+bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens, int arch) {
     if (!ring_supports(qtype)) return false;
     if (schedule != kRingSplit) return true;
-    return ring_split_compiled(
-        ring_codec(*format_facts(qtype).codec),
-        ring_columns(schedule, std::min(tokens, ring_pass_tokens(schedule))));
+    return ring_split_compiled(ring_codec(*format_facts(qtype).codec),
+                               ring_columns(schedule, std::min(tokens, ring_pass_tokens(schedule))),
+                               arch);
 }
 
 ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {

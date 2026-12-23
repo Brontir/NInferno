@@ -1108,11 +1108,12 @@ std::optional<int> ring_schedule_of(std::string_view route) {
                                                               : std::nullopt;
 }
 
-// One pass of the tile over the weight, `T` tokens, as its launch cuts it (ring_grid): its CTAs
-// stay to the end, each with one share of the units, so a call has no rounds. It takes the tile's
-// launch, the quantizer's before it where the tile does not quantize its activation itself, a DRAM
-// latency, the share, and the sums the CTA a tile begins in reads of the other CTAs the tile is cut
-// over (ring_part_clocks; of 16-bit activations the one word an output they all add to).
+// One pass of the tile over the weight, `T` tokens, as its launch cuts it (ring_grid) in the build
+// of the board's architecture, whichever build asks the price: its CTAs stay to the end, each with
+// one share of the units, so a call has no rounds. It takes the tile's launch, the quantizer's
+// before it where the tile does not quantize its activation itself, a DRAM latency, the share, and
+// the sums the CTA a tile begins in reads of the other CTAs the tile is cut over (ring_part_clocks;
+// of 16-bit activations the one word an output they all add to).
 //
 // The share has two sides: the SM's, its units' instructions, one a clock on each of its four
 // partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling. A CTA
@@ -1127,8 +1128,9 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const g::RingCodec shape = g::ring_codec(codec);
     const g::RingWork work   = g::ring_work(codec);
     const g::RingTile tile =
-        g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k);
-    const g::RingBoard board{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks};
+        g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k, c.cc);
+    const g::RingBoard board{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks,
+                             c.cc};
     const g::RingGrid grid   = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
     const double eights      = tile.columns / 8.0;
     const double products    = g::ring_products(work);
@@ -1136,7 +1138,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
                                  shape.mins / 8.0 * c.hmma);
     const double share       = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
     const g::RingLoad load   = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
-    const bool direct        = g::ring_direct(tile) &&
+    const bool direct        = g::ring_direct(tile, c.cc) &&
                         (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, board));
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);

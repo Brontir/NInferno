@@ -93,15 +93,15 @@ void ring_ctas_leave_the_companion_room() {
         const auto card = ninferno::ops::route_analyzer::card_of(row);
         if (!card) continue;
         const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
-                                   card->bpc, card->banks};
+                                   card->bpc, card->banks, card->cc};
         for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
             const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
             const gen::RingWork work{c.group, c.decode};
             for (const int schedule : {gen::kRingA8, gen::kRingSplit, gen::kRingExact}) {
                 for (int columns = 8; columns <= gen::kRingMaxColumns; columns += 8) {
                     const gen::RingTile tile =
-                        gen::ring_schedule_tile(codec, schedule, columns, 5120);
-                    const int own     = gen::ring_shared_bytes(codec, tile);
+                        gen::ring_schedule_tile(codec, schedule, columns, 5120, card->cc);
+                    const int own     = gen::ring_shared_bytes(codec, tile, card->cc);
                     const int running = gen::ring_running_ctas(codec, work, tile, board);
                     for (int each = 1; each <= running; ++each) {
                         const int bytes =
