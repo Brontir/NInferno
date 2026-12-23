@@ -4711,3 +4711,43 @@ before it.
 
 **What would reverse it.** First starts that take more than three seconds longer, or a served cell that loses 1 % or more
 to `--start-timing off`, twice, in the paired protocol.
+
+## 126. The ring tile takes the verify calls from five tokens, and a round is priced at the kernels its dispatch takes (23.12, races on eight boards, rounds of eight cards)
+
+**Question.** The tile's arithmetic is DECISIONS 124, its kernel and races are proposal AM. Which calls does a server that computes on int8 activations give it, and what does the speculation's price say of a round that runs on it?
+
+**Rule.**
+
+- From five tokens on the tile takes the K-quants and the codebook formats (`ring_verify`). To eight tokens the board's own duel can take the call back.
+- At two to four tokens a call keeps its ranked route, and the tile is one more candidate of the duel. The schedule is the one the call would run.
+- Past eight rows a round's linears are priced at the route the dispatch takes and at the activations each matrix keeps: its recorded policy under the server's mode. The output head is recorded at BF16 in every artifact, so past 32 rows it leaves the tile under `--activations fast` too.
+
+**Measured, two to four tokens.** The summed time of a model's calls on the tile against the ranked routes, percent at 2 / 3 / 4 tokens:
+
+| | Gemma 4 12B Q4_K_M | Qwen3.8 27B UD-Q4_K_S |
+|---|---|---|
+| RTX 3060 | -1.5 / -2.8 / -2.8 | +3.5 / -1.4 / -5.6 |
+| RTX 4070 Ti SUPER | -1.0 / -2.2 / -1.6 | +1.3 / 0.0 / +0.9 |
+| RTX 5070 Ti | -1.7 / -2.0 / -1.9 | -1.2 / -1.8 / -2.2 |
+| RTX 5090 | -0.7 / -4.3 / -1.0 | +1.2 / -1.5 / +1.1 |
+
+The sign changes with the board and the format: no rule takes these widths, and a duel may.
+
+**Measured, served.** RTX 4070 Ti SUPER, Gemma 4 12B Q4_K_M, eight streams at depth 5, 200 requests of 256 tokens:
+
+| | tok/s | ms a round | drafts accepted |
+|---|---:|---:|---:|
+| the engine before the tile | 697.0 | 31.46 | 0.3843 |
+| the tile, `--activations fast` | 830.3 | 26.35 | 0.3853 |
+| the tile, `--activations exact` | 535.5 | 41.60 | 0.3852 |
+
+**Measured, the price.** Against the rounds a start times itself (`tests/fixtures/spec_load/start_rounds.json`: Gemma 4 12B on eight cards and Qwen3.8 27B on the RTX 5090, two to eight streams, depths 2 to 5, both modes, 126 cells). A cell's loss is the throughput its first depth forgoes against the fastest:
+
+| | mean loss | worst | cells over 3 % |
+|---|---:|---:|---:|
+| the former price | 1.67 % | 17.0 % | 30 |
+| this one | 0.33 % | 7.9 % | 7 |
+
+The seven are all of the exact mode. The tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (DECISIONS 124 has the times), more than two depths lie apart there.
+
+**What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
