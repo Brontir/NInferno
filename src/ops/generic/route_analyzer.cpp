@@ -1104,12 +1104,16 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // One pass of the tile over the weight, `T` tokens, as its launch cuts it (ring_grid): its CTAs
 // stay to the end, each with one share of the units, so a call has no rounds. It takes the tile's
 // launch, the quantizer's before it where the tile does not quantize its activation itself, a DRAM
-// latency and the share: a CTA reads a unit while it multiplies the one before, so the first
-// unit's read and the last one's product stand alone and the rest take hypot(the SM side: the
-// units' instructions, one a clock on each of an SM's four partitions, and the partitions' MMAs;
-// the weight's bytes at the die's read ceiling). Then the CTA a tile begins in reads the sums of
-// the other CTAs the tile is cut over, four bytes a row and column, at an SM's rate from the L2:
-// each CTA's own, or, of 16-bit activations, the one word an output they all add to.
+// latency, the share, and the sums the CTA a tile begins in reads of the other CTAs the tile is cut
+// over (ring_part_clocks; of 16-bit activations the one word an output they all add to).
+//
+// The share has two sides: the SM's, its units' instructions, one a clock on each of its four
+// partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling. A CTA
+// reads a unit while it multiplies the one before, so the first unit's read and the last one's
+// product stand alone and the rest take both at once: their 2.5-norm, between the longer side (all
+// of the shorter hidden) and the root of squares other kernels' rounds take. Over 288 calls of six
+// formats and matrices at 6 to 64 tokens on each of the RTX 3060, 3090, 4070 Ti and 5090 the price
+// is 5 to 8 % off, 1 to 3 % low on the mean; with the root of squares 5 to 10 %.
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
                        int T, double bytes, int schedule) {
     namespace g              = detail::generic;
@@ -1140,16 +1144,16 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)
                                            : load.others * g::ring_part_clocks(tile) / c.clk;
+    const double both   = std::pow(std::pow(sm, 2.5) + std::pow(read, 2.5), 0.4);
     if (g_terms != nullptr) {
         note("ctas", grid.ctas);
         note("launch (tile)", launch);
         note("launch (quantizer)", quantizer);
         note("DRAM latency L0", c.l0);
         note("sums of a tile's other CTAs", gather);
-        note_round("share", share, sm / share, read / share, std::hypot(sm, read) / share);
+        note_round("share", share, sm / share, read / share, both / share);
     }
-    return launch + quantizer + c.l0 + gather +
-           (sm + read + (share - 1) * std::hypot(sm, read)) / share;
+    return launch + quantizer + c.l0 + gather + (sm + read + (share - 1) * both) / share;
 }
 
 // A call of any width: the passes of the schedule's widest tile, then the rest.
