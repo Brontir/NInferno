@@ -262,8 +262,11 @@ What can go wrong leaves the calls with the routes they had, and never stops a s
   none. The next start times them again. Work that waits for the board can fall into step with
   the turns and lengthen the row of one place in each, which is why the order changes with the
   turn. A start with fewer than 16 calls to time holds their duels again until it has held 16,
-  so that the rows are enough to tell. A call with a row no longer than the filler's alone keeps
-  its route, and all its rows count as lengthened.
+  so that the rows are enough to tell. The duels of a call count together, since a route can meet
+  the other work in every turn of one, which then has no quiet row to show it. Beside copies that
+  took about half of the board's time, 36 to 96 % of the rows of such starts were lengthened, and
+  without them 13 % at most (RTX 2080 Ti, RTX 3060, RTX 5070 Ti). A call with a row no longer than
+  the filler's alone keeps its route, and all its rows count as lengthened.
 - *Too little memory.* The duels run while the memory of the sequences is still free. A call
   whose rows need more than that is left out and counted in the line. The code of the routes
   that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's
