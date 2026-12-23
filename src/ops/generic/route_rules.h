@@ -248,8 +248,9 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "ring_fed_warps' table: a heavy tile with two, three and four CTAs an SM. To the RTX 5070 "
      "Ti's 5.2 DRAM bytes an SM clock two are faster than four (Q3_K 2 to 19 %, IQ1_S on the RTX "
      "5090 33 %); at the RTX 3060's 7.2 four are (IQ3_XXS 8 to 12 %); at the RTX 3090's 6.7 the "
-     "sign is the format's. The kernel's lab harness, 2026-12-23. The CTAs of a launch, with the "
-     "same bytes",
+     "sign is the format's. A light tile runs twelve warps to it: the fourth CTA of the 16-bit "
+     "eight-column tile is +1.5 and -1.7 % of a round on the RTX 5090 and 0 on the RTX 5070 Ti. "
+     "The kernel's lab and round harnesses, 2026-12-23. The CTAs of a launch, with the same bytes",
      ""},
     {"kRingHeavyInstructions", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
      "inline constexpr double kRingHeavyInstructions = 0.3;", 0.3,
