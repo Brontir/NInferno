@@ -907,28 +907,35 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     return {arenas.capacity, "the start's planner over the artifact's bindings"};
 }
 
+PlanWorkspaceAnswer family_workspace(const PlanModelFacts& model, const PlanRung& rung,
+                                     const EngineOptions& options, std::uint32_t concurrency,
+                                     const detail::SequencePlanImpl* plan) {
+    try {
+        if (model.model_type == "gemma4_text") {
+            return gemma4_workspace(model, rung, options, concurrency, plan);
+        }
+        if (hf_decoder_family(model.model_type)) { return decoder_workspace(model, options, plan); }
+        if (model.model_type == "inkling2_text") {
+            return inkling2_workspace(model, options, plan);
+        }
+        return qwen3_5_workspace(model, options, plan);
+    } catch (const std::exception& error) {
+        // A geometry an Op's query refuses: the formula stands, as for a family without one, and
+        // the plan says why.
+        return {std::nullopt,
+                std::string("an Op's capacity query refused the facts: ") + error.what()};
+    }
+}
+
 } // namespace
 
 void register_plan_workspace_queries() {
     set_plan_workspace_query([](const PlanModelFacts& model, const PlanRung& rung,
                                 const EngineOptions& options, std::uint32_t concurrency,
                                 const detail::SequencePlanImpl* plan) -> PlanWorkspaceAnswer {
-        try {
-            if (model.model_type == "gemma4_text") {
-                return gemma4_workspace(model, rung, options, concurrency, plan);
-            }
-            if (hf_decoder_family(model.model_type)) {
-                return decoder_workspace(model, options, plan);
-            }
-            if (model.model_type == "inkling2_text") {
-                return inkling2_workspace(model, options, plan);
-            }
-            return qwen3_5_workspace(model, options, plan);
-        } catch (const std::exception& error) {
-            // A geometry an Op's query refuses: the formula stands, as for a family without one,
-            // and the plan says why.
-            return {std::nullopt, std::string("an Op's capacity query refused the facts: ") + error.what()};
-        }
+        PlanWorkspaceAnswer answer = family_workspace(model, rung, options, concurrency, plan);
+        answer.signals             = ops::linear_signal_bytes();
+        return answer;
     });
     // An artifact's public tokens, from its tokenizer resources, as its family's start reads them:
     // Qwen 3.5's (load.h; what its start samples over and checks an indexed proposal head
