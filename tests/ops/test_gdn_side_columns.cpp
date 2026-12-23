@@ -211,7 +211,8 @@ void check_conv(std::int32_t value_heads, const Window& w, std::uint32_t seed) {
     }
 }
 
-// The recorded recurrence, and the fold of every row that a side column ends.
+// The recorded recurrence, and the fold of every row up to each of its columns, on the second layer
+// of two (the fold takes a stack of layers).
 void check_recurrence(std::int32_t value_heads, const Window& w, DType state_type,
                       std::uint32_t seed) {
     const std::int32_t channels = (2 * kQkHeads + value_heads) * kDim, slots = 2 * w.batch + 1;
@@ -225,7 +226,7 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
     fill_uniform(beta, seed + 4, 0.02F, 0.98F);
 
     LayoutBuilder plan;
-    const auto layout = plan_gdn_replay_records(plan, {.layers          = 1,
+    const auto layout = plan_gdn_replay_records(plan, {.layers          = 2,
                                                        .record_capacity = w.batch,
                                                        .width           = w.width,
                                                        .conv_channels   = channels,
@@ -236,13 +237,14 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
     DeviceBuffer storage(plan.finish(256));
     storage.fill(0xff);
     GdnReplayRecords records({storage.p, storage.bytes}, layout);
+    auto layer      = records.layer(1, w.batch);
     const Bf16 conv = random_bf16(columns * channels, seed + 5, 1.0F);
-    cuda_check(cudaMemcpy(records.conv.data, conv.data(), conv.size() * 2, cudaMemcpyHostToDevice),
+    cuda_check(cudaMemcpy(layer.conv.data, conv.data(), conv.size() * 2, cudaMemcpyHostToDevice),
                "conv record");
 
     LayoutBuilder state_plan;
     const auto state_layout =
-        plan_linear_attention_state_pool(state_plan, {.layers          = 1,
+        plan_linear_attention_state_pool(state_plan, {.layers          = 2,
                                                       .conv_channels   = channels,
                                                       .conv_width      = 3,
                                                       .value_heads     = value_heads,
@@ -255,7 +257,7 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
     // Small numbers in every place of either type.
     const Bf16 noise = random_bf16(state_storage.bytes / 2, seed + 6, 0.03F);
     state_storage.copy_from_host(noise.data(), noise.size() * 2);
-    const Tensor states = pool.layer_view(0).recurrent;
+    const Tensor states = pool.layer_view(1).recurrent;
 
     std::vector<std::int32_t> slot(w.batch);
     for (std::int32_t b = 0; b < w.batch; ++b) slot[b] = b;
@@ -265,7 +267,6 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
     DeviceBuffer out(columns * values * 2);
     out.fill(0xff);
     Tensor out_t(out.p, DType::BF16, {kDim, value_heads, w.width, w.batch});
-    auto layer = records.layer(0, w.batch);
     ops::gated_delta_net_replay_record(
         Tensor(q_d.p, DType::BF16, {kDim, kQkHeads, w.width, w.batch}),
         Tensor(k_d.p, DType::BF16, {kDim, kQkHeads, w.width, w.batch}),
@@ -319,7 +320,7 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
                                         Tensor(v1.p, DType::BF16, {kDim, value_heads, length}),
                                         Tensor(g1.p, DType::FP32, {value_heads, length}),
                                         Tensor(b1.p, DType::FP32, {value_heads, length}), kScale,
-                                        true, pool.recurrent_slot(0, slot[b]), left_t, out1_t,
+                                        true, pool.recurrent_slot(1, slot[b]), left_t, out1_t,
                                         nullptr);
             cuda_synchronize();
             check(same_column(got, column, from_device<std::uint16_t>(out1, path.size() * values),
@@ -335,10 +336,10 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
             if (to >= slots) continue;
             ops::GdnReplayFoldPlan(records, pool.all_layers_view()).execute(rows, nullptr);
             cuda_synchronize();
-            check(from_device<std::uint8_t>(pool.recurrent_slot(0, to).data, state_bytes) ==
+            check(from_device<std::uint8_t>(pool.recurrent_slot(1, to).data, state_bytes) ==
                       from_device<std::uint8_t>(left, state_bytes),
                   "folded state differs from its text's" + where);
-            const Tensor before = pool.conv_slot(0, slot[b]), after = pool.conv_slot(0, to);
+            const Tensor before = pool.conv_slot(1, slot[b]), after = pool.conv_slot(1, to);
             const auto old_history = from_device<std::uint16_t>(before.data, 3UL * channels);
             const auto history     = from_device<std::uint16_t>(after.data, 3UL * channels);
             for (std::int32_t back = 0; back < 3; ++back) {
