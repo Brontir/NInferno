@@ -1658,7 +1658,12 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
                       << " while other kernels hold every SM but one\n";
             ++failures;
         }
-        if (signalled &&
+        // The board decides whether an int8 tile that can quantizes its activation itself
+        // (RingLaunch::direct); it takes nothing of the workspace then.
+        const bool direct =
+            generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t)
+                .direct;
+        if (direct &&
             (run({out_rows}, false, &*signalled) != got ||
              run({out_rows}, true, &*signalled) != got || signalled->peak_used() != 0)) {
             std::cerr << label << ": quantizing its own activation gives other bytes\n";
