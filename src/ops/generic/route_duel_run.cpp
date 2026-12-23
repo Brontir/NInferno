@@ -160,7 +160,11 @@ struct Held {
 // then leaves the ranking (select_launch_answer), and so its duel.
 std::optional<Held> hold(const Group& g, RoundTimer& timer) {
     const int launches = duel_launches(*g.call);
-    RoundRace race(timer, timed_call(g), launches);
+    // The companion follows the ring tile's int8 calls. One that has none of them in its menu, a
+    // model's head or a step of a single token, has no companion beside it in a round either.
+    const bool beside =
+        duels_for_companion() && std::ranges::any_of(g.menu.routes, helped_by_companion);
+    RoundRace race(timer, timed_call(g), launches, beside);
     std::vector<std::optional<Route>> routes;
     if (g.own()) {
         race.add_own();
@@ -174,7 +178,7 @@ std::optional<Held> hold(const Group& g, RoundTimer& timer) {
         }
     }
     Duel duel(routes.size());
-    for (std::size_t r = 0; duels_for_companion() && r < routes.size(); ++r) {
+    for (std::size_t r = 0; beside && r < routes.size(); ++r) {
         if (routes[r] && helped_by_companion(*routes[r])) duel.beside_companion(r, launches);
     }
     if (routes.size() > 1) { // else the layout takes no other

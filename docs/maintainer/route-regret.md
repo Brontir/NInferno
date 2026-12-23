@@ -244,14 +244,17 @@ The duels are held before the served graphs are captured:
 - *Who wins.* The route of the fastest row, if it gains at least 1 % on the one the call takes
   without a duel. The call then answers with the authority `duel`.
 - *Beside a companion.* On boards whose rounds run beside the kernel that reads weights ahead
-  ([DECISIONS 127](decisions.md)) a duel sees too little of the ring tile: it times a call after
-  another, and the companion shortens the tile's calls alone, in the round's pauses. So 5 us
-  count for the tile there, a tenth of the time of a call under 50 us, its 16-bit form excepted.
-  That is what the companion took off, measured per call: 4.9, 4.7 and 5.3 us of a gate and up
-  of 66 MB (Gemma 4 12B Q4_K_M, one sequence, 41, 76 and 86 us on an RTX 5090, 4090 and 5070
-  Ti). Without it the RTX 5070 Ti gave those calls to a kernel 3.6 us faster in the duel, the
-  companion had nothing to follow there, and the round grew by 5 %. The winners with and
-  without a companion are kept apart.
+  ([DECISIONS 127](decisions.md)) the rows of a call that the ring tile may take run beside it
+  too. It holds registers and shared memory of half of the SMs, and other kernels start some of
+  their CTAs late there: a gate and up of 66 MB (Gemma 4 12B Q4_K_M, six tokens) took ggml's
+  vector kernel 94 us on an RTX 4090, not 75, and 120 us on an RTX 5070 Ti, not 88. The tile
+  took as long as alone. What the companion gives the tile no row shows: it reads in a round's
+  pauses, and a row has none. So 5 us count for the tile, a tenth of the time of a call under
+  50 us, its 16-bit form excepted. That is what the companion took off that gate and up in the
+  rounds: 4.9, 4.7 and 5.3 us of 41, 76 and 86 on an RTX 5090, 4090 and 5070 Ti. Without them
+  the RTX 5070 Ti gave the call to a kernel 4 us faster in its duel, the companion had nothing
+  to follow there, and the round grew by 5 %. The winners with and without a companion are kept
+  apart.
 
 The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
 display driver and the build's projection kernels, for every model the board runs. A later

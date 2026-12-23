@@ -2,7 +2,7 @@
 // outputs are the same bytes with it and without it, it reads weights while a light kernel runs and
 // no unit twice, and it ends with its graph, or by itself where that does not come. Then the calls
 // it does not follow, a body that throws, a graph it does not pay for, and the boards the rule
-// gives one.
+// gives one: there every tile here leaves room for it.
 #include "core/arena.h"
 #include "core/decode_graph.h"
 #include "core/device.h"
@@ -12,12 +12,14 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/round_timer.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -153,6 +155,12 @@ void check_graph(const DeviceContext& device, int tokens) {
     DecodeGraphDefinition alone, followed;
     alone.capture(device.stream, [&] { round.launch(device.stream); });
     followed.capture(device.stream, [&] { round.launch(device.stream); }, &walk);
+    if (followed.kernel_nodes() == alone.kernel_nodes() &&
+        !weight_walk_rule(device.device_class())) {
+        // An RTX 3090's tile of 6 tokens. Its rounds have no companion anyway.
+        std::cout << tokens << " tokens: a tile leaves no room for a companion here\n";
+        return;
+    }
     expect(followed.kernel_nodes() == alone.kernel_nodes() + 1,
            "the followed graph has the end node and no more" + at);
 
@@ -473,6 +481,48 @@ void check_gives_up(const DeviceContext& device) {
     }
 }
 
+// A race's rows beside the board's companion (ops/generic/round_timer.h). It keeps its places from
+// a row's start to its end though the row's kernel leaves no marks: one of 48 warps an SM, all it
+// holds, takes a second wave there. And it leaves every SM the room that it had: a kernel of two
+// CTAs an SM, each of 40 KiB of shared memory, takes one.
+void check_race(const DeviceContext& device) {
+    if (!weight_walk_rule(device.device_class())) return;
+    constexpr int kTokens = 6, kLaunches = 4;
+    const Round round(kTokens);
+    const Round::Layer& layer = round.layers.front();
+    generic::TimedCall timed;
+    timed.problem  = {layer.weight.qtype, ops::LinearPolicy::AllowA8, layer.rows, layer.weight.k,
+                      layer.epilogue};
+    timed.tokens   = kTokens;
+    timed.x_values = layer.weight.k;
+    timed.out_values[0]        = layer.rows;
+    timed.call.rows            = layer.rows;
+    timed.call.segment_rows[0] = layer.rows;
+    timed.weights              = {layer.weight};
+    generic::RoundTimer timer(device.stream, generic::ring_signal_bytes());
+    const auto waves = [&](const char* name, int an_sm, int threads, std::size_t shared) {
+        const auto grid = static_cast<unsigned>(an_sm * device.multiprocessor_count());
+        timed.own       = [=](const generic::Call&, cudaStream_t stream) {
+            light_kernel<<<grid, static_cast<unsigned>(threads), shared, stream>>>(200'000);
+            cuda_check(cudaGetLastError(), name);
+        };
+        double us[2];
+        for (const bool beside : {false, true}) {
+            generic::RoundRace race(timer, timed, kLaunches, beside);
+            race.add_own();
+            const auto row = race.time(std::array<std::size_t, 1>{0});
+            us[beside]     = (row[1] - row[0]) / kLaunches;
+        }
+        std::cout << name << ": " << us[0] << " us, " << us[1] << " beside a companion\n";
+        expect(us[0] > 20, name);
+        return us[1] / us[0];
+    };
+    expect(waves("a kernel of every warp", 3, 512, 0) > 1.5,
+           "a companion holds its places to a row's end");
+    expect(waves("two CTAs of 40 KiB an SM", 2, 128, std::size_t{40} << 10) < 1.5,
+           "and no SM's shared memory");
+}
+
 void check_rule() {
     const auto shape = [](std::uint32_t pci, int major, int sms, double l2_mib) {
         DeviceClass board;
@@ -507,6 +557,7 @@ int main() {
         check_trials_apart(device);
         check_crowded(device);
         check_passed(device);
+        check_race(device);
         check_late(device);
         check_gives_up(device);
     } catch (const std::exception& error) {

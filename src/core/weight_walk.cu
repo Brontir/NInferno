@@ -513,6 +513,8 @@ void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
 
 void WeightWalk::launched(const Plan& plan, cudaStream_t stream) { plan.trial.end(stream); }
 
+int WeightWalk::warps() const noexcept { return impl_->shape.blocks * impl_->shape.warps; }
+
 std::vector<WeightWalk::Verdict> WeightWalk::verdicts() const {
     std::vector<Verdict> out;
     for (const auto& held : impl_->plans) {

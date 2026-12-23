@@ -4785,11 +4785,14 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
   the lab's round grew.
 - **Shape:** one CTA an SM on 9/16 of the SMs, four warps each, one per register partition.
 - **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it.
+  Tiles heavy in instructions wait for their SMs more than for the DRAM: Qwen3.8-27B UD-IQ3_XXS on an RTX 4070 Ti SUPER, one
+  sequence, took 26.90 ms a round without it, 27.41 with it, and 26.89 with the trial.
 - **A call it cannot follow** (another kernel's) leaves no marks. Its weight counts as still to come until the next call of the
   tile begins, so the companion reads past a small one and stays quiet over a large one.
 - **A call that leaves it no place** on its SMs, by the call's registers and shared memory, ends it. That is most often the head,
   a graph's last call: on an RTX 4070 Ti SUPER its 16-bit tiles of 40 and 48 columns.
-- **The duel of a start** ([the duel](route-regret.md#the-duel)) counts what the companion gives the tile and a duel does not see.
+- **The duel of a start** ([the duel](route-regret.md#the-duel)) times its rows beside the companion, and counts what it gives the
+  tile, which no row shows.
 - `--weight-walk on` skips the trial, `off` runs none.
 
 **What it needs, each found by a run that failed without it.**
@@ -4800,6 +4803,9 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
 - To begin with its graph, by an event. Launched behind the graph it found the SMs taken.
 - The whole of an SM's split as shared memory. A kernel starts on an SM another one holds only if its CTAs there fit the split
   already set. With the driver's own split no kernel with shared memory started beside the companion.
+- Idle SMs to come to. Beside a kernel under a smaller split it keeps that split as long as it stays. A duel's rows first let it
+  come beside a small waiting kernel: two of the 66 SMs of an RTX 4070 Ti SUPER were closed to the ring tile so, and an IQ3_S
+  17408x5120 call of eight tokens took 94 us instead of 69.
 - Real loads. An SM drops up to a third of `prefetch.global.L2` instructions that follow one another closely.
 
 **Exam.** Gemma 4 12B Q4_K_M with its drafter, a server of eight lanes, milliseconds a round without the companion / with the trial

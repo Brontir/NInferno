@@ -128,6 +128,9 @@ public:
     // A dense call launched on `stream` that leaves no marks: the `bytes` of weight it reads.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
 
+    // The warps of a companion, over all its CTAs.
+    [[nodiscard]] int warps() const noexcept;
+
     // What the companions of this object have done: their launches, and the pieces they read, 32
     // rows of a unit each; the SMs the last of them found free of its other CTAs; and the registers
     // a thread of theirs holds. Waits for the last of them.
