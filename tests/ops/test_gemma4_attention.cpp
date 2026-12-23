@@ -1032,7 +1032,9 @@ int main() {
         for (const Geometry* geometry :
              {&kFull26, &kSliding26, &kDraftFull26, &kOssFull, &kOssSliding, &kGroup3D128}) {
             for (const int tokens : {1, 4, 16}) {
-                for (const int base : {300, 3001}) {
+                // From 60 keys the narrowest envelope holds under 128: one kernel there, two
+                // beyond.
+                for (const int base : {60, 300, 3001}) {
                     failures += run_envelope_invariance(
                         {geometry, tokens, base, 0, 0, 0, 0.125F, -1, seed++}, {0, 7, 900, 6000});
                 }
