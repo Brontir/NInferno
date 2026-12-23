@@ -294,7 +294,7 @@ std::size_t gemma4_attention_batch_workspace_bytes(const WorkspaceArena& arena, 
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream, Gemma4AttentionMask mask,
-                      const Tensor* sinks) {
+                      const Tensor* sinks, const Tensor* places) {
     constexpr const char* op = "gemma4_attention";
     // A page pool keeps its pages on the third axis and its heads on the fourth.
     const std::int32_t kv_heads =
@@ -337,6 +337,14 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
          sinks->numel() != profile->q_heads)) {
         fail(op, "sinks must be contiguous FP32 [Hq]");
     }
+    if (places != nullptr) {
+        require_positions(*places, tokens, binding.batch, op);
+        if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active() ||
+            mask != Gemma4AttentionMask::Causal ||
+            profile->head_dim < detail::kGemma4PlacesHeadDim) {
+            fail(op, "columns beside the chain need a causal decode call of heads 256 or 512 wide");
+        }
+    }
     const detail::Gemma4AttentionLaunch launch{q,
                                                positions,
                                                cache.k,
@@ -348,7 +356,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                                                out,
                                                sinks,
                                                binding.fp8 ? &cache.k_scale : nullptr,
-                                               binding.fp8 ? &cache.v_scale : nullptr};
+                                               binding.fp8 ? &cache.v_scale : nullptr,
+                                               places};
     // The invariant route profile (prefill_routes.h): every call takes the prefill kernel, whose
     // row blocks and key tiles sit on the absolute-position grid, so a prompt cut anywhere, a
     // verify call and the decode steps of its columns give each token the same bytes. The decode

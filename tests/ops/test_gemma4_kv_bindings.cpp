@@ -118,9 +118,21 @@ int compare(const std::string& label, const std::vector<std::uint16_t>& got,
     return 0;
 }
 
-// Batched attention over images and over a paged pool against per-row single-sequence calls.
+// The places of a call's columns at `first`, the last `sides` of its `real` ones beside the chain
+// of the others at parents 0, 1, .. in turn; the padding after them repeats the last real column's.
+std::vector<int> column_places(int first, int tokens, int real, int sides) {
+    std::vector<int> places;
+    for (int t = 0; t < tokens; ++t) {
+        const int side = std::min(t, real - 1) - (real - sides);
+        places.push_back(first + (side < 0 ? std::min(t, real - 1) : 1 + side % (real - sides)));
+    }
+    return places;
+}
+
+// Batched attention over images and over a paged pool against per-row single-sequence calls. With
+// `beside` row b's last b * tokens / 4 columns stand beside its chain (gemma4_attention's places).
 int run_attention(const Geometry& g, int tokens, const std::vector<int>& contexts,
-                  std::uint32_t seed) {
+                  std::uint32_t seed, bool beside = false) {
     std::mt19937 rng(seed);
     const int batch         = static_cast<int>(contexts.size());
     const int max_positions = *std::max_element(contexts.begin(), contexts.end()) + tokens;
@@ -166,23 +178,30 @@ int run_attention(const Geometry& g, int tokens, const std::vector<int>& context
         std::vector<int> positions(tokens);
         std::iota(positions.begin(), positions.end(), contexts[b]);
         auto dq = upload(rows[b].q), dp = upload(positions);
+        auto dplaces = upload(column_places(contexts[b], tokens, tokens, b * tokens / 4));
+        const Tensor places(dplaces.data(), DType::I32, {tokens});
         GuardedDeviceBuffer out(out_count * 2);
         Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens});
         ops::gemma4_attention(Tensor(dq.data(), DType::BF16, {g.D, g.Hq, tokens}),
                               Tensor(dp.data(), DType::I32, {tokens}), layer, 1.0F, envelope,
-                              workspace, o, nullptr,
-                              ops::Gemma4AttentionMask::Causal, sinks);
+                              workspace, o, nullptr, ops::Gemma4AttentionMask::Causal, sinks,
+                              beside ? &places : nullptr);
         const auto got = download<std::uint16_t>(out, out_count);
         reference.insert(reference.end(), got.begin(), got.end());
     }
 
     std::vector<std::uint16_t> q_all;
     std::vector<int> positions_all;
+    std::vector<int> places_all;
     for (int b = 0; b < batch; ++b) {
         q_all.insert(q_all.end(), rows[b].q.begin(), rows[b].q.end());
         for (int t = 0; t < tokens; ++t) { positions_all.push_back(contexts[b] + t); }
+        const auto places = column_places(contexts[b], tokens, tokens, b * tokens / 4);
+        places_all.insert(places_all.end(), places.begin(), places.end());
     }
-    auto dq = upload(q_all), dp = upload(positions_all);
+    auto dq = upload(q_all), dp = upload(positions_all), dplaces = upload(places_all);
+    const Tensor places_tensor(dplaces.data(), DType::I32, {tokens, batch});
+    const Tensor* places = beside ? &places_tensor : nullptr;
     const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, tokens, batch});
     const Tensor positions(dp.data(), DType::I32, {tokens, batch});
     int failures = 0;
@@ -229,7 +248,7 @@ int run_attention(const Geometry& g, int tokens, const std::vector<int>& context
         GuardedDeviceBuffer out(out_count * batch * 2);
         Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens, batch});
         ops::gemma4_attention(q, positions, layer, 1.0F, envelope, workspace, o, nullptr,
-                              ops::Gemma4AttentionMask::Causal, sinks);
+                              ops::Gemma4AttentionMask::Causal, sinks, places);
         failures += compare(std::string(g.name) + " images T=" + std::to_string(tokens),
                             download<std::uint16_t>(out, out_count * batch), reference);
         failures += out.verify_guards("images out") + k.verify_guards("images k");
@@ -274,7 +293,7 @@ int run_attention(const Geometry& g, int tokens, const std::vector<int>& context
         GuardedDeviceBuffer out(out_count * batch * 2);
         Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens, batch});
         ops::gemma4_attention(q, positions, layer, 1.0F, envelope, workspace, o, nullptr,
-                              ops::Gemma4AttentionMask::Causal, sinks);
+                              ops::Gemma4AttentionMask::Causal, sinks, places);
         failures += compare(std::string(g.name) + " paged T=" + std::to_string(tokens),
                             download<std::uint16_t>(out, out_count * batch), reference);
         failures += out.verify_guards("paged out") + k.verify_guards("paged k");
@@ -487,8 +506,9 @@ int run_stored(std::uint32_t seed) {
 // headroom, and a padding column is the last real column again: here its query is a copy of that
 // column's (a verify pads with the anchor's), so the two must agree bitwise. Under the invariant
 // route profile (every call on the prefill kernel) a padding row folds its tiles on its own row
-// block, so it is only finite there.
-int run_padded_tail(const Geometry& g, int tokens, int real, bool invariant, std::uint32_t seed) {
+// block, so it is only finite there. The last `sides` real columns stand beside the chain.
+int run_padded_tail(const Geometry& g, int tokens, int real, bool invariant, std::uint32_t seed,
+                    int sides = 0) {
     std::mt19937 rng(seed);
     const int capacity          = 2048;
     const int first             = capacity - real; // the real columns end on the last slot
@@ -508,6 +528,8 @@ int run_padded_tail(const Geometry& g, int tokens, int real, bool invariant, std
     const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(capacity), tokens};
     const std::size_t out_count = static_cast<std::size_t>(tokens) * column_q;
     auto dq = upload(row.q), dp = upload(positions), drow = upload(std::vector<int>{0});
+    auto dplaces = upload(column_places(first, tokens, real, sides));
+    const Tensor places(dplaces.data(), DType::I32, {tokens});
     std::optional<ops::ScopedInvariantRoutes> profile;
     if (invariant) { profile.emplace(); }
 
@@ -539,13 +561,15 @@ int run_padded_tail(const Geometry& g, int tokens, int real, bool invariant, std
         Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens});
         ops::gemma4_attention(Tensor(dq.data(), DType::BF16, {g.D, g.Hq, tokens}),
                               Tensor(dp.data(), DType::I32, {tokens}), layer, 1.0F, envelope,
-                              workspace, o, nullptr);
+                              workspace, o, nullptr, ops::Gemma4AttentionMask::Causal, nullptr,
+                              sides > 0 ? &places : nullptr);
         CUDA_CHECK(cudaDeviceSynchronize());
         outputs[headroom] = download<std::uint16_t>(out, out_count);
     }
 
     const std::string label = std::string(g.name) + " padded tail T=" + std::to_string(tokens) +
-                              " real=" + std::to_string(real) + (invariant ? " invariant" : "");
+                              " real=" + std::to_string(real) + (invariant ? " invariant" : "") +
+                              (sides > 0 ? " beside=" + std::to_string(sides) : "");
     int failures      = compare(label + " vs headroom", outputs[0], outputs[1]);
     const auto column = [&](int t) {
         return std::vector<std::uint16_t>(outputs[0].begin() + t * column_q,
@@ -616,6 +640,10 @@ int main() {
             for (const int tokens : {1, 16, 17, 100}) {
                 failures += run_attention(g, tokens, {700, 64, 1500 + tokens % 7}, seed++);
             }
+            for (const int tokens : {8, 16}) {
+                if (g.D < 256) { continue; } // no columns beside the chain
+                failures += run_attention(g, tokens, {700, 64, 1500 + tokens % 7}, seed++, true);
+            }
         }
         failures += run_batch_workspace();
         failures += run_prepare(seed++);
@@ -627,6 +655,7 @@ int main() {
                 failures += run_padded_tail(g, 5, 2, invariant, seed++);
                 failures += run_padded_tail(g, 2, 1, invariant, seed++);
             }
+            if (g.D >= 256) { failures += run_padded_tail(g, 8, 5, false, seed++, 2); }
         }
         CUDA_CHECK(cudaDeviceSynchronize());
     } catch (const std::exception& error) {
