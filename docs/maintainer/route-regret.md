@@ -216,8 +216,8 @@ The duels are held before the served graphs are captured:
 - *How.* A row is four launches of a route, on another layer's weights each time (twelve of a
   weight under 8 MiB, one of a model's head), [as a round launches
   it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
-  5 % of the best and the route the call takes without a duel, every other turn in the opposite
-  order.
+  5 % of the best and the route the call takes without a duel, each turn with another route
+  first.
 - *Who wins.* The route of the fastest row, if it gains at least 1 % on the one the call takes
   without a duel. The call then answers with the authority `duel`.
 
@@ -236,10 +236,11 @@ What can go wrong leaves the calls with the routes they had, and never stops a s
   0.3 % at most to the best routes. Beside a program that never rested it was 26 %, and one
   winner in ten was slower than the route it replaced. A start that finds more than a fifth of
   its rows more than 3 % over the fastest of their kind therefore keeps no winner and writes
-  none. The next start times them again. Work with a period of its own can run in step with the
-  rows of one call and lengthen each of them alike, which no row shows. A start with fewer than
-  16 calls to time therefore times them again until it has held 16 duels, and a call with a row
-  no longer than the filler's alone keeps its route.
+  none. The next start times them again. Work that waits for the board can fall into step with
+  the turns and lengthen the row of one place in each, which is why the order changes with the
+  turn. A start with fewer than 16 calls to time holds their duels again until it has held 16,
+  so that the rows are enough to tell. A call with a row no longer than the filler's alone keeps
+  its route, and all its rows count as lengthened.
 - *Too little memory.* The duels run while the memory of the sequences is still free. A call
   whose rows need more than that is left out and counted in the line. The code of the routes
   that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's

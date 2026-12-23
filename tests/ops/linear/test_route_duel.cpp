@@ -70,7 +70,7 @@ void check_duel() {
     Duel turns(2);
     check(turns.turn() == Routes{0, 1}, "the first turn times every route");
     turns.add(Routes{0, 1}, std::array{kFiller, kFiller + 100, kFiller + 104});
-    check(turns.turn() == Routes{1, 0}, "and the second too, the other way round");
+    check(turns.turn() == Routes{1, 0}, "and the second too, another one first");
 }
 
 // What other work on the board does to a duel: it lengthens some rows, of the filler too.
@@ -90,6 +90,16 @@ void check_busy() {
     }
     check(board_busy(rows, lengthened), "a program that takes a row in three is one");
     check(!board_busy(0, 0), "no row, no busy board");
+
+    Duel stepped(3); // work that falls into step with the turns: on the same place of every one
+    for (auto turn = stepped.turn(); !turn.empty(); turn = stepped.turn()) {
+        std::vector<double> times{kFiller};
+        for (std::size_t i = 0; i < turn.size(); ++i)
+            times.push_back(kFiller + 100 - static_cast<double>(turn[i]) + (i == 1 ? 400 : 0));
+        stepped.add(turn, times);
+    }
+    check(stepped.winner() == 2 && board_busy(stepped.rows(), stepped.lengthened()),
+          "work in step with the turns hits every route's rows by turns");
 
     Duel drowned(2);
     for (int turn = 0; turn < 2; ++turn) {

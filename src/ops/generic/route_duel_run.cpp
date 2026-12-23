@@ -159,7 +159,7 @@ std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, DuelReport& re
         duel.add(turn, race.time(turn));
     }
     report.rows += duel.rows();
-    report.lengthened += duel.lengthened();
+    report.lengthened += duel.sound() ? duel.lengthened() : duel.rows();
     if (!duel.sound()) return std::nullopt;
     DuelResult result{routes[duel.winner()], {}};
     for (std::size_t r = 0; r < routes.size(); ++r) {

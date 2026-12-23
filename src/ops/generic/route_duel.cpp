@@ -181,8 +181,10 @@ std::vector<std::size_t> Duel::close() const {
 std::vector<std::size_t> Duel::turn() const {
     auto in = close();
     if (turns() >= kTurns || in.size() < 2) in.clear();
-    // Every other turn runs the other way: a drift of the clocks falls on all alike.
-    if (turns() % 2 == 1) std::ranges::reverse(in);
+    // Another route first every turn. Other work can fall into step with the turns, taking the
+    // board where the duel leaves it: it then lengthens the row of one place, not of one route.
+    if (!in.empty())
+        std::ranges::rotate(in, in.begin() + std::ssize(rows_.back()) % std::ssize(in));
     return in;
 }
 
