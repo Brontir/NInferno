@@ -2081,3 +2081,56 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     top than real logits do.
   - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
     #1626.
+
+### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
+- **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
+  block formats, boards with `mma.sync` on int8 (sm_80 on).
+  - Below it the kernels of a row a warp take the call (R8, `ggml_vec`), above it the prefill tiles.
+  - Between them the register MMA and ggml's matrix kernel read the weight once per 8 or 16 columns, or
+    leave SMs idle in the last wave.
+- **Law.** Such a call lasts as long as its weight takes to read.
+  - Without its arithmetic the kernel runs no shorter: RTX 3060, 8 tokens, 166.6 against 166.0 µs.
+  - So the tile reads the weight once, in whole DRAM sectors, and every SM reads until the end: an even
+    share of the units a CTA (`ring_grid`), as many CTAs an SM as the DRAM's banks feed
+    (`ring_running_ctas`, [route rules](route-rules.md)).
+  - Past the read stand the launch, a DRAM latency, the units' instructions where they outlast the
+    read, and the sums of a tile cut over several CTAs.
+- **Variant.** `generic_ring.cuh`: cp.async into a ring of two slots in shared memory, the codes
+  decoded in registers after `ldmatrix`, int8 MMAs on. Three schedules:
+  - `ring`: int8 activations, a unit of a pair of superblocks;
+  - `ring.rows`: the same with split rows (GA10x, from 24 columns, where the tiles fill the SMs);
+  - `ring.exact`: 16-bit activations as two int8 planes, sums in integers. Its bytes do not depend on
+    the call's width, the cut or the board (DECISIONS 123).
+- **Prediction.** Not frozen: written after the code.
+- **Acceptance.** `ninferno_linear_generic_test` (every width against FP64, every cut with the SMs held
+  by other kernels), `ninferno_linear_ring_exact_test` (bytes against a host model),
+  `ninferno_linear_gemma4_token_invariance_test`.
+- **Measured, 5 to 8 tokens.** route-tune, graphs of 16 copies; the summed time of seven matrices
+  (1024×3840 to 17408×5120), the ring against the engine's pick without it, percent at 5 / 6 / 8 tokens:
+
+  | | Q4_K | Q5_K | Q6_K | IQ4_XS | Q3_K | IQ3_S |
+  |---|---|---|---|---|---|---|
+  | RTX 3060 | -2 / -2 / -3 | 0 / 0 / 0 | +1 / +1 / +1 | -18 / -18 / -18 | -2 / -5 / -10 | -27 / -29 / -31 |
+  | RTX 3090 | -2 / -2 / -3 | -5 / -5 / -5 | -2 / -3 / -3 | -8 / -8 / -9 | +2 / +1 / -3 | -20 / -24 / -25 |
+  | RTX 4060 Ti | -1 / -2 / -1 | -1 / -2 / -4 | -3 / -3 / -3 | -2 / -3 / -1 | 0 / +1 / +2 | -3 / -3 / -7 |
+  | RTX 4070 Ti | -2 / -3 / -3 | -1 / -2 / -5 | -3 / -6 / -4 | -4 / -4 / -4 | +3 / -1 / +2 | -3 / -4 / -9 |
+  | RTX 4070 Ti SUPER | -4 / -5 / -5 | -2 / -4 / -4 | -2 / -3 / -3 | -5 / -7 / -7 | -6 / -6 / -6 | -10 / -9 / -13 |
+  | RTX 4090 | -6 / -5 / -8 | -3 / -3 / -6 | -8 / -8 / -6 | -3 / -4 / -3 | -2 / -4 / -6 | -8 / -10 / -12 |
+  | RTX 5070 Ti | -7 / -6 / -7 | -1 / -3 / -3 | +1 / 0 / -1 | -2 / -4 / -5 | -14 / -16 / -15 | -12 / -14 / -18 |
+  | RTX 5090 | -7 / -9 / -9 | 0 / 0 / 0 | 0 / -1 / -4 | -4 / -10 / -12 | -13 / -15 / -16 | -16 / -16 / -19 |
+
+  - Single matrices of 1024 rows lose up to 20 % on the RTX 5070 Ti and the 3090.
+  - Served, one stream at depth 5 (six tokens), ms a round, the ring from nine tokens and from five:
+    Gemma 4 12B Q4_K_M RTX 3060 29.76 and 29.48, RTX 4090 11.28 and 11.07, RTX 5070 Ti 12.53 and 12.12,
+    RTX 5090 7.03 and 6.86; Qwen3.8 27B UD-Q4_K_S RTX 4090 23.23 and 22.58, RTX 5090 14.67 and 14.18.
+- **Measured, the quantizer.** The tile quantizes its own activation at 8 columns where the read hides it
+  (`ring_hides_quantizer`), else a launch before it does. At 16 columns its own costs what the launch
+  does. The projections of Gemma 4 12B at 12 and 16 tokens, own against launch: RTX 4090 -2.8 and
+  -2.2 %, RTX 4070 Ti -0.3 and +0.6, RTX 4070 Ti SUPER +0.1 and +0.9, RTX 4060 Ti -0.3 and 0. **Not
+  taken**: one board of four gains.
+- **Decision.** Kept.
+  - The dispatch gives it the K-quants and the codebook formats from five tokens (`ring_verify`,
+    `format_rules.h`) and every format it reads at every width under the exact profile. To eight tokens
+    a duel of the board can take the call from the rule.
+  - The round's price follows the dispatch: past eight rows the same rule, then the tile's own law
+    (`price_ring_pass`). Its mean error over 22 rounds of 12 to 32 rows falls from 18.8 to 6.1 %.
