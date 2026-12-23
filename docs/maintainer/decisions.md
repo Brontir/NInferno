@@ -4609,9 +4609,20 @@ RTX 5070 Ti. The 16-bit ring is no further from them. Gemma's row says how two a
 sees: raw text is foreign to an instruction-tuned model (perplexity 257), its logits there are nearly flat, and any
 rounding shows.
 
-As a decode, 16 tokens a call and FP8 KV, against the ring's own exact decode, over 261,167 positions of text (Qwen 3.8
-27B Q4_K_S, perplexity 4.28, RTX 5090): the former exact kernels 8.6e-4 (98.83 %), the former default 1.26e-3 (98.53 %),
-the int8 ring 1.39e-3 (98.48 %).
+As a decode, FP8 KV, against the ring's own exact decode of 16 tokens a call (RTX 5090). The dialogues are 200 answers
+of each model in the exact mode, its chat template around them:
+
+| | Qwen 3.8 27B Q4_K_S, text (261,167 positions) | its dialogues (82,606) | Gemma 4 12B Q4_K_M, its dialogues (84,159) |
+|---|---:|---:|---:|
+| The former exact kernels, 16 tokens a call | 8.6e-4 (98.83 %) | 7.0e-4 (99.25 %) | 5.4e-3 (98.47 %) |
+| The int8 ring, 16 tokens | 1.39e-3 (98.48 %) | 1.13e-3 (99.05 %) | 5.1e-3 (98.17 %) |
+| The former default, 16 tokens | 1.26e-3 (98.53 %) | 1.12e-3 (99.04 %) | 4.3e-3 (98.43 %) |
+| The int8 ring, 6 tokens | 1.48e-3 (98.47 %) | 1.14e-3 (99.06 %) | 5.4e-3 (98.19 %) |
+| The former default, 6 tokens | | 9.5e-4 (99.15 %) | 3.6e-3 (98.52 %) |
+
+The former default kept 16 bits in more of its calls, half the weights of Gemma at 6 tokens. All of it is small beside
+the weights' own four bits: Q4_K_M against Q8_0 is 6.5e-2 (92.83 %) on the same dialogues, int8 against exact
+activations on Q8_0 3.5e-3 (98.61 %) (RTX 5070 Ti).
 
 **The same bytes on whole models.** Log-probabilities of the top 64 tokens, bit for bit:
 - Gemma 4 12B Q4_K_M, a prompt of 1,983 tokens in calls of 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64 and 100 tokens against
