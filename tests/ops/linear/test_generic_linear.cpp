@@ -1749,7 +1749,8 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
                                                  &device.weight, 1, wide);
     }();
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
-    const auto run = [&](std::int32_t offset, std::int32_t t, std::vector<std::uint16_t>& bits) {
+    const auto run = [&](std::int32_t offset, std::int32_t t, DeviceArena* arena,
+                         std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(static_cast<std::size_t>(out_rows) * t * 2);
         cuda_check(cudaMemset(out.p, 0, out.bytes), "zero");
         Tensor tx(static_cast<std::uint16_t*>(x.p) + static_cast<std::size_t>(offset) * k,
@@ -1765,29 +1766,34 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
         call.epilogue        = epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
-        generic::run(call, policy, &workspace, nullptr);
+        generic::run(call, policy, arena, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
     };
     int failures                  = 0;
     const std::uint64_t demotions = generic::route_demotion_count();
-    for (const bool prefill : {false, true}) {
+    // A caller without workspace (a drafter's q/k/v projection) as well: another kernel, one too.
+    for (const auto& [prefill, arena] : {std::pair<bool, DeviceArena*>{false, &workspace},
+                                         {true, &workspace},
+                                         {false, nullptr},
+                                         {true, nullptr}}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
         std::vector<std::uint16_t> reference;
-        run(0, wide, reference);
+        run(0, wide, arena, reference);
         const std::pair<std::int32_t, std::int32_t> windows[] = {
             {0, 1}, {7, 1}, {299, 1}, {0, 2}, {3, 4}, {0, 8}, {1, 9},
             {5, 16}, {0, 17}, {40, 33}, {0, 64}, {100, 200}, {283, 17}};
         for (const auto [offset, t] : windows) {
             std::vector<std::uint16_t> bits;
-            run(offset, t, bits);
+            run(offset, t, arena, bits);
             if (std::memcmp(bits.data(),
                             reference.data() + static_cast<std::size_t>(offset) * out_rows,
                             bits.size() * 2) != 0) {
-                std::cerr << f.name << " " << op_name(op) << " K=" << k
-                          << " invariant profile" << (prefill ? " (prefill)" : "") << ": window "
-                          << offset << "+" << t << " differs from the wide call\n";
+                std::cerr << f.name << " " << op_name(op) << " K=" << k << " invariant profile"
+                          << (prefill ? " (prefill)" : "")
+                          << (arena != nullptr ? "" : " without workspace") << ": window " << offset
+                          << "+" << t << " differs from the wide call\n";
                 ++failures;
             }
         }
@@ -1799,7 +1805,7 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
     }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k
-                  << "]: invariant profile, 13 windows x 2 byte-identical\n";
+                  << "]: invariant profile, 13 windows x 4 byte-identical\n";
     }
     return failures;
 }
