@@ -4773,7 +4773,7 @@ The sign changes with the board and the format: no rule takes these widths, and 
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
 
-## 127. A companion kernel reads the next weights into the L2 while a round's light kernels run (23.12, A/B on seven boards)
+## 128. A companion kernel reads the next weights into the L2 while a round's light kernels run (23.12, A/B on seven boards)
 
 **Question.** At one sequence the DRAM is busy for about 60 % of a round (Gemma 4 12B Q4_K_M: 4.0 of 7.1 ms on an RTX 5090, 6.8 of
 11.4 on an RTX 4090), and the int8 ring tile already reads as fast as the DRAM goes. What can the DRAM do in the rest?
