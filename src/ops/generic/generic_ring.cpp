@@ -104,14 +104,19 @@ std::size_t ring_signal_bytes() {
 
 std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                                  Epilogue epilogue, std::int32_t tokens) {
-    const RingPlanes p = ring_planes(ring_launch(schedule, codec, k, rows, epilogue,
-                                                 std::min(tokens, ring_pass_tokens(schedule))),
-                                     k);
-    WorkspaceLayoutBuilder layout;
-    for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
-        (void)layout.alloc_bytes(bytes, 256);
-    }
-    return layout.peak_bytes(1);
+    const auto pass_bytes = [&](std::int32_t pass) {
+        const RingPlanes p = ring_planes(ring_launch(schedule, codec, k, rows, epilogue, pass), k);
+        WorkspaceLayoutBuilder layout;
+        for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
+            (void)layout.alloc_bytes(bytes, 256);
+        }
+        return layout.peak_bytes(1);
+    };
+    const std::int32_t most = ring_pass_tokens(schedule), rest = tokens % most;
+    const std::size_t whole = pass_bytes(std::min(tokens, most));
+    // The last pass of a wide call may take more: its tile has 128 rows where a block does not hold
+    // as many of the codec's beside a whole pass's activation (Q8_0, 32 and 24 tokens of 16 bits).
+    return tokens > most && rest > 0 ? std::max(whole, pass_bytes(rest)) : whole;
 }
 
 std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
