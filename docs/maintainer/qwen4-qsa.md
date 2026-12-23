@@ -214,3 +214,8 @@ sparse against 12.7 dense masked).
 - With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same
   result; the QSA path may be skipped there.
 - `qwen4_qsa_masked_attention` with BFloat16 storage refuses the invariant route profile.
+- Under the invariant route profile (`--activations exact`) FP8 and INT8 take the union-sparse
+  kernel at every width and context, each row a group of its own: its tiles hold its own blocks, in
+  at most 16 splits whatever the call and the card (`kInvariantSplits`). Grouped rows share their
+  tiles, so a row's sums would follow its neighbours' selections. The dense short-context path is
+  skipped too: the envelope that chooses it is the call's.

@@ -9,6 +9,7 @@
 #include "core/device.h"
 #include "core/paged_kv_cache.h"
 #include "ninferno/ops/kv_cache_append.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ops/op_tester.h"
@@ -93,6 +94,7 @@ struct Case {
     bool gate              = false;
     std::uint32_t seed     = 1;
     int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
+    bool exact             = false; // under the invariant route profile (--activations exact)
 };
 
 // Host copy of one sequence's inputs, by rank.
@@ -570,8 +572,9 @@ struct Fixture {
                     }
                 }
             }
-            // The union size the sparse attention reports: the blocks some live row attends.
-            if (run_sparse) {
+            // The union size the sparse attention reports: the blocks some live row attends (the
+            // invariant profile forms no union).
+            if (run_sparse && !c.exact) {
                 int expect_union = 0;
                 for (int w = 0; w < words; ++w) {
                     std::uint32_t u = 0;
@@ -644,6 +647,7 @@ struct Fixture {
 };
 
 int run_case(const Case& c, DeviceExecutionView execution) {
+    const ops::ScopedInvariantRoutes routes(c.exact);
     const auto start = std::chrono::steady_clock::now();
     Fixture f(c);
     std::vector<int> valid = c.valid.empty() ? std::vector<int>(f.batch, c.width) : c.valid;
@@ -658,6 +662,122 @@ int run_case(const Case& c, DeviceExecutionView execution) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     std::cout << c.name << (f.errors ? " FAILED" : " ok") << " (" << seconds << " s)\n";
     return f.errors;
+}
+
+// Under the invariant route profile a row's bytes follow the row alone: `width` rows from rank L on
+// in one call against the same rows in calls of other widths, each call through the whole chain
+// (prepare, select, attention, commit) with the envelope of its own last row.
+int run_width_case(int L, int width, int heads, KvCacheStorage storage,
+                   DeviceExecutionView execution) {
+    const ops::ScopedInvariantRoutes routes;
+    const cudaStream_t stream = execution.stream;
+    Case c;
+    c.name = "exact_widths_" +
+             std::string(storage == KvCacheStorage::BFloat16        ? "bf16"
+                         : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
+                                                                    : "int8") +
+             "_ctx" + std::to_string(L) + "_H" + std::to_string(heads);
+    c.width    = width;
+    c.contexts = {L + width};
+    c.storage  = storage;
+    c.heads    = heads;
+    c.seed     = 7;
+    Fixture f(c);
+    f.generate(0, 0, L + width);
+    f.build_history(0, L, stream);
+    const auto tail_keys = from_device<std::uint16_t>(f.d_tail.p, 128 * 4);
+    const auto tail_pos  = from_device<std::int32_t>(f.d_tail_pos.p, 1);
+    // The rows' indexer queries share a base, so that their selections overlap in part.
+    std::mt19937 g(3);
+    const auto base = bf16_random(512, g, -1.0F, 1.0F);
+    std::vector<float> iq(std::size_t(width) * 512);
+    std::normal_distribution<float> noise(0.0F, 0.3F);
+    for (std::size_t e = 0; e < iq.size(); ++e) iq[e] = base[e % 512] + noise(g);
+    const auto q    = bf16_random(std::size_t(width) * heads * kD, g, -1.0F, 1.0F);
+    const auto gate = bf16_random(q.size(), g, -3.0F, 3.0F);
+    const auto& s   = f.seqs[0];
+    const auto d_iq = upload_bf16(iq.data(), iq.size()), d_q = upload_bf16(q.data(), q.size()),
+               d_g  = upload_bf16(gate.data(), gate.size()),
+               d_ik = upload_bf16(s.raw_k.data() + std::size_t(L) * 128, std::size_t(width) * 128),
+               d_k  = upload_bf16(s.k.data() + std::size_t(L) * kHkv * kD,
+                                  std::size_t(width) * kHkv * kD),
+               d_v  = upload_bf16(s.v.data() + std::size_t(L) * kHkv * kD,
+                                  std::size_t(width) * kHkv * kD);
+    std::vector<int> pos(width);
+    std::iota(pos.begin(), pos.end(), L);
+    const auto d_pos = to_device_i32(pos);
+    DeviceBuffer d_query(std::size_t(width) * 512 * 4), d_out(q.size() * 2);
+    const auto at = [](const DeviceBuffer& buffer, std::size_t values) {
+        return static_cast<void*>(static_cast<std::uint16_t*>(buffer.p) + values);
+    };
+    // The outputs of the rows in calls of these widths; the decode Op for the calls it takes.
+    const auto run = [&](const std::vector<int>& widths, bool decode) {
+        cuda_check(
+            cudaMemcpy(f.d_tail.p, tail_keys.data(), tail_keys.size() * 2, cudaMemcpyHostToDevice),
+            "tail keys");
+        cuda_check(cudaMemcpy(f.d_tail_pos.p, tail_pos.data(), 4, cudaMemcpyHostToDevice),
+                   "tail position");
+        d_out.fill(0x55);
+        int first = 0;
+        for (const int w : widths) {
+            const int keys = L + first + w;
+            int* p         = static_cast<int*>(d_pos.p) + first;
+            const ops::Qwen4QsaRows rows{Tensor(p, DType::I32, {w, 1}),
+                                         Tensor(p, DType::I32, {w, 1, 1}), Tensor{},
+                                         Tensor(f.d_table_rows.p, DType::I32, {1})};
+            const auto cache = f.index_cache();
+            Tensor query(d_query.p, DType::FP32, {128, 4, w, 1});
+            const Tensor ik(at(d_ik, std::size_t(first) * 128), DType::BF16, {128, w, 1});
+            ops::qwen4_qsa_index_prepare(
+                Tensor(at(d_iq, std::size_t(first) * 512), DType::BF16, {128, 4, w, 1}), ik,
+                f.norms(), rows, cache, query, stream);
+            const ops::CausalAttentionExecutionEnvelope envelope{1, std::uint32_t(keys)};
+            DeviceArena arena(ops::qwen4_qsa_selection_bytes(keys, w, 1) +
+                              std::max(ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                           keys, w, 1, heads, execution),
+                                       ops::qwen4_qsa_masked_attention_workspace_bytes(
+                                           storage, envelope, w, 1, heads, execution)) +
+                              4096);
+            const auto selection = ops::qwen4_qsa_allocate_selection(arena, keys, w, 1);
+            ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
+            const std::size_t q_at = std::size_t(first) * heads * kD,
+                              k_at = std::size_t(first) * kHkv * kD;
+            const Tensor qt(at(d_q, q_at), DType::BF16, {kD, heads, w, 1}),
+                gt(at(d_g, q_at), DType::BF16, {kD, heads, w, 1}),
+                kt(at(d_k, k_at), DType::BF16, {kD, kHkv, w, 1}),
+                vt(at(d_v, k_at), DType::BF16, {kD, kHkv, w, 1});
+            Tensor out(at(d_out, q_at), DType::BF16, {kD, heads, w, 1});
+            if (decode && w <= ops::kQwen4QsaMaxSparseRows)
+                ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, selection, f.kv_view(), arena,
+                                                out, execution, &gt);
+            else
+                ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, selection, f.kv_view(), envelope,
+                                                arena, out, execution, &gt);
+            std::vector<int> committed{w};
+            const auto d_committed = to_device_i32(committed);
+            ops::qwen4_qsa_commit({&ik, 1}, {&cache, 1}, rows,
+                                  Tensor(d_committed.p, DType::I32, {1}), stream);
+            cuda_synchronize(stream);
+            first += w;
+        }
+        return from_device<std::uint16_t>(d_out.p, q.size());
+    };
+    const auto wide = run({width}, false);
+    int errors      = 0;
+    for (const auto& [widths, decode] :
+         {std::pair{std::vector<int>{1, 3, 4, 8, 16, 17, width - 49}, false},
+          {std::vector<int>{16, 1, 9, width - 26}, true}}) {
+        const auto split  = run(widths, decode);
+        std::size_t moved = 0;
+        for (std::size_t i = 0; i < wide.size(); ++i) moved += wide[i] != split[i];
+        if (moved == 0) continue;
+        ++errors;
+        std::cerr << c.name << ": " << moved << " of " << wide.size()
+                  << " output values follow the widths of the calls"
+                  << (decode ? " (decode Op)" : "") << '\n';
+    }
+    std::cout << c.name << (errors ? " FAILED" : " ok") << '\n';
+    return errors;
 }
 
 // Per-layer times of the QSA stages and of the dense attention at one context (B = 1, W rows).
@@ -824,8 +944,10 @@ int main(int argc, char** argv) {
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
     }
+    // --bench CTX ROWS bf16|fp8|int8 [SPREAD [exact]]
     if (only == "--bench" && argc >= 5) {
         const std::string st = argv[4];
+        const ops::ScopedInvariantRoutes routes(argc >= 7 && std::string(argv[6]) == "exact");
         bench_case(std::atoi(argv[2]), std::atoi(argv[3]),
                    st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
                    : st == "int8" ? KvCacheStorage::Int8Group64
@@ -1015,11 +1137,34 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // Under the invariant route profile: decode, verify and more rows than one launch takes,
+        // with inert rows.
+        for (const int heads : {16, 24})
+            for (const int width : {1, 8, 90}) {
+                Case e;
+                e.name = "exact_int8_ctx5000_T" + std::to_string(width) + "_B2_H" +
+                         std::to_string(heads);
+                e.width    = width;
+                e.contexts = {5000, 2100};
+                if (width > 1) e.valid = {width, width - 3};
+                e.storage = KvCacheStorage::Int8Group64;
+                e.gate    = width == 8;
+                e.heads   = heads;
+                e.exact   = true;
+                e.seed    = seed++;
+                cases.push_back(e);
+            }
     }
     int failures = 0;
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
+    // 2040: the first rows see every key, the last ones a selection.
+    if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
+        for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
+            for (const int heads : {16, 24})
+                for (const int L : {2040, 8000, 33000})
+                    failures += run_width_case(L, 100, heads, storage, execution) ? 1 : 0;
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;

@@ -26,6 +26,7 @@ struct RowsView {
     int batch;
     int axes;
     int group = 0; // rows a group of the union-sparse attention (0: min(width, 16))
+    int first_group = 0; // the group a launch starts at (its grid counts from there)
 };
 
 struct SelectionView {
