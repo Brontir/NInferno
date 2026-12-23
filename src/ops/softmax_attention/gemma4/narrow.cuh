@@ -59,7 +59,8 @@ struct Gemma4NarrowMemory {
 };
 
 // The kernels run for some 5 us, and a division of integers is thirty instructions to fetch: they
-// shift where they can. a = quot * b + rem of an a below 2^24, by b's reciprocal.
+// shift where they can. a = quot * b + rem by b's reciprocal, for an a below 2^24: a launch has
+// under two million units at 256 K keys of sixteen batch rows.
 struct Gemma4Divided {
     int quot, rem;
 
