@@ -274,8 +274,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 }
                 sequence.state = ActiveStateBinding{.read = current, .write = current};
             } else if (transaction.split_state_identity) {
-                if (!private_source_ready ||
-                    state_store->residency(selected) != StateReplicaResidency::Both) {
+                if (state_store->residency(selected) != StateReplicaResidency::Both) {
                     throw std::logic_error("StateImage identity split source changed");
                 }
                 state_store->split_device_replica_identity(selected, current);
@@ -465,6 +464,10 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                     throw std::logic_error("restored StateImage Fork destination is unavailable");
                 }
                 sequence.state = ActiveStateBinding{.read = destination, .write = destination};
+            } else if (transaction.split_state_identity) {
+                state_store->split_device_replica_identity(selected, destination);
+                transaction.split_state_identity = false;
+                sequence.state = ActiveStateBinding{.read = destination, .write = destination};
             } else {
                 const std::uint32_t references = state_store->checkpoint_references(selected);
                 const std::uint32_t lineage_references =
@@ -555,6 +558,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 ++shared_source->active_references;
                 sequence.shared_prefix_references.push_back(transaction.shared_source_index);
             }
+            if (private_source != nullptr) { sequence.branched_from = transaction.source_index; }
             refresh_state_views(sequence);
             bind_sequence_kv(sequence);
         } else if (is_endpoint_reuse(request_plan.reuse)) {
@@ -1430,6 +1434,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         const bool prompt_frontier_capture =
             staged.next_capture < staged.capture_groups.size() &&
             staged.capture_groups[staged.next_capture].frontier == prompt_tokens;
+        const runtime::PrefillWork work = unit_work(); // reads the staged prompt
         if (!prompt_frontier_capture) { request.prefill.reset(); }
         request.pending   = PendingCandidate{.kind          = PendingKind::Begin,
                                              .base_E        = 0,
@@ -1439,17 +1444,17 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         request.lifecycle = Lifecycle::Pending;
         return runtime::PrefillStepResult{
             .summary = summary,
-            .round   = runtime::GeneratedRound{.tokens     = std::span<const TokenId>(host_tokens, 1),
-                                               .row_faults = prefill_fault != 0U
-                                                                 ? std::span<const std::uint8_t>(
-                                                                     &prefill_fault, 1)
-                                                                 : std::span<const std::uint8_t>{},
-                                               .logprobs = wants_logprobs
-                                                               ? std::span<const ops::TokenLogprobs>(
-                                                                     host_token_logprobs, 1)
-                                                               : std::span<const ops::TokenLogprobs>{}},
+            .round =
+                runtime::GeneratedRound{
+                    .tokens     = std::span<const TokenId>(host_tokens, 1),
+                    .row_faults = prefill_fault != 0U
+                                      ? std::span<const std::uint8_t>(&prefill_fault, 1)
+                                      : std::span<const std::uint8_t>{},
+                    .logprobs   = wants_logprobs
+                                      ? std::span<const ops::TokenLogprobs>(host_token_logprobs, 1)
+                                      : std::span<const ops::TokenLogprobs>{}},
             .processed_prompt_tokens = processed_prompt_tokens,
-            .work                    = unit_work(),
+            .work                    = work,
             .complete                = true,
             .timing                  = timing.finish(),
         };

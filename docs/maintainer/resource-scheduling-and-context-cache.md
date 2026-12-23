@@ -376,6 +376,35 @@ The semantics of State transitions are only:
 | Freeze | A committed active StateImage becomes an immutable checkpoint |
 | Snapshot/Restore | A complete StateImage is copied between Device and Host |
 
+Every running sequence has a Device image of its own. The other images of the pool, an idle lane's as well, hold
+checkpoints, whatever each is kept for (the session's next turn, a shared prefix, an anchor), for as long as nobody
+needs the image. Whoever needs one, a request that is admitted or the sequence that goes on after a capture, takes a
+free image, or else the one of the checkpoint used longest ago (captured, or resumed from), a running session's too.
+That checkpoint moves to Host in the same transaction, with the pressure copies
+(`StateImageStore::movable_checkpoints`, `ProgramImpl::plan_checkpoint_moves`). On a full Host tier the planner gives up
+what is worth least there for it. The copy runs on the transfer stream while the other lanes go on, and never takes a
+checkpoint a round reads: the source of a Fork stays pinned until that round commits. No owner loses a checkpoint by a
+move, so the catalog does not see it.
+
+The checkpoint in hand, the one a request resumes from or a capture has just made, is in use now: it comes last. Where
+only its image is left, or the requests already waiting take all the others (`capture_prefers_device`), it is copied to
+Host itself and the sequence goes on in that image: a Snapshot instead of a Fork. Without a Host tier nothing moves: the
+Fork is the only placement, and a request that lacks an image waits for a finish.
+
+What running requests keep (their checkpoints, and those of the owners they resumed from) can move but not be evicted.
+So all of it must fit in the cached images and the Host slots (`checkpoint_has_place`): a capture beyond that is
+skipped, and every idle lane finds an image for the next request.
+
+Nothing is held back for a request that may come. Kept free for every idle lane, the images cost a conversation alone on
+the server two copies out and a copy back at each turn, all before the first token (#1639). Given to checkpoints of
+running sequences that no admission could move, they left the late requests of a burst waiting for a finish: 17 s at 8
+lanes and no cached image (#1633).
+
+More conversations than images are no worse off. Each turn brings its state back from Host under any rule; the one used
+longest ago costs the fewest copies out. Gemma 4 12B on an RTX 2080 Ti, 4 lanes and no cached image, time to first token
+over turns 2-10, images kept for the idle lanes against this rule: 212 against 178 ms for conversations one after
+another, 273 against 248 ms for eight that take turns.
+
 The Program chooses Move or Fork from the complete post-state. The Fork source stays pinned until the destination's first state-writing commit completes;
 this settlement belongs to the active model transaction and may not overlap with a new global resource transition.
 
@@ -549,12 +578,7 @@ Without this path, once the catalog fills all State slots, every new request wou
 at finish: the old owner would stay forever and the new checkpoint would never be saved (repeated requests and the next conversation turn
 would all re-prefill from root for a recurrent-state model).
 
-A private checkpoint's State is placed by `capture_prefers_device` (`storage/state_store.h`): with a Host tier it forks on Device
-only while the free Device images outnumber the idle lanes, and otherwise snapshots to Host. A Device checkpoint of an active
-lineage is not reclaimable by admission pressure (only catalogued owners are), so it must never take the image of a lane that a
-request can still be admitted to. Counting only the requests already queued was not enough: the requests of a burst reach the
-queue one by one, after the first ones have captured, and the late ones waited for a finish (#1633: 17 s at 8 lanes and no
-cached image).
+Which checkpoints hold Device StateImages is the pool's rule (section 5.1), not part of the target.
 
 ### 7.3 Target
 
@@ -565,7 +589,7 @@ selected candidate
 selected source retained or consumed-to-active
 every eligible owner retained or evicted
 every surviving checkpoint and required coverage
-every surviving State/KV Device/Host placement
+every surviving KV Device/Host placement
 logical publication destination
 ```
 
@@ -589,8 +613,8 @@ eligible inactive owners unchanged. It is the root of that candidate's pressure 
 
 A pressure target expands from the candidate's identity target along monotonic degradation directions:
 
-- remove a redundant Device or Host replica;
-- demote Device State/KV to Host-only;
+- remove a redundant Host State replica, or a redundant Device or Host KV replica;
+- demote Device KV to Host-only;
 - shorten checkpoint coverage that is no longer retained;
 - delete a checkpoint;
 - evict a complete inactive owner.
@@ -971,7 +995,7 @@ The private retention class affects portfolio value through the owner prior and 
 comes from real demand and the not-yet-expired explicit credit. The planner may combine:
 
 - deleting redundant replicas;
-- demoting a Device replica to Host-only;
+- demoting a Device KV replica to Host-only;
 - deleting checkpoints or suffix coverage that are no longer retained;
 - evicting a complete inactive owner.
 

@@ -94,21 +94,54 @@ private:
     friend class StateImageStore;
 };
 
-// Whether a prompt-frontier capture forks its checkpoint on Device (a Device-to-Device copy now,
-// the same for a later restore) instead of snapshotting it to Host. A Device checkpoint of an
-// active lineage is not reclaimable by admission pressure (only catalogued continuations are),
-// so with a Host tier the fork must leave one free Device image for each idle lane: a request
-// that arrives a moment later (eight sent together reach the queue one by one, after the first
-// ones have captured) takes its lane without waiting for a finish. Counting only the requests
-// already waiting let the first captures of a burst fill the pool: at a 1M-token shared pool and 8
-// lanes the eighth request waited 3.7-4.0 s on an RTX 5090 (3 cached images), and two waited 17 s
-// on a Quadro GV100 (none) (#1633). Without a Host tier, or when the capture recycles the
-// lineage's own Device checkpoint, the fork is the only placement.
+// Who holds a Device StateImage. The pool has one image a lane and the cached ones on top, and with
+// a Host tier behind it, it is a cache of the checkpoints used last. A running sequence always has
+// an image of its own. The others, an idle lane's as well, hold checkpoints, whatever each is kept
+// for (the session's next turn, a shared prefix, an anchor), for as long as nobody needs the image.
+//
+// One rule gives an image to whoever needs it, a request that is admitted or the sequence that goes
+// on after a capture: a free one, or else the one of the checkpoint used longest ago, a running
+// session's too, which moves to Host (StateImageStore::movable_checkpoints). Used is captured, or
+// resumed from. The checkpoint in hand is in use now, so it comes last. Where only its image is
+// left, it is copied to Host and the sequence goes on in that image.
+//
+// Nothing is held back for a request that may come: kept free for every idle lane, the images cost
+// a conversation alone on the server two copies out and one back at each turn, all before the first
+// token (#1639). Given to checkpoints that admission could not move, they left the late requests of
+// a burst waiting for a finish (#1633).
+
+// Checkpoints that move to Host for `wanted` Device images, of `movable` ones in the order above.
+// Fewer than it lacks: an admission waits for one of the running requests.
+[[nodiscard]] constexpr std::uint32_t checkpoints_to_move(std::uint32_t wanted,
+                                                          std::uint32_t free_device_images,
+                                                          std::uint32_t movable) noexcept {
+    return wanted > free_device_images ? std::min(wanted - free_device_images, movable) : 0U;
+}
+
+// Whether a prompt-frontier capture keeps its checkpoint on Device (a Device-to-Device fork) or
+// snapshots it to Host. `movable`: the other checkpoints that can move. The requests already
+// waiting take their images next, one for each idle lane at most. If the order reaches the
+// checkpoint in hand for what they and the sequence need, it goes to Host now, not a moment later.
+// Without a Host tier, or when the sequence takes over the image of the checkpoint this one
+// replaces, the fork is the only placement.
 [[nodiscard]] constexpr bool capture_prefers_device(std::uint32_t free_device_images,
-                                                    std::uint32_t idle_lanes, bool host_tier,
+                                                    std::uint32_t movable, std::uint32_t idle_lanes,
+                                                    std::uint32_t waiting_admissions,
+                                                    bool host_tier,
                                                     bool recycles_device_checkpoint) noexcept {
     if (recycles_device_checkpoint || !host_tier) { return true; }
-    return free_device_images > idle_lanes;
+    const std::uint32_t wanted = 1U + std::min(idle_lanes, waiting_admissions);
+    return checkpoints_to_move(wanted, free_device_images, movable + 1U) <= movable;
+}
+
+// Whether a running request may keep one more checkpoint. `kept`: the images of those that only a
+// finish gives up, the running requests' own and the ones of the owners they resumed from. They can
+// move but not go, so all of them must fit in the cached images and on Host: then every idle lane
+// finds an image for the next request.
+[[nodiscard]] constexpr bool checkpoint_has_place(std::uint32_t kept,
+                                                  std::uint32_t cached_device_images,
+                                                  std::uint32_t host_slots) noexcept {
+    return kept < cached_device_images + host_slots;
 }
 
 // Program-private logical StateImage ownership. Logical identity is independent from Device and
@@ -157,6 +190,8 @@ public:
     [[nodiscard]] std::uint32_t device_capacity() const noexcept {
         return static_cast<std::uint32_t>(free_device_slots_.size());
     }
+
+    [[nodiscard]] std::uint32_t device_free() const noexcept { return free_device_count_; }
 
     [[nodiscard]] std::uint32_t host_occupied() const noexcept {
         return host_ == nullptr ? 0U : host_->occupied();
@@ -272,14 +307,33 @@ public:
         object.role = StateImageRole::ActiveMutable;
     }
 
+    // A request resumes from the checkpoint. A use is a step of one counter, never the same for two
+    // of them (freeze is a checkpoint's first).
+    void use(StateImageHandle handle) { require(handle).last_use = ++last_use_; }
+
+    // The checkpoints whose Device image can be given up now, the one used longest ago first. Not
+    // one a round reads (the source of a fork stays pinned until that round commits) or a transfer
+    // copies. Whoever references a checkpoint keeps it: it moves to Host. Empty without a Host
+    // tier.
+    [[nodiscard]] std::vector<StateImageHandle> movable_checkpoints() const {
+        std::vector<StateImageHandle> out;
+        if (host_ == nullptr) { return out; }
+        for (std::uint32_t index = 0; index < objects_.size(); ++index) {
+            if (can_leave_device(objects_[index])) {
+                out.push_back(StateImageHandle(this, index, objects_[index].generation));
+            }
+        }
+        std::sort(out.begin(), out.end(), [&](StateImageHandle left, StateImageHandle right) {
+            return std::pair{objects_[left.index_].last_use, left.index_} <
+                   std::pair{objects_[right.index_].last_use, right.index_};
+        });
+        return out;
+    }
+
     [[nodiscard]] bool drop_device_replica(StateImageHandle handle) noexcept {
         if (!valid(handle)) { return false; }
         Object& object = objects_[handle.index_];
-        if (object.role != StateImageRole::CheckpointImmutable || !object.device_slot ||
-            !object.host_slot || object.source_pins != 0 || object.destination_pinned ||
-            has_pending_replica(object)) {
-            return false;
-        }
+        if (!can_leave_device(object) || !object.host_slot) { return false; }
         return_device_slot(*object.device_slot);
         object.device_slot.reset();
         return true;
@@ -331,6 +385,7 @@ public:
         object.content_epoch = next_epoch();
         object.frontier      = frontier;
         object.role          = StateImageRole::CheckpointImmutable;
+        object.last_use      = ++last_use_;
     }
 
     void thaw(StateImageHandle handle) {
@@ -729,6 +784,7 @@ private:
         std::optional<std::int32_t> pending_device_slot;
         std::optional<qwen3_5::HostStateSlotHandle> pending_host_slot;
         std::uint64_t transfer_id           = 0;
+        std::uint64_t last_use              = 0; // movable_checkpoints' order
         std::uint32_t checkpoint_references = 0;
         std::uint32_t source_pins           = 0;
         bool destination_pinned             = false;
@@ -738,6 +794,13 @@ private:
     [[nodiscard]] static bool has_pending_replica(const Object& object) noexcept {
         return object.pending_device_slot.has_value() || object.pending_host_slot.has_value() ||
                object.transfer_id != 0;
+    }
+
+    // A checkpoint on Device that nothing reads, writes or copies.
+    [[nodiscard]] static bool can_leave_device(const Object& object) noexcept {
+        return object.role == StateImageRole::CheckpointImmutable &&
+               object.device_slot.has_value() && object.source_pins == 0 &&
+               !object.destination_pinned && !has_pending_replica(object);
     }
 
     [[nodiscard]] std::optional<StateImageHandle> allocate(StateImageRole role,
@@ -826,6 +889,7 @@ private:
     std::uint32_t free_object_count_  = 0;
     std::uint32_t free_device_count_  = 0;
     std::uint64_t next_content_epoch_ = 0;
+    std::uint64_t last_use_           = 0;
     std::uint64_t next_transfer_id_   = 0;
     cudaStream_t poison_stream_       = nullptr;
     unsigned char poison_value_       = 0;

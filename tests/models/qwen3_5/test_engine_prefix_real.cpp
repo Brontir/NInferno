@@ -6,14 +6,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2168,43 +2173,437 @@ int exercise_concurrent_wave_host_tier_admission(const char* artifact) {
     return 0;
 }
 
-// C=2 with a Host tier and no cached Device states under light load (one session, nothing
-// waiting): the turn closure is still captured on Device (no StateImage Device-to-Host copy) and
-// the next turn reuses it without a Host-to-Device restore.
-int exercise_light_load_host_capture_reuse(const char* artifact) {
-    ninferno::Engine engine(host_tier_no_cached_state_options(artifact, 2));
-    const std::string session  = "light-load-session";
-    const std::string question = "Explain the CAP theorem with one concrete example.";
+// The cache markers of a chat request as ninferno-serve prepares it: the end of the last message as
+// an automatic shared prefix (serve/openai_common.cpp) and, from the second turn on, a private
+// anchor before that message (add_turn_anchor, serve/generation_service.cpp).
+ninferno::PromptInput served_chat(ninferno::PromptInput turn) {
+    const auto messages = static_cast<std::uint32_t>(turn.messages.size());
+    turn.context_cache.allow_engine_automatic_shared_prefixes = false;
+    turn.context_cache.markers.push_back(ninferno::PromptCacheMarker{
+        .after_message_count      = messages,
+        .kind                     = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
+        .evidence                 = ninferno::SharedCandidateEvidence::DefaultAutomatic,
+        .location                 = ninferno::PromptCacheMarkerLocation::MessagePartBoundary,
+        .after_message_part_count = 1,
+    });
+    if (messages > 1) {
+        turn.context_cache.markers.push_back(ninferno::PromptCacheMarker{
+            .after_message_count = messages - 1U,
+            .kind                = ninferno::PromptCacheMarkerKind::PrivateLongAnchor,
+            .evidence            = ninferno::SharedCandidateEvidence::None,
+            .location            = ninferno::PromptCacheMarkerLocation::MessageBoundary,
+        });
+    }
+    return turn;
+}
 
-    const ninferno::RuntimeStats before_first = engine.runtime_stats();
-    const ninferno::GenerationResult first =
-        engine.generate(engine.prepare(session_turn(session, question)), fixed_output(32));
-    const ninferno::RuntimeStats after_first = engine.runtime_stats();
-    if (first.generated_token_ids.size() != 32 ||
-        after_first.active_captures_completed <= before_first.active_captures_completed ||
-        after_first.state_d2h_count != before_first.state_d2h_count) {
-        std::cerr << "light-load turn closure was not captured on Device: captures="
-                  << before_first.active_captures_completed << '/'
-                  << after_first.active_captures_completed
-                  << " state_d2h=" << before_first.state_d2h_count << '/'
-                  << after_first.state_d2h_count << '\n';
+// Conversations one after another on a server of four lanes, with a Host tier and no cached Device
+// states. Each keeps its checkpoints on the Device: every turn resumes from the one before it, and
+// none restores it from Host (#1639). The first conversation finds the pool empty, so its first two
+// turns copy nothing out either. A later one finds it full of older checkpoints, which make room,
+// on a full Host tier by evictions there. The same for both ways the end of a turn is kept: as the
+// session's checkpoint alone, and as the shared prefix a chat request publishes with it.
+int exercise_lone_conversation_device_reuse(const char* artifact) {
+    constexpr int kTurns = 7;
+    int failed           = 0;
+
+    struct Server {
+        bool served;
+        std::uint32_t host_states;
+        int conversations;
+    };
+
+    for (const Server server : {Server{false, 8, 1}, Server{true, 8, 4}}) {
+        ninferno::EngineOptions options        = host_tier_no_cached_state_options(artifact, 4);
+        options.context_cache.host_state_slots = server.host_states;
+        if (server.served) {
+            options.context_cache.max_shared_prefixes               = 12;
+            options.context_cache.max_long_anchors_per_continuation = 2;
+        }
+        ninferno::Engine engine(std::move(options));
+        const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
+        for (int conversation = 0; conversation < server.conversations; ++conversation) {
+            // Long enough that its checkpoints are worth the room they take.
+            std::string question = "Explain the CAP theorem with one example for cluster " +
+                                   std::to_string(conversation + 1) + ".";
+            for (int replica = 1; replica <= 30; ++replica) {
+                question += " Replica " + std::to_string(replica) + " answers within " +
+                            std::to_string(10 * (replica + conversation)) + " milliseconds.";
+            }
+            ninferno::PromptInput turn = session_turn(
+                "lone-conversation-" + std::to_string(conversation), std::move(question));
+            for (int index = 0; index < kTurns; ++index) {
+                const ninferno::RuntimeStats before     = engine.runtime_stats();
+                const ninferno::GenerationResult result = engine.generate(
+                    engine.prepare(server.served ? served_chat(turn) : turn), fixed_output(32));
+                const ninferno::RuntimeStats after = engine.runtime_stats();
+                const std::uint64_t captures =
+                    after.active_captures_completed - before.active_captures_completed;
+                const std::uint64_t copied_out  = after.state_d2h_count - before.state_d2h_count;
+                const std::uint64_t copied_back = after.state_h2d_count - before.state_h2d_count;
+                const bool resumed = index == 0 || (resume && result.prefix_reuse_path == *resume &&
+                                                    result.reused_prompt_tokens != 0);
+                if (result.generated_token_ids.size() != 32 || !resumed || captures == 0 ||
+                    (conversation == 0 && index < 2 && copied_out != 0) || copied_back != 0) {
+                    std::cerr << "lone conversation " << conversation + 1 << ", turn end kept as "
+                              << (server.served ? "a shared prefix too" : "the session's alone")
+                              << ", " << server.host_states << " Host states, turn " << index + 1
+                              << ": path=" << static_cast<int>(result.prefix_reuse_path)
+                              << " reused=" << result.reused_prompt_tokens
+                              << " captures=" << captures << " state_d2h=" << copied_out
+                              << " state_h2d=" << copied_back << '\n';
+                    failed = 1;
+                    break;
+                }
+                turn = followup_turn(std::move(turn), result,
+                                     "Give example number " + std::to_string(index + 2) + ".");
+            }
+        }
+    }
+    return failed;
+}
+
+// Conversations at random on servers with too little of everything: four lanes, few StateImages and
+// KV pages on the Device and on Host, few shared prefixes. A turn goes on from the last answer,
+// asks an earlier turn anew, or starts over; up to four come at once. Whatever an admission or a
+// capture evicts, moves and reuses for its room, it finds what it planned: every request answers in
+// full.
+int exercise_crowded_conversations(const char* artifact) {
+    struct Server {
+        std::uint32_t kv_tokens;
+        std::uint32_t cached_states;
+        std::uint32_t host_states;
+        std::uint32_t shared_prefixes;
+    };
+
+    constexpr std::uint32_t kLanes = 4, kConversations = 7, kRounds = 60, kOutputTokens = 6;
+    for (const Server server : {Server{4096, 0, 1, 2}, Server{4096, 0, 3, 4}, Server{8192, 1, 2, 3},
+                                Server{8192, 0, 6, 1}, Server{6144, 2, 1, 6}}) {
+        ninferno::EngineOptions options = host_tier_no_cached_state_options(artifact, kLanes);
+        options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(server.kv_tokens);
+        options.context_cache.device_state_slots                = server.cached_states;
+        options.context_cache.host_state_slots                  = server.host_states;
+        options.context_cache.host_kv_capacity_bytes            = 64ULL << 20;
+        options.context_cache.max_shared_prefixes               = server.shared_prefixes;
+        options.context_cache.max_long_anchors_per_continuation = 2;
+        ninferno::Engine engine(std::move(options));
+        std::mt19937 random(server.kv_tokens + 31 * server.host_states + server.shared_prefixes);
+        const auto below = [&](std::uint32_t limit) {
+            return std::uniform_int_distribution<std::uint32_t>(0, limit - 1)(random);
+        };
+        const auto question = [&](std::uint32_t conversation) {
+            std::string text = "Explain the CAP theorem with one example.";
+            for (std::uint32_t replica = 0; replica < 1 + below(24); ++replica) {
+                text += " Replica " + std::to_string(replica) + " answers within " +
+                        std::to_string(10 * replica + conversation) + " milliseconds.";
+            }
+            return text;
+        };
+        // The prompts of each conversation, its last turn's at the end.
+        std::array<std::vector<ninferno::PromptInput>, kConversations> turns;
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            std::array<std::uint32_t, kConversations> order{};
+            std::iota(order.begin(), order.end(), 0U);
+            std::shuffle(order.begin(), order.end(), random);
+            const std::uint32_t together = 1 + below(kLanes);
+            std::vector<ninferno::GenerationHandle> handles;
+            for (std::uint32_t row = 0; row < together; ++row) {
+                const std::uint32_t conversation          = order[row];
+                std::vector<ninferno::PromptInput>& asked = turns[conversation];
+                if (asked.size() > 1 && below(3) == 0) { asked.resize(1 + below(asked.size())); }
+                if (asked.empty() || asked.size() > 6 || below(8) == 0) {
+                    asked.assign(1, session_turn("crowded-" + std::to_string(conversation),
+                                                 question(below(3))));
+                }
+                handles.push_back(engine.submit(engine.prepare(served_chat(asked.back())),
+                                                fixed_output(kOutputTokens)));
+            }
+            for (std::uint32_t row = 0; row < together; ++row) {
+                const ninferno::GenerationResult answer = handles[row].wait();
+                if (answer.generated_token_ids.size() != kOutputTokens) {
+                    std::cerr << "crowded conversations: round " << round << " of the server with "
+                              << server.host_states << " Host states gave "
+                              << answer.generated_token_ids.size() << " tokens\n";
+                    return 1;
+                }
+                std::vector<ninferno::PromptInput>& asked = turns[order[row]];
+                asked.push_back(followup_turn(asked.back(), answer, question(round)));
+            }
+        }
+        const ninferno::RuntimeStats stats = engine.runtime_stats();
+        std::cout << "crowded conversations: " << server.kv_tokens << " KV tokens, "
+                  << server.cached_states << " cached and " << server.host_states
+                  << " Host states, " << server.shared_prefixes
+                  << " shared prefixes: " << stats.active_captures_completed << " captures, "
+                  << stats.state_d2h_count << " checkpoints copied out, " << stats.state_h2d_count
+                  << " back\n";
+    }
+    return 0;
+}
+
+// Waits until `reached` holds for the engine's counters, a minute at most.
+bool wait_for(const ninferno::Engine& engine, std::string_view what,
+              const std::function<bool(const ninferno::RuntimeStats&)>& reached) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!reached(engine.runtime_stats())) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::cerr << "a running request " << what << " in a minute\n";
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Waits until the engine has kept `captures` checkpoints since its start.
+bool wait_for_captures(const ninferno::Engine& engine, std::uint64_t captures) {
+    return wait_for(engine, "kept no checkpoint", [&](const ninferno::RuntimeStats& stats) {
+        return stats.active_captures_completed >= captures;
+    });
+}
+
+// C=2 with a Host tier and no cached Device states: the first request keeps its checkpoint on the
+// Device (nothing waits), so the one that arrives while it runs finds no free StateImage. It must
+// be admitted at once, not at the first one's finish: the checkpoint moves to Host for it. The
+// first session's next turn restores that copy and answers as one whose checkpoint never left the
+// Device.
+int exercise_late_request_host_tier_admission(const char* artifact) {
+    const std::string question = "Explain optimistic and pessimistic locking in one paragraph.";
+    std::vector<ninferno::TokenId> moved;
+    std::optional<ninferno::PrefixReusePath> moved_path;
+    ninferno::PromptInput next;
+    {
+        ninferno::Engine engine(host_tier_no_cached_state_options(artifact, 2));
+        ninferno::GenerationHandle first =
+            engine.submit(engine.prepare(session_turn("late-first", question)), fixed_output(384));
+        if (!wait_for_captures(engine, 1)) { return 1; }
+        ninferno::GenerationHandle late = engine.submit(
+            engine.prepare(session_turn(
+                "late-second", "Describe how a B-tree index speeds up range queries in one line.")),
+            fixed_output(8));
+        const auto late_tokens                  = late.wait().generated_token_ids.size();
+        const ninferno::RuntimeStats joined     = engine.runtime_stats();
+        const ninferno::GenerationResult answer = first.wait();
+        if (late_tokens != 8 || joined.running_requests == 0 ||
+            answer.generated_token_ids.size() != 384) {
+            std::cerr << "late request waited for the first one's finish: running="
+                      << joined.running_requests
+                      << " device_states=" << joined.device_state_occupied_slots
+                      << " host_states=" << joined.host_state_occupied_slots << '\n';
+            return 1;
+        }
+        next = followup_turn(session_turn("late-first", question), answer,
+                             "Now give the same answer in one sentence.");
+        const ninferno::GenerationResult resumed =
+            engine.generate(engine.prepare(next), fixed_output(16));
+        const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
+        if (resumed.generated_token_ids.size() != 16 || !resume ||
+            resumed.prefix_reuse_path != *resume || resumed.reused_prompt_tokens == 0) {
+            std::cerr << "late request took the first session's checkpoint: path="
+                      << static_cast<int>(resumed.prefix_reuse_path)
+                      << " reused=" << resumed.reused_prompt_tokens << '\n';
+            return 1;
+        }
+        moved      = resumed.generated_token_ids;
+        moved_path = resumed.prefix_reuse_path;
+    }
+    ninferno::Engine engine(host_tier_no_cached_state_options(artifact, 2));
+    (void)engine.generate(engine.prepare(session_turn("late-first", question)), fixed_output(1));
+    const ninferno::GenerationResult stayed =
+        engine.generate(engine.prepare(std::move(next)), fixed_output(16));
+    // Only the turn closure is the same checkpoint in both: an endpoint holds the answer as well.
+    if (stayed.prefix_reuse_path == *moved_path && stayed.generated_token_ids != moved) {
+        std::cerr << "a checkpoint restored from Host answers differently from one that stayed on "
+                     "the Device\n";
         return 1;
     }
+    return 0;
+}
 
-    const ninferno::GenerationResult next = engine.generate(
-        engine.prepare(followup_turn(session_turn(session, question), first,
-                                     "Give a second example in one sentence.")),
-        fixed_output(4));
-    const ninferno::RuntimeStats after_next = engine.runtime_stats();
+// The same with nothing free: a conversation's checkpoints hold every Device image but the running
+// turn's own, and the ends of its older prompts fill the Host tier. The late request gets the image
+// of the oldest checkpoint, and that one the Host slot of a prompt's end that is given up for it.
+int exercise_late_request_full_host_tier(const char* artifact) {
+    ninferno::EngineOptions options           = host_tier_no_cached_state_options(artifact, 4);
+    options.context_cache.host_state_slots    = 2;
+    options.context_cache.max_shared_prefixes = 8;
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    ninferno::Engine engine(std::move(options));
+    ninferno::PromptInput turn =
+        session_turn("late-full-first", "Explain two-phase commit in one paragraph.");
+    for (int index = 0; index < 6; ++index) {
+        const ninferno::GenerationResult result =
+            engine.generate(engine.prepare(served_chat(turn)), fixed_output(32));
+        turn = followup_turn(std::move(turn), result,
+                             "Give example number " + std::to_string(index + 1) + ".");
+    }
+    const std::uint64_t decoded = engine.runtime_stats().committed_decode_tokens;
+    ninferno::GenerationHandle first =
+        engine.submit(engine.prepare(served_chat(std::move(turn))), fixed_output(384));
+    if (!wait_for(engine, "decoded nothing", [&](const ninferno::RuntimeStats& stats) {
+            return stats.committed_decode_tokens > decoded;
+        })) {
+        return 1;
+    }
+    const ninferno::RuntimeStats full     = engine.runtime_stats();
+    const ninferno::GenerationResult late = engine.generate(
+        engine.prepare(session_turn("late-full-second", "Name one use of a Bloom filter.")),
+        fixed_output(8));
+    const ninferno::RuntimeStats joined = engine.runtime_stats();
+    (void)first.wait();
+    if (full.device_state_occupied_slots != 4 || full.host_state_occupied_slots != 2 ||
+        late.generated_token_ids.size() != 8 || joined.running_requests == 0) {
+        std::cerr << "late request on a full Host tier: device_states="
+                  << full.device_state_occupied_slots
+                  << " host_states=" << full.host_state_occupied_slots
+                  << " running after it=" << joined.running_requests << '\n';
+        return 1;
+    }
+    return 0;
+}
+
+// Four long requests one after another on four lanes, one Host state and no cached Device state:
+// each is admitted while the others run. What they keep fits on Host, one checkpoint of them all,
+// so the last lane still finds an image.
+int exercise_late_requests_small_host_tier(const char* artifact) {
+    ninferno::EngineOptions options           = host_tier_no_cached_state_options(artifact, 4);
+    options.context_cache.host_state_slots    = 1;
+    options.context_cache.max_shared_prefixes = 8;
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    ninferno::Engine engine(std::move(options));
+    ninferno::PromptInput turn =
+        session_turn("late-small-0", "Explain leader election in one paragraph.");
+    const ninferno::GenerationResult opening =
+        engine.generate(engine.prepare(served_chat(turn)), fixed_output(32));
+    turn = followup_turn(std::move(turn), opening, "Give one example.");
+    std::vector<ninferno::GenerationHandle> running;
+    for (std::uint32_t request = 0; request < 4; ++request) {
+        if (request != 0) {
+            turn = session_turn("late-small-" + std::to_string(request),
+                                "Explain quorum reads for " + std::to_string(request + 2) +
+                                    " replicas in one paragraph.");
+        }
+        running.push_back(engine.submit(engine.prepare(served_chat(turn)), fixed_output(512)));
+        const std::string what = "of four did not see " + std::to_string(request + 1) + " running";
+        if (!wait_for(engine, what, [&](const ninferno::RuntimeStats& stats) {
+                return stats.decode_ready_requests == request + 1;
+            })) {
+            return 1;
+        }
+    }
+    for (ninferno::GenerationHandle& handle : running) {
+        if (handle.wait().generated_token_ids.size() != 512) {
+            std::cerr << "one of four long requests ended early\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Two sessions with one prompt at C=2, a Host tier and no cached Device states: while the first
+// runs, the checkpoint at the prompt's end holds the only other StateImage, and the second resumes
+// from it as a shared prefix. It does not wait and restores nothing from Host: the checkpoint is
+// copied there and its image becomes the request's. The answer is the one of a server with images
+// to spare.
+int exercise_shared_prompt_last_image(const char* artifact) {
+    std::string prompt = "Compare a hash index with a B-tree.";
+    for (int rule = 1; rule <= 24; ++rule) {
+        prompt += " Rule " + std::to_string(rule) + ": answer briefly and name the trade-off.";
+    }
+    std::array<std::vector<ninferno::TokenId>, 2> answers;
+    for (const std::uint32_t cached : {0U, 2U}) {
+        ninferno::EngineOptions options           = host_tier_no_cached_state_options(artifact, 2);
+        options.context_cache.device_state_slots  = cached;
+        options.context_cache.max_shared_prefixes = 2;
+        ninferno::Engine engine(std::move(options));
+        ninferno::GenerationHandle first =
+            engine.submit(engine.prepare(served_chat(session_turn("shared-prompt-first", prompt))),
+                          fixed_output(384));
+        if (!wait_for_captures(engine, 1)) { return 1; }
+        const ninferno::RuntimeStats before     = engine.runtime_stats();
+        const ninferno::GenerationResult second = engine.generate(
+            engine.prepare(served_chat(session_turn("shared-prompt-second", prompt))),
+            fixed_output(24));
+        const ninferno::RuntimeStats after = engine.runtime_stats();
+        (void)first.wait();
+        if (second.generated_token_ids.size() != 24 || after.running_requests == 0 ||
+            second.prefix_reuse_path != ninferno::PrefixReusePath::SharedStablePrefix ||
+            second.reused_prompt_tokens == 0 || after.state_h2d_count != before.state_h2d_count) {
+            std::cerr << "shared prompt, " << cached
+                      << " cached images: running=" << after.running_requests
+                      << " path=" << static_cast<int>(second.prefix_reuse_path)
+                      << " reused=" << second.reused_prompt_tokens
+                      << " state_d2h=" << after.state_d2h_count - before.state_d2h_count
+                      << " state_h2d=" << after.state_h2d_count - before.state_h2d_count << '\n';
+            return 1;
+        }
+        answers[cached == 0 ? 0 : 1] = second.generated_token_ids;
+    }
+    if (answers[0] != answers[1]) {
+        std::cerr
+            << "a request that took over its source's image answers differently from one that "
+               "forked it\n";
+        return 1;
+    }
+    return 0;
+}
+
+// A conversation and an edited copy of it side by side at C=2, a Host tier and no cached Device
+// states: the copy resumed from the conversation's anchor and goes on, so the anchor holds the only
+// StateImage that is not the running request's. The conversation's next turn keeps the anchor and
+// needs the image: its own checkpoint moves to Host for it, and it does not wait for the copy.
+int exercise_branched_conversation_last_image(const char* artifact) {
+    ninferno::EngineOptions options = host_tier_no_cached_state_options(artifact, 2);
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    ninferno::Engine engine(std::move(options));
+    const auto anchored = [](ninferno::PromptInput turn) {
+        turn.context_cache.markers.push_back(ninferno::PromptCacheMarker{
+            .after_message_count = static_cast<std::uint32_t>(turn.messages.size()) - 1U,
+            .kind                = ninferno::PromptCacheMarkerKind::PrivateLongAnchor,
+            .evidence            = ninferno::SharedCandidateEvidence::None,
+            .location            = ninferno::PromptCacheMarkerLocation::MessageBoundary,
+        });
+        return turn;
+    };
+    const ninferno::PromptInput opening = session_turn(
+        "branched-conversation", "Explain optimistic and pessimistic locking in one paragraph.");
+    const ninferno::GenerationResult first =
+        engine.generate(engine.prepare(opening), fixed_output(64));
+    const ninferno::PromptInput second =
+        followup_turn(opening, first, "Which one suits a queue table?");
+    const ninferno::GenerationResult answer =
+        engine.generate(engine.prepare(anchored(second)), fixed_output(32));
+
+    ninferno::PromptInput edited     = followup_turn(opening, first, "Which one suits a ledger?");
+    edited.context_cache.session_key = "branched-conversation-edited";
+    const ninferno::GenerationResult edited_answer =
+        engine.generate(engine.prepare(anchored(edited)), fixed_output(8));
+    const std::uint64_t captures = engine.runtime_stats().active_captures_completed;
+    ninferno::GenerationHandle running =
+        engine.submit(engine.prepare(anchored(followup_turn(edited, edited_answer, "Explain."))),
+                      fixed_output(384));
+    if (!wait_for_captures(engine, captures + 1)) { return 1; }
+
+    const ninferno::RuntimeStats before    = engine.runtime_stats();
+    const ninferno::GenerationResult third = engine.generate(
+        engine.prepare(anchored(followup_turn(second, answer, "Why?"))), fixed_output(8));
+    const ninferno::RuntimeStats after = engine.runtime_stats();
+    (void)running.wait();
     const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
-    if (next.generated_token_ids.size() != 4 || !resume || next.prefix_reuse_path != *resume ||
-        next.reused_prompt_tokens == 0 ||
-        after_next.state_h2d_count != after_first.state_h2d_count) {
-        std::cerr << "light-load private checkpoint was not reused from Device: path="
-                  << static_cast<int>(next.prefix_reuse_path)
-                  << " reused=" << next.reused_prompt_tokens
-                  << " state_h2d=" << after_first.state_h2d_count << '/'
-                  << after_next.state_h2d_count << '\n';
+    // With every image taken the checkpoints of both requests go to Host, and so does the anchor.
+    const std::uint64_t captured =
+        after.active_captures_completed - before.active_captures_completed;
+    const std::uint64_t copied = after.state_d2h_count - before.state_d2h_count;
+    if (edited_answer.prefix_reuse_path != ninferno::PrefixReusePath::PrivateLongAnchor ||
+        third.generated_token_ids.size() != 8 || after.running_requests == 0 || !resume ||
+        third.prefix_reuse_path != *resume || third.reused_prompt_tokens == 0 ||
+        copied != captured + 1) {
+        std::cerr << "branched conversation: edited path="
+                  << static_cast<int>(edited_answer.prefix_reuse_path)
+                  << " next turn path=" << static_cast<int>(third.prefix_reuse_path)
+                  << " reused=" << third.reused_prompt_tokens
+                  << " running=" << after.running_requests << " captures=" << captured
+                  << " state_d2h=" << copied << '\n';
         return 1;
     }
     return 0;
@@ -2369,7 +2768,23 @@ int exercise_artifact(const char* artifact) {
     if (const int result = exercise_concurrent_wave_host_tier_admission(artifact); result != 0) {
         return result;
     }
-    if (const int result = exercise_light_load_host_capture_reuse(artifact); result != 0) {
+    if (const int result = exercise_lone_conversation_device_reuse(artifact); result != 0) {
+        return result;
+    }
+    if (const int result = exercise_crowded_conversations(artifact); result != 0) { return result; }
+    if (const int result = exercise_late_request_host_tier_admission(artifact); result != 0) {
+        return result;
+    }
+    if (const int result = exercise_late_request_full_host_tier(artifact); result != 0) {
+        return result;
+    }
+    if (const int result = exercise_late_requests_small_host_tier(artifact); result != 0) {
+        return result;
+    }
+    if (const int result = exercise_shared_prompt_last_image(artifact); result != 0) {
+        return result;
+    }
+    if (const int result = exercise_branched_conversation_last_image(artifact); result != 0) {
         return result;
     }
     {
@@ -2867,8 +3282,18 @@ int run_scenarios() {
         result = exercise_rewrite_branch(artifact);
     } else if (scenario == "host-tier-wave") {
         result = exercise_concurrent_wave_host_tier_admission(artifact);
-    } else if (scenario == "light-load-capture") {
-        result = exercise_light_load_host_capture_reuse(artifact);
+    } else if (scenario == "lone-conversation") {
+        result = exercise_lone_conversation_device_reuse(artifact);
+    } else if (scenario == "crowded-conversations") {
+        result = exercise_crowded_conversations(artifact);
+    } else if (scenario == "late-request") {
+        result = exercise_late_request_host_tier_admission(artifact);
+        if (result == 0) { result = exercise_late_request_full_host_tier(artifact); }
+        if (result == 0) { result = exercise_late_requests_small_host_tier(artifact); }
+    } else if (scenario == "shared-prompt-last-image") {
+        result = exercise_shared_prompt_last_image(artifact);
+    } else if (scenario == "branched-conversation") {
+        result = exercise_branched_conversation_last_image(artifact);
     } else if (scenario == "anthropic-prefix-regression") {
         result = exercise_anthropic_prefix_regression(artifact);
     } else if (scenario == "shared-rewrite-materialization") {
