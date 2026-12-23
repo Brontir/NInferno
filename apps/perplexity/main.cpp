@@ -88,7 +88,7 @@ struct Options {
     ninferno::DecodePacingOptions pacing;   // --cuda-sync (the decode flags do not apply: scoring)
     // --route-table ... --debug-poison-skip. No duel unless asked: two runs score on one set of
     // routes.
-    ninferno::MaintainerOptions maintainer{.route_duel = ninferno::TuneMode::Off};
+    ninferno::MaintainerOptions maintainer{.start_timing = ninferno::TuneMode::Off};
 };
 
 std::string usage_text() {
@@ -231,10 +231,10 @@ Options parse_options(int argc, char** argv) {
         // another protocol, a decode or speculative step (--step-tokens), another state format,
         // a RoPE factor or a route, table or tuner pin scores another NLL, which the check would
         // accept or refuse for no fault of the forward. Only the weights' I/O mode is free, and the
-        // route duel, which an exact forward never holds.
+        // timings of a start, which an exact forward never makes.
         ninferno::MaintainerOptions pins = out.maintainer;
         pins.artifact_io                 = ninferno::MaintainerOptions{}.artifact_io;
-        pins.route_duel                  = ninferno::MaintainerOptions{}.route_duel;
+        pins.start_timing                = ninferno::MaintainerOptions{}.start_timing;
         if (!out.corpus || !out.quick || out.context != choice::kQuantKldContext ||
             out.stride != choice::kQuantKldStride || out.kld ||
             out.kv != ninferno::KvCacheStorage::BFloat16 ||
