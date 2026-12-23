@@ -4,8 +4,8 @@
 // committed kernel-facts snapshot is readable. CPU, no toolkit.
 
 #include "core/machine_facts.h"
-#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_compiled.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
 #include "ops/generic/kernel_facts.h"
@@ -94,7 +94,7 @@ void ring_ctas_leave_the_companion_room() {
         if (!card) continue;
         const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
                                    card->bpc, card->banks};
-        for (const gen::RingCompiledCodec& c : gen::compiled_lists::kRing) {
+        for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
             const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
             const gen::RingWork work{c.group, c.decode};
             for (const int schedule : {gen::kRingA8, gen::kRingSplit, gen::kRingExact}) {

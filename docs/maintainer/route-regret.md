@@ -145,8 +145,11 @@ feature values presented to the trees: it is what the trees belong to. A fit is 
 when the feature identity matches the build, so a change of the inputs needs a refit on the
 stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
-snapshot's aggregate source tag are outside the identity. Platform-specific snapshots can
-produce different identities for the same architecture.
+snapshot's aggregate source tag are outside the identity. So are the ring tile's sources
+(`generic_ring*`): no input describes the tile, so no race of a fit times it. The winners of
+[the duel](#the-duel), which does time it, are kept under this identity and one of the tile's
+sources together. Platform-specific snapshots can produce different identities for the same
+architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
 A build whose feature identity differs from the fit's reports `stale`. An architecture
@@ -517,7 +520,8 @@ the ring tile takes 2,675 of the 4,000. On the other 1,325 the stored fit serves
 replay's five boards. On the three it never raced it loses 1.47% (RTX 3080, Evidence 8.51%), 2.78%
 (RTX 3070, 4.91%) and 1.03% (RTX 4060 Ti, 2.78%). The fit of DECISIONS 122 lost 1.32%, 2.60% and
 0.95% there. Its races were rows of one kernel's launches like the replay's, and the stored fit's
-are [launches as a round runs them](#a-launch-as-a-round-runs-it).
+are [launches as a round runs them](#a-launch-as-a-round-runs-it): the replay is a check, and
+nothing to tune a fit to.
 
 The stored order predates the cluster features. Preserve it as a control.
 The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.

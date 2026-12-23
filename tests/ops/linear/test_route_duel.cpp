@@ -171,6 +171,11 @@ void check_file(const std::filesystem::path& directory) {
     next_start(directory, "1.0");
     keep_duel_result({p, 1}, {route, {{route_name(route), 10.5}}});
     save_duel_results();
+    std::ifstream saved_file(directory / "route_duel.json");
+    const std::string text{std::istreambuf_iterator<char>(saved_file), {}};
+    check(text.find(duel_kernel_digest()) != text.npos &&
+              text.find(relative_kernel_digest()) == text.npos,
+          "winners are kept under the kernels of the fit and the ring tile's together");
     next_start(directory, "2.0");
     check(!duel_result({p, 1}), "another driver's timings do not answer");
     keep_duel_result({p, 2}, {route, {}});

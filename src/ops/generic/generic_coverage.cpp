@@ -262,7 +262,7 @@ BuildManifest build_manifest() {
     add(Family::RingMma, ring_schedule_count(), [&](int, ManifestSchedule& s) {
         s.compiled = m.arch == 0 || m.arch >= 80;
         for (const auto& [qtype, codec] : formats) {
-            if (compiled(Variant::Ring, codec)) s.only_formats.push_back(qtype);
+            if (ring_compiled(codec)) s.only_formats.push_back(qtype);
         }
     });
     // generic_i8.cu compiles its kernels from sm_80 on (NINFERNO_I8_KERNELS); below, empty bodies.

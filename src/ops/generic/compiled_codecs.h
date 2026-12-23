@@ -10,8 +10,7 @@
 //
 // An entry is X(CODEC, TYPE) with CODEC a WeightCodec enumerator and TYPE the codec struct (or
 // decoder) the launch file instantiates for it; the R8 lists add PREQUANT, whether the codec also
-// has R8's pre-quantized verify form (r8_kernel's kPre, generic_r8.cuh), the ring list what the
-// codec keeps in shared memory. TYPE is spelled only where
+// has R8's pre-quantized verify form (r8_kernel's kPre, generic_r8.cuh). TYPE is spelled only where
 // a launch file expands the list (its own includes name it); host code reads CODEC and PREQUANT.
 //
 // Not listed: generic_volta_cutlass.cu decodes every codec (launch_decode_rows over the whole
@@ -198,32 +197,6 @@
     X(Q8, Q8G32)                                                                                   \
     X(Bf16, Bf16Rows)
 
-// ---------------------------------------------------------------------------------------------
-// The int8 ring tile of the verify widths, X(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES).
-// ---------------------------------------------------------------------------------------------
-
-// generic_ring_q4k.cu and the rest, a file a codec (Family::RingMma); the codecs are
-// generic_ring_codecs.cuh's. ROW_BYTES, MINS and TABLE_BYTES are what the codec keeps in shared
-// memory (RingCodec): the host counts the launch's CTAs from it. GROUP and DECODE are what it costs
-// the warps (RingWork): the host weighs the tile's instructions against the weight's read.
-#define NINFERNO_RING_CODECS(X)                                                                    \
-    X(GgmlQ4K, ring::Q45K<4>, 144, 8, 0, 32, 450)                                                  \
-    X(GgmlQ5K, ring::Q45K<5>, 176, 8, 0, 32, 530)                                                  \
-    X(GgmlQ6K, ring::Q6K, 212, 0, 0, 16, 670)                                                      \
-    X(GgmlIq4Xs, ring::Iq4Xs, 136, 0, 0, 32, 810)                                                  \
-    X(GgmlIq3Xxs, ring::Iq3Xxs, 100, 0, 1152, 32, 750)                                             \
-    X(GgmlIq3S, ring::Iq3S, 120, 0, 2048, 32, 820)                                                 \
-    X(Q8, ring::Q8, 272, 0, 0, 32, 350)                                                            \
-    X(GgmlIq4Nl, ring::Iq4Nl, 144, 0, 0, 32, 700)                                                  \
-    X(GgmlQ40, ring::Q40, 144, 0, 0, 32, 420)                                                      \
-    X(GgmlQ3K, ring::Q3K, 112, 0, 0, 16, 630)                                                      \
-    X(GgmlQ2K, ring::Q2K, 84, 16, 0, 16, 520)                                                      \
-    X(GgmlIq2Xxs, ring::Iq2Xxs, 68, 0, 2176, 32, 670)                                              \
-    X(GgmlIq2Xs, ring::Iq2Xs, 80, 0, 4224, 16, 930)                                                \
-    X(GgmlIq2S, ring::Iq2S, 96, 0, 8192, 16, 960)                                                  \
-    X(GgmlIq1S, ring::Iq1S, 52, 0, 8192, 32, 630)                                                  \
-    X(GgmlIq1M, ring::Iq1M, 56, 0, 8192, 16, 800)
-
 namespace ninferno::ops::detail::generic {
 
 // A kernel variant a list above compiles a codec for.
@@ -236,21 +209,11 @@ enum class Variant : std::uint8_t {
     TiledVolta, // NINFERNO_TILED_VOLTA_CODECS
     VoltaHmma,  // NINFERNO_VOLTA_HMMA_CODECS
     VoltaGemv,  // NINFERNO_VOLTA_GEMV_CODECS
-    Ring,       // NINFERNO_RING_CODECS
 };
 
 struct R8CompiledCodec {
     WeightCodec codec;
     bool prequant;
-};
-
-struct RingCompiledCodec {
-    WeightCodec codec;
-    int row_bytes;
-    int mins;
-    int table_bytes;
-    int group;
-    int decode;
 };
 
 namespace compiled_lists {
@@ -271,21 +234,12 @@ inline constexpr std::array kVoltaHmma =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_COMPILED_ROW)});
 inline constexpr std::array kVoltaGemv =
     std::to_array<WeightCodec>({NINFERNO_VOLTA_GEMV_CODECS(NINFERNO_COMPILED_ROW)});
-#define NINFERNO_COMPILED_RING_ROW(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE)       \
-    RingCompiledCodec{WeightCodec::CODEC, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE},
-inline constexpr std::array kRing =
-    std::to_array<RingCompiledCodec>({NINFERNO_RING_CODECS(NINFERNO_COMPILED_RING_ROW)});
-#undef NINFERNO_COMPILED_RING_ROW
 #undef NINFERNO_COMPILED_ROW
 #undef NINFERNO_COMPILED_R8_ROW
 
 constexpr WeightCodec codec_of_entry(WeightCodec codec) noexcept { return codec; }
 
 constexpr WeightCodec codec_of_entry(const R8CompiledCodec& entry) noexcept { return entry.codec; }
-
-constexpr WeightCodec codec_of_entry(const RingCompiledCodec& entry) noexcept {
-    return entry.codec;
-}
 
 template <class List>
 constexpr bool holds(const List& list, WeightCodec codec) noexcept {
@@ -308,8 +262,7 @@ constexpr bool each_once(const List& list) noexcept {
 }
 
 static_assert(each_once(kR8) && each_once(kW4a8) && each_once(kW4a8Ws) && each_once(kTiled) &&
-                  each_once(kTiledVolta) && each_once(kVoltaHmma) && each_once(kVoltaGemv) &&
-                  each_once(kRing),
+                  each_once(kTiledVolta) && each_once(kVoltaHmma) && each_once(kVoltaGemv),
               "compiled_codecs.h: a codec listed twice for one variant");
 
 // The producer-warp tile reads the classic tile's codec; the Volta tiles are not the others.
@@ -335,7 +288,6 @@ inline constexpr const auto& kCompiledTiledCodecs      = compiled_lists::kTiled;
 inline constexpr const auto& kCompiledTiledVoltaCodecs = compiled_lists::kTiledVolta;
 inline constexpr const auto& kCompiledVoltaHmmaCodecs  = compiled_lists::kVoltaHmma;
 inline constexpr const auto& kCompiledVoltaGemvCodecs  = compiled_lists::kVoltaGemv;
-inline constexpr const auto& kCompiledRingCodecs       = compiled_lists::kRing;
 
 // Whether this binary compiles the variant's kernels for the codec.
 constexpr bool compiled(Variant variant, WeightCodec codec) noexcept {
@@ -360,8 +312,6 @@ constexpr bool compiled(Variant variant, WeightCodec codec) noexcept {
         return holds(kVoltaHmma, codec);
     case Variant::VoltaGemv:
         return holds(kVoltaGemv, codec);
-    case Variant::Ring:
-        return holds(kRing, codec);
     }
     return false;
 }
