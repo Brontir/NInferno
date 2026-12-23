@@ -142,7 +142,7 @@ ninferno::ActivationMode test_activations() {
 
 ninferno::EngineOptions engine_options(const char* artifact, ninferno::SpeculativeBackend backend,
                                      std::uint32_t draft_tokens) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 4096;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(4096);

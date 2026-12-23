@@ -476,22 +476,50 @@ StateImageHandle ProgramImpl::resumed_checkpoint(const ResourceCandidateState& a
                           admission.selected_checkpoint);
 }
 
-// Without the checkpoints that go with a consumed source: their images are part of what the
-// admission frees or takes over anyway.
+// Without the checkpoints all of whose references go: with a consumed source, by the capture, by
+// the pressure. Their images are part of what the candidate frees or takes over anyway.
 std::vector<StateImageHandle>
-ProgramImpl::movable_checkpoints(const ResourceCandidateState& admission) const {
+ProgramImpl::movable_checkpoints(const ResourceCandidateState& candidate,
+                                 bool before_pressure) const {
     std::vector<StateImageHandle> states = state_store->movable_checkpoints();
-    if (admission.has_source &&
-        admission.source_mode == runtime::PrivateSourceMode::ConsumeToActive) {
-        const SequenceState& source = continuation_states[admission.source_index];
-        std::erase_if(states, [&](StateImageHandle state) {
-            const std::uint32_t consumed = consumed_state_references(
-                source, state, admission.rewrite_disposition, admission.reuse_base);
-            return (consumed != 0 || state == source.state.read) &&
-                   consumed == state_store->checkpoint_references(state);
-        });
-    }
-    const auto last = std::find(states.begin(), states.end(), resumed_checkpoint(admission));
+    const SequenceState* const consumed =
+        candidate.has_source && candidate.source_mode == runtime::PrivateSourceMode::ConsumeToActive
+            ? &continuation_states[candidate.source_index]
+            : nullptr;
+    std::erase_if(states, [&](StateImageHandle state) {
+        std::uint32_t going = candidate.replacements.references(state);
+        bool endpoint       = false; // of a session that goes: no counted reference holds it
+        if (consumed != nullptr) {
+            going += consumed_state_references(*consumed, state, candidate.rewrite_disposition,
+                                               candidate.reuse_base);
+            endpoint = state == consumed->state.read;
+        }
+        const std::size_t owners = before_pressure ? candidate.pressure_options.size() : 0;
+        for (std::size_t index = 0; index < owners; ++index) {
+            const detail::PressureDecision& option = candidate.pressure_options[index];
+            const SequenceState& owner = continuation_states[candidate.pressure_indices[index]];
+            if (option.evicts_continuation) {
+                going += owned_checkpoint_references(owner, state);
+                endpoint = endpoint || state == owner.state.read;
+            }
+            for (const runtime::CheckpointRef checkpoint : option.dropped_checkpoints) {
+                if (checkpoint_state(owner, checkpoint) != state) { continue; }
+                const bool ends = checkpoint.kind == runtime::CheckpointKind::SessionEndpoint;
+                going += ends ? 0U : 1U;
+                endpoint = endpoint || ends;
+            }
+        }
+        const std::size_t prefixes = before_pressure ? candidate.shared_pressure_options.size() : 0;
+        for (std::size_t index = 0; index < prefixes; ++index) {
+            const std::uint32_t prefix = candidate.shared_pressure_indices[index];
+            going += candidate.shared_pressure_options[index].evicts_continuation &&
+                             shared_prefix_states[prefix].state == state
+                         ? 1U
+                         : 0U;
+        }
+        return (going != 0 || endpoint) && going == state_store->checkpoint_references(state);
+    });
+    const auto last = std::find(states.begin(), states.end(), resumed_checkpoint(candidate));
     if (last != states.end()) { std::rotate(last, last + 1, states.end()); }
     return states;
 }
@@ -505,10 +533,9 @@ bool ProgramImpl::replaced_by_capture(const detail::CaptureReplacements& replace
 
 std::vector<StateImageHandle>
 ProgramImpl::movable_checkpoints(const detail::CaptureReplacements& replacements) const {
-    std::vector<StateImageHandle> states = state_store->movable_checkpoints();
-    std::erase_if(states,
-                  [&](StateImageHandle state) { return replaced_by_capture(replacements, state); });
-    return states;
+    ResourceCandidateState capture;
+    capture.replacements = replacements;
+    return movable_checkpoints(capture);
 }
 
 std::uint32_t ProgramImpl::kept_checkpoints(const SequenceState& capturing,
@@ -545,11 +572,10 @@ std::uint32_t ProgramImpl::kept_checkpoints(const SequenceState& capturing,
     return static_cast<std::uint32_t>(kept.size());
 }
 
-// A move takes a Host slot, and pressure may be what frees it. A checkpoint that pressure takes off
-// the Device leaves an image free, and there is one fewer to move.
+// A move takes a Host slot, and pressure may be what frees it.
 std::pair<detail::PhysicalResources, std::uint32_t>
 ProgramImpl::peak_with_moves(const detail::CheckpointMovePlan& plan,
-                             const detail::PhysicalDelta& pressure) const {
+                             const detail::PhysicalDelta& pressure, std::uint32_t movable) const {
     detail::PhysicalDelta delta = pressure;
     const auto peak             = [&] {
         return positive_resource_difference(checked_resource_sum(plan.peak_before, delta.added),
@@ -557,9 +583,7 @@ ProgramImpl::peak_with_moves(const detail::CheckpointMovePlan& plan,
     };
     const std::uint32_t moves =
         state_store
-            ? checkpoints_to_move(peak().device.state_slots, state_store->device_free(),
-                                  plan.movable -
-                                      std::min(plan.movable, pressure.removed.device.state_slots))
+            ? checkpoints_to_move(peak().device.state_slots, state_store->device_free(), movable)
             : 0U;
     delta.removed.device.state_slots += moves;
     delta.added.host.state_slots += moves;
@@ -569,7 +593,7 @@ ProgramImpl::peak_with_moves(const detail::CheckpointMovePlan& plan,
 void ProgramImpl::plan_checkpoint_moves(detail::PhysicalDemand& demand,
                                         detail::CheckpointMovePlan& plan,
                                         const detail::PhysicalDelta& pressure) const {
-    const auto [peak, moves]        = peak_with_moves(plan, pressure);
+    const auto [peak, moves]        = peak_with_moves(plan, pressure, plan.movable);
     demand.physical_peak_additional = peak;
     plan.transfers.clear();
     if (moves == 0) { return; }
@@ -600,8 +624,13 @@ ProgramImpl::guided_materialization_deficit(const ResourceCandidateState& admiss
     // Pressure acts on the candidate's complete peak, not on its already-clamped deficit.  Applying
     // a demotion directly to a zero Host deficit would otherwise manufacture Host pressure even
     // when the arena has ample slack and steer the heuristic toward unnecessary destruction.
-    const detail::PhysicalResources required = checked_resource_sum(
-        physical_occupancy(), peak_with_moves(admission.checkpoint_moves, pressure).first);
+    // A checkpoint that pressure takes off the Device leaves an image free, and there is one fewer
+    // to move; the composed candidate counts them one by one.
+    const detail::CheckpointMovePlan& moves = admission.checkpoint_moves;
+    const std::uint32_t movable =
+        moves.movable - std::min(moves.movable, pressure.removed.device.state_slots);
+    const detail::PhysicalResources required =
+        checked_resource_sum(physical_occupancy(), peak_with_moves(moves, pressure, movable).first);
     return positive_resource_difference(required, admission_capacity());
 }
 
@@ -1229,6 +1258,26 @@ std::uint32_t ProgramImpl::owned_checkpoint_references(const SequenceState& sequ
         if (anchor.state == state) { ++references; }
     }
     return references;
+}
+
+std::optional<StateImageHandle> ProgramImpl::checkpoint_state(const SequenceState& sequence,
+                                                              runtime::CheckpointRef checkpoint) {
+    switch (checkpoint.kind) {
+    case runtime::CheckpointKind::SessionEndpoint:
+        return sequence.endpoint_valid ? std::optional(sequence.state.read) : std::nullopt;
+    case runtime::CheckpointKind::TurnClosure:
+    case runtime::CheckpointKind::ResponseReplay:
+        return sequence.rewrite_state;
+    case runtime::CheckpointKind::LongAnchor:
+        for (const LongAnchorCheckpoint& anchor : sequence.long_anchors) {
+            if (anchor.frontier == checkpoint.frontier && anchor.ordinal == checkpoint.ordinal) {
+                return anchor.state;
+            }
+        }
+        return std::nullopt;
+    default:
+        return std::nullopt;
+    }
 }
 
 bool ProgramImpl::state_exclusive_to_sequence(const SequenceState& sequence,

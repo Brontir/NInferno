@@ -13,7 +13,9 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,7 +26,7 @@
 namespace {
 
 ninferno::EngineOptions engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 4096;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(4096);
@@ -41,7 +43,7 @@ ninferno::EngineOptions engine_options(const char* artifact) {
 }
 
 ninferno::EngineOptions host_restore_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 512;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(512);
@@ -62,7 +64,7 @@ ninferno::EngineOptions host_restore_engine_options(const char* artifact) {
 }
 
 ninferno::EngineOptions shared_replacement_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 512;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(512);
@@ -83,7 +85,7 @@ ninferno::EngineOptions shared_replacement_engine_options(const char* artifact) 
 }
 
 ninferno::EngineOptions anthropic_prefix_regression_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 2048;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(2048);
@@ -103,7 +105,7 @@ ninferno::EngineOptions anthropic_prefix_regression_engine_options(const char* a
 }
 
 ninferno::EngineOptions shared_rewrite_materialization_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 100000;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(100000);
@@ -125,7 +127,7 @@ ninferno::EngineOptions shared_rewrite_materialization_engine_options(const char
 }
 
 ninferno::EngineOptions private_long_anchor_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 512;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(512);
@@ -143,7 +145,7 @@ ninferno::EngineOptions private_long_anchor_engine_options(const char* artifact)
 }
 
 ninferno::EngineOptions last_alias_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 512;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(512);
@@ -164,7 +166,7 @@ ninferno::EngineOptions last_alias_engine_options(const char* artifact) {
 }
 
 ninferno::EngineOptions concurrent_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 512;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(4096);
@@ -185,7 +187,7 @@ ninferno::EngineOptions concurrent_engine_options(const char* artifact) {
 }
 
 ninferno::EngineOptions pressure_resume_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 8192;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(8192);
@@ -204,7 +206,7 @@ ninferno::EngineOptions pressure_resume_engine_options(const char* artifact) {
 }
 
 ninferno::EngineOptions private_checkpoint_pressure_engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 8192;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(16384);
@@ -226,7 +228,7 @@ ninferno::EngineOptions private_checkpoint_pressure_engine_options(const char* a
 // states, so the Device StateImage pool holds exactly one image per lane.
 ninferno::EngineOptions host_tier_no_cached_state_options(const char* artifact,
                                                         std::uint32_t concurrency) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 2048;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(2048 * concurrency);
@@ -2262,6 +2264,84 @@ int exercise_lone_conversation_device_reuse(const char* artifact) {
     return failed;
 }
 
+// Conversations at random on servers with too little of everything: four lanes, few StateImages and
+// KV pages on the Device and on Host, few shared prefixes. A turn goes on from the last answer,
+// asks an earlier turn anew, or starts over; up to four come at once. Whatever an admission or a
+// capture evicts, moves and reuses for its room, it finds what it planned: every request answers in
+// full.
+int exercise_crowded_conversations(const char* artifact) {
+    struct Server {
+        std::uint32_t kv_tokens;
+        std::uint32_t cached_states;
+        std::uint32_t host_states;
+        std::uint32_t shared_prefixes;
+    };
+
+    constexpr std::uint32_t kLanes = 4, kConversations = 7, kRounds = 60, kOutputTokens = 6;
+    for (const Server server : {Server{4096, 0, 1, 2}, Server{4096, 0, 3, 4}, Server{8192, 1, 2, 3},
+                                Server{8192, 0, 6, 1}, Server{6144, 2, 1, 6}}) {
+        ninferno::EngineOptions options = host_tier_no_cached_state_options(artifact, kLanes);
+        options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(server.kv_tokens);
+        options.context_cache.device_state_slots                = server.cached_states;
+        options.context_cache.host_state_slots                  = server.host_states;
+        options.context_cache.host_kv_capacity_bytes            = 64ULL << 20;
+        options.context_cache.max_shared_prefixes               = server.shared_prefixes;
+        options.context_cache.max_long_anchors_per_continuation = 2;
+        ninferno::Engine engine(std::move(options));
+        std::mt19937 random(server.kv_tokens + 31 * server.host_states + server.shared_prefixes);
+        const auto below = [&](std::uint32_t limit) {
+            return std::uniform_int_distribution<std::uint32_t>(0, limit - 1)(random);
+        };
+        const auto question = [&](std::uint32_t conversation) {
+            std::string text = "Explain the CAP theorem with one example.";
+            for (std::uint32_t replica = 0; replica < 1 + below(24); ++replica) {
+                text += " Replica " + std::to_string(replica) + " answers within " +
+                        std::to_string(10 * replica + conversation) + " milliseconds.";
+            }
+            return text;
+        };
+        // The prompts of each conversation, its last turn's at the end.
+        std::array<std::vector<ninferno::PromptInput>, kConversations> turns;
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            std::array<std::uint32_t, kConversations> order{};
+            std::iota(order.begin(), order.end(), 0U);
+            std::shuffle(order.begin(), order.end(), random);
+            const std::uint32_t together = 1 + below(kLanes);
+            std::vector<ninferno::GenerationHandle> handles;
+            for (std::uint32_t row = 0; row < together; ++row) {
+                const std::uint32_t conversation          = order[row];
+                std::vector<ninferno::PromptInput>& asked = turns[conversation];
+                if (asked.size() > 1 && below(3) == 0) { asked.resize(1 + below(asked.size())); }
+                if (asked.empty() || asked.size() > 6 || below(8) == 0) {
+                    asked.assign(1, session_turn("crowded-" + std::to_string(conversation),
+                                                 question(below(3))));
+                }
+                handles.push_back(engine.submit(engine.prepare(served_chat(asked.back())),
+                                                fixed_output(kOutputTokens)));
+            }
+            for (std::uint32_t row = 0; row < together; ++row) {
+                const ninferno::GenerationResult answer = handles[row].wait();
+                if (answer.generated_token_ids.size() != kOutputTokens) {
+                    std::cerr << "crowded conversations: round " << round << " of the server with "
+                              << server.host_states << " Host states gave "
+                              << answer.generated_token_ids.size() << " tokens\n";
+                    return 1;
+                }
+                std::vector<ninferno::PromptInput>& asked = turns[order[row]];
+                asked.push_back(followup_turn(asked.back(), answer, question(round)));
+            }
+        }
+        const ninferno::RuntimeStats stats = engine.runtime_stats();
+        std::cout << "crowded conversations: " << server.kv_tokens << " KV tokens, "
+                  << server.cached_states << " cached and " << server.host_states
+                  << " Host states, " << server.shared_prefixes
+                  << " shared prefixes: " << stats.active_captures_completed << " captures, "
+                  << stats.state_d2h_count << " checkpoints copied out, " << stats.state_h2d_count
+                  << " back\n";
+    }
+    return 0;
+}
+
 // Waits until `reached` holds for the engine's counters, a minute at most.
 bool wait_for(const ninferno::Engine& engine, std::string_view what,
               const std::function<bool(const ninferno::RuntimeStats&)>& reached) {
@@ -2692,6 +2772,7 @@ int exercise_artifact(const char* artifact) {
     if (const int result = exercise_lone_conversation_device_reuse(artifact); result != 0) {
         return result;
     }
+    if (const int result = exercise_crowded_conversations(artifact); result != 0) { return result; }
     if (const int result = exercise_late_request_host_tier_admission(artifact); result != 0) {
         return result;
     }
@@ -2961,7 +3042,7 @@ bool close_generation(const ninferno::GenerationResult& left,
 
 int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationMode mode,
                                      std::uint32_t source_tail_words) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 12288;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(12288);
@@ -3204,6 +3285,8 @@ int run_scenarios() {
         result = exercise_concurrent_wave_host_tier_admission(artifact);
     } else if (scenario == "lone-conversation") {
         result = exercise_lone_conversation_device_reuse(artifact);
+    } else if (scenario == "crowded-conversations") {
+        result = exercise_crowded_conversations(artifact);
     } else if (scenario == "late-request") {
         result = exercise_late_request_host_tier_admission(artifact);
         if (result == 0) { result = exercise_late_request_full_host_tier(artifact); }

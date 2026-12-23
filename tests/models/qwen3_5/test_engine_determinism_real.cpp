@@ -267,7 +267,7 @@ bool exact_bytes() { return probe_activations() == ninferno::ActivationMode::Exa
 
 ninferno::EngineOptions generation_options(const std::string& artifact, std::uint32_t concurrency,
                                          bool cache, bool speculate = true) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options   = ninferno::test::engine_options();
     options.artifact_path             = artifact;
     options.activations               = probe_activations();
     // NINFERNO_DET_CONTEXT: each row's context (12288); a 16 GB card fits C=8 with a smaller one.

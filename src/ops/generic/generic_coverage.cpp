@@ -93,8 +93,8 @@ FamilyCoverage other_family_coverage(Family family, const Weight& w, LinearPolic
             const ScheduleRefusal why = ring_refusal(i, w, policy);
             c.schedules.push_back({i, why});
             // Compiled out below sm_80 (as the manifest says).
-            c.compiled += ring_supports(w.qtype) &&
-                          (NINFERNO_BUILD_ARCH == 0 || NINFERNO_BUILD_ARCH >= 80);
+            c.compiled +=
+                ring_supports(w.qtype) && (NINFERNO_BUILD_ARCH == 0 || NINFERNO_BUILD_ARCH >= 80);
             c.legal += why == ScheduleRefusal::None;
         }
         return c;
