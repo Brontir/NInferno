@@ -624,7 +624,11 @@ int run_control(const char* name, const CallSpec& spec, const Mutation& mutation
 // it arrived in: the same T columns attended in one call and again as consecutive calls cut at
 // `cuts` (append, then attend, per part, over the same planes) must be byte-identical. Cuts off
 // the row-block grid (16 tokens at G=2, 4 at G=8) are the ones that moved a block's key tiles.
-int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
+//
+// With `short_of_room` every third call of the cut has a workspace that holds nothing: it gives the
+// same bytes by the kernel that needs none.
+int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts,
+                         bool short_of_room = false) {
     const Logical data    = make_logical(spec);
     const Storage storage = make_storage(data);
     Device dev(data);
@@ -643,6 +647,7 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
     std::vector<int> bounds = cuts;
     bounds.insert(bounds.begin(), 0);
     bounds.push_back(data.T);
+    WorkspaceArena no_room(1);
     for (std::size_t part = 0; part + 1 < bounds.size(); ++part) {
         const int t0 = bounds[part], count = bounds[part + 1] - bounds[part];
         const auto at = [](void* base, std::size_t elements, std::size_t bytes_each) {
@@ -659,7 +664,8 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
                  {data.D, data.Hq, count});
         ops::gemma4_kv_append(k, v, p, layer, nullptr);
         Tensor sinks(dev.sinks.data(), DType::FP32, {data.Hq});
-        ops::gemma4_attention(q, p, layer, spec.scale, dev.envelope, dev.workspace, o, nullptr,
+        ops::gemma4_attention(q, p, layer, spec.scale, dev.envelope,
+                              short_of_room && part % 3 == 2 ? no_room : dev.workspace, o, nullptr,
                               Mask::Causal, dev.has_sinks ? &sinks : nullptr);
     }
     cuda_synchronize();
@@ -1049,7 +1055,7 @@ int main() {
                     for (int t = 1; t < tokens; ++t) { steps.push_back(t); }
                     CallSpec spec{geometry, tokens, 2961, 0, 0, 0, 0.125F, -1, seed++};
                     spec.sinks = geometry == &kOssFull || geometry == &kOssSliding;
-                    failures += run_split_invariance(spec, steps);
+                    failures += run_split_invariance(spec, steps, tokens == 16);
                 }
             }
         }

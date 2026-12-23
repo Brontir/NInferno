@@ -119,8 +119,11 @@ int compare(const std::string& label, const std::vector<std::uint16_t>& got,
 }
 
 // Batched attention over images and over a paged pool against per-row single-sequence calls.
+//
+// The workspace has room for the partials of `launch_rows` rows (0: of all): a batched call with
+// fewer than its own runs in as many launches as it takes.
 int run_attention(const Geometry& g, int tokens, const std::vector<int>& contexts,
-                  std::uint32_t seed) {
+                  std::uint32_t seed, int launch_rows = 0) {
     std::mt19937 rng(seed);
     const int batch         = static_cast<int>(contexts.size());
     const int max_positions = *std::max_element(contexts.begin(), contexts.end()) + tokens;
@@ -144,11 +147,11 @@ int run_attention(const Geometry& g, int tokens, const std::vector<int>& context
     GuardedDeviceBuffer sink_buffer = upload(sink_values);
     const Tensor sink_tensor(sink_buffer.data(), DType::FP32, {g.Hq});
     const Tensor* sinks = g.sinks ? &sink_tensor : nullptr;
-    // Room for every row's decode partials: the batched call then runs its rows in one launch
-    // (the per-row reference calls in one each).
+    // With room for every row the batched call runs its rows in one launch (the per-row reference
+    // calls in one each).
     WorkspaceArena workspace(std::max<std::size_t>(
         1, ops::gemma4_attention_workspace_bytes(g.D, g.Hq, g.Hkv, envelope, g.window) *
-                   static_cast<std::size_t>(batch) +
+                   static_cast<std::size_t>(launch_rows > 0 ? launch_rows : batch) +
                4096));
     const std::size_t out_count = static_cast<std::size_t>(tokens) * g.Hq * g.D;
 
@@ -620,6 +623,7 @@ int main() {
             const ops::ScopedInvariantRoutes invariant(true);
             for (const int tokens : {1, 6, 16}) {
                 failures += run_attention(g, tokens, {700, 61, 1500 + tokens % 7}, seed++);
+                failures += run_attention(g, tokens, {700, 61, 1500 + tokens % 7}, seed++, 2);
             }
         }
         failures += run_batch_workspace();
