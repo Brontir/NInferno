@@ -122,10 +122,15 @@ __launch_bounds__(kArgmaxBlock) __global__
     argmax_block_reduce(best_value, best_index);
     if (threadIdx.x != 0 || best_index == INT32_MAX) { return; }
 
+    // The cell is not cleared before the launch. What it holds is one more candidate when it is a
+    // row of this head (the winner is the same: no row beats its own tile's) and none when it is
+    // not (an id of another head, the bytes of a fresh buffer): the first winner replaces it.
     int current = out[t];
     while (true) {
-        const float current_value = __bfloat162float(logits[base + current]);
-        if (!argmax_better(best_value, best_index, current_value, current)) { break; }
+        const bool row            = current >= 0 && current < valid_rows;
+        const float current_value = row ? __bfloat162float(logits[base + current]) : -CUDART_INF_F;
+        const std::int32_t current_index = row ? current : INT32_MAX;
+        if (!argmax_better(best_value, best_index, current_value, current_index)) { break; }
         const int observed = atomicCAS(reinterpret_cast<int*>(out + t), current, best_index);
         if (observed == current) { break; }
         current = observed;
