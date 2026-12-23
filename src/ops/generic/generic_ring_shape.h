@@ -271,6 +271,10 @@ struct RingBoard {
     return bus_bits > 0 && channel_bits > 0 ? 16 * (bus_bits / channel_bits) : 0;
 }
 
+// The second argument was the pin rate in Gbit/s until the rows named their memory: a rate passed
+// where the channel's width belongs would convert without a word, so it does not compile.
+int ring_dram_banks(int bus_bits, double gbps) = delete;
+
 static_assert(ring_dram_banks(384, 16) == 384 && ring_dram_banks(512, 8) == 1024 &&
               ring_dram_banks(192, 16) == 192 && ring_dram_banks(0, 16) == 0 &&
               ring_dram_banks(192, 0) == 0);
