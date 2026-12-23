@@ -10,7 +10,7 @@ namespace ninferno::ops::detail::generic {
 
 bool gdn_norm_gating_splits(std::int32_t d, std::int32_t heads, std::int32_t tokens) {
     const DeviceClass& device = device_class();
-    return gdn_control_splits(d, heads, tokens, gdn_norm_gating_simt_threads(d), device.sms,
+    return gdn_control_splits(d, heads, tokens, gdn_simt_threads(d), device.sms,
                               device.compute_capability(),
                               device.features.mma_tensor && !device.features.mma_slow);
 }

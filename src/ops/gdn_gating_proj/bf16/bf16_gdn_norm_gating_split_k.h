@@ -73,6 +73,14 @@ namespace ninferno::ops::detail {
     return (cc >= 120 && tile == 1 ? 1536 : 1024) / threads;
 }
 
+// The threads of a CTA of the SIMT form: a 16-byte load of each weight row a thread covers the row.
+// Its launch has the same rule, gdn_norm_gating_simt_threads of ops/generic/segmented_gating.cu.
+// That file is an input of the dense selector's kernel identity (relative_fit_inputs.txt), so it
+// keeps its copy; ninferno_gdn_gating_proj_test holds the two together.
+[[nodiscard]] constexpr int gdn_simt_threads(int d) {
+    return d <= 128 * 8 ? 128 : d <= 256 * 8 ? 256 : 512;
+}
+
 // Whether the call runs split in K on a board of `sms` SMs, not in the SIMT form of `simt_threads`
 // threads a CTA.
 //

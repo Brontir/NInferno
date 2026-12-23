@@ -22,13 +22,6 @@ struct GdnControlRows {
 // The gates from the [a; b] plane of a composed control projection.
 void launch_gdn_gating_runtime(const Tensor& ab, const Tensor& A_log, const Tensor& dt_bias,
                                Tensor& g, Tensor& beta, cudaStream_t stream);
-
-// The threads of a CTA of the launch below: one 16-byte load of each weight row per thread covers
-// the row, so the call is a single DRAM round trip per CTA and wider CTAs only idle.
-[[nodiscard]] constexpr int gdn_norm_gating_simt_threads(std::int32_t d) noexcept {
-    return d <= 128 * 8 ? 128 : d <= 256 * 8 ? 256 : 512;
-}
-
 // The norm, both control projections and the gates in one launch (a and b of one format), a CTA a
 // head and token tile.
 void launch_gdn_norm_gating_simt(const Tensor& x, const Tensor& norm_weight, float eps,
