@@ -533,6 +533,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     constexpr int kTiles        = Columns / 8;
     constexpr int kHalfThreads  = Rows * Superblocks;
     constexpr int kActivationBy = kPair ? kHalfThreads : 2 * kHalfThreads; // the threads a stage
+    constexpr int kShares       = kTiles > 8 ? 1 : 8 / kTiles; // whose sums a reader takes at once
 
     const int thread = static_cast<int>(threadIdx.x), half = thread >= kHalfThreads ? 1 : 0;
     const Lane l = lane_of(thread - half * kHalfThreads);
@@ -540,10 +541,13 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     const int block_at = kPair ? half : 0, row_at = kPair ? 0 : half * M::kHalfRows;
     const int mine        = static_cast<int>(gridDim.x - 1 - blockIdx.x); // the CTA's share
     const int superblocks = a.k / kRingStageK;
-    // The first unit of share i.
+    // The first unit of share i, and the share that holds a unit.
+    const auto units = static_cast<unsigned>(grid.tiles * grid.steps);
     const auto share = [&](int i) {
-        return static_cast<int>(static_cast<unsigned>(i) *
-                                static_cast<unsigned>(grid.tiles * grid.steps) / gridDim.x);
+        return static_cast<int>(static_cast<unsigned>(i) * units / gridDim.x);
+    };
+    const auto share_of = [&](int unit) {
+        return static_cast<int>((static_cast<unsigned>(unit + 1) * gridDim.x - 1) / units);
     };
     const int first = share(mine), end = share(mine + 1);
     const auto stage_of = [&](int slot) {
@@ -615,22 +619,36 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
 #pragma unroll
                 for (int n = 0; n < kTiles; ++n) leave_words(parts_of(mine, n), sums.words(n));
             } else {
-                for (int i = mine + 1;
-                     i < static_cast<int>(gridDim.x) && share(i) < begin + grid.steps; ++i) {
-                    // Every sum is asked for at once: one trip to L2 a try, not one a sum.
-                    uint4 left[kTiles];
+                // Every sum of the shares it goes on in is asked for at once, or of as many as the
+                // registers hold: one trip to L2 a try, not one a share.
+                const int last = share_of(begin + grid.steps - 1);
+                for (int i = mine + 1; i <= last; i += kShares) {
+                    uint4 left[kShares][kTiles];
                     bool missing;
                     do {
                         missing = false;
 #pragma unroll
-                        for (int n = 0; n < kTiles; ++n) left[n] = load_words(parts_of(i, n));
+                        for (int j = 0; j < kShares; ++j) {
 #pragma unroll
-                        for (int n = 0; n < kTiles; ++n) missing |= any_missing(left[n]);
+                            for (int n = 0; n < kTiles; ++n) {
+                                left[j][n] =
+                                    i + j <= last ? load_words(parts_of(i + j, n)) : uint4{};
+                            }
+                        }
+#pragma unroll
+                        for (int j = 0; j < kShares; ++j) {
+#pragma unroll
+                            for (int n = 0; n < kTiles; ++n) missing |= any_missing(left[j][n]);
+                        }
                     } while (missing);
 #pragma unroll
-                    for (int n = 0; n < kTiles; ++n) {
-                        sums.add_words(n, left[n]);
-                        if constexpr (Direct) *parts_of(i, n) = missing_words();
+                    for (int j = 0; j < kShares; ++j) {
+                        if (i + j > last) break;
+#pragma unroll
+                        for (int n = 0; n < kTiles; ++n) {
+                            sums.add_words(n, left[j][n]);
+                            if constexpr (Direct) *parts_of(i + j, n) = missing_words();
+                        }
                     }
                 }
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums);

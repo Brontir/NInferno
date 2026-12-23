@@ -202,6 +202,7 @@ NOT_DECIDING = {
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
     "src/ops/generic/generic_ring_codecs.cuh", "src/ops/generic/generic_ring_launch.cuh",
+    "src/ops/generic/generic_ring_quantize.cuh",
     "src/ops/generic/generic_ring_iq3s.cu", "src/ops/generic/generic_ring_iq3xxs.cu",
     "src/ops/generic/generic_ring_iq4xs.cu", "src/ops/generic/generic_ring_q4k.cu",
     "src/ops/generic/generic_ring_q5k.cu", "src/ops/generic/generic_ring_q6k.cu",
