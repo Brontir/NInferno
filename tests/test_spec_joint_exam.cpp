@@ -93,11 +93,13 @@ constexpr const char* kQ8Curve =
     "#1537's per-chip step at 9-32 verify rows";
 
 constexpr const char* kExactRounds =
-    "a round of BF16 activations is anchored at 8 rows on the facts' int8 rounds, and the 16-bit "
-    "tile's own law ranks two depths the other way: 3 to 4 % apart at 12 to 24 rows on the RTX "
-    "4090, 5070 Ti and 5090; at 24 and 32 on GA10x, where the instructions of 64 columns outlast "
-    "the "
-    "read (RTX 3060 +27 % a round, priced +13)";
+    "the tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (a round's matrices "
+    "over the int8 tile's at 24 tokens: RTX 5070 Ti +8 %, priced +17; RTX 4090 +9, priced 0; at 32 "
+    "tokens RTX 3060 +38, priced +25), and the two depths lie 3 to 8 % apart";
+at 24 and 32 on GA10x,
+    where the instructions of 64 columns outlast "
+                                                 "the "
+                                                 "read (RTX 3060 +27 % a round, priced +13)";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
