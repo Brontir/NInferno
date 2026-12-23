@@ -62,9 +62,11 @@ public:
     // from an upload with something to copy (the first, or one after an update to other launch
     // sizes) until this executable's next launch the driver runs every kernel of the process
     // slower, in graphs and outside them, and for good when the executable is destroyed first.
-    // Microseconds a small kernel in a graph, driver 615.71: RTX 5090 0.75 -> 0.87, RTX 4090 1.06
-    // -> 1.18, RTX 4070 Ti 0.89 -> 0.99, RTX 3090 1.16 -> 1.43, RTX 3060 1.00 -> 1.29; RTX 2080 Ti
-    // and Quadro GV100 (driver 580.178) keep theirs. graph_uploads_unlaunched() counts them.
+    // A small kernel in a graph then takes 0.87 us instead of 0.75 on an RTX 5090, 1.18 instead of
+    // 1.06 on an RTX 4090, 0.99 instead of 0.89 on an RTX 4070 Ti, 1.43 instead of 1.16 on an RTX
+    // 3090 and 1.29 instead of 1.00 on an RTX 3060 (driver 615.71), and no longer than before on an
+    // RTX 2080 Ti and a Quadro GV100 (driver 580.178). graph_uploads_unlaunched() counts such
+    // uploads.
     void upload(cudaStream_t stream);
     void launch(cudaStream_t stream);
     [[nodiscard]] bool ready() const noexcept;
@@ -88,8 +90,9 @@ private:
 // The DecodeGraphExecutable::launch calls of this process so far: over a measurement, the graph
 // replays its kernels (graph_kernels_launched) came from.
 [[nodiscard]] std::uint64_t graph_launches() noexcept;
-// The uploads of this process their executable's launch has not followed, those of executables
-// destroyed before it among them (DecodeGraphExecutable::upload): 0 once an Engine has started.
+// How many uploads of this process are still without a launch of their executable after them. One
+// whose executable was destroyed first stays counted (DecodeGraphExecutable::upload). 0 once an
+// Engine has started.
 [[nodiscard]] std::uint64_t graph_uploads_unlaunched() noexcept;
 
 } // namespace ninferno

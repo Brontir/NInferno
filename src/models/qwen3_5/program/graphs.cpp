@@ -153,8 +153,8 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
             topology.executable.update(first->definition);
             topology.installed_profile = first_index;
         }
+        prepare(first->min_execution_frontier, first->batch_size); // may throw: before the upload
         topology.executable.upload(device.stream);
-        prepare(first->min_execution_frontier, first->batch_size);
         device.synchronize();
         topology.executable.launch(device.stream);
         device.synchronize();
