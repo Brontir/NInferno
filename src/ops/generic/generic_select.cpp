@@ -352,6 +352,13 @@ std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
     return schedule;
 }
 
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    const auto schedule = ring_verify_schedule(p, tokens);
+    if (!schedule) return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
+    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+}
+
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return false;

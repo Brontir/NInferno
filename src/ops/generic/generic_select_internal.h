@@ -162,6 +162,9 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 // among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
 // Of the problem alone: whether the tile reads the weight is route_admits'.
 std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens);
+// Its route, where the tile reads the weight.
+std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
+                                       std::int32_t tokens);
 // Whether the dispatch can give a call of the width to the schedule: under the invariant profile
 // the 16-bit one at every width, else the one of ring_verify_schedule where the tile takes the
 // verify whole, and any of them on the tile's eight columns, where it is a candidate of the

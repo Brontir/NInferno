@@ -130,7 +130,7 @@ double fastest(const std::vector<double>& rows) { return *std::ranges::min_eleme
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
     // The ring tile takes its widths whole, before the ranking.
-    if (ring_verify_schedule(weight, problem.policy, ask.tokens)) return menu;
+    if (ring_verify_route(problem, weight, ask.tokens)) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
     if (ranked.size() > 1) menu.gap = ranked[1].score - ranked[0].score;

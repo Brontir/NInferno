@@ -22,7 +22,7 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
         return RegisteredClaim::Owned;
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
-    if (ring_verify_schedule(weight, problem.policy, tokens)) return RegisteredClaim::RingVerify;
+    if (ring_verify_route(problem, weight, tokens)) return RegisteredClaim::RingVerify;
     return dueled_over_own(resolve_ask(tokens, false), problem, weight) ? RegisteredClaim::Duel
                                                                         : RegisteredClaim::Owned;
 }
