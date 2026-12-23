@@ -100,15 +100,7 @@ double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32
 product::choice::WeightClass weight_class_of_pass(const PassFacts& p) {
     using product::choice::WeightClass;
     const auto class_of = [](std::string_view format) {
-        std::string name = ascii_lower(format);
-        if (name.starts_with("gguf:")) {
-            name = name.substr(5);
-            if (name == "q8_0") { return SchedulingClass::Q8; }
-            name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
-        } else if (name == "f32" || name == "fp32" || name == "f16") {
-            name = "bf16";
-        }
-        const auto q = find_format(name);
+        const auto q = format_of_facts(format);
         return q ? scheduling_class(*q) : SchedulingClass::Other;
     };
     bool k = false, q8 = false, iq4 = false;
@@ -226,6 +218,18 @@ CardRates rates(int major, int minor, int sms, double clock_hz, double dram_byte
 }
 
 } // namespace
+
+std::optional<QType> format_of_facts(std::string_view format) {
+    std::string name = ascii_lower(format);
+    if (name.starts_with("gguf:")) {
+        name = name.substr(5);
+        if (name == "q8_0") { return QType::Q8_G32_FP16; }
+        name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
+    } else if (name == "f32" || name == "fp32" || name == "f16") {
+        name = "bf16";
+    }
+    return find_format(name);
+}
 
 nlohmann::json round_facts_json(const RoundFacts& facts) {
     Json drafters = Json::object();

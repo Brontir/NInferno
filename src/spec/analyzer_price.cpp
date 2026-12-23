@@ -1,8 +1,6 @@
 #include "spec/analyzer_price.h"
 
-#include "core/ascii.h"
 #include "core/device_class.h"
-#include "core/format_facts.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
@@ -17,19 +15,6 @@
 
 namespace ninferno::spec {
 namespace {
-
-// A facts' linear format as the format facts name it: a GGUF type ("gguf:q4_k") is ggml's, a
-// 16- or 32-bit float one BF16 (the selector reads them alike), any other by its own name.
-std::optional<QType> qtype_of(std::string_view format) {
-    std::string name = ascii_lower(format);
-    if (name.starts_with("gguf:")) {
-        name = name.substr(5);
-        name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
-    } else if (name == "f32" || name == "fp32" || name == "f16") {
-        name = "bf16";
-    }
-    return find_format(name);
-}
 
 // The ring tile's route where the dispatch gives it an int8 verify ahead of any ranking: its own
 // rule (ring_verify_schedule), asked of the card's board.
@@ -52,7 +37,7 @@ void register_analyzer_linear_price(bool ring) {
     set_linear_price([ring](const CardRates& card, std::string_view format, std::int64_t n,
                             std::int64_t k, std::int32_t tokens) -> double {
         namespace ra        = ops::route_analyzer;
-        const auto q        = qtype_of(format);
+        const auto q        = format_of_facts(format);
         constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
         if (!q || n < 1 || k < 1 || n > most || k > most || tokens < 1) { return 0.0; }
         const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,

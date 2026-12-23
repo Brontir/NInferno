@@ -33,6 +33,7 @@
 // away from the lab card at all.
 
 #include "core/cost_constants.h"
+#include "core/format_facts.h"
 #include "spec/moe_routed_share.h"
 #include "spec/config.h"
 #include "spec/proposal_rows.h"
@@ -68,6 +69,11 @@ struct LinearGroup {
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };
+
+// The format a linear group names: a GGUF type ("gguf:Q4_K") is ggml's, its Q8_0 ours of 32-value
+// groups, a 16- or 32-bit float one BF16 (the selector reads them alike), any other by its own
+// name; nullopt for a name this build does not know.
+[[nodiscard]] std::optional<QType> format_of_facts(std::string_view format);
 
 // One pass's weights: its dense part (read once whatever the rows) and its routed experts.
 struct PassFacts {
