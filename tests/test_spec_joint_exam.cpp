@@ -324,7 +324,6 @@ constexpr Known kKnown[] = {
     {"l2080 unsloth/Qwen3.5-9B-GGUF Q4_K_M C8 *", kQ8Curve},
     {"l4070s unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *", kQ8Curve},
     {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
-    {"l3060 Q4_K_M exact start rounds C8", kExactRounds},
     {"l4090 Q4_K_M exact start rounds C3", kExactRounds},
     {"l4090 Q4_K_M exact start rounds C4", kExactRounds},
     {"l5070 Q4_K_M exact start rounds C3", kExactRounds},
