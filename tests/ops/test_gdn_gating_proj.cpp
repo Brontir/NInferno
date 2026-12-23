@@ -31,6 +31,12 @@ using namespace ninferno;
 using namespace ninferno::test;
 namespace generic = ninferno::ops::detail::generic;
 
+// The threads the SIMT form's launch takes (ops/generic/segmented_gating.cu), which no header
+// declares: the choice between the forms has its own copy of the rule (gdn_simt_threads).
+namespace ninferno::ops::detail::generic {
+int gdn_norm_gating_simt_threads(std::int32_t d) noexcept;
+}
+
 namespace {
 
 struct Geometry {
@@ -672,8 +678,6 @@ static_assert(!splits_at(128, 89, 5) && splits_at(128, 89, 6));             // R
 static_assert(!splits_at(82, 86, 3) && splits_at(82, 86, 4));               // RTX 3090
 static_assert(!splits_at(80, 70, 6, false) && splits_at(80, 70, 7, false)); // Quadro GV100
 
-// The choice counts on the threads the SIMT form's launch takes, which has its own copy of the
-// rule.
 int verify_simt_threads() {
     int failures = 0;
     for (const int d : {896, 1024, 1025, 2048, 2049, 4096, 5120}) {
