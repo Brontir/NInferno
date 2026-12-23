@@ -112,7 +112,7 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
     out.tile        = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
     out.grid        = ring_grid(out.codec, ring_work(codec), out.tile,
                          epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, board);
-    out.block_bytes = ring_block_bytes(out.codec, ring_work(codec), out.tile, board);
+    out.block_bytes = ring_block_bytes(out.codec, ring_work(codec), out.tile, board, out.grid.ctas);
     // A 16-bit tile's form is its architecture's (RingExactForm).
     out.direct = ring_direct(out.tile) &&
                  (out.tile.planes == 2 || board.bytes_a_clock <= 0 ||

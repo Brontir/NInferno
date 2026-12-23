@@ -461,31 +461,43 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRt
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx5090) == 1);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 102400}) == 4);
 
-// The shared memory a CTA asks for: its tile's, or, where the SM has room for more CTAs than it is
-// to run, so much that it has room for those alone: whole KiBs, of a block's most at most. The SM's
-// count is then the hardware's own, whatever else waits for a place. A grid of fewer CTAs than the
-// SMs have room for is not spread evenly (RTX 5090, Q3_K 5120x17408 at eight tokens, two CTAs an
-// SM: 34.5 us with room for four, 27.6 with room for two), and of a grid of more the last CTAs of
-// each SM run alone (RTX 3090, the same call, three CTAs an SM with room for two, which 33109
-// bytes each make of its 100 KiB: 71.4 us, for 66.0 with four and room for them).
+// The shared memory a CTA of a grid of `ctas` asks for: its tile's, or, where the SM has room for
+// more CTAs than it is to have, so much that it has room for those alone: whole KiBs, of a block's
+// most at most. An SM is to have the CTAs it runs (ring_running_ctas), and of a grid of fewer than
+// the board runs its even share, the grid over the SMs, rounded up. The SM's count is then the
+// hardware's own, whatever else waits for a place. A grid of fewer CTAs than the SMs have room for
+// is not spread evenly (RTX 5090, 170 SMs: Q3_K 5120x17408 at eight tokens, two CTAs an SM, 34.5
+// us with room for four and 27.6 with room for two; Q4_K 1024x5120, 320 CTAs, with room for three
+// and for two, int8 at one token 3.55 and 3.21 us, at six 3.70 and 3.46, 16-bit at six 3.38 and
+// 3.29), and of a grid of more the last CTAs of each SM run alone (RTX 3090, the Q3_K call, three
+// CTAs an SM with room for two, which 33109 bytes each make of its 100 KiB: 71.4 us, for 66.0
+// with four and room for them).
 [[nodiscard]] constexpr int ring_block_bytes(const RingCodec& codec, const RingWork& work,
-                                             const RingTile& tile,
-                                             const RingBoard& board) noexcept {
+                                             const RingTile& tile, const RingBoard& board,
+                                             int ctas) noexcept {
     const int own     = ring_shared_bytes(codec, tile);
     const int running = ring_running_ctas(codec, work, tile, board);
-    if (ring_room(board.shared_per_sm, own) <= running) return own;
-    const int alone = (board.shared_per_sm / running - 1024) / 1024 * 1024;
+    const int share   = board.sms > 0 ? (ctas + board.sms - 1) / board.sms : running;
+    const int each    = share < 1 ? 1 : share < running ? share : running;
+    if (ring_room(board.shared_per_sm, own) <= each) return own;
+    const int alone = (board.shared_per_sm / each - 1024) / 1024 * 1024;
     return alone < kRingBlockBytes ? alone : kRingBlockBytes;
 }
 
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090) == 50176);
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx3060) == 24576);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090, 256) == 50176);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx3060, 112) == 24576);
+// A grid of 320 CTAs on the RTX 5090's 170 SMs, which run three of Q4_K's tile: room for two.
+static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 320) == 50176);
+static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 170) ==
+              kRingBlockBytes);
 // An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 81 KiB each for two, 40 for four.
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0}) == 82944);
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0}) ==
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0}, 216) ==
+              82944);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0}, 432) ==
               40960);
 static_assert(ring_room(167936, 40960) == 4 && ring_room(102400, 50176) == 2 &&
-              ring_room(102400, 33109) == 2 && ring_room(102400, 32768) == 3);
+              ring_room(102400, 33109) == 2 && ring_room(102400, 32768) == 3 &&
+              ring_room(102400, kRingBlockBytes) == 1);
 
 // The CTAs of a tile a board runs at once.
 [[nodiscard]] constexpr int ring_most_ctas(const RingCodec& codec, const RingWork& work,

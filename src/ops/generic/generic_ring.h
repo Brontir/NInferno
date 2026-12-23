@@ -43,7 +43,7 @@ struct RingLaunch {
     // and the board's memory leaves the tile the time (ring_hides_quantizer).
     bool direct = false;
     // The shared memory a CTA asks for (ring_block_bytes): the tile's, or what leaves an SM room
-    // for the CTAs it is to run and no more.
+    // for the CTAs it is to have and no more.
     int block_bytes = 0;
 };
 

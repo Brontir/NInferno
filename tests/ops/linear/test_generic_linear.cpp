@@ -1630,20 +1630,21 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U) << "\n";
             ++failures;
         }
-        // An SM of the board as it is holds the CTAs the law runs on it, no more and no fewer, by
-        // the kernel as it is built: its registers and threads and the block's bytes, counted as
-        // the driver counts them (kernel_occupancy.h).
+        // An SM of the board as it is holds the CTAs the law runs on it, or of a grid of fewer
+        // its even share, no more and no fewer, by the kernel as it is built: its registers and
+        // threads and the block's bytes, counted as the driver counts them (kernel_occupancy.h).
         if (of.slice && launched) {
+            const int each = std::min(running, (ctas + of.sms - 1) / of.sms);
             const int held =
                 resident_ctas_per_sm(board, {.registers             = launched->registers,
                                              .static_shared_bytes   = launched->static_smem,
                                              .threads               = launched->threads,
                                              .dynamic_shared_bytes  = launched->dynamic_smem,
                                              .dynamic_shared_opt_in = true});
-            if (held != running) {
+            if (held != each) {
                 std::cerr << label << ": an SM holds " << held << " CTAs of " << launched->registers
-                          << " registers and " << launched->dynamic_smem << " bytes, the law runs "
-                          << running << "\n";
+                          << " registers and " << launched->dynamic_smem << " bytes, it is to have "
+                          << each << "\n";
                 ++failures;
             }
             // Twelve warps and more on a board that runs fewer CTAs than its SMs hold leave the
