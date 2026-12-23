@@ -397,6 +397,7 @@ int main(int argc, char** argv) {
             }
             product::DryRunInputs inputs;
             gpu.streams                = engine_options.max_concurrency;
+            gpu.activations            = engine_options.activations;
             inputs.device              = device;
             inputs.gpu                 = gpu;
             inputs.options             = engine_options;
