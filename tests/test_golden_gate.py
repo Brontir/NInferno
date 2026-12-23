@@ -210,7 +210,7 @@ NOT_DECIDING = {
     "src/ops/generic/generic_ring_q3k.cu", "src/ops/generic/generic_ring_q2k.cu",
     "src/ops/generic/generic_ring_iq2xxs.cu", "src/ops/generic/generic_ring_iq2xs.cu",
     "src/ops/generic/generic_ring_iq2s.cu", "src/ops/generic/generic_ring_iq1s.cu",
-    "src/ops/generic/generic_ring_iq1m.cu",
+    "src/ops/generic/generic_ring_iq1m.cu", "src/ops/generic/generic_ring_q40.cu",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,

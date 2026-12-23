@@ -431,11 +431,11 @@ int main() {
         std::cout << "ring exact: no GPU\n";
         return 77;
     }
-    constexpr QType kFormats[] = {QType::GGML_Q4_K,    QType::GGML_Q5_K,    QType::GGML_Q6_K,
-                                  QType::GGML_Q3_K,    QType::GGML_Q2_K,    QType::GGML_IQ4_XS,
-                                  QType::GGML_IQ4_NL,  QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
-                                  QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,  QType::GGML_IQ2_S,
-                                  QType::GGML_IQ1_S,   QType::GGML_IQ1_M,   QType::Q8_G32_FP16};
+    constexpr QType kFormats[] = {
+        QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,   QType::GGML_Q3_K,
+        QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS,
+        QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S,
+        QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16};
     int codecs                 = 0;
     for (const QType q : kFormats) codecs += generic::ring_supports(q);
     if (codecs != static_cast<int>(generic::kCompiledRingCodecs.size())) {

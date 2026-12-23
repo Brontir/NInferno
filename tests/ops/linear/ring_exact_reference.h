@@ -146,9 +146,12 @@ inline Superblock superblock(const qw::PackedWeight& w, std::int32_t row, std::i
     }
     case QType::Q8_G32_FP16:
     case QType::GGML_IQ4_NL:
+    case QType::GGML_Q4_0: // the codes 16 (q - 8), of a sixteenth of d
         b.block_d = true;
         b.scales.fill(1);
-        for (int j = 0; j < 8; ++j) b.d[j] = half(scale_at + (at * 8 + j) * 2);
+        for (int j = 0; j < 8; ++j) {
+            b.d[j] = (q == QType::GGML_Q4_0 ? 0.0625F : 1.0F) * half(scale_at + (at * 8 + j) * 2);
+        }
         break;
     default:
         throw std::invalid_argument("exact ring reference: a format without a ring codec");

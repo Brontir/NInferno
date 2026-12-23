@@ -512,6 +512,31 @@ struct Iq4Nl : NoTable {
     }
 };
 
+// Q4_0: IQ4_NL's blocks, the value a nibble less 8. The nibble stays in the top half of its byte,
+// where it lies or shifted there, so the code is 16 (q - 8), an int8, of a sixteenth of d: a shift
+// and one logic operation a word, where q - 8 in the low half takes three and a shift.
+struct Q40 : Iq4Nl {
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                Scale (&scales)[2][2][2]) {
+        const auto top = [](unsigned w) { return (w ^ 0x80808080U) & 0xf0f0f0f0U; };
+        const uint4 w  = load_chunks<8>(at, l, 2 * j);
+        codes[0][0]    = top(w.x << 4);
+        codes[0][1]    = top(w.y << 4);
+        codes[0][2]    = top(w.x);
+        codes[0][3]    = top(w.y);
+        codes[1][0]    = top(w.z << 4);
+        codes[1][1]    = top(w.w << 4);
+        codes[1][2]    = top(w.z);
+        codes[1][3]    = top(w.w);
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+            scales[g][0][0] = block_d_of(x.d[0], j, g) * 0.0625F;
+            scales[g][0][1] = block_d_of(x.d[1], j, g) * 0.0625F;
+        }
+    }
+};
+
 // Q3_K: 32 bytes of hmask then 64 of qs a superblock (codes), twelve bytes of 6-bit scales (high)
 // and an FP16 d (scales, two bytes a block). Value l of block 4h + jj is bits 2jj of qs[32h + l],
 // less 4 unless bit 4h + jj of hmask[l] is set: -4 .. 3. A scale a 16 values, scale

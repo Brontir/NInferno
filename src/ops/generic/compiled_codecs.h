@@ -214,6 +214,7 @@
     X(GgmlIq3S, ring::Iq3S, 120, 0, 2048)                                                          \
     X(Q8, ring::Q8, 272, 0, 0)                                                                     \
     X(GgmlIq4Nl, ring::Iq4Nl, 144, 0, 0)                                                           \
+    X(GgmlQ40, ring::Q40, 144, 0, 0)                                                               \
     X(GgmlQ3K, ring::Q3K, 112, 0, 0)                                                               \
     X(GgmlQ2K, ring::Q2K, 84, 16, 0)                                                               \
     X(GgmlIq2Xxs, ring::Iq2Xxs, 68, 0, 2176)                                                       \
