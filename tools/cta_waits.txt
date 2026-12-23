@@ -7,3 +7,4 @@
 ops/generic/generic_ring_*.cu ring::ring_kernel LDG\S*\.STRONG each sm_80
 ops/moe/moe_stage.cu (stage_copy|cpu_merge)_kernel LDG\S*\.STRONG\.SYS one sm_70
 ops/softmax_attention/gemma4/launch.cu gemma4 LDG(?!\S*\.128)(?=\S*\.STRONG) one sm_70
+ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu gdn_norm_gating_split_k_kernel LDG\S*\.STRONG one sm_70
