@@ -154,12 +154,13 @@ struct Problem {
     std::vector<std::pair<std::int32_t, generic::Route>> probes;
 };
 
-// The widths a plan may time a route at: those the speed profile could give it, and every one for
-// the ring tile's 16-bit schedule, which the invariant profile runs whatever the width.
+// The widths a plan may time a route at: those the speed profile could give it, and for the ring
+// tile every one it has a kernel of its own at, a pass at most of the int8 schedules (the
+// invariant profile runs the 16-bit one whatever the width).
 bool planned_width(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t) {
-    const bool invariant =
-        r.family == generic::Family::RingMma && r.schedule == generic::kRingExact;
-    return invariant || generic::candidate_speed_width(r, p, w, t);
+    if (r.family != generic::Family::RingMma) return generic::candidate_speed_width(r, p, w, t);
+    return generic::ring_schedule_runs(r.schedule, w.qtype, t) &&
+           (r.schedule == generic::kRingExact || t <= generic::ring_pass_tokens(r.schedule));
 }
 
 // Never construct a host buffer from unchecked plan dimensions. Describe the same
@@ -625,9 +626,18 @@ int route_tune_main(int argc, char** argv) {
             }
             DeviceBuffer y(static_cast<std::size_t>(p.n) * t_max * 2);
             y.fill(0);
+            // A plan may time the ring tile at a width the dispatch does not give it.
+            std::size_t planned_ring = 0;
+            for (const auto& [t, r] : p.probes) {
+                if (r.family != generic::Family::RingMma) continue;
+                planned_ring =
+                    std::max(planned_ring, generic::executed_workspace_bytes(r, false, p.qtype, p.k,
+                                                                             p.n, p.epilogue, t));
+            }
             DeviceArena workspace(
                 std::max<std::size_t>(
-                    {generic::route_workspace_bytes({generic::Family::W4a4Mma, 0}, p.k, t_max),
+                    {planned_ring,
+                     generic::route_workspace_bytes({generic::Family::W4a4Mma, 0}, p.k, t_max),
                      generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k, t_max),
                      generic::route_workspace_bytes({generic::Family::R8Mma, 0}, p.k,
                                                     generic::kR8VerifyTokens),

@@ -386,20 +386,22 @@ class RelativeSelector(unittest.TestCase):
 
     def test_training_menu_uses_unscored_admission(self):
         cases = [projection(self.pci, relative=True, tokens=t, features_for=[TILE], **options)
-                 for t in (1, 4, 17, 24) for options in ({}, {"workspace_bytes": 0})]
+                 for t in (1, 4, 8, 17, 24) for options in ({}, {"workspace_bytes": 0})]
         for q, reply in zip(cases, self.query([dict(q, fit_candidates=True) for q in cases])):
             with self.subTest(query=q):
                 self.assertEqual(reply["fit_arch"], next(k for k, v in BOARDS.items()
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                # The ring tile's schedules are raced for the next fit and ranked by none; they need
-                # a workspace, and split rows more than 16 tokens and a build before sm_89.
-                planes = "workspace_bytes" not in q
-                rings = {"ring": 5, "ring.exact": 5, "ring.rows": 17 if self.fitted < 89 else 65}
-                for name, least in rings.items():
-                    self.assertEqual(name in reply["fit_candidates"],
-                                     planes and q["tokens"] >= least, name)
+                # The ring tile is raced for the next fit and ranked by none. It needs a workspace;
+                # past its eight columns only the schedule of its rule is in the menu.
+                rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
+                if q["tokens"] < 5 or "workspace_bytes" in q:
+                    self.assertEqual(rings, [])
+                elif q["tokens"] <= 8:
+                    self.assertCountEqual(rings, ["ring", "ring.exact"])
+                else:
+                    self.assertIn(rings, (["ring"], ["ring.rows"]))
                 self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],
                                       reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)

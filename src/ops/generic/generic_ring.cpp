@@ -130,19 +130,16 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
         return ring_supports(p.qtype) && (schedule == kRingExact || allows_a8(p.policy)) &&
                ring_k(schedule, p.k) && ring_on_device();
     };
-    std::size_t most = 0;
+    // The invariant profile runs a call of any width, a pass at a time: the last is any width too.
+    const std::int32_t from = invariant_routes_active() ? 1 : min_tokens;
+    std::size_t most        = 0;
     for (int schedule = 0; schedule < ring_schedule_count(); ++schedule) {
-        // The invariant profile runs the 16-bit schedule at every width, a pass at a time.
-        const bool every        = schedule == kRingExact && invariant_routes_active();
-        const std::int32_t from = every ? 1 : std::max(min_tokens, kRingMinTokens);
-        const std::int32_t to   = std::min(max_tokens, ring_pass_tokens(schedule));
-        if (from > to || !takes(schedule)) continue;
-        // Every width of tile: the CTAs, and with them the parts, need not grow with the call.
-        for (int columns = ring_columns(schedule, from); columns <= ring_columns(schedule, to);
-             columns += 8) {
-            most = std::max(most,
-                            ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k, p.n,
-                                                 p.epilogue, columns / ring_planes_of(schedule)));
+        if (!takes(schedule)) continue;
+        // Each width: the CTAs, and with them the parts, need not grow with the call.
+        for (std::int32_t t = from; t <= std::min(max_tokens, ring_pass_tokens(schedule)); ++t) {
+            if (!ring_dispatched(schedule, p.qtype, p.policy, t)) continue;
+            most = std::max(most, ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k,
+                                                       p.n, p.epilogue, t));
         }
     }
     return most;

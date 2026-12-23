@@ -56,9 +56,9 @@ struct RingPlanes {
 [[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
                                                std::int32_t rows, Epilogue epilogue,
                                                std::int32_t tokens);
-// The most a call of [min_tokens, max_tokens] takes on any schedule at the tile's own widths, under
-// the invariant profile on the 16-bit one at every width; 0 where the tile takes none of them
-// (`weight` null: the format, policy and K decide).
+// The most a call of [min_tokens, max_tokens] takes on the schedules the dispatch can give it at
+// its width (ring_dispatched); 0 where the tile takes none of them (`weight` null: the format,
+// policy and K decide).
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 
