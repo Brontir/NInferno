@@ -173,24 +173,33 @@ and clears the cache on a device change.
 
 The ranking leaves the slow kernels out well and orders its first few less well: they lie a
 few percent apart. `--route-duel on`, off by default, has a start time those few against each
-other on its own board and its own weights. On the recorded rounds of four models, ranked on
-eight boards by fits that never saw the board, the first route lost 1.65 % of a round's dense
-time to the best one at one stream and 0.67 % at eight (the only Turing board, which such a
-fit knows nothing of: 4.93 % at one). With the duels it is 0.35 % and 0.17 % (Turing 0.43 %).
+other on its own board and its own weights. The recorded rounds of four models say what that is
+worth: they were ranked on eight boards by fits that never saw the board, and the duels played
+with its races. The table gives the loss of a round's dense time to the best routes at one and
+at eight streams, the mean of the models, and the time the duels take.
+
+| Boards | Served without a duel | Loss | With duels | Seconds |
+| --- | --- | ---: | ---: | ---: |
+| seven, the fit carried to them | the ranking | 2.1 %, 1.1 % | 0.34 %, 0.18 % | 0.8 |
+| the same, were the fit not carried | the evidence walk | 5.3 %, 4.7 % | 0.29 %, 0.18 % | 2.0 |
+| RTX 2080 Ti, no other Turing board raced | the evidence walk | 4.4 %, 5.0 % | 0.22 %, 0.22 % | 2.3 |
 
 A start under `--route-policy relative` captures its rounds once into graphs that never run
 and records the dense calls they launch, with the weights of the first layers that make them.
 The duels are held before the served graphs are captured:
 
 - *What is timed.* For a call, the route it takes without a duel, the ranking's first six
-  within three points of score, and the evidence walk's. Up to eight tokens every width is a
-  call of its own; past eight a width stands for its tile of eight, and its upper edge is
-  timed. A round of several sequences keeps the walk's ggml matrix kernel here too.
-- *Which calls.* The time a duel is expected to save, a share of the call's time in the rounds
-  that falls with the score gap between the ranking's first two, over what the duel costs. The
-  best ratio goes first, and the list ends where all that are left together would save less
-  than 0.25 % of the rounds. For the four models that is 70 to 90 calls and one to two
-  seconds. Three seconds are the bound.
+  within three points of score, and the evidence walk's. A board the fit is not carried to
+  takes the first eight within six: the ranking knows its kernels from other boards only. Up
+  to eight tokens every width is a call of its own; past eight a width stands for its tile of
+  eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
+  matrix kernel here too.
+- *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
+  of the call's time in the rounds that falls with the score gap between the ranking's first
+  two, and rises with how far behind the first the walk's route scores where that one serves.
+  The best ratio goes first, and the list ends where all that are left together would save
+  less than 0.25 % of the rounds. For the four models that is 50 to 90 calls. Three seconds
+  are the bound.
 - *How.* A route is launched eight times in a row, on another layer's weights each time (a
   model's head twice, on its only weights), [as a round launches
   it](#a-launch-as-a-round-runs-it). The first turn times every route, two
@@ -204,9 +213,11 @@ times nothing, so its routes are the first start's; a call the list or the bound
 stays with the ranking in later starts too. `--route-duel retune` times all of them again.
 The decision fingerprint names the winners (`sources.route_duel`).
 
-A duel also orders the calls of a board the fit is not carried to, which the ranking alone
-leaves to the walk: there the timing decides and not the score. It holds none under a route
-pin's family or in an `--activations exact` start, and prefill is not dueled.
+On a board the fit is not carried to the ranking alone leaves a call to the walk. With the
+duels its order only names the routes to time, and the timing decides. They are the cure for
+an architecture of one raced board, whose other boards the fit knows nothing certain of. No
+duel is held for a call a route pin decides or in an `--activations exact` start, and prefill
+is not dueled.
 
 #### A launch as a round runs it
 

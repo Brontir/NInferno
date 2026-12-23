@@ -153,6 +153,20 @@ void check_calls(const std::filesystem::path& directory) {
         }
     }
     set_route_duel(TuneMode::Off, {}, "");
+
+    // A board no race holds, at a width the fit is not carried to: without a duel the walk serves,
+    // the menu starts with its route, and the ranking still fills it.
+    spec.sms -= 8;
+    const auto unseen = board_class(spec);
+    const ScopedDeviceClass other(unseen);
+    int t = 1;
+    while (t <= 32 && relative_fit_carries(t)) ++t;
+    if (t > 32 || relative_fit_holds(unseen)) return; // carried everywhere: no such call
+    const auto longer = duel_menu_query(unseen, p, t, 1, false, 0);
+    const auto walked = *route_answer_query(unseen, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+    check(walked.evidence.source != "relative" && longer.routes.size() > 2 &&
+              longer.routes.front() == walked.route && longer.lag >= 0,
+          "a board the fit is not carried to duels the walk's route against the ranking's first");
 }
 
 } // namespace

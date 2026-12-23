@@ -24,9 +24,16 @@ namespace {
 // The constants below were chosen on the races of the eight fitted boards, each ranked by a fit
 // that had not seen it, for the recorded rounds of four models (docs/maintainer/route-regret.md).
 
-// The shortlist: this many of the ranking's first routes, within this score of its first.
-constexpr std::size_t kRanked = 6;
-constexpr float kSpan         = 3.0F;
+// The shortlist: this many of the ranking's first routes, within this score of its first. A
+// board the fit is not carried to, where the walk serves without a duel, takes the longer one:
+// the ranking knows its kernels only from other boards.
+struct Shortlist {
+    std::size_t routes;
+    float span;
+};
+
+constexpr Shortlist kTrusted{6, 3.0F};
+constexpr Shortlist kUnseen{8, 6.0F};
 // The first turn times every route once and drops those this far behind the best; two more turns
 // settle the rest, by the median.
 constexpr double kDrop       = 0.05;
@@ -113,8 +120,9 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
         menu.lag = taken->score - first;
-    ranked.resize(std::min(ranked.size(), kRanked));
-    std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > kSpan; });
+    const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
+    ranked.resize(std::min(ranked.size(), list.routes));
+    std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
