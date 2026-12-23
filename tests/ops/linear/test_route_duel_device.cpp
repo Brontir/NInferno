@@ -15,6 +15,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/registered_claim.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_duel_run.h"
