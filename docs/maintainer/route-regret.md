@@ -177,7 +177,7 @@ and clears the cache on a device change.
 
 The ranking leaves the slow kernels out well and orders its first few less well: they lie a
 few percent apart. So a start times those few against each other on its own board and its own
-weights, once (`--route-duel`). The recorded rounds of four models say what that is worth: they
+weights, once (`--start-timing`). The recorded rounds of four models say what that is worth: they
 were ranked on eight boards by fits that never saw the board, and the duels played with its
 races. The table gives the loss of a round's dense time to the best routes at one and at eight
 streams, the mean of the models, and the time the duels take.
@@ -226,7 +226,7 @@ The duels are held before the served graphs are captured:
 The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
 display driver and the build's projection kernels, for every model the board runs. A later
 start takes them from there and times only what is still worth it: nothing, unless the three
-seconds ended before the list did. `--route-duel retune` times all of them again. The decision
+seconds ended before the list did. `--start-timing retune` times all of them again. The decision
 fingerprint names the winners of the model's calls (`sources.route_duel`).
 
 The start's log has a line on it: `route duel: 90 calls timed in 1.7 s, 13 took another route`.

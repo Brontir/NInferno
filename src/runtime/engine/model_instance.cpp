@@ -294,7 +294,7 @@ void check_route_pin_options(const EngineOptions& options) {
 } // namespace
 
 bool takes_route_duels(const EngineOptions& options) {
-    return options.maintainer.route_duel != TuneMode::Off &&
+    return options.maintainer.start_timing != TuneMode::Off &&
            options.maintainer.route_policy == RoutePolicy::Relative &&
            options.activations != ActivationMode::Exact;
 }
@@ -689,9 +689,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // An exact engine leaves the winners of a fast one beside it alone.
     const bool route_duels = takes_route_duels(options);
     if (options.activations != ActivationMode::Exact) {
-        ops::detail::generic::set_route_duel(route_duels ? options.maintainer.route_duel
-                                                         : TuneMode::Off,
-                                             options.maintainer.tune_cache, nvidia_driver_release());
+        ops::detail::generic::set_route_duel(
+            route_duels ? options.maintainer.start_timing : TuneMode::Off,
+            options.maintainer.tune_cache, nvidia_driver_release());
     }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
@@ -916,7 +916,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         MaintainerOptions steering = options.maintainer;
         steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
         // The duels choose among decode kernels, which a start with a kept loop launches too.
-        steering.route_duel = MaintainerOptions{}.route_duel;
+        steering.start_timing      = MaintainerOptions{}.start_timing;
         const std::string commit   = build_of()["git_commit"];
         return steering == MaintainerOptions{} && !commit.ends_with("-dirty") &&
                commit != "unknown";

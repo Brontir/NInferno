@@ -1,6 +1,6 @@
 #pragma once
 
-// The duel (--route-duel): the few routes the relative ranking puts first for a call of the
+// The duel (--start-timing): the few routes the relative ranking puts first for a call of the
 // loaded model, timed against each other on this board and on the model's own weights, and the
 // winner kept in a file for the starts after it. The ranking orders the routes of boards and
 // shapes no race has seen; what it gets wrong there is mostly the order of its first few, which

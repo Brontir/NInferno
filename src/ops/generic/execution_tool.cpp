@@ -521,7 +521,7 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             }
         }
         if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
-        // What a duel (--route-duel) would time for this call, the route it takes without one
+        // What a duel (--start-timing) would time for this call, the route it takes without one
         // first; absent where nothing is to be timed.
         for (const auto route :
              g::duel_menu_query(d, problem, c.tokens, query.lanes, query.prefill, query.parent_rows)

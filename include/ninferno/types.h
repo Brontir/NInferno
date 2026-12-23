@@ -440,10 +440,10 @@ struct MaintainerOptions {
     std::filesystem::path route_dir;
     TuneMode dense_tune = TuneMode::Off; // --dense-tune
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
-    // --route-duel: a start times the routes the relative ranking puts first for the model's decode
-    // and verify calls, for a few seconds, and serves the winners; later starts read them. Off for
-    // the same kernels on every board of a class.
-    TuneMode route_duel = TuneMode::On;
+    // --start-timing: a start times the routes the relative ranking puts first for the model's
+    // decode and verify calls (the route duel), for a few seconds, and serves the winners; later
+    // starts read them. Off for the same kernels on every board of a class.
+    TuneMode start_timing = TuneMode::On;
     // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
     // read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;

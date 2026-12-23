@@ -102,7 +102,7 @@ them. The lab tuners (`--dense-tune`, `--moe-tune`, `--tune-cache`) time kernels
 so `ninferno` refuses them; they run in `ninferno-perplexity` (and the dense tuner in
 `ninferno-dense` and `ninferno-gemma4`). The first start of a model on a GPU times some kernels
 too, for three seconds at most, and keeps the faster ones for later starts ([the
-duel](maintainer/route-regret.md#the-duel)): `--route-duel off` leaves it out, `retune` times them
+duel](maintainer/route-regret.md#the-duel)): `--start-timing off` leaves it out, `retune` times them
 again. These options and `--cuda-sync` are
 process-wide: an Engine built while another of the process is alive must ask for the same values, or
 it is refused.
