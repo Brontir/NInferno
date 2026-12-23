@@ -8,6 +8,7 @@
 #include "core/format_facts.h"
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/common/arch_limits.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_select_internal.h"
 
@@ -20,20 +21,25 @@ namespace {
 
 static_assert(kRingMmaFacts.stage_k == kRingStageK);
 
+// The shape's shared memory of an SM (ring_sm_bytes, what the kernels are compiled to hold their
+// CTAs in) is the architecture table's, at every architecture the tile's instructions exist on.
+constexpr bool ring_sm_bytes_are_the_table() {
+    for (const int arch : {80, 86, 87, 89, 90, 100, 107, 110, 120, 121}) {
+        if (static_cast<std::size_t>(ring_sm_bytes(arch)) != shared_bytes_per_sm_for_arch(arch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(ring_sm_bytes_are_the_table());
+
 // Whether a device answers and has the tile's instructions: its grid, and so its workspace, is the
 // board's (device_class, a selector's substitute included).
 bool ring_on_device() {
     try {
         return has_features(device_class().features, route_requires(Route{Family::RingMma, 0}));
     } catch (const std::exception&) { return false; }
-}
-
-// The board as the grid sees it (device_class).
-RingBoard ring_board() {
-    const DeviceClass& d = device_class();
-    return {.sms           = d.sms,
-            .shared_per_sm = static_cast<int>(d.smem_per_sm),
-            .dram_channels = ring_dram_channels(d.facts.memory_bus_bits, d.compute_capability())};
 }
 
 bool on_16_bytes(const void* p) { return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0; }
@@ -89,18 +95,24 @@ ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
     return ring_k(w.k) ? ScheduleRefusal::None : ScheduleRefusal::Extent;
 }
 
+RingBoard ring_board(const DeviceClass& board) {
+    return {.sms           = board.sms,
+            .shared_per_sm = static_cast<int>(board.smem_per_sm),
+            .bytes_a_clock = sm_dram_bytes(board)};
+}
+
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                        Epilogue epilogue, std::int32_t tokens) {
+    const RingBoard board = ring_board(device_class());
     RingLaunch out{.codec = ring_codec(codec)};
-    out.tile = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
-    out.grid =
-        ring_grid(out.codec, out.tile, epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k,
-                  ring_board());
+    out.tile        = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
+    out.grid        = ring_grid(out.codec, out.tile,
+                         epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, board);
+    out.block_bytes = ring_block_bytes(out.codec, out.tile, board);
     // A 16-bit tile's form is its architecture's (RingExactForm).
-    const double bytes = sm_dram_bytes(device_class());
-    out.direct         = ring_direct(out.tile) &&
-                 (out.tile.planes == 2 || bytes <= 0 ||
-                  ring_hides_quantizer(out.codec, ring_work(codec), out.tile, bytes));
+    out.direct = ring_direct(out.tile) &&
+                 (out.tile.planes == 2 || board.bytes_a_clock <= 0 ||
+                  ring_hides_quantizer(out.codec, ring_work(codec), out.tile, board.bytes_a_clock));
     return out;
 }
 
@@ -120,7 +132,7 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
 
 std::size_t ring_signal_bytes() {
     if (!ring_on_device()) return 0;
-    const RingBoard board = ring_board();
+    const RingBoard board = ring_board(device_class());
     std::size_t most      = 0;
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
         for (const int schedule : {kRingA8, kRingExact}) {

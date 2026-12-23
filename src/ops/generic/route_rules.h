@@ -209,15 +209,6 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "3060, Q4_K 17408x5120). The kernel's lab harness, 2026-12-23. No choice of a route: a form "
      "of the launch, with the same bytes",
      ""},
-    {"kRingChannelCtas", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
-     "inline constexpr int kRingChannelCtas = 9;", 9,
-     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad102:128sm, gb203:70sm, gb202:170sm",
-     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4090, RTX 5070 Ti, RTX 5090",
-     "the ring tile's CTAs an SM past two: a third pays at 6.6 to 8.0 CTAs a DRAM channel (RTX "
-     "5070 Ti, 3060, 5090: 1 to 11 % of a call) and costs at 10.2 to 16 (RTX 3090, 4060 Ti, 4070 "
-     "Ti, 4090: 0 to 6 %). The comment has the timings; the kernel's lab harness, 2026-12-23. No "
-     "choice of a route: the cut of the launch",
-     ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",
      "see kMmqMaxTokens",

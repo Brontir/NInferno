@@ -250,11 +250,19 @@ enum class Op { Store, Add, SwiGlu };
 
 const char* name_of(Op op) { return op == Op::Store ? "store" : op == Op::Add ? "add" : "swiglu"; }
 
-// The board a call is cut for: `sms` SMs, of one CTA each where `lone`.
+// The board a call is cut for: its SMs, and what decides the CTAs of each (ring_running_ctas), the
+// bytes of weight its DRAM brings an SM a clock; 0 where an SM has room for one.
 struct Cut {
     int sms;
-    bool lone;
+    double bytes_a_clock;
 };
+
+// This board, one of SMs with one CTA each, or one that runs as many as few or many bytes feed.
+Cut cut_of(int turn, std::mt19937& rng) {
+    const DeviceClass& own = device_class();
+    if (turn % 4 == 0) return {own.sms, generic::ring_board(own).bytes_a_clock};
+    return {pick(rng, 1, turn % 4 == 1 ? 9 : 200), 4.0 * (turn % 4 - 1)};
+}
 
 struct Sample {
     std::string label;
@@ -293,13 +301,16 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
         }
     }
 
-    DeviceClass board  = device_class();
-    board.sms          = cut.sms;
+    DeviceClass board = device_class();
+    board.sms         = cut.sms;
+    if (cut.bytes_a_clock > 0) {
+        board.facts.memory_share *= cut.bytes_a_clock / generic::ring_board(board).bytes_a_clock;
+    }
     const auto planned = [&] {
         return generic::ring_launch(generic::kRingExact, generic::codec_of(s.weight), s.k, rows,
                                     epilogue, std::min(t, 32));
     };
-    if (cut.lone) {
+    if (cut.bytes_a_clock <= 0) {
         const generic::RingLaunch l = planned();
         board.smem_per_sm =
             static_cast<std::size_t>(generic::ring_shared_bytes(l.codec, l.tile)) + 1024;
@@ -337,8 +348,9 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
     out.copy_to_host(got.data(), out.bytes);
 
     const std::string label = s.label + " " + name_of(op) + " tokens " + std::to_string(first) +
-                              " + " + std::to_string(t) + ", cut for " + std::to_string(cut.sms) +
-                              " SMs" + (cut.lone ? " of one CTA" : "") +
+                              " + " + std::to_string(t) + ", " +
+                              std::to_string(planned().grid.ctas) + " CTAs for " +
+                              std::to_string(cut.sms) + " SMs" +
                               (workspace.page().signal_bytes > 0 ? ", with signals" : "");
     std::vector<std::uint32_t> signals(workspace.page().signal_bytes / sizeof(std::uint32_t));
     if (!signals.empty()) {
@@ -469,22 +481,15 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
         fail(s.label + ": the reference's sums reach " + std::to_string(s.values.most_dot) +
              " and " + std::to_string(s.values.most_sum));
     }
-    largest_sum                 = std::max(largest_sum, s.values.most_sum);
-    constexpr int kWidths[]     = {1, 8, 5, 32, 2, 17, 6, 56, 4, 12, 33, 7, 16, 3, 24, 9, 64, 28};
-    constexpr int kRuns         = static_cast<int>(std::size(kWidths));
-    const std::vector<Cut> cuts = {{device_class().sms, false},
-                                   {1, true},
-                                   {3, true},
-                                   {28, false},
-                                   {7, true},
-                                   {66, false},
-                                   {170, false}};
-    const int runs              = all ? tokens * 3 : kRuns;
+    largest_sum             = std::max(largest_sum, s.values.most_sum);
+    constexpr int kWidths[] = {1, 8, 5, 32, 2, 17, 6, 56, 4, 12, 33, 7, 16, 3, 24, 9, 64, 28};
+    constexpr int kRuns     = static_cast<int>(std::size(kWidths));
+    const int runs          = all ? tokens * 3 : kRuns;
     for (int i = 0; i < runs; ++i) {
         const int t     = std::min(all ? i / 3 + 1 : kWidths[i], tokens);
         const auto op   = static_cast<Op>((i + turn) % 3);
         const int first = pick(rng, 0, tokens - t);
-        check_call(s, op, first, t, cuts[(i + 2 * turn) % cuts.size()], rng);
+        check_call(s, op, first, t, cut_of(i + turn, rng), rng);
     }
 }
 
