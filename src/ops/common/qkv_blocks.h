@@ -10,8 +10,8 @@ inline constexpr int kQkvBlocksAnSm = 3;
 // The blocks that share a token's rows (queries, keys and values, a head each): up to a warp a row,
 // as long as every SM holds the blocks it gets at once. A warp works through its rows one after the
 // other, so fewer blocks take longer; more wait for an SM, and each builds the angle table again.
-// Against the best count a call of 30 to 64 tokens loses 1.7 % on the mean, with one block a token
-// 37 % (four boards of Ada and an RTX 5070 Ti; the shapes of Gemma 4 and heads of 64 and 128).
+// Against the best count a call of 30 to 64 tokens loses 1.6 % on the mean, with one block a token
+// 38 % (eight boards, RTX 3060 to RTX 5090; the shapes of Gemma 4 and heads of 64 and 128).
 [[nodiscard]] constexpr int qkv_blocks_a_token(int tokens, int rows, int warps, int sms) noexcept {
     const int most = (rows + warps - 1) / warps;
     const int held = kQkvBlocksAnSm * sms / tokens;
