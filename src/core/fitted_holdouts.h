@@ -580,13 +580,13 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
          "the three cards are the fit; no generation without a row is priced by it",
          "spec/round_cost.h at LaunchTime")},
     {kRoundCost, "kRowRestShare",
-     Holdout::quoted(
-         "twenty-two served rounds of 12 to 32 rows (wall, nsys): Gemma 4 12B Q4_K_M on the RTX "
-         "3060, 3090, 4070 Ti, 4090 and 5090, Qwen3.8 27B UD-Q4_K_S on the RTX 3090 and 5090",
-         "6.1 % off on the mean at 0.5 over all of them. The share fitted without a card misses "
-         "that card's rounds by 7.1 % on the mean (RTX 3060 18.3 %, the others 4.1 to 7.6 %), "
-         "without a model that model's by 8.4 %: Gemma's best is 0.15, Qwen's, with its recurrent "
-         "layers, 0.75",
+     Holdout::none(
+         "the loss of the depth the price ranks first over 49 cells a start times (Gemma 4 12B "
+         "Q4_K_M on the RTX 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, Qwen3.8 27B "
+         "UD-Q4_K_S on the RTX 5090; two to eight streams, depths 3 and 5)",
+         "0.38 % on the mean, 5.2 % at worst (RTX 4070 Ti at seven streams). Twenty-two rounds "
+         "under nsys on five cards, the RTX 3060 and 3090 among them, are 5.6 % off at 0.25, the "
+         "least of any share",
          "spec/round_cost.h at kRowRestShare")},
     {kMoeShare, "kMoeRoutedShare",
      Holdout::none(

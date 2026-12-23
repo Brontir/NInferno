@@ -315,12 +315,13 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // The part of the rest of the small-T row price, what the linears' own slope does not hold, that a
 // row past kPricedVerifyRows takes: the attention, the recurrent layers, the norms and the sampling
 // of a row. The whole rest is the fit's, of rounds of one stream before the attention of a round's
-// streams became one launch (#1642). By twenty-two rounds of 12 to 32 rows (wall, nsys, 2026-12-23:
-// Gemma 4 12B Q4_K_M on the RTX 3060, 3090, 4070 Ti, 4090 and 5090, Qwen3.8 27B UD-Q4_K_S on the
-// RTX 3090 and 5090, two to eight streams at depths 3 and 5) the price is 10.2 % off with the
-// whole, 6.1 with half of it (5.6 to 6.3 from 0.25 to 0.55) and 6.5 with none; before the ring
-// tile's price it was 18.8.
-inline constexpr double kRowRestShare = 0.5;
+// streams became one launch (#1642). The kernels of a row by nsys take 0.2 to 0.3 of it in Gemma 4
+// 12B (five cards) and 0.3 to 0.6 in Qwen3.8 27B, whose recurrent layers are among them. Over the
+// rounds a start times itself (two to eight streams at depths 3 and 5, Gemma on six cards and Qwen
+// on the RTX 5090, 91 of them past 8 rows, 2026-12-23) the price is 5.4 % off with none of it, 7.2
+// with a quarter, 10.7 with half and 19.7 with the whole, and the depth it ranks first is slower
+// than the fastest by 0.73, 0.38, 0.47 and 1.27 % on the mean.
+inline constexpr double kRowRestShare = 0.25;
 
 // The target's linears of one verify of T rows as the route analyzer prices them on a card (#1526):
 // seconds[T - 1] for T = 1..kVerifyColumnRows, the cheapest priced route of each dense linear (the

@@ -2133,4 +2133,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     `format_rules.h`) and every format it reads at every width under the exact profile. To eight tokens
     a duel of the board can take the call from the rule.
   - The round's price follows the dispatch: past eight rows the same rule, then the tile's own law
-    (`price_ring_pass`). Its mean error over 22 rounds of 12 to 32 rows falls from 18.8 to 6.1 %.
+    (`price_ring_pass`), and a quarter of the small-T row price's rest a row (`kRowRestShare`).
+  - Against the rounds a start times itself (Gemma 4 12B on six cards, two to eight streams at
+    depths 3 and 5, 78 of them past eight rows) its error falls from 31 to 8 % on the mean. The
+    depth it ranks first is 0.4 % slower than the fastest on the mean and 5.2 at worst, the former
+    price's 1.8 and 7.7.
