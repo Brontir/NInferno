@@ -199,6 +199,15 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
      "call reads the weight once per 64 columns, the prefill tiles' ground",
      ""},
+    {"kRingSplitMostRowBytes", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitMostRowBytes = 144;", 144, "ga106:28sm, ga102:82sm",
+     "RTX 3060, RTX 3090",
+     "heuristic_ring's comment: the ring tile with split rows against pairs of superblocks, "
+     "route_tune graphs of five matrices at 20 to 40 tokens, 2026-12-23. With two tiles an SM and "
+     "more, medians: Q4_K -11 % (RTX 3060) and -5 % (RTX 3090), IQ4_XS -9 and -8, IQ3_S -10 and "
+     "-9, Q3_K -9 and -12; past the edge Q5_K, 176 bytes, -8 and +7, Q6_K, 212 bytes, +5 and +6. "
+     "Nothing between 144 and 176 bytes. A schedule of one kernel, with the same arithmetic",
+     ""},
     {"kRingDirectColumns", Basis::Measured, "generic_ring_shape.h",
      "inline constexpr int kRingDirectColumns = 8;", 8,
      "ga106:28sm, ga102:82sm, ad104:60sm, "
@@ -208,6 +217,40 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "thread, 8 tokens; at 16 the call is up to 39 % longer than with the launch before it (RTX "
      "3060, Q4_K 17408x5120). The kernel's lab harness, 2026-12-23. No choice of a route: a form "
      "of the launch, with the same bytes",
+     ""},
+    {"kRingBankShare", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingBankShare = 0.8;", 0.8,
+     "ad102:128sm, ad104:60sm, ad106:34sm, ad103:66sm, gb202:170sm, gb203:70sm, ga102:82sm, "
+     "ga106:28sm",
+     "RTX 4090, RTX 4070 Ti, RTX 4060 Ti, RTX 4070 Ti SUPER, RTX 5090, RTX 5070 Ti, RTX 3090, RTX "
+     "3060",
+     "ring_running_ctas' table: the rounds of Gemma 4 12B and Qwen 3.8 27B at 1 and 6 tokens with "
+     "two and three CTAs of the tile an SM. Three are 1.0 CTAs a DRAM bank on the RTX 4090 and "
+     "0.94 on the RTX 4070 Ti and lose 0.5 to 1.9 % of a round; 0.80 on the RTX 4060 Ti and 0.77 "
+     "on the RTX 4070 Ti SUPER and lose 0.0 to 0.5 %. The kernel's round harness, 2026-12-23. No "
+     "choice of a route: the CTAs of a launch, with the same bytes",
+     ""},
+    {"kRingRichBytes", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingRichBytes = 6.0;", 6.0,
+     "ad102:128sm, ad104:60sm, ad106:34sm, ad103:66sm, gb202:170sm, gb203:70sm, ga102:82sm, "
+     "ga106:28sm",
+     "RTX 4090, RTX 4070 Ti, RTX 4060 Ti, RTX 4070 Ti SUPER, RTX 5090, RTX 5070 Ti, RTX 3090, RTX "
+     "3060",
+     "ring_fed_warps' table: a heavy tile with two, three and four CTAs an SM. To the RTX 5070 "
+     "Ti's 5.2 DRAM bytes an SM clock two are faster than four (Q3_K 2 to 19 %, IQ1_S on the RTX "
+     "5090 33 %); at the RTX 3060's 7.2 four are (IQ3_XXS 8 to 12 %); at the RTX 3090's 6.7 the "
+     "sign is the format's. The kernel's lab harness, 2026-12-23. The CTAs of a launch, with the "
+     "same bytes",
+     ""},
+    {"kRingHeavyInstructions", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingHeavyInstructions = 0.3;", 0.3,
+     "ad102:128sm, ad104:60sm, gb202:170sm, gb203:70sm",
+     "RTX 4090, RTX 4070 Ti, RTX 5090, RTX 5070 Ti",
+     "ring_fed_warps: the instructions a tile's warps run a byte of weight "
+     "(ring_instructions_a_byte). Q4_K's eight-column tile, 0.25, is 1 to 5 % faster with three "
+     "CTAs an SM than with two on the RTX 5090 and the RTX 5070 Ti (a round); IQ3_S's, 0.49, 2 to "
+     "4 % faster with two on all four boards, IQ4_NL's, 0.36, and IQ4_XS's, 0.43, 2 % on the RTX "
+     "4070 Ti. No format lies between 0.26 and 0.35. The CTAs of a launch, with the same bytes",
      ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",

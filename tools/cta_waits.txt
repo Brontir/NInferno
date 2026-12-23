@@ -4,6 +4,6 @@
 #   (a regex on the SASS opcode), whether each such load of a kernel waits or one at least, the
 #   least architecture that has it.
 # A new kernel that polls belongs here.
-ops/generic/generic_ring_*.cu ring::ring_kernel LDG(?=\S*\.128)(?=\S*\.STRONG) each sm_80
+ops/generic/generic_ring_*.cu ring::ring_kernel LDG\S*\.STRONG each sm_80
 ops/moe/moe_stage.cu (stage_copy|cpu_merge)_kernel LDG\S*\.STRONG\.SYS one sm_70
 ops/softmax_attention/gemma4/launch.cu gemma4 LDG(?!\S*\.128)(?=\S*\.STRONG) one sm_70

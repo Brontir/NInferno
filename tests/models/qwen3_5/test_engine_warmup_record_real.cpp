@@ -3,7 +3,9 @@
 // warm-up too; in a cold process a confirmed record is used by the dry run, the selection and the
 // warm-up alike (the loop skipped, its recorded residency reserved); once a warm-up ran the process
 // is warm, and the same record is ignored by all three (the loop runs at the declared allowance)
-// and keeps its cold measurement. Env: NINFERNO_TEST_ARTIFACT (else skip 77).
+// and keeps its cold measurement. Neither start, its probe programs included, leaves a graph upload
+// without its launch (graph_uploads_unlaunched). Env: NINFERNO_TEST_ARTIFACT (else skip 77).
+#include "core/decode_graph.h"
 #include "ninferno/engine.h"
 #include "ninferno/types.h"
 #include "runtime/engine/warmup_cache.h"
@@ -76,6 +78,8 @@ int main() {
                "a cold dry run reserves the recorded residency, " + mib(cold_dry.allowance_bytes));
         {
             ninferno::Engine cold(options_for(artifact));
+            expect(ninferno::graph_launches() != 0 && ninferno::graph_uploads_unlaunched() == 0,
+                   "a cold start launches every graph it uploads");
             const ninferno::MemorySummary memory = cold.memory_summary();
             expect(memory.kernel_warm_up_cold, "the first Engine's process is cold");
             expect(memory.plan.warm_up_key == first.warm_up_key,
@@ -100,6 +104,8 @@ int main() {
                "a warm dry run reserves the allowance, " + mib(warm_dry.allowance_bytes));
         {
             ninferno::Engine warm(options_for(artifact));
+            expect(ninferno::graph_uploads_unlaunched() == 0,
+                   "a start with its warm-up loop launches every graph it uploads");
             const ninferno::MemorySummary memory = warm.memory_summary();
             expect(!memory.kernel_warm_up_cold, "a second Engine's process is warm");
             expect(!memory.kernel_warm_up_from_cache, "a warm start runs the loop");

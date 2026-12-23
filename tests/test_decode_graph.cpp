@@ -9,6 +9,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -22,6 +23,14 @@ int expect_value(void* device, std::uint32_t expected, const char* label) {
     if (actual == expected) { return 0; }
     std::cerr << label << " expected 0x" << std::hex << expected << ", got 0x" << actual << std::dec
               << '\n';
+    return 1;
+}
+
+int expect_unlaunched(std::uint64_t expected, const char* after) {
+    const std::uint64_t actual = ninferno::graph_uploads_unlaunched();
+    if (actual == expected) { return 0; }
+    std::cerr << "after " << after << ": " << actual << " uploads without a launch, expected "
+              << expected << '\n';
     return 1;
 }
 
@@ -60,19 +69,24 @@ int main() {
         executable.upload(device.stream);
         device.synchronize();
         failures += expect_value(storage.base(), 0x33333333U, "initial graph upload");
+        failures += expect_unlaunched(1, "an upload");
 
         executable.launch(device.stream);
         device.synchronize();
         failures += expect_value(storage.base(), 0x11111111U, "first graph launch");
+        failures += expect_unlaunched(0, "its launch");
 
         executable.update(second);
         executable.upload(device.stream);
         device.synchronize();
         failures += expect_value(storage.base(), 0x11111111U, "updated graph upload");
+        executable.upload(device.stream);
+        failures += expect_unlaunched(1, "two uploads of one executable");
 
         executable.launch(device.stream);
         device.synchronize();
         failures += expect_value(storage.base(), 0x22222222U, "updated graph launch");
+        failures += expect_unlaunched(0, "the launch after them");
 
         // Another topology (two nodes): CUDA rejects the update. try_update() says so and update()
         // throws, neither leaving the rejection as the pending CUDA error (a later launch's
@@ -117,6 +131,21 @@ int main() {
         executable.launch(device.stream);
         device.synchronize();
         failures += expect_value(storage.base(), 0x11111111U, "graph launch after a rejection");
+
+        // An upload moves with its executable; destroyed unlaunched it stays counted, as the
+        // driver's slower launches stay (DecodeGraphExecutable::upload).
+        {
+            ninferno::DecodeGraphExecutable uploaded;
+            uploaded.instantiate(first);
+            uploaded.upload(device.stream);
+            ninferno::DecodeGraphExecutable moved(std::move(uploaded));
+            failures += expect_unlaunched(1, "a moved executable");
+            moved.launch(device.stream);
+            failures += expect_unlaunched(0, "the moved executable's launch");
+            moved.upload(device.stream);
+            device.synchronize();
+        }
+        failures += expect_unlaunched(1, "an executable destroyed before its launch");
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {
         std::cerr << "decode graph test failed: " << error.what() << '\n';

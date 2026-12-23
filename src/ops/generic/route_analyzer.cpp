@@ -1107,22 +1107,27 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // latency and the share: a CTA reads a unit while it multiplies the one before, so the first
 // unit's read and the last one's product stand alone and the rest take hypot(the SM side: the
 // units' instructions, one a clock on each of an SM's four partitions, and the partitions' MMAs;
-// the weight's bytes at the die's read ceiling).
+// the weight's bytes at the die's read ceiling). Then the CTA a tile begins in reads the sums of
+// the other CTAs the tile is cut over, four bytes a row and column, at an SM's rate from the L2:
+// each CTA's own, or, of 16-bit activations, the one word an output they all add to.
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
                        int T, double bytes, int schedule) {
     namespace g              = detail::generic;
     const g::RingCodec shape = g::ring_codec(codec);
     const g::RingWork work   = g::ring_work(codec);
-    const g::RingTile tile   = g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T));
-    const g::RingGrid grid   = g::ring_grid(shape, tile, static_cast<int>(rows), k,
-                                            static_cast<int>(c.sms), static_cast<int>(c.smem_sm));
+    const g::RingTile tile =
+        g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k);
+    const g::RingGrid grid = g::ring_grid(
+        shape, work, tile, static_cast<int>(rows), k,
+        g::RingBoard{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks});
     const double eights      = tile.columns / 8.0;
     const double products    = g::ring_products(work);
     const double mma         = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
                                  shape.mins / 8.0 * c.hmma);
     const double share       = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
     const double warps       = std::ceil(grid.ctas / c.sms) * (tile.threads() / 32.0);
-    const bool direct = g::ring_direct(tile) && g::ring_hides_quantizer(shape, work, tile, c.bpc);
+    const bool direct = g::ring_direct(tile) &&
+                        (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, c.bpc));
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
     const double sm   = share * warps / kPartitions * (instructions + mma) / c.clk;
@@ -1131,14 +1136,19 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double quantizer =
         direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + second_kernel(c);
     const double launch = launch_ns(c, s, grid.ctas);
+    const double others = std::max(0.0, static_cast<double>(grid.ctas) / grid.tiles - 1.0);
+    const double gather = (tile.planes == 2 ? std::min(others, 1.0) : others) * tile.rows *
+                          tile.columns * 4.0 / (c.l2bpc * c.clk);
     if (g_terms != nullptr) {
         note("ctas", grid.ctas);
         note("launch (tile)", launch);
         note("launch (quantizer)", quantizer);
         note("DRAM latency L0", c.l0);
+        note("sums of a tile's other CTAs", gather);
         note_round("share", share, sm / share, read / share, std::hypot(sm, read) / share);
     }
-    return launch + quantizer + c.l0 + (sm + read + (share - 1) * std::hypot(sm, read)) / share;
+    return launch + quantizer + c.l0 + gather +
+           (sm + read + (share - 1) * std::hypot(sm, read)) / share;
 }
 
 // A call of any width: the passes of the schedule's widest tile, then the rest.
@@ -1478,8 +1488,10 @@ void set_board_limits(Card& c, int cc, int sms, double mhz, double bus_bytes_ns)
 std::optional<Card> card_of(const GpuFactsRow& row) {
     const int mhz =
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
-    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
-                     row.chip);
+    auto card = card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
+                          row.chip);
+    if (card) card->banks = detail::generic::ring_dram_banks(row.bus_bits, row.gbps);
+    return card;
 }
 
 std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz, double dram_gb_s) {
@@ -1494,10 +1506,12 @@ std::optional<Card> card_of(const DeviceClass& device) {
     // the driver's values on the facts grid for an unknown id): for a stock board the row's.
     const MachineFacts& f = device.facts;
     if (f.reference_clock_khz <= 0 || f.dram_gbps() <= 0) return std::nullopt;
-    return card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
-                     f.dram_gbps(),
-                     gpu_chip(device.pci_device_id, device.compute_capability() / 10,
-                              device.compute_capability() % 10, device.sms));
+    auto card = card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
+                          f.dram_gbps(),
+                          gpu_chip(device.pci_device_id, device.compute_capability() / 10,
+                                   device.compute_capability() % 10, device.sms));
+    if (card) card->banks = detail::generic::ring_board(device).banks;
+    return card;
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,

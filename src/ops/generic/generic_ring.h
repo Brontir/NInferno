@@ -42,7 +42,13 @@ struct RingLaunch {
     // Whether the tile quantizes its activation itself, a launch fewer: where it can (ring_direct)
     // and the board's memory leaves the tile the time (ring_hides_quantizer).
     bool direct = false;
+    // The shared memory a CTA asks for (ring_block_bytes): the tile's, or what leaves an SM room
+    // for the CTAs it is to run and no more.
+    int block_bytes = 0;
 };
+
+// The current device as the tile's geometry takes a board (RingBoard).
+[[nodiscard]] RingBoard ring_board(const DeviceClass& board);
 
 [[nodiscard]] RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k,
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
@@ -72,7 +78,7 @@ struct RingPlanes {
 
 // The signals (ArenaPage) with which every tile that can (ring_direct) quantizes its activation
 // itself on the current device, in bytes; 0 where the device does not run the family.
-// A launch whose arena has fewer runs the quantizer first: the same bytes, a launch more.
+// A launch whose arena has fewer takes them from its workspace (launch_pass).
 [[nodiscard]] std::size_t ring_signal_bytes();
 
 // Runs the tile on the activation, quantized into `workspace` by a launch before it or by the tile.

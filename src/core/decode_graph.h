@@ -58,6 +58,15 @@ public:
     // CUDA error is left pending; after a rejection the installed parameters are unspecified, so
     // the caller installs a definition again before launching.
     [[nodiscard]] bool try_update(const DecodeGraphDefinition& definition);
+    // Copies the installed definition to the device ahead of a launch. Launch this executable next:
+    // from an upload with something to copy (the first, or one after an update to other launch
+    // sizes) until this executable's next launch the driver runs every kernel of the process
+    // slower, in graphs and outside them, and for good when the executable is destroyed first.
+    // A small kernel in a graph then takes 0.87 us instead of 0.75 on an RTX 5090, 1.18 instead of
+    // 1.06 on an RTX 4090, 0.99 instead of 0.89 on an RTX 4070 Ti, 1.43 instead of 1.16 on an RTX
+    // 3090 and 1.29 instead of 1.00 on an RTX 3060 (driver 615.71), and no longer than before on an
+    // RTX 2080 Ti and a Quadro GV100 (driver 580.178). graph_uploads_unlaunched() counts such
+    // uploads.
     void upload(cudaStream_t stream);
     void launch(cudaStream_t stream);
     [[nodiscard]] bool ready() const noexcept;
@@ -66,7 +75,8 @@ public:
 private:
     cudaGraphExec_t exec_       = nullptr;
     std::uint64_t trace_id_     = 0;
-    std::uint32_t kernel_nodes_ = 0; // the installed definition's
+    std::uint32_t kernel_nodes_ = 0;     // the installed definition's
+    bool uploaded_              = false; // since the last launch
 };
 
 // Only while a recorded graph body is being captured. Zero elsewhere, including
@@ -80,5 +90,9 @@ private:
 // The DecodeGraphExecutable::launch calls of this process so far: over a measurement, the graph
 // replays its kernels (graph_kernels_launched) came from.
 [[nodiscard]] std::uint64_t graph_launches() noexcept;
+// How many uploads of this process are still without a launch of their executable after them. One
+// whose executable was destroyed first stays counted (DecodeGraphExecutable::upload). 0 once an
+// Engine has started.
+[[nodiscard]] std::uint64_t graph_uploads_unlaunched() noexcept;
 
 } // namespace ninferno
