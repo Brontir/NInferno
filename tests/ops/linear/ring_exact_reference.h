@@ -268,9 +268,9 @@ inline Values values(const qw::PackedWeight& w, const Activation& x) {
                     }
                     block_h = block_l = 0;
                 }
-                c = b.block_d ? 64.0F * c
-                              : std::fma(64.0F * b.d[0], joined(h, l),
-                                         -64.0F * b.dmin * joined(min_h, min_l));
+                c           = b.block_d ? 64.0F * c
+                                        : std::fma(64.0F * b.d[0], joined(h, l),
+                                                   -64.0F * b.dmin * joined(min_h, min_l));
                 most_dot[t] = std::max(most_dot[t], std::fabs(c));
                 if (most_dot[t] >= 0x1p31F) continue; // a NaN already
                 const std::int64_t part = static_cast<std::int64_t>(std::nearbyint(c)) *

@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     }
     try {
         if (max_new >= 0 && std::getenv("NINFERNO_PROBE_NO_SCORE") == nullptr) {
-            ninferno::EngineOptions options = ninferno::test::engine_options();
+            ninferno::EngineOptions options       = ninferno::test::engine_options();
             options.artifact_path = artifact;
             options.purpose       = ninferno::EnginePurpose::CausalScoring;
             options.max_context   = (T + 127U) / 128U * 128U;

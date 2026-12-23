@@ -272,7 +272,7 @@ __device__ __forceinline__ WideBlock<Values> quantize_wide_block(const uint4 (&x
     }
     // The least whole number of places that holds amax in 32639 steps, or the next.
     WideBlock<Values> out{.sums = {}};
-    const bool finite   = amax < kValueLimit;
+    const bool finite = amax < kValueLimit;
     out.scale = finite ? static_cast<int>(amax * (1.0F / kScalePlace / 32639.0F)) + 1 : INT_MIN;
     const float inverse = finite ? 1.0F / kScalePlace / static_cast<float>(out.scale) : 0.0F;
     // Half a low byte more in the constant rounds the high byte; the low one gets it back.

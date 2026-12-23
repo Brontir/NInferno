@@ -105,7 +105,7 @@ std::uint32_t depth_under_test() {
 }
 
 EngineOptions engine_options(const std::string& artifact) {
-    EngineOptions options = ninferno::test::engine_options();
+    EngineOptions options   = ninferno::test::engine_options();
     options.artifact_path   = artifact;
     options.max_context     = kContext;
     options.kv_capacity     = KvCapacityPolicy::explicit_capacity(2 * kContext);

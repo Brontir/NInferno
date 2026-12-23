@@ -19,7 +19,7 @@ namespace {
 // device_state_slots), so the warm-up probe holds the graph memory and the plan's allowance is
 // 0 (model_instance.cpp, plan_graphs_held; #343).
 ninferno::EngineOptions engine_options(const char* artifact) {
-    ninferno::EngineOptions options = ninferno::test::engine_options();
+    ninferno::EngineOptions options   = ninferno::test::engine_options();
     options.artifact_path             = artifact;
     options.max_context               = 4096;
     options.kv_capacity               = ninferno::KvCapacityPolicy::explicit_capacity(4096);

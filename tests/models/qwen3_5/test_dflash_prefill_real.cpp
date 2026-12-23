@@ -122,7 +122,7 @@ void run(const char* artifact, SpeculativeBackend backend) {
     const auto window   = *model->config().draft->sliding_window;
     const auto capacity = ((window + 255) / 128) * 128;
     const auto pages    = capacity / kPagedKVPageSize;
-    EngineOptions options = ninferno::test::engine_options();
+    EngineOptions options                    = ninferno::test::engine_options();
     options.max_context                      = capacity;
     options.prefill_chunk                    = capacity;
     options.kv_capacity                      = KvCapacityPolicy::explicit_capacity(2 * capacity);

@@ -462,7 +462,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.start_timing"]         = tune_mode_name(m.start_timing);
     // --tune-cache is read only while a tuner is on: alone it decides nothing and is not hashed.
     // What the route duel reads there enters by content (sources.route_duel).
-    const bool tuner_on = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off;
+    const bool tuner_on          = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off;
     out["maintainer.tune_cache"] = given(tuner_on ? m.tune_cache : std::filesystem::path());
     std::vector<std::string> cuts;
     for (const std::uint64_t cut : m.debug_prefill_cuts) { cuts.push_back(number(cut)); }

@@ -152,7 +152,7 @@ std::size_t ring_signal_bytes() {
                     if (!ring_direct(full.tile)) continue;
                     full.grid.ctas =
                         ring_most_ctas(full.codec, {c.group, c.decode}, full.tile, board);
-                    most           = std::max(most, ring_planes(full, 0).parts);
+                    most = std::max(most, ring_planes(full, 0).parts);
                 }
             }
         }

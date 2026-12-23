@@ -659,8 +659,8 @@ std::string grouped_count(std::uint64_t value) {
 }
 
 // What a start may spend on the duels of its dense routes (ops/generic/route_duel_run.h). On eight
-// boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of it:
-// the calls left out cost at most 0.04 % of a round.
+// boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of
+// it: the calls left out cost at most 0.04 % of a round.
 constexpr double kRouteDuelSeconds = 3.0;
 
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
@@ -1688,11 +1688,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     std::max(margins.base, margins.reserve) + margins.allowance;
                 const std::uint64_t room = free_now > kept_free ? free_now - kept_free : 0;
                 try {
-                    summary.moe_tune.push_back(
-                        ops::detail::generic::hold_duels(
-                            recorder->calls(),
-                            {.seconds = kRouteDuelSeconds, .bytes = room}, device.stream)
-                            .text());
+                    summary.moe_tune.push_back(ops::detail::generic::hold_duels(
+                                                   recorder->calls(),
+                                                   {.seconds = kRouteDuelSeconds, .bytes = room},
+                                                   device.stream)
+                                                   .text());
                 } catch (const std::exception& error) {
                     // A start serves without them: every call keeps the route it had.
                     summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
