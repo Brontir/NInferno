@@ -11,6 +11,7 @@
 // NINFERNO_PROBE_ACTIVATIONS=exact|fast selects the activation mode of both engines (default: the
 // product default).
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -62,7 +63,7 @@ int main(int argc, char** argv) {
     }
     try {
         if (max_new >= 0 && std::getenv("NINFERNO_PROBE_NO_SCORE") == nullptr) {
-            ninferno::EngineOptions options;
+            ninferno::EngineOptions options = ninferno::test::engine_options();
             options.artifact_path = artifact;
             options.purpose       = ninferno::EnginePurpose::CausalScoring;
             options.max_context   = (T + 127U) / 128U * 128U;
@@ -83,7 +84,7 @@ int main(int argc, char** argv) {
                       << "\n";
         }
         if (max_new > 0) {
-            ninferno::EngineOptions options;
+            ninferno::EngineOptions options = ninferno::test::engine_options();
             options.artifact_path = artifact;
             options.purpose       = ninferno::EnginePurpose::Generation;
             options.max_context   = (T + static_cast<std::uint32_t>(max_new) + 255U) / 128U * 128U;

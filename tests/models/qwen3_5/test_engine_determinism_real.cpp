@@ -80,6 +80,7 @@
 #include "ninferno/engine.h"
 #include "real_artifact.h"
 #include "runtime/engine/family_registry.h"
+#include "support/engine_options.h"
 
 #include <cuda_runtime_api.h>
 #include <nlohmann/json.hpp>
@@ -266,7 +267,7 @@ bool exact_bytes() { return probe_activations() == ninferno::ActivationMode::Exa
 
 ninferno::EngineOptions generation_options(const std::string& artifact, std::uint32_t concurrency,
                                          bool cache, bool speculate = true) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path             = artifact;
     options.activations               = probe_activations();
     // NINFERNO_DET_CONTEXT: each row's context (12288); a 16 GB card fits C=8 with a smaller one.
@@ -1408,7 +1409,7 @@ void phase_modes(Probe& probe, Report& report) {
         }
     }
     for (const auto mode : {ninferno::ActivationMode::Exact, ninferno::ActivationMode::Fast}) {
-        ninferno::EngineOptions options;
+        ninferno::EngineOptions options = ninferno::test::engine_options();
         options.artifact_path = probe.artifact;
         options.purpose       = ninferno::EnginePurpose::CausalScoring;
         options.activations   = mode;
@@ -1523,7 +1524,7 @@ void phase_tails(Probe& probe, Report& report) {
     // Chunk 1024 (a CausalScoring Engine's default), plus a cut at `cut` (the debug prefill cuts
     // end a call there, as a chunk boundary does).
     const auto scorer_options = [&](ninferno::ActivationMode mode, std::uint32_t cut) {
-        ninferno::EngineOptions options;
+        ninferno::EngineOptions options = ninferno::test::engine_options();
         options.artifact_path = probe.artifact;
         options.purpose       = ninferno::EnginePurpose::CausalScoring;
         options.activations   = mode;
@@ -1919,7 +1920,7 @@ void phase_gapdiag(Probe& probe, Report& report) {
               forced.output.empty() ? std::string("none") : name(forced.output[0])}});
     }
     for (const bool generation_kv : {false, true}) {
-        ninferno::EngineOptions options;
+        ninferno::EngineOptions options = ninferno::test::engine_options();
         options.artifact_path = probe.artifact;
         options.purpose       = ninferno::EnginePurpose::CausalScoring;
         options.activations   = probe_activations();
@@ -1949,7 +1950,7 @@ void phase_gapdiag(Probe& probe, Report& report) {
 
 void score_divergences(const Probe& probe, Report& report) {
     if (report.pending.empty()) { return; }
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path = probe.artifact;
     options.purpose       = ninferno::EnginePurpose::CausalScoring;
     options.max_context   = 12288;

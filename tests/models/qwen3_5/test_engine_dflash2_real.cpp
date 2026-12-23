@@ -2,6 +2,7 @@
 #include "real_artifact.h"
 #include "speculative_page_boundary.h"
 #include "kv_cache_storage.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -78,7 +79,7 @@ int main(int argc, char** argv) {
         const bool graph     = argc > 2 ? std::stoi(argv[2]) != 0 : true;
         const bool optimized = argc > 3 ? std::stoi(argv[3]) != 0 : true;
         const auto batch     = argc > 4 ? static_cast<unsigned>(std::stoul(argv[4])) : 8U;
-        ninferno::EngineOptions options;
+        ninferno::EngineOptions options = ninferno::test::engine_options();
         options.artifact_path   = artifact;
         options.max_context     = 2304;
         options.kv_capacity     = ninferno::KvCapacityPolicy::explicit_capacity(2304 * batch);
