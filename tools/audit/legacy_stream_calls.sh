@@ -21,7 +21,7 @@ ROOT=${1:-.}
 cd "$ROOT" || exit 2
 # file|expected count|why the calls cannot race
 ALLOW=$(cat <<'EOF'
-src/core/arena.cu|4|DeviceBuffer::fill/copy_from_host/copy_to_host: startup and test utilities; fill and copy_from_host settle the default stream before returning, the Engine runtime paths pass streams; the owning arena's ticket page is zeroed once at construction and the default stream settled before any stream uses it (#889)
+src/core/arena.cu|5|DeviceBuffer::fill/copy_from_host/copy_to_host: startup and test utilities; fill and copy_from_host settle the default stream before returning, the Engine runtime paths pass streams; the owning arena's page is set once at construction, its tickets to zero (#889) and its signals to 0xFF, and the default stream settled before any stream uses it
 src/artifact/materializer.cpp|1|--debug-poison fill of the weight arena, followed by cudaDeviceSynchronize before the first upload
 src/core/paged_kv_cache.cpp|1|--debug-poison fill at pool construction, followed by cudaDeviceSynchronize
 src/models/qwen3_5/execution/parameters.cpp|1|Qwen4 load: the FP32 norm vectors read once to convert them to BF16, after cudaDeviceSynchronize, before any stream work of the program
@@ -44,7 +44,7 @@ tests/ops/test_gemma4_attention_fp8.cu|4|zero fills on the legacy stream before 
 tests/ops/test_gemma4_fused.cpp|1|H2D of the input before scale_bf16 runs on the legacy stream (stream nullptr), cuda_synchronize before the read
 tests/ops/test_ggml_decode.cu|3|legacy-stream only: upload, fill and launches on the default stream, cudaDeviceSynchronize before the read
 tests/ops/linear/linear_test_common.cpp|1|D2H after the launch stream is synchronized
-tests/ops/linear/test_generic_linear.cpp|12|legacy-stream reference, fills, a D2D shift of the sign plane and launches (stream nullptr), cudaDeviceSynchronize before reads
+tests/ops/linear/test_generic_linear.cpp|13|legacy-stream reference, fills, a D2D shift of the sign plane and launches (stream nullptr), cudaDeviceSynchronize before reads (the ring tile's signals after the last run's)
 tests/ops/linear/test_group_sums.cpp|7|pre-pass: upload and fill on the legacy stream its launch uses (stream nullptr), cudaDeviceSynchronize before the read; plane capture: uploads synchronized before the non-blocking stream runs, reads after cudaStreamSynchronize
 tests/ops/linear/test_side_by_side_projection.cpp|2|poison fills before launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before reads
 tests/ops/linear/test_dense_tune.cpp|1|download(): D2H after the call stream is synchronized
@@ -66,7 +66,7 @@ tests/ops/test_moe_frag.cpp|2|poison fill and launches on the legacy stream (str
 tests/ops/test_rmsnorm.cpp|2|uploads fenced by the output fill's settle and cuda_synchronize before launch
 tests/ops/test_sparse_moe.cpp|2|legacy-stream eager path, cuda_synchronize before the graph
 tests/test_bench_fixtures.cu|4|D2H of fixtures whose uploads settle the default stream; the timing checks follow measure_*_prepared, which synchronizes its stream
-tests/test_arena.cpp|2|fill of a buffer no stream work touches, before cudaFree; the ticket page read back right after construction (#889)
+tests/test_arena.cpp|3|fill of a buffer no stream work touches, before cudaFree; the ticket page (#889) and the signals read back right after construction
 tests/test_decode_graph.cpp|1|D2H after device.synchronize
 tests/test_device_buffer_fill_order.cpp|2|the deliberately unfenced control arm of the fill-order test, read after cudaDeviceSynchronize
 tests/test_kv_cache.cpp|2|D2H after context.synchronize

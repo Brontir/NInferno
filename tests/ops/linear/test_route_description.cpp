@@ -12,7 +12,7 @@
 #include "core/units.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
-#include "ops/generic/generic_ring_shape.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 
@@ -144,9 +144,15 @@ int main() {
                     const auto q = generic::route_query(device, qtype, policy, epilogue, n, k, t);
                     check(q && *q == d->resolved.asked, at + ": the route asked is route_query's");
                     const generic::Route ran = d->resolved.executed;
-                    if (ran.family != generic::Family::GgmlMmq &&
-                        ran.family != generic::Family::GgmlVec &&
-                        ran.family != generic::Family::R8Mma) {
+                    if (ran.family == generic::Family::RingMma) {
+                        // The ring tile's planes and parts, by the call's rows and tokens.
+                        check(d->workspace_bytes ==
+                                  generic::ring_workspace_bytes(ran.schedule, generic::codec_of(w),
+                                                                k, n, epilogue, t),
+                              at + ": workspace is ring_workspace_bytes'");
+                    } else if (ran.family != generic::Family::GgmlMmq &&
+                               ran.family != generic::Family::GgmlVec &&
+                               ran.family != generic::Family::R8Mma) {
                         // A register MMA reading the group-sums plane takes the plane (#619).
                         const std::size_t ws =
                             d->resolved.group_sums

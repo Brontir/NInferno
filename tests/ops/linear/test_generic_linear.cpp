@@ -344,20 +344,29 @@ struct CachedWeight {
     QType qtype;
     std::int32_t rows, k;
     std::uint32_t seed;
+    bool centred;
     std::shared_ptr<const HostWeight> host;
     std::shared_ptr<const DeviceWeight> device;
 };
 
+// `centred`: a K-quant's mins and codes as a quantizer leaves them for weights about zero
+// (quantized_weight::centre_k_quant).
 const CachedWeight& cached_weight(QType qtype, std::int32_t rows, std::int32_t k,
-                                  std::uint32_t seed) {
+                                  std::uint32_t seed, bool centred = false) {
     // Never destroyed: its device buffers must not be freed after the CUDA runtime shut down.
     static auto& cache = *new std::deque<CachedWeight>;
-    for (const auto& c : cache)
-        if (c.qtype == qtype && c.rows == rows && c.k == k && c.seed == seed) return c;
-    auto host   = std::make_shared<const HostWeight>(make_weight(qtype, rows, k, seed));
+    for (const auto& c : cache) {
+        if (c.qtype == qtype && c.rows == rows && c.k == k && c.seed == seed &&
+            c.centred == centred) {
+            return c;
+        }
+    }
+    HostWeight made = make_weight(qtype, rows, k, seed);
+    if (centred) quantized_weight::centre_k_quant(made.packed);
+    auto host   = std::make_shared<const HostWeight>(std::move(made));
     auto device = std::make_shared<const DeviceWeight>(upload_weight(*host));
     if (cache.size() == 4) cache.pop_front();
-    cache.push_back({qtype, rows, k, seed, std::move(host), std::move(device)});
+    cache.push_back({qtype, rows, k, seed, centred, std::move(host), std::move(device)});
     return cache.back();
 }
 
@@ -380,9 +389,9 @@ bool gated(Op op) { return op == Op::SwiGlu || op == Op::GeGlu; }
 // x[order[j]] for stored column j.
 int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
                ops::LinearPolicy policy, std::uint32_t seed, const generic::Route* route,
-               ActivationCompute compute, bool ordered = false) {
+               ActivationCompute compute, bool ordered = false, bool centred = false) {
     const std::int32_t weight_rows_n = gated(op) ? 2 * out_rows : out_rows;
-    const CachedWeight& cached       = cached_weight(f.qtype, weight_rows_n, k, seed);
+    const CachedWeight& cached       = cached_weight(f.qtype, weight_rows_n, k, seed, centred);
     const HostWeight& host           = *cached.host;
     Weight weight                    = cached.device->weight;
     std::vector<std::int32_t> order;
@@ -451,7 +460,7 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
                               (policy == ops::LinearPolicy::AllowA4   ? " A4"
                                : policy == ops::LinearPolicy::AllowA8 ? " A8"
                                                                       : "") +
-                              (ordered ? " ordered" : "");
+                              (ordered ? " ordered" : "") + (centred ? " centred" : "");
     try {
         if (route != nullptr) {
             generic::Call call;
@@ -1637,13 +1646,17 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
     const auto activation     = make_linear_activation(k, wide, seed + 3U, ActivationCompute::A16);
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
-    DeviceArena workspace(std::max<std::size_t>(
-        std::max(generic::route_workspace_bytes(generic::Route{generic::Family::W4a4Mma, 0}, k, wide),
-                 generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, k, wide)),
-        256));
     const ops::LinearPolicy policy = f.qtype == QType::NVFP4 ? ops::LinearPolicy::AllowA4
                                      : generic::w4a8_supports(f.qtype) ? ops::LinearPolicy::AllowA8
                                                                        : ops::LinearPolicy::A16Only;
+    const generic::Epilogue epilogue =
+        gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+    const std::size_t capacity = [&] {
+        const ops::ScopedInvariantRoutes invariant(true);
+        return generic::workspace_capacity_bytes({f.qtype, policy, out_rows, k, epilogue},
+                                                 &device.weight, 1, wide);
+    }();
+    DeviceArena workspace(std::max<std::size_t>(capacity, 256));
     const auto run = [&](std::int32_t offset, std::int32_t t, std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(static_cast<std::size_t>(out_rows) * t * 2);
         cuda_check(cudaMemset(out.p, 0, out.bytes), "zero");
@@ -1657,14 +1670,15 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
         call.up_offset       = gated(op) ? out_rows : 0;
         call.gelu_gate       = op == Op::GeGlu;
         call.relu2           = op == Op::Relu2;
-        call.epilogue        = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+        call.epilogue        = epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
         generic::run(call, policy, &workspace, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
     };
-    int failures = 0;
+    int failures                  = 0;
+    const std::uint64_t demotions = generic::route_demotion_count();
     for (const bool prefill : {false, true}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
@@ -1685,6 +1699,11 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
                 ++failures;
             }
         }
+    }
+    if (generic::route_demotion_count() != demotions) {
+        std::cerr << f.name << " " << op_name(op) << " K=" << k
+                  << " invariant profile: a call short of its workspace took another route\n";
+        ++failures;
     }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k
@@ -2926,6 +2945,27 @@ int main() {
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
                     if (op != Op::Linear && columns != 13 && columns != 24) continue;
                     failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
+                }
+            }
+            // A K-quant's weights about zero: its min term is then two to three times the output,
+            // not the patterned weight's 0.1 to 0.6 of it, and what the term loses shows (a BF16 an
+            // operand of it: 0.5 % of the output, over the allowance; on the patterned weight
+            // 0.03 % and unseen).
+            const bool mins = f.qtype == QType::GGML_Q4_K || f.qtype == QType::GGML_Q5_K ||
+                              f.qtype == QType::GGML_Q2_K;
+            if (!mins) continue;
+            for (const std::int32_t columns : {8, 16, 32, 64}) {
+                const std::int32_t t = columns / generic::ring_planes_of(schedule);
+                if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
+                             {196, 2816}, {640, 5120}}) {
+                        if (op != Op::Linear && k != 2816) continue;
+                        failures += check_case(f, op, n, k, t, policy,
+                                               static_cast<std::uint32_t>(59U + t + k), &ring,
+                                               compute, false, true);
+                        ++ring_calls;
+                    }
                 }
             }
         }

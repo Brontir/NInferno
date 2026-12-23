@@ -61,11 +61,16 @@ private:
  *
  * Inside a ScopedInvariantRoutes a token's bytes do not depend on the call that carries it at any
  * width: not on how many batch rows share a decode step, nor on where a prompt was cut (a prefix
- * cache frontier may leave a prefill call of a single token). The ops that read it take, at every
- * T, one summation order per problem with BF16 activations:
- *   - the generic projections (ops/generic): the register MMA with the problem's K split, never a
- *     table entry, a tiled, W4A4 or W4A8 route, and never a registered shape's own kernels;
- *   - the generic MoE (ops::moe): the same schedules for the router and both grouped GEMMs;
+ * cache frontier may leave a prefill call of a single token). The ops that read it add a token up
+ * in one way at every T, with 16-bit activations:
+ *   - the generic projections (ops/generic): the ring tile's 16-bit schedule where it reads the
+ *     weight (Family::RingMma: the GGUF block formats, from sm_80 on), a pass of 32 tokens at a
+ *     time. The activation is integers of one scale per 256 values of K, and the products add up
+ *     in integers, which no order of additions changes. Every other weight takes the register MMA
+ *     with the problem's K split and BF16 activations. Never a table entry, a tiled, W4A4 or W4A8
+ *     route, and never a registered shape's own kernels;
+ *   - the generic MoE (ops::moe): the register MMA's schedules, one K split per problem, for the
+ *     router and both grouped GEMMs;
  *   - gemma4_attention: every call takes the prefill kernel, whose row blocks and key tiles sit
  *     on the absolute-position grid: a prompt cut anywhere, a verify call and the decode steps of
  *     its columns give a token the same bytes, whatever the batch's envelope;

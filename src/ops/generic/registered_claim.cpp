@@ -1,5 +1,6 @@
 #include "ops/generic/registered_claim.h"
 
+#include "core/device_class.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
@@ -21,7 +22,7 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
         return RegisteredClaim::Owned;
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
-    if (ring_verify_rule(weight, problem.policy, tokens)) return RegisteredClaim::RingVerify;
+    if (ring_verify_schedule(weight, problem.policy, tokens)) return RegisteredClaim::RingVerify;
     return dueled_over_own(resolve_ask(tokens, false), problem, weight) ? RegisteredClaim::Duel
                                                                         : RegisteredClaim::Owned;
 }
@@ -108,10 +109,13 @@ void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* works
 
 std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
                                        std::int32_t max_tokens) {
-    if (!allows_a8(problem.policy)) return 0; // the A16 routes of these widths take none
+    const bool every = invariant_routes_active();
+    const bool ring  = ring_verify_min_tokens(device_class(), problem.qtype).has_value();
+    // The ring's 16-bit schedule apart, the A16 routes of these widths take none.
+    if (!every && !ring && !allows_a8(problem.policy)) return 0;
     std::int32_t widest = kR8DecodeTokens;
-    if (owned_bf16_emulated(problem.qtype)) widest = max_tokens;
-    if (kRingVerifyMinTokens <= kRingMaxColumns) widest = std::max(widest, kRingMaxColumns);
+    if (every || owned_bf16_emulated(problem.qtype)) widest = max_tokens;
+    if (ring) widest = std::max(widest, kRingMaxColumns);
     if (route_policy() == RoutePolicy::Relative) {
         widest = std::max<std::int32_t>(widest, relative_fit_tokens(problem.qtype));
     }

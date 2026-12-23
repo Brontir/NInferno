@@ -354,11 +354,17 @@ qw::PackedWeight loudest(QType qtype, int n, int k) {
         std::fill_n(w.payload.begin(), w.code_plane_bytes, static_cast<std::uint8_t>(codes));
         std::fill_n(w.payload.begin() + high_at, w.high_plane_bytes,
                     static_cast<std::uint8_t>(high));
-        const bool second = qtype == QType::GGML_IQ4_XS; // the scales' high bits beside d
+        const bool second  = qtype == QType::GGML_IQ4_XS; // the scales' high bits beside d
+        const bool nibbles = qtype == QType::GGML_IQ1_M;  // d a nibble a word, over the scales
         for (std::size_t i = 0; i < w.scale_plane_bytes; i += 2) {
             const std::size_t at = w.scale_plane_offset + i;
             if (second && i % 4 == 2) {
                 qw::detail::store_u16_le(w.payload, at, static_cast<std::uint16_t>(high * 0x0101));
+            } else if (nibbles) {
+                const int nibble = (qw::detail::f32_to_f16(d) >> (4 * (i / 2 % 4))) & 15;
+                qw::detail::store_u16_le(
+                    w.payload, at,
+                    static_cast<std::uint16_t>(((high * 0x0101) & 0x0fff) | (nibble << 12)));
             } else {
                 set_half(at, d);
             }
@@ -425,10 +431,11 @@ int main() {
         std::cout << "ring exact: no GPU\n";
         return 77;
     }
-    constexpr QType kFormats[] = {QType::GGML_Q4_K,   QType::GGML_Q5_K,    QType::GGML_Q6_K,
-                                  QType::GGML_Q3_K,   QType::GGML_Q2_K,    QType::GGML_IQ4_XS,
-                                  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
-                                  QType::Q8_G32_FP16};
+    constexpr QType kFormats[] = {
+        QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,   QType::GGML_Q3_K,
+        QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS,
+        QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S,
+        QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16};
     int codecs                 = 0;
     for (const QType q : kFormats) codecs += generic::ring_supports(q);
     if (codecs != static_cast<int>(generic::kCompiledRingCodecs.size())) {

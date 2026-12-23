@@ -230,7 +230,7 @@ document:
 - `cuda_compiler`, `cxx_compiler`, `cuda_architectures`: the compilers that built it ("NVIDIA
   13.4.92", "GNU 15.2.0") and the CMake architecture list.
 - `families`: each kernel family (`rmma`, `w4a4`, `tiled`, `w4a8`, `staged`, `nvfp4t`, `r8`,
-  `ggml_mmq`, `ggml_vec`, `i8`, `scalar`), its declared schedules in order, each with `route` (the
+  `ggml_mmq`, `ggml_vec`, `ring`, `i8`, `scalar`), its declared schedules in order, each with `route` (the
   route-table name), `compiled` (whether the binary holds its kernel), `only_formats` (when the
   kernel is compiled for these formats alone) and `omitted_formats` (formats this build has no
   kernel of it for: a decoder without that tile, or a tile past the build's shared memory;
@@ -1988,9 +1988,10 @@ not take at startup.
 
 **`--activations`.**
 
-- `exact`: BF16 activations on every quantized linear, so an answer does not depend on batch
-  neighbours, prompt cuts, the prefix cache or speculation. It is slower, most at high concurrency
-  and in NVFP4 prefill. Under `exact`, attention splits the KV cache by its row (the
+- `exact`: 16-bit activations on every quantized linear, so an answer does not depend on batch
+  neighbours, prompt cuts, the prefix cache or speculation: BF16, or for the GGUF block formats of
+  the ring tile 16-bit integers of one scale per 256 values, whose products add up in integers. It
+  is slower, most at high concurrency and in NVFP4 prefill. Under `exact`, attention splits the KV cache by its row (the
   `--max-context`), so the guarantee holds within one server: another `--max-context` can change
   the last bits. A model with no BF16-activation route for a layer refuses `exact` at startup.
 - `fast`: on wide calls NVFP4 activations in four bits and, for integer weights recorded `AllowA8`

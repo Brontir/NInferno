@@ -550,6 +550,12 @@ void check_known() {
             "r8.w4r1"},
         {"rtx5090", q4k, big, LinearPolicy::AllowA8, 4, false, 0, "analyzer", "predicted",
             "rmma.m1.n1.w1x8"},
+        // the ring tile from nine tokens, ahead of the analyzer: int8 where the policy has it, else
+        // its 16-bit schedule; under the invariant profile that one at every width
+        {"rtx5090", q4k, big, LinearPolicy::AllowA8, 9, false, 0, "ring-verify-rule", "", "ring"},
+        {"rtx5090", q4k, big, a16, 9, false, 0, "ring-verify-rule", "", "ring.exact"},
+        {"rtx5090", q4k, big, a16, 1, false, 1, "invariant-profile", "", "ring.exact"},
+        {"rtx5090", q4k, big, a16, 512, true, 1, "invariant-profile", "", "ring.exact"},
         {"rtx4090", q8, big, a16, 64, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
         {"rtx4090", q6k, big, a16, 24, true, 0, "rmma-rule"},
@@ -564,6 +570,15 @@ void check_known() {
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
     };
+    // A round of several sequences: the ring answers ahead of the matrix kernel's rule for them.
+    {
+        const ops::ScopedRoundLanes lanes(4);
+        const std::string got = known_source({"rtx5090", QType::GGML_IQ4_XS, big,
+                                              LinearPolicy::AllowA8, 12, false, 0, "", "", "ring"});
+        if (got != "ring-verify-rule route=ring") {
+            fail("a round of four sequences, IQ4_XS T=12: answered by '" + got + "'");
+        }
+    }
     for (const KnownCase& c : cases) {
         const std::string got  = known_source(c);
         std::string want       = c.evidence.empty()

@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/layout.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_select_internal.h"
 
@@ -50,6 +51,7 @@ bool ring_supports(QType qtype) { return compiled(Variant::Ring, qtype); }
 int ring_schedule_count() noexcept { return kRingSchedules; }
 
 bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens) {
+    if (!ring_supports(qtype)) return false;
     if (schedule != kRingSplit) return true;
     return ring_split_compiled(
         shared_of(*format_facts(qtype).codec),
@@ -84,7 +86,7 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
     const auto stages    = static_cast<std::size_t>(k / kRingStageK) * columns; // of a column
     return {.codes  = stages * kRingStageK,
             .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
-            .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec, tile.planes)),
+            .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
                      static_cast<std::size_t>(tile.rows) * sizeof(float)};
 }
@@ -130,7 +132,9 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
     };
     std::size_t most = 0;
     for (int schedule = 0; schedule < ring_schedule_count(); ++schedule) {
-        const std::int32_t from = std::max(min_tokens, kRingMinTokens);
+        // The invariant profile runs the 16-bit schedule at every width, a pass at a time.
+        const bool every        = schedule == kRingExact && invariant_routes_active();
+        const std::int32_t from = every ? 1 : std::max(min_tokens, kRingMinTokens);
         const std::int32_t to   = std::min(max_tokens, ring_pass_tokens(schedule));
         if (from > to || !takes(schedule)) continue;
         // Every width of tile: the CTAs, and with them the parts, need not grow with the call.

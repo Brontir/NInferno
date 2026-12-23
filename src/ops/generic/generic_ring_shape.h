@@ -77,19 +77,18 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
 }
 
 // The bytes of a column's scales and of its BF16 group sums a stage (generic_ring_quantize.cuh
-// Activation).
+// Activation): a sum is two BF16 in both schedules.
 [[nodiscard]] constexpr int ring_scale_bytes(int planes) noexcept { return planes == 1 ? 32 : 2; }
 
-[[nodiscard]] constexpr int ring_sum_bytes(const RingCodec& codec, int planes) noexcept {
-    return 2 * codec.mins * planes;
+[[nodiscard]] constexpr int ring_sum_bytes(const RingCodec& codec) noexcept {
+    return 4 * codec.mins;
 }
 
 // The activation a stage multiplies: the int8 codes, their scales and group sums. On 128 bytes: the
 // chunks' swizzle is an XOR of the address.
 [[nodiscard]] constexpr int ring_activation_bytes(const RingCodec& codec,
                                                   const RingTile& tile) noexcept {
-    const int column =
-        kRingStageK + ring_scale_bytes(tile.planes) + ring_sum_bytes(codec, tile.planes);
+    const int column = kRingStageK + ring_scale_bytes(tile.planes) + ring_sum_bytes(codec);
     return (tile.columns * column + 127) / 128 * 128;
 }
 

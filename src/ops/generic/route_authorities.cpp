@@ -7,6 +7,7 @@
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
@@ -47,12 +48,16 @@ std::string board_label(const Board& b) {
 
 // ---- select: the profiles, the probe, Volta's fixed routes and the pins -----------------------
 
-// The invariant profile: one summation order per problem at every width, BF16 activations
-// whatever the policy allows. The scalar route (one lane order per element) takes what the
-// register MMA cannot read.
+// The invariant profile: one kernel's sums per problem at every width, no int8 activations whatever
+// the policy allows. The ring's 16-bit schedule wherever it reads the weight: it adds a token up in
+// integers (generic_ring.cuh ExactSums), so its bytes are the same at every width, a pass at a
+// time, and on every board. Else the register MMA in one summation order, and the scalar route (one
+// lane order per element) for what that cannot read.
 std::optional<RouteAnswer> invariant_profile(const Ask& ask, const Problem& problem,
                                              const Weight& weight) {
     if (ask.profile != Profile::Invariant) return std::nullopt;
+    const Route ring{Family::RingMma, kRingExact};
+    if (route_admits(ring, weight, problem.policy)) return by_rule(ring, "invariant-profile");
     const Route r{Family::RegisterMma,
                   static_cast<std::uint8_t>(invariant_rmma(problem.k, ask.tokens))};
     if (!route_admits(r, weight, problem.policy)) {
@@ -181,14 +186,15 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
     return RouteAnswer{*r, std::move(e)};
 }
 
-// The int8 ring tile where it takes the verify band whole (ring_verify_rule), ahead of what ranks
-// or times the routes of a call.
+// The ring tile where it takes the verify band whole (ring_verify_schedule), ahead of what ranks or
+// times the routes of a call and of the matrix kernel's rule for a round of several sequences.
 std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
-    if (ask.prefill() || !ring_verify_rule(weight, problem.policy, ask.tokens)) return std::nullopt;
-    return by_rule(
-        Route{Family::RingMma, static_cast<std::uint8_t>(heuristic_ring(weight.qtype, ask.tokens))},
-        "ring-verify-rule");
+    if (ask.prefill()) return std::nullopt;
+    const auto schedule = ring_verify_schedule(weight, problem.policy, ask.tokens);
+    if (!schedule) return std::nullopt;
+    return by_rule(Route{Family::RingMma, static_cast<std::uint8_t>(*schedule)},
+                   "ring-verify-rule");
 }
 
 constexpr NamedAuthority kSelectAuthorities[] = {
