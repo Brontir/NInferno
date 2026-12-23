@@ -89,6 +89,13 @@ void check_busy() {
     }
     check(board_busy(rows, lengthened), "a program that takes a row in three is one");
     check(!board_busy(0, 0), "no row, no busy board");
+
+    Duel drowned(2);
+    for (int turn = 0; turn < 2; ++turn) {
+        drowned.add(Routes{0, 1}, std::array{kFiller + 400, kFiller + 100, kFiller + 90});
+    }
+    check(!drowned.sound() && play(us, 3, 400).sound(),
+          "a row no longer than the filler alone makes no duel");
 }
 
 void check_order() {

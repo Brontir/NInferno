@@ -68,6 +68,9 @@ public:
     // The rows so far, and those of them that other work on the board lengthened.
     [[nodiscard]] int rows() const;
     [[nodiscard]] int lengthened() const;
+    // Whether every route's row outlasts the filler's. Where one does not, other work lengthened
+    // the filler in every turn, and the times mean nothing.
+    [[nodiscard]] bool sound() const;
 
 private:
     [[nodiscard]] std::size_t turns() const { return rows_.back().size(); }

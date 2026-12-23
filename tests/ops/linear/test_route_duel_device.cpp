@@ -237,6 +237,13 @@ int main() {
         report = hold_duels(calls, kEnough, stream);
     }
     check(report.busy && kept(), "a start beside other work keeps every route");
+    if (failures != 0) {
+        std::cerr << report.lengthened << " of " << report.rows << " rows lengthened\n";
+        if (const auto times = duel_result({problem, kTokens})) {
+            for (const auto& [name, us] : times->times_us)
+                std::cerr << name << ' ' << us << " us\n";
+        }
+    }
     set_route_duel(TuneMode::On, directory.path(), "1.0");
     check(kept(), "and writes none");
 

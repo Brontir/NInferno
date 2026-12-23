@@ -203,6 +203,13 @@ int Duel::lengthened() const {
     return static_cast<int>(n);
 }
 
+bool Duel::sound() const {
+    for (std::size_t r = 0; r + 1 < rows_.size(); ++r) {
+        if (row_us(r) <= 0) return false;
+    }
+    return true;
+}
+
 bool board_busy(int rows, int lengthened) { return lengthened > kBusy * rows; }
 
 std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us) {

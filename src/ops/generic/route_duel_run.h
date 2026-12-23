@@ -55,9 +55,11 @@ struct DuelReport {
     int changed       = 0; // of them won by another route than the one the call took
     int known         = 0; // calls an earlier start timed
     int known_changed = 0; // of them, those on another route than they would take
-    int left          = 0; // calls not worth a duel, or past the seconds
+    int left          = 0; // calls not worth a duel, past the seconds, or without a sound one
     int no_room       = 0; // calls worth one whose rows need more than the bytes
     int failed        = 0; // duels that threw
+    int rows          = 0; // timed over all duels
+    int lengthened    = 0; // of them, by other work on the board (Duel::lengthened)
     std::string error;     // what the first of them threw
     bool busy = false;     // other work had the board (board_busy): no winner is kept
     std::string unwritten; // why the winners serve this start alone, where the file took none
