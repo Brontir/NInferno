@@ -109,10 +109,13 @@ struct SumParts {
     std::uint16_t first, rest;
 };
 
-__device__ __forceinline__ SumParts sum_parts(float v) {
+// The product and the remainder are rounded each by itself, never fused into one FMA: the launch,
+// the tile that quantizes its own activation and the host's reference write the same bytes.
+__device__ __forceinline__ SumParts sum_parts(float scale, int sum) {
+    const float v             = __fmul_rn(scale, static_cast<float>(sum));
     const __nv_bfloat16 first = __float2bfloat16_rn(v);
     return {*reinterpret_cast<const std::uint16_t*>(&first),
-            bf16_bits(v - __bfloat162float(first))};
+            bf16_bits(__fsub_rn(v, __bfloat162float(first)))};
 }
 
 // The 32 BF16 values of block b of a token, in FP32.
@@ -224,7 +227,7 @@ __global__ __launch_bounds__(Threads) void ring_quantize_kernel(const __nv_bfloa
     out.scales[static_cast<std::size_t>(b) * columns + token] = q.scale;
     group_sums(q.halves, block, layout.mins, [&](int group, int sum) {
         auto* of = out.sums + (static_cast<std::size_t>(stage) * columns + token) * 2 * layout.mins;
-        const SumParts parts    = sum_parts(q.scale * static_cast<float>(sum));
+        const SumParts parts    = sum_parts(q.scale, sum);
         of[group]               = parts.first;
         of[layout.mins + group] = parts.rest;
     });
