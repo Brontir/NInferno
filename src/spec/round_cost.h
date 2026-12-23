@@ -34,6 +34,7 @@
 
 #include "core/cost_constants.h"
 #include "core/format_facts.h"
+#include "ninferno/types.h"
 #include "spec/moe_routed_share.h"
 #include "spec/config.h"
 #include "spec/proposal_rows.h"
@@ -66,6 +67,9 @@ struct LinearGroup {
     std::int32_t count = 0;
     bool head          = false;
     bool expert        = false;
+    // Its use records BF16 activations (artifact::ActivationPolicy::A16Only). Facts that do not say
+    // hold it of the output head alone, whose logits the converter keeps so (keep_published).
+    bool a16 = false;
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };
@@ -236,6 +240,8 @@ struct CardRates {
     std::int32_t sms       = 0;
     double clock_hz        = 0;
     double l2_bytes        = 0; // its L2 cache, which a dispatch rule may read; 0 where unknown
+    // The activations of the run priced (GpuKey::activations), which decide a wide verify's routes.
+    ActivationMode activations = kDefaultActivationMode;
     // The target's linears priced by the route analyzer at each verify width on this card, for
     // the model priced (VerifyLinears); null: the tiles' price (verify_tile_rows).
     std::shared_ptr<const VerifyLinears> verify;
@@ -354,13 +360,13 @@ struct VerifyLinears {
 [[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                                        const VerifyLinears& verify) noexcept;
 
-// The time (ns) of one call of a dense linear on `card`'s board: an `n` x `k` weight stored as
-// `format` (a facts' LinearGroup format: "gguf:q4_k", "nvfp4", "bf16") at `tokens` columns; 0
-// where its board or the call has no price. The engine registers the route analyzer's cheapest
-// route (spec/analyzer_price.h register_analyzer_linear_price); unset, no curve is built.
+// The time (ns) of one call of a dense linear on `card`'s board and at its activations: a matrix of
+// `group` at `tokens` columns; 0 where its board or the call has no price. The engine registers the
+// price of the route its dispatch takes, by the route analyzer (spec/analyzer_price.h
+// register_analyzer_linear_price); unset, no curve is built.
 // `rest_share`: the curves' VerifyLinears::rest_share.
-using LinearPriceNs = std::function<double(const CardRates& card, std::string_view format,
-                                           std::int64_t n, std::int64_t k, std::int32_t tokens)>;
+using LinearPriceNs =
+    std::function<double(const CardRates& card, const LinearGroup& group, std::int32_t tokens)>;
 void set_linear_price(LinearPriceNs price, double rest_share = kRowRestShare);
 // The target pass's verify curve on `card` (#1526): every dense linear of the facts (the head
 // with them, the routed experts apart) at the registered price times its count, for T = 1..

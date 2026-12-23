@@ -179,6 +179,14 @@ int main() {
             (void)sp::parse_round_facts(zero);
         } catch (const std::runtime_error&) { refused_linear = true; }
         expect(refused_linear, "a linear counted zero times is refused");
+        // The activations a linear's use records: the head's alone where the facts do not say.
+        auto recorded = sp::parse_round_facts(sp::round_facts_json(facts));
+        expect(std::all_of(recorded.target.linears.begin(), recorded.target.linears.end(),
+                           [](const sp::LinearGroup& g) { return g.a16 == g.head; }),
+               "facts that name no activations: the output head keeps BF16");
+        for (auto& g : recorded.target.linears) { g.a16 = !g.head; }
+        expect(sp::parse_round_facts(sp::round_facts_json(recorded)) == recorded,
+               "the recorded activations round-trip");
     }
     // An MoE pass's experts: k/E for one row, towards k/E + 0.30 (1 - k/E) for many.
     {
@@ -387,16 +395,16 @@ int main() {
             // board; none where a linear has no price at 1 or 8 columns.
             {
                 sp::PassFacts pass;
-                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false},
-                                      {"gguf:q6_k", 1000, 4096, 1, true, false},
-                                      {"gguf:q4_k", 512, 4096, 64, false, true}};
+                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false, false},
+                                      {"gguf:q6_k", 1000, 4096, 1, true, false, true},
+                                      {"gguf:q4_k", 512, 4096, 64, false, true, false}};
                 sp::CardRates card = sp::card_rates(89, 66, 2610000, 504.0);
                 sp::set_linear_price({});
                 expect(!sp::verify_linears(pass, card), "no price registered: no curve");
-                sp::set_linear_price([](const sp::CardRates&, std::string_view format,
-                                        std::int64_t n, std::int64_t, std::int32_t tokens) {
-                    return format == "gguf:q6_k" ? 100.0 : double(n) * (tokens <= 8 ? 1.0 : 2.0);
-                });
+                sp::set_linear_price(
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return g.a16 ? 100.0 : double(g.n) * (tokens <= 8 ? 1.0 : 2.0);
+                    });
                 const auto v = sp::verify_linears(pass, card);
                 expect(v && v->covers(64) && near(v->seconds[0], (10 * 4096 + 100) * 1e-9, 1e-15) &&
                            near(v->seconds[8], (10 * 8192 + 100) * 1e-9, 1e-15),
