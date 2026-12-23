@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace ninferno::spec {
 namespace {
@@ -34,8 +35,8 @@ std::optional<std::string> ring_route(const CardRates& card,
 } // namespace
 
 void register_analyzer_linear_price(bool ring) {
-    set_linear_price([ring](const CardRates& card, std::string_view format, std::int64_t n,
-                            std::int64_t k, std::int32_t tokens) -> double {
+    LinearPriceNs price = [ring](const CardRates& card, std::string_view format, std::int64_t n,
+                                 std::int64_t k, std::int32_t tokens) -> double {
         namespace ra        = ops::route_analyzer;
         const auto q        = format_of_facts(format);
         constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
@@ -57,7 +58,8 @@ void register_analyzer_linear_price(bool ring) {
             const auto ranked = ra::rank(*board, call);
             return ranked.empty() ? 0.0 : ranked.front().ns;
         } catch (const std::exception&) { return 0.0; }
-    });
+    };
+    set_linear_price(std::move(price), ring ? kRowRestShare : 1.0);
 }
 
 } // namespace ninferno::spec

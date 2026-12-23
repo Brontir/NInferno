@@ -372,7 +372,7 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
     const double anchor = verify.seconds[kPricedVerifyRows - 1];
     const double slope =
         verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
-    const double outside = kRowRestShare * std::max(0.0, row - slope);
+    const double outside = verify.rest_share * std::max(0.0, row - slope);
     return row * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
            outside * double(rows - kPricedVerifyRows);
@@ -380,8 +380,13 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
 
 namespace {
 
-LinearPriceNs& linear_price() {
-    static LinearPriceNs price;
+struct LinearPrice {
+    LinearPriceNs ns;
+    double rest_share = kRowRestShare;
+};
+
+LinearPrice& linear_price() {
+    static LinearPrice price;
     return price;
 }
 
@@ -398,15 +403,15 @@ VerifyCurves& verify_curves() {
 
 } // namespace
 
-void set_linear_price(LinearPriceNs price) {
-    linear_price() = std::move(price);
+void set_linear_price(LinearPriceNs price, double rest_share) {
+    linear_price() = {std::move(price), rest_share};
     const std::lock_guard<std::mutex> lock(verify_curves().mutex);
     verify_curves().by_key.clear();
 }
 
 std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                     const CardRates& card) {
-    const LinearPriceNs& price = linear_price();
+    const LinearPriceNs& price = linear_price().ns;
     if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
         card.dram_bytes_per_s <= 0) {
         return nullptr;
@@ -431,6 +436,7 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     }
     auto out              = std::make_shared<VerifyLinears>();
     out->dram_bytes_per_s = card.dram_bytes_per_s;
+    out->rest_share       = linear_price().rest_share;
     out->seconds.assign(kVerifyColumnRows, 0.0);
     for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
         double ns = 0;

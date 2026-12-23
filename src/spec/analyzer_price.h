@@ -10,8 +10,9 @@
 
 namespace ninferno::spec {
 
-// `ring` false: the price of an engine without the ring tile, whose rounds the stands' earlier
-// sweeps measured (tests/test_spec_joint_exam.cpp).
+// `ring` false: the price of an engine without the ring tile and with an attention launch a stream
+// (before #1642: each further row at the whole rest of the small-T row price), whose rounds the
+// stands' earlier sweeps measured (tests/test_spec_joint_exam.cpp).
 void register_analyzer_linear_price(bool ring = true);
 
 } // namespace ninferno::spec
