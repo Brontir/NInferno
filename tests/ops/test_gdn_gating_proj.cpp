@@ -672,6 +672,19 @@ static_assert(!splits_at(128, 89, 5) && splits_at(128, 89, 6));             // R
 static_assert(!splits_at(82, 86, 3) && splits_at(82, 86, 4));               // RTX 3090
 static_assert(!splits_at(80, 70, 6, false) && splits_at(80, 70, 7, false)); // Quadro GV100
 
+// The choice counts on the threads the SIMT form's launch takes, which has its own copy of the
+// rule.
+int verify_simt_threads() {
+    int failures = 0;
+    for (const int d : {896, 1024, 1025, 2048, 2049, 4096, 5120}) {
+        const int launched = ops::detail::generic::gdn_norm_gating_simt_threads(d);
+        if (launched == ops::detail::gdn_simt_threads(d)) continue;
+        std::cerr << "FAIL: the SIMT form of D " << d << " runs on " << launched << " threads\n";
+        ++failures;
+    }
+    return failures;
+}
+
 // A launch of one fused form: split in K, or the SIMT form as a board of `sms` SMs takes it (0: as
 // the device does). The fewer the SMs the more tokens a CTA, up to 16.
 struct FusedForm {
@@ -1000,7 +1013,7 @@ int main() {
     DeviceContext device;
     const DeviceExecutionView execution{nullptr, device.multiprocessor_count()};
     const DeviceExecutionView norm_execution{device.stream, device.multiprocessor_count()};
-    int failures = 0;
+    int failures = verify_simt_threads();
     failures += verify_workspace_capacity_contract(kQwen27, {1, 8, 1024, 2048, 4096, 4097});
     failures += verify_workspace_capacity_contract(kQwen35, {1, 127, 1024, 2048, 4096, 4097});
 
