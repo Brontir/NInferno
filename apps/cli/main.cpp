@@ -514,6 +514,14 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // An explicit --spec mtp takes its side drafts by the price of the model's own rounds.
+        if (cli.spec_explicit &&
+            engine_options.speculative.backend == ninferno::SpeculativeBackend::Mtp) {
+            const auto measured = ninferno::product::speculation_subject(
+                cli.artifact_path, cli.device, cli.spec_profile);
+            engine_options.speculative.side_drafts = ninferno::product::priced_side_drafts(
+                engine_options.speculative, ninferno::product::head_priced_profile(measured));
+        }
         if (cli.acceptance_floor) {
             engine_options.speculative.acceptance_floor = *cli.acceptance_floor;
         }

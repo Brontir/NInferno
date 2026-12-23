@@ -45,8 +45,9 @@ std::optional<generic::Route> fixed_route(const CardRates& card, const generic::
 
 // The cheapest route ranked for a call that `policy` admits: without eight-bit activations the
 // register MMA's alone.
-double cheapest_ns(const ra::Card& board, const ra::Call& call, ops::LinearPolicy policy) {
-    for (const ra::Priced& p : ra::rank(board, call)) {
+double cheapest_ns(const ra::Card& board, const ra::Call& call, ops::LinearPolicy policy,
+                   const ra::Settings& settings) {
+    for (const ra::Priced& p : ra::rank(board, call, settings)) {
         const auto route = generic::parse_route(p.route);
         if (ops::allows_a8(policy) || (route && route->family == generic::Family::RegisterMma)) {
             return p.ns;
@@ -58,8 +59,10 @@ double cheapest_ns(const ra::Card& board, const ra::Call& call, ops::LinearPolic
 } // namespace
 
 void register_analyzer_linear_price(bool ring) {
-    LinearPriceNs price = [ring](const CardRates& card, const LinearGroup& group,
-                                 std::int32_t tokens) -> double {
+    // A call as the rounds of the facts ran it: before the tile, at the recorded activations. As a
+    // round of `today` does: on the route the dispatch gives it at the run's own.
+    const auto price = [ring](const CardRates& card, const LinearGroup& group, std::int32_t tokens,
+                              bool today, const ra::Settings& settings) -> double {
         const auto q        = format_of_facts(group.format);
         constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
         if (!q || group.n < 1 || group.k < 1 || group.n > most || group.k > most || tokens < 1) {
@@ -75,23 +78,36 @@ void register_analyzer_linear_price(bool ring) {
         const auto recorded =
             ring && group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
         try {
-            // To kPricedVerifyRows the price is the facts', whose rounds ran before the tile and at
-            // the recorded activations: the curve anchors there (verify_dense_cost) at the routes
-            // of those rounds.
-            if (!ring || tokens <= kPricedVerifyRows) {
-                return cheapest_ns(*board, call, recorded);
-            }
+            if (!today) { return cheapest_ns(*board, call, recorded, settings); }
             const auto policy = models::effective_policy(recorded, card.activations);
             const generic::Problem problem{*q, policy, call.n, call.k, call.epilogue};
             if (const auto route = fixed_route(card, problem, tokens)) {
-                if (const auto ns = ra::price_ns(*board, call, generic::route_name(*route))) {
+                if (const auto ns =
+                        ra::price_ns(*board, call, generic::route_name(*route), settings)) {
                     return *ns;
                 }
             }
-            return cheapest_ns(*board, call, policy);
+            return cheapest_ns(*board, call, policy, settings);
         } catch (const std::exception&) { return 0.0; }
     };
-    set_linear_price(std::move(price), ring ? kRowRestShare : 1.0);
+    if (!ring) {
+        set_linear_price(
+            [price](const CardRates& card, const LinearGroup& group, std::int32_t tokens) {
+                return price(card, group, tokens, false, {});
+            },
+            1.0);
+        return;
+    }
+    // To kPricedVerifyRows the price is the facts': the curve anchors there (verify_dense_cost) at
+    // the routes of their rounds.
+    set_linear_price(
+        [price](const CardRates& card, const LinearGroup& group, std::int32_t tokens) {
+            return price(card, group, tokens, tokens > kPricedVerifyRows, {});
+        },
+        kRowRestShare,
+        [price](const CardRates& card, const LinearGroup& group, std::int32_t tokens) {
+            return price(card, group, tokens, true, {.launch = ra::LaunchMode::Graph});
+        });
 }
 
 } // namespace ninferno::spec

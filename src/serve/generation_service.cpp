@@ -648,6 +648,14 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         }
         options_.speculative.draft_tokens = engine_options.speculative.draft_tokens;
     }
+    // An explicit --spec mtp takes its side drafts by the price of the model's own rounds, as the
+    // served choice does (product::served_speculation).
+    if (engine_options.speculative.backend == SpeculativeBackend::Mtp &&
+        engine_options.speculative.side_draft_tokens == SpeculativeOptions::kSideDraftsAuto) {
+        engine_options.speculative.side_drafts = product::priced_side_drafts(
+            engine_options.speculative, product::head_priced_profile(speculation_subject()));
+        options_.speculative.side_drafts = engine_options.speculative.side_drafts;
+    }
     if (options_.speculation_from_profile && !options_.per_request_given) {
         options_.per_request_speculation =
             product::per_request_pays(speculation_subject(), options_.enable_thinking.value_or(true));

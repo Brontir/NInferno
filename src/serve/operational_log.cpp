@@ -711,6 +711,11 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             logger_->warn("{}", line);
         }
     }
+    // The side drafts every launch gives its rows: "depth x rows: columns", or a count asked for.
+    const SpeculativeOptions& speculative = service.engine_options().speculative;
+    if (speculative.backend == SpeculativeBackend::Mtp) {
+        logger_->info("speculation | side drafts {}", product::side_drafts_label(speculative));
+    }
     // One line with what runs since startup, whatever chose it (/v1/models meta.speculation).
     {
         const StartupSpeculation& startup = service.startup_speculation();

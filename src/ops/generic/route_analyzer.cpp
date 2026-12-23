@@ -1147,8 +1147,11 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
         load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / c.clk;
     const double read = bytes / (c.bus * c.ceil);
     const int parts   = grid.ctas * tile.columns * tile.rows / 4;
+    // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
+    // stream's launch.
+    const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
     const double quantizer =
-        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + second_kernel(c);
+        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + behind;
     const double launch = launch_ns(c, s, grid.ctas);
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)

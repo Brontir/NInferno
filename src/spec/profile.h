@@ -236,6 +236,13 @@ struct Profile {
     // depths is read: a depth the profile did not measure is priced from a deeper one it did
     // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
     std::map<std::string, double> round_price_one;
+    // What side drafts do to a round's price (SpeculativeOptions::side_draft_tokens), by
+    // configuration label (MTP's) and number of streams, 1..kPricedStreams: entry m - 1 is the
+    // round whose every row verifies m more columns over the round of the chains alone, for m from
+    // 1 on as far as 15 drafts a row and spec::joint_round_cost go (not for a MoE). Priced with
+    // joint_scale, on the same rates. Not written to a profile file; empty where nobody priced it
+    // (no side drafts).
+    std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
     // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
@@ -357,6 +364,31 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // shallower depth (it favours the measured one).
 [[nodiscard]] std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
                                                 std::optional<bool> thinking);
+
+// The share of its chain's breaks that a round of `depth` drafts mends with `sides` side drafts
+// (the likeliest of the drafter's next choices, detail::choose_side_drafts), measured: Gemma 4 12B
+// Q4_K_M with its assistant at mtp:5, RTX 4090, 2000 rounds of greedy chats, 1 to 10 side drafts.
+// On servers (two boards, 200 chats each) 2 to 10 side drafts mend 0.91 to 0.96 of it, and a mended
+// round brings 1.07 tokens, for the next one starts past the hard place: the product is this curve
+// within 0.015. Another depth is read at as many side drafts a place of the chain (5 x sides /
+// depth); more of them than measured mend no more. Qwen3.8 27B with its MTP head (RTX 3090) mends
+// as much within 6 points at mtp:5, and at mtp:3 within 4 points of the same curve read so.
+[[nodiscard]] double mended_share(std::int32_t sides, std::int32_t depth) noexcept;
+
+// The side drafts a row takes beside a chain of `config` in a launch of `streams` rows: the count
+// m, from 0, whose rounds take the least time over the mix of the measured sections (section_weight
+// w, as measured_choice weighs them),
+//
+//     sum of w / (E + B x mended_share(m, k)) x (1, or Profile::side_price's of m),
+//
+// with E the tokens a round of the chain alone yields on a section and B its chance to break there,
+// from the profile's measurements of its mode (`config`'s own depth or else the nearest measured
+// one, the drafts accepted as a geometric run). By section, for most of the time and of the breaks
+// are the hard one's: Gemma 4 12B at mtp:5, prose 2.4 tokens a round and 0.92 breaks, code 5.1 and
+// 0.29; two side drafts save the mix 8.3 % where the four sections' pooled round says 5.3, and
+// chats took 8.6 to 9.3. 0 where it is not measured or not priced.
+[[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
+                                              std::int32_t streams);
 
 // ---------------------------------------------------------------------------------------------
 // Published profiles: the "profiles" list of a registry model entry or a bundle declaration, one
