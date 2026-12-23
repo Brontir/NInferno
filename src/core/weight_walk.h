@@ -93,7 +93,8 @@ inline constexpr std::int32_t kWalkMostUnits = 0xfffe, kWalkMostShares = 1000;
 class WeightWalk {
 public:
     // The calls of a captured graph, on the device, and the graph's trial. The captures of one
-    // graph for several context lengths share one: the same calls among as many kernels.
+    // graph for several context lengths share one: the same calls, of as many tokens, among as many
+    // kernels.
     class Plan;
 
     explicit WeightWalk(const WeightWalkShape& shape);
@@ -123,8 +124,10 @@ public:
     // their SMs. The companion ends before the first call that leaves none, most often a model's
     // head: beside it the call would run on the other SMs alone (Gemma 4 12B under exact
     // activations, seven sequences with three drafts, RTX 4060 Ti: 43.0 ms a round for 35.6).
+    // `tokens`: the call's. The companion reads the same for any count, but the graph takes another
+    // time.
     [[nodiscard]] static WalkMarks marks(cudaStream_t stream, const WalkCall& call,
-                                         bool room = true);
+                                         bool room = true, std::int32_t tokens = 0);
     // A dense call launched on `stream` that leaves no marks: the `bytes` of weight it reads.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
 

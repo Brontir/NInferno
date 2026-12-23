@@ -403,18 +403,19 @@ void check_passed(const DeviceContext& device) {
 }
 
 // Graphs of the same calls among other kernels, a plain step of six sequences and a verify of one
-// with five drafts, have a trial each: their replays in turn would mix two times in one. Two
+// with five drafts, have a trial each: their replays in turn would mix two times in one. So do
+// graphs of the same calls by more tokens: the tiles of 24 to 64 columns cut a weight alike. Two
 // captures of one graph share a trial.
 void check_trials_apart(const DeviceContext& device) {
     constexpr int kTrial = 8;
     WeightWalk walk(
         WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1 << 20, .trial = kTrial});
     const SmallCall small;
-    const auto capture = [&](DecodeGraphDefinition& definition, int lights) {
+    const auto capture = [&](DecodeGraphDefinition& definition, int lights, int tokens = 24) {
         definition.capture(
             device.stream,
             [&] {
-                (void)WeightWalk::marks(device.stream, small.call);
+                (void)WeightWalk::marks(device.stream, small.call, true, tokens);
                 for (int i = 0; i < lights; ++i) {
                     light_kernel<<<1, 32, 0, device.stream>>>(20'000);
                 }
@@ -440,6 +441,13 @@ void check_trials_apart(const DeviceContext& device) {
     expect(walk.verdicts().size() == 1, "the other graph's trial goes on");
     replay(second);
     expect(walk.verdicts().size() == 2, "and ends after as many replays of its own");
+    DecodeGraphDefinition wider;
+    capture(wider, 3, 32);
+    second.update(wider);
+    for (int i = 0; i < kTrial; ++i) { replay(second); }
+    expect(walk.verdicts().size() == 2, "a graph of more tokens has not that trial's verdict");
+    replay(second);
+    expect(walk.verdicts().size() == 3, "but one of its own");
 }
 
 // A companion that comes after its graph, as where kernels run one after another, does not wait.

@@ -265,10 +265,11 @@ struct WeightWalk::Impl {
     std::uint64_t replays  = 0; // of the graphs with a plan, which count their ends (kEndsWord)
     std::uint64_t launches = 0; // of a companion beside one
 
-    cudaStream_t captured = nullptr; // between begin and close
-    bool ended            = false;   // the companion, at this point of the capture
-    std::vector<Followed> calls;     // of the capture
-    float bytes = 0;                 // they read
+    cudaStream_t captured = nullptr;  // between begin and close
+    bool ended            = false;    // the companion, at this point of the capture
+    std::vector<Followed> calls;      // of the capture
+    std::vector<std::int32_t> tokens; // of each of them
+    float bytes = 0;                  // they read
     std::vector<std::weak_ptr<const Plan>> plans;
 
     // The companion's end in the capture, once: none without a call it follows.
@@ -369,9 +370,10 @@ private:
 
 class WeightWalk::Plan {
 public:
-    Plan(const std::vector<Followed>& followed, std::uint32_t graph_kernels,
-         cudaStream_t companions, int trial_replays)
-        : calls(followed), kernels(graph_kernels), stream(companions), trial(trial_replays) {
+    Plan(const std::vector<Followed>& followed, const std::vector<std::int32_t>& followed_tokens,
+         std::uint32_t graph_kernels, cudaStream_t companions, int trial_replays)
+        : calls(followed), tokens(followed_tokens), kernels(graph_kernels), stream(companions),
+          trial(trial_replays) {
         const std::size_t bytes = calls.size() * sizeof(Followed);
         CUDA_CHECK(cudaMalloc(&table, bytes));
         const cudaError_t copied =
@@ -391,9 +393,10 @@ public:
     Plan& operator=(const Plan&) = delete;
 
     const std::vector<Followed> calls;
-    const std::uint32_t kernels; // of the graph
-    const cudaStream_t stream;   // the companions'
-    void* table = nullptr;       // the calls on the device
+    const std::vector<std::int32_t> tokens; // of each of them
+    const std::uint32_t kernels;            // of the graph
+    const cudaStream_t stream;              // the companions'
+    void* table = nullptr;                  // the calls on the device
     mutable WalkTrial trial;
 };
 
@@ -436,6 +439,7 @@ WeightWalk::~WeightWalk() {
 void WeightWalk::begin(cudaStream_t stream) {
     impl_->captured = stream;
     impl_->calls.clear();
+    impl_->tokens.clear();
     impl_->bytes    = 0;
     impl_->ended    = false;
     Impl::following = impl_.get();
@@ -451,11 +455,14 @@ std::shared_ptr<const WeightWalk::Plan> WeightWalk::plan(std::uint32_t kernels) 
     std::erase_if(impl_->plans, [](const auto& held) { return held.expired(); });
     for (const auto& held : impl_->plans) {
         const auto made = held.lock();
-        if (made->kernels == kernels && made->calls == impl_->calls) plan = made;
+        if (made->kernels == kernels && made->tokens == impl_->tokens &&
+            made->calls == impl_->calls) {
+            plan = made;
+        }
     }
     if (plan == nullptr && !impl_->calls.empty()) {
-        plan =
-            std::make_shared<const Plan>(impl_->calls, kernels, impl_->stream, impl_->shape.trial);
+        plan = std::make_shared<const Plan>(impl_->calls, impl_->tokens, kernels, impl_->stream,
+                                            impl_->shape.trial);
         impl_->plans.push_back(plan);
     }
     abandon();
@@ -466,13 +473,15 @@ void WeightWalk::abandon() noexcept {
     if (Impl::following == impl_.get()) Impl::following = nullptr;
     impl_->captured = nullptr;
     impl_->calls.clear();
+    impl_->tokens.clear();
 }
 
 bool WeightWalk::follows(cudaStream_t stream) noexcept {
     return Impl::following != nullptr && stream == Impl::following->captured;
 }
 
-WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room) {
+WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room,
+                            std::int32_t tokens) {
     if (!follows(stream)) return {};
     Impl* const walk = Impl::following;
     if (!room) walk->end();
@@ -488,6 +497,7 @@ WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room
         return {};
     }
     walk->calls.push_back({call, before, walk->bytes, unit_bytes * call.shares});
+    walk->tokens.push_back(tokens);
     return {walk->words, static_cast<std::int32_t>(walk->calls.size()) - 1};
 }
 

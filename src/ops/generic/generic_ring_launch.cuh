@@ -182,7 +182,7 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
         room = ring_leaves_companion(attributes, l, shared);
     }
-    const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room);
+    const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room, a.tokens);
     RingGrid work         = l.grid;
     work.marks            = marks.words;
     work.call             = marks.call;
