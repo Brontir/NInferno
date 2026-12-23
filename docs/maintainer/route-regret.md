@@ -234,7 +234,10 @@ What can go wrong leaves the calls with the routes they had, and never stops a s
   0.3 % at most to the best routes. Beside a program that never rested it was 26 %, and one
   winner in ten was slower than the route it replaced. A start that finds more than a fifth of
   its rows more than 3 % over the fastest of their kind therefore keeps no winner and writes
-  none. The next start times them again.
+  none. The next start times them again. Work with a period of its own can run in step with the
+  rows of one call and lengthen each of them alike, which no row shows. A start with fewer than
+  16 calls to time therefore times them again until it has held 16 duels, and a call with a row
+  no longer than the filler's alone keeps its route.
 - *Too little memory.* The duels run while the memory of the sequences is still free. A call
   whose rows need more than that is left out and counted in the line. The code of the routes
   that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's
