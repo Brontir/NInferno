@@ -137,23 +137,33 @@ __device__ __forceinline__ unsigned chunk_at(int row, int chunk) {
     return row * 16 * Chunks + ((chunk ^ bank_shift<Chunks>(row)) << 4);
 }
 
+// The superblock s of grid row `row` in a row-major plane of superblocks.
+template <class Args>
+__device__ __forceinline__ unsigned block_of(const Args& a, int row, int s) {
+    return static_cast<unsigned>(a.row(row)) * static_cast<unsigned>(a.k / 256) + s;
+}
+
 // One thread's copies of a plane's stage, two threads a row: grid row row0 + r from
-// `from + weight row * stride` to shared offset `to`.
+// `from + weight row * stride` to shared offset `to`. The products are of 32 bits by 32: an address
+// is one instruction then.
 template <int Chunks, class Copies, class Args>
 __device__ __forceinline__ void stage_plane(Copies& copies, const Args& a, const std::uint8_t* from,
                                             std::size_t stride, int row0, unsigned to, int tid,
                                             int rows) {
+    const auto source = [&](const std::uint8_t* plane, unsigned r) {
+        return plane + static_cast<std::size_t>(static_cast<unsigned>(a.row(row0 + r))) *
+                           static_cast<unsigned>(stride);
+    };
     if constexpr (Chunks == 1) {
-        if (tid < rows) {
-            copies.copy16(to + tid * 16,
-                          from + static_cast<std::size_t>(a.row(row0 + tid)) * stride);
-        }
+        if (tid < rows) copies.copy16(to + tid * 16, source(from, tid));
     } else {
+        // The same chunk of every (2 rows / Chunks)-th row.
+        const unsigned chunk = static_cast<unsigned>(tid) % Chunks;
+        const unsigned first = static_cast<unsigned>(tid) / Chunks;
 #pragma unroll
         for (int i = 0; i < Chunks / 2; ++i) {
-            const int copy = i * 2 * rows + tid, r = copy / Chunks, chunk = copy % Chunks;
-            copies.copy16(to + chunk_at<Chunks>(r, chunk),
-                          from + static_cast<std::size_t>(a.row(row0 + r)) * stride + chunk * 16);
+            const unsigned r = first + i * (2 * rows / Chunks);
+            copies.copy16(to + chunk_at<Chunks>(r, chunk), source(from + chunk * 16, r));
         }
     }
 }
@@ -274,7 +284,7 @@ struct Q6K : NoTable {
         stage_plane<1>(copies, a, a.high + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
                        to + rows * 192, tid, rows);
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 208 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
         }
     }
@@ -377,7 +387,7 @@ struct Iq4Xs : NoTable {
         stage_plane<8>(copies, a, a.codes + static_cast<std::size_t>(s) * 128, blocks * 128, row0,
                        to, tid, rows);
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 128 + tid * 8, a.high + b * 4);
             copies.copy4(to + rows * 128 + tid * 8 + 4, a.scales + b * 4);
         }
@@ -564,7 +574,7 @@ struct Q3K : NoTable {
         stage_plane<4>(copies, a, block + 32, blocks * 96, row0, to, tid, rows);
         stage_plane<2>(copies, a, block, blocks * 96, row0, to + rows * 64, tid, rows);
         const int r         = tid < rows ? tid : tid - rows;
-        const std::size_t b = static_cast<std::size_t>(a.row(row0 + r)) * blocks + s;
+        const std::size_t b = block_of(a, row0 + r, s);
         const unsigned at   = to + rows * 96 + r * 16;
         if (tid < rows) {
             copies.copy4(at, a.high + b * 12);
@@ -688,7 +698,7 @@ struct Iq3Xxs {
         stage_plane<2>(copies, a, a.high + static_cast<std::size_t>(s) * 32, blocks * 32, row0,
                        to + rows * 64, tid, rows);
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 96 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
         }
     }
@@ -764,18 +774,17 @@ struct Iq3S {
     template <class Copies, class Args>
     __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
                                                  unsigned to, int tid, int rows) {
-        const auto blocks = static_cast<std::size_t>(a.k / 256);
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             const int copy = i * 2 * rows + tid, r = copy / 7;
             if (copy < 7 * rows) {
-                const std::size_t b = static_cast<std::size_t>(a.row(row0 + r)) * blocks + s;
+                const std::size_t b = block_of(a, row0 + r, s);
                 copies.copy16(to + copy * 16,
                               a.codes + ((b * 104) & ~std::size_t{15}) + (copy - 7 * r) * 16);
             }
         }
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 112 + tid * 8, a.high + b * 4);
             copies.copy4(to + rows * 112 + tid * 8 + 4, a.scales + ((b * 2) & ~std::size_t{3}));
         }
@@ -850,7 +859,7 @@ struct Q2K : NoTable {
         stage_plane<1>(copies, a, a.high + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
                        to + rows * 64, tid, rows);
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 80 + tid * 4, a.scales + b * 4);
         }
     }
@@ -934,7 +943,7 @@ struct Iq2Xxs {
         stage_plane<4>(copies, a, a.codes + static_cast<std::size_t>(s) * 64, blocks * 64, row0, to,
                        tid, rows);
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 64 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
         }
     }
@@ -986,7 +995,7 @@ struct Iq2Scales {
     __device__ __forceinline__ static void stage_scales(Copies& copies, const Args& a, int row0,
                                                         int s, unsigned to, int tid, int rows) {
         const int r         = tid < rows ? tid : tid - rows;
-        const std::size_t b = static_cast<std::size_t>(a.row(row0 + r)) * (a.k / 256) + s;
+        const std::size_t b = block_of(a, row0 + r, s);
         if (tid < rows) {
             copies.copy4(to + r * 16, a.high + b * 8);
             copies.copy4(to + r * 16 + 4, a.high + b * 8 + 4);
@@ -1100,12 +1109,11 @@ struct Iq2S : Iq2Scales {
     template <class Copies, class Args>
     __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
                                                  unsigned to, int tid, int rows) {
-        const auto blocks = static_cast<std::size_t>(a.k / 256);
 #pragma unroll
         for (int i = 0; i < 3; ++i) {
             const int copy = i * 2 * rows + tid, r = copy / 5;
             if (copy < 5 * rows) {
-                const std::size_t b = static_cast<std::size_t>(a.row(row0 + r)) * blocks + s;
+                const std::size_t b = block_of(a, row0 + r, s);
                 copies.copy16(to + copy * 16,
                               a.codes + ((b * 72) & ~std::size_t{15}) + (copy - 5 * r) * 16);
             }
@@ -1199,7 +1207,7 @@ struct Iq1S {
         stage_plane<1>(copies, a, a.high + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
                        to + rows * 32, tid, rows);
         if (tid < rows) {
-            const std::size_t b = static_cast<std::size_t>(a.row(row0 + tid)) * blocks + s;
+            const std::size_t b = block_of(a, row0 + tid, s);
             copies.copy4(to + rows * 48 + tid * 4, a.scales + ((b * 2) & ~std::size_t{3}));
         }
     }
@@ -1270,8 +1278,7 @@ struct Iq1M {
                        to + rows * 32, tid, rows);
         const int r = tid < rows ? tid : tid - rows, word = tid < rows ? 0 : 4;
         copies.copy4(to + rows * 48 + r * 8 + word,
-                     a.scales + (static_cast<std::size_t>(a.row(row0 + r)) * blocks + s) * 8 +
-                         word);
+                     a.scales + static_cast<std::size_t>(block_of(a, row0 + r, s)) * 8 + word);
     }
 
     template <class Args>

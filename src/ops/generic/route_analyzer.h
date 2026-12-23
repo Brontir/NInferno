@@ -92,6 +92,7 @@ struct Card {
     double sms = 0, clk = 0, bus = 0,
            bpc  = 0; // SMs, SM clocks a ns, DRAM bytes a ns, bytes an SM clock
     int regs_sm = 0, thr_sm = 0, blk_sm = 0;
+    int dram_channels = 0;                    // 0: a board known by its rates alone
     double l1 = 0, smem_sm = 0, smem_res = 0; // bytes
     // isa / rate / launch facts
     double l0 = 0, node = 0, mma_lat = 0, hmma = 0, lat = 0, fill = 0, l1lat = 0, l2lat_ns = 0;

@@ -18,6 +18,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/kernel_occupancy.h"
 #include "core/tensor.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
@@ -34,6 +35,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -46,7 +48,8 @@ namespace qw      = ninferno::test::quantized_weight;
 
 constexpr int kStage = generic::kRingStageK;
 
-int failures = 0;
+int failures       = 0;
+double largest_sum = 0.0; // of |rint(c) * S| over an output's superblocks
 
 void fail(const std::string& what) {
     if (++failures <= 20) std::cerr << "FAIL: " << what << '\n';
@@ -87,9 +90,13 @@ Bits activation(std::mt19937& rng, int tokens, int k, int row) {
         case 4:
             v[pick(rng, 0, k - 1)] = 0x7FC1; // a NaN
             break;
-        case 5:
-            scale(0, k, 118);
+        case 5: { // the largest value the schedule holds, the next, or far past them
+            const std::uint32_t limit = qw::detail::float_bits(ring_exact::value_limit(k)) - 1U;
+            const int kind            = pick(rng, 0, 2);
+            if (kind == 2) scale(0, k, 118);
+            v[pick(rng, 0, k - 1)] = static_cast<std::uint16_t>((limit >> 16) + (kind == 1));
             break;
+        }
         case 6:
             scale(0, k, -100);
             break;
@@ -103,18 +110,12 @@ Bits activation(std::mt19937& rng, int tokens, int k, int row) {
     return x;
 }
 
-// The outputs that differ; two NaNs are equal.
-std::size_t differing(const Bits& got, const Bits& want) {
+// The outputs that differ; two NaNs are equal, and a NaN is any loose output's.
+std::size_t differing(const Bits& got, const Bits& want, const std::vector<bool>& loose) {
     const auto nan  = [](std::uint16_t v) { return (v & 0x7FFFU) > 0x7F80U; };
-    std::size_t out = got.size() == want.size() ? 0 : std::max(got.size(), want.size());
-    for (std::size_t i = 0; out == 0 && i < got.size(); ++i) {
-        if (got[i] != want[i] && !(nan(got[i]) && nan(want[i]))) {
-            out = static_cast<std::size_t>(std::count_if(
-                got.begin(), got.end(), [&, at = std::size_t{0}](std::uint16_t v) mutable {
-                    const std::uint16_t w = want[at++];
-                    return v != w && !(nan(v) && nan(w));
-                }));
-        }
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        out += got[i] != want[i] && !(nan(got[i]) && (nan(want[i]) || loose[i]));
     }
     return out;
 }
@@ -178,10 +179,12 @@ void check_quantizers(std::mt19937& rng) {
                 const std::size_t from = (static_cast<std::size_t>(t) * stages + s) * kStage;
                 std::array<int, kStage> want{};
                 if (planes == 2) {
-                    const float scale = wide.scales[static_cast<std::size_t>(t) * stages + s];
+                    const std::int32_t scale =
+                        wide.scales[static_cast<std::size_t>(t) * stages + s];
                     const float board = got.scales[static_cast<std::size_t>(s) * (columns / 2) + t];
-                    off_scales += std::isnan(scale) ? !std::isnan(board) : board != scale;
-                    if (std::isnan(scale)) continue;
+                    off_scales +=
+                        qw::detail::float_bits(board) != static_cast<std::uint32_t>(scale);
+                    if (scale < 0) continue; // codes of nothing
                     for (int plane = 0; plane < 2; ++plane) {
                         const auto& codes_of = plane == 0 ? wide.high : wide.low;
                         std::copy_n(codes_of.begin() + static_cast<std::ptrdiff_t>(from), kStage,
@@ -259,7 +262,7 @@ struct Sample {
     Weight weight; // on the board
     int k, tokens;
     DeviceBuffer x;
-    std::vector<float> values; // the reference's [tokens, rows], before an epilogue
+    ring_exact::Values values; // the reference's [tokens, rows], before an epilogue
 };
 
 // Tokens [first, first + t) of the sample through the schedule, against the reference.
@@ -270,9 +273,10 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
                           : op == Op::Add  ? generic::Epilogue::AddResidual
                                            : generic::Epilogue::Store;
     const auto count    = static_cast<std::size_t>(rows) * t;
-    const auto value    = [&](std::size_t i, int row) { // of output i, `row` rows on
-        return s.values[(first + i / rows) * all + i % rows + row];
+    const auto index    = [&](std::size_t i, int row) { // of output i, `row` rows on
+        return (first + i / rows) * all + i % rows + row;
     };
+    const auto value = [&](std::size_t i, int row) { return s.values.at[index(i, row)]; };
     Bits residual(count), want(count);
     for (auto& v : residual) v = f32_to_bf16(static_cast<float>(pick(rng, -999, 999)) / 512.0F);
     if (op == Op::SwiGlu) {
@@ -289,18 +293,30 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
         }
     }
 
-    DeviceClass board = device_class();
-    board.sms         = cut.sms;
+    DeviceClass board  = device_class();
+    board.sms          = cut.sms;
+    const auto planned = [&] {
+        return generic::ring_launch(generic::kRingExact, generic::codec_of(s.weight), s.k, rows,
+                                    epilogue, std::min(t, 32));
+    };
     if (cut.lone) {
-        const auto planned = generic::ring_launch(generic::kRingExact, generic::codec_of(s.weight),
-                                                  s.k, rows, epilogue, std::min(t, 32));
+        const generic::RingLaunch l = planned();
         board.smem_per_sm =
-            static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
-            1024;
+            static_cast<std::size_t>(generic::ring_shared_bytes(l.codec, l.tile)) + 1024;
     }
     const ScopedDeviceClass substitute(board);
-    DeviceArena workspace(generic::ring_workspace_bytes(
-        generic::kRingExact, generic::codec_of(s.weight), s.k, rows, epilogue, t));
+    // A tile that no CTA shares gives a loose output for what it is.
+    std::vector<bool> loose(count);
+    for (std::size_t i = 0; planned().grid.ctas > 1 && i < count; ++i) {
+        loose[i] =
+            s.values.loose[index(i, 0)] || (op == Op::SwiGlu && s.values.loose[index(i, rows)]);
+    }
+    // A tile that quantizes its activation itself (ring_direct) takes the arena's signals, or sets
+    // its own.
+    DeviceArena workspace(generic::ring_workspace_bytes(generic::kRingExact,
+                                                        generic::codec_of(s.weight), s.k, rows,
+                                                        epilogue, t),
+                          pick(rng, 0, 1) != 0 ? generic::ring_signal_bytes() : 0);
     DeviceBuffer out(count * sizeof(std::uint16_t));
     out.copy_from_host(residual.data(), out.bytes);
     Tensor tx(static_cast<std::uint16_t*>(s.x.p) + static_cast<std::size_t>(first) * s.k,
@@ -322,16 +338,40 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
 
     const std::string label = s.label + " " + name_of(op) + " tokens " + std::to_string(first) +
                               " + " + std::to_string(t) + ", cut for " + std::to_string(cut.sms) +
-                              " SMs" + (cut.lone ? " of one CTA" : "");
+                              " SMs" + (cut.lone ? " of one CTA" : "") +
+                              (workspace.page().signal_bytes > 0 ? ", with signals" : "");
+    std::vector<std::uint32_t> signals(workspace.page().signal_bytes / sizeof(std::uint32_t));
+    if (!signals.empty()) {
+        cuda_check(cudaMemcpy(signals.data(), workspace.page().signals,
+                              workspace.page().signal_bytes, cudaMemcpyDeviceToHost),
+                   "signals");
+    }
+    if (std::any_of(signals.begin(), signals.end(), [](std::uint32_t v) { return v != ~0U; })) {
+        fail(label + ": signals not set back");
+    }
     if (generic::route_demotion_count() != demotions) fail(label + ": another route ran");
-    if (const std::size_t off = differing(got, want); off > 0) {
+    if (const std::size_t off = differing(got, want, loose); off > 0) {
         fail(label + ": " + std::to_string(off) + " of " + std::to_string(count) +
              " outputs are not the reference's");
     }
 }
 
-// A weight whose codes, scales and d are at their largest together: |W| about 8000, which the sums
-// have to hold. The bytes of the codes and of the high plane that give the largest are looked for.
+// The fixture's weight; of Q8, whose values run to 20 and more, a quarter: the schedule holds
+// superblocks of 4 in the mean.
+qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
+    qw::PackedWeight w = qw::make_patterned_weight(qtype, n, k, seed);
+    if (qtype != QType::Q8_G32_FP16) return w;
+    for (std::size_t i = 0; i < w.scale_plane_bytes; i += 2) {
+        const std::size_t at = w.scale_plane_offset + i;
+        const float d        = qw::detail::f16_to_f32(qw::detail::load_u16_le(w.payload, at));
+        qw::detail::store_u16_le(w.payload, at, qw::detail::f32_to_f16(d / 4.0F));
+    }
+    return w;
+}
+
+// A weight whose codes, scales and d are at their largest together: |W| just below 4, which the
+// sums have to hold. The bytes of the codes and of the high plane that give the largest are looked
+// for.
 qw::PackedWeight loudest(QType qtype, int n, int k) {
     qw::PackedWeight best;
     double most       = 0.0;
@@ -383,8 +423,31 @@ qw::PackedWeight loudest(QType qtype, int n, int k) {
             best_high  = high;
         }
     }
-    // Below 8192 in the mean, with a mantissa of ones where the format's d can have it.
-    return filled(best_codes, best_high, static_cast<float>(8160.0 * kStage / most));
+    return filled(best_codes, best_high, static_cast<float>(3.99 * kStage / most));
+}
+
+// The reference against the product in FP64, of the first tokens that are no special ones: the
+// calls say only that the board computes the same.
+void check_reference(const Sample& s, const Bits& x) {
+    const int n = s.packed->weight.n;
+    for (const int t : {0, 2, 3}) {
+        double error = 0.0, size = 0.0;
+        for (int r = 0; r < n; ++r) {
+            if (s.values.loose[static_cast<std::size_t>(t) * n + r]) continue;
+            double y = 0.0;
+            for (int i = 0; i < s.k; ++i) {
+                y += qw::logical_weight_fp64(*s.packed, r, i) *
+                     static_cast<double>(bf16_to_f32(x[static_cast<std::size_t>(t) * s.k + i]));
+            }
+            const double off = s.values.at[static_cast<std::size_t>(t) * n + r] - y;
+            error += off * off;
+            size += y * y;
+        }
+        if (!(error <= 1e-6 * size)) {
+            fail(s.label + ": the reference is off by " + std::to_string(std::sqrt(error / size)) +
+                 " of token " + std::to_string(t));
+        }
+    }
 }
 
 void check_weight(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
@@ -392,19 +455,21 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     const int n = packed.weight.n, k = packed.weight.k;
     DeviceBuffer payload(packed.payload.size());
     payload.copy_from_host(packed.payload.data(), payload.bytes);
-    std::array<std::int64_t, 2> most{};
     Sample s{.label  = name + " [" + std::to_string(n) + "," + std::to_string(k) + "]",
              .packed = &packed,
              .weight = packed.device_weight(payload.p),
              .k      = k,
              .tokens = tokens,
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
-             .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens), &most)};
+             .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    // What two int32 hold, whatever the order: the sums of magnitudes.
-    if (std::max(most[0], most[1]) >= (std::int64_t{1} << 30)) {
-        fail(s.label + ": the reference's sums reach 2^30");
+    check_reference(s, x);
+    // What an int32 and an int64 hold, whatever the order.
+    if (s.values.most_dot >= 0x1p25 || s.values.most_sum >= 0x1p63) {
+        fail(s.label + ": the reference's sums reach " + std::to_string(s.values.most_dot) +
+             " and " + std::to_string(s.values.most_sum));
     }
+    largest_sum                 = std::max(largest_sum, s.values.most_sum);
     constexpr int kWidths[]     = {1, 8, 5, 32, 2, 17, 6, 56, 4, 12, 33, 7, 16, 3, 24, 9, 64, 28};
     constexpr int kRuns         = static_cast<int>(std::size(kWidths));
     const std::vector<Cut> cuts = {{device_class().sms, false},
@@ -423,20 +488,85 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     }
 }
 
+// The CTAs of every tile of the codec, of all schedules: an SM holds the registers and the shared
+// memory of as many as a full grid gives it. One left over would start as another ends.
+void check_resident(const std::string& name, const qw::PackedWeight& packed) {
+    DeviceBuffer payload(packed.payload.size());
+    const Weight w        = packed.device_weight(payload.p);
+    const std::int32_t n  = 1 << 17;
+    const DeviceClass& sm = device_class();
+    for (int schedule = 0; schedule < generic::kRingSchedules; ++schedule) {
+        const int step = 8 / generic::ring_planes_of(schedule);
+        for (int t = step; t <= generic::ring_pass_tokens(schedule); t += step) {
+            if (!generic::ring_schedule_runs(schedule, w.qtype, t)) continue;
+            const generic::Route route{generic::Family::RingMma,
+                                       static_cast<std::uint8_t>(schedule)};
+            const auto r = generic::route_resources(route, w, generic::Epilogue::Store, t, n);
+            if (!r) {
+                fail(name + " " + generic::route_name(route) + " T=" + std::to_string(t) +
+                     ": no kernel described");
+                continue;
+            }
+            const int ctas = (static_cast<int>(r->grid_x) + sm.sms - 1) / sm.sms;
+            const int held = resident_ctas_per_sm(sm, {.registers             = r->registers,
+                                                       .static_shared_bytes   = r->static_smem,
+                                                       .threads               = r->threads,
+                                                       .dynamic_shared_bytes  = r->dynamic_smem,
+                                                       .dynamic_shared_opt_in = true});
+            if (ctas > held) {
+                fail(name + " " + generic::route_name(route) + " T=" + std::to_string(t) + ": " +
+                     std::to_string(ctas) + " CTAs an SM, which holds " + std::to_string(held) +
+                     " of " + std::to_string(r->registers) + " registers");
+            }
+        }
+    }
+}
+
+constexpr QType kFormats[] = {
+    QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,   QType::GGML_Q3_K,
+    QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS,
+    QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S,
+    QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16};
+
+// The bytes themselves, held from one release to the next: every format's values of a fixed weight
+// and activation, as one number. Another number is another arithmetic, and other answers of
+// --activations exact: a change to be made knowingly.
+constexpr std::uint64_t kPromised = 0x0CF9402E0805A72EU;
+
+void check_promise() {
+    constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;
+    std::uint64_t digest = 14695981039346656037U; // FNV-1a, a value at a time
+    std::mt19937 rng(20261224U);
+    for (const QType q : kFormats) {
+        Bits x(static_cast<std::size_t>(kTokens) * kWidth);
+        for (std::uint16_t& v : x) {
+            const unsigned exponent = 120U + rng() % 11U;
+            v                       = static_cast<std::uint16_t>((rng() & 0x807FU) | exponent << 7);
+        }
+        const ring_exact::Values values = ring_exact::values(
+            weight_of(q, kRows, kWidth, 7U), ring_exact::quantize(x, kWidth, kTokens));
+        for (const float v : values.at) {
+            digest = (digest ^ qw::detail::float_bits(v)) * 1099511628211U;
+        }
+    }
+    if (digest != kPromised) {
+        std::ostringstream text;
+        text << "the arithmetic's values are 0x" << std::hex << digest << ", not the promised 0x"
+             << kPromised;
+        fail(text.str());
+    }
+}
+
 } // namespace
 
 int main() {
+    check_promise();
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::cout << "ring exact: no GPU\n";
-        return 77;
+        return failures == 0 ? 77 : 1;
     }
-    constexpr QType kFormats[] = {
-        QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,   QType::GGML_Q3_K,
-        QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS,
-        QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S,
-        QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16};
-    int codecs                 = 0;
+    int codecs = 0;
     for (const QType q : kFormats) codecs += generic::ring_supports(q);
     if (codecs != static_cast<int>(generic::kCompiledRingCodecs.size())) {
         fail("a codec of the ring is not in this test (ring_exact_reference.h superblock)");
@@ -456,29 +586,36 @@ int main() {
     for (const QType q : kFormats) {
         if (!generic::ring_supports(q)) continue;
         const std::string name(format_facts(q).name);
+        check_resident(name, qw::make_patterned_weight(q, 64, 2 * kStage, 1U));
         constexpr int kTokens = 72;
         for (const int least : {3, 4, 11}) { // odd, even, odd; one tile of rows first
             const int k              = (least + 2 * pick(rng, 0, 4)) * kStage;
             const int n              = 2 * pick(rng, 20, least == 3 ? 32 : 130);
-            const qw::PackedWeight w = qw::make_patterned_weight(q, n, k, rng());
+            const qw::PackedWeight w = weight_of(q, n, k, rng());
             const Bits x             = activation(rng, kTokens, k, k);
             check_weight(name, w, x, kTokens, turn++, all, rng);
         }
-        // The largest sums: activations at plus or minus their largest value, with one sign over
-        // whole superblocks or a sign a value.
+        // The largest sums: every value the same but for its sign, which is one over all of K, over
+        // whole superblocks or a value's own. An output just below the 2^21 it may reach, and the
+        // largest values there are, whose sum is as near 2^63 as any and an output of it a NaN.
         constexpr int kLoud = 33, kLoudK = 17 * kStage;
-        Bits x(static_cast<std::size_t>(kLoud) * kLoudK);
-        for (std::size_t i = 0; i < x.size(); ++i) {
-            const int kind      = static_cast<int>(i / kLoudK) % 3;
-            const bool negative = kind == 0   ? false
-                                  : kind == 1 ? (i / kStage) % 2 != 0
-                                              : rng() % 2 != 0;
-            x[i]                = f32_to_bf16(negative ? -1.984375F : 1.984375F);
+        const qw::PackedWeight loud = loudest(q, 48, kLoudK);
+        const std::uint32_t limit   = qw::detail::float_bits(ring_exact::value_limit(kLoudK)) - 1U;
+        for (const float v : {0x1.F8p20F / (4 * kLoudK), qw::detail::bits_float(limit)}) {
+            const auto size =
+                static_cast<std::uint16_t>(qw::detail::float_bits(v) >> 16); // toward zero
+            Bits x(static_cast<std::size_t>(kLoud) * kLoudK, size);
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                const std::size_t kind = i / kLoudK % 3;
+                if (kind == 1 ? (i / kStage) % 2 != 0 : kind == 2 && rng() % 2 != 0) {
+                    x[i] |= 0x8000U;
+                }
+            }
+            check_weight(name + " at its largest", loud, x, kLoud, turn++, false, rng);
         }
-        check_weight(name + " at its largest", loudest(q, 48, kLoudK), x, kLoud, turn++, false,
-                     rng);
         std::cout << name << ": " << (failures == 0 ? "the reference's bytes" : "FAILED") << '\n';
     }
+    std::cout << "the largest sum is " << largest_sum / 0x1p63 << " of 2^63\n";
     if (failures > 0) std::cerr << "ring exact: " << failures << " failures\n";
     return failures == 0 ? 0 : 1;
 }

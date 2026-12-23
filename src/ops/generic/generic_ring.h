@@ -72,7 +72,7 @@ struct RingPlanes {
 
 // The signals (ArenaPage) with which every tile that can (ring_direct) quantizes its activation
 // itself on the current device, in bytes; 0 where the device does not run the family.
-// A launch whose arena has fewer runs the quantizer first: the same bytes, a launch more.
+// A launch whose arena has fewer takes them from its workspace (launch_pass).
 [[nodiscard]] std::size_t ring_signal_bytes();
 
 // Runs the tile on the activation, quantized into `workspace` by a launch before it or by the tile.

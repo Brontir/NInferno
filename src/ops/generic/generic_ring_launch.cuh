@@ -7,6 +7,7 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/kernel_occupancy.h"
 #include "core/pdl.cuh"
 #include "core/per_device.h"
 #include "ops/generic/compiled_codecs.h"
@@ -121,52 +122,86 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
     const auto kernel =
         ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, ring::CallArgs<Gated>>;
     const auto shared = static_cast<std::size_t>(ring_shared_bytes(ring::shared_of<C>(), l.tile));
-    const dim3 grid(static_cast<unsigned>(l.grid.ctas));
-    if (KernelResources* described = kernel_describe_target()) {
+    const auto facts  = [&] {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
-        describe_kernel(*described, attributes, grid, l.tile.threads(), shared, false);
+        return attributes;
+    };
+    // The CTAs an SM's registers hold: past them a share would start as another ends.
+    static ::ninferno::PerDevice<int> resident;
+    const int an_sm = resident.get([&](int) {
+        const cudaFuncAttributes kernel_facts = facts();
+        return resident_ctas_per_sm(device_class(),
+                                    {.registers             = kernel_facts.numRegs,
+                                     .static_shared_bytes   = kernel_facts.sharedSizeBytes,
+                                     .threads               = l.tile.threads(),
+                                     .dynamic_shared_bytes  = shared,
+                                     .dynamic_shared_opt_in = true});
+    });
+    RingGrid cut    = l.grid;
+    if (an_sm > 0) cut.ctas = std::min(cut.ctas, an_sm * device_class().sms);
+    const dim3 grid(static_cast<unsigned>(cut.ctas));
+    if (KernelResources* described = kernel_describe_target()) {
+        describe_kernel(*described, facts(), grid, l.tile.threads(), shared, false);
         return;
     }
     static ::ninferno::PerDevice<bool> raised;
     ::ninferno::allow_dynamic_smem(raised, kernel, shared);
-    CUDA_CHECK(pdl::launch_dependent({grid, dim3(l.tile.threads()), shared, stream}, kernel, a, x,
-                                     l.grid));
+    CUDA_CHECK(
+        pdl::launch_dependent({grid, dim3(l.tile.threads()), shared, stream}, kernel, a, x, cut));
 }
 
-// The kernel of the launch's tile, where the schedule gives that tile `Columns` columns: the form
-// that quantizes the activation where the launch takes it (RingLaunch::direct).
-template <class C, int Schedule, int Columns, bool Gated>
+// The kernel of the launch's tile, where that is the schedule's of `Columns` columns for a K of K:
+// the form that quantizes the activation where the launch takes it (RingLaunch::direct). A 16-bit
+// tile has one form (ring_direct).
+template <class C, int Schedule, int Columns, int K, bool Gated>
 void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                   cudaStream_t stream) {
     constexpr RingCodec codec = ring::shared_of<C>();
+    constexpr RingTile tile   = ring_schedule_tile(codec, Schedule, Columns, K);
+    static_assert(ring_shared_bytes(codec, tile) <= kRingBlockBytes,
+                  "the tile's two stages do not fit a block");
+    if (!(l.tile == tile)) return;
+    if constexpr (ring_direct(tile)) {
+        if (l.direct) {
+            launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, true>(a, x, l,
+                                                                                    stream);
+            return;
+        }
+    }
+    if constexpr (tile.planes == 1 || !ring_direct(tile)) {
+        launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, false>(a, x, l, stream);
+    }
+}
+
+// The schedule's tiles of `Columns` columns: one, or one more for a long K.
+template <class C, int Schedule, int Columns, bool Gated>
+void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+                    cudaStream_t stream) {
+    constexpr RingCodec codec = ring::shared_of<C>();
     if constexpr (Schedule == kRingSplit ? ring_split_compiled(codec, Columns)
                                          : Columns >= ring_columns(Schedule, 1)) {
-        constexpr RingTile tile = ring_schedule_tile(codec, Schedule, Columns);
-        static_assert(ring_shared_bytes(codec, tile) <= kRingBlockBytes,
-                      "the tile's two stages do not fit a block");
-        if (!(l.tile == tile)) return;
-        if constexpr (ring_direct(tile)) {
-            if (l.direct) {
-                launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, true>(a, x, l,
-                                                                                        stream);
-                return;
-            }
+        constexpr int kShort = 2 * kRingStageK;
+        launch_width<C, Schedule, Columns, kShort>(a, x, l, stream);
+        if constexpr (!(ring_schedule_tile(codec, Schedule, Columns, kShort) ==
+                        ring_schedule_tile(codec, Schedule, Columns, kRingAnyK))) {
+            launch_width<C, Schedule, Columns, kRingAnyK>(a, x, l, stream);
         }
-        launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, false>(a, x, l, stream);
     }
 }
 
 template <class C, bool Gated, int... Eights>
 void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                    cudaStream_t stream, std::integer_sequence<int, Eights...>) {
-    (launch_width<C, kRingA8, 8 * (Eights + 1)>(a, x, l, stream), ...);
-    (launch_width<C, kRingSplit, 8 * (Eights + 1)>(a, x, l, stream), ...);
-    (launch_width<C, kRingExact, 8 * (Eights + 1)>(a, x, l, stream), ...);
+    (launch_columns<C, kRingA8, 8 * (Eights + 1)>(a, x, l, stream), ...);
+    (launch_columns<C, kRingSplit, 8 * (Eights + 1)>(a, x, l, stream), ...);
+    (launch_columns<C, kRingExact, 8 * (Eights + 1)>(a, x, l, stream), ...);
 }
 
-// One pass of the call: the tile alone where it quantizes its activation itself and the arena has
-// the signals for its parts, else the quantizer into the workspace, then the tile.
+// One pass of the call: the tile alone where it quantizes its activation itself, its parts the
+// arena's signals; else the quantizer into the workspace, then the tile. In an arena without as
+// many signals an int8 tile runs after the quantizer, and one of 16 bits, which has no such form,
+// on parts of the workspace set here.
 template <class C, bool Gated>
 void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
@@ -177,8 +212,7 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
-    l.direct = l.direct && p.parts <= workspace->page().signal_bytes;
-    if (l.direct) {
+    if (l.direct && p.parts <= workspace->page().signal_bytes) {
         const ring::Activation own{.parts = static_cast<uint4*>(workspace->page().signals)};
         launch_kernel<C>(a, own, l, stream, eights);
         return;
@@ -192,7 +226,12 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
     x.scales = static_cast<float*>(allocate(p.scales));
     x.sums   = static_cast<std::uint16_t*>(allocate(p.sums));
     x.parts  = static_cast<uint4*>(allocate(p.parts));
-    launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x, stream);
+    l.direct = l.direct && l.tile.planes == 2;
+    if (l.direct) {
+        CUDA_CHECK(cudaMemsetAsync(x.parts, 0xff, p.parts, stream));
+    } else {
+        launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x, stream);
+    }
     launch_kernel<C>(a, x, l, stream, eights);
 }
 

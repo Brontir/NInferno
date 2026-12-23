@@ -1113,16 +1113,19 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     namespace g              = detail::generic;
     const g::RingCodec shape = g::ring_codec(codec);
     const g::RingWork work   = g::ring_work(codec);
-    const g::RingTile tile   = g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T));
-    const g::RingGrid grid   = g::ring_grid(shape, tile, static_cast<int>(rows), k,
-                                            static_cast<int>(c.sms), static_cast<int>(c.smem_sm));
-    const double eights      = tile.columns / 8.0;
-    const double products    = g::ring_products(work);
-    const double mma         = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
+    const g::RingTile tile =
+        g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k);
+    const g::RingGrid grid =
+        g::ring_grid(shape, tile, static_cast<int>(rows), k,
+                     {static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.dram_channels});
+    const double eights   = tile.columns / 8.0;
+    const double products = g::ring_products(work);
+    const double mma      = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
                                  shape.mins / 8.0 * c.hmma);
-    const double share       = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
-    const double warps       = std::ceil(grid.ctas / c.sms) * (tile.threads() / 32.0);
-    const bool direct = g::ring_direct(tile) && g::ring_hides_quantizer(shape, work, tile, c.bpc);
+    const double share    = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
+    const double warps    = std::ceil(grid.ctas / c.sms) * (tile.threads() / 32.0);
+    const bool direct     = g::ring_direct(tile) &&
+                        (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, c.bpc));
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
     const double sm   = share * warps / kPartitions * (instructions + mma) / c.clk;
@@ -1478,8 +1481,10 @@ void set_board_limits(Card& c, int cc, int sms, double mhz, double bus_bytes_ns)
 std::optional<Card> card_of(const GpuFactsRow& row) {
     const int mhz =
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
-    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
-                     row.chip);
+    const int cc = row.major * 10 + row.minor;
+    auto card    = card_from(cc, row.sms, mhz, row.bus_bits * row.gbps / 8.0, row.chip);
+    if (card) card->dram_channels = detail::generic::ring_dram_channels(row.bus_bits, cc);
+    return card;
 }
 
 std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz, double dram_gb_s) {
@@ -1494,10 +1499,11 @@ std::optional<Card> card_of(const DeviceClass& device) {
     // the driver's values on the facts grid for an unknown id): for a stock board the row's.
     const MachineFacts& f = device.facts;
     if (f.reference_clock_khz <= 0 || f.dram_gbps() <= 0) return std::nullopt;
-    return card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
-                     f.dram_gbps(),
-                     gpu_chip(device.pci_device_id, device.compute_capability() / 10,
-                              device.compute_capability() % 10, device.sms));
+    const int cc = device.compute_capability();
+    auto card    = card_from(cc, device.sms, f.reference_clock_khz * 1e-3, f.dram_gbps(),
+                             gpu_chip(device.pci_device_id, cc / 10, cc % 10, device.sms));
+    if (card) card->dram_channels = detail::generic::ring_dram_channels(f.memory_bus_bits, cc);
+    return card;
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,
