@@ -263,8 +263,10 @@ struct RingBoard {
 };
 
 // The banks of a board's DRAM, each with one row of the memory open at a time: sixteen a channel.
-// GDDR7 (from 24 Gbps a pin) has a channel each 8 bits of the bus, the memories before it each 16.
-// Two chips on a channel (RTX 3090, RTX 4060 Ti 16 GB) are one chip of twice the rows to it.
+// GDDR7 has a channel each 8 bits of the bus, GDDR6 and GDDR6X each 16; the facts name no memory,
+// and a board of 24 Gbps a pin and more is taken for GDDR7. Two chips on a channel (RTX 3090, RTX
+// 4060 Ti 16 GB) are one chip of twice the rows to it. The sources and what they do not say:
+// docs/maintainer/route-rules.md.
 [[nodiscard]] constexpr int ring_dram_banks(int bus_bits, double gbps) noexcept {
     return bus_bits > 0 && gbps > 0.0 ? 16 * (bus_bits / (gbps >= 24.0 ? 8 : 16)) : 0;
 }
@@ -318,8 +320,8 @@ inline constexpr int kRingMostShares = 15;
 // of 16 bits: 128 against 195, 9.95 and 9.93 ms), and a kernel beside the tile finds no room
 // (kRingCompanionRegisters; sm_89, 16-bit tiles of 20 and 28 tokens: 216 to 255). Asked for two of
 // a tile that needs more than their 128 it keeps the rest in local memory: the 16-bit tiles of 48
-// and 64 columns did (a5; RTX 4070 Ti, IQ3_S 3840x15360 at 32 tokens: 174 us, 55 % of the warps'
-// waits on those loads, where 15360x3840, the same bytes, takes 70).
+// and 64 columns did (RTX 4070 Ti, IQ3_S 3840x15360 at 32 tokens: 174 us, by ncu 55 % of the
+// warps' waits on those loads, where 15360x3840, the same bytes, takes 70).
 [[nodiscard]] constexpr int ring_bound_ctas(const RingCodec& codec, const RingTile& tile) noexcept {
     return kRingBuildArch < 89 ? ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) : 0;
 }
@@ -334,10 +336,10 @@ inline constexpr int kRingMostShares = 15;
 
 // The CTAs a board runs at once to each bank of its DRAM. A CTA reads a piece of the weight at a
 // time and a bank holds one row open: with more pieces than banks the rows are opened again and
-// again, and the DRAM gives less of its rate (a2, the register-MMA kernels on an RTX 4090, 384
-// banks: 0.94 of the bus with 256 CTAs, 0.82 with 512, 0.45 with 1024; an RTX 5070 Ti, 512 banks,
-// hardly falls). The loss begins before the banks are out: the rounds below lose 0.5 to 1.9 % at
-// 0.94 and 1.0 CTAs a bank and nothing at 0.77 and 0.8.
+// again, and the DRAM gives less of its rate (the register-MMA kernels on an RTX 4090, 384 banks,
+// with the same warps and bytes in flight: 0.94 of the bus with 256 CTAs, 0.82 with 512, 0.45
+// with 1024; an RTX 5070 Ti, 512 banks, hardly falls). The loss begins before the banks are out:
+// the rounds below lose 0.5 to 2.5 % at 0.94 and 1.0 CTAs a bank and 0.0 to 0.5 % at 0.77 and 0.8.
 inline constexpr double kRingBankShare = 0.8;
 // The bytes a clock to which its DRAM bounds a board's SMs: they run eight warps of a tile heavy in
 // instructions and twelve of a light one.
@@ -401,14 +403,14 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 // is over the better of two and three CTAs an SM, by 0.8 of the banks an SM (Q4_K, a light tile,
 // has room for three, Q6_K for two):
 //   0.8 banks an SM       with two       with three
-//   2.4   RTX 4090        0              0.9 to 1.9 (one token)
+//   2.4   RTX 4090        0              0.7 to 2.5
 //   2.6   RTX 4070 Ti     0              0.5 to 1.7
 //   3.0   RTX 4060 Ti     0              0.0 to 0.5
 //   3.1   RTX 4070 Ti S   0.0 to 0.4     0.0 to 0.4
 //   3.7   RTX 3090        0.0 to 1.7     0.0 to 1.7
 //   4.8   RTX 5090        0.0 to 3.0     0.0 to 0.2
 //   5.5   RTX 3060        0.0 to 3.8     0.0 to 0.3
-//   5.9   RTX 5070 Ti     0.8 to 1.8     0.0 to 0.1
+//   5.9   RTX 5070 Ti     0.8 to 1.7     0
 // (No matrix sets its K apart: 3840 to 17408 take the same side on a board. One CTA an SM costs 1
 // to 8 % on the boards of Ada and Blackwell and 13 to 55 % on Ampere's.)
 //

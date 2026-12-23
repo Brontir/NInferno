@@ -217,7 +217,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "3060",
      "ring_running_ctas' table: the rounds of Gemma 4 12B and Qwen 3.8 27B at 1 and 6 tokens with "
      "two and three CTAs of the tile an SM. Three are 1.0 CTAs a DRAM bank on the RTX 4090 and "
-     "0.94 on the RTX 4070 Ti and lose 0.5 to 1.9 % of a round; 0.80 on the RTX 4060 Ti and 0.77 "
+     "0.94 on the RTX 4070 Ti and lose 0.5 to 2.5 % of a round; 0.80 on the RTX 4060 Ti and 0.77 "
      "on the RTX 4070 Ti SUPER and lose 0.0 to 0.5 %. The kernel's round harness, 2026-12-23. No "
      "choice of a route: the CTAs of a launch, with the same bytes",
      ""},
