@@ -388,7 +388,7 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual("ring.rows" in reply["fit_candidates"],
                                  planes and q["tokens"] > 16)
                 self.assertCountEqual([r for r in reply["fit_candidates"]
-                                       if r not in ("ring", "ring.rows")], reply["shortlist"])
+                                       if r.split(".")[0] != "ring"], reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
 
     def test_features_are_independent_ordered_and_nullable(self):
