@@ -62,6 +62,11 @@ constexpr double kMostGain = 0.5;
 // models' rounds the best routes saved 0 to 3 % at one stream and 5 to 25 % at eight (RTX 3090,
 // 4090 and 5090).
 constexpr double kOwnGain = 0.05;
+// And this much more where the ring tile is timed with no rule behind it: it took 2.0 and 1.9 % off
+// the time of 78 calls of 2 to 4 tokens (an RTX 5090 and an RTX 5070 Ti, six formats, 26 shapes),
+// however far apart the ranking's first two were. Without it a call the ranking is sure of would
+// never meet the ring tile.
+constexpr double kRingGain = 0.02;
 // Calls whose duels would save less than this share of the rounds together keep their routes.
 constexpr double kWorth = 0.0025;
 
@@ -160,6 +165,7 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
         candidate_speed_width(ring, problem, weight, ask.tokens))
         add(ring);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
+    menu.unranked = !ruled && std::ranges::find(menu.routes, ring) != menu.routes.end();
     return menu;
 }
 
@@ -234,9 +240,10 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        const double share =
-            bids[i].own ? kOwnGain
-                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        const double share = bids[i].own
+                                 ? kOwnGain
+                                 : kGain * std::exp(-kGainRate * bids[i].gap) +
+                                       kLagGain * bids[i].lag + (bids[i].unranked ? kRingGain : 0);
         return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };

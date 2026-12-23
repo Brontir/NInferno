@@ -210,6 +210,8 @@ The duels are held before the served graphs are captured:
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.
+  Where the ring tile is timed with no rule behind it no score says how it compares, so 2 % are
+  added: what it took off the calls of two to four tokens on an RTX 5090 and an RTX 5070 Ti.
   The best ratio goes first, and the list ends where all that are left together would save
   less than 0.25 % of the rounds. For the four models that is 50 to 90 calls. Three seconds
   are the bound.

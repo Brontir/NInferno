@@ -4,6 +4,7 @@
 // the fit has none, or is stale, that half is skipped.
 #include "core/device_class.h"
 #include "core/weight_view.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
@@ -125,6 +126,10 @@ void check_order() {
                             DuelBid{.round_us = 100, .timing_us = 100, .gap = 3, .lag = 2}};
     check(duel_order(walked, 1000) == Routes{1, 0},
           "a call whose route the ranking puts far back comes before two close scores");
+    const std::array sure{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
+                          DuelBid{.round_us = 100, .timing_us = 100, .gap = 6, .unranked = true}};
+    check(duel_order(sure, 200) == Routes{1},
+          "a clear lead is not timed again, unless the ring tile stands beside it unranked");
 }
 
 void check_width() {
@@ -312,8 +317,14 @@ void check_ring(const std::filesystem::path& directory) {
         const auto routes = menu(tokens);
         return std::ranges::find(routes, ring) != routes.end();
     };
-    check(!held(4) && held(5) && held(8) && menu(12).empty(),
+    check(!held(kRingMinTokens - 1) && held(kRingMinTokens) && held(8) && menu(12).empty(),
           "the ring tile is timed to eight tokens, and nothing is past them");
+    Problem loose = p; // a format its rule does not name
+    loose.qtype   = QType::GGML_Q2_K;
+    const auto by = duel_menu_query(board, loose, 6, 1, false, 0);
+    check(by.unranked == (std::ranges::find(by.routes, ring) != by.routes.end()) &&
+              !duel_menu_query(board, p, 6, 1, false, 0).unranked,
+          "no rule and no score is behind it there, and the menu says so");
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };
