@@ -96,10 +96,6 @@ constexpr const char* kExactRounds =
     "the tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (a round's matrices "
     "over the int8 tile's at 24 tokens: RTX 5070 Ti +8 %, priced +17; RTX 4090 +9, priced 0; at 32 "
     "tokens RTX 3060 +38, priced +25), and the two depths lie 3 to 8 % apart";
-at 24 and 32 on GA10x,
-    where the instructions of 64 columns outlast "
-                                                 "the "
-                                                 "read (RTX 3060 +27 % a round, priced +13)";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
