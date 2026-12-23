@@ -111,11 +111,14 @@ std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_
                                        std::int32_t max_tokens) {
     const bool every = invariant_routes_active();
     const bool ring  = ring_verify_min_tokens(device_class(), problem.qtype).has_value();
+    // The formats the rule leaves to the shape's own kernels: a duel holds the ring against them.
+    const bool duel = route_policy() == RoutePolicy::Relative && ring_supports(problem.qtype);
     // The ring's 16-bit schedule apart, the A16 routes of these widths take none.
-    if (!every && !ring && !allows_a8(problem.policy)) return 0;
+    if (!every && !ring && !duel && !allows_a8(problem.policy)) return 0;
     std::int32_t widest = kR8DecodeTokens;
     if (every || owned_bf16_emulated(problem.qtype)) widest = max_tokens;
     if (ring) widest = std::max(widest, kRingMaxColumns);
+    if (duel) widest = std::max(widest, kRingContestedTokens);
     if (route_policy() == RoutePolicy::Relative) {
         widest = std::max<std::int32_t>(widest, relative_fit_tokens(problem.qtype));
     }

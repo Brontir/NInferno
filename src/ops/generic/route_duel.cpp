@@ -136,7 +136,7 @@ double fastest(const std::vector<double>& rows) { return *std::ranges::min_eleme
 std::string_view duel_kernel_digest() {
     static const std::string identity =
         sha256_hex(std::string("duel-kernels/1\n") + std::string(relative_kernel_digest()) + '\n' +
-                   NINFERNO_RING_SHA256);
+                   NINFERNO_DUEL_SHA256);
     return identity;
 }
 

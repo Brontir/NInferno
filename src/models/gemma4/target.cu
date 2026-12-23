@@ -459,8 +459,9 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 // residual update's third output), the experts read expert_input.
                 const auto& gm = *layer.generic_moe;
                 experts        = work_.alloc(DType::BF16, {c_.hidden_size, t});
-                moe_scratch.emplace(work_.alloc_bytes(
-                    ops::moe_workspace_bytes(gm, layer.generic_moe_config, t, t)));
+                moe_scratch.emplace(
+                    work_.alloc_bytes(ops::moe_workspace_bytes(gm, layer.generic_moe_config, t, t))
+                        .beside());
                 fork_.record(s);
                 fork_.wait(side_.get());
                 ops::moe(expert_input, gm, layer.generic_moe_config, ops::MoeEpilogue::Store,
@@ -468,7 +469,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 join_.record(side_.get());
             } else if (layer.moe) {
                 experts = work_.alloc(DType::BF16, {c_.hidden_size, t});
-                moe_scratch.emplace(work_.alloc_bytes(ops::gemma4_moe_workspace_bytes(t, t)));
+                moe_scratch.emplace(
+                    work_.alloc_bytes(ops::gemma4_moe_workspace_bytes(t, t)).beside());
                 fork_.record(s);
                 fork_.wait(side_.get());
                 ops::gemma4_moe(x, expert_input, *layer.moe, eps, experts, *moe_scratch,

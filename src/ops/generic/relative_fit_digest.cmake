@@ -16,11 +16,20 @@ function(ninferno_source_digest repository paths result)
   set(${result} "${digest}" PARENT_SCOPE)
 endfunction()
 
-# The identity of the ring tile: its kernels, and the host's laws of its launch. The route duel
-# times the tile and keeps its winners under it.
-function(ninferno_ring_digest repository result)
+# The identity of what a route duel times beside the kernels of the fit: the ring tile, with the
+# host's laws of its launch, and the kernels the ops have of their own for a registered shape. The
+# duel keeps its winners under it.
+function(ninferno_duel_digest repository result)
   file(GLOB paths LIST_DIRECTORIES false ${ARGN}
     RELATIVE "${repository}" "${repository}/src/ops/generic/generic_ring*")
+  foreach(op IN ITEMS attn_input_proj gdn_input_proj linear linear_add linear_swiglu)
+    file(GLOB_RECURSE own LIST_DIRECTORIES false ${ARGN} RELATIVE "${repository}"
+      "${repository}/src/ops/${op}/*.cu" "${repository}/src/ops/${op}/*.cuh"
+      "${repository}/src/ops/${op}/*.h")
+    # On Windows CMake globbing is case insensitive.
+    list(FILTER own INCLUDE REGEX "\\.(cu|cuh|h)$")
+    list(APPEND paths ${own})
+  endforeach()
   ninferno_source_digest("${repository}" "${paths}" digest)
   set(${result} "${digest}" PARENT_SCOPE)
 endfunction()

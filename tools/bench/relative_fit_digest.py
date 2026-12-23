@@ -11,8 +11,10 @@ GLOB = re.compile(r"([A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)/\*\.(cu|cuh|h|txt)")
 EXACT = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+")
 # The ring tile's sources, which the rules' globs match too. No input of the ranking describes the
 # tile, so no race of a fit timed it: a change of it leaves the fit's kernels as they were. The
-# route duel times it, and keeps its winners under ring_digest beside the fit's kernels.
+# route duel times it, and keeps its winners under duel_digest beside the fit's kernels.
 RING = "src/ops/generic/generic_ring"
+# The ops with kernels of their own for a registered shape, which the duel times too.
+OWN = ("attn_input_proj", "gdn_input_proj", "linear", "linear_add", "linear_swiglu")
 
 
 def selected_inputs(root=ROOT):
@@ -56,11 +58,18 @@ def kernel_digest(root=ROOT):
     return source_digest(root, selected_inputs(root))
 
 
-def ring_digest(root=ROOT):
-    """The identity of the ring tile: its kernels, and the host's laws of its launch."""
+def duel_inputs(root=ROOT):
+    """The ring tile, with the host's laws of its launch, and the registered shapes' own kernels."""
     ring = root / RING
-    return source_digest(root, sorted(path.relative_to(root).as_posix()
-                                      for path in ring.parent.glob(f"{ring.name}*")))
+    paths = list(ring.parent.glob(f"{ring.name}*"))
+    for op in OWN:
+        paths += [path for path in (root / "src/ops" / op).rglob("*")
+                  if path.is_file() and path.suffix in (".cu", ".cuh", ".h")]
+    return sorted(path.relative_to(root).as_posix() for path in paths)
+
+
+def duel_digest(root=ROOT):
+    return source_digest(root, duel_inputs(root))
 
 
 # The frozen archive predates per-row identities. Its races were timed on the kernels below:

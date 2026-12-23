@@ -20,9 +20,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
-from relative_fit_digest import (RULES, board_lines, fit_menu, fit_scope, kernel_digest,
-                                 limit_lines, measurement_identity, race_limits, ring_digest,
-                                 scope_lines, selected_inputs, within)
+from relative_fit_digest import (OWN, RULES, board_lines, duel_digest, duel_inputs, fit_menu,
+                                 fit_scope, kernel_digest, limit_lines, measurement_identity,
+                                 race_limits, scope_lines, selected_inputs, within)
 
 import relative_board
 import relative_census
@@ -748,9 +748,9 @@ class RelativeFitDigestTest(unittest.TestCase):
         self.assertEqual(self.cmake_digest(root).stderr.strip(), digest)
         return digest
 
-    def assert_same_ring_digest(self, root):
-        digest = ring_digest(root)
-        self.assertEqual(self.cmake_digest(root, function="ninferno_ring_digest").stderr.strip(),
+    def assert_same_duel_digest(self, root):
+        digest = duel_digest(root)
+        self.assertEqual(self.cmake_digest(root, function="ninferno_duel_digest").stderr.strip(),
                          digest)
         return digest
 
@@ -788,22 +788,34 @@ class RelativeFitDigestTest(unittest.TestCase):
         self.assertNotIn("RING", (ROOT / GENERIC / "compiled_codecs.h").read_text(encoding="utf-8"))
         self.assert_same_digest(ROOT)
 
-    def test_the_ring_tile_changes_the_duels_kernels_and_not_the_fit_s(self):
-        root = self.make_tree("ring", b"\n")
-        for name in ("generic_ring.cpp", "generic_ring_q4k.cu", "generic_ring_shape.h"):
-            (root / GENERIC / name).write_bytes(b"the tile\n")
-        fit, ring = self.assert_same_digest(root), self.assert_same_ring_digest(root)
-        self.assert_same_ring_digest(ROOT)
-        for name in ("generic_ring.cpp", "generic_ring_q4k.cu", "generic_ring_shape.h",
-                     "generic_ring_nvfp4.cu"):
-            with self.subTest(name=name):
-                (root / GENERIC / name).write_bytes(b"another tile\n")
+    def test_the_ring_tile_and_own_kernels_change_the_duels_kernels_and_not_the_fit_s(self):
+        root = self.make_tree("duel", b"\n")
+        own = root / "src/ops/linear/q8"
+        own.mkdir(parents=True)
+        kernels = [root / GENERIC / name for name in
+                   ("generic_ring.cpp", "generic_ring_q4k.cu", "generic_ring_shape.h")]
+        kernels += [own / name for name in ("q8.cu", "q8_mma.cuh", "q8_plan.h")]
+        for path in kernels:
+            path.write_bytes(b"a kernel\n")
+        fit, duel = self.assert_same_digest(root), self.assert_same_duel_digest(root)
+        for path in (*kernels, root / GENERIC / "generic_ring_nvfp4.cu", own / "q8_wide.cu"):
+            with self.subTest(name=path.name):
+                path.write_bytes(b"another kernel\n")
                 self.assertEqual(self.assert_same_digest(root), fit)
-                self.assertNotEqual(self.assert_same_ring_digest(root), ring)
-                ring = ring_digest(root)
+                self.assertNotEqual(self.assert_same_duel_digest(root), duel)
+                duel = duel_digest(root)
         (root / GENERIC / "common/schedule.h").write_bytes(b"constexpr int kRows = 32;\n")
         self.assertNotEqual(self.assert_same_digest(root), fit)
-        self.assertEqual(self.assert_same_ring_digest(root), ring)
+        self.assertEqual(self.assert_same_duel_digest(root), duel)
+        # Every source of an op's own kernels is there: the list of ops names those that run one.
+        self.assert_same_duel_digest(ROOT)
+        paths = duel_inputs(ROOT)
+        launchers = {path for folder in ("linear", "wrapper")
+                     for path in (ROOT / "src/ops" / folder).glob("*.cpp")
+                     if re.search(r"\brun_(own|registered)\(", path.read_text(encoding="utf-8"))}
+        self.assertEqual({path.stem for path in launchers}, set(OWN))
+        for op in OWN:
+            self.assertTrue(any(path.startswith(f"src/ops/{op}/q8/") for path in paths), op)
 
     def test_portable_and_tracks_source_changes(self):
         lf = self.make_tree("tree one", b"\n")
