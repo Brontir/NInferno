@@ -290,6 +290,8 @@ struct RingGrid {
     int tiles = 0;
     int steps = 0;
     int ctas  = 0;
+    // Whether every other unit of a tile brings the next one's weight too (ring_reads_ahead).
+    bool ahead = false;
 };
 
 // The shares a tile's exact sums come from at most: their number has four bits of the sum
@@ -447,6 +449,12 @@ inline constexpr double kRingHeavyInstructions = 0.3;
     return running > 1 ? running : 1;
 }
 
+// The clocks a unit's weight takes at an SM's share of the board's memory.
+[[nodiscard]] constexpr double ring_unit_read_clocks(const RingCodec& codec, const RingTile& tile,
+                                                     const RingBoard& board) noexcept {
+    return tile.rows * tile.superblocks * codec.row_bytes / board.bytes_a_clock;
+}
+
 // What the tile's own quantization of its activation adds to a warp's instructions (ring_direct).
 inline constexpr int kRingQuantizeInstructions = 255;
 
@@ -474,9 +482,36 @@ inline constexpr double kRingDirectShare = 0.9;
     const int warps = tile.threads() / 32;
     const double run =
         (ring_warp_instructions(work, tile) + kRingQuantizeInstructions) * warps / 4.0;
-    const double read    = tile.rows * tile.superblocks * codec.row_bytes / board.bytes_a_clock;
     const double running = ring_running_ctas(codec, work, tile, board) * warps;
-    return run <= kRingDirectShare * running / 16.0 * read;
+    return run <= kRingDirectShare * running / 16.0 * ring_unit_read_clocks(codec, tile, board);
+}
+
+// The bytes of a row DRAM serves at its rate when they are read at once: a shorter read opens the
+// row of a bank for less. A round by the units of split rows of Q4_K, 144 bytes each, that are read
+// at once (42 and 48 tokens): RTX 4090 two -5.7 %, RTX 4070 Ti two -3.2, four -1.5. Two of its
+// pairs at once, 576 bytes, change nothing there, and four lose 2 %.
+inline constexpr int kRingRowRead = 256;
+
+// Whether a unit reads less of a weight row than that, split rows of 4 to 6 bits and pairs of 3 and
+// fewer, on boards whose memory may be behind the tile's warps: from Ada on (Ampere's give an SM
+// 5.5 bytes a clock and more).
+[[nodiscard]] constexpr bool ring_short_reads(const RingCodec& codec, const RingTile& tile,
+                                              int arch = kRingBuildArch) noexcept {
+    return arch >= 89 && tile.superblocks * codec.row_bytes < kRingRowRead;
+}
+
+// Whether every other unit of a tile brings the L2 the next one's weight with its own, so that two
+// units' bytes of a row leave DRAM in one read (ring_kernel): their reads are short, and the call
+// waits for them and not for its warps, each partition's one instruction a clock and its MMAs'
+// sixteen.
+[[nodiscard]] constexpr bool ring_reads_ahead(const RingCodec& codec, const RingWork& work,
+                                              const RingTile& tile,
+                                              const RingBoard& board) noexcept {
+    if (!ring_short_reads(codec, tile, board.arch) || board.bytes_a_clock <= 0.0) return false;
+    const double run =
+        tile.threads() / 128.0 *
+        (ring_warp_instructions(work, tile) + 2 * tile.columns * ring_products(work));
+    return run < ring_unit_read_clocks(codec, tile, board);
 }
 
 // The boards of the tables, each by its facts: Q3_K (630 instructions on a unit's codes, groups of
@@ -495,6 +530,14 @@ static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx4
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx4070TiS) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx3060) == 3);
+// Split rows of Q4_K read ahead where the board's memory is behind its warps, pairs, which read 288
+// bytes of a row, nowhere; IQ3_XXS's pairs, 200 bytes, to 24 columns.
+static_assert(kRingBuildArch < 89 ||
+              ring_reads_ahead({144, 8, 0}, {32, 450}, {48, 128, 1, 1}, kRingRtx4090));
+static_assert(!ring_reads_ahead({144, 8, 0}, {32, 450}, {40, 64, 2, 1}, kRingRtx4090));
+static_assert(kRingBuildArch < 89 ||
+              ring_reads_ahead({100, 0, 1152}, {32, 750}, {24, 64, 2, 1}, kRingRtx4070TiS));
+static_assert(!ring_reads_ahead({100, 0, 1152}, {32, 750}, {32, 64, 2, 1}, kRingRtx4070TiS));
 // The 16-bit tile of eight columns has room for four.
 static_assert(ring_held_ctas({144, 8, 0}, {8, 32, 2, 2}, 102400) == 4);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx4090) == 2);
@@ -667,6 +710,7 @@ inline constexpr double kRingCutSaves = 0.97;
     if (tile.planes == 1 && board.bytes_a_clock > 0.0) {
         grid.ctas = ring_best_ctas(codec, work, tile, grid, board);
     }
+    grid.ahead = ring_reads_ahead(codec, work, tile, board);
     return grid;
 }
 
