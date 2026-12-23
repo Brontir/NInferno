@@ -552,8 +552,8 @@ struct RingLoad {
 
 // The most of the clocks of as many CTAs as run that a whole number a tile may take: equal shares
 // start their reads one distance apart, and where that distance falls on few of the DRAM's channels
-// they wait for one another (RTX 3090, Q4_K 5120x17408 at 32 tokens: 95.9 us with 80 CTAs, a tile
-// each, CAMP82 with 82).
+// they wait for one another (RTX 3090, Q4_K 5120x17408 at 32 tokens: 102.6 us with 80 CTAs, a tile
+// each, 77.1 with 82).
 inline constexpr double kRingCutSaves = 0.97;
 
 // The CTAs of an int8 call: as many as the board runs, or a whole number a tile where that takes
