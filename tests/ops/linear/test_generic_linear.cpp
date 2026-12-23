@@ -1586,8 +1586,9 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
     std::vector<std::uint16_t> whole;
 
     // The boards: SMs of one CTA each, then one and two SMs of this board as it is, a slice of it
-    // (its DRAM in the measure of its SMs), which run the CTAs the law runs on it at once
-    // (ring_running_ctas), each asking for the shared memory that leaves room for those alone.
+    // (its DRAM in the measure of its SMs). A call has as many CTAs as the board runs at once, each
+    // asking for the shared memory that leaves room for those alone (ring_running_ctas), or, on a
+    // slice, a whole number a tile (ring_best_ctas).
     struct Board {
         int sms;
         bool slice;
@@ -1611,16 +1612,20 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             board.facts = {};
         }
         board.sms = of.sms;
+        const ScopedDeviceClass substitute(board);
         const generic::RingWork work   = generic::ring_work(generic::codec_of(weight));
         const generic::RingBoard taken = generic::ring_board(board);
-        const int running = generic::ring_running_ctas(planned.codec, work, planned.tile, taken);
-        const int ctas    = std::min(units, of.sms * running);
-        if (!of.slice && ctas != std::min(units, of.sms)) {
+        const int running_most =
+            of.slice ? generic::ring_running_ctas(planned.codec, work, planned.tile, taken) : 1;
+        const int most = std::min(units, of.sms * running_most);
+        const int ctas =
+            generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t)
+                .grid.ctas;
+        if (ctas != most && !(of.slice && ctas < most && ctas % planned.grid.tiles == 0)) {
             std::cerr << f.name << " " << generic::route_name(ring) << ": " << ctas << " CTAs on "
-                      << of.sms << " SMs of one each\n";
+                      << of.sms << " SMs, " << most << " at most\n";
             ++failures;
         }
-        const ScopedDeviceClass substitute(board);
         const std::string label = std::string(f.name) + " " + generic::route_name(ring) + " " +
                                   op_name(op) + " [" + std::to_string(out_rows) + "," +
                                   std::to_string(k) + "] T=" + std::to_string(t) + " on " +
@@ -1634,6 +1639,7 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         // the kernel as it is built: its registers and threads and the block's bytes, counted as
         // the driver counts them (kernel_occupancy.h).
         if (of.slice && launched) {
+            const int running = (ctas + of.sms - 1) / of.sms;
             const int held =
                 resident_ctas_per_sm(board, {.registers             = launched->registers,
                                              .static_shared_bytes   = launched->static_smem,
