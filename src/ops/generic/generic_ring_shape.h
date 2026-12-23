@@ -316,7 +316,10 @@ inline constexpr int kRingMostShares = 15;
 // their registers, and by itself it gives a thread of a tile to 32 columns 80 to 200 of them.
 // Asked for one CTA or two it gives up to 255, no call runs faster (RTX 5090, a round of 12 tokens
 // of 16 bits: 128 against 195, 9.95 and 9.93 ms), and a kernel beside the tile finds no room
-// (kRingCompanionRegisters; sm_89, 16-bit tiles of 20 and 28 tokens: 216 to 255).
+// (kRingCompanionRegisters; sm_89, 16-bit tiles of 20 and 28 tokens: 216 to 255). Asked for two of
+// a tile that needs more than their 128 it keeps the rest in local memory: the 16-bit tiles of 48
+// and 64 columns did (a5; RTX 4070 Ti, IQ3_S 3840x15360 at 32 tokens: 174 us, 55 % of the warps'
+// waits on those loads, where 15360x3840, the same bytes, takes 70).
 [[nodiscard]] constexpr int ring_bound_ctas(const RingCodec& codec, const RingTile& tile) noexcept {
     return kRingBuildArch < 89 ? ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) : 0;
 }
@@ -336,7 +339,8 @@ inline constexpr int kRingMostShares = 15;
 // hardly falls). The loss begins before the banks are out: the rounds below lose 0.5 to 1.9 % at
 // 0.94 and 1.0 CTAs a bank and nothing at 0.77 and 0.8.
 inline constexpr double kRingBankShare = 0.8;
-// The bytes a clock to which a board's SMs run eight warps of a tile heavy in instructions.
+// The bytes a clock to which its DRAM bounds a board's SMs: they run eight warps of a tile heavy in
+// instructions and twelve of a light one.
 inline constexpr double kRingRichBytes = 6.0;
 // The registers of an SM such a board leaves a kernel beside the tile, the weight walk's
 // companion: 12 KB of them in each of the SM's four quarters. Three CTAs of four warps then have
@@ -346,14 +350,21 @@ inline constexpr int kRingCompanionRegisters = 4 * 3072;
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
 
-// The warps of a tile an SM runs at once by the tile's work: eight of a tile heavy in instructions
-// (more than 0.3 a byte of weight: every format but the K-quants of four bits and more, Q4_0 and
-// Q8_0) where the DRAM brings the SM up to six bytes a clock, else all sixteen.
+// The warps of a tile an SM runs at once by the tile's work. Where the DRAM brings the SM up to six
+// bytes a clock, eight of a tile heavy in instructions (more than 0.3 a byte of weight: every
+// format but the K-quants of four bits and more, Q4_0 and Q8_0) and twelve of a light one; past
+// six bytes all sixteen.
 //
-// A warp the DRAM does not feed is not idle but in the way. RTX 4090, Q3_K 5120x17408 at eight
-// tokens, four CTAs of the eight-column tile an SM for two (ncu): the warps' waits for the SM's
-// queue of shared-memory operations (mio_throttle) are 185 000 clocks a scheduler for 3 000, the
-// DRAM gives 64 % of its rate for 74 %, the call takes 61.7 us for 52.7. A call of a heavy
+// Twelve. Sixteen warps are four CTAs of the eight-column 16-bit tile of Q4_K and of Q4_0, the one
+// light tile an SM has room for four of. The fourth is worth nothing (the 16-bit rounds of one
+// token below with four CTAs an SM for three: RTX 5090 +1.5 % Gemma's and -1.7 % Qwen's, RTX 5070
+// Ti 0 and 0), and four of the tile's 120 registers (sm_120, three and four tokens) leave the
+// kernel beside the tile a third of its registers (kRingCompanionRegisters).
+//
+// Eight. A warp the DRAM does not feed is not idle but in the way. RTX 4090, Q3_K 5120x17408 at
+// eight tokens, four CTAs of the eight-column tile an SM for two (ncu): the warps' waits for the
+// SM's queue of shared-memory operations (mio_throttle) are 185 000 clocks a scheduler for 3 000,
+// the DRAM gives 64 % of its rate for 74 %, the call takes 61.7 us for 52.7. A call of a heavy
 // eight-column tile, us, with two, three and four CTAs an SM at once (the lab harness of the
 // kernel; 34816x5120 and 5120x17408 at eight tokens), by the bytes a clock:
 //   3.1  RTX 4090         Q3_K      92.4      - 112.2    51.0     -  60.9
@@ -378,8 +389,8 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 // 3090 the format's.
 [[nodiscard]] constexpr int ring_fed_warps(const RingCodec& codec, const RingWork& work,
                                            const RingTile& tile, double bytes_a_clock) noexcept {
-    const bool heavy = ring_instructions_a_byte(codec, work, tile) > kRingHeavyInstructions;
-    return heavy && bytes_a_clock > 0.0 && bytes_a_clock <= kRingRichBytes ? 8 : 16;
+    if (bytes_a_clock <= 0.0 || bytes_a_clock > kRingRichBytes) return 16;
+    return ring_instructions_a_byte(codec, work, tile) > kRingHeavyInstructions ? 8 : 12;
 }
 
 // The CTAs of the tile an SM runs at once: the ones it holds, no more than 0.8 of its share of the
@@ -398,10 +409,16 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 //   4.8   RTX 5090        0.0 to 3.0     0.0 to 0.2
 //   5.5   RTX 3060        0.0 to 3.8     0.0 to 0.3
 //   5.9   RTX 5070 Ti     0.8 to 1.8     0.0 to 0.1
-// (The RTX 3090 is Gemma's with two and Qwen's with three. No matrix sets its K apart: 3840 to
-// 17408 take the same side on a board. One CTA an SM costs 1 to 8 % on the boards of Ada and
-// Blackwell and 13 to 55 % on Ampere's. A 16-bit tile of one token has room for four on Blackwell:
-// over three, -1.7 and +1.5 % on the RTX 5090's two rounds, 0 on the RTX 5070 Ti's.)
+// (No matrix sets its K apart: 3840 to 17408 take the same side on a board. One CTA an SM costs 1
+// to 8 % on the boards of Ada and Blackwell and 13 to 55 % on Ampere's.)
+//
+// What the count does not meet, by more than the 0.5 % of a round the other rows are within:
+//   RTX 5090, the 16-bit tile of one token, with room for four: three are Gemma's best and lose
+//     1.7 % of Qwen's round to four, which lose 1.5 % of Gemma's. No one count has both; the law
+//     runs three (ring_fed_warps).
+//   RTX 3090: Gemma's rounds are best with two (three +1.0 to +1.7 %) and Qwen's of 1 and 6
+//     tokens with three (two +0.3 to +1.7 %); the 16-bit tile of 12 tokens, 24 columns, is best
+//     with two in both (three +3.2 and +2.7 %). The law runs three.
 [[nodiscard]] constexpr int ring_running_ctas(const RingCodec& codec, const RingWork& work,
                                               const RingTile& tile,
                                               const RingBoard& board) noexcept {
@@ -431,6 +448,12 @@ static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx4
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx4070TiS) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx3060) == 3);
+// The 16-bit tile of eight columns has room for four.
+static_assert(ring_held_ctas({144, 8, 0}, {8, 32, 2, 2}, 102400) == 4);
+static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx4090) == 2);
+static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx5090) == 3);
+static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx3090) == 3);
+static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx3060) == 4);
 // Q5_K has room for two; a heavy tile of eight warps runs alone on the RTX 5090; a board that does
 // not say its facts runs what it holds.
 static_assert(ring_running_ctas({176, 8, 0}, {32, 530}, {8, 32, 2, 1}, kRingRtx3060) == 2);
