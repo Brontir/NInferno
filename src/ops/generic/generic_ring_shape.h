@@ -156,7 +156,9 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
 }
 
 // The work of a call is a row of units, `steps` of them a tile's K, cut evenly over the CTAs: no
-// last wave and no idle SM, whatever the matrix.
+// last wave and no idle SM, whatever the matrix. The CTAs take the shares from the last to the
+// first: the hardware places CTAs in the order of their index, so a CTA may wait only for one of a
+// smaller index, and what it waits for is the share after its own (generic_ring.cuh ring_kernel).
 struct RingGrid {
     int tiles = 0;
     int steps = 0;
