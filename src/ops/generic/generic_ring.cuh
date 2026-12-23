@@ -547,7 +547,8 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     constexpr int kTiles        = Columns / 8;
     constexpr int kHalfThreads  = Rows * Superblocks;
     constexpr int kActivationBy = kPair ? kHalfThreads : 2 * kHalfThreads; // the threads a stage
-    constexpr int kShares       = kTiles > 8 ? 1 : 8 / kTiles; // whose sums a reader takes at once
+    // Whose sums a reader takes at once: a wider tile has no registers for two shares'.
+    constexpr int kShares = kTiles > 2 ? 1 : 8 / kTiles;
 
     const int thread = static_cast<int>(threadIdx.x), half = thread >= kHalfThreads ? 1 : 0;
     const Lane l = lane_of(thread - half * kHalfThreads);
