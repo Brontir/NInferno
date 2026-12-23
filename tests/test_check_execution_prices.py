@@ -13,8 +13,8 @@ import check_execution_prices as check
 from release_policy import release_route_policy
 
 HOST = None
-# A format without a ring codec: the ring tile takes a verify of the others, and has no price.
-FORMAT = "q40"
+# The ring tile takes a verify of the GGUF block formats, and the analyzer has no price for it.
+FORMAT = "q4"
 CASES = [(FORMAT, "store", 4096, 4096, t) for t in (4, 9, 16, 24)]
 
 

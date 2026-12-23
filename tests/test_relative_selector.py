@@ -184,11 +184,14 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
 
     def test_a_round_of_several_sequences_keeps_the_walks_matrix_kernel(self):
-        # Formats without a ring codec: the ring tile takes the others from nine tokens on.
+        # The ring tile takes the K-quants and the codebook formats from nine tokens on, but for a
+        # K of one superblock, which it does not read.
         calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, lanes=8)
-                 for form in ("q40", "q41", "q50", "q51")
-                 for n, k in ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096))
-                 for tokens in (16, 24, 32)]
+                 for forms, shapes, widths in (
+                     (("q40", "q41", "q50", "q51"),
+                      ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096)), (16, 24, 32)),
+                     (("iq4xs", "iq4nl", "iq3s", "iq3xxs"), ((1024, 256), (6144, 256)), (12, 16)))
+                 for form in forms for n, k in shapes for tokens in widths]
         walks = self.query(calls)
         answers = self.query([dict(call, relative=True) for call in calls])
         alone = self.query([dict(call, relative=True, lanes=1) for call in calls])
