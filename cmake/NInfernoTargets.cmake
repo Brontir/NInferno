@@ -13,6 +13,13 @@ function(ninferno_cuda_lineinfo target)
   endif()
 endfunction()
 
+# The device link of an RDC library runs in parts side by side (cmake/device_link.sh: seconds for
+# minutes). Linux only: it takes a shell and `ld -r`.
+if(NOT WIN32 AND NOT NINFERNO_DECISIONS_ONLY)
+  set(CMAKE_CUDA_DEVICE_LINK_LIBRARY
+      "\"${PROJECT_SOURCE_DIR}/cmake/device_link.sh\" ${CMAKE_CUDA_DEVICE_LINK_LIBRARY}")
+endif()
+
 # The libraries' device code. Relocatable device code changes what ptxas makes of the kernels, and
 # which way pays depends on the architecture; no library links a device symbol from another, so
 # either links. 24K prefill of the 27B q4_g64 without RDC: RTX 5090 4232 -> 4458 tok/s (+5 %), RTX
