@@ -102,6 +102,15 @@ void check_busy() {
     check(stepped.winner() == 2 && board_busy(stepped.rows(), stepped.lengthened()),
           "work in step with the turns hits every route's rows by turns");
 
+    Duel hidden(2); // and in step with the rows of one route: none of them is the quiet one
+    for (int turn = 0; turn < 2; ++turn)
+        hidden.add(Routes{0, 1}, std::array{kFiller, kFiller + 100, kFiller + 490});
+    check(hidden.winner() == 0 && hidden.lengthened() == 0,
+          "a duel cannot tell it from a slow one");
+    hidden.add(play({100, 90}));
+    check(hidden.winner() == 1 && hidden.lengthened() == 2 && hidden.rows() == 2 * 3 + 4 * 3,
+          "the rows of the call's next duel do");
+
     Duel drowned(2);
     for (int turn = 0; turn < 2; ++turn) {
         drowned.add(Routes{0, 1}, std::array{kFiller + 400, kFiller + 100, kFiller + 90});

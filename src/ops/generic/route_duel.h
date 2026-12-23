@@ -69,6 +69,9 @@ public:
     // The times of a turn's rows: the filler's, then the routes' in the order turn() gave.
     void add(std::span<const std::size_t> routes, std::span<const double> us);
 
+    // The rows of another duel between the same routes.
+    void add(const Duel& other);
+
     [[nodiscard]] std::size_t winner() const;
     [[nodiscard]] double row_us(std::size_t route) const; // without the filler
 
