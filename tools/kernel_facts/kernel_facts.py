@@ -493,7 +493,11 @@ def gemma4_key(demangled):
     runtime group) and slice width, the rows (the tile's warp rows WR; the Volta decode instance's
     MaxRows), the key tile Bc, and the attention kernel's Partial, Fp8 and Chain flags (0 for the
     Volta kernels). None for other symbols (the combine and copy kernels)."""
-    args = template_args(demangled, "void " + GEMMA4_NAMESPACE + "gemma4_attention_kernel<")
+    # gemma4_attention_thin_kernel (thin_decode.cu): the same tile in fewer registers, launched in
+    # the place of the instance of its arguments.
+    args = next((a for a in (template_args(demangled, "void " + GEMMA4_NAMESPACE + name + "<")
+                             for name in ("gemma4_attention_kernel", "gemma4_attention_thin_kernel"))
+                 if a is not None), None)
     if args is not None:
         m = GEMMA4_GEOMETRY.fullmatch(args[0]) if len(args) == 6 else None
         if not m or not all(re.fullmatch(r"\d+|true|false", a) for a in args[1:]):

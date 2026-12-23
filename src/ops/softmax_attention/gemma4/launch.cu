@@ -9,6 +9,7 @@
 #include "ops/common/math.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/softmax_attention/gemma4/kernel.cuh"
+#include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
 
 #include <algorithm>
@@ -353,7 +354,13 @@ int decode_warp_rows(std::int32_t head_dim, std::int32_t rows) {
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
 auto prepared_kernel() {
     using Tile        = Gemma4Tile<Geo, WR, Bc, Fp8>;
-    const auto kernel = gemma4_attention_kernel<Geo, WR, Bc, Partial, Fp8, Chain>;
+    const Gemma4AttentionKernel kernel = [] {
+        if constexpr (kGemma4ThinDecode<Geo, WR, Partial, kGemma4BuildArch>) {
+            return gemma4_thin_decode_kernel<Geo, Bc, Fp8>();
+        } else {
+            return gemma4_attention_kernel<Geo, WR, Bc, Partial, Fp8, Chain>;
+        }
+    }();
     static ::ninferno::PerDevice<bool> attrib;
     ::ninferno::allow_dynamic_smem(attrib, kernel, Tile::SmemBytes);
     return kernel;
