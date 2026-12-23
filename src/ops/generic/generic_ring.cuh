@@ -7,8 +7,7 @@
 // kernel runs no shorter (lab, RTX 3060 at eight tokens: 166.6 against 166.0 us). So the tile reads
 // the weight once, in whole DRAM sectors, and keeps every SM reading to the end.
 //   - The work is a row of units, a tile of weight rows by a pair of superblocks of K or by one,
-//     and CTA i of g takes units [i U / g, (i + 1) U / g) (ring_grid): every CTA resident, all with
-//     one share.
+//     and share i of g is units [i U / g, (i + 1) U / g) (ring_grid): a CTA each, all resident.
 //   - A CTA's warps are two halves (RingTile). The two of a pair of superblocks add up in shared
 //     memory at a tile's end.
 //   - Shared memory is a ring of two slots. cp.async fills one with the raw weight blocks and the
@@ -16,38 +15,39 @@
 //   - The codes are decoded after ldmatrix, in registers (generic_ring_codecs.cuh): the weight
 //     crosses shared memory once.
 //
-// Arithmetic. The activation has one scale per 32 values. An int8 MMA gives a group's dot product
-// exactly, and FP32 adds it times the two scales. The mins of a K-quant are a second matrix
-// product, the groups' negated mins times the activation's group sums (its scale times the sum of
-// its codes), on BF16 MMAs of 16 groups.
-//   A 16-bit activation (RingTile::planes 2) is two int8 columns, the high and the low byte of its
-// code, the high one's scale 256 times the other's: the same MMAs, and a token's output is the sum
-// of its two columns. Its group sum and the mins each go in two parts of BF16, a value and what the
-// rounding of it dropped. So the call computes in A16: a value is off by 1 / 65278 of its block's
-// largest at most, half a BF16 unit of the values down to 1 / 128 of it.
+// Arithmetic. An int8 MMA gives a group's dot product exactly. What becomes of it is the sums'
+// part:
+//   FloatSums, int8 activations: FP32 adds it times the scales of the group and of the activation's
+//     block. The mins of a K-quant are a second matrix product, the groups' negated mins times the
+//     activation's group sums, on BF16 MMAs of 16 groups.
+//   ExactSums, 16-bit activations, two int8 columns a token: a superblock's products add up to one
+//     FP32 value, which is a function of its bytes alone, and the superblocks add up in fixed
+//     point. So an output's bytes do not depend on the order of the additions, on where the CTAs'
+//     shares cut a tile, on the call's width or on the board.
 //
-// A tile cut by the end of a CTA's share is finished by the CTA it began in; the others leave their
-// sums in global memory. A word of them is its own signal: the parts hold kMissing before the call,
-// a NaN no sum is left as, and the reader takes a word once it holds anything else. The
-// reader adds them in K order, so the bytes do not depend on which came first (ring_kernel: what
-// the wait counts on).
+// A tile cut by the end of a share is finished by the CTA of the share it began in; the others
+// leave their sums in global memory. A word of them is its own signal: the parts hold kMissing
+// before the call, which no sum is left as, and the reader takes a word once it holds anything
+// else. The reader adds them in K order, so the bytes do not depend on which came first, and it
+// waits for CTAs of a smaller index alone, which started before it (ring_kernel).
 //
-// Who quantizes. A launch before the tile (ring_quantize_kernel), which also sets the parts. Or, of
-// a tile of kRingDirectTokens at most, the tile itself (Direct): each CTA the stages it
-// multiplies, and the call is one launch. The codes are the same bytes. Its parts are the arena's
-// signals (ArenaPage), which hold kMissing between calls: the reader sets back what it took.
+// Who quantizes. A launch before the tile (generic_ring_quantize.cuh), which also sets the parts.
+// Or, of eight int8 columns (ring_direct), the tile itself: each CTA the stages it multiplies, and
+// the call is one launch. The codes are the same bytes. Its parts are the arena's signals
+// (ArenaPage), which hold kMissing between calls: the reader sets back what it took.
 //
 // Launch order. The quantizer waits for the kernel that wrote x, then lets the tile start: the tile
 // copies its first weights before it waits for the kernel ahead of it. It lets the next kernel
 // start when its last unit is multiplied, which like every dependent waits for it before it reads
 // or writes.
 //
-// Standalone but for CUDA's headers: the launch (generic_ring.cu) and the lab harness instantiate
-// the same templates. `Args` is the call: the codec's a.codes, a.high, a.scales, a.k and a.row(r),
-// and a.tokens and a.store<Planes>(r, c, sums), which writes one lane's outputs
-// (generic_ring_launch.cuh CallArgs).
+// Standalone but for CUDA's headers: the launch (generic_ring_launch.cuh) and the lab harness
+// instantiate the same templates. `Args` is the call: the codec's a.codes, a.high, a.scales, a.k
+// and a.row(r), and a.tokens, a.x, a.ldx and a.store(r, lane, sums), which writes one lane's
+// outputs (generic_ring_launch.cuh CallArgs).
 
 #include "ops/generic/generic_ring_codecs.cuh"
+#include "ops/generic/generic_ring_quantize.cuh"
 #include "ops/generic/generic_ring_shape.h"
 
 #include <cuda_bf16.h>
@@ -55,159 +55,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail::generic::ring {
-
-// The call's scratch: the quantized activation (of a Direct tile none), `columns` int8 columns
-// (RingTile; a token's planes side by side), and the sums the CTAs leave one another.
-//   codes   [tokens x planes, K] int8. A column's 256 values of a superblock are 16 chunks of 16
-//           bytes, chunk 4j + c the eight values of the first block of pair j (the codec's kPair)
-//           that lane column c takes (its kOrder), then of its second: the two words of an int8
-//           MMA's B operand.
-//   scales  [K / 32, columns] FP32.
-//   sums    [K / 256, columns, 8] BF16, a block's scale times the sum of its codes, of a second
-//           plane what BF16 dropped of that; null for a codec without mins.
-//   parts   [ctas, rows / 16, columns / 8, 32] FP32 x 4: what a CTA leaves of the tile its share
-//           begins in.
-struct Activation {
-    std::uint8_t* codes = nullptr;
-    float* scales       = nullptr;
-    std::uint16_t* sums = nullptr;
-    float4* parts       = nullptr;
-};
-
-inline constexpr int kQuantizeThreads = 256;
-// The word of a part that has not come: a NaN, which a sum that is that very one is not left as.
-inline constexpr unsigned kMissing = 0xffffffffU;
-
-__device__ __forceinline__ void wait_for_producer() {
-#if __CUDA_ARCH__ >= 900
-    asm volatile("griddepcontrol.wait;\n" ::: "memory");
-#endif
-}
-
-__device__ __forceinline__ void release_dependents() {
-#if __CUDA_ARCH__ >= 900
-    asm volatile("griddepcontrol.launch_dependents;\n" :::);
-#endif
-}
-
-// 32 BF16 values of a token (their four 16-byte words) in `Planes` int8 columns, amax their largest
-// magnitude: of one plane the codes rint(x 127 / amax); of two the high and the low byte, both
-// signed, of rint(x 32639 / amax).
-template <int Planes>
-struct QuantizedBlock {
-    unsigned words[Planes][8]; // four codes each
-    float scales[Planes];
-    std::uint16_t sums[Planes]; // Activation::sums
-};
-
-template <int Planes>
-__device__ __forceinline__ QuantizedBlock<Planes> quantize_block(const uint4 (&x)[4]) {
-    constexpr float kSteps = Planes == 2 ? 32639.0F : 127.0F;
-    float v[32], amax = 0.0F;
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const unsigned u[4] = {x[i].x, x[i].y, x[i].z, x[i].w};
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            v[8 * i + 2 * j]     = __uint_as_float(u[j] << 16);
-            v[8 * i + 2 * j + 1] = __uint_as_float(u[j] & 0xffff0000U);
-        }
-    }
-#pragma unroll
-    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[i]));
-    const float inverse = amax > 0.0F ? kSteps / amax : 0.0F, scale = amax / kSteps;
-    // The code by adding 1.5 x 2^23, whose last place is one: it is the low bits of the sum's, and
-    // the high byte the next eight once half a low byte is added.
-    constexpr float kRound        = 12582912.0F;
-    constexpr unsigned kRoundBits = 0x4B400000U;
-    QuantizedBlock<Planes> out;
-    unsigned total = 0;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        unsigned q[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            q[j] = __float_as_uint(__fadd_rn(v[4 * i + j] * inverse, kRound));
-            total += q[j];
-        }
-        out.words[Planes - 1][i] =
-            __byte_perm(__byte_perm(q[0], q[1], 0x0040), __byte_perm(q[2], q[3], 0x0040), 0x5410);
-        if constexpr (Planes == 2) {
-            out.words[0][i] = __byte_perm(__byte_perm(q[0] + 128U, q[1] + 128U, 0x0051),
-                                          __byte_perm(q[2] + 128U, q[3] + 128U, 0x0051), 0x5410);
-        }
-    }
-    out.scales[0]          = Planes == 2 ? 256.0F * scale : scale;
-    out.scales[Planes - 1] = scale;
-    float left             = scale * static_cast<float>(static_cast<int>(total - 32U * kRoundBits));
-#pragma unroll
-    for (int plane = 0; plane < Planes; ++plane) {
-        const __nv_bfloat16 part = __float2bfloat16_rn(left);
-        left -= __bfloat162float(part);
-        out.sums[plane] = *reinterpret_cast<const std::uint16_t*>(&part);
-    }
-    return out;
-}
-
-// Where block b of a stage lies in a column's 16 chunks for a codec of that kPair: in chunks
-// `chunk` + c, a lane column c each, the first or the second eight bytes. And the two words lane
-// column c multiplies of it (the codec's kOrder).
-struct BlockPlace {
-    int chunk, second;
-};
-
-__device__ __forceinline__ BlockPlace place_of(int pair, int b) {
-    return pair == 1 ? BlockPlace{(b >> 1) * 4, b & 1}
-                     : BlockPlace{((b >> 2) * 2 + (b & 1)) * 4, (b >> 1) & 1};
-}
-
-__device__ __forceinline__ uint2 lane_words(const unsigned (&w)[8], int order, int c) {
-    return order == 1 ? make_uint2(w[2 * c], w[2 * c + 1]) : make_uint2(w[c], w[4 + c]);
-}
-
-// A thread quantizes one 32-value block of a token for a codec of that kPair and kOrder, and the
-// grid's threads set the `parts` words of out.parts to kMissing. A template so that the codecs'
-// translation units share one kernel.
-template <int Planes>
-__global__ __launch_bounds__(kQuantizeThreads) void ring_quantize_kernel(const __nv_bfloat16* x,
-                                                                         int ldx, int k, int tokens,
-                                                                         int columns, int pair,
-                                                                         int order, Activation out,
-                                                                         int parts) {
-    wait_for_producer();
-    release_dependents();
-    const int task = static_cast<int>(blockIdx.x) * kQuantizeThreads + threadIdx.x;
-    for (int i = task; i < parts; i += gridDim.x * kQuantizeThreads) {
-        const float missing = __uint_as_float(kMissing);
-        out.parts[i]        = make_float4(missing, missing, missing, missing);
-    }
-    const int blocks = k / 32;
-    if (task >= blocks * tokens) return;
-    const int token = task / blocks, b = task - token * blocks;
-    const auto* from  = reinterpret_cast<const uint4*>(x + static_cast<std::size_t>(token) * ldx +
-                                                       static_cast<std::size_t>(b) * 32);
-    const uint4 in[4] = {from[0], from[1], from[2], from[3]};
-    const QuantizedBlock<Planes> q = quantize_block<Planes>(in);
-    const int stage = b >> 3, block = b & 7;
-    const BlockPlace at = place_of(pair, block);
-#pragma unroll
-    for (int plane = 0; plane < Planes; ++plane) {
-        const int column = token * Planes + plane;
-        std::uint8_t* to = out.codes + static_cast<std::size_t>(column) * k + stage * 256 +
-                           at.chunk * 16 + at.second * 8;
-#pragma unroll
-        for (int c = 0; c < 4; ++c) {
-            *reinterpret_cast<uint2*>(to + 16 * c) = lane_words(q.words[plane], order, c);
-        }
-        out.scales[static_cast<std::size_t>(b) * columns + column] = q.scales[plane];
-        if (out.sums != nullptr) {
-            out.sums[(static_cast<std::size_t>(stage) * columns + column) * 8 + block] =
-                q.sums[plane];
-        }
-    }
-}
 
 // c = a b over 32 values of K, and over 16. Not volatile: the compiler schedules them.
 __device__ __forceinline__ void mma_s8_k32(int (&c)[4], const unsigned (&a)[4], unsigned b0,
@@ -234,67 +84,352 @@ __device__ __forceinline__ void mma_bf16_k16(float (&c)[4], const unsigned (&a)[
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-__device__ __forceinline__ bool is_missing(float v) { return __float_as_uint(v) == kMissing; }
-
 // Leaves four sums for another CTA at `p`, and reads what is there of them. Relaxed, not weak:
 // ptxas takes weak memory for unchanged within a kernel and drops the loop that waits for them, asm
 // volatile or not.
-__device__ __forceinline__ void leave_sums(float4* p, const float (&sum)[4]) {
-    const auto sent = [](float v) { return is_missing(v) ? __uint_as_float(0x7fffffffU) : v; };
-    asm volatile("st.relaxed.gpu.global.v4.f32 [%0], {%1,%2,%3,%4};\n" ::"l"(p), "f"(sent(sum[0])),
-                 "f"(sent(sum[1])), "f"(sent(sum[2])), "f"(sent(sum[3])));
+__device__ __forceinline__ void leave_words(uint4* p, uint4 words) {
+    const auto sent = [](unsigned v) { return v == kMissing ? kMissing - 1U : v; }; // a NaN's
+    asm volatile("st.relaxed.gpu.global.v4.u32 [%0], {%1,%2,%3,%4};\n" ::"l"(p), "r"(sent(words.x)),
+                 "r"(sent(words.y)), "r"(sent(words.z)), "r"(sent(words.w)));
 }
 
-__device__ __forceinline__ float4 load_sums(const float4* p) {
-    float4 v;
-    asm volatile("ld.relaxed.gpu.global.v4.f32 {%0,%1,%2,%3}, [%4];\n"
-                 : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
+__device__ __forceinline__ uint4 load_words(const uint4* p) {
+    uint4 v;
+    asm volatile("ld.relaxed.gpu.global.v4.u32 {%0,%1,%2,%3}, [%4];\n"
+                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
                  : "l"(p));
     return v;
 }
 
-__device__ __forceinline__ void add_sums(float (&sum)[4], float4 v) {
-    sum[0] += v.x;
-    sum[1] += v.y;
-    sum[2] += v.z;
-    sum[3] += v.w;
+__device__ __forceinline__ bool any_missing(uint4 v) {
+    return v.x == kMissing || v.y == kMissing || v.z == kMissing || v.w == kMissing;
 }
 
 template <class C>
 [[nodiscard]] constexpr RingCodec shared_of() {
-    return {C::kRow, C::kMin, C::kTable};
+    return {C::kRow, C::kMins, C::kTable};
 }
 
 // The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the codec's tables, a
 // weight stage a slot and half, an activation stage a slot and superblock of the unit, the second
-// half's sums.
-template <class C, int Columns, int Rows, int Superblocks>
+// half's sums, the tokens' units.
+template <class C, int Columns, int Rows, int Superblocks, int Planes>
 struct TileMemory {
     static constexpr RingCodec kCodec  = shared_of<C>();
+    static constexpr RingTile kTile    = {Columns, Rows, Superblocks, Planes};
     static constexpr int kHalfRows   = Rows * Superblocks / 2; // the weight rows a half multiplies
     static constexpr int kWeight     = kHalfRows * C::kRow;
-    static constexpr int kActivation = ring_activation_bytes(kCodec, Columns);
+    static constexpr int kActivation   = ring_activation_bytes(kCodec, kTile);
     static constexpr int kActivationAt = C::kTable + 4 * kWeight;
     static constexpr int kSumsAt       = kActivationAt + 2 * Superblocks * kActivation;
+    static constexpr int kUnitsAt      = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
     // Within an activation stage, past its codes.
-    static constexpr int kScalesAt    = Columns * 256;
-    static constexpr int kGroupSumsAt = kScalesAt + Columns * 32;
+    static constexpr int kScalesAt    = Columns * kRingStageK;
+    static constexpr int kGroupSumsAt = kScalesAt + Columns * ring_scale_bytes(Planes);
+    // The 16-byte copies of a stage's scales and of its group sums.
+    static constexpr int kScaleCopies = Columns * ring_scale_bytes(Planes) / 16;
+    static constexpr int kSumCopies   = Columns * ring_sum_bytes(kCodec, Planes) / 16;
 
     // A column's chunk of codes there: odd columns' swapped by four, two bank groups of the LDS.
     __device__ __forceinline__ static int chunk_at(int column, int chunk) {
-        return column * 256 + ((chunk ^ ((column & 1) << 2)) << 4);
+        return column * kRingStageK + ((chunk ^ ((column & 1) << 2)) << 4);
     }
 
     static_assert(kWeight % 128 == 0 && C::kTable % 128 == 0,
                   "the chunks' swizzle is an XOR of the address");
-    static_assert(kSumsAt + (Superblocks - 1) * 4 * Rows * Columns ==
-                  ring_shared_bytes(kCodec, {Columns, Rows, Superblocks}));
+    static_assert(kUnitsAt + (Planes == 2 ? 2 * Columns : 0) == ring_shared_bytes(kCodec, kTile));
 };
 
-// The block of a stage's activation a thread quantizes (Direct), block `thread` % 8 of token
-// `thread` / 8: loaded beside the stage's copies and quantized into shared memory after the
-// products of the unit before.
-template <class C, class M, int Columns, int Planes>
+// A stage of the half's in shared memory: its weight and its activation.
+struct Stage {
+    unsigned weight, activation;
+};
+
+// The int8 products of a stage, for the eight columns of each n: add(n, b, scales, d, e) gets the
+// lane's dot products of rows q (0, 1) and q + 8 (2, 3) at columns 8n + 2c (0, 2) and 8n + 2c + 1
+// over block b of the superblock, with the block's scales: d over all of its values, or d over the
+// first sixteen and e over the rest where the codec's groups are sixteen.
+template <class C, class M, class Add>
+__device__ __forceinline__ void multiply(const Stage& at, const Lane& l, typename C::St& state,
+                                         const Add& add) {
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        unsigned codes[2][4];
+        typename C::Scale scales[2][2][2];
+        C::pair(at.weight, M::kHalfRows, l, j, state, codes, scales);
+        const int block = C::kPair == 1 ? 2 * j : 4 * (j >> 1) + (j & 1);
+#pragma unroll
+        for (int n = 0; n < M::kTile.columns / 8; ++n) {
+            const uint4 b =
+                shared_load<uint4>(at.activation + M::chunk_at(n * 8 + l.q, j * 4 + l.c));
+            const unsigned v[2][2] = {{b.x, b.y}, {b.z, b.w}};
+#pragma unroll
+            for (int g = 0; g < 2; ++g) {
+                int d[4], e[4] = {};
+                if constexpr (C::kGroup == 32) {
+                    mma_s8_k32(d, codes[g], v[g][0], v[g][1]);
+                } else {
+                    mma_s8_k16(d, codes[g][0], codes[g][1], v[g][0]);
+                    mma_s8_k16(e, codes[g][2], codes[g][3], v[g][1]);
+                }
+                add(n, block + g * C::kPair, scales[g], d, e);
+            }
+        }
+    }
+}
+
+// A lane's sums of a tile, FP32: an int8 column a token.
+template <class C, class M>
+struct FloatSums {
+    static constexpr int kTiles  = M::kTile.columns / 8;
+    static constexpr int kTokens = 2 * kTiles; // of a lane
+
+    // As `multiply` has them.
+    float sum[kTiles][4] = {};
+    // Of eight mins a superblock, the min product's operands of the half's last even superblock.
+    unsigned mins[4] = {}, held[kTiles] = {};
+    bool odd = false;
+
+    // The unit of a group's codes in row i.
+    __device__ __forceinline__ static float unit_of(const typename C::St& state, int i,
+                                                    typename C::Scale scale) {
+        if constexpr (std::is_same_v<typename C::Scale, int>) {
+            return state.d[i] * static_cast<float>(scale);
+        } else {
+            return scale;
+        }
+    }
+
+    __device__ __forceinline__ void add_superblock(const Stage& at, const Lane& l,
+                                                   typename C::St& state) {
+        multiply<C, M>(
+            at, l, state,
+            [&](int n, int block, const typename C::Scale(&scales)[2][2], const int (&d)[4],
+                const int (&e)[4]) {
+                const float2 xs =
+                    shared_load<float2>(at.activation + M::kScalesAt +
+                                        4 * (block * M::kTile.columns + n * 8 + 2 * l.c));
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const float x = (i & 1) != 0 ? xs.y : xs.x;
+                    const float w = unit_of(state, i >> 1, scales[0][i >> 1]);
+                    if constexpr (C::kGroup == 32) {
+                        sum[n][i] = fmaf(w * x, static_cast<float>(d[i]), sum[n][i]);
+                    } else {
+                        const float w1 = unit_of(state, i >> 1, scales[1][i >> 1]);
+                        sum[n][i]      = fmaf(
+                            x, fmaf(w1, static_cast<float>(e[i]), w * static_cast<float>(d[i])),
+                            sum[n][i]);
+                    }
+                }
+            });
+        // An MMA takes sixteen groups: a superblock's, or two superblocks' eight.
+        if constexpr (C::kMins == 16) {
+            const unsigned own[4] = {C::min2(state, 0, l.c), C::min2(state, 1, l.c),
+                                     C::min2(state, 0, l.c + 4), C::min2(state, 1, l.c + 4)};
+#pragma unroll
+            for (int n = 0; n < kTiles; ++n) {
+                const unsigned b = group_sums_at(at, l, n);
+                mma_bf16_k16(sum[n], own, shared_load<unsigned>(b), shared_load<unsigned>(b + 16));
+            }
+        } else if constexpr (C::kMins == 8) {
+            const unsigned m0 = C::min2(state, 0, l.c), m1 = C::min2(state, 1, l.c);
+            if (!odd) {
+                mins[0] = m0;
+                mins[1] = m1;
+            } else {
+                mins[2] = m0;
+                mins[3] = m1;
+            }
+#pragma unroll
+            for (int n = 0; n < kTiles; ++n) {
+                const unsigned b = shared_load<unsigned>(group_sums_at(at, l, n));
+                if (odd) {
+                    mma_bf16_k16(sum[n], mins, held[n], b);
+                } else {
+                    held[n] = b;
+                }
+            }
+            odd = !odd;
+        }
+    }
+
+    __device__ __forceinline__ static unsigned group_sums_at(const Stage& at, const Lane& l,
+                                                             int n) {
+        return at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 2 * C::kMins + 4 * l.c;
+    }
+
+    // The mins of a half's superblock without a second, at a tile's end.
+    __device__ __forceinline__ void finish() {
+        if constexpr (C::kMins == 8) {
+            if (!odd) return;
+            mins[2] = mins[3] = 0;
+#pragma unroll
+            for (int n = 0; n < kTiles; ++n) mma_bf16_k16(sum[n], mins, held[n], 0U);
+            odd = false;
+        }
+    }
+
+    __device__ __forceinline__ void clear() {
+#pragma unroll
+        for (int n = 0; n < kTiles; ++n) sum[n][0] = sum[n][1] = sum[n][2] = sum[n][3] = 0.0F;
+    }
+
+    // The sums of n as words for another thread, and another's added to them.
+    __device__ __forceinline__ uint4 words(int n) const {
+        return make_uint4(__float_as_uint(sum[n][0]), __float_as_uint(sum[n][1]),
+                          __float_as_uint(sum[n][2]), __float_as_uint(sum[n][3]));
+    }
+
+    __device__ __forceinline__ void add_words(int n, uint4 w) {
+        sum[n][0] += __uint_as_float(w.x);
+        sum[n][1] += __uint_as_float(w.y);
+        sum[n][2] += __uint_as_float(w.z);
+        sum[n][3] += __uint_as_float(w.w);
+    }
+
+    // The lane's i-th token, and its output in row q + 8 half.
+    __device__ __forceinline__ static int token(const Lane& l, int i) {
+        return (i >> 1) * 8 + 2 * l.c + (i & 1);
+    }
+
+    __device__ __forceinline__ float value(const Lane&, int i, int half) const {
+        return sum[i >> 1][2 * half + (i & 1)];
+    }
+};
+
+// A lane's sums of a tile in fixed point: a token is two int8 columns, the bytes h and l of its
+// codes 256 h + l.
+//
+// A superblock's dot product c is one FP32 value: the integer sums of its products, a group's
+// scale in them, and one rounding of each step after them; where a group has a d of its own, FP32
+// adds the blocks in K order. Its part of the output, c times the activation's scale, goes into two
+// int32 words: whole units of the token (Activation::units, the power of two at its largest value)
+// and the rest in 2^-22 of one. The words hold the sums exactly, 128 superblocks of them, while a
+// superblock's weights are 8192 in the mean at most.
+//
+// Why two. One word would need the matrix's largest value to place its unit, and a large value in
+// the matrix or in a token would take the small outputs' bits: over 39 matrices of Qwen 27B and
+// Gemma 12B with activations of a run its part of the relative error is up to 2.4e-3, of the
+// two words 1.9e-5, under the 7e-5 of the 16-bit codes.
+template <class C, class M>
+struct ExactSums {
+    static constexpr int kTiles   = M::kTile.columns / 8;
+    static constexpr int kTokens  = kTiles;     // of a lane
+    static constexpr float kParts = 4194304.0F; // 2^22, of a unit
+
+    // Rows q (0, 1) and q + 8 (2, 3) at token 4n + c: units, and the rest.
+    int sum[kTiles][4] = {};
+
+    __device__ __forceinline__ void add_superblock(const Stage& at, const Lane& l,
+                                                   typename C::St& state) {
+        using Scale           = typename C::Scale;
+        constexpr bool kOneD  = std::is_same_v<Scale, int>; // St::d, the scales integers
+        int dot[kTiles][4]    = {};                         // of h (0, 2) and of l (1, 3)
+        float dots[kTiles][2] = {};                         // of 256 h + l, where not kOneD
+        multiply<C, M>(
+            at, l, state,
+            [&](int n, int, const Scale(&scales)[2][2], const int (&d)[4], const int (&e)[4]) {
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    if constexpr (!kOneD) {
+                        dots[n][i] =
+                            fmaf(scales[0][i], static_cast<float>(256 * d[2 * i] + d[2 * i + 1]),
+                                 dots[n][i]);
+                        continue;
+                    }
+#pragma unroll
+                    for (int byte = 2 * i; byte < 2 * i + 2; ++byte) {
+                        dot[n][byte] += scales[0][i] * d[byte];
+                        if constexpr (C::kGroup == 16) { dot[n][byte] += scales[1][i] * e[byte]; }
+                    }
+                }
+            });
+        // The mins and the activation's sums are integers, and so are their products. An MMA takes
+        // eight groups' sums in both parts, or one part of sixteen groups'.
+        unsigned mins[4] = {};
+        if constexpr (C::kMins != 0) {
+            constexpr int kNext = C::kMins == 16 ? 4 : 0;
+            mins[0]             = C::whole_min2(state, 0, l.c);
+            mins[1]             = C::whole_min2(state, 1, l.c);
+            mins[2]             = C::whole_min2(state, 0, l.c + kNext);
+            mins[3]             = C::whole_min2(state, 1, l.c + kNext);
+        }
+#pragma unroll
+        for (int n = 0; n < kTiles; ++n) {
+            const float scale =
+                shared_load<float>(at.activation + M::kScalesAt + 4 * (n * 4 + l.c));
+            float least[4] = {}; // the mins' products
+            const unsigned b =
+                at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 4 * C::kMins + 4 * l.c;
+#pragma unroll
+            for (int i = 0; i < C::kMins / 8; ++i) {
+                mma_bf16_k16(least, mins, shared_load<unsigned>(b + 32 * i),
+                             shared_load<unsigned>(b + 32 * i + 16));
+            }
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                float c = dots[n][i];
+                if constexpr (kOneD) {
+                    c = fmaf(static_cast<float>(dot[n][2 * i]), 256.0F,
+                             static_cast<float>(dot[n][2 * i + 1]));
+                }
+                if constexpr (C::kMins != 0) {
+                    c = fmaf(state.d[i], c,
+                             state.dmin[i] * fmaf(least[2 * i], 256.0F, least[2 * i + 1]));
+                } else if constexpr (kOneD) {
+                    c *= state.d[i];
+                }
+                const float units = fmaf(c, scale, kRound);
+                const float rest  = fmaf(c, scale, kRound - units);
+                sum[n][2 * i] += integer_of(units);
+                sum[n][2 * i + 1] += integer_of(fmaf(rest, kParts, kRound));
+            }
+        }
+    }
+
+    // The integer v holds past kRound.
+    __device__ __forceinline__ static int integer_of(float v) {
+        return static_cast<int>(__float_as_uint(v) - kRoundBits);
+    }
+
+    __device__ __forceinline__ void finish() {}
+
+    __device__ __forceinline__ void clear() {
+#pragma unroll
+        for (int n = 0; n < kTiles; ++n) sum[n][0] = sum[n][1] = sum[n][2] = sum[n][3] = 0;
+    }
+
+    // As words the sums are 2^31 higher: kMissing is one no sum comes near.
+    __device__ __forceinline__ uint4 words(int n) const {
+        const auto word = [](int v) { return static_cast<unsigned>(v) + 0x80000000U; };
+        return make_uint4(word(sum[n][0]), word(sum[n][1]), word(sum[n][2]), word(sum[n][3]));
+    }
+
+    __device__ __forceinline__ void add_words(int n, uint4 w) {
+        const auto add = [](int& v, unsigned word) {
+            v = static_cast<int>(static_cast<unsigned>(v) + word + 0x80000000U);
+        };
+        add(sum[n][0], w.x);
+        add(sum[n][1], w.y);
+        add(sum[n][2], w.z);
+        add(sum[n][3], w.w);
+    }
+
+    __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
+
+    __device__ __forceinline__ float value(const Lane& l, int i, int half) const {
+        const float unit = shared_load<float>(M::kUnitsAt + 4 * token(l, i));
+        return fmaf(static_cast<float>(sum[i][2 * half + 1]), 1.0F / kParts,
+                    static_cast<float>(sum[i][2 * half])) *
+               unit;
+    }
+};
+
+// The block of a stage's activation a thread quantizes where the tile does (ring_direct), block
+// `thread` % 8 of token `thread` / 8: loaded beside the stage's copies and quantized into shared
+// memory after the products of the unit before.
+template <class C, class M>
 struct OwnBlock {
     uint4 x[4];
     int stage = -1; // of x, in shared memory; none
@@ -312,44 +447,40 @@ struct OwnBlock {
 
     __device__ __forceinline__ void quantize(int thread) {
         if (stage < 0) return;
-        std::uint8_t* to               = ring_smem + stage;
-        const int block                = thread & 7;
-        const QuantizedBlock<Planes> q = quantize_block<Planes>(x);
-        const BlockPlace at            = place_of(C::kPair, block);
+        std::uint8_t* to = ring_smem + stage;
+        const int column = thread >> 3, block = thread & 7;
+        const QuantizedBlock q = quantize_block(x);
+        const BlockPlace at    = place_of(C::kPair, block);
 #pragma unroll
-        for (int plane = 0; plane < Planes; ++plane) {
-            const int column = (thread >> 3) * Planes + plane;
-#pragma unroll
-            for (int c = 0; c < 4; ++c) {
-                *reinterpret_cast<uint2*>(to + M::chunk_at(column, at.chunk + c) + at.second * 8) =
-                    lane_words(q.words[plane], C::kOrder, c);
-            }
-            *reinterpret_cast<float*>(to + M::kScalesAt + 4 * (block * Columns + column)) =
-                q.scales[plane];
-            if constexpr (C::kMin) {
-                *reinterpret_cast<std::uint16_t*>(to + M::kGroupSumsAt + 2 * (column * 8 + block)) =
-                    q.sums[plane];
-            }
+        for (int c = 0; c < 4; ++c) {
+            *reinterpret_cast<uint2*>(to + M::chunk_at(column, at.chunk + c) + at.second * 8) =
+                lane_words(q.words, C::kOrder, c);
         }
+        *reinterpret_cast<float*>(to + M::kScalesAt + 4 * (block * M::kTile.columns + column)) =
+            q.scale;
+        group_sums(q.halves, block, C::kMins, [&](int group, int sum) {
+            reinterpret_cast<std::uint16_t*>(to + M::kGroupSumsAt)[column * C::kMins + group] =
+                bf16_bits(q.scale * static_cast<float>(sum));
+        });
         stage = -1;
     }
 };
 
-// The tile RingTile{Columns, Rows, Superblocks, Planes} of codec C. A lane holds, for the eight
-// columns of each n, the sums of its half's rows 16 warp + q (0, 1) and that + 8 (2, 3) for columns
-// 8n + 2c (0, 2) and 8n + 2c + 1.
+// The tile RingTile{Columns, Rows, Superblocks, Planes} of codec C. A lane holds the sums of its
+// half's rows 16 warp + q and that + 8.
 //
-// A CTA waits at the end of its share, for the later CTAs its last tile goes on in. They leave
-// their sums before they wait themselves, and those that lie inside the tile wait for none, so at
-// most one CTA of a grid waits for one that has not started: two places on the device are enough
-// for the grid to end, whatever else runs. This counts on CTAs starting in the order of their
-// index, which CUDA does not promise, and on nothing past it; ring grids of other priorities
-// started meanwhile take a place more each. check_ring_cuts (test_generic_linear.cpp) runs every
-// cut with all SMs but two held by other kernels: a board that starts CTAs otherwise stops there.
+// A CTA waits at the end of its share, for the shares its last tile goes on in, and those are the
+// CTAs' of smaller index: CTA b takes share g - 1 - b. They started before it and leave their sums
+// before they wait themselves, so the grid ends whatever else holds the device, with a single place
+// on it (the other way around a CTA waits for one that may have no place yet: a kernel beside the
+// graph or a second ring on a parallel branch could stop both). This counts on CTAs starting in the
+// order of their index, which CUDA does not promise, and on nothing past it. check_ring_cuts
+// (test_generic_linear.cpp) runs every cut with all SMs but one held by other kernels.
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
 __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Activation x,
                                                                       RingGrid grid) {
-    using M                     = TileMemory<C, Columns, Rows, Superblocks>;
+    using M                     = TileMemory<C, Columns, Rows, Superblocks, Planes>;
+    using Sums                  = std::conditional_t<Planes == 1, FloatSums<C, M>, ExactSums<C, M>>;
     constexpr bool kPair        = Superblocks == 2;
     constexpr int kTiles        = Columns / 8;
     constexpr int kHalfThreads  = Rows * Superblocks;
@@ -359,16 +490,18 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     const Lane l = lane_of(thread - half * kHalfThreads);
     // The half's part of a unit: its superblock, or its first row.
     const int block_at = kPair ? half : 0, row_at = kPair ? 0 : half * M::kHalfRows;
-    const int cta = static_cast<int>(blockIdx.x), superblocks = a.k / kRingStageK;
-    // The first unit of CTA i's share.
+    const int mine        = static_cast<int>(gridDim.x - 1 - blockIdx.x); // the CTA's share
+    const int superblocks = a.k / kRingStageK;
+    // The first unit of share i.
     const auto share = [&](int i) {
         return static_cast<int>(static_cast<unsigned>(i) *
                                 static_cast<unsigned>(grid.tiles * grid.steps) / gridDim.x);
     };
-    const int first = share(cta), end = share(cta + 1);
-    const auto weight_stage = [&](int slot) { return C::kTable + (2 * slot + half) * M::kWeight; };
-    const auto activation_stage = [&](int slot) {
-        return M::kActivationAt + (Superblocks * slot + block_at) * M::kActivation;
+    const int first = share(mine), end = share(mine + 1);
+    const auto stage_of = [&](int slot) {
+        return Stage{static_cast<unsigned>(C::kTable + (2 * slot + half) * M::kWeight),
+                     static_cast<unsigned>(M::kActivationAt +
+                                           (Superblocks * slot + block_at) * M::kActivation)};
     };
 
     C::tables(thread, 2 * kHalfThreads);
@@ -377,43 +510,44 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     const auto load_weight = [&](int tile, int step, int slot) {
         const int s = Superblocks * step + block_at;
         if (s < superblocks) {
-            C::stage(copies, a, tile * Rows + row_at, s, weight_stage(slot), l.tid, M::kHalfRows);
+            C::stage(copies, a, tile * Rows + row_at, s, stage_of(slot).weight, l.tid,
+                     M::kHalfRows);
         }
     };
-    // 16-byte copies: a column's 16 chunks, then four columns' scales a copy, then a column's eight
-    // sums. The columns past the last token's repeat it.
-    static_assert(!Direct || kActivationBy == Columns / Planes * 8, "a thread a block of a stage");
-    OwnBlock<C, M, Columns, Planes> own;
+    // 16-byte copies: a column's 16 chunks, then the stage's scales, then its group sums. The
+    // columns past the last token's repeat it.
+    static_assert(!Direct || kActivationBy == Columns * 8, "a thread a block of a stage");
+    OwnBlock<C, M> own;
     const auto load_activation = [&](int step, int slot) {
         const int s = Superblocks * step + block_at;
         if (s >= superblocks) return;
-        const unsigned to = activation_stage(slot);
+        const unsigned to = stage_of(slot).activation;
         if constexpr (Direct) {
             own.load(a, s, to, thread % kActivationBy);
             return;
         }
-        const auto at     = static_cast<std::size_t>(s) * Columns;
-        for (int i = thread % kActivationBy; i < Columns * (C::kMin ? 19 : 18);
+        constexpr int kChunks = Columns * 16;
+        for (int i = thread % kActivationBy; i < kChunks + M::kScaleCopies + M::kSumCopies;
              i += kActivationBy) {
-            if (i < Columns * 16) {
+            if (i < kChunks) {
                 const int t = i >> 4, chunk = i & 15, last = a.tokens * Planes - 1;
                 copies.copy16_cached(to + M::chunk_at(t, chunk),
                                      x.codes + static_cast<std::size_t>(min(t, last)) * a.k +
-                                         s * 256 + chunk * 16);
-            } else if (i < Columns * 18) {
-                const int f = i - Columns * 16;
-                copies.copy16_cached(to + M::kScalesAt + f * 16, x.scales + at * 8 + f * 4);
-            } else {
-                const int t = i - Columns * 18;
-                copies.copy16_cached(to + M::kGroupSumsAt + t * 16, x.sums + (at + t) * 8);
+                                         s * kRingStageK + chunk * 16);
+                continue;
             }
+            const auto stage = static_cast<std::size_t>(s);
+            const int f = i - kChunks, g = f - M::kScaleCopies;
+            const void* from = x.scales + (stage * M::kScaleCopies + f) * 4;
+            if (g >= 0) from = x.sums + (stage * M::kSumCopies + g) * 8;
+            copies.copy16_cached(to + M::kScalesAt + f * 16, from);
         }
     };
 
-    float sum[kTiles][4]   = {};
+    Sums sums;
     const auto shared_sums = [&](int n) {
-        return reinterpret_cast<float4*>(ring_smem + M::kSumsAt +
-                                         ((l.warp * kTiles + n) * 32 + l.lane) * sizeof(float4));
+        return reinterpret_cast<uint4*>(ring_smem + M::kSumsAt) + (l.warp * kTiles + n) * 32 +
+               l.lane;
     };
     const auto parts_of = [&](int i, int n) {
         const int warp = row_at / 16 + l.warp;
@@ -427,41 +561,34 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
         if (!kPair || half == 0) {
             if constexpr (kPair) {
 #pragma unroll
-                for (int n = 0; n < kTiles; ++n) add_sums(sum[n], *shared_sums(n));
+                for (int n = 0; n < kTiles; ++n) sums.add_words(n, *shared_sums(n));
             }
             if (begin < first) {
 #pragma unroll
-                for (int n = 0; n < kTiles; ++n) leave_sums(parts_of(cta, n), sum[n]);
+                for (int n = 0; n < kTiles; ++n) leave_words(parts_of(mine, n), sums.words(n));
             } else {
-                for (int i = cta + 1;
+                for (int i = mine + 1;
                      i < static_cast<int>(gridDim.x) && share(i) < begin + grid.steps; ++i) {
                     // Every sum is asked for at once: one trip to L2 a try, not one a sum.
-                    float4 left[kTiles];
+                    uint4 left[kTiles];
                     bool missing;
                     do {
                         missing = false;
 #pragma unroll
-                        for (int n = 0; n < kTiles; ++n) left[n] = load_sums(parts_of(i, n));
+                        for (int n = 0; n < kTiles; ++n) left[n] = load_words(parts_of(i, n));
 #pragma unroll
-                        for (int n = 0; n < kTiles; ++n) {
-                            missing |= is_missing(left[n].x) || is_missing(left[n].y) ||
-                                       is_missing(left[n].z) || is_missing(left[n].w);
-                        }
+                        for (int n = 0; n < kTiles; ++n) missing |= any_missing(left[n]);
                     } while (missing);
 #pragma unroll
                     for (int n = 0; n < kTiles; ++n) {
-                        add_sums(sum[n], left[n]);
-                        if constexpr (Direct) {
-                            const float missing = __uint_as_float(kMissing);
-                            *parts_of(i, n)     = make_float4(missing, missing, missing, missing);
-                        }
+                        sums.add_words(n, left[n]);
+                        if constexpr (Direct) *parts_of(i, n) = missing_words();
                     }
                 }
-                a.template store<Planes>(tile * Rows + row_at + l.warp * 16 + l.q, l.c, sum);
+                a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums);
             }
         }
-#pragma unroll
-        for (int n = 0; n < kTiles; ++n) sum[n][0] = sum[n][1] = sum[n][2] = sum[n][3] = 0.0F;
+        sums.clear();
     };
 
     int tile = first / grid.steps, step = first - tile * grid.steps;
@@ -469,14 +596,16 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     load_weight(tile, step, 0);
     wait_for_producer();
     load_activation(step, 0);
+    if constexpr (Planes == 2) {
+        // Four tokens' units a copy, there from the first wait on.
+        if (thread < Columns / 8) {
+            copies.copy16_cached(M::kUnitsAt + thread * 16, x.units + thread * 4);
+        }
+    }
     copies.commit();
     if constexpr (Direct) own.quantize(thread % kActivationBy);
 
     int closing = -1; // the tile to close
-    // The min product's operands of the half's last even superblock: an MMA takes two stages'
-    // groups.
-    unsigned mins[4] = {}, held[kTiles] = {};
-    bool odd = false;
     for (int unit = first;; ++unit) {
         const int slot       = (unit - first) & 1;
         const bool tile_ends = step == grid.steps - 1;
@@ -503,98 +632,17 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
 
         const int s = Superblocks * step + block_at;
         if (s < superblocks) {
-            const unsigned weight = weight_stage(slot), act = activation_stage(slot);
+            const Stage at = stage_of(slot);
             typename C::St state;
-            C::begin(a, tile * Rows + row_at, s, weight, M::kHalfRows, l, state);
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                unsigned codes[2][4];
-                float scales[2][2][2];
-                C::pair(weight, M::kHalfRows, l, j, state, codes, scales);
-                const int block = C::kPair == 1 ? 2 * j : 4 * (j >> 1) + (j & 1);
-#pragma unroll
-                for (int n = 0; n < kTiles; ++n) {
-                    const int t = n * 8 + l.q;
-                    const uint4 b          = shared_load<uint4>(act + M::chunk_at(t, j * 4 + l.c));
-                    const unsigned v[2][2] = {{b.x, b.y}, {b.z, b.w}};
-#pragma unroll
-                    for (int g = 0; g < 2; ++g) {
-                        const float2 xs = shared_load<float2>(
-                            act + M::kScalesAt +
-                            4 * ((block + g * C::kPair) * Columns + n * 8 + 2 * l.c));
-                        int d[4];
-                        if constexpr (C::kGroup == 32) {
-                            mma_s8_k32(d, codes[g], v[g][0], v[g][1]);
-#pragma unroll
-                            for (int i = 0; i < 4; ++i) {
-                                sum[n][i] =
-                                    fmaf(scales[g][0][i >> 1] * ((i & 1) != 0 ? xs.y : xs.x),
-                                         static_cast<float>(d[i]), sum[n][i]);
-                            }
-                        } else {
-                            int e[4];
-                            mma_s8_k16(d, codes[g][0], codes[g][1], v[g][0]);
-                            mma_s8_k16(e, codes[g][2], codes[g][3], v[g][1]);
-#pragma unroll
-                            for (int i = 0; i < 4; ++i) {
-                                sum[n][i] =
-                                    fmaf((i & 1) != 0 ? xs.y : xs.x,
-                                         fmaf(scales[g][1][i >> 1], static_cast<float>(e[i]),
-                                              scales[g][0][i >> 1] * static_cast<float>(d[i])),
-                                         sum[n][i]);
-                            }
-                        }
-                    }
-                }
-            }
-            if constexpr (C::kMin && Planes == 2) {
-                // A stage a product: the mins of its eight groups and what BF16 dropped of them,
-                // on the same group sums.
-                const unsigned both[4] = {C::min2(state, 0, l.c), C::min2(state, 1, l.c),
-                                          C::min2_rest(state, 0, l.c), C::min2_rest(state, 1, l.c)};
-#pragma unroll
-                for (int n = 0; n < kTiles; ++n) {
-                    const unsigned b =
-                        shared_load<unsigned>(act + M::kGroupSumsAt + (n * 8 + l.q) * 16 + 4 * l.c);
-                    mma_bf16_k16(sum[n], both, b, b);
-                }
-            } else if constexpr (C::kMin) {
-                const unsigned m0 = C::min2(state, 0, l.c), m1 = C::min2(state, 1, l.c);
-                if (!odd) {
-                    mins[0] = m0;
-                    mins[1] = m1;
-                } else {
-                    mins[2] = m0;
-                    mins[3] = m1;
-                }
-#pragma unroll
-                for (int n = 0; n < kTiles; ++n) {
-                    const unsigned b =
-                        shared_load<unsigned>(act + M::kGroupSumsAt + (n * 8 + l.q) * 16 + 4 * l.c);
-                    if (odd) {
-                        mma_bf16_k16(sum[n], mins, held[n], b);
-                    } else {
-                        held[n] = b;
-                    }
-                }
-                odd = !odd;
-            }
+            C::begin(a, tile * Rows + row_at, s, at.weight, M::kHalfRows, l, state);
+            sums.add_superblock(at, l, state);
         }
         if constexpr (Direct) own.quantize(thread % kActivationBy);
         if (closes) {
-            if constexpr (C::kMin) {
-                if (odd) { // the half's superblocks of the tile were odd
-                    mins[2] = mins[3] = 0;
-#pragma unroll
-                    for (int n = 0; n < kTiles; ++n) mma_bf16_k16(sum[n], mins, held[n], 0U);
-                    odd = false;
-                }
-            }
+            sums.finish();
             if (kPair && half == 1) {
 #pragma unroll
-                for (int n = 0; n < kTiles; ++n) {
-                    *shared_sums(n) = make_float4(sum[n][0], sum[n][1], sum[n][2], sum[n][3]);
-                }
+                for (int n = 0; n < kTiles; ++n) *shared_sums(n) = sums.words(n);
             }
             closing = tile;
         }

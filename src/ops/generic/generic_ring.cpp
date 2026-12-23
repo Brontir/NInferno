@@ -30,7 +30,11 @@ bool ring_on_device() {
 bool on_16_bytes(const void* p) { return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0; }
 
 // A unit of the tile is a pair of superblocks: a K of one alone would leave half of every CTA idle.
-bool ring_k(std::int32_t k) { return (k % kRingStageK) == 0 && k >= 2 * kRingStageK; }
+// A 16-bit activation has a widest K besides.
+bool ring_k(int schedule, std::int32_t k) {
+    return (k % kRingStageK) == 0 && k >= 2 * kRingStageK &&
+           (schedule != kRingExact || k <= kRingExactMostK);
+}
 
 RingCodec shared_of(WeightCodec codec) {
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
@@ -60,7 +64,7 @@ ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
     if (!on_16_bytes(w.qdata) || !on_16_bytes(w.qhigh) || !on_16_bytes(w.scales)) {
         return ScheduleRefusal::Alignment;
     }
-    return ring_k(w.k) ? ScheduleRefusal::None : ScheduleRefusal::Extent;
+    return ring_k(index, w.k) ? ScheduleRefusal::None : ScheduleRefusal::Extent;
 }
 
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
@@ -75,13 +79,15 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
 }
 
 RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
-    const auto columns = static_cast<std::size_t>(launch.tile.columns);
-    const auto blocks  = static_cast<std::size_t>(k / 32) * columns;
-    return {.codes  = blocks * 32,
-            .scales = blocks * sizeof(float),
-            .sums   = launch.codec.mins ? blocks * sizeof(std::uint16_t) : 0,
+    const RingTile& tile = launch.tile;
+    const auto columns   = static_cast<std::size_t>(tile.columns);
+    const auto stages    = static_cast<std::size_t>(k / kRingStageK) * columns; // of a column
+    return {.codes  = stages * kRingStageK,
+            .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
+            .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec, tile.planes)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
-                     static_cast<std::size_t>(launch.tile.rows) * sizeof(float)};
+                     static_cast<std::size_t>(tile.rows) * sizeof(float),
+            .units = tile.planes == 2 ? columns / 2 * sizeof(float) : 0};
 }
 
 std::size_t ring_signal_bytes() {
@@ -89,14 +95,10 @@ std::size_t ring_signal_bytes() {
     const DeviceClass& board = device_class();
     std::size_t most         = 0;
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
-        for (const int planes : {1, 2}) {
-            RingLaunch full{.codec = shared_of(c.codec),
-                            .tile  = ring_pair_tile(kRingDirectTokens * planes, planes)};
-            if (!ring_direct(full.tile)) continue;
-            full.grid.ctas = ring_most_ctas(full.codec, full.tile, board.sms,
-                                            static_cast<int>(board.smem_per_sm));
-            most           = std::max(most, ring_planes(full, 0).parts);
-        }
+        RingLaunch full{.codec = shared_of(c.codec), .tile = ring_pair_tile(kRingDirectColumns, 1)};
+        full.grid.ctas =
+            ring_most_ctas(full.codec, full.tile, board.sms, static_cast<int>(board.smem_per_sm));
+        most = std::max(most, ring_planes(full, 0).parts);
     }
     return most;
 }
@@ -107,7 +109,7 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
                                                  std::min(tokens, ring_pass_tokens(schedule))),
                                      k);
     WorkspaceLayoutBuilder layout;
-    for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
+    for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts, p.units}) {
         (void)layout.alloc_bytes(bytes, 256);
     }
     return layout.peak_bytes(1);
@@ -120,7 +122,7 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
             return ring_refusal(schedule, *weight, p.policy) == ScheduleRefusal::None;
         }
         return ring_supports(p.qtype) && (schedule == kRingExact || allows_a8(p.policy)) &&
-               ring_k(p.k) && ring_on_device();
+               ring_k(schedule, p.k) && ring_on_device();
     };
     std::size_t most = 0;
     for (int schedule = 0; schedule < ring_schedule_count(); ++schedule) {

@@ -225,7 +225,7 @@ std::string route_name(Route route) {
         return "fp8b.128x128";
     case Family::RingMma:
         return route.schedule == kRingSplit   ? "ring.rows"
-               : route.schedule == kRingExact ? "ring.x2"
+               : route.schedule == kRingExact ? "ring.exact"
                                               : "ring";
     }
     return "unknown";
@@ -271,7 +271,7 @@ std::optional<Route> parse_route(std::string_view name) {
     if (name == "fp8b.128x128") return Route{Family::Fp8BlockMma, 0};
     if (name == "ring") return Route{Family::RingMma, kRingA8};
     if (name == "ring.rows") return Route{Family::RingMma, kRingSplit};
-    if (name == "ring.x2") return Route{Family::RingMma, kRingExact};
+    if (name == "ring.exact") return Route{Family::RingMma, kRingExact};
     for (int i = 0; i < rmma_schedule_count(); ++i) {
         const Route r{Family::RegisterMma, static_cast<std::uint8_t>(i)};
         if (route_name(r) == name) return r;

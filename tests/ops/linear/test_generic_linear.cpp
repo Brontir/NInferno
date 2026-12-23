@@ -1464,11 +1464,12 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
 // CTAs the board holds (ring_grid), so a substituted class of a few SMs of one CTA each moves the
 // cuts: tiles left whole, cut once, and cut into CTAs of one unit. Each cut launches the CTAs it
 // says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
-// and in two output segments, and rounds to the whole tiles' outputs or a neighbour of theirs: a
-// cut only groups one sum otherwise. With other kernels on every SM but two the CTAs run a few at a
-// time, so the end of a tile waits for one that has not started: the grid still ends, on the same
-// bytes (without such a wait a reader finds the sums there already, and the loop around its look at
-// them can be missing unseen). A tile that quantizes its activation itself, in an arena with the
+// and in two output segments, and the whole tiles' outputs: to the bit of 16-bit activations, whose
+// superblocks add up as integers, a neighbour of theirs of int8, where a cut groups the FP32 sum
+// otherwise. With other kernels on every SM but one the CTAs run one after another, or as many at a
+// time as that SM holds, and the grid still ends, on the same bytes: a CTA waits for ones that
+// started before it alone. (Waiting for the next one, the tiles of which an SM holds one stop
+// there.) A tile that quantizes its activation itself, in an arena with the
 // signals for it, gives the bytes of the one that does not, takes no workspace and leaves the
 // signals as it found them.
 int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
@@ -1539,7 +1540,7 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         bool ended                    = true;
         {
             std::optional<SmHold> others;
-            if (crowded) others.emplace(2);
+            if (crowded) others.emplace(1);
             generic::run_route(ring, call, own != nullptr ? own : &workspace, nullptr);
             if (crowded) ended = SmHold::ends(nullptr, std::chrono::seconds(5));
         }
@@ -1585,7 +1586,7 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         }
         if (const auto crowded = run({out_rows}, true); crowded != got) {
             std::cerr << label << (crowded.empty() ? ": stops" : ": gives other bytes")
-                      << " while other kernels hold every SM but two\n";
+                      << " while other kernels hold every SM but one\n";
             ++failures;
         }
         if (signalled &&
@@ -1602,11 +1603,12 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             const float a = bf16_to_f32(whole[i]), b = bf16_to_f32(got[i]);
             const float bound =
                 std::ldexp(std::max(std::fabs(a), std::fabs(b)), -7) + std::ldexp(largest, -16);
-            off += !(std::fabs(a - b) <= bound);
+            off += ring.schedule == generic::kRingExact ? got[i] != whole[i]
+                                                        : !(std::fabs(a - b) <= bound);
         }
         if (off > 0) {
             std::cerr << label << ": " << off << " of " << got.size()
-                      << " outputs are no neighbours of the whole tiles'\n";
+                      << " outputs are not the whole tiles'\n";
             ++failures;
         }
     }

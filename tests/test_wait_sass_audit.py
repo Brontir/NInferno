@@ -63,7 +63,7 @@ class WaitAuditTest(unittest.TestCase):
         root = path.parents[1] / "src"
         waits = wait_sass_audit.read_waits(path)
         self.assertTrue(any(w.kernel.search("ring::ring_kernel<Q>") and w.each for w in waits))
-        self.assertEqual([w.source for w in waits if not (root / w.source).is_file()], [])
+        self.assertEqual([w.source for w in waits if not any(root.glob(w.source))], [])
 
 
 if __name__ == "__main__":

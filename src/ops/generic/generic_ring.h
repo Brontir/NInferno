@@ -42,10 +42,10 @@ struct RingLaunch {
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
-// allocates them, each 256-aligned; no group sums for a codec without mins. A tile that quantizes
-// its activation itself takes none, its parts being the arena's signals.
+// allocates them, each 256-aligned; no group sums for a codec without mins, no units for int8. A
+// tile that quantizes its activation itself takes none, its parts being the arena's signals.
 struct RingPlanes {
-    std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
+    std::size_t codes = 0, scales = 0, sums = 0, parts = 0, units = 0;
 };
 
 [[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k);

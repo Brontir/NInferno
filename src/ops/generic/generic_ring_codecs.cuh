@@ -13,8 +13,10 @@
 //   kGroup    values that share a scale (32, or 16: two MMAs of 16 values instead of one of 32);
 //   kPair     which two 32-value blocks lie in the same code bytes and are decoded together:
 //             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
-//   kMin      whether a group has a min: its product with the activation's group sums is a second,
-//             BF16 matrix product (min2, and min2_rest, what BF16 drops of it);
+//   kMins     the groups of a superblock with a min, 8 of 32 values or 16 of 16; none, 0. Their
+//             product with the activation's group sums is a second, BF16 matrix product: min2(x,
+//             i, c) has the mins of groups 2c and 2c + 1 in row i times the superblock's -dmin,
+//             whole_min2 the integers alone;
 //   kOrder    which values of a 32-value block a lane multiplies, in the two words of its operands:
 //             0, values 4c .. 4c + 3 and 16 + 4c .. 19 + 4c (the K-quants' nibbles); 1, values 8c
 //             .. 8c + 7 (a grid index is eight values). The quantizer lays the activation out
@@ -22,8 +24,12 @@
 //   kTable    bytes of the codec's tables, a multiple of 128 at the start of the CTA's shared
 //             memory, and tables(tid, threads), a thread's part of filling them (NoTable: none);
 //   stage     the copies one thread of the half issues for a stage, through `copies`;
+//   Scale     the type of a group's scale: int, the integer that times the superblock's d
+//             (St::d) is the unit of the group's codes; float, that unit, where a group has a d of
+//             its own;
 //   St, begin the lane's scales and what else it keeps for a stage;
-//   pair      blocks pair j of the lane's two rows as int8 MMA operands, with their scales.
+//   pair      blocks pair j of the lane's two rows as int8 MMA operands, and the scales of block
+//             g's group e in row i, scales[g][e][i].
 //
 // Every load of shared memory is a plain dereference and every MMA an asm without volatile, so the
 // compiler schedules them over each other; a local array is never indexed by a variable (it would
@@ -169,6 +175,7 @@ __device__ __forceinline__ uint4 load_chunks(unsigned plane, const Lane& l, int 
 
 // A codec whose codes are the values themselves.
 struct NoTable {
+    using Scale                 = int;
     static constexpr int kOrder = 0, kTable = 0;
 
     __device__ __forceinline__ static void tables(int /*tid*/, int /*threads*/) {}
@@ -179,7 +186,7 @@ struct NoTable {
 template <int Bits>
 struct Q45K : NoTable {
     static constexpr int kGroup = 32, kPair = 1;
-    static constexpr bool kMin = true;
+    static constexpr int kMins = 8;
     static constexpr int kHigh = Bits == 5 ? 32 : 0;
     static constexpr int kRow  = 16 + kHigh + 128;
 
@@ -220,32 +227,26 @@ struct Q45K : NoTable {
         if constexpr (Bits == 5) x.high = load_chunks<2>(at + rows * 128, l, 0);
     }
 
-    __device__ __forceinline__ static float scale(const St& x, int i, int block) {
-        return x.d[i] * static_cast<float>(byte_of(x.scale[i][block >> 2], block & 3));
-    }
-
-    // The negated mins of groups 2c and 2c + 1 of the lane's row i, an FP16 times six bits: exact
-    // in FP32.
+    // The mins of groups 2c and 2c + 1 of the lane's row i, six bits each, in two BF16: times
+    // -dmin, and as they are.
     __device__ __forceinline__ static float2 mins_of(const St& x, int i, int c) {
         const unsigned w = ((c & 2) != 0 ? x.min[i][1] : x.min[i][0]) >> (16 * (c & 1));
-        return {x.dmin[i] * static_cast<float>(w & 255U),
-                x.dmin[i] * static_cast<float>((w >> 8) & 255U)};
+        return {static_cast<float>(w & 255U), static_cast<float>((w >> 8) & 255U)};
     }
 
     __device__ __forceinline__ static unsigned min2(const St& x, int i, int c) {
         const float2 m = mins_of(x, i, c);
-        return bf16_pair(m.x, m.y);
+        return bf16_pair(x.dmin[i] * m.x, x.dmin[i] * m.y);
     }
 
-    __device__ __forceinline__ static unsigned min2_rest(const St& x, int i, int c) {
-        const float2 m  = mins_of(x, i, c);
-        const auto rest = [](float v) { return v - __bfloat162float(__float2bfloat16_rn(v)); };
-        return bf16_pair(rest(m.x), rest(m.y));
+    __device__ __forceinline__ static unsigned whole_min2(const St& x, int i, int c) {
+        const float2 m = mins_of(x, i, c);
+        return __byte_perm(__float_as_uint(m.x), __float_as_uint(m.y), 0x7632);
     }
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
-                                                float (&scales)[2][2][2]) {
+                                                Scale (&scales)[2][2][2]) {
         const uint4 low       = load_chunks<8>(at, l, 2 * j);
         const unsigned v[4]   = {low.x, low.y, low.z, low.w};
         const unsigned bit[4] = {x.high.x, x.high.y, x.high.z, x.high.w};
@@ -260,8 +261,8 @@ struct Q45K : NoTable {
         }
 #pragma unroll
         for (int g = 0; g < 2; ++g) {
-            scales[g][0][0] = scale(x, 0, 2 * j + g);
-            scales[g][0][1] = scale(x, 1, 2 * j + g);
+            scales[g][0][0] = byte_of(x.scale[0][j >> 1], 2 * (j & 1) + g);
+            scales[g][0][1] = byte_of(x.scale[1][j >> 1], 2 * (j & 1) + g);
         }
     }
 };
@@ -270,7 +271,7 @@ struct Q45K : NoTable {
 // (high), an FP16 d (scales, two bytes a block: copied by the aligned word that holds it).
 struct Q6K : NoTable {
     static constexpr int kGroup = 16, kPair = 2;
-    static constexpr bool kMin = false;
+    static constexpr int kMins = 0;
     static constexpr int kRow  = 128 + 64 + 16 + 4;
 
     struct St {
@@ -316,14 +317,13 @@ struct Q6K : NoTable {
         return v + (v & 0x20202020U) * 6U;
     }
 
-    __device__ __forceinline__ static float scale(const St& x, int i, int group) {
+    __device__ __forceinline__ static int scale(const St& x, int i, int group) {
         const unsigned w[4] = {x.scale[i].x, x.scale[i].y, x.scale[i].z, x.scale[i].w};
-        return x.d[i] *
-               static_cast<float>(static_cast<int>(w[group >> 2] << (24 - 8 * (group & 3))) >> 24);
+        return static_cast<int>(w[group >> 2] << (24 - 8 * (group & 3))) >> 24;
     }
 
     __device__ __forceinline__ static void pair(unsigned at, int rows, const Lane& l, int j, St& x,
-                                                unsigned (&codes)[2][4], float (&scales)[2][2][2]) {
+                                                unsigned (&codes)[2][4], Scale (&scales)[2][2][2]) {
         const int half = j >> 1, u = j & 1;
         if (u == 0) x.high = load_chunks<4>(at + rows * 128, l, 2 * half);
         const uint4 low       = load_chunks<8>(at, l, 2 * j);
@@ -378,7 +378,7 @@ __device__ __forceinline__ float block_d_of(const uint4& d, int j, int g) {
 // its eight scales (high), its FP16 d and the scales' two high bits (scales).
 struct Iq4Xs : NoTable {
     static constexpr int kGroup = 32, kPair = 1;
-    static constexpr bool kMin = false;
+    static constexpr int kMins = 0;
     static constexpr int kRow  = 128 + 8;
 
     struct St {
@@ -413,7 +413,7 @@ struct Iq4Xs : NoTable {
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
-                                                float (&scales)[2][2][2]) {
+                                                Scale (&scales)[2][2][2]) {
         nibble_codes(load_chunks<8>(at, l, 2 * j), codes);
 #pragma unroll
         for (int g = 0; g < 2; ++g) {
@@ -422,7 +422,7 @@ struct Iq4Xs : NoTable {
                 const int b     = 2 * j + g;
                 const int scale = static_cast<int>(((x.low[i] >> (4 * b)) & 15U) |
                                                    (((x.d_high[i] >> (16 + 2 * b)) & 3U) << 4));
-                scales[g][0][i] = x.d[i] * static_cast<float>(scale - 32);
+                scales[g][0][i] = scale - 32;
             }
         }
     }
@@ -433,8 +433,9 @@ struct Iq4Xs : NoTable {
 // of one of them, which an ldmatrix hands the lanes as the MMA takes them. There is nothing to
 // decode.
 struct Q8 : NoTable {
+    using Scale                 = float;
     static constexpr int kGroup = 32, kPair = 1;
-    static constexpr bool kMin = false;
+    static constexpr int kMins = 0;
     static constexpr int kRow  = 256 + 16;
 
     // Rows q (0) and q + 8 (1): the d of the row's eight blocks.
@@ -463,7 +464,7 @@ struct Q8 : NoTable {
 
     // Blocks 2j and 2j + 1: chunks 4 (j % 2) .. + 3 of plane j / 2.
     __device__ __forceinline__ static void pair(unsigned at, int rows, const Lane& l, int j, St& x,
-                                                unsigned (&codes)[2][4], float (&scales)[2][2][2]) {
+                                                unsigned (&codes)[2][4], Scale (&scales)[2][2][2]) {
         const unsigned plane = at + (j >> 1) * rows * 128;
         const uint4 first    = load_chunks<8>(plane, l, 4 * (j & 1));
         const uint4 second   = load_chunks<8>(plane, l, 4 * (j & 1) + 2);
@@ -487,8 +488,9 @@ struct Q8 : NoTable {
 // nibble of byte j, value 16 + j the high one, so a superblock's 128 bytes lie as IQ4_XS's) and an
 // FP16 d (scales, two bytes a block: a chunk a superblock).
 struct Iq4Nl : NoTable {
+    using Scale                 = float;
     static constexpr int kGroup = 32, kPair = 1;
-    static constexpr bool kMin = false;
+    static constexpr int kMins = 0;
     static constexpr int kRow  = 128 + 16;
 
     // Rows q (0) and q + 8 (1): the d of the row's eight blocks.
@@ -516,7 +518,7 @@ struct Iq4Nl : NoTable {
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
-                                                float (&scales)[2][2][2]) {
+                                                Scale (&scales)[2][2][2]) {
         nibble_codes(load_chunks<8>(at, l, 2 * j), codes);
 #pragma unroll
         for (int g = 0; g < 2; ++g) {
@@ -533,7 +535,7 @@ struct Iq4Nl : NoTable {
 // half, kept over its two pairs.
 struct Q3K : NoTable {
     static constexpr int kGroup = 16, kPair = 2;
-    static constexpr bool kMin = false;
+    static constexpr int kMins = 0;
     static constexpr int kRow  = 64 + 32 + 16;
 
     // The qs words of the half in work and the hmask words, turned; rows q (0) and q + 8 (1): the
@@ -597,7 +599,7 @@ struct Q3K : NoTable {
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
-                                                float (&scales)[2][2][2]) {
+                                                Scale (&scales)[2][2][2]) {
         const int half = j >> 1, u = j & 1;
         if (u == 0) x.low = load_chunks<4>(at, l, 2 * half);
         const unsigned v[4]   = {x.low.x, x.low.y, x.low.z, x.low.w};
@@ -615,9 +617,7 @@ struct Q3K : NoTable {
                 const unsigned w = half != 0 ? x.scale[i][2 + g] : x.scale[i][g];
 #pragma unroll
                 for (int e = 0; e < 2; ++e) {
-                    scales[g][e][i] =
-                        x.d[i] *
-                        static_cast<float>(static_cast<int>(w << (24 - 8 * (2 * u + e))) >> 24);
+                    scales[g][e][i] = static_cast<int>(w << (24 - 8 * (2 * u + e))) >> 24;
                 }
             }
         }
@@ -648,8 +648,9 @@ __device__ __forceinline__ unsigned odd_with_signs(unsigned magnitudes, unsigned
 // d (2 ls + 1) / 4 times its magnitude with its sign. The tables: the grid, then ksigns (the
 // eighth sign makes the count of minus signs even).
 struct Iq3Xxs {
+    using Scale                 = int;
     static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
-    static constexpr bool kMin    = false;
+    static constexpr int kMins    = 0;
     static constexpr int kRow     = 64 + 32 + 4;
     static constexpr int kSignsAt = 4 * 256, kTable = kSignsAt + 128;
 
@@ -701,7 +702,7 @@ struct Iq3Xxs {
     // bits 7c .. 7c + 6.
     __device__ __forceinline__ static void pair(unsigned /*at*/, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
-                                                float (&scales)[2][2][2]) {
+                                                Scale (&scales)[2][2][2]) {
 #pragma unroll
         for (int g = 0; g < 2; ++g) {
 #pragma unroll
@@ -714,7 +715,7 @@ struct Iq3Xxs {
                 codes[g][i] = with_signs(shared_load<unsigned>((index << 2) & 0x3fcU), signs);
                 codes[g][2 + i] =
                     with_signs(shared_load<unsigned>((index >> 6) & 0x3fcU), signs >> 4);
-                scales[g][0][i] = fmaf(static_cast<float>(word >> 28), x.d[i] + x.d[i], x.d[i]);
+                scales[g][0][i] = static_cast<int>((word >> 27) | 1U);
             }
         }
     }
@@ -731,8 +732,9 @@ struct Iq3Xxs {
 // on 256 bytes, weight_view.cpp). A row's seven chunks lie in a row, 28 words apart: the eight
 // rows of a warp's loads fall in eight bank groups without a swizzle.
 struct Iq3S {
+    using Scale                 = int;
     static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
-    static constexpr bool kMin  = false;
+    static constexpr int kMins  = 0;
     static constexpr int kRow   = 7 * 16 + 8;
     static constexpr int kTable = 4 * 512;
 
@@ -792,7 +794,7 @@ struct Iq3S {
     // and 2c + 1 of ninth byte b, and sign byte 4b + c.
     __device__ __forceinline__ static void pair(unsigned /*at*/, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
-                                                float (&scales)[2][2][2]) {
+                                                Scale (&scales)[2][2][2]) {
 #pragma unroll
         for (int g = 0; g < 2; ++g) {
 #pragma unroll
@@ -807,8 +809,7 @@ struct Iq3S {
                 codes[g][2 + i] = odd_with_signs(
                     shared_load<unsigned>(((index >> 6) & 0x3fcU) | ((ninth << 9) & 0x400U)),
                     signs >> 4);
-                scales[g][0][i] =
-                    fmaf(static_cast<float>((x.ls[i] >> (4 * b)) & 15U), x.d[i] + x.d[i], x.d[i]);
+                scales[g][0][i] = static_cast<int>(2U * ((x.ls[i] >> (4 * b)) & 15U) + 1U);
             }
         }
     }

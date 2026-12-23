@@ -206,8 +206,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
      "call reads the weight once per 64 columns, the prefill tiles' ground",
      ""},
-    {"kRingDirectTokens", Basis::Measured, "generic_ring_shape.h",
-     "inline constexpr int kRingDirectTokens = 8;", 8,
+    {"kRingDirectColumns", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingDirectColumns = 8;", 8,
      "ga106:28sm, ga102:82sm, ad104:60sm, "
      "gb202:170sm",
      "RTX 3060, RTX 3090, RTX 4070, RTX 5090",

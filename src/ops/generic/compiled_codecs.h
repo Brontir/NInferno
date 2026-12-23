@@ -206,15 +206,15 @@
 // generic_ring_codecs.cuh's. ROW_BYTES, MINS and TABLE_BYTES are what the codec keeps in shared
 // memory (RingCodec): the host counts the launch's CTAs from it.
 #define NINFERNO_RING_CODECS(X)                                                                    \
-    X(GgmlQ4K, ring::Q45K<4>, 144, true, 0)                                                        \
-    X(GgmlQ5K, ring::Q45K<5>, 176, true, 0)                                                        \
-    X(GgmlQ6K, ring::Q6K, 212, false, 0)                                                           \
-    X(GgmlIq4Xs, ring::Iq4Xs, 136, false, 0)                                                       \
-    X(GgmlIq3Xxs, ring::Iq3Xxs, 100, false, 1152)                                                  \
-    X(GgmlIq3S, ring::Iq3S, 120, false, 2048)                                                      \
-    X(Q8, ring::Q8, 272, false, 0)                                                                 \
-    X(GgmlIq4Nl, ring::Iq4Nl, 144, false, 0)                                                       \
-    X(GgmlQ3K, ring::Q3K, 112, false, 0)
+    X(GgmlQ4K, ring::Q45K<4>, 144, 8, 0)                                                           \
+    X(GgmlQ5K, ring::Q45K<5>, 176, 8, 0)                                                           \
+    X(GgmlQ6K, ring::Q6K, 212, 0, 0)                                                               \
+    X(GgmlIq4Xs, ring::Iq4Xs, 136, 0, 0)                                                           \
+    X(GgmlIq3Xxs, ring::Iq3Xxs, 100, 0, 1152)                                                      \
+    X(GgmlIq3S, ring::Iq3S, 120, 0, 2048)                                                          \
+    X(Q8, ring::Q8, 272, 0, 0)                                                                     \
+    X(GgmlIq4Nl, ring::Iq4Nl, 144, 0, 0)                                                           \
+    X(GgmlQ3K, ring::Q3K, 112, 0, 0)
 
 namespace ninferno::ops::detail::generic {
 
@@ -239,7 +239,7 @@ struct R8CompiledCodec {
 struct RingCompiledCodec {
     WeightCodec codec;
     int row_bytes;
-    bool mins;
+    int mins;
     int table_bytes;
 };
 

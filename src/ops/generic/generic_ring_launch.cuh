@@ -53,41 +53,32 @@ struct CallArgs : GemmArgs {
         }
     }
 
-    // A lane's outputs: sum[n] holds grid rows r (0, 1) and r + 8 (2, 3) at the tile's columns
-    // 8n + 2c and the one after it, two tokens or the planes of one.
+    // A lane's outputs of grid rows r and r + 8: FloatSums or ExactSums (generic_ring.cuh).
     //
     // A call of one output segment without an epilogue flag has a path of its own: a CTA has
     // nothing else to issue at its last tile's end, so a small call sees every instruction here
     // (RTX 5090, Q4_K 3840x4096 at 8 tokens: 9.44 us by the general path, 9.18 by this).
-    template <int Planes, int NT>
-    __device__ __forceinline__ void store(int r, int c, const float (&sum)[NT][4]) const {
+    template <class Sums>
+    __device__ __forceinline__ void store(int r, const Lane& lane, const Sums& sums) const {
         if (segments == 1 && relu2 == 0 && gelu_gate == 0) {
-            store_rows<true, Planes>(r, c, sum);
+            store_rows<true>(r, lane, sums);
         } else {
-            store_rows<false, Planes>(r, c, sum);
+            store_rows<false>(r, lane, sums);
         }
     }
 
-    template <bool Plain, int Planes, int NT>
-    __device__ __forceinline__ void store_rows(int r, int c, const float (&sum)[NT][4]) const {
-        // The lane's i-th token of row r + 8 half.
-        const auto value = [&](int i, int half) {
-            if constexpr (Planes == 2) {
-                return sum[i][2 * half] + sum[i][2 * half + 1];
-            } else {
-                return sum[i >> 1][2 * half + (i & 1)];
-            }
-        };
+    template <bool Plain, class Sums>
+    __device__ __forceinline__ void store_rows(int r, const Lane& lane, const Sums& sums) const {
 #pragma unroll
         for (int half = 0; half < (Gated ? 1 : 2); ++half) {
             const int l = Gated ? (r >> 4) * 8 + (r & 7) : r + 8 * half;
             if (l >= rows) return;
 #pragma unroll
-            for (int i = 0; i < 2 * NT / Planes; ++i) {
-                const int token = Planes == 2 ? 4 * i + c : (i >> 1) * 8 + 2 * c + (i & 1);
+            for (int i = 0; i < Sums::kTokens; ++i) {
+                const int token = Sums::token(lane, i);
                 if (token >= tokens) break;
                 // The up factor of a gated row, else unused.
-                store_value<Plain>(l, token, value(i, half), value(i, 1));
+                store_value<Plain>(l, token, sums.value(lane, i, half), sums.value(lane, i, 1));
             }
         }
     }
@@ -115,6 +106,11 @@ struct CallArgs : GemmArgs {
 };
 
 } // namespace ring
+
+// The quantizer of the launch, into `x` (generic_ring.cu, one copy for the codecs' files).
+void launch_ring_quantizer(const GemmArgs& args, const RingLaunch& launch,
+                           const ring::ActivationLayout& layout, const ring::Activation& x,
+                           cudaStream_t stream);
 
 namespace {
 
@@ -169,9 +165,7 @@ void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, co
 }
 
 // One pass of the call: the tile alone where it quantizes its activation itself (a kernel describe
-// takes it so), else the quantizer into the workspace, then the tile. The quantizer has as many
-// threads as blocks to quantize, and enough that the parts it also sets take each four stores at
-// most.
+// takes it so), else the quantizer into the workspace, then the tile.
 template <class C, bool Gated>
 void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
@@ -183,7 +177,7 @@ void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceA
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
     if (ring_direct(l.tile) && p.parts <= workspace->page().signal_bytes) {
-        const ring::Activation own{.parts = static_cast<float4*>(workspace->page().signals)};
+        const ring::Activation own{.parts = static_cast<uint4*>(workspace->page().signals)};
         launch_kernel<C>(a, own, l, stream, eights);
         return;
     }
@@ -192,19 +186,12 @@ void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceA
         return bytes > 0 ? workspace->alloc_bytes(bytes, 256).data : nullptr;
     };
     ring::Activation x;
-    x.codes           = static_cast<std::uint8_t*>(allocate(p.codes));
-    x.scales          = static_cast<float*>(allocate(p.scales));
-    x.sums            = static_cast<std::uint16_t*>(allocate(p.sums));
-    x.parts           = static_cast<float4*>(allocate(p.parts));
-    const int parts   = static_cast<int>(p.parts / sizeof(float4));
-    const int threads = std::max(a.k / 32 * a.tokens, (parts + 3) / 4);
-    const dim3 blocks(
-        static_cast<unsigned>((threads + ring::kQuantizeThreads - 1) / ring::kQuantizeThreads));
-    const auto quantize =
-        l.tile.planes == 2 ? ring::ring_quantize_kernel<2> : ring::ring_quantize_kernel<1>;
-    CUDA_CHECK(pdl::launch_dependent({blocks, dim3(ring::kQuantizeThreads), 0, stream}, quantize,
-                                     static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens,
-                                     l.tile.columns, C::kPair, C::kOrder, x, parts));
+    x.codes  = static_cast<std::uint8_t*>(allocate(p.codes));
+    x.scales = static_cast<float*>(allocate(p.scales));
+    x.sums   = static_cast<std::uint16_t*>(allocate(p.sums));
+    x.parts  = static_cast<uint4*>(allocate(p.parts));
+    x.units  = static_cast<float*>(allocate(p.units));
+    launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x, stream);
     launch_kernel<C>(a, x, l, stream, eights);
 }
 
