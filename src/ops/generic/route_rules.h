@@ -186,12 +186,16 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "tokens; Muse Q4_K_M -7..14 %, 4080 SUPER ISTA -12 % at 8; 5080 IQ3_S even; below the band it "
      "loses to R8 (5090 C1 -11 %); the band ends where the W4A8 tiles' 17 tokens begin",
      ""},
-    {"kRingMinTokens", Basis::Structural, "generic_ring.h",
-     "inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;", 5, "see kMmqMinTokens",
-     "see kMmqMinTokens",
-     "defined from the matrix kernel's lower edge: past the four tokens the one-warp-a-row kernels "
-     "verify. An edge of the candidate list (candidate_speed_width), not a choice: the tile was "
-     "timed from six tokens on",
+    {"kRingMinTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingMinTokens = 2;", 2, "gb202:170sm, gb203:70sm",
+     "RTX 5090, RTX 5070 Ti",
+     "26 matrix shapes of Gemma 4 12B Q4_K_M and Qwen3.8 27B UD-Q4_K_S at 2 to 4 tokens against "
+     "the "
+     "selector's route, the mean on the RTX 5090 and the 5070 Ti: Q4_K 3 and 4 % ahead (at most "
+     "14), Q3_K 7 and 2 ahead, IQ4_XS 2 behind and level, Q5_K 5 behind and 3 ahead, IQ3_S 6 "
+     "behind "
+     "on both, Q6_K of 2048 rows 4 to 23 behind. An edge of the candidate list "
+     "(candidate_speed_width), not a choice: a duel decides there. One token is not timed",
      ""},
     {"kRingContestedTokens", Basis::Measured, "generic_ring.h",
      "inline constexpr std::int32_t kRingContestedTokens = 8;", 8,
