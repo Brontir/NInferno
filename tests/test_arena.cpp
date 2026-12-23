@@ -288,6 +288,12 @@ int main() {
         ninferno::DeviceArena view(owner.alloc_bytes(1024));
         failures += expect_ptr(view.page().signals, signals, "a carved view shares the signals");
         failures += expect_size(view.page().signal_bytes, 1024, "and knows how many they are");
+        ninferno::DeviceArena beside(owner.alloc_bytes(1024).beside());
+        failures += expect_ptr(beside.page().signals, nullptr,
+                               "an arena of another stream's grids has no signals");
+        failures += expect_size(beside.page().signal_bytes, 0, "and asks for none");
+        failures +=
+            expect_ptr(beside.page().tickets, owner.page().tickets, "but the owner's tickets");
         ninferno::DeviceArena moved(std::move(owner));
         failures += expect_ptr(moved.page().signals, signals, "a move carries the signals");
         failures += expect_size(owner.page().signal_bytes, 0, "the moved-from arena has none");

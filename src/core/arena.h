@@ -41,7 +41,8 @@ struct ArenaPage {
     // holds anything else, and its reader sets it back. One region serves every grid. A CTA
     // touches it only past its wait for the kernel before it (griddepcontrol.wait), and by then
     // the grid that used it last has ended, its words set back; without programmatic dependences
-    // the grids run one after another.
+    // the grids run one after another. So they serve one stream: an arena for grids that run
+    // beside the owner's has none (DeviceSpan::beside).
     void* signals            = nullptr;
     std::size_t signal_bytes = 0;
 };
@@ -52,6 +53,15 @@ struct DeviceSpan {
     // The page of the arena the span was carved from (empty: none): an arena over the span
     // inherits it (DeviceArena(DeviceSpan)).
     ArenaPage page{};
+
+    // The span for an arena of another stream's grids, which run beside those of the arena it was
+    // carved from: without the page's signals.
+    [[nodiscard]] DeviceSpan beside() const noexcept {
+        DeviceSpan span        = *this;
+        span.page.signals      = nullptr;
+        span.page.signal_bytes = 0;
+        return span;
+    }
 };
 
 // Owning device allocation for long-lived buffers. DeviceArena remains the

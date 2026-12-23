@@ -765,7 +765,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         pf_logits = work.alloc(DType::BF16, {c.moe.experts, t});
         pf_ids    = static_cast<int*>(
             work.alloc_bytes(static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int)).data);
-        pf_work.emplace(work.alloc_bytes(nemochonk_prefetch_scratch_bytes(model, t)));
+        pf_work.emplace(work.alloc_bytes(nemochonk_prefetch_scratch_bytes(model, t)).beside());
     }
     std::int32_t issued     = 0;  // prefetches issued (buffer issued % 2)
     std::int32_t prefetched = -1; // the layer whose prefetch the next routed half joins
@@ -838,10 +838,11 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                      &layer.shortcut->norm, &routed_in);
                 // The routed half needs only routed_in: on the side stream beside the mixer, on
                 // its own arena (the mixer's scopes reuse `work` while it runs). The arenas share
-                // the ticket page, whose users are MoE and Qwen4 ops: the mixer has none.
+                // the page's tickets, whose users are MoE and Qwen4 ops: the mixer has none. Its
+                // signals, which any linear may take, are the mixer's.
                 if (overlap) {
                     DeviceArena side_work(
-                        work.alloc_bytes(shortcut_routed_bytes(c, *layer.shortcut, t)));
+                        work.alloc_bytes(shortcut_routed_bytes(c, *layer.shortcut, t)).beside());
                     side->fork.record(s);
                     side->fork.wait(side->stream.get());
                     if (prefetched == i) side->pjoin.wait(side->stream.get());
