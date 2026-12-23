@@ -48,9 +48,9 @@ std::optional<std::string> ring_route(const CardRates& card,
 
 } // namespace
 
-void register_analyzer_linear_price() {
-    set_linear_price([](const CardRates& card, std::string_view format, std::int64_t n,
-                        std::int64_t k, std::int32_t tokens) -> double {
+void register_analyzer_linear_price(bool ring) {
+    set_linear_price([ring](const CardRates& card, std::string_view format, std::int64_t n,
+                            std::int64_t k, std::int32_t tokens) -> double {
         namespace ra        = ops::route_analyzer;
         const auto q        = qtype_of(format);
         constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
@@ -63,8 +63,8 @@ void register_analyzer_linear_price() {
         try {
             const ops::detail::generic::Problem problem{*q, ops::LinearPolicy::AllowA8, call.n,
                                                         call.k, call.epilogue};
-            if (const auto ring = ring_route(card, problem, tokens)) {
-                if (const auto ns = ra::price_ns(*board, call, *ring)) { return *ns; }
+            if (const auto tile = ring ? ring_route(card, problem, tokens) : std::nullopt) {
+                if (const auto ns = ra::price_ns(*board, call, *tile)) { return *ns; }
             }
             const auto ranked = ra::rank(*board, call);
             return ranked.empty() ? 0.0 : ranked.front().ns;

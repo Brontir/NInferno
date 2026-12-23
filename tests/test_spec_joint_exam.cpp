@@ -445,14 +445,18 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
 } // namespace
 
 int main() {
-    // The joint verify past 8 rows as a start prices it (#1526).
-    sp::register_analyzer_linear_price();
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tests/fixtures/spec_load/joint_exam.json");
     const nlohmann::json exam = nlohmann::json::parse(in);
     const auto& registry      = sp::Registry::builtin();
     int r1_cells = 0, joint_cells = 0, pick_cells = 0, table_cells = 0;
+    // The joint verify past 8 rows as a start of the row's build prices it (#1526): by the ring
+    // tile where the build ran it (the row's `ring`), else by the ranked routes.
+    const auto price_as_built = [](const nlohmann::json& row) {
+        sp::register_analyzer_linear_price(row.value("ring", false));
+    };
     for (const auto& row : exam.at("rows")) {
+        price_as_built(row);
         const std::string host  = row.at("host");
         const auto& model       = row.at("model");
         const std::string quant = model.at("quant");
@@ -672,6 +676,7 @@ int main() {
     // is judged against the forced configurations alone.
     int load_cells = 0;
     for (const auto& row : exam.at("load_rows")) {
+        price_as_built(row);
         const std::string host = row.at("host");
         const auto& model      = row.at("model");
         const std::string name = host + " " + model.at("repo").get<std::string>() + " " +

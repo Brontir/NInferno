@@ -349,7 +349,7 @@ void set_linear_price(LinearPriceNs price);
 // kVerifyColumnRows, the same facts the round's price reads. Null where no price is registered,
 // the board or the linears are unknown, or a linear has no price at 1 or kPricedVerifyRows
 // columns; a wider T one has none at is left 0 (not covered: the tiles' price there). Cached by
-// board and linears.
+// board and linears until another price is registered.
 [[nodiscard]] std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                                   const CardRates& card);
 

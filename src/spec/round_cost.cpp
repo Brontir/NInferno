@@ -381,9 +381,24 @@ LinearPriceNs& linear_price() {
     return price;
 }
 
+// The curves already built by the registered price, by board and linears.
+struct VerifyCurves {
+    std::mutex mutex;
+    std::map<std::string, std::shared_ptr<const VerifyLinears>> by_key;
+};
+
+VerifyCurves& verify_curves() {
+    static VerifyCurves curves;
+    return curves;
+}
+
 } // namespace
 
-void set_linear_price(LinearPriceNs price) { linear_price() = std::move(price); }
+void set_linear_price(LinearPriceNs price) {
+    linear_price() = std::move(price);
+    const std::lock_guard<std::mutex> lock(verify_curves().mutex);
+    verify_curves().by_key.clear();
+}
 
 std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                     const CardRates& card) {
@@ -395,7 +410,7 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     std::vector<const LinearGroup*> dense;
     std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
                       ":" + std::to_string(card.clock_hz) + ":" +
-                      std::to_string(card.dram_bytes_per_s);
+                      std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes);
     for (const LinearGroup& g : target.linears) {
         if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
         dense.push_back(&g);
@@ -403,11 +418,12 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                std::to_string(g.count);
     }
     if (dense.empty()) { return nullptr; }
-    static std::mutex mutex;
-    static std::map<std::string, std::shared_ptr<const VerifyLinears>> cache;
+    VerifyCurves& curves = verify_curves();
     {
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (const auto it = cache.find(key); it != cache.end()) { return it->second; }
+        const std::lock_guard<std::mutex> lock(curves.mutex);
+        if (const auto it = curves.by_key.find(key); it != curves.by_key.end()) {
+            return it->second;
+        }
     }
     auto out              = std::make_shared<VerifyLinears>();
     out->dram_bytes_per_s = card.dram_bytes_per_s;
@@ -426,8 +442,8 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     }
     std::shared_ptr<const VerifyLinears> done;
     if (out->seconds[0] > 0 && out->seconds[kPricedVerifyRows - 1] > 0) { done = std::move(out); }
-    const std::lock_guard<std::mutex> lock(mutex);
-    cache.emplace(key, done);
+    const std::lock_guard<std::mutex> lock(curves.mutex);
+    curves.by_key.emplace(key, done);
     return done;
 }
 
