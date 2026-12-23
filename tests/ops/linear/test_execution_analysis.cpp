@@ -1,5 +1,6 @@
 // Compare with the launch resolver across board, width, epilogue, policy and memory changes.
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/route_pins.h"
 #include "ops/generic/execution_analysis.h"
 
 #include <array>
@@ -89,6 +90,9 @@ void compare() {
 }
 
 void finite_w4a8() {
+    // The evidence walk's W4A8 launch of this call is the subject: where the build ranks the
+    // board (the relative policy on its own architecture) another route may take it.
+    const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
     const auto d = board(0x2782);
     for (auto mode : {a::LaunchMode::Graph, a::LaunchMode::Stream}) {
         const a::Settings settings{.launch = mode};

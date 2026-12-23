@@ -233,11 +233,11 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
     {"Ask: route policy at the builders", Basis::Structural, "route_authorities.cpp",
      "ops::route_policy()};", 0, kUnknown, kUnknown,
      "resolve_ask and ask_below_profiles read the precedence over evidence from "
-     "ops::route_policy() (--route-policy: evidence, the release's since #614 F2, which demotes "
-     "borrowed and transferred route-table answers below the ranker, or legacy), so the tuner's "
-     "ranker and "
-     "the A16 heuristic's walks run under the policy of the selection they stand beside: a "
-     "contract of where the value comes from, an A/B setting with no timing of its own",
+     "ops::route_policy() (--route-policy: relative, the release's, which ranks the calls its fit "
+     "holds ahead of the walk; evidence, the walk alone, which demotes borrowed and transferred "
+     "route-table answers below the ranker; or legacy), so the tuner's ranker and the A16 "
+     "heuristic's walks run under the policy of the selection they stand beside: a contract of "
+     "where the value comes from, with no timing of its own",
      "", 2},
     {"mmq_verify_rule: lanes handed over", Basis::Structural, "route_authorities.cpp",
      "mmq_verify_rule(weight, problem.policy, problem.n, ask.tokens, ask.lanes)", 0, kUnknown,

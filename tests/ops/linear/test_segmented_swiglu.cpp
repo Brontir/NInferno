@@ -134,7 +134,15 @@ Result check(const Pair& p, std::int32_t rows, std::int32_t k, std::int32_t t, b
     r.paired = t <= generic::kGgmlVecMaxTokens   ? takes(gate) && takes(up)
                : t <= generic::kGgmlMmqMaxTokens ? takes_mmq(gate) && takes_mmq(up)
                                                  : takes_prefill(gate) && takes_prefill(up);
-    if (r.paired && t <= generic::kGgmlVecMaxTokens &&
+    // The slice's own launch (project()'s shared activation) follows the selection of a Store
+    // call of the half, which the release's ranking may give another kernel than the pair's
+    // (the pair keeps the evidence walk, select_gated_pair_route): the workspace accounting is
+    // checked where that launch is the vector kernel's.
+    const generic::Problem half{gate.qtype, policy, rows, k, generic::Epilogue::Store};
+    const bool launch_vec =
+        generic::select_route(half, gate, t, ops::prefill_routes_active()).family ==
+        generic::Family::GgmlVec;
+    if (r.paired && launch_vec && t <= generic::kGgmlVecMaxTokens &&
         (!generic::ggml_vec_takes_tuned(tx, gate, policy, 0, rows, workspace.capacity(), nullptr) ||
          generic::ggml_vec_takes_tuned(tx, gate, policy, 0, rows, 0, nullptr))) {
         std::cerr << label << ": shared vector admission did not account for launch workspace\n";

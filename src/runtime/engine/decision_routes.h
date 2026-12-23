@@ -59,12 +59,13 @@ inline constexpr int kDecisionRouteSeveralLanes    = 4;          // "several lan
 [[nodiscard]] DecisionSection routes_of(const DeviceClass& device,
                                         std::span<const ops::detail::generic::SeenProblem> problems,
                                         std::int32_t prefill_chunk, bool invariant,
-                                        RoutePolicy policy = RoutePolicy::Evidence);
+                                        RoutePolicy policy);
 
 // The route_evidence lines of `problems`, as routes_of's with the evidence of each answer.
-[[nodiscard]] DecisionSection route_evidence_of(
-    const DeviceClass& device, std::span<const ops::detail::generic::SeenProblem> problems,
-    std::int32_t prefill_chunk, bool invariant, RoutePolicy policy = RoutePolicy::Evidence);
+[[nodiscard]] DecisionSection
+route_evidence_of(const DeviceClass& device,
+                  std::span<const ops::detail::generic::SeenProblem> problems,
+                  std::int32_t prefill_chunk, bool invariant, RoutePolicy policy);
 
 // The route policy a manifest's options section records (maintainer.route_policy). A section
 // without the key (a manifest from before F1) or a value that is no policy is

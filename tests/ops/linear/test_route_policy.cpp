@@ -1,7 +1,7 @@
 // The route policy (#614 F1, --route-policy; ops/generic/route_authorities.h): the precedence the
-// selector applies over evidence. Under legacy, the release's, the first authority that answers
-// decides; under evidence a Borrowed or Transferred answer of the auto list (a route-table entry
-// measured on another board) yields to the ranker.
+// selector applies over evidence. Under legacy the first authority that answers decides; under
+// evidence a Borrowed or Transferred answer of the auto list (a route-table entry measured on
+// another board) yields to the ranker.
 //
 // Asked on the nine boards of the A5 regret sweep (tools/bench/data/route_regret/, the boards by
 // the PCI id of the lab's card, their gpu_facts.json row substituted as the selector goldens
@@ -752,8 +752,9 @@ void write_moves(const std::string& path, const std::map<std::string, Json>& wri
 }
 
 void check_policy_words() {
-    if (ops::route_policy() != RoutePolicy::Evidence)
-        fail("the default route policy (evidence, #614 F2)");
+    if (ops::route_policy() != RoutePolicy::Relative)
+        fail("the default route policy (relative: the ranking, and the evidence walk where it "
+             "abstains)");
     for (const Kind k : {Kind::Pin, Kind::Measured, Kind::Ranker, Kind::Carried, Kind::Transferred,
                          Kind::Borrowed}) {
         const bool demoted = k == Kind::Borrowed || k == Kind::Transferred;

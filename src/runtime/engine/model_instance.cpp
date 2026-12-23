@@ -669,7 +669,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     "--route-policy shortlist: the table was prepared for the model with source "
                     "identity " +
                     bound + ". This artifact has " + served +
-                    ". Prepare a table for this model or serve with --route-policy evidence");
+                    ". Prepare a table for this model or serve without --route-policy");
             }
         }
     }
@@ -1811,8 +1811,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         pins.any()) {
         summary.route_pins = ops::check_route_pin_coverage(pins);
     }
-    // --route-policy legacy (#614: evidence is the release's, F2) is a test setting: printed with
-    // the pins.
+    // A --route-policy other than the release's is a test setting, printed with the pins; the
+    // release's own says only what a maintainer must act on.
     if (coverage) {
         summary.route_pins.emplace_back(
             "--route-policy shortlist: " + std::to_string(coverage->applied()) + " of " +
@@ -1821,17 +1821,25 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             "Table bound to " +
             ops::detail::generic::shortlist_binding());
     } else if (options.maintainer.route_policy == RoutePolicy::Relative) {
+        // The release's selection says nothing while it ranks from races of this build's
+        // kernels. It names the two states a maintainer must act on.
         const auto status = ops::detail::generic::relative_fit_status();
-        if (status == "active") {
-            summary.route_pins.emplace_back(
-                "--route-policy relative: rank covered decode and verify kernels by relative cost");
-        } else {
+        if (status == "stale") {
             const auto shapes = ops::detail::generic::seen_problems().size();
             summary.route_pins.emplace_back(
-                "--route-policy relative: model " + std::string(status) + ", inactive (0 of " +
-                std::to_string(shapes) + " observed projection shapes ranked), using evidence");
+                "relative kernel ranking: the stored fit reads other inputs than this build's, "
+                "inactive (0 of " +
+                std::to_string(shapes) +
+                " observed projection shapes ranked), using the evidence walk: refit");
+        } else if (status == "active" && !ops::detail::generic::relative_fit_raced()) {
+            summary.route_pins.emplace_back(
+                "relative kernel ranking: from races of earlier kernels (a refit is due)");
         }
-    } else if (options.maintainer.route_policy != RoutePolicy::Evidence) {
+    } else if (options.maintainer.route_policy == RoutePolicy::Evidence) {
+        summary.route_pins.emplace_back(
+            "--route-policy evidence is deprecated: the release ranks decode and verify kernels "
+            "(relative) and walks the evidence only where the ranking abstains");
+    } else {
         summary.route_pins.push_back(
             std::string("--route-policy ") + route_policy_name(options.maintainer.route_policy) +
             ": route-table entries measured on another board (borrowed, transferred) keep their "
