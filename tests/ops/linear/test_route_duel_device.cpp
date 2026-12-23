@@ -162,8 +162,8 @@ void check_own(cudaStream_t stream) {
     calls  = recorded();
     report = hold_duels(calls, kEnough, stream);
     check(calls.size() == 1 && static_cast<bool>(calls[0].own) != moved && report.known == 1 &&
-              report.held == 0,
-          "and the next start launches it there and times nothing");
+              report.known_changed == moved && report.held == 0,
+          "and the next start launches it there, says so and times nothing");
     set_route_duel(TuneMode::Off, {}, "");
 }
 

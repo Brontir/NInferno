@@ -51,10 +51,14 @@ struct Group {
 
     [[nodiscard]] DuelCall key() const { return {call->problem, width, own()}; }
 
-    // Whether `result` moves the call off the kernel it takes without a duel.
+    // Whether `result` moves the call off the kernel it takes without a duel: the shape's own where
+    // the duel timed it, for the start after a route has won records the call without that kernel.
     [[nodiscard]] bool moved_by(const DuelResult& result) const {
-        return own() ? result.route.has_value()
-                     : !menu.routes.empty() && result.route != menu.routes[0];
+        const bool over_own = own() || std::ranges::any_of(result.times_us, [](const auto& t) {
+                                  return t.first == kOwnKernel;
+                              });
+        return over_own ? result.route.has_value()
+                        : !menu.routes.empty() && result.route != menu.routes[0];
     }
 };
 
