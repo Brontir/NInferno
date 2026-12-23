@@ -68,7 +68,7 @@ namespace detail {
                                                      std::int32_t batch = 1);
 
 // Runs the call, as many batch rows a launch as the workspace holds; false, and nothing run, where
-// it does not hold one.
+// it does not hold one or the keys are too few for two kernels.
 [[nodiscard]] bool gemma4_narrow_launch(const Gemma4AttentionLaunch& launch, std::int32_t batch,
                                         std::int32_t visible_keys, WorkspaceArena& workspace,
                                         cudaStream_t stream);

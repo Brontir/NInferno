@@ -17,6 +17,13 @@ namespace {
 // The kernels wait on one another's memory and stage with cp.async: sm_80 on.
 constexpr bool kBuilt = NINFERNO_HAS_CP_ASYNC != 0;
 
+// Up to so many keys a call of one batch row stays with the prefill kernel where the second kernel
+// here starts only after the first: the one is through them before the other begins. Of several
+// batch rows that kernel takes one after another. us a layer of Gemma 4 12B at 40 / 72 / 120 / 200
+// keys of BF16 rows, one token, the prefill kernel and the pair: RTX 4070 Ti 4.8 / 6.7 / 8.8 / 14.4
+// and 8.0 / 8.2 / 8.7 / 11.8, RTX 3060 6.7 / 9.5 / 12.7 / 20.8 and 13.3 / 13.8 / 14.5 / 18.2.
+constexpr std::int32_t kFewKeys = 160;
+
 // What a launch of `batch` batch rows has of everything.
 struct NarrowShape {
     std::int32_t row_tiles = 0; // the most of a call
@@ -41,11 +48,12 @@ struct NarrowShape {
 NarrowShape shape_of(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t window,
                      std::int32_t visible_keys, std::int32_t tokens, std::int32_t batch) {
     const std::int32_t per = 16 / (q_heads / kv_heads); // tokens a row tile
-    // A sliding row tile's key tiles start at the window of its block's first token.
-    const std::int32_t keys =
-        window > 0 ? std::min(visible_keys, window + 2 * per - 1) : visible_keys;
+    // Past the window a sliding call's key tiles start at the window of a prefill row block's first
+    // token, so a call across two blocks may take a row tile more (Gemma4RowSpan).
+    const bool moves        = window > 0 && visible_keys > window;
+    const std::int32_t keys = moves ? std::min(visible_keys, window + 2 * per - 1) : visible_keys;
     NarrowShape s;
-    s.row_tiles = (tokens + per - 2) / per + 1;
+    s.row_tiles = moves ? (tokens + per - 2) / per + 1 : div_up(tokens, per);
     s.key_tiles = div_up(keys, 32);
     s.chunks    = div_up(s.key_tiles, 2); // of the smaller chunk (Gemma4WeighTile::Tiles)
     s.rows      = static_cast<std::int64_t>(batch) * kv_heads * s.row_tiles;
@@ -122,6 +130,7 @@ bool gemma4_narrow_launch(const Gemma4AttentionLaunch& launch, std::int32_t batc
                           std::int32_t visible_keys, WorkspaceArena& workspace,
                           cudaStream_t stream) {
     if constexpr (kBuilt) {
+        if (batch == 1 && visible_keys <= kFewKeys && !device_class().features.pdl) return false;
         const Gemma4AttentionArgs args = gemma4_attention_args(launch);
         const ArenaPage& page          = workspace.page();
         // The signals are the arena page's where it has as many, else set in the workspace before
