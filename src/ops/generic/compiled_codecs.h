@@ -214,7 +214,13 @@
     X(GgmlIq3S, ring::Iq3S, 120, 0, 2048)                                                          \
     X(Q8, ring::Q8, 272, 0, 0)                                                                     \
     X(GgmlIq4Nl, ring::Iq4Nl, 144, 0, 0)                                                           \
-    X(GgmlQ3K, ring::Q3K, 112, 0, 0)
+    X(GgmlQ3K, ring::Q3K, 112, 0, 0)                                                               \
+    X(GgmlQ2K, ring::Q2K, 84, 16, 0)                                                               \
+    X(GgmlIq2Xxs, ring::Iq2Xxs, 68, 0, 2176)                                                       \
+    X(GgmlIq2Xs, ring::Iq2Xs, 80, 0, 4224)                                                         \
+    X(GgmlIq2S, ring::Iq2S, 96, 0, 8192)                                                           \
+    X(GgmlIq1S, ring::Iq1S, 52, 0, 8192)                                                           \
+    X(GgmlIq1M, ring::Iq1M, 56, 0, 8192)
 
 namespace ninferno::ops::detail::generic {
 
