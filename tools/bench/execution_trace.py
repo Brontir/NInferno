@@ -15,8 +15,10 @@ import sys
 
 if __package__:
     from .check_execution_prices import forecast_fields
+    from .release_policy import release_route_policy
 else:
     from check_execution_prices import forecast_fields
+    from release_policy import release_route_policy
 
 
 POLICIES = {"a16only": "a16", "allowa8": "a8", "allowa4": "a4"}
@@ -66,9 +68,9 @@ def last_start(path, pci):
         facts[key] = value
     if not 0 < pci <= 0xffff or facts.get("facts.pci_device_id") != str(pci):
         raise ValueError("PCI id missing or different from the recorded board")
-    if (facts.get("options.maintainer.route_policy") != "evidence"
+    if (facts.get("options.maintainer.route_policy") != release_route_policy()
             or "taint.maintainer" in facts or "taint.user_tune_cache" in facts):
-        raise ValueError("expected the default evidence policy without routing overrides")
+        raise ValueError("expected the release's route policy without routing overrides")
     if "facts.global_bytes" in facts and not 0 <= int(facts["facts.global_bytes"]) < 2**64:
         raise ValueError("invalid recorded device memory")
     return decision["routes"], facts
@@ -148,6 +150,9 @@ def cases_for(args):
             if expected == "none":
                 raise ValueError(f"no recorded selector answer for {key} at T={tokens}")
             query = dict(base, pci_id=args.pci_id, tokens=tokens, lanes=lanes, prefill=args.prefill)
+            # The host tool answers a row under evidence unless it asks for the ranking.
+            if facts["options.maintainer.route_policy"] == "relative":
+                query["relative"] = True
             if "facts.global_bytes" in facts:
                 query["global_bytes"] = int(facts["facts.global_bytes"])
             if args.finite_launch:
@@ -175,7 +180,8 @@ def audit(cases, facts, answers, launch):
                 or any(r is not None and (not isinstance(r, str) or not r) for r in (asked, executed))
                 or (ns is not None and (type(ns) not in (int, float) or not math.isfinite(ns)
                                         or ns <= 0 or not asked or not executed))
-                or (asked and a.get("route_policy") != "evidence")):
+                or (asked and a.get("route_policy")
+                    != facts["options.maintainer.route_policy"])):
             raise ValueError(f"inconsistent analyzer answer for {query}")
         row = dict(query=query, recorded=expected, asked=asked, executed=executed, ns=ns,
                    source=source, mismatch=expected != asked, reason=a.get("reason"),
