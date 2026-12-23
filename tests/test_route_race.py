@@ -143,6 +143,40 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(noisy[KEY], [C])
         self.assertEqual(count, 8)
 
+    def test_summed_time_regret_and_noise_floor(self):
+        other = (*KEY[:3], 256, 256, 24)
+        forward = {KEY: {A: 100., B: 101.}, other: {A: 1., B: 1.5}}
+        reverse = {KEY: {A: 102., B: 100.}, other: {A: 1., B: 1.5}}
+        floor = race.noise_floor(forward, reverse)
+        # The forward winner A costs 102 where the reverse pass has B at 100.
+        self.assertAlmostEqual(floor['oracle_mean_regret_pct'], 1)
+        self.assertAlmostEqual(floor['oracle_summed_time_regret_pct'], 100 * (103 / 101 - 1))
+        self.assertAlmostEqual(floor['repeat_median_pct'], 50 * race.math.log(1.01))
+        self.assertAlmostEqual(floor['repeat_p95_pct'], 100 * race.math.log(1.02))
+
+        times = {'screen': {A: 12., B: 8.}, 'screen-reverse': {A: 12., B: 8.},
+                 'confirm': {A: 12., B: 8.}, 'confirm-reverse': {A: 12., B: 8.},
+                 'verify': {A: 100., B: 101.}, 'verify-reverse': {A: 102., B: 100.}}
+
+        def tuner(cmd, **_):
+            plan = Path(cmd[cmd.index('--measure-only')+1])
+            rows = [dict(zip(HEADER, line.split()+[times[plan.stem][line.split()[-1]], plan.stem,
+                                                   'fixture', 'graph', 2, 7, '0x2782'], strict=True))
+                    for line in plan.read_text().splitlines()]
+            with Path(cmd[cmd.index('--routes-out')+1]).open('w', newline='') as fp:
+                writer = csv.DictWriter(fp, fieldnames=HEADER)
+                writer.writeheader()
+                writer.writerows(rows)
+
+        args = self.args([dict(QUERY, shortlist=[A, B])], stable=True)
+        with patch.object(race.subprocess, 'run', side_effect=tuner):
+            summary = race.run(args)
+        # B was chosen. Merged medians put it at 100.5 against A at 101.
+        self.assertEqual((summary['mean_regret_pct'], summary['summed_time_regret_pct']), (0, 0))
+        floor = summary['noise_floor']
+        self.assertAlmostEqual(floor['oracle_mean_regret_pct'], 2)
+        self.assertAlmostEqual(floor['repeat_p95_pct'], 100 * race.math.log(1.02))
+
     def fake_tuner(self, cmd, mutate=None, fit=False, **_):
         self.assertNotIn('--out', cmd)
         self.assertNotIn('--shapes', cmd)
@@ -180,6 +214,8 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(summary['selection_probes'], 5)
         self.assertEqual(summary['verification_probes'], 3)
         self.assertEqual(summary['exact'], 0)
+        self.assertAlmostEqual(summary['summed_time_regret_pct'], 100)
+        self.assertIsNone(summary['noise_floor'])
         final = json.loads((self.out/'verified.jsonl').read_text())
         self.assertEqual((final['route'],final['fastest_verified']), (B,A))
         self.assertEqual(final['regret_pct'], 100)

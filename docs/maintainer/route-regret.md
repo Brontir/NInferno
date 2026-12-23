@@ -102,6 +102,11 @@ It screens the list and rechecks close finalists. In stable mode it repeats each
 reversed order and measures a third time on disagreement above 5%. An unresolved comparison
 keeps the first static candidate. `choices.jsonl` is written before independent verification.
 Read `unstable_choices` and `unstable_checks` alongside the loss. All rows remain in the report.
+`summed_time_regret_pct` weighs each call by its time, where `mean_regret_pct` weighs a
+microsecond call like a millisecond one. Lead with the summed figure. In stable mode
+`noise_floor` compares the two verification passes: each route against itself, and the
+regret charged to the fastest route of one pass when scored in the other. A loss at or
+below that oracle figure is not a measured loss. Without `--stable` the field is `null`.
 Verification here covers the list only. An exhaustive admitted sweep is needed to evaluate
 candidates left off the list. The race writes lab artifacts only and cannot install a route table.
 
