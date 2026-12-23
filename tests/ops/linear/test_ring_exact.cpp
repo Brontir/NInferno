@@ -20,10 +20,10 @@
 #include "core/device_class.h"
 #include "core/kernel_occupancy.h"
 #include "core/tensor.h"
-#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_ring_compiled.h"
 #include "ops/op_tester.h"
 
 #include <cuda_runtime.h>

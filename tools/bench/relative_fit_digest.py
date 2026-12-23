@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 RULES = "src/ops/generic/relative_fit_inputs.txt"
 GLOB = re.compile(r"([A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)/\*\.(cu|cuh|h|txt)")
 EXACT = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+")
+# The ring tile's sources, which the rules' globs match too. No input of the ranking describes the
+# tile, so no race of a fit timed it: a change of it leaves the fit's kernels as they were. The
+# route duel times it, and keeps its winners under ring_digest beside the fit's kernels.
+RING = "src/ops/generic/generic_ring"
 
 
 def selected_inputs(root=ROOT):
@@ -35,17 +39,28 @@ def selected_inputs(root=ROOT):
             paths.add(rule)
         else:
             raise ValueError(f"Invalid relative-fit input {rule}")
-    return sorted(paths)
+    return sorted(path for path in paths if not path.startswith(RING))
 
 
-def kernel_digest(root=ROOT):
+def source_digest(root, paths):
     # Keep the manifest serialization in sync with relative_fit_digest.cmake.
     manifest = hashlib.sha256()
-    for path in selected_inputs(root):
+    for path in paths:
         content = (root / path).read_bytes().replace(b"\r\n", b"\n")
         digest = hashlib.sha256(content).hexdigest()
         manifest.update(f"{digest}  {path}\n".encode())
     return manifest.hexdigest()
+
+
+def kernel_digest(root=ROOT):
+    return source_digest(root, selected_inputs(root))
+
+
+def ring_digest(root=ROOT):
+    """The identity of the ring tile: its kernels, and the host's laws of its launch."""
+    ring = root / RING
+    return source_digest(root, sorted(path.relative_to(root).as_posix()
+                                      for path in ring.parent.glob(f"{ring.name}*")))
 
 
 # The frozen archive predates per-row identities. Its races were timed on the kernels below:
