@@ -581,12 +581,12 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
          "spec/round_cost.h at LaunchTime")},
     {kRoundCost, "kRowRestShare",
      Holdout::none(
-         "the loss of the depth the price ranks first over 49 cells a start times (Gemma 4 12B "
-         "Q4_K_M on the RTX 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, Qwen3.8 27B "
-         "UD-Q4_K_S on the RTX 5090; two to eight streams, depths 3 and 5)",
-         "0.38 % on the mean, 5.2 % at worst (RTX 4070 Ti at seven streams). Twenty-two rounds "
-         "under nsys on five cards, the RTX 3060 and 3090 among them, are 5.6 % off at 0.25, the "
-         "least of any share",
+         "the loss of the depth the price ranks first over 119 cells a start times (Gemma 4 12B "
+         "Q4_K_M on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, "
+         "Qwen3.8 27B UD-Q4_K_S on the RTX 5090; two to eight streams, depths 2 to 5, int8 and "
+         "BF16 activations)",
+         "0.30 % on the mean, 7.9 % at worst (RTX 3060 at eight streams of BF16 activations); of "
+         "int8 activations alone 0.09 and 2.2 (RTX 5070 Ti at three)",
          "spec/round_cost.h at kRowRestShare")},
     {kMoeShare, "kMoeRoutedShare",
      Holdout::none(

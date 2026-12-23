@@ -323,11 +323,12 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // of a row. The whole rest is the fit's, of rounds of one stream before the attention of a round's
 // streams became one launch (#1642). The kernels of a row by nsys take 0.2 to 0.3 of it in Gemma 4
 // 12B (five cards) and 0.3 to 0.6 in Qwen3.8 27B, whose recurrent layers are among them. Over the
-// rounds a start times itself (two to eight streams at depths 3 and 5, Gemma on six cards and Qwen
-// on the RTX 5090, 91 of them past 8 rows, 2026-12-23) the price is 5.4 % off with none of it, 7.2
-// with a quarter, 10.7 with half and 19.7 with the whole, and the depth it ranks first is slower
-// than the fastest by 0.73, 0.38, 0.47 and 1.27 % on the mean.
-inline constexpr double kRowRestShare = 0.25;
+// rounds a start times itself (two to eight streams at depths 2 to 5, Gemma on eight cards and Qwen
+// on the RTX 5090, int8 and BF16 activations, 325 of them past 8 rows, 2026-12-23) the price is
+// 7.7 % off with none of it, 10.0 with a fifth, 10.8 with a quarter and 15.0 with half, and the
+// depth it ranks first is slower than the fastest by 0.29, 0.30, 0.40 and 0.50 % on the mean: of
+// the shares that rank best, the one the kernels' times allow.
+inline constexpr double kRowRestShare = 0.2;
 
 // The target's linears of one verify of T rows as the route analyzer prices them on a card (#1526):
 // seconds[T - 1] for T = 1..kVerifyColumnRows, the cheapest priced route of each dense linear (the

@@ -94,8 +94,9 @@ constexpr const char* kQ8Curve =
 
 constexpr const char* kExactRounds =
     "a round of BF16 activations is anchored at 8 rows on the facts' int8 rounds, and the 16-bit "
-    "tile's own law ranks two depths 3 to 4 % apart the other way (Gemma 4 12B: 12 to 24 rows on "
-    "the RTX 5070 Ti and 5090, 24 and 32 on the RTX 3060)";
+    "tile's own law ranks two depths the other way: 3 to 4 % apart at 12 to 24 rows on the RTX "
+    "5070 Ti and 5090; at 24 and 32 on GA10x, where the instructions of 64 columns outlast the "
+    "read (RTX 3060 +27 % a round, priced +13)";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
