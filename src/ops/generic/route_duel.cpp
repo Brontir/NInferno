@@ -130,13 +130,15 @@ double fastest(const std::vector<double>& rows) { return *std::ranges::min_eleme
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
-    // The ring tile takes its widths by a rule, ahead of the ranking: the first ones a duel may
-    // still give to another route, the wider ones none.
+    // Where the rule gives the ring tile the call, another kernel can still be the faster one to
+    // eight tokens (a matrix of 1024 rows on an RTX 5070 Ti, Q3_K on an RTX 3090). Past them none
+    // was.
     const auto ruled = ring_verify_route(problem, weight, ask.tokens);
     if (ruled && ask.tokens > kRingContestedTokens) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
-    if (ranked.size() > 1) menu.gap = ranked[1].score - ranked[0].score;
+    // No score says how far the ring lies from the others.
+    if (ranked.size() > 1 && !ruled) menu.gap = ranked[1].score - ranked[0].score;
     const Route walk = evidence_route(ask, problem, weight);
     const auto add   = [&](Route r) {
         if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
@@ -151,8 +153,7 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
-    // The ranking has no inputs of the ring tile: a format the rule does not name goes to it by a
-    // duel alone.
+    // The ranking has no inputs of the ring tile: where no rule names it, nothing but a duel can.
     const Route ring{Family::RingMma,
                      static_cast<std::uint8_t>(ring_call_schedule(problem, ask.tokens))};
     if (route_admits(ring, weight, problem.policy) &&

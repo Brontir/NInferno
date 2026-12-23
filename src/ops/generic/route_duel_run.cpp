@@ -21,7 +21,7 @@ namespace {
 
 // The layers whose weights a recorded call keeps: the launches of a race's row.
 constexpr std::size_t kLayers = 8;
-// The duels after which a busy board ends a start's timing: fewer may be chance.
+// The duels whose rows tell whether other work has the board; those of fewer may mislead.
 constexpr int kTelling = 16;
 
 thread_local DenseCallRecorder* recorder = nullptr;
@@ -247,6 +247,16 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
 
     RoundTimer timer(stream, linear_signal_bytes());
     std::vector<std::pair<const Group*, DuelResult>> results;
+    const auto held = [&](const Group& g) {
+        std::optional<DuelResult> result;
+        try {
+            result = hold(g, timer, report);
+            if (!result) ++report.left;
+        } catch (const std::exception& error) {
+            if (report.failed++ == 0) report.error = error.what();
+        }
+        return result;
+    };
     for (const std::size_t i : order) {
         const Group& g = groups[i];
         if (report.busy || seconds() >= limits.seconds) {
@@ -257,20 +267,22 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
             ++report.no_room;
             continue;
         }
-        try {
-            auto result = hold(g, timer, report);
-            if (!result) {
-                ++report.left;
-                continue;
-            }
-            ++report.held;
-            report.changed += g.moved_by(*result);
-            results.emplace_back(&g, std::move(*result));
-        } catch (const std::exception& error) {
-            if (report.failed++ == 0) report.error = error.what();
-        }
-        report.busy = report.held >= kTelling && board_busy(report.rows, report.lengthened);
+        if (auto result = held(g)) results.emplace_back(&g, std::move(*result));
+        report.busy = std::ssize(results) >= kTelling && board_busy(report.rows, report.lengthened);
     }
+    // Other work with a period of its own can run in step with one call's rows and lengthen as much
+    // in every turn, which nothing shows. A start with few calls times them again and again.
+    for (auto duels = std::ssize(results);
+         !results.empty() && duels < kTelling && seconds() < limits.seconds;) {
+        duels += std::ssize(results);
+        std::erase_if(results, [&](auto& call) {
+            auto again = held(*call.first);
+            if (again) call.second = std::move(*again);
+            return !again;
+        });
+    }
+    report.held = static_cast<int>(results.size());
+    for (const auto& [g, result] : results) report.changed += g->moved_by(result);
     report.busy = board_busy(report.rows, report.lengthened);
     if (!report.busy && !results.empty()) {
         for (auto& [g, result] : results) keep_duel_result(g->key(), std::move(result));

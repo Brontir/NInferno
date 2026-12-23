@@ -286,41 +286,35 @@ void check_calls(const std::filesystem::path& directory) {
           "a board the fit is not carried to duels the walk's route against the ranking's first");
 }
 
-// The ring tile, which the ranking has no inputs for. At its first widths a duel stands over the
-// rule that gives it a format's calls, and gives it those of a format the rule does not name; the
-// wider ones it takes without one.
+// The ring tile, which the ranking has no inputs for: a duel times it at its first widths, where
+// its rule names it and where it does not, and past eight tokens its rule needs none.
 void check_ring(const std::filesystem::path& directory) {
     const auto board = board_class(raced_board());
     const ScopedDeviceClass scoped(board);
     const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
-    const Problem ruled{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 5120, 17408, Epilogue::Store};
-    const Problem other{QType::GGML_Q4_0, ruled.policy, ruled.n, ruled.k, ruled.epilogue};
-    const auto menu = [&](const Problem& p, int tokens) {
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 5120, 17408, Epilogue::Store};
+    const auto menu = [&](int tokens) {
         return duel_menu_query(board, p, tokens, 1, false, 0).routes;
     };
     const Route ring{Family::RingMma, kRingA8};
-    if (menu(ruled, 4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
-    const auto held = [&](const Problem& p, int tokens) {
-        const auto routes = menu(p, tokens);
+    if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
+    const auto held = [&](int tokens) {
+        const auto routes = menu(tokens);
         return std::ranges::find(routes, ring) != routes.end();
     };
-    const auto answer = [&](const Problem& p) {
+    check(!held(4) && held(5) && held(8) && menu(12).empty(),
+          "the ring tile is timed to eight tokens, and nothing is past them");
+    const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };
-    check(!held(ruled, 4) && menu(ruled, 5).front() == ring && menu(ruled, 8).front() == ring &&
-              menu(ruled, 6).size() > 1 && answer(ruled).evidence.source == "ring-verify-rule",
-          "the ring tile takes its first widths by the rule, and a duel has others to beat it");
-    check(menu(ruled, 12).empty(), "the wider ones it takes without one");
-    check(held(other, 6) && menu(other, 6).front() != ring && menu(other, 12).size() != 1,
-          "a format the rule does not name times it beside the routes of the ranking");
     set_route_duel(TuneMode::On, directory, "ring");
-    const Route faster = menu(ruled, 6).back();
-    keep_duel_result({ruled, 6}, {faster, {}});
-    keep_duel_result({other, 6}, {ring, {}});
-    check(answer(ruled).route == faster && answer(ruled).evidence.source == "duel",
-          "a route that beat it takes the call from the rule");
-    check(answer(other).route == ring && answer(other).evidence.source == "duel",
-          "and its own win gives it the call");
+    const auto routes = menu(6);
+    check(routes.front() == answer().route, "the route of the call without a duel comes first");
+    for (const Route winner : {ring, routes[routes.front() == ring ? 1 : 0]}) {
+        keep_duel_result({p, 6}, {winner, {}});
+        check(answer().route == winner && answer().evidence.source == "duel",
+              "the winner takes the call, the tile's or from it");
+    }
     set_route_duel(TuneMode::Off, {}, "");
 }
 

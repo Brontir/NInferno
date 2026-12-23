@@ -186,15 +186,15 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
     return RouteAnswer{*r, std::move(e)};
 }
 
-// The ring tile where it takes the verify band whole (ring_verify_schedule), ahead of what ranks or
-// times the routes of a call and of the matrix kernel's rule for a round of several sequences.
+// The ring tile where it takes the verify band whole (ring_verify_schedule), ahead of what ranks
+// the routes of a call and of the matrix kernel's rule for a round of several sequences. A route
+// that beat it on this board takes the call from it.
 std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
     const auto ring = ring_verify_route(problem, weight, ask.tokens);
     if (!ring) return std::nullopt;
-    // This board's own times stand over the rule, for the tile or against it.
-    if (const auto r = dueled_route(ask, problem, weight)) return measured_here(*r, "duel");
+    if (const auto won = dueled_route(ask, problem, weight)) return measured_here(*won, "duel");
     return by_rule(*ring, "ring-verify-rule");
 }
 
