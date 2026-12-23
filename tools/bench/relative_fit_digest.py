@@ -48,37 +48,128 @@ def kernel_digest(root=ROOT):
     return manifest.hexdigest()
 
 
-# These historical rows predate measurement identities. Permit only a byte-exact
-# reproduction against the reviewed native reference. Never infer a new identity
-# for an unlabelled race from the executable supplied at refit time.
+# The frozen archive predates per-row identities. Its races were timed on the kernels below:
+# native exporters of these kernels reproduced the reviewed reference fit byte for byte. The
+# identities are restated from that same checkout for the wider source list of
+# relative_fit_inputs.txt (every dense family, not only the first fit's), which names the
+# same kernels by another digest. Permit them only for that exact archive. Never infer an
+# identity for an unlabelled race from the executable supplied at refit time.
 HISTORICAL_ARCHIVE = "4d144326364025bbb35407c4bf52c70498883243f5f469e193dc06f83d3dba7d"
-HISTORICAL_REFERENCE = {
-    86: "6c399d8bdfe4667660429230571ca0687423ec76bc03cd5da4ce7c12c0287855",
-    89: "eaf5105343a074a8d9629e67aed641f1a95feeb368ca4655526847ae952291b3",
-    120: "3cd625d8262346ce9f0412925c5a755d7053cc088e1d40d8c9b60b9e073bacd8",
+HISTORICAL_KERNELS = {
+    86: "964c704a04eab3a508d4db73a9f995a1ba250314f0ad11db7cad69f1165512b9",
+    89: "7ee4864c4d0a7b915e9a69a9fafeca390c2452e5dcc1cd45e978e166642731b7",
+    120: "09003ecde6d6b5277de76abfd6c7714e36d896212b85e674656f99332c739396",
 }
 
 
 def measurement_identity(row, historical=False):
     if type(row.get("arch")) is not int or row["arch"] <= 0:
         raise ValueError("missing or malformed measurement architecture")
-    key = HISTORICAL_REFERENCE.get(row["arch"]) if historical else row.get("fit_kernel_sha256")
+    key = HISTORICAL_KERNELS.get(row["arch"]) if historical else row.get("fit_kernel_sha256")
     if not isinstance(key, str) or re.fullmatch(r"[a-f0-9]{64}", key) is None:
         raise ValueError("missing or malformed measurement identity")
     return key
 
 
-def fit_menu(reply, arch, expected_digest, measurement):
-    """Match both the source checkout and the measured kernel/feature set."""
+def fit_menu(reply, arch, expected_digest):
+    """Match the source checkout. Return the admitted menu.
+
+    The exporter's kernels may differ from the ones the races timed: the fit records the
+    races' kernels, and a build of other kernels says a refit is due (relative_fit_raced).
+    """
     if reply.get("fit_arch") != arch or reply.get("fit_source_sha256") != expected_digest:
         raise ValueError(f"feature exporter does not match the current build for SM{arch}")
-    if reply.get("fit_kernel_sha256") != measurement:
-        raise ValueError(f"measurement identity differs for SM{arch}, collect new races")
     routes = reply.get("fit_candidates")
     if (not isinstance(routes, list) or not all(isinstance(r, str) and r for r in routes)
             or len(set(routes)) != len(routes)):
         raise ValueError("invalid feature admission list")
     return set(routes)
+
+
+def feature_identity(reply):
+    """The exporter's own identity: the trees are bound to it, the races are not."""
+    key = reply.get("fit_feature_sha256")
+    if not isinstance(key, str) or re.fullmatch(r"[a-f0-9]{64}", key) is None:
+        raise ValueError("missing or malformed feature identity")
+    return key
+
+
+def fit_scope(queries):
+    """The cells the races cover: (arch, format) -> widest measured token count.
+
+    queries: (arch, query) of the races that entered the fit. A race the ranking cannot
+    enter (no admitted menu, fewer than two described routes) widens no cell.
+
+    The generated fit carries this table, and the selector scores no call outside it.
+    A new board generation, format or width enters the scope with its races, not with code.
+    The activation policy is no key: an A16 menu is a subset of the format's A8 menu.
+    """
+    cells = {}
+    for arch, query in queries:
+        key = (arch, query["format"])
+        cells[key] = max(cells.get(key, 0), query["tokens"])
+    return sorted(cells.items())
+
+
+def race_limits(arguments):
+    """{weight format, None for every one: the widest race a fit takes} of --max-tokens."""
+    limits = {}
+    for argument in arguments:
+        form, _, tokens = argument.rpartition("=")
+        if not tokens.isdecimal() or int(tokens) < 1 or (form or None) in limits:
+            raise ValueError(f"--max-tokens {argument}: one [FORMAT=]TOKENS a format")
+        limits[form or None] = int(tokens)
+    return limits
+
+
+def within(limits, query):
+    """Whether the fit takes a race of this width."""
+    return all(query["tokens"] <= limits[form] for form in (None, query["format"])
+               if form in limits)
+
+
+def limit_lines(limits):
+    """The header lines of relative_model.inc naming the races a fit left out by width."""
+    return [f"// {f'{form} races' if form else 'Races'} wider than {limits[form]} tokens left out."
+            for form in sorted(limits, key=lambda form: form or "")]
+
+
+def scope_lines(cells):
+    """The scope table of relative_model.inc, in the order fit_scope returns."""
+    if not cells:
+        raise ValueError("a fit without races has no scope")
+    return ["// The races' scope: architecture, weight format, widest measured width.",
+            "constexpr FitCell kFitCells[] = {",
+            *(f'    {{{arch}, "{fmt}", {tokens}}},' for (arch, fmt), tokens in cells),
+            "};"]
+
+
+def board_lines(boards, carried):
+    """The board tables of relative_model.inc: the raced boards, the widths carried past them.
+
+    boards: {(arch, inputs): name}, a raced board by what the trees read of it (the host
+    tool's relative_board) with its chip and multiprocessors for the reader; carried:
+    relative_fit_folds.carried_bands' rows.
+    """
+    if not boards:
+        raise ValueError("a fit without races holds no board")
+
+    def number(value):
+        text = format(float(value), ".9g")
+        return text + ("f" if "." in text or "e" in text else ".0f")
+
+    return ["// The boards the races timed: architecture, then what the trees read of the board",
+            "// (multiprocessors, DRAM GB/s, clock GHz, L2 bytes a multiprocessor, BF16 MMA",
+            "// emulated, slow).",
+            "constexpr FitBoard kFitBoards[] = {",
+            *(f"    {{{arch}, {{{', '.join(map(number, inputs))}}}}}, // {boards[arch, inputs]}"
+              for arch, inputs in sorted(boards)),
+            "};",
+            "// The widths the fit is carried to another board of an architecture: those every",
+            "// held-out board of it ranked better than the evidence walk (0: no upper bound).",
+            f"constexpr std::array<FitCarry, {len(carried)}> kFitCarried = {{{{",
+            *(f"    {{{arch}, {low}, {high or 0}}}," for arch, low, high in carried),
+            "}};"]
 
 
 if __name__ == "__main__":

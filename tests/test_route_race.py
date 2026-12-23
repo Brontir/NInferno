@@ -127,6 +127,23 @@ class RaceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay.evaluate(case, [A, B])
 
+    def test_a_build_is_scored_by_the_route_it_serves(self):
+        def order(**answer):
+            answer = dict(dict(relative_fit='active', authority='relative', executed=A,
+                               shortlist=[A, B]), **answer)
+            with patch.object(replay.subprocess, 'run') as run:
+                run.return_value.stdout = json.dumps(answer) + '\n'
+                return list(replay.native('host', [dict(query=QUERY)]))
+        self.assertEqual(order(), [[A, B]])
+        # The ranking leaves the call: the walk's route first, whatever the list holds of it.
+        self.assertEqual(order(authority='analyzer', executed=B), [[B, A]])
+        self.assertEqual(order(authority='route-table', executed=D), [[D, A, B]])
+        self.assertEqual(order(authority='analyzer', executed=C, shortlist=[]), [[C]])
+        with self.assertRaisesRegex(ValueError, 'demoted'):
+            order(executed=B)
+        with self.assertRaisesRegex(ValueError, 'no active fit'):
+            order(relative_fit='stale')
+
     def test_reverse_and_independent_retry(self):
         class FakeLab:
             def measure(inner, phase, plan):
@@ -184,7 +201,10 @@ class RaceTest(unittest.TestCase):
         output = Path(cmd[cmd.index('--routes-out')+1])
         phase = plan.stem
         times = {'screen':{A:12., B:8., C:10.}, 'confirm':{B:8.1,C:10.2},
-                 'verify':{A:4., B:8., C:10.}}[phase]
+                 'verify':{A:4., B:8., C:10.},
+                 # A fit times both orders, and a third time where the two disagree.
+                 'fit':{A:4., B:8., C:10.}, 'fit-reverse':{A:4.1, B:8., C:12.},
+                 'fit-retry':{C:20.}}[phase]
         if phase == 'verify':
             pick = json.loads((output.parent/'choices.jsonl').read_text())
             self.assertEqual(pick['route'], B)
@@ -238,13 +258,19 @@ class RaceTest(unittest.TestCase):
                 return self.fit_analyzer(cmd, **kw)
             return self.fake_tuner(cmd, fit=True, **kw)
 
-        with patch.object(race.subprocess, 'run', side_effect=runner):
-            race.run(args)
+        with patch.object(race.subprocess, 'run', side_effect=runner) as run:
+            summary = race.run(args)
+            # The analyzer, then the two orders and the retry. No screen, no confirmation.
+            self.assertEqual(run.call_count, 4)
+        self.assertEqual((summary['cases'], summary['fit_probes'], summary['unstable_routes']),
+                         (1, 7, 1))
+        self.assertFalse((self.out/'choices.jsonl').exists())
         with gzip.open(self.out/'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
             rows = list(map(json.loads, file))
         self.assertEqual(rows, [dict(query=dict(QUERY, policy='a8', epilogue='store'), arch=89,
                                      fit_kernel_sha256=DIGEST, protocol='graph', calls=2, samples=7,
-                                     times_us={A:4., B:8., C:10.})])
+                                     device='fixture', times_us={A:4.05, B:8., C:12.},
+                                     unstable=[C])])
 
     def test_fit_races_record_single_call_flush(self):
         args = self.args([QUERY], fit_races=True, analyzer='host')
@@ -276,7 +302,7 @@ class RaceTest(unittest.TestCase):
                     return self.fit_analyzer(cmd, **kw)
 
                 def mutate(phase, rows):
-                    if phase == 'verify':
+                    if phase == 'fit-reverse':
                         rows[0].update(bad)
 
                 return self.fake_tuner(cmd, fit=bool(bad), mutate=mutate, **kw)
@@ -293,6 +319,34 @@ class RaceTest(unittest.TestCase):
                 race.run(args)
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.out.exists())
+
+    def test_fit_races_leave_out_a_call_another_authority_keeps(self):
+        wide = dict(QUERY, format='nvfp4', policy='a16', tokens=20)
+
+        def analyzer(reason):
+            def run(cmd, **kw):
+                rows = []
+                for request in map(json.loads, kw['input'].splitlines()):
+                    held = request['format'] == 'nvfp4'
+                    rows.append(dict(launch='graph', fit_arch=89, fit_kernel_sha256=DIGEST,
+                                     fit_candidates=[] if held else [A, B, C],
+                                     relative_abstain=reason if held else 'none'))
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=''.join(json.dumps(row) + '\n' for row in rows))
+            return run
+
+        args = self.args([wide, QUERY], fit_races=True, analyzer='host', plan_only=True)
+        with patch.object(race.subprocess, 'run', side_effect=analyzer('profile')):
+            self.assertEqual(race.run(args), dict(cases=1, plan_only=True, without_menu=1))
+        frozen = [json.loads(line) for line in (self.out/'shortlist.jsonl').open()]
+        self.assertEqual([row['format'] for row in frozen], ['q4k'])
+        # An empty menu for any other reason is a host that cannot plan the call.
+        for rows, reason, error in (([wide, QUERY], 'format', 'nonempty list'),
+                                    ([wide], 'profile', 'no call of the input has a fit menu')):
+            args = self.args(rows, fit_races=True, analyzer='host', output=self.root/'other')
+            with patch.object(race.subprocess, 'run', side_effect=analyzer(reason)):
+                with self.assertRaisesRegex(ValueError, error):
+                    race.run(args)
 
     def test_singleton_still_verified_via_serve(self):
         args = self.args([dict(QUERY, shortlist=[B])], serve=True)
