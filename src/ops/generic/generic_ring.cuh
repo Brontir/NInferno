@@ -395,12 +395,14 @@ struct ExactSums {
                         dots[n][i] =
                             fmaf(scales[0][i], static_cast<float>(256 * d[2 * i] + d[2 * i + 1]),
                                  dots[n][i]);
-                        continue;
-                    }
+                    } else {
 #pragma unroll
-                    for (int byte = 2 * i; byte < 2 * i + 2; ++byte) {
-                        dot[n][byte] += scales[0][i] * d[byte];
-                        if constexpr (C::kGroup == 16) { dot[n][byte] += scales[1][i] * e[byte]; }
+                        for (int byte = 2 * i; byte < 2 * i + 2; ++byte) {
+                            dot[n][byte] += scales[0][i] * d[byte];
+                            if constexpr (C::kGroup == 16) {
+                                dot[n][byte] += scales[1][i] * e[byte];
+                            }
+                        }
                     }
                 }
             });
