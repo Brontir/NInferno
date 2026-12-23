@@ -84,7 +84,7 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
     const auto stages    = static_cast<std::size_t>(k / kRingStageK) * columns; // of a column
     return {.codes  = stages * kRingStageK,
             .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
-            .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec, tile.planes)),
+            .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
                      static_cast<std::size_t>(tile.rows) * sizeof(float)};
 }

@@ -14,9 +14,9 @@
 //   kPair     which two 32-value blocks lie in the same code bytes and are decoded together:
 //             1, blocks 2j and 2j + 1; 2, blocks 4 (j / 2) + j % 2 and that + 2;
 //   kMins     the groups of a superblock with a min, 8 of 32 values or 16 of 16; none, 0. Their
-//             product with the activation's group sums is a second, BF16 matrix product: min2(x,
-//             i, c) has the mins of groups 2c and 2c + 1 in row i times the superblock's -dmin,
-//             whole_min2 the integers alone;
+//             product with the activation's group sums is a second, BF16 matrix product:
+//             whole_min2(x, i, c) has the mins of groups 2c and 2c + 1 in row i, integers, and
+//             St::dmin the superblock's -dmin a row, which multiplies the product;
 //   kOrder    which values of a 32-value block a lane multiplies, in the two words of its operands:
 //             0, values 4c .. 4c + 3 and 16 + 4c .. 19 + 4c (the K-quants' nibbles); 1, values 8c
 //             .. 8c + 7 (a grid index is eight values). The quantizer lays the activation out
@@ -100,12 +100,6 @@ __device__ __forceinline__ uint4 ldmatrix4(unsigned offset) {
 
 __device__ __forceinline__ float half_value(unsigned bits) {
     return __half2float(*reinterpret_cast<const __half*>(&bits));
-}
-
-__device__ __forceinline__ unsigned bf16_pair(float lo, float hi) {
-    const __nv_bfloat16 a = __float2bfloat16_rn(lo), b = __float2bfloat16_rn(hi);
-    return *reinterpret_cast<const std::uint16_t*>(&a) |
-           (static_cast<unsigned>(*reinterpret_cast<const std::uint16_t*>(&b)) << 16);
 }
 
 __device__ __forceinline__ unsigned byte_of(unsigned word, int i) {
@@ -227,21 +221,11 @@ struct Q45K : NoTable {
         if constexpr (Bits == 5) x.high = load_chunks<2>(at + rows * 128, l, 0);
     }
 
-    // The mins of groups 2c and 2c + 1 of the lane's row i, six bits each, in two BF16: times
-    // -dmin, and as they are.
-    __device__ __forceinline__ static float2 mins_of(const St& x, int i, int c) {
-        const unsigned w = ((c & 2) != 0 ? x.min[i][1] : x.min[i][0]) >> (16 * (c & 1));
-        return {static_cast<float>(w & 255U), static_cast<float>((w >> 8) & 255U)};
-    }
-
-    __device__ __forceinline__ static unsigned min2(const St& x, int i, int c) {
-        const float2 m = mins_of(x, i, c);
-        return bf16_pair(x.dmin[i] * m.x, x.dmin[i] * m.y);
-    }
-
+    // The mins of groups 2c and 2c + 1 of the lane's row i, six bits each, in two BF16.
     __device__ __forceinline__ static unsigned whole_min2(const St& x, int i, int c) {
-        const float2 m = mins_of(x, i, c);
-        return __byte_perm(__float_as_uint(m.x), __float_as_uint(m.y), 0x7632);
+        const unsigned w = ((c & 2) != 0 ? x.min[i][1] : x.min[i][0]) >> (16 * (c & 1));
+        return __byte_perm(__float_as_uint(static_cast<float>(w & 255U)),
+                           __float_as_uint(static_cast<float>((w >> 8) & 255U)), 0x7632);
     }
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
@@ -859,23 +843,14 @@ struct Q2K : NoTable {
         }
     }
 
-    // The mins of groups 2c and 2c + 1 of the lane's row i, four bits each: bytes 2c and 2c + 1 of
-    // the sixteen.
-    __device__ __forceinline__ static float2 mins_of(const St& x, int i, int c) {
+    // The mins of groups 2c and 2c + 1 of the lane's row i, four bits each, in two BF16: bytes 2c
+    // and 2c + 1 of the sixteen.
+    __device__ __forceinline__ static unsigned whole_min2(const St& x, int i, int c) {
         const uint4& v    = x.scale[i];
         const unsigned at = (c & 4) != 0 ? ((c & 2) != 0 ? v.w : v.z) : ((c & 2) != 0 ? v.y : v.x);
         const unsigned w  = at >> (16 * (c & 1));
-        return {static_cast<float>((w >> 4) & 15U), static_cast<float>((w >> 12) & 15U)};
-    }
-
-    __device__ __forceinline__ static unsigned min2(const St& x, int i, int c) {
-        const float2 m = mins_of(x, i, c);
-        return bf16_pair(x.dmin[i] * m.x, x.dmin[i] * m.y);
-    }
-
-    __device__ __forceinline__ static unsigned whole_min2(const St& x, int i, int c) {
-        const float2 m = mins_of(x, i, c);
-        return __byte_perm(__float_as_uint(m.x), __float_as_uint(m.y), 0x7632);
+        return __byte_perm(__float_as_uint(static_cast<float>((w >> 4) & 15U)),
+                           __float_as_uint(static_cast<float>((w >> 12) & 15U)), 0x7632);
     }
 
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
