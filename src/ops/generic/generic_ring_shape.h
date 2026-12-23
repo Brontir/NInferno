@@ -428,7 +428,16 @@ inline constexpr int kRingQuantizeInstructions = 255;
 
 // The share of a unit's read the tile's instructions may take before its own quantization shows in
 // the call, where an SM runs sixteen warps of the tile; where it runs fewer (ring_running_ctas), as
-// many sixteenths of it. DIRECT_TABLE
+// many sixteenths of it: a warp waits for each instruction before its next, and fewer warps fill
+// less of that. The summed time of 2 to 42 calls at six and eight tokens, the tile alone against
+// the launch before it, by the instructions over the read, times sixteen over the warps:
+//   0.26 to 0.91   -16 to +1 %, 34 pairs of a board and a format: Q8_0, Q4_K, Q5_K, Q6_K and IQ4_NL
+//                  on Ada, Q4_K on every board. On Blackwell, where the launches overlap, level
+//   0.94 to 1.06   -2 to +4 %: Q3_K and IQ3_S on the RTX 4090, 4070 Ti and 4060 Ti
+//   1.09 to 1.62   -4 to +27 %, most above zero: Q3_K RTX 3060 +15, RTX 4070 Ti SUPER +4, RTX 5090
+//                  +3, RTX 5070 Ti +7; IQ4_XS RTX 3060 +15, RTX 5090 +2, RTX 5070 Ti +6; IQ3_S RTX
+//                  5090 -4; Q5_K and Q6_K on the RTX 3060 level
+//   past 1.62      +8 to +29 %: IQ2_S, IQ2_XS, IQ1 on every board
 inline constexpr double kRingDirectShare = 0.9;
 
 // Whether the weight's read hides the tile's own quantization: the instructions of a unit's warps,

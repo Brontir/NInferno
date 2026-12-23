@@ -253,9 +253,14 @@ __device__ __forceinline__ float value_limit(int k) {
 
 // The larger magnitude; a NaN if either is.
 __device__ __forceinline__ float larger_magnitude(float a, float b) {
+#if __CUDA_ARCH__ >= 800
     float m;
     asm("max.NaN.f32 %0, %1, %2;\n" : "=f"(m) : "f"(a), "f"(fabsf(b)));
     return m;
+#else // compiled, never run: ring_refusal admits no call before sm_80
+    const float y = fabsf(b);
+    return y > a || y != y ? y : a;
+#endif
 }
 
 // Of the calling thread's values. The threads of a superblock are the lanes from a multiple of
