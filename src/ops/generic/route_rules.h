@@ -193,6 +193,14 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "verify. An edge of the candidate list (candidate_speed_width), not a choice: the tile was "
      "timed from six tokens on",
      ""},
+    {"kRingContestedTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingContestedTokens = 8;", 8, "gb203:70sm, ga102:82sm",
+     "RTX 5070 Ti, RTX 3090",
+     "duel_menu's comment: to eight tokens, one tile of eight columns, a kernel of a row a warp can "
+     "lead the ring tile (a matrix of 1024 rows on the RTX 5070 Ti, Q3_K on the RTX 3090), and a "
+     "start's duel stands over the tile's rule; past them no route did in the races of the eight "
+     "fitted boards, and the rule stands alone",
+     ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
      "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
