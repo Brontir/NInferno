@@ -353,7 +353,8 @@ int run_shape(std::string_view label, WeightFormat format, const ShapeCase& shap
 
     int failures              = 0;
     std::size_t executed_peak = 0;
-    bool covered_prefill_a8   = false; // a width whose query covers the int8 prefill tiers (peak may stay below it)
+    bool covered_more =
+        false; // a width whose query covers the int8 prefill tiers (peak may stay below it)
     for (const std::int32_t t : tokens) {
         const std::size_t output_words = checked_elements(shape.n, t, "output");
         test::GuardedDeviceBuffer output(output_words * sizeof(std::uint16_t));
@@ -445,26 +446,32 @@ int run_shape(std::string_view label, WeightFormat format, const ShapeCase& shap
         }
         std::size_t exact_workspace =
             ops::linear_add_workspace_capacity_bytes(qtype, shape.n, shape.k, t, t);
+        const auto covers_duel = [&](ops::LinearPolicy policy) {
+            return test::query_covers_duel(
+                {qtype, policy, shape.n, shape.k, ops::detail::generic::Epilogue::AddResidual}, t);
+        };
+        bool covers_more =
+            test::qx_query_covers_prefill_a8(qtype, t) || covers_duel(ops::LinearPolicy::A16Only);
         if (permissive) {
             for (const ops::LinearPolicy policy :
                  {ops::LinearPolicy::AllowA4, ops::LinearPolicy::AllowA8}) {
                 exact_workspace =
                     std::max(exact_workspace, ops::linear_add_workspace_capacity_bytes(
                                                   qtype, shape.n, shape.k, policy, t, t));
+                covers_more = covers_more || covers_duel(policy);
             }
         }
         if (workspace.used() != 0 ||
-            !test::workspace_query_holds(workspace.peak_used(), exact_workspace,
-                                         test::qx_query_covers_prefill_a8(qtype, t))) {
+            !test::workspace_query_holds(workspace.peak_used(), exact_workspace, covers_more)) {
             std::cerr << case_label << ": exact workspace query/execution high-water mismatch (used " << workspace.used()
                       << ", peak " << workspace.peak_used() << ", query " << exact_workspace << ")\n";
             ++failures;
         }
-        covered_prefill_a8 = covered_prefill_a8 || test::qx_query_covers_prefill_a8(qtype, t);
+        covered_more  = covered_more || covers_more;
         executed_peak = std::max(executed_peak, workspace.peak_used());
         if (permissive) witness_bytes = std::max(witness_bytes, exact_workspace);
     }
-    if (covered_prefill_a8 ? executed_peak > witness_bytes : executed_peak != witness_bytes) {
+    if (covered_more ? executed_peak > witness_bytes : executed_peak != witness_bytes) {
         std::cerr << label << ": interval workspace capacity has no executed high-water witness\n";
         ++failures;
     }

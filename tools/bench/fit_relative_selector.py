@@ -2,7 +2,9 @@
 """Train the native relative ranking offline from measured, admitted races.
 
 Use gzip JSONL archives of rows with query, arch, fit_kernel_sha256 and times_us (positive
-medians), and optionally unstable (routes whose repeated timings disagreed).
+medians), and optionally unstable (routes whose repeated timings disagreed). An archive
+given with --rounds holds calls timed as a round runs them (route_race.py --round): its
+times replace those of the --races ones, and a call of its own is one more race.
 Supply --host 86=... --host 89=... --host 120=... for matching host builds.
 The margin of the fit is read off races scored with their projection shape held out, and
 the widths it is carried to a board without races off races scored with their board held
@@ -24,8 +26,9 @@ import subprocess
 import lightgbm as lgb
 import numpy as np
 import relative_census
-from relative_fit_folds import (carried_bands, carry_votes, fold_of, margin_lead, margin_pair,
-                                model_fold, race_weight, regret_table, served_pick)
+from relative_fit_folds import (as_in_a_round, carried_bands, carry_votes, fold_of, margin_lead,
+                                margin_pair, model_fold, race_weight, regret_table, served_pick,
+                                shape_of, time_weight)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, board_lines, feature_identity, fit_menu,
                                  fit_scope, kernel_digest, limit_lines, measurement_identity,
                                  race_limits, scope_lines, within)
@@ -58,7 +61,8 @@ def project(host, rows, expected_digest, exporters, kept, complete=True):
         if not eligible and reply.get("relative_abstain") == "profile":
             kept.append(row["query"])
             continue
-        if not eligible or (complete and not eligible.issubset(measured)):
+        if not eligible or (complete and
+                            not eligible.issubset(measured.keys() | set(reply["fit_undescribed"]))):
             raise ValueError(f"incomplete race for {row['query']}")
         # A measured route the inputs do not describe yet stays out of the ranking it cannot
         # enter. The race keeps its time for the fit that learns to describe it. A route
@@ -85,14 +89,45 @@ def archive_digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def batches(sources, limits):
+def round_rows(sources):
+    """The calls timed as a round runs them, by query."""
+    rows = {}
+    for source in sources:
+        with gzip.open(source, "rt", encoding="utf-8") as file:
+            for row in map(json.loads, file):
+                if row.get("protocol") != "round":
+                    raise ValueError(f"{source}: a row timed otherwise than as in a round")
+                if rows.setdefault(json.dumps(row["query"], sort_keys=True), row) is not row:
+                    raise ValueError(f"duplicate query {row['query']}")
+    return rows
+
+
+def batches(sources, limits, rounds=None):
     """Rows of every archive in the order given, in runs of one architecture.
 
     The frozen first archive is known by its bytes, and only its rows may lack an
-    identity. limits: the widths the fit takes (relative_fit_digest.race_limits).
+    identity. A row that `rounds` holds takes the times there, and what no archive holds of
+    `rounds` follows: races of their own, of the whole menu like any other (project).
+    limits: the widths the fit takes (relative_fit_digest.race_limits).
     """
-    seen, formats = set(), {None}
+    rounds, formats = dict(rounds or {}), {None}
     pending = []
+    for row in rows_of(sources, rounds):
+        formats.add(row["query"]["format"])
+        if not within(limits, row["query"]):
+            continue
+        if pending and (len(pending) >= 128 or pending[0]["arch"] != row["arch"]):
+            yield pending
+            pending = []
+        pending.append(row)
+    if pending:
+        yield pending
+    if unknown := limits.keys() - formats:
+        raise ValueError(f"--max-tokens names a format without races: {', '.join(unknown)}")
+
+
+def rows_of(sources, rounds):
+    seen = set()
     for source in sources:
         historical = archive_digest(source) == HISTORICAL_ARCHIVE
         with gzip.open(source, "rt", encoding="utf-8") as file:
@@ -102,24 +137,20 @@ def batches(sources, limits):
                 if key in seen:
                     raise ValueError(f"duplicate query {key}")
                 seen.add(key)
-                formats.add(row["query"]["format"])
-                if not within(limits, row["query"]):
-                    continue
                 row["identity"] = measurement_identity(row, historical)
-                if pending and (len(pending) >= 128 or pending[0]["arch"] != row["arch"]):
-                    yield pending
-                    pending = []
-                pending.append(row)
-    if pending:
-        yield pending
-    if unknown := limits.keys() - formats:
-        raise ValueError(f"--max-tokens names a format without races: {', '.join(unknown)}")
+                if timed := rounds.pop(key, None):
+                    if measurement_identity(timed) != row["identity"]:
+                        raise ValueError(f"other kernels timed as in a round: {key}")
+                    row = as_in_a_round(row, timed)
+                yield row
+    for row in rounds.values():
+        yield dict(row, identity=measurement_identity(row))
 
 
-def dataset(sources, hosts, expected_digest, limits):
+def dataset(sources, hosts, expected_digest, limits, rounds=None):
     identities, exporters = {}, set()
     features, labels, races, kept = [], [], [], []
-    for batch in batches(sources, limits):
+    for batch in batches(sources, limits, rounds):
         arch = batch[0]["arch"]
         for row in batch:
             identity = row["identity"]
@@ -146,9 +177,9 @@ def dataset(sources, hosts, expected_digest, limits):
 
 
 def race_weights(races, census):
-    """One weight a race, by the layers of its shape in the census (race_weight)."""
+    """One weight a race: its layers in the census by its time (race_weight, time_weight)."""
     return np.asarray([race_weight(relative_census.layers(census, race.query))
-                       for race in races], dtype=np.float64)
+                       * time_weight(race.times.min()) for race in races], dtype=np.float64)
 
 
 def train(x, y, groups, weights):
@@ -328,7 +359,7 @@ def carry(scored, lead):
     """
     boards = {(race.arch, race.board[0]): race.board[1] for race, _, _ in scored}
     votes = carry_votes(
-        (race.arch, race.board[0], race.query["tokens"], race.times.min(),
+        (race.arch, race.board[0], race.query["tokens"], shape_of(race.query), race.times.min(),
          race.times[served_pick(scores, race.families, walk, lead)],
          None if walk is None else race.times[walk])
         for race, scores, walk in scored)
@@ -337,9 +368,10 @@ def carry(scored, lead):
     def widths(low, high):
         return f"{low}-{high}" if high else f"{low}+"
 
-    for arch, inputs, low, high, races, relative, evidence in votes:
+    for arch, inputs, low, high, races, relative, evidence, error in votes:
         print(f"  SM{arch} {boards[arch, inputs]:>10} {widths(low, high):>5}: {races} races, "
-              f"{relative:.2f} % against {evidence:.2f} %")
+              f"{relative:.2f} % against {evidence:.2f} % ({relative - evidence:+.2f} "
+              f"+- {error:.2f})")
     for arch in sorted({arch for arch, _ in boards}):
         bands = ", ".join(widths(low, high) for a, low, high in carried if a == arch)
         print(f"SM{arch}: {sum(a == arch for a, _ in boards)} boards, carried to another at "
@@ -403,6 +435,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--races", type=Path, action="append", required=True,
                         help="a race archive; repeat to fit several, in this order")
+    parser.add_argument("--rounds", type=Path, action="append", default=[],
+                        help="an archive of calls timed as a round runs them, whose times "
+                             "replace those of --races; repeat for several")
     parser.add_argument("--host", action="append", required=True, metavar="ARCH=PATH")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--validate", choices=("board", "shape", "model"),
@@ -422,11 +457,13 @@ def main():
     args = parser.parse_args()
     hosts = {int(s): Path(name).resolve() for s, name in (item.split("=", 1) for item in args.host)}
     inputs = kernel_digest()
-    archives = [archive_digest(path) for path in args.races]
+    sources = [*args.races, *args.rounds]
+    archives = [archive_digest(path) for path in sources]
     if len(set(archives)) != len(archives):
         raise ValueError("a race archive is named twice")
     limits = race_limits(args.max_tokens)
-    x, y, races, identities, cells = dataset(args.races, hosts, inputs, limits)
+    x, y, races, identities, cells = dataset(args.races, hosts, inputs, limits,
+                                             round_rows(args.rounds))
     weights = race_weights(races, relative_census.read(args.census))
     if args.validate and args.test:
         raise ValueError("--validate and --test write one table each: give one")
@@ -456,7 +493,7 @@ def main():
         write_table(args.out, "board", validate(
             scored, lead, [f"{race.query['pci_id']:#06x}" for race, _, _ in scored]))
         return
-    if inputs != kernel_digest() or archives != [archive_digest(path) for path in args.races]:
+    if inputs != kernel_digest() or archives != [archive_digest(path) for path in sources]:
         raise ValueError("kernel inputs or a race archive changed during training")
     lead = margin(held_out(x, y, races, weights, hosts, "shape"), args.margin_percent)
     boards, carried = carry(held_out(x, y, races, weights, hosts, "board"), lead)

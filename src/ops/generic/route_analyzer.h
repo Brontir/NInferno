@@ -91,6 +91,7 @@ struct Card {
     std::string arch; // the kernel-facts snapshot ("86", "120a")
     double sms = 0, clk = 0, bus = 0,
            bpc  = 0; // SMs, SM clocks a ns, DRAM bytes a ns, bytes an SM clock
+    int banks   = 0; // the banks of its DRAM (generic_ring_shape.h ring_dram_banks; 0: not known)
     int regs_sm = 0, thr_sm = 0, blk_sm = 0;
     double l1 = 0, smem_sm = 0, smem_res = 0; // bytes
     // isa / rate / launch facts
@@ -174,6 +175,11 @@ struct Call {
 [[nodiscard]] std::optional<double> price_ns(const Card& card, const Call& call,
                                              std::string_view route, const Settings& s = {},
                                              bool finite_launch = false);
+
+// The CTAs of a register-MMA route's launch an SM holds at once: what its registers and its shared
+// memory leave room for. nullopt for another family, or where the kernel has no facts row.
+[[nodiscard]] std::optional<double> resident_ctas(const Card& card, const Call& call,
+                                                  std::string_view route);
 
 // One named part of a price (ns, or a count where the name says so: "ctas", "rounds", "waves").
 struct Term {

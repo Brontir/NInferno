@@ -25,6 +25,11 @@ void validate_engine_options(const EngineOptions& options);
 
 [[nodiscard]] EngineOptions normalize_engine_options(EngineOptions options);
 
+// Whether duels choose among the kernels of the engine's decode and verify calls (--start-timing,
+// ops/generic/route_duel.h). They order the speed routes of the relative ranking: an exact engine
+// has none, and neither has one under another route policy.
+[[nodiscard]] bool takes_route_duels(const EngineOptions& options);
+
 // The Engine's own entry, CPU-only and before the device: the route options checked
 // (ops::check_route_options: one that cannot be read is refused), then normalize_engine_options.
 // The planning probes renormalize options already admitted and skip the check.

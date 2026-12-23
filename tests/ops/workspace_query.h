@@ -3,6 +3,7 @@
 #include "core/weight.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/linear_swiglu/q4a8/q4a8_linear_swiglu.h"
 
 #include <cstddef>
@@ -28,8 +29,16 @@ inline bool qx_query_covers_prefill_a8(QType qtype, std::int32_t columns) {
            columns >= ops::detail::generic::kQ8PrefillA8Tokens;
 }
 
-inline bool workspace_query_holds(std::size_t peak, std::size_t query, bool covers_prefill_a8) {
-    return covers_prefill_a8 ? peak <= query : peak == query;
+// Nor need a call its shape's own kernels run, which take no workspace, match a query sized for the
+// routes a start's duel may give it to.
+inline bool query_covers_duel(const ops::detail::generic::Problem& problem, std::int32_t columns) {
+    return ops::detail::generic::registered_workspace_bytes(problem, columns, columns) > 0;
+}
+
+// Under the invariant route profile (--activations exact) a query covers every narrower call as
+// well: the last pass of a wide one may be of any width.
+inline bool workspace_query_holds(std::size_t peak, std::size_t query, bool covers_more) {
+    return covers_more || ops::invariant_routes_active() ? peak <= query : peak == query;
 }
 
 } // namespace ninferno::test

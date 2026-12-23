@@ -14,6 +14,7 @@
 // when unset; 7 for gpt-oss's drafter, whose block holds 8 columns); the middle depth is at most 7.
 
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <chrono>
@@ -85,7 +86,7 @@ constexpr const char* kCode =
 EngineOptions engine_options(const char* artifact, ActivationMode activations,
                              std::uint32_t prefill_chunk, std::uint32_t concurrency,
                              std::uint32_t cached_states) {
-    EngineOptions options;
+    EngineOptions options = ninferno::test::engine_options();
     options.artifact_path = artifact;
     options.max_context   = kContext;
     // Pages for every row's context, at most 6144 tokens (the 24 GB card holds the target beside

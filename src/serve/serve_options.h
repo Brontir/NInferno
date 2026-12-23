@@ -149,7 +149,7 @@ struct ServeOptions {
     KvCacheStorage sliding_kv_cache        = KvCacheStorage::BFloat16; // --sliding-kv-dtype
     // --state-dtype (omitted: EngineOptions::recurrent_state_automatic).
     std::optional<RecurrentStateStorage> recurrent_state;
-    // --activations exact|fast (ninferno/types.h): BF16 activations on every quantized linear, or
+    // --activations exact|fast (ninferno/types.h): 16-bit activations on every quantized linear, or
     // the width-dependent routes. The default is the product's one (kDefaultActivationMode).
     ActivationMode activations = kDefaultActivationMode;
     // Whether --activations and --sliding-kv-dtype were given: the configuration choice

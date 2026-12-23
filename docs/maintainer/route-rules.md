@@ -12,8 +12,9 @@ vector verify edges, the speed profile's width bands (`kRmmaMidMinTokens`, `kTil
 `route_authorities.cpp`, with its weight-bytes factor) and, in the same file, the R8 table's
 one-token gate, the narrow register-MMA fallback tiles and the source of the lane count,
 `spread_smem` with its table of measured boards, the verify widths (`kR8VerifyTokens`,
-`kMmqMinTokens`; `kMmqVerifyMinTokens` is in format_rules.h), Volta's routes and the byte thresholds of the register
-MMA. Each entry says what the rule is (its literal, as written in the source), what it rests on
+`kMmqMinTokens`; `kMmqVerifyMinTokens` is in format_rules.h), Volta's routes, the byte thresholds of the register
+MMA and the three constants of the ring tile's CTAs an SM (`kRingBankShare`, `kRingRichBytes`,
+`kRingHeavyInstructions`; their law has its own section below). Each entry says what the rule is (its literal, as written in the source), what it rests on
 (a basis class and the boards and cards it was measured on, as device class ids and products) and
 how much margin the record gives (the tolerance). Where the source gives no record the entry says
 `unknown` or `none recorded`, it never invents one. The kernel hash is empty, because the
@@ -107,7 +108,7 @@ The guard is a text scan, and the list is not every literal comparison in `gener
   (`light_step`, `tall_tile`, `mmq_verify`, `w4a8_ws_tuned`, `r8_verify`, `vec_cap_ga10x_gb20x`,
   `r8_verify_emulated_off`, `r8_verify_two_rows_turing`, `vec_cap_turing`, `vec_cap_ga10x`,
   `vec_cap_ada`,
-  `mmq_verify_turing_low`) are not this record's:
+  `mmq_verify_turing_low`, `ring_verify`) are not this record's:
   they are `format_rules.h`'s rows (below), held by `ninferno_format_rules_test` and
   `ninferno_format_traits_test`;
 - the bare kernel counts of the cost model in `generic_cost.cpp` (the 384, 128 and 256 threads a
@@ -220,12 +221,13 @@ Blackwell), `r8_verify_emulated_off` (the K-quants `r8_verify_takes` leaves to
 the register MMA on Turing), `r8_verify_two_rows_turing` (the formats whose Turing verify R8 takes two
 rows a warp from T = 3), `vec_cap_turing` (the vector kernel's caps on Turing), `vec_cap_ga10x`
 (its caps on GA10x alone), `vec_cap_ada` (its caps on Ada), `mmq_verify_turing_low` (the formats Turing keeps on mmq below
-`kMmqVerifyMinTokens`), and the two thresholds `kR8VerifyQ40MinValues` and `kMmqVerifyMinTokens`,
+`kMmqVerifyMinTokens`), `ring_verify` (the first width the ring tile takes a format whole, a width a row),
+and the two thresholds `kR8VerifyQ40MinValues` and `kMmqVerifyMinTokens`,
 which are defined there. The four `vec_cap_*` rules are one table: a rule a generation scope
 (`kVecCapScopes`, an `ArchRequires` each), a cap a row (`value`, the widest T the vector kernel
 keeps for the row's formats); `vec_rule_max_tokens` takes the least cap of the rows naming the
 call's format under the scopes its card meets, else `kVecRuleMaxTokens`. A new cap is a row, a new
-scope a rule and a line. The code reads the rows (`format_rules::holds`, `vec_cap`) and the two
+scope a rule and a line. The code reads the rows (`format_rules::holds`, `value_of`) and the two
 constants;
 nothing else holds these format sets. A rule has one row per group of formats whose evidence
 differs, each with its formats, a basis, the boards and cards, an evidence tag, the source and a
@@ -238,3 +240,106 @@ basis, boards and cards; `--list` prints the rows, and the test prints the `sing
 the list a two-card measurement works from. Most evidence predates the public history (the
 comments stand in its first commit, 54ef5203, 2026-10-20); such a row says so and is dated "before
 2026-10-20". `decode_heavy` (RTX 2080 Ti, `rules_r8`) is still a bit of `format_traits.h`.
+
+## The ring tile's CTAs an SM (`ring_running_ctas`)
+
+`src/ops/generic/generic_ring_shape.h` decides how many CTAs of the ring tile (`Family::RingMma`)
+an SM runs at once. It is a law over the card's facts, not a table of cards, and it chooses no
+route: a call's bytes do not depend on the count (the cut test of `test_generic_linear.cpp` runs
+each tile on grids of several counts and compares the bytes). An SM runs the least of three counts:
+
+1. the CTAs it holds (`ring_held_ctas`): its shared memory over the tile's, as the driver rounds
+   it (`ring_room`), and sixteen warps at most;
+2. 0.8 of its share of the board's DRAM banks (`kRingBankShare`, `ring_dram_banks`);
+3. where the DRAM brings an SM up to six bytes a clock (`kRingRichBytes`; the board's DRAM rate
+   over its SMs and its SM clock), eight warps of a tile heavy in instructions and twelve of a
+   light one (`ring_fed_warps`). Heavy is more than 0.3 instructions a byte of weight
+   (`kRingHeavyInstructions`, counted from the codec's `RingWork`): every format but Q4_K, Q5_K,
+   Q6_K, Q4_0 and Q8_0.
+
+The launch pads a CTA's shared memory so that an SM has room for exactly that count, and of a grid
+of fewer CTAs than the board runs for the grid's even share (`ring_block_bytes`), because the
+hardware does not spread a grid evenly over room it does not fill. It leaves the SM 2 KiB
+(`kRingCompanionBytes`): the weight walk's companion is on its SMs before the round's first tile,
+and beside it CTAs that fill the SM are one fewer.
+
+### The banks
+
+A CTA reads one piece of the weight at a time, and a DRAM bank holds one row open. With more
+pieces than banks the rows are opened again and again and the memory gives less of its rate. The
+evidence is indirect, no DRAM counter was read: with the same warps and the same bytes in flight
+the share of the bus depends on the number of CTAs alone (register-MMA kernels, RTX 4090, 384
+banks: 0.94 of the bus with 256 CTAs, 0.82 with 512, 0.45 with 1024; an RTX 5070 Ti, 512 banks,
+hardly falls).
+
+The count of banks is sixteen a channel:
+
+| memory | channels | banks | read in |
+|---|---|---|---|
+| GDDR6 | one each 16 bits of the bus (two a chip) | 16 x bus bits / 16 | Micron TN-ED-04, "GDDR6 Design Guide": "two independent x16 channels", "GDDR6 has 16 banks", and the x8 mode of two devices back to back on one channel |
+| GDDR6X | as GDDR6 | 16 x bus bits / 16 | Micron's data sheet "8Gb: 2 Channels x16/x8 GDDR6X SGRAM": two channels, a bank address of four bits (BA[3:0]) |
+| GDDR7 | one each 8 bits of the bus (four a chip) | 16 x bus bits / 8 | JEDEC JESD239 as retold, not the standard itself: its abstract ("x8 quad channel") and Cadence's summary of JESD239F ("four fully independent byte-wide channels", a channel of 16 banks) |
+
+What the sources do not say and the law takes: that the sixteen banks are a channel's and not a
+chip's is read from each channel having its own command and address bus; that two chips on one
+channel (the x8 mode: the RTX 3090's 24 chips, the RTX 4060 Ti 16 GB) open the same row together
+and so count as one chip follows from their sharing that bus. The width of a channel is the
+memory's, which a board's row names (`memory_type` in `gpu_facts.json`, `dram_channel_bits`): a
+pin rate does not tell it, two GDDR7 boards are clocked at 18 Gbit/s, and one of them, the RTX PRO
+4000 Blackwell SFF Edition (70 SMs), would run two CTAs of a light tile for three by its rate
+(`ninferno_generic_routes_host_test` holds every board of the table to its count). Of GDDR5 and
+HBM nothing was read: they keep the 16 bits a channel they had, which bound no board of the table.
+A board off the table has no memory named and is taken for GDDR7 from 24 Gbit/s a pin.
+
+### The measurement
+
+The rounds of Gemma 4 12B and Qwen 3.8 27B: the Q4_K and Q6_K matrices of each, as often as the
+model has them, whole calls from DRAM, at 1 and 6 tokens, with int8 and with 16-bit activations
+(the kernel's round harness, forced counts, 2026-12-23). Percent a round is over the better of two
+and three CTAs an SM; the law's count is starred. The eight-column tile of Q4_K has room for three
+CTAs, Q6_K's for two.
+
+| board | class | banks | 0.8 banks an SM | bytes a clock | with two | with three | with one |
+|---|---|---|---|---|---|---|---|
+| RTX 4090 | ad102:128sm | 384 | 2.4 | 3.1 | 0 * | 0.7 to 2.5 | 1.1 to 2.4 |
+| RTX 4070 Ti | ad104:60sm | 192 | 2.6 | 3.2 | 0 * | 0.5 to 1.7 | 2.3 to 7.1 |
+| RTX 4060 Ti 16 GB | ad106:34sm | 128 | 3.0 | 3.3 | 0 | 0.0 to 0.5 * | 1.0 to 1.7 |
+| RTX 4070 Ti SUPER | ad103:66sm | 256 | 3.1 | 3.9 | 0.0 to 0.4 | 0.0 to 0.4 * | 3.7 to 8.0 |
+| RTX 3090 | ga102:82sm | 384 | 3.7 | 6.7 | 0.0 to 1.7 | 0.0 to 1.7 * | 13 to 45 |
+| RTX 5090 | gb202:170sm | 1024 | 4.8 | 4.4 | 0.0 to 3.0 | 0.0 to 0.2 * | 4.4 to 6.3 |
+| RTX 3060 | ga106:28sm | 192 | 5.5 | 7.2 | 0.0 to 3.8 | 0.0 to 0.3 * | 18 to 55 |
+| RTX 5070 Ti | gb203:70sm | 512 | 5.9 | 5.2 | 0.8 to 1.7 | 0 * | 7.4 to 8.7 |
+
+Three CTAs an SM are 1.0 CTAs a bank on the RTX 4090 and 0.94 on the RTX 4070 Ti, where they
+lose, and 0.80 on the RTX 4060 Ti and 0.77 on the RTX 4070 Ti SUPER, where they do not: 0.8 is
+placed between, and the RTX 4060 Ti stands on the line. No matrix sets its K apart, 3840 to 17408
+take the same side on a board, though the register-MMA head lost more of the bus at a longer row.
+
+A heavy tile is bounded with banks to spare, by its own work: a warp the DRAM does not feed stands
+in the way of the others (RTX 4090, Q3_K 5120x17408 at eight tokens, four CTAs an SM for two, by
+ncu: the warps wait 185 000 clocks a scheduler on the SM's shared-memory queue for 3 000, and the
+call takes 61.7 us for 52.7). To the RTX 5070 Ti's 5.2 bytes a clock two CTAs of an eight-column
+heavy tile are faster than four (Q3_K 2 to 19 %, IQ1_S 33 % on the RTX 5090); at the RTX 3060's
+7.2 four are (IQ3_XXS 8 to 12 %). The tables are in `ring_fed_warps`' comment.
+
+Twelve warps of a light tile, not sixteen: four CTAs are held of one light tile alone, the
+eight-column 16-bit tile of Q4_K and Q4_0, the fourth is worth nothing (below), and four CTAs of
+its 120 registers (sm_120) leave no room for the kernel the weight walk runs beside the tile
+(`kRingCompanionRegisters`, held by the cut test against the kernels as built).
+
+### What the law does not meet
+
+Every row above is within 0.5 % of a round of its better count but two:
+
+- RTX 5090, the 16-bit tile of one token, with room for four: three CTAs are best for Gemma's
+  round and lose 1.7 % of Qwen's to four, which lose 1.5 % of Gemma's. No one count has both; the
+  law runs three.
+- RTX 3090: Gemma's rounds are best with two (three lose 1.0 to 1.7 %), Qwen's of 1 and 6 tokens
+  with three (two lose 0.3 to 1.7 %), and the 16-bit tile of 12 tokens, 24 columns, with two in
+  both (three lose 3.2 and 2.7 %). The law runs three. On the RTX 3060 the same tile is best with
+  three (two lose 2.2 and 1.7 %), and no fact of the two boards read so far tells them apart.
+
+Tried and left out: starting each CTA a random time late (no call faster, so the CTAs do not lose
+by running in step), and a grid of more CTAs than an SM runs at once (2 to 23 % faster on Ada,
+nothing on the RTX 3060, slower on the RTX 5090; the cause is not known, and on an RTX 5090 its
+counts pass the 1000 marks of the weight walk's companion).

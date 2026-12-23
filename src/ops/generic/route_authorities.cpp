@@ -7,9 +7,11 @@
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
+#include "ops/generic/route_duel.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
@@ -46,23 +48,16 @@ std::string board_label(const Board& b) {
 
 // ---- select: the profiles, the probe, Volta's fixed routes and the pins -----------------------
 
-// The invariant profile: one summation order per problem at every width, BF16 activations
-// whatever the policy allows. The scalar route (one lane order per element) takes what the
-// register MMA cannot read.
+// The invariant profile: one kernel's sums per problem at every width, no int8 activations whatever
+// the policy allows. The ring's 16-bit schedule wherever it reads the weight: it adds a token up in
+// integers (generic_ring.cuh ExactSums), so its bytes are the same at every width, a pass at a
+// time, and on every board. Else invariant_a16_answer().
 std::optional<RouteAnswer> invariant_profile(const Ask& ask, const Problem& problem,
                                              const Weight& weight) {
     if (ask.profile != Profile::Invariant) return std::nullopt;
-    const Route r{Family::RegisterMma,
-                  static_cast<std::uint8_t>(invariant_rmma(problem.k, ask.tokens))};
-    if (!route_admits(r, weight, problem.policy)) {
-        return by_rule(Route{Family::Scalar, 0}, "invariant-profile");
-    }
-    // NVFP4 wide calls: the tiled kernel sums in the register MMA's order (the same bytes).
-    if (const auto t = nvfp4_tiled_route(problem, weight, rmma_schedule_info(r.schedule).warps_k,
-                                         ask.tokens)) {
-        return by_rule(*t, "invariant-profile");
-    }
-    return by_rule(r, "invariant-profile");
+    const Route ring{Family::RingMma, kRingExact};
+    if (route_admits(ring, weight, problem.policy)) return by_rule(ring, "invariant-profile");
+    return invariant_a16_answer(problem, weight, ask.tokens);
 }
 
 // A route probe forcing one activation route for every width (route_probe.h).
@@ -161,6 +156,8 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
             return measured_here(*r, "shortlist");
     }
     if (ask.policy == RoutePolicy::Relative) {
+        // The ranking's first routes timed on this board (--start-timing) before their order.
+        if (const auto r = dueled_route(ask, problem, weight)) return measured_here(*r, "duel");
         if (const auto r = relative_route(ask, problem, weight)) {
             return RouteAnswer{
                 *r, Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
@@ -178,12 +175,25 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
     return RouteAnswer{*r, std::move(e)};
 }
 
+// The ring tile where it takes the verify band whole (ring_verify_schedule), ahead of what ranks
+// the routes of a call and of the matrix kernel's rule for a round of several sequences. A route
+// that beat it on this board takes the call from it.
+std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
+                                       const Weight& weight) {
+    if (ask.prefill()) return std::nullopt;
+    const auto ring = ring_verify_route(problem, weight, ask.tokens);
+    if (!ring) return std::nullopt;
+    if (const auto won = dueled_route(ask, problem, weight)) return measured_here(*won, "duel");
+    return by_rule(*ring, "ring-verify-rule");
+}
+
 constexpr NamedAuthority kSelectAuthorities[] = {
     {"invariant-profile", invariant_profile},
     {"route-probe", route_probe},
     {"volta-tiled", volta_tiled},
     {"route-pin", route_pin},
     {"volta-hmma", volta_hmma},
+    {"ring-verify-rule", ring_verify},
     {"analyzer", analyzer_entry},
 };
 
@@ -644,6 +654,21 @@ std::span<const NamedAuthority> auto_authorities() noexcept { return kAutoAuthor
 
 std::span<const NamedAuthority> rule_authorities() noexcept { return kRuleAuthorities; }
 
+RouteAnswer invariant_a16_answer(const Problem& problem, const Weight& weight,
+                                 std::int32_t tokens) {
+    const Route r{Family::RegisterMma,
+                  static_cast<std::uint8_t>(invariant_rmma(problem.k, tokens))};
+    if (!route_admits(r, weight, problem.policy)) {
+        return by_rule(Route{Family::Scalar, 0}, "invariant-profile");
+    }
+    // NVFP4 wide calls: the tiled kernel sums in the register MMA's order (the same bytes).
+    if (const auto t =
+            nvfp4_tiled_route(problem, weight, rmma_schedule_info(r.schedule).warps_k, tokens)) {
+        return by_rule(*t, "invariant-profile");
+    }
+    return by_rule(r, "invariant-profile");
+}
+
 RouteAnswer heuristic_answer(const Ask& ask, const Problem& problem, const Weight& weight) {
     for (const NamedAuthority& a : kRuleAuthorities) {
         if (auto answer = a.answer(ask, problem, weight)) {
@@ -697,9 +722,9 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
                            bool prefill, Route ranked) {
     const Ask asked = nvfp4_promoted(
         without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
-    // The analyzer's list answers in the select list, ahead of the tuner's entry: its widths are
-    // not timed.
-    if (analyzer_entry(asked, problem, weight)) return true;
+    // The ring rule and the analyzer's list answer in the select list, ahead of the tuner's entry:
+    // their widths are not timed.
+    if (ring_verify(asked, problem, weight) || analyzer_entry(asked, problem, weight)) return true;
     // auto_answer's order: the half-L2 rule, then the table, then the tuner's entry.
     if (nvfp4_half_l2(asked, problem, weight)) return true;
     // With a native BF16 MMA the MMQ verify rule is measured end to end at rounds of several
@@ -767,11 +792,10 @@ static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
 
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
                                  const CallLayout& call) {
-    auto ask    = resolve_ask(call.tokens, prefill);
-    auto answer = select_for_ask(ask, problem, weight);
-    if (answer.evidence.source != "shortlist" && answer.evidence.source != "relative") {
-        return answer;
-    }
+    auto ask          = resolve_ask(call.tokens, prefill);
+    auto answer       = select_for_ask(ask, problem, weight);
+    const auto source = answer.evidence.source;
+    if (source != "shortlist" && source != "relative" && source != "duel") { return answer; }
 
     const auto r = answer.route;
     if (workspace_free_route(r, problem, weight, call.tokens, prefill,

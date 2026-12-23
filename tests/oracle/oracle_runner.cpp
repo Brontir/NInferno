@@ -20,6 +20,7 @@
 #include "models/gemma4/session.h"
 #include "ninferno/engine.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -67,7 +68,7 @@ void append(std::ofstream& out, const std::vector<float>& values) {
 int run_qwen(const std::filesystem::path& artifact,
              const std::vector<std::vector<std::int32_t>>& sequences,
              const std::filesystem::path& out, std::uint32_t context, bool exact) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path = artifact;
     if (exact) { options.activations = ninferno::ActivationMode::Exact; }
     options.purpose       = ninferno::EnginePurpose::CausalScoring;

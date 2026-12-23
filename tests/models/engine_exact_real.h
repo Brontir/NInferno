@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <cstdint>
 #include <iostream>
@@ -55,7 +56,7 @@ struct Run {
 inline Run engine_run(const char* artifact, ActivationMode activations,
                       KvCacheStorage kv = KvCacheStorage::BFloat16,
                       KvCacheStorage rings = KvCacheStorage::BFloat16) {
-    EngineOptions options;
+    EngineOptions options                        = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = kContext;
     options.kv_capacity                          = KvCapacityPolicy::explicit_capacity(kContext);

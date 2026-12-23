@@ -33,6 +33,8 @@
 // away from the lab card at all.
 
 #include "core/cost_constants.h"
+#include "core/format_facts.h"
+#include "ninferno/types.h"
 #include "spec/moe_routed_share.h"
 #include "spec/config.h"
 #include "spec/proposal_rows.h"
@@ -65,9 +67,17 @@ struct LinearGroup {
     std::int32_t count = 0;
     bool head          = false;
     bool expert        = false;
+    // Its use records BF16 activations (artifact::ActivationPolicy::A16Only). Facts that do not say
+    // hold it of the output head alone, whose logits the converter keeps so (keep_published).
+    bool a16 = false;
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };
+
+// The format a linear group names: a GGUF type ("gguf:Q4_K") is ggml's, its Q8_0 ours of 32-value
+// groups, a 16- or 32-bit float one BF16 (the selector reads them alike), any other by its own
+// name; nullopt for a name this build does not know.
+[[nodiscard]] std::optional<QType> format_of_facts(std::string_view format);
 
 // One pass's weights: its dense part (read once whatever the rows) and its routed experts.
 struct PassFacts {
@@ -229,6 +239,9 @@ struct CardRates {
     int compute_capability = 0;
     std::int32_t sms       = 0;
     double clock_hz        = 0;
+    double l2_bytes        = 0; // its L2 cache, which a dispatch rule may read; 0 where unknown
+    // The activations of the run priced (GpuKey::activations), which decide a wide verify's routes.
+    ActivationMode activations = kDefaultActivationMode;
     // The target's linears priced by the route analyzer at each verify width on this card, for
     // the model priced (VerifyLinears); null: the tiles' price (verify_tile_rows).
     std::shared_ptr<const VerifyLinears> verify;
@@ -305,6 +318,18 @@ inline constexpr std::int32_t kVerifyTokenTile = 8;
 // not priced.
 inline constexpr std::int32_t kVerifyColumnRows = 64;
 
+// The part of the rest of the small-T row price, what the linears' own slope does not hold, that a
+// row past kPricedVerifyRows takes: the attention, the recurrent layers, the norms and the sampling
+// of a row. The whole rest is the fit's, of rounds of one stream before the attention of a round's
+// streams became one launch (#1642). The kernels of a row by nsys take 0.2 to 0.3 of it in Gemma 4
+// 12B (five cards) and 0.3 to 0.6 in Qwen3.8 27B, whose recurrent layers are among them. Over 420
+// rounds a start times itself (two to eight streams at depths 2 to 5, Gemma on eight cards and Qwen
+// on the RTX 3090, 4090 and 5090, int8 and BF16 activations, 2026-12-23) the price is 7.9 % off
+// with none of it, 8.1 with a fifth, 8.3 with a quarter and 10.0 with half, and the depth it ranks
+// first is slower than the fastest by 0.27, 0.23, 0.23 and 0.34 % on the mean: of the shares that
+// rank best, the one the kernels' times allow.
+inline constexpr double kRowRestShare = 0.2;
+
 // The target's linears of one verify of T rows as the route analyzer prices them on a card (#1526):
 // seconds[T - 1] for T = 1..kVerifyColumnRows, the cheapest priced route of each dense linear (the
 // head among them) times its count. The product builds it from the model's linear shapes and the
@@ -316,6 +341,7 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 struct VerifyLinears {
     std::vector<double> seconds;
     double dram_bytes_per_s = 0; // the card's: the seconds in the price's bytes
+    double rest_share       = kRowRestShare;
 
     // Whether it prices a verify of `rows` rows and the 1 and kPricedVerifyRows rows the price
     // is anchored on.
@@ -329,26 +355,26 @@ struct VerifyLinears {
 // The dense operations of a joint verify of `rows` rows past kPricedVerifyRows on `verify`'s card,
 // in the price's bytes (#1526): the small-T price of kPricedVerifyRows rows (what the facts' fit
 // counts there), the analyzer's step of the linears from kPricedVerifyRows rows to `rows` (their
-// seconds at the card's DRAM rate), and each row past kPricedVerifyRows at the part of the small-T
-// row price the linears' own slope over 1..kPricedVerifyRows does not hold (the work outside the
-// linears a row adds: attention, norms, sampling). No fitted term: the fit's kappa, the analyzer's
-// prices, the card's DRAM rate. `verify` covers `rows` (VerifyLinears::covers).
+// seconds at the card's DRAM rate), and each row past kPricedVerifyRows at
+// VerifyLinears::rest_share of what the small-T row price has beside the linears' own slope
+// over 1..kPricedVerifyRows. `verify` covers `rows` (VerifyLinears::covers).
 [[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                                        const VerifyLinears& verify) noexcept;
 
-// The time (ns) of one call of a dense linear on `card`'s board: an `n` x `k` weight stored as
-// `format` (a facts' LinearGroup format: "gguf:q4_k", "nvfp4", "bf16") at `tokens` columns; 0
-// where its board or the call has no price. The engine registers the route analyzer's cheapest
-// route (spec/analyzer_price.h register_analyzer_linear_price); unset, no curve is built.
-using LinearPriceNs = std::function<double(const CardRates& card, std::string_view format,
-                                           std::int64_t n, std::int64_t k, std::int32_t tokens)>;
-void set_linear_price(LinearPriceNs price);
+// The time (ns) of one call of a dense linear on `card`'s board and at its activations: a matrix of
+// `group` at `tokens` columns; 0 where its board or the call has no price. The engine registers the
+// price of the route its dispatch takes, by the route analyzer (spec/analyzer_price.h
+// register_analyzer_linear_price); unset, no curve is built.
+// `rest_share`: the curves' VerifyLinears::rest_share.
+using LinearPriceNs =
+    std::function<double(const CardRates& card, const LinearGroup& group, std::int32_t tokens)>;
+void set_linear_price(LinearPriceNs price, double rest_share = kRowRestShare);
 // The target pass's verify curve on `card` (#1526): every dense linear of the facts (the head
 // with them, the routed experts apart) at the registered price times its count, for T = 1..
 // kVerifyColumnRows, the same facts the round's price reads. Null where no price is registered,
 // the board or the linears are unknown, or a linear has no price at 1 or kPricedVerifyRows
 // columns; a wider T one has none at is left 0 (not covered: the tiles' price there). Cached by
-// board and linears.
+// board and linears until another price is registered.
 [[nodiscard]] std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                                   const CardRates& card);
 

@@ -3,11 +3,13 @@
 #include "ops/generic/format_traits.h"
 
 #include "core/layout.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/generic/route_authorities.h"
 
 #include <algorithm>
 #include <exception>
@@ -250,18 +252,31 @@ std::string_view demotion_name(Demotion demotion) noexcept {
     return "none";
 }
 
+RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& problem,
+                                  const Weight& weight, std::int32_t tokens, bool prefill,
+                                  bool workspace) {
+    if (workspace) return selected;
+    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
+    const Family family = selected.route.family;
+    // The FP8 block tile's stand-in is the walk's A16 answer (tables and tuned bands included), as
+    // for its layout and short-workspace demotions (resolve_route's fp8_a16).
+    if (family == Family::Fp8BlockMma) {
+        return auto_answer(ask_below_profiles(tokens, prefill), a16, weight);
+    }
+    if (family != Family::W4a4Mma && family != Family::W4a8Mma && family != Family::I8Mma &&
+        family != Family::RingMma) {
+        return selected;
+    }
+    return invariant_routes_active()
+               ? invariant_a16_answer(a16, weight, tokens)
+               : heuristic_answer(ask_below_profiles(tokens, prefill), a16, weight);
+}
+
 Route workspace_free_route(Route selected, const Problem& problem, const Weight& weight,
                            std::int32_t tokens, bool prefill, bool workspace) {
     if (workspace) return selected;
-    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
-    // The FP8 block tile's stand-in is the walk's A16 answer (tables and tuned bands included), as
-    // for its layout and short-workspace demotions (resolve_route's fp8_a16).
-    if (selected.family == Family::Fp8BlockMma) return auto_route(a16, weight, tokens, prefill);
-    if (selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
-        selected.family == Family::I8Mma) {
-        return heuristic_route(a16, weight, tokens, prefill);
-    }
-    return selected;
+    return workspace_free_answer(RouteAnswer{selected, {}}, problem, weight, tokens, prefill, false)
+        .route;
 }
 
 bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_t tokens,
@@ -275,8 +290,10 @@ bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_
 // scalar kernel only where that cannot read x or the weight.
 Route a16_route(const Weight& w, const CallLayout& call) {
     const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
-    Route r{Family::RegisterMma,
-            static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
+    Route r = invariant_routes_active()
+                  ? invariant_a16_answer(problem, w, call.tokens).route
+                  : Route{Family::RegisterMma,
+                          static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
     if (!call.x_aligned16 || (w.k % k_multiple(codec_of(w))) != 0 ||
         !route_admits(r, w, LinearPolicy::A16Only)) {
         r = Route{Family::Scalar, 0};
@@ -327,6 +344,8 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     if ((route.family == Family::W4a8Mma || route.family == Family::I8Mma) && !staged) {
         demote(Route{Family::Scalar, 0}, Demotion::Alignment);
     }
+    // The ring's quantizer reads x in 16-byte words too.
+    if (route.family == Family::RingMma && !staged) demote(a16(), Demotion::Alignment);
     // A producer-warp W4A8 tile the weight is not admitted to (another format, an IQ3_XXS sign
     // plane off 8 bytes) runs the classic tile of its shape: the same bytes.
     demote(w4a8_executed_route(route, w), Demotion::W4a8Admission);
@@ -379,10 +398,11 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     // they need, the call runs A16 (said as a demotion) instead of failing to allocate at the
     // launch. Without any workspace run() already took A16 (workspace_free_route).
     if ((route.family == Family::W4a4Mma || route.family == Family::W4a8Mma ||
-         route.family == Family::I8Mma || route.family == Family::Fp8BlockMma) &&
+         route.family == Family::I8Mma || route.family == Family::Fp8BlockMma ||
+         route.family == Family::RingMma) &&
         call.workspace_free &&
-        *call.workspace_free <
-            executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue, call.tokens)) {
+        *call.workspace_free < executed_workspace_bytes(route, false, w.qtype, w.k, call.rows,
+                                                        call.epilogue, call.tokens)) {
         demote(route.family == Family::Fp8BlockMma ? fp8_a16() : a16(), Demotion::Workspace);
     }
     // ggml's matrix kernel needs its planes in the workspace and x in 8-byte words; a call it
@@ -397,16 +417,16 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
             demote(a16(), Demotion::Alignment);
         } else if ((call.rows % ggml_mmq::kRowMultiple) != 0) {
             demote(a16(), Demotion::GgmlLayout);
-        } else if (!free_for(executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue,
-                                                      call.tokens))) {
+        } else if (!free_for(executed_workspace_bytes(route, false, w.qtype, w.k, call.rows,
+                                                      call.epilogue, call.tokens))) {
             demote(a16(), Demotion::GgmlWorkspace);
         }
         out.ggml_fallback = route.family != Family::GgmlMmq;
     } else if (route.family == Family::GgmlVec) {
         if (call.segments > ggml_mmq::kVecMaxSegments) {
             demote(a16(), Demotion::GgmlLayout);
-        } else if (!free_for(executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue,
-                                                      call.tokens))) {
+        } else if (!free_for(executed_workspace_bytes(route, false, w.qtype, w.k, call.rows,
+                                                      call.epilogue, call.tokens))) {
             demote(a16(), Demotion::GgmlWorkspace);
         }
         out.ggml_fallback = route.family != Family::GgmlVec;

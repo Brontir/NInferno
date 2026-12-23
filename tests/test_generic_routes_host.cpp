@@ -3,9 +3,15 @@
 // routes share a name, the register-MMA variant rules decide as their comments say, and every
 // committed kernel-facts snapshot is readable. CPU, no toolkit.
 
+#include "core/machine_facts.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_compiled.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
 #include "ops/generic/kernel_facts.h"
+#include "ops/generic/route_analyzer.h"
+
+#include <cmath>
 
 #include <iostream>
 #include <set>
@@ -29,6 +35,100 @@ struct FamilyCount {
     gen::Family family;
     int count;
 };
+
+// The ring tile's CTAs an SM (generic_ring_shape.h ring_running_ctas) on every board of the facts
+// table, each as the price takes it (route_analyzer card_of). The memory a row names moves one
+// board from the count its pin rate alone gave: the RTX PRO 4000 Blackwell SFF Edition, GDDR7
+// clocked at 18 Gbit/s, runs three CTAs of a light tile for two.
+void ring_ctas_by_memory() {
+    struct Tile {
+        const char* name;
+        gen::RingCodec codec;
+        gen::RingWork work;
+        gen::RingTile tile;
+        bool light;
+    };
+
+    const Tile tiles[] = {{"Q4_K, int8", {144, 8, 0}, {32, 450}, {8, 32, 2, 1}, true},
+                          {"Q4_K, 16-bit", {144, 8, 0}, {32, 450}, {8, 32, 2, 2}, true},
+                          {"Q3_K, int8", {112, 0, 0}, {16, 630}, {8, 32, 2, 1}, false}};
+    int boards = 0, moved = 0;
+    for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
+        const auto card = ninferno::ops::route_analyzer::card_of(row);
+        if (!card) continue;
+        ++boards;
+        const int clock_khz = static_cast<int>(std::lround(row.gbps * 5e5));
+        const int by_rate   = gen::ring_dram_banks(
+            row.bus_bits, ninferno::dram_channel_bits(ninferno::MemoryType::Unknown, clock_khz));
+        for (const Tile& t : tiles) {
+            const auto ctas = [&](int banks) {
+                return gen::ring_running_ctas(t.codec, t.work, t.tile,
+                                              {static_cast<int>(card->sms),
+                                               static_cast<int>(card->smem_sm), card->bpc, banks});
+            };
+            const int now = ctas(card->banks), before = ctas(by_rate);
+            const std::string what = row.name + ", " + t.name + ": " + std::to_string(now) +
+                                     " CTAs an SM, " + std::to_string(before) +
+                                     " by its pin rate alone";
+            if (row.pci_device_id == 0x2C33 && t.light) {
+                check(now == 3 && before == 2, what + " (three and two expected)");
+                ++moved;
+            } else {
+                check(now == before, what);
+            }
+        }
+    }
+    check(boards >= 60 && moved == 2,
+          "the ring's CTAs were counted on " + std::to_string(boards) +
+              " boards, the RTX PRO 4000 Blackwell SFF Edition among them");
+}
+
+// The shared memory a ring CTA asks for (ring_block_bytes), of every format and width on every
+// board of the facts table and at every count of CTAs an SM is to have: where it is more than the
+// tile's own, those CTAs leave the weight walk's companion its bytes (kRingCompanionBytes), one CTA
+// an SM too, and one CTA more finds no room, but where a block's most is less than half an SM.
+void ring_ctas_leave_the_companion_room() {
+    int padded = 0, alone = 0;
+    for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
+        const auto card = ninferno::ops::route_analyzer::card_of(row);
+        if (!card) continue;
+        const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
+                                   card->bpc, card->banks, card->cc};
+        for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
+            const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
+            const gen::RingWork work{c.group, c.decode};
+            for (const int schedule : {gen::kRingA8, gen::kRingSplit, gen::kRingExact}) {
+                for (int columns = 8; columns <= gen::kRingMaxColumns; columns += 8) {
+                    const gen::RingTile tile =
+                        gen::ring_schedule_tile(codec, schedule, columns, 5120, card->cc);
+                    const int own     = gen::ring_shared_bytes(codec, tile, card->cc);
+                    const int running = gen::ring_running_ctas(codec, work, tile, board);
+                    for (int each = 1; each <= running; ++each) {
+                        const int bytes =
+                            gen::ring_block_bytes(codec, work, tile, board, each * board.sms);
+                        if (bytes == own) continue;
+                        ++padded;
+                        alone += each == 1;
+                        const int left = board.shared_per_sm - each * (bytes + 1024);
+                        const int room = gen::ring_room(board.shared_per_sm, bytes);
+                        check(bytes > own && left >= gen::kRingCompanionBytes &&
+                                  (room == each || bytes == gen::kRingBlockBytes),
+                              std::string(row.name) + ", codec " +
+                                  std::to_string(static_cast<int>(c.codec)) + ", schedule " +
+                                  std::to_string(schedule) + ", " + std::to_string(columns) +
+                                  " columns: " + std::to_string(each) + " CTAs of " +
+                                  std::to_string(bytes) + " bytes (the tile's " +
+                                  std::to_string(own) + ") leave " + std::to_string(left) +
+                                  ", room for " + std::to_string(room));
+                    }
+                }
+            }
+        }
+    }
+    check(padded > 1000 && alone > 100 && alone < padded,
+          "ring CTAs padded " + std::to_string(padded) + " times, one an SM " +
+              std::to_string(alone) + " times");
+}
 
 } // namespace
 
@@ -58,7 +158,8 @@ int main() {
     }
     for (const gen::Route fixed :
          {gen::Route{gen::Family::Scalar, 0}, gen::Route{gen::Family::GgmlMmq, 0},
-          gen::Route{gen::Family::GgmlVec, 0}}) {
+          gen::Route{gen::Family::GgmlVec, 0}, gen::Route{gen::Family::RingMma, 0},
+          gen::Route{gen::Family::RingMma, 1}, gen::Route{gen::Family::RingMma, 2}}) {
         const auto parsed = gen::parse_route(gen::route_name(fixed));
         check(parsed && *parsed == fixed, "fixed route parses back: " + gen::route_name(fixed));
     }
@@ -96,6 +197,9 @@ int main() {
         const auto header = kf::snapshot_header(arch);
         check(header && header->kernels > 0, "snapshot readable: " + std::string(arch));
     }
+
+    ring_ctas_by_memory();
+    ring_ctas_leave_the_companion_room();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

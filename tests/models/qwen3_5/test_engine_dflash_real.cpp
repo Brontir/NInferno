@@ -1,6 +1,7 @@
 #include "ninferno/engine.h"
 #include "real_artifact.h"
 #include "speculative_page_boundary.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -14,7 +15,7 @@
 namespace {
 
 ninferno::EngineOptions base_engine_options(const char* artifact) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path  = artifact;
     options.max_context    = 128;
     options.kv_capacity    = ninferno::KvCapacityPolicy::explicit_capacity(128);

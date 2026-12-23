@@ -29,6 +29,7 @@ only `--plan-device` naming the row plans it at the row's own memory.
 | `boost_min_mhz` | laptops only, and on every laptop: the bottom of the published boost range |
 | `l2_mib` | the whole SKU's L2 capacity in MiB (2^20 bytes), including fractional values; absent means unknown, not zero capacity |
 | `bus_bits`, `gbps` | memory bus width and data rate per pin; bandwidth = `gbps` x `bus_bits` / 8 |
+| `memory_type` | the memory the board carries: `GDDR5`, `GDDR6`, `GDDR6X`, `GDDR7`, `HBM2`, `HBM2e`, `HBM3` or `HBM3e`, from the pages the rate is from. It gives a memory channel its width (`dram_channel_bits`: 8 bits of GDDR7, 16 of the others), which the ring tile's CTAs an SM read ([route rules](route-rules.md)). A board off the table has none and goes by its memory clock (GDDR7 from 24 Gbit/s a pin) |
 | `tdp_w` | total board power; on a laptop, the top TGP without Dynamic Boost |
 | `vram_gib` | the marketed memory size |
 | `pcie` | the highest PCIe generation the link supports, never the current one |

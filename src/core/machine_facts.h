@@ -37,10 +37,33 @@ enum class FactSource : std::uint8_t {
 enum class Segment : std::uint8_t { Unknown, GeForce, Pro, Datacenter };
 
 enum class FormFactor : std::uint8_t { Unknown, Desktop, Laptop, Server };
+// The memory a board carries, as its row names it (memory_type). Unknown: a board off the table.
+enum class MemoryType : std::uint8_t {
+    Unknown,
+    Gddr5,
+    Gddr6,
+    Gddr6x,
+    Gddr7,
+    Hbm2,
+    Hbm2e,
+    Hbm3,
+    Hbm3e
+};
 
 [[nodiscard]] std::string_view to_string(FactSource source) noexcept;
 [[nodiscard]] std::string_view to_string(Segment segment) noexcept;
 [[nodiscard]] std::string_view to_string(FormFactor form) noexcept;
+[[nodiscard]] std::string_view to_string(MemoryType type) noexcept;
+
+// The data bits of one channel of a board's memory, a channel having its own command bus and its
+// own banks: 8 of GDDR7, 16 of GDDR6 and GDDR6X (docs/maintainer/route-rules.md names what was
+// read). Of GDDR5 and HBM nothing was read: they keep 16, which bounds no board of the table. A
+// board off the table is taken for GDDR7 from a memory clock of 12 GHz (24 Gbit/s a pin), the rule
+// every board went by before the rows named their memory.
+[[nodiscard]] constexpr int dram_channel_bits(MemoryType type, int memory_clock_khz) noexcept {
+    if (type == MemoryType::Unknown) return memory_clock_khz >= 12'000'000 ? 8 : 16;
+    return type == MemoryType::Gddr7 ? 8 : 16;
+}
 
 // One SKU of the reference table.
 // A board sold under a row's PCI product id that its PCI subsystem id names (#903: the TITAN V CEO
@@ -70,6 +93,7 @@ struct GpuFactsRow {
     int boost_min_mhz = 0;
     int bus_bits    = 0;
     double gbps     = 0; // memory data rate per pin
+    MemoryType memory_type = MemoryType::Unknown;
     int tdp_w       = 0;
     double vram_gib = 0;
     int pcie_gen    = 0;     // highest generation the link supports
@@ -124,6 +148,9 @@ struct MachineFacts {
     int memory_bus_bits     = 0;
     // Half the memory data rate, as the driver spells the memory clock (28 Gbps GDDR7: 14 000 000).
     int memory_clock_khz = 0;
+    // The row's memory (Unknown: no row). A board on another memory than its row's keeps the
+    // row's: its bus width and clock are the driver's (driver_read), its kind is not reported.
+    MemoryType memory_type = MemoryType::Unknown;
     int tdp_w            = 0;
     double vram_gib      = 0;
     int pcie_gen         = 0;

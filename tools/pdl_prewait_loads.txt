@@ -126,6 +126,11 @@ gated_norm_warp_kernel<.*> 24,36
 # the host-formed inverse frequencies ('?'); the q/k/v sources are read after the wait.
 gemma4_qkv_prepare_kernel< 64,?
 
+# Gemma 4 decode combine: a programmatic dependent of the attention grid. It works out the live
+# splits before the wait from positions (40) at the batch row's offset (tokens, 80): the call's
+# input, which that grid has read itself. The partials, its output, are read after the wait.
+gemma4_attention_combine_kernel< 40,80
+
 # Gemma 4 residual norm (vector schedule) joined to the output projection: before the wait it
 # loads only the norm weights - a_weight (16), b_weight (32), post_weight (40), out_weight1 (48),
 # out_weight2 (64), out_weight3 (80); '?' is the same weight address selected by the null tests.
@@ -141,6 +146,13 @@ q4_ksplit_mma_kernel<.*> ?
 # (Decoder<type>::table(), a static device table complete before any call) into shared memory; '?'
 # is that table's address. The activations, the weight and the outputs are read after the wait.
 ggml_mmq::detail::vec_kernel< ?
+
+# The int8 ring tile (generic_ring.cuh ring_kernel): before the wait a CTA copies its first unit of
+# the weight into shared memory: the planes - codes (24), high (32), scales (40) - at K (12), placed
+# by row_begin (76), rows (80), SwiGLU's up_offset (84) and the launch's grid (248, 252). '?': the
+# audit does not trace those cp.async addresses through the row map. The quantized activation and
+# the other CTAs' sums (216..240), written by the launch before it, are read after the wait.
+generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 
 # Qwen4 hyper-connection mixer (ops/qwen4_hc/qwen4_hc.cu): the down / up projections (SIMT and
 # register-MMA) stream their weight rows before the wait - the WRef's codes (0), high bits (8),

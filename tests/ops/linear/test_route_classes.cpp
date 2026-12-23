@@ -28,6 +28,7 @@
 #include "ops/generic/build_manifest.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_i8_schedules.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
@@ -379,6 +380,12 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
                                (w.qtype == QType::GGML_Q4_K || w.qtype == QType::GGML_Q5_K ||
                                 w.qtype == QType::GGML_Q6_K))) &&
                generic::ggml_vec_admits(w, policy);
+    case generic::Family::RingMma: // a plane the format does not have is null
+        // Schedule 2 computes in A16.
+        return index < 3 && generic::ring_supports(w.qtype) && (index == 2 || allows_a8(policy)) &&
+               features.mma_bf16_native && aligned(w.qdata, 16) &&
+               (w.qhigh == nullptr || aligned(w.qhigh, 16)) &&
+               (w.scales == nullptr || aligned(w.scales, 16)) && w.k % 256 == 0 && w.k >= 512;
     default:
         return false;
     }
@@ -389,18 +396,19 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
 template <class Fail>
 void check_others(const Weight& w, LinearPolicy policy, const DeviceFeatures& features,
                   const std::string& where, std::map<std::string, int>& counts, Fail&& fail) {
-    for (const auto family : {generic::Family::W4a4Mma, generic::Family::Nvfp4TiledMma,
-                              generic::Family::GgmlMmq, generic::Family::GgmlVec}) {
+    for (const auto family :
+         {generic::Family::W4a4Mma, generic::Family::Nvfp4TiledMma, generic::Family::GgmlMmq,
+          generic::Family::GgmlVec, generic::Family::RingMma}) {
         const auto c = generic::other_family_coverage(family, w, policy);
         int legal    = 0;
         for (const auto& s : c.schedules) {
             const generic::Route r{family, static_cast<std::uint8_t>(s.schedule)};
             const bool admits = generic::route_admits(r, w, policy);
-            const std::string name =
-                family == generic::Family::GgmlMmq ? "mmq"
-                : family == generic::Family::GgmlVec ? "vec"
-                : family == generic::Family::W4a4Mma ? "w4a4"
-                                                     : "nvfp4t";
+            const std::string name = family == generic::Family::GgmlMmq   ? "mmq"
+                                     : family == generic::Family::GgmlVec ? "vec"
+                                     : family == generic::Family::RingMma ? "ring"
+                                     : family == generic::Family::W4a4Mma ? "w4a4"
+                                                                          : "nvfp4t";
             ++counts[name + " " + std::string(generic::schedule_refusal_name(s.refusal))];
             legal += s.refusal == generic::ScheduleRefusal::None;
             if (admits != (s.refusal == generic::ScheduleRefusal::None) ||
@@ -441,6 +449,8 @@ generic::ScheduleRefusal family_refusal(generic::Route r, const Weight& w, Linea
     case Family::I8Mma: return generic::i8_refusal(r.schedule, w, policy);
     case Family::Fp8BlockMma:
         return generic::fp8_block_refusal(r.schedule, w, policy);
+    case Family::RingMma:
+        return generic::ring_refusal(r.schedule, w, policy);
     case Family::Scalar: break;
     }
     return generic::ScheduleRefusal::None;
@@ -510,6 +520,7 @@ void check_manifest_lists(const generic::BuildManifest& manifest, Fail&& fail) {
         {Family::GgmlVec, generic::ggml_vec_schedule_count()},
         {Family::I8Mma, generic::i8_schedule_count()},
         {Family::Fp8BlockMma, generic::fp8_block_schedule_count()},
+        {Family::RingMma, generic::ring_schedule_count()},
     };
     for (const auto& [family, count] : declared) {
         if (seen[family] != count) {
@@ -736,6 +747,7 @@ int run_summation_orders() {
         {generic::Family::Nvfp4TiledMma, generic::nvfp4_tiled_schedule_count()},
         {generic::Family::GgmlMmq, 1},
         {generic::Family::GgmlVec, generic::ggml_vec_schedule_count()},
+        {generic::Family::RingMma, generic::ring_schedule_count()},
     };
     for (const auto& [family, count] : families) {
         for (int i = 0; i < count; ++i) routes.push_back({family, static_cast<std::uint8_t>(i)});
@@ -1055,11 +1067,15 @@ int run_resources(bool detail) {
         {generic::Family::StagedMma, generic::staged_schedule_count, "staged", {64, 512}},
         {generic::Family::W4a8Mma, generic::w4a8_schedule_count, "w4a8", {64, 512}},
         {generic::Family::I8Mma, generic::i8_schedule_count, "i8", {64, 512}},
-        {generic::Family::W4a4Mma, generic::w4a4_schedule_count, "w4a4", {64, 512},
+        {generic::Family::W4a4Mma,
+         generic::w4a4_schedule_count,
+         "w4a4",
+         {64, 512},
          LinearPolicy::AllowA4},
         {generic::Family::Nvfp4TiledMma, generic::nvfp4_tiled_schedule_count, "nvfp4t", {64, 512}},
         {generic::Family::GgmlMmq, one, "mmq", {8, 64}},
-        {generic::Family::GgmlVec, one, "vec", {1, 8}}};
+        {generic::Family::GgmlVec, one, "vec", {1, 8}},
+        {generic::Family::RingMma, generic::ring_schedule_count, "ring", {5, 64}}};
     // The kFormats and BF16, which the staged tile takes alone.
     std::vector<QType> tile_formats(std::begin(kFormats), std::end(kFormats));
     tile_formats.push_back(QType::BF16);
@@ -1134,13 +1150,15 @@ int run_resources(bool detail) {
             }
         }
     }
-    // ggml's kernels also under SwiGLU (the gated vector kernel, the matrix kernel's planes of both
-    // halves) and at K 5120 (the vector kernel's unrolled K): described wherever admitted.
+    // ggml's kernels and the ring tile also under SwiGLU (the gated kernels, the matrix kernel's
+    // planes of both halves) and at K 5120 (the vector kernel's unrolled K): described wherever
+    // admitted.
     for (const QType qtype : {QType::GGML_Q4_K, QType::GGML_Q6_K}) {
         const auto host = quantized_weight::make_patterned_weight(qtype, 4096, 5120, 7U, {});
         const Weight w  = host.device_weight(payload);
         if (!generic::supports(w)) continue;
-        for (const auto family : {generic::Family::GgmlMmq, generic::Family::GgmlVec}) {
+        for (const auto family :
+             {generic::Family::GgmlMmq, generic::Family::GgmlVec, generic::Family::RingMma}) {
             const generic::Route route{family, 0};
             if (!generic::route_admits(route, w, LinearPolicy::AllowA8)) continue;
             for (const auto epilogue : {generic::Epilogue::Store, generic::Epilogue::SwiGlu}) {

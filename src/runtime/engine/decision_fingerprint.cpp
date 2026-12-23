@@ -71,11 +71,12 @@ constexpr std::array<std::string_view, 28> kNonDecisionVariables{
 
 // The maintainer options' keys in the options section with their release values: one given
 // otherwise is taint.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 13> kMaintainerDefaults{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 14> kMaintainerDefaults{{
     {"route_table", "unset"},
     {"route_dir", "unset"},
     {"dense_tune", "off"},
     {"moe_tune", "off"},
+    {"start_timing", "on"},
     {"tune_cache", "unset"},
     {"debug_prefill_cuts", ""},
     {"debug_poison", "unset"},
@@ -307,6 +308,13 @@ DecisionSection facts_of(const DeviceClass& d, const DeviceFeatures& build, int 
     out["machine.reference_clock_khz"] = number(m.reference_clock_khz);
     out["machine.memory_clock_khz"]    = number(m.memory_clock_khz);
     out["machine.memory_bus_bits"]     = number(m.memory_bus_bits);
+    // The row's memory where its channels are not the width the memory clock alone says (a GDDR7
+    // board clocked below 24 Gbit/s; the ring tile's CTAs an SM read the width); absent
+    // otherwise, so every other device's fingerprint is unchanged.
+    if (dram_channel_bits(m.memory_type, m.memory_clock_khz) !=
+        dram_channel_bits(MemoryType::Unknown, m.memory_clock_khz)) {
+        out["machine.memory_type"] = std::string(to_string(m.memory_type));
+    }
     out["machine.share"]               = bits(m.share);
     // A MIG slice's memory share where it is not its SM share (#906); absent otherwise, so every
     // other device's fingerprint is unchanged.
@@ -451,7 +459,9 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.route_dir"]            = given(m.route_dir);
     out["maintainer.dense_tune"]           = tune_mode_name(m.dense_tune);
     out["maintainer.moe_tune"]             = tune_mode_name(m.moe_tune);
+    out["maintainer.start_timing"]         = tune_mode_name(m.start_timing);
     // --tune-cache is read only while a tuner is on: alone it decides nothing and is not hashed.
+    // What the route duel reads there enters by content (sources.route_duel).
     const bool tuner_on          = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off;
     out["maintainer.tune_cache"] = given(tuner_on ? m.tune_cache : std::filesystem::path());
     std::vector<std::string> cuts;

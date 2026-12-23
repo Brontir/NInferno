@@ -1,8 +1,15 @@
 # Deterministic decisions
 
 Every runtime decision must be derived from the chip's specification, the artifact and the user's
-explicit options. Nothing may be measured on the user's machine. Measurements happen in the lab and
-reach the runtime only as facts or as constants.
+explicit options. Nothing may be measured on the user's machine, with one exception. Measurements
+happen in the lab and reach the runtime only as facts or as constants.
+
+The exception is [the duel](route-regret.md#the-duel): at a model's first start on a board it times
+the few kernels the ranking finds equally good for a decode or verify call, and the starts after it
+read the winners; `--start-timing off` takes it out. It chooses among the kernels the artifact's
+activations allow the call, never the activations, the plan or the speculation. Without it a board
+of an architecture the lab has raced loses 1 to 2 % of a round's dense time to the best kernels, a
+board of another about 5 %.
 
 Decisions are deterministic per commit, not per binary. The register-MMA price on sm_86 and sm_120
 reads the registers and spill the compiler made of the kernels (nvcc 12.8 and 13.x differ, #556),
@@ -713,6 +720,7 @@ logged or exported only; (b) moves only scheduling or latency, not the bytes of 
 | Mask fill order, constrained DFlash drafting | `src/runtime/contract/token_mask.h` → `src/models/qwen3_5/program/decode.cpp` | declared mask time by constraint class, reasoning gate and draft shape, no clock |
 | Device mask-release wait bound | `src/ops/kernel/sampling_device.cuh` | (c), open: ends a request |
 | Load-time MoE and dense tuners | `src/ops/moe/moe_tune.cpp`, `src/ops/generic/generic_tune.cpp` | (c), maintainer tools only (`ninferno-perplexity`, `ninferno-dense`, `ninferno-gemma4`: `--dense-tune`, `--moe-tune`), off by default; `ninferno` and `ninferno-serve` refuse them. Off still reads the shipped measurements `routes/tuner/dense_tune.json` (DECISIONS 55) |
+| Duel of the relative ranking's first routes | `src/ops/generic/route_duel_run.cpp`, `src/ops/generic/round_timer.cpp` | (c), the one measurement a release makes on the user's machine (above): times kernels at a model's first start on a board and keeps the winners in the cache directory for the starts after it. The winners enter the fingerprint (`sources.route_duel`), and `--start-timing off` or `retune` is taint |
 | Local speculation tune (`ninferno spec-tune`, `ninferno-ui`'s calibrate action) | `src/spec/manifest.cpp` (`resolve_speculation`), `src/ui/app.cpp` (`make_launch`) | (c), opt-in: read only when named (`--spec-profile`; `ninferno-ui` names it only for a start that asks, `spec_profile`, never by itself), taint `local_spec_tune` |
 | Free memory after warm-up | `src/runtime/engine/model_instance.cpp` | (c), open (gaps above) |
 | Acceptance watchdog | `src/spec/watchdog.h` | counts of the request's own drafts, not a timing |

@@ -251,6 +251,34 @@ void price_by_facts(Profile& p, const RoundCostEstimate& estimate) {
 
 std::map<std::string, std::vector<RoundLaunches>> round_launches(const Profile& tune);
 
+// The rows of a verify to which the kernels of a row a warp take the linears: a verify of more
+// launches fewer kernels a round (the tunes of Gemma 4 12B: 806 at three drafts, 643 at four, 687
+// at five; RTX 4090, nsys, three drafts: 792 at one request, 672 at two).
+constexpr std::int32_t kNarrowVerifyRows = 4;
+
+// The launches of a round at `config` whose verify has more than kNarrowVerifyRows rows, by
+// section: the depth's own where one request's verify is as wide, else those of the shallowest
+// depth so wide that the tune counted, less the drafter's passes between the two (what the next
+// depth adds to it). Empty where it counted none.
+std::vector<RoundLaunches>
+wide_launches(const std::map<std::string, std::vector<RoundLaunches>>& launches,
+              SpecConfig config) {
+    const std::int32_t k = config.k;
+    const auto counted   = [&](std::int32_t depth) {
+        config.k      = depth;
+        const auto it = launches.find(config.label());
+        return it != launches.end() ? it->second : std::vector<RoundLaunches>{};
+    };
+    std::int32_t at = std::max(k, kNarrowVerifyRows);
+    auto out        = counted(at);
+    while (out.empty() && at < kPortableDepth) { out = counted(++at); }
+    const auto next = counted(at + 1);
+    for (std::size_t i = 0; i < out.size() && next.size() == out.size(); ++i) {
+        out[i].round -= double(at - k) * std::max(0.0, next[i].round - out[i].round);
+    }
+    return out;
+}
+
 // The price of the requests' joint verify (#303), on `lab` rates for a profile at home: for every
 // configuration a choice can name and every depth up to it, R_1 / R_C at C = 2..kPricedStreams
 // streams (a plain step of C rows within the measured rows) where the round cost prices it
@@ -326,10 +354,9 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
         const std::int32_t deepest = config.k;
         for (std::int32_t k = 1; k <= deepest; ++k) {
             config.k = k;
-            // The kernels a round's graphs launch are one round's whatever the streams (a joint
-            // verify is wider, not longer in launches), so both R_1 and R_C carry the same launch
-            // term, priced as round_cost_estimate prices them: a configuration's round is its
-            // sections' rounds averaged, each with its own counts (a depth the lab did not
+            // Both R_1 and R_C carry a launch term, R_C the one of a verify as wide as its own
+            // (wide_launches), priced as round_cost_estimate prices them: a configuration's round
+            // is its sections' rounds averaged, each with its own counts (a depth the lab did not
             // count takes a deeper one's, below), so the scale is the averaged R_1 over the
             // averaged R_C, not the sections' ratios averaged. The launches count where `lab` (the
             // card both rounds are priced on) has a launch time, whatever the measuring card's:
@@ -348,17 +375,20 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                 ++deeper.k;
                 counted = launches.find(deeper.label());
             }
+            const bool launched = counted != launches.end() && lab.launch_bytes() > 0;
             const std::vector<RoundLaunches> sections =
-                counted != launches.end() && lab.launch_bytes() > 0
-                    ? counted->second
-                    : std::vector<RoundLaunches>{RoundLaunches{}};
+                launched ? counted->second : std::vector<RoundLaunches>{RoundLaunches{}};
+            const std::vector<RoundLaunches> wide = wide_launches(launches, config);
             auto& by_streams = p.joint_scale[config.label()];
             double one_price = 0; // R_1, the same at every stream count it is priced beside
             for (std::int32_t streams = 2; streams <= kPricedStreams; ++streams) {
                 double one   = 0;
                 double joint = 0;
                 bool priced  = true;
-                for (const RoundLaunches& section : sections) {
+                const bool widens = launched && streams * (k + 1) > kNarrowVerifyRows &&
+                                    wide.size() == sections.size();
+                for (std::size_t i = 0; i < sections.size(); ++i) {
+                    const RoundLaunches& section = sections[i];
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
                     if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
@@ -371,8 +401,8 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                                              section, 1, lab.mma_tiles, lab.generation,
                                              lab.verify.get());
                     joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                               section, streams, lab.mma_tiles, lab.generation,
-                                               lab.verify.get());
+                                               widens ? wide[i] : section, streams, lab.mma_tiles,
+                                               lab.generation, lab.verify.get());
                 }
                 if (priced) {
                     by_streams[streams] = one / joint;

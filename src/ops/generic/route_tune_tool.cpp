@@ -11,9 +11,15 @@
 //                     [--route-dir DIR]
 //                     [--graph 1]
 //   ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv [--samples N] [--graph 1]
+//                     [--fit-races 1] [--round 1] [--signals 0|1]
 //
 // The lab's PLAN contains "format policy epilogue n k T route" lines. It times exactly those
 // named decode calls, rejecting unsupported or demoted launches, and never writes a route table.
+// --round 1 times them as a model's round runs them and as a start's duels do (round_timer.h):
+// every launch behind what pushes the kernel's code and the weight out of the caches. The routes of
+// one call then take turns, --samples of them, each in the reverse order of the one before.
+// --signals 0 gives the workspace no signals (ArenaPage): the ring tile's narrow calls then run
+// their quantizer in a launch of its own.
 //
 // FILE holds one problem per line, "<format> <compute> <epilogue> <n> <k>", for example
 // "nvfp4 a4 store 3584 1024" (format bf16|fp8|nvfp4|q4|q5|q6|q8, compute a16|a8|a4, epilogue
@@ -90,10 +96,12 @@
 #include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/random_weight.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
+#include "ops/generic/round_timer.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
@@ -115,6 +123,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <set>
@@ -150,6 +159,15 @@ struct Problem {
     std::vector<std::pair<std::int32_t, generic::Route>> probes;
 };
 
+// The widths a plan may time a route at: those the speed profile could give it, and for the ring
+// tile every one it has a kernel of its own at, a pass at most of the int8 schedules (the
+// invariant profile runs the 16-bit one whatever the width).
+bool planned_width(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t) {
+    if (r.family != generic::Family::RingMma) return generic::candidate_speed_width(r, p, w, t);
+    return generic::ring_schedule_runs(r.schedule, w.qtype, t) &&
+           (r.schedule == generic::kRingExact || t <= generic::ring_pass_tokens(r.schedule));
+}
+
 // Never construct a host buffer from unchecked plan dimensions. Describe the same
 // aligned weight as random_weight, without touching its bytes or allocating it.
 void preflight(const Problem& p, int rows, int max_tokens) {
@@ -169,7 +187,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
     for (const auto& [t, r] : p.probes) {
         if (!generic::supports(w) || !generic::route_admits(r, w, policy) ||
-            !generic::candidate_speed_width(r.family, gp, w, t))
+            !planned_width(r, gp, w, t))
             throw std::invalid_argument("inadmissible measurement: " + generic::route_name(r) +
                                         " at T=" + std::to_string(t));
     }
@@ -179,9 +197,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
 // actual launch variant again on this device before attributing a time to its name.
 bool measurable(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t,
                 std::size_t workspace) {
-    if (!generic::route_admits(r, w, p.policy) ||
-        !generic::candidate_speed_width(r.family, p, w, t))
-        return false;
+    if (!generic::route_admits(r, w, p.policy) || !planned_width(r, p, w, t)) return false;
     const generic::CallLayout layout{.x_aligned16    = true,
                                      .ldx            = p.k,
                                      .tokens         = t,
@@ -191,8 +207,8 @@ bool measurable(generic::Route r, const generic::Problem& p, const Weight& w, st
                                      .workspace_free = workspace};
     const auto ran = generic::resolve_route(r, w, layout);
     return ran.executed == r && ran.reason == generic::Demotion::None &&
-           generic::executed_workspace_bytes(r, ran.r8_prequantized, p.k, p.n, p.epilogue, t) <=
-               workspace;
+           generic::executed_workspace_bytes(r, ran.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
+                                             t) <= workspace;
 }
 
 // Every format the route table names (qtype_name), so a recording of any artifact tunes.
@@ -250,9 +266,12 @@ int route_tune_main(int argc, char** argv) {
                 throw std::invalid_argument("--measure-only requires a plan and --routes-out");
             for (const auto& [name, value] : opt) {
                 if (name != "--measure-only" && name != "--routes-out" && name != "--samples" &&
-                    name != "--graph" && name != "--rotate" && name != "--fit-races")
+                    name != "--graph" && name != "--rotate" && name != "--fit-races" &&
+                    name != "--round" && name != "--signals")
                     throw std::invalid_argument("unsupported with --measure-only: " + name);
-                if ((name == "--graph" || name == "--rotate") && value != "0" && value != "1")
+                if ((name == "--graph" || name == "--rotate" || name == "--round" ||
+                     name == "--signals") &&
+                    value != "0" && value != "1")
                     throw std::invalid_argument("expected 0 or 1 for " + name);
                 if (name == "--samples" &&
                     value.find_first_not_of("0123456789") != std::string::npos)
@@ -272,7 +291,7 @@ int route_tune_main(int argc, char** argv) {
                    "[--route-policy relative|evidence|legacy|shortlist] [--route-dir DIR] [--graph "
                    "1]\n"
                    "       ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv "
-                   "[--samples N] [--graph 1] [--fit-races 1]\n";
+                   "[--samples N] [--graph 1] [--fit-races 1] [--round 1]\n";
             return 2;
         }
 
@@ -306,6 +325,7 @@ int route_tune_main(int argc, char** argv) {
             throw std::invalid_argument("--prefill-only 1 and --decode-only 1 exclude each other");
         }
         const bool rotate       = !(opt.count("--rotate") && opt["--rotate"] == "0");
+        const bool round        = measure_only && opt.count("--round") && opt["--round"] == "1";
         if (opt.count("--group-sums-plane") && opt["--group-sums-plane"] == "1") {
             generic::set_group_sums_plane_enabled(true);
         }
@@ -394,6 +414,8 @@ int route_tune_main(int argc, char** argv) {
                           "local_bytes,weight_bytes,activation_bytes,output_bytes,run,device,"
                           "protocol,calls,samples,pci_device_id,ctas,threads";
             if (fit_races) routes_csv << ",fit_arch,fit_kernel_sha256";
+            // How far the slowest of a route's turns lies past its fastest, as a share.
+            if (round) routes_csv << ",spread";
             routes_csv << '\n';
         }
         // The route the production path runs at each band point (#301): select_route's choice
@@ -537,7 +559,8 @@ int route_tune_main(int argc, char** argv) {
         // 4096 x 4096 T 2: 0.67-0.70 us before each kernel; in the engine's graph -0.06..0.1), so
         // a two-kernel route (vec's quantizer, r8 / mmq's pre-pass) paid it twice. Capture needs a
         // stream of its own: the legacy default stream cannot be captured.
-        const bool graph         = opt.count("--graph") && opt["--graph"] == "1";
+        const bool graph         = round || (opt.count("--graph") && opt["--graph"] == "1");
+        const bool signals       = !opt.count("--signals") || opt["--signals"] != "0";
         cudaStream_t tune_stream = nullptr;
         if (graph) CUDA_CHECK(cudaStreamCreateWithFlags(&tune_stream, cudaStreamNonBlocking));
 
@@ -550,6 +573,8 @@ int route_tune_main(int argc, char** argv) {
         } stream_reset{tune_stream};
 
         TuneTimer timer(tune_stream, 1, samples);
+        std::optional<generic::RoundTimer> round_timer;
+        if (round) round_timer.emplace(tune_stream, signals ? generic::ring_signal_bytes() : 0);
         // Whether the speed loop times a decode or verify width (T <= kCopiesMaxTokens) over the
         // weight copies. The prefill loop never does, whatever its chunk: it times under
         // ScopedPrefillRoutes, where measure() takes one flushed call.
@@ -571,7 +596,7 @@ int route_tune_main(int argc, char** argv) {
             // reads stay cold where the timer has no flush buffer; the activations stay in L2.
             // Only where the run times such a width.
             std::vector<RandomWeight> spare;
-            if (rotate && times_small_t) {
+            if (rotate && times_small_t && !round) {
                 const std::size_t bytes = std::max<std::size_t>(w.parent.geometry.bytes, 1);
                 const std::size_t span  = std::max<std::size_t>(2 * device.l2_bytes, 128U << 20);
                 const std::size_t copies =
@@ -598,6 +623,112 @@ int route_tune_main(int argc, char** argv) {
                                 : p.compute == generic::ComputeClass::A8 || a8_sweep
                                     ? ops::LinearPolicy::AllowA8
                                     : ops::LinearPolicy::A16Only;
+            // One --routes-out row, but its end: how a route was timed and what describes it.
+            const auto write_row = [&](generic::Route r, std::int32_t t, double us,
+                                       std::string_view protocol, std::size_t calls,
+                                       std::size_t workspace_bytes) {
+                routes_csv << generic::qtype_name(p.qtype) << ',' << row_compute << ','
+                           << generic::epilogue_name(p.epilogue) << ',' << p.n << ',' << p.k << ','
+                           << t << ',' << generic::route_name(r) << ',' << us << ',';
+                // The cost model's time for the route (at every T, though the selector ranks
+                // by it only at T >= 17 outside the prefill profile, and not for NVFP4), and
+                // the register-MMA kernel's compiled registers and local memory (spills or
+                // stack arrays): what a timing far from its price is read against. Empty
+                // where the model prices no such route or the route is no register MMA.
+                const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
+                if (const auto s = generic::route_cost_seconds(gp, w.weight, r, t)) {
+                    // 17 digits round-trip a double: two routes the model prices equally
+                    // (cost_route keeps the first offered) read equal here, and two it
+                    // prices apart do not, which six digits would not keep.
+                    const auto digits = routes_csv.precision(17);
+                    routes_csv << *s * 1e6;
+                    routes_csv.precision(digits);
+                }
+                routes_csv << ',';
+                const auto res = r.family == generic::Family::RegisterMma
+                                     ? generic::rmma_resources(r.schedule, w.weight, p.epilogue, t)
+                                     : std::nullopt;
+                if (res) {
+                    routes_csv << res->registers << ',' << res->local_bytes;
+                } else {
+                    routes_csv << ',';
+                }
+                // The route's logical traffic (#298, route_traffic): what its tile requests
+                // before a cache serves it. Empty where no tile describes the route.
+                routes_csv << ',';
+                if (const auto tr = generic::route_traffic(r, w.weight, gp, t)) {
+                    routes_csv << std::llround(tr->weight_bytes) << ','
+                               << std::llround(tr->activation_bytes) << ','
+                               << std::llround(tr->output_bytes);
+                } else {
+                    routes_csv << ",,";
+                }
+                // How the sample was timed (#518): "copies", consecutive calls over `calls`
+                // weight copies between one event pair (a decode width under --rotate 1),
+                // "graph", the same calls captured once into a CUDA graph and replayed (--graph
+                // 1), "round", such a graph with a round's filler between the calls (--round
+                // 1), "flushed", one call after the L2 flush, or "warm", one call where the
+                // timer has no flush buffer (#574); the median of `samples` of them.
+                routes_csv << ',' << run_id << ',' << device_id << ',' << protocol << ',' << calls
+                           << ',' << samples << ',' << pci_id << ',';
+                // The launch the route makes for this call: its CTAs and threads per CTA
+                // (ggml's vector kernel: its first kVecMaxColumns tokens, its matrix kernel one
+                // prefill slice; R8 in the form the call takes, pre-quantized where this
+                // workspace admits it).
+                const std::optional<bool> pre =
+                    r.family == generic::Family::R8Mma
+                        ? std::optional<bool>(
+                              generic::r8_prequantized_takes(r, p.qtype, p.k, t, workspace_bytes))
+                        : std::nullopt;
+                if (const auto kr =
+                        generic::route_resources(r, w.weight, p.epilogue, t, p.n, pre)) {
+                    routes_csv << static_cast<std::uint64_t>(kr->grid_x) * kr->grid_y * kr->grid_z
+                               << ',' << kr->threads;
+                } else {
+                    routes_csv << ',';
+                }
+                if (fit_races) routes_csv << ',' << NINFERNO_BUILD_ARCH << ',' << fit_kernel;
+            };
+            if (round) {
+                const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
+                std::map<std::int32_t, std::vector<generic::Route>> widths;
+                for (const auto& [t, r] : p.probes) widths[t].push_back(r);
+                for (const auto& [t, menu] : widths) {
+                    generic::TimedCall timed{.problem = gp, .tokens = t, .x_values = p.k};
+                    timed.call.rows            = p.n;
+                    timed.call.up_offset       = swiglu ? p.n : 0;
+                    timed.call.epilogue        = p.epilogue;
+                    timed.call.segment_rows[0] = p.n;
+                    timed.out_values[0]        = p.n;
+                    timed.weights              = {w.weight};
+                    const int launches         = generic::round_launches(w.weight.payload_bytes);
+                    generic::RoundRace race(*round_timer, timed, launches);
+                    const auto space = generic::workspace_capacity_bytes(gp, &w.weight, t, t);
+                    for (const auto r : menu) {
+                        if (!measurable(r, gp, w.weight, t, space) || !race.add(r))
+                            throw std::invalid_argument(
+                                "inadmissible measurement: " + generic::route_name(r) +
+                                " at T=" + std::to_string(t));
+                    }
+                    std::vector<std::size_t> order(menu.size());
+                    std::iota(order.begin(), order.end(), std::size_t{0});
+                    std::vector<std::vector<double>> us(menu.size());
+                    for (int turn = 0; turn < samples; ++turn) {
+                        const auto rows = race.time(order); // the filler's first
+                        for (std::size_t i = 0; i < order.size(); ++i)
+                            us[order[i]].push_back((rows[i + 1] - rows[0]) / launches);
+                        std::reverse(order.begin(), order.end());
+                    }
+                    for (std::size_t i = 0; i < menu.size(); ++i) {
+                        auto& turns = us[i];
+                        std::sort(turns.begin(), turns.end());
+                        write_row(menu[i], t, turns[turns.size() / 2], "round",
+                                  static_cast<std::size_t>(launches), space);
+                        routes_csv << ',' << turns.back() / turns.front() - 1 << '\n';
+                    }
+                }
+                continue;
+            }
             DeviceBuffer x(static_cast<std::size_t>(p.k) * t_max * 2);
             {
                 std::vector<std::uint16_t> host(static_cast<std::size_t>(p.k) * t_max);
@@ -613,29 +744,42 @@ int route_tune_main(int argc, char** argv) {
             }
             DeviceBuffer y(static_cast<std::size_t>(p.n) * t_max * 2);
             y.fill(0);
-            DeviceArena workspace(std::max<std::size_t>(
-                {generic::route_workspace_bytes({generic::Family::W4a4Mma, 0}, p.k, t_max),
-                 generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k, t_max),
-                 generic::route_workspace_bytes({generic::Family::R8Mma, 0}, p.k,
-                                                generic::kR8VerifyTokens),
-                 // R8's verify form reads the activation pre-quantized into the workspace (its
-                 // planes are within the W4A8 ones at that width, as the dense tuner sizes it).
-                 generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k,
-                                                generic::kR8VerifyTokens),
-                 generic::ggml_mmq_workspace_bytes(
-                     p.k, rows,
-                     a8_sweep || measure_only ? std::min(t_max, generic::kMmqPrefillSlice) : 16) +
-                     256,
-                 // What a plan reserves for this weight up to t_max, so every route runs the form
-                 // it takes in the product: on Volta the tiled route at T >= 17 runs CUTLASS over
-                 // a decoded copy of the weight only where the workspace holds that copy, and its
-                 // own tile (a CUTLASS-only format: the scalar kernel) where it does not (#787,
-                 // GV100, q4_K 8192x4096: a decode-only run sized for T = 32 timed tiled at T = 32
-                 // 4072 us against 430 us; a full run fell short above T 2048, 24155 against 9414
-                 // us at T = 8192, and for SwiGLU at every width).
-                 generic::workspace_capacity_bytes(
-                     generic::Problem{p.qtype, policy, p.n, p.k, p.epilogue}, &w.weight, 1, t_max),
-                 std::size_t{256}}));
+            // A plan may time the ring tile at a width the dispatch does not give it.
+            std::size_t planned_ring = 0;
+            for (const auto& [t, r] : p.probes) {
+                if (r.family != generic::Family::RingMma) continue;
+                planned_ring =
+                    std::max(planned_ring, generic::executed_workspace_bytes(r, false, p.qtype, p.k,
+                                                                             p.n, p.epilogue, t));
+            }
+            DeviceArena workspace(
+                std::max<std::size_t>(
+                    {planned_ring,
+                     generic::route_workspace_bytes({generic::Family::W4a4Mma, 0}, p.k, t_max),
+                     generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k, t_max),
+                     generic::route_workspace_bytes({generic::Family::R8Mma, 0}, p.k,
+                                                    generic::kR8VerifyTokens),
+                     // R8's verify form reads the activation pre-quantized into the workspace (its
+                     // planes are within the W4A8 ones at that width, as the dense tuner sizes it).
+                     generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k,
+                                                    generic::kR8VerifyTokens),
+                     generic::ggml_mmq_workspace_bytes(
+                         p.k, rows,
+                         a8_sweep || measure_only ? std::min(t_max, generic::kMmqPrefillSlice)
+                                                  : 16) +
+                         256,
+                     // What a plan reserves for this weight up to t_max, so every route runs the
+                     // form it takes in the product: on Volta the tiled route at T >= 17 runs
+                     // CUTLASS over a decoded copy of the weight only where the workspace holds
+                     // that copy, and its own tile (a CUTLASS-only format: the scalar kernel) where
+                     // it does not (#787, GV100, q4_K 8192x4096: a decode-only run sized for T = 32
+                     // timed tiled at T = 32 4072 us against 430 us; a full run fell short above T
+                     // 2048, 24155 against 9414 us at T = 8192, and for SwiGLU at every width).
+                     generic::workspace_capacity_bytes(
+                         generic::Problem{p.qtype, policy, p.n, p.k, p.epilogue}, &w.weight, 1,
+                         t_max),
+                     std::size_t{256}}),
+                signals ? generic::ring_signal_bytes() : 0);
 
             std::vector<generic::Route> routes;
             for (int i = 0; i < generic::rmma_schedule_count(); ++i) {
@@ -754,76 +898,15 @@ int route_tune_main(int argc, char** argv) {
                     throw std::runtime_error("measurement demoted at launch: " +
                                              generic::route_name(r));
                 const double us = us_sum / static_cast<double>(over_copies ? 1 + spare.size() : 1);
+                const bool rotated = over_copies && !spare.empty();
                 if (routes_csv &&
                     written.insert({static_cast<int>(r.family) * 256 + r.schedule, t}).second) {
-                    routes_csv << generic::qtype_name(p.qtype) << ',' << row_compute << ','
-                               << generic::epilogue_name(p.epilogue) << ',' << p.n << ',' << p.k
-                               << ',' << t << ',' << generic::route_name(r) << ',' << us << ',';
-                    // The cost model's time for the route (at every T, though the selector ranks
-                    // by it only at T >= 17 outside the prefill profile, and not for NVFP4), and
-                    // the register-MMA kernel's compiled registers and local memory (spills or
-                    // stack arrays): what a timing far from its price is read against. Empty
-                    // where the model prices no such route or the route is no register MMA.
-                    const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
-                    if (const auto s = generic::route_cost_seconds(gp, w.weight, r, t)) {
-                        // 17 digits round-trip a double: two routes the model prices equally
-                        // (cost_route keeps the first offered) read equal here, and two it
-                        // prices apart do not, which six digits would not keep.
-                        const auto digits = routes_csv.precision(17);
-                        routes_csv << *s * 1e6;
-                        routes_csv.precision(digits);
-                    }
-                    routes_csv << ',';
-                    const auto res = r.family == generic::Family::RegisterMma
-                                         ? generic::rmma_resources(r.schedule, w.weight,
-                                                                   p.epilogue, t)
-                                         : std::nullopt;
-                    if (res) {
-                        routes_csv << res->registers << ',' << res->local_bytes;
-                    } else {
-                        routes_csv << ',';
-                    }
-                    // The route's logical traffic (#298, route_traffic): what its tile requests
-                    // before a cache serves it. Empty where no tile describes the route.
-                    routes_csv << ',';
-                    if (const auto tr = generic::route_traffic(r, w.weight, gp, t)) {
-                        routes_csv << std::llround(tr->weight_bytes) << ','
-                                   << std::llround(tr->activation_bytes) << ','
-                                   << std::llround(tr->output_bytes);
-                    } else {
-                        routes_csv << ",,";
-                    }
-                    // How the sample was timed (#518): "copies", consecutive calls over `calls`
-                    // weight copies between one event pair (a decode width under --rotate 1),
-                    // "graph", the same calls captured once into a CUDA graph and replayed (--graph
-                    // 1), "flushed", one call after the L2 flush, or "warm", one call where the
-                    // timer has no flush buffer (#574); the median of `samples` of them.
-                    const bool rotated = over_copies && !spare.empty();
-                    routes_csv << ',' << run_id << ',' << device_id << ','
-                               << (graphed           ? "graph"
-                                   : rotated         ? "copies"
-                                   : timer.flushes() ? "flushed"
-                                                     : "warm")
-                               << ',' << (rotated ? 1 + spare.size() : std::size_t{1}) << ','
-                               << samples << ',' << pci_id << ',';
-                    // The launch the route makes for this call: its CTAs and threads per CTA
-                    // (ggml's vector kernel: its first kVecMaxColumns tokens, its matrix kernel one
-                    // prefill slice; R8 in the form the call takes, pre-quantized where this
-                    // workspace admits it).
-                    const std::optional<bool> pre =
-                        r.family == generic::Family::R8Mma
-                            ? std::optional<bool>(generic::r8_prequantized_takes(
-                                  r, p.qtype, p.k, t, workspace.capacity()))
-                            : std::nullopt;
-                    if (const auto kr =
-                            generic::route_resources(r, w.weight, p.epilogue, t, p.n, pre)) {
-                        routes_csv
-                            << static_cast<std::uint64_t>(kr->grid_x) * kr->grid_y * kr->grid_z
-                            << ',' << kr->threads;
-                    } else {
-                        routes_csv << ',';
-                    }
-                    if (fit_races) routes_csv << ',' << NINFERNO_BUILD_ARCH << ',' << fit_kernel;
+                    write_row(r, t, us,
+                              graphed           ? "graph"
+                              : rotated         ? "copies"
+                              : timer.flushes() ? "flushed"
+                                                : "warm",
+                              rotated ? 1 + spare.size() : std::size_t{1}, workspace.capacity());
                     routes_csv << '\n';
                 }
                 return us; // microseconds
@@ -912,6 +995,17 @@ int route_tune_main(int argc, char** argv) {
                            p.n % ops::ggml_mmq::kRowMultiple == 0 &&
                            generic::ggml_mmq_admits(w.weight, ops::LinearPolicy::AllowA8)) {
                     time_route({generic::Family::GgmlMmq, 0}, t);
+                }
+                // The int8 ring tile at every width it is a candidate at, timed and never tabled.
+                for (int i = 0; a8_sweep && i < generic::ring_schedule_count(); ++i) {
+                    const generic::Route ring{generic::Family::RingMma,
+                                              static_cast<std::uint8_t>(i)};
+                    const generic::Problem a8{p.qtype, ops::LinearPolicy::AllowA8, p.n, p.k,
+                                              p.epilogue};
+                    if (generic::route_admits(ring, w.weight, a8.policy) &&
+                        generic::candidate_speed_width(ring, a8, w.weight, t)) {
+                        time_route(ring, t);
+                    }
                 }
                 // ggml's vector kernel at every width it runs (generic::vec_call), timed and never
                 // tabled, like the A8 routes: otherwise it was timed only where the selection or

@@ -179,6 +179,14 @@ int main() {
             (void)sp::parse_round_facts(zero);
         } catch (const std::runtime_error&) { refused_linear = true; }
         expect(refused_linear, "a linear counted zero times is refused");
+        // The activations a linear's use records: the head's alone where the facts do not say.
+        auto recorded = sp::parse_round_facts(sp::round_facts_json(facts));
+        expect(std::all_of(recorded.target.linears.begin(), recorded.target.linears.end(),
+                           [](const sp::LinearGroup& g) { return g.a16 == g.head; }),
+               "facts that name no activations: the output head keeps BF16");
+        for (auto& g : recorded.target.linears) { g.a16 = !g.head; }
+        expect(sp::parse_round_facts(sp::round_facts_json(recorded)) == recorded,
+               "the recorded activations round-trip");
     }
     // An MoE pass's experts: k/E for one row, towards k/E + 0.30 (1 - k/E) for many.
     {
@@ -337,21 +345,22 @@ int main() {
                    "without mma.sync tiles a DFlash pass past its block is not priced");
             // #1526: past 8 rows a verify's dense operations by the route analyzer's linears on the
             // card (VerifyLinears, verify_dense_cost): the small-T price of 8 rows, the linears'
-            // step from 8 rows, and the small-T row price less the linears' own slope a further
-            // row. A band of the curve flat (9-16, 17-32) costs that rest alone a row.
+            // step from 8 rows, and a further row at kRowRestShare of the small-T row price less
+            // the linears' own slope. A band of the curve flat (9-16, 17-32) costs that rest alone
+            // a row.
             {
+                const double row     = k4070 * 2.0 * facts.target.params;
+                const double outside = sp::kRowRestShare * row / 2; // the slope takes the half
                 sp::VerifyLinears v;
                 v.dram_bytes_per_s = 504e9;
                 v.seconds.assign(sp::kVerifyColumnRows, 0.0);
                 for (std::int32_t t = 1; t <= sp::kVerifyColumnRows; ++t) {
-                    v.seconds[t - 1] = 10e-3 + (t <= 8    ? 0.1e-3 * (t - 1)
+                    v.seconds[t - 1] = 10e-3 + (t <= 8    ? row / 2 / 504e9 * (t - 1)
                                                 : t <= 16 ? 2e-3
                                                 : t <= 32 ? 3.5e-3
                                                           : 6e-3);
                 }
-                const double row     = k4070 * 2.0 * facts.target.params;
-                const double outside = std::max(0.0, row - 504e9 * 0.7e-3 / 7.0);
-                const auto dense     = [&](std::int32_t r) {
+                const auto dense = [&](std::int32_t r) {
                     return sp::verify_dense_cost(facts.target, r, k4070, v);
                 };
                 expect(v.covers(9) && v.covers(64) && !v.covers(65) &&
@@ -386,16 +395,16 @@ int main() {
             // board; none where a linear has no price at 1 or 8 columns.
             {
                 sp::PassFacts pass;
-                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false},
-                                      {"gguf:q6_k", 1000, 4096, 1, true, false},
-                                      {"gguf:q4_k", 512, 4096, 64, false, true}};
+                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false, false},
+                                      {"gguf:q6_k", 1000, 4096, 1, true, false, true},
+                                      {"gguf:q4_k", 512, 4096, 64, false, true, false}};
                 sp::CardRates card = sp::card_rates(89, 66, 2610000, 504.0);
                 sp::set_linear_price({});
                 expect(!sp::verify_linears(pass, card), "no price registered: no curve");
-                sp::set_linear_price([](const sp::CardRates&, std::string_view format,
-                                        std::int64_t n, std::int64_t, std::int32_t tokens) {
-                    return format == "gguf:q6_k" ? 100.0 : double(n) * (tokens <= 8 ? 1.0 : 2.0);
-                });
+                sp::set_linear_price(
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return g.a16 ? 100.0 : double(g.n) * (tokens <= 8 ? 1.0 : 2.0);
+                    });
                 const auto v = sp::verify_linears(pass, card);
                 expect(v && v->covers(64) && near(v->seconds[0], (10 * 4096 + 100) * 1e-9, 1e-15) &&
                            near(v->seconds[8], (10 * 8192 + 100) * 1e-9, 1e-15),
@@ -1282,9 +1291,8 @@ int main() {
     // run), not a measurement: at each count the depth whose C x (k + 1) rows fill their 8-row
     // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,7:2,9:0: depth 3 verifies 8 rows at 2 streams and 16
     // at 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5 and 21 (24) at 7, depth 3 24 at 6;
-    // 9 streams are past the priced counts (plain). With the registry's kernel counts the RTX
-    // 4090-sized card prices depth 5's 24 rows at 4 streams above depth 3's 16
-    // (2:3,3:4,4:5,6:3,...): the greedy order held depth 3 there and hid that near tie. The 9B's
+    // 9 streams are past the priced counts (plain). The registry's kernel counts change none of
+    // it: a joint verify launches what a wide one does at every depth (wide_launches). The 9B's
     // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
     // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
     // price's error showing, which the greedy order hid (DECISIONS 117).
@@ -1300,22 +1308,19 @@ int main() {
 
         struct Expected {
             std::string target;
-            const char* expected;      // without kernel counts, on both cards
-            const char* counted_large; // with the registry's kernel counts on the large card
+            const char* expected; // on both cards, with the registry's kernel counts and without
         };
 
-        for (const auto& [target, expected, counted_large] :
-             {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0", "2:3,3:7,4:3,9:0"},
-              Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0", "2:3,3:4,4:5,6:3,7:2,9:0"}}) {
+        for (const auto& [target, expected] : {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0"},
+                                               Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0"}}) {
             // With the registry's kernel counts (the launch term in both rounds); without them the
             // scale below is the round cost's own ratio.
             const auto counted = pair_of(target, "ad104:60sm");
             for (const sp::GpuKey* rtx : {&small, &large}) {
                 const sp::Profile p = sp::profile_for_target({&counted}, "sm89", {}, rtx);
-                const std::string want = rtx == &large ? counted_large : expected;
-                expect(sp::load_label(p.load) == want, target.substr(0, 24) +
-                                                           " with kernel counts: load " +
-                                                           sp::load_label(p.load));
+                expect(sp::load_label(p.load) == expected, target.substr(0, 24) +
+                                                               " with kernel counts: load " +
+                                                               sp::load_label(p.load));
             }
             const auto lab = no_counts(counted);
             std::vector<sp::Profile> by_card;

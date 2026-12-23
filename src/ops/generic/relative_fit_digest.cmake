@@ -1,4 +1,39 @@
 # Keep the manifest serialization in sync with tools/bench/relative_fit_digest.py.
+function(ninferno_source_digest repository paths result)
+  list(REMOVE_DUPLICATES paths)
+  list(SORT paths)
+  set(manifest "")
+  foreach(path IN LISTS paths)
+    if(NOT CMAKE_SCRIPT_MODE_FILE)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${repository}/${path}")
+    endif()
+    file(READ "${repository}/${path}" content)
+    string(REPLACE "\r\n" "\n" content "${content}")
+    string(SHA256 digest "${content}")
+    string(APPEND manifest "${digest}  ${path}\n")
+  endforeach()
+  string(SHA256 digest "${manifest}")
+  set(${result} "${digest}" PARENT_SCOPE)
+endfunction()
+
+# The identity of what a route duel times beside the kernels of the fit: the ring tile, with the
+# host's laws of its launch, and the kernels the ops have of their own for a registered shape. The
+# duel keeps its winners under it.
+function(ninferno_duel_digest repository result)
+  file(GLOB paths LIST_DIRECTORIES false ${ARGN}
+    RELATIVE "${repository}" "${repository}/src/ops/generic/generic_ring*")
+  foreach(op IN ITEMS attn_input_proj gdn_input_proj linear linear_add linear_swiglu)
+    file(GLOB_RECURSE own LIST_DIRECTORIES false ${ARGN} RELATIVE "${repository}"
+      "${repository}/src/ops/${op}/*.cu" "${repository}/src/ops/${op}/*.cuh"
+      "${repository}/src/ops/${op}/*.h")
+    # On Windows CMake globbing is case insensitive.
+    list(FILTER own INCLUDE REGEX "\\.(cu|cuh|h)$")
+    list(APPEND paths ${own})
+  endforeach()
+  ninferno_source_digest("${repository}" "${paths}" digest)
+  set(${result} "${digest}" PARENT_SCOPE)
+endfunction()
+
 function(ninferno_relative_fit_digest repository result)
   set(rules_file "src/ops/generic/relative_fit_inputs.txt")
   set(paths "${rules_file}")
@@ -28,18 +63,9 @@ function(ninferno_relative_fit_digest repository result)
       message(FATAL_ERROR "Invalid relative-fit input ${rule}")
     endif()
   endforeach()
-  list(REMOVE_DUPLICATES paths)
-  list(SORT paths)
-  set(manifest "")
-  foreach(path IN LISTS paths)
-    if(NOT CMAKE_SCRIPT_MODE_FILE)
-      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${repository}/${path}")
-    endif()
-    file(READ "${repository}/${path}" content)
-    string(REPLACE "\r\n" "\n" content "${content}")
-    string(SHA256 digest "${content}")
-    string(APPEND manifest "${digest}  ${path}\n")
-  endforeach()
-  string(SHA256 digest "${manifest}")
+  # The ring tile's sources, which the rules' globs match too. No input of the ranking describes
+  # the tile, so no race of a fit timed it: a change of it leaves the fit's kernels as they were.
+  list(FILTER paths EXCLUDE REGEX "^src/ops/generic/generic_ring")
+  ninferno_source_digest("${repository}" "${paths}" digest)
   set(${result} "${digest}" PARENT_SCOPE)
 endfunction()

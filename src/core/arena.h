@@ -32,12 +32,36 @@ inline constexpr int kQwen4Hc    = 8;
 inline constexpr int kMoeCombine = 32;
 } // namespace arena_tickets
 
+// What an owning DeviceArena keeps beside its scoped region, for the ops that run on it in its
+// stream order. Each grid leaves it as it found it, so it is set once, at construction.
+struct ArenaPage {
+    // kArenaTicketInts zeros (above).
+    int* tickets = nullptr;
+    // Bytes of 0xFF, for words that CTAs of one grid leave one another: a word is there once it
+    // holds anything else, and its reader sets it back. One region serves every grid. A CTA
+    // touches it only past its wait for the kernel before it (griddepcontrol.wait), and by then
+    // the grid that used it last has ended, its words set back; without programmatic dependences
+    // the grids run one after another. So they serve one stream: an arena for grids that run
+    // beside the owner's has none (DeviceSpan::beside).
+    void* signals            = nullptr;
+    std::size_t signal_bytes = 0;
+};
+
 struct DeviceSpan {
     void* data        = nullptr;
     std::size_t bytes = 0;
-    // The ticket page of the arena the span was carved from (nullptr: none): an arena over the span
+    // The page of the arena the span was carved from (empty: none): an arena over the span
     // inherits it (DeviceArena(DeviceSpan)).
-    int* ticket_page = nullptr;
+    ArenaPage page{};
+
+    // The span for an arena of another stream's grids, which run beside those of the arena it was
+    // carved from: without the page's signals.
+    [[nodiscard]] DeviceSpan beside() const noexcept {
+        DeviceSpan span        = *this;
+        span.page.signals      = nullptr;
+        span.page.signal_bytes = 0;
+        return span;
+    }
 };
 
 // Owning device allocation for long-lived buffers. DeviceArena remains the
@@ -90,10 +114,11 @@ public:
         std::uint64_t saved_generation_ = 0;
     };
 
-    // Allocates capacity_bytes and the ticket page (zeroed here, outside any stream capture).
-    explicit DeviceArena(std::size_t capacity_bytes);
-    // Non-owning arena over an already allocated device region; it shares storage.ticket_page,
-    // the page of the arena the region came from (none for a region of another origin).
+    // Allocates capacity_bytes and the page, `signal_bytes` of signals in it (set here, outside any
+    // stream capture).
+    explicit DeviceArena(std::size_t capacity_bytes, std::size_t signal_bytes = 0);
+    // Non-owning arena over an already allocated device region; it shares storage.page, the page of
+    // the arena the region came from (none for a region of another origin).
     explicit DeviceArena(DeviceSpan storage);
     ~DeviceArena();
 
@@ -111,7 +136,10 @@ public:
 
     // kArenaTicketInts zeroed ints of this arena's own or its parent's ticket page (#889), or
     // nullptr: an op then zeroes a ticket of its workspace in stream order before its grid.
-    [[nodiscard]] int* ticket_page() const noexcept { return tickets_; }
+    [[nodiscard]] int* ticket_page() const noexcept { return page_.tickets; }
+
+    // The whole page, its signals included.
+    [[nodiscard]] const ArenaPage& page() const noexcept { return page_; }
     std::size_t used() const noexcept;
     std::size_t capacity() const noexcept;
     std::size_t peak_used() const noexcept;
@@ -124,8 +152,8 @@ private:
     std::size_t peak_ = 0;
     std::uint64_t generation_ = 0;
     bool owns_        = true;
-    int* tickets_             = nullptr;
-    bool owns_tickets_        = false;
+    ArenaPage page_{};
+    bool owns_page_ = false;
 };
 
 // A pin the driver refused (cudaMallocHost), with the bytes asked for: a caller sizing an

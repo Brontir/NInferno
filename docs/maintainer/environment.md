@@ -71,9 +71,9 @@ how the host waits, never which tokens.
 
 ### Route tables and lab tuners
 
-These are lab tools. A user's engine times nothing and reads no state an earlier run left: routes
-come from the release's `routes/tuner/dense_tune.json`, then the GPU class's route table, else the
-heuristic.
+These are lab tools, but for `--start-timing`. With that off, a user's engine times nothing and reads
+no state an earlier run left: routes come from the release's `routes/tuner/dense_tune.json`, then the
+GPU class's route table, else the ranking and the heuristic.
 
 | Option | Values | Effect |
 |---|---|---|
@@ -81,7 +81,8 @@ heuristic.
 | `--route-dir DIR` | directory | The directory of per-GPU-class route tables (`DIR/*.json`) and of the release's dense-tuner measurements (`DIR/tuner/dense_tune.json`). A directory that cannot be listed, or one of those files that cannot be resolved (with the file system's reason), is a dangling symlink or cannot be read, is refused before the device is touched. The GPU class's own table in it that does not parse stops startup (a broken install); another class's table is checked against this GPU's facts, so one refused here lends it nothing; a directory with no table for the class runs the heuristic routes. Default: `routes/` beside the binary, then `share/ninferno/routes/` above it, then the source tree the binary was built from (only a build with `NINFERNO_SOURCE_TREE_PATHS=ON`, the default; a release has none). |
 | `--dense-tune` | `off` (default), `on`, `retune` | The dense GEMM tuner. `on` times the candidate routes of a problem the table does not cover the first time the engine computes it outside graph capture (the warm-up's eager prefill) and stores the choice per GPU class and problem; `on` and `retune` also read the cache file (`retune` ignores its choices, then merges its new ones into it). Route tables are built offline ([route tuning helpers](../../bench/README.md#route-tuning-helpers)). |
 | `--moe-tune` | `off` (default), `on`, `retune` | The MoE schedule tuner an Engine runs at model load (the family tools, which load no model through an Engine, refuse it), with the same meaning per MoE layer shape; `tools/moe_tune_to_table.py` turns its cache into a route table's MoE bands. |
-| `--tune-cache DIR` | directory | Where the tuners keep `dense_tune.json` and `moe_tune.json`, read only while a tuner is on. Default: NInferno's cache directory, `$XDG_CACHE_HOME/ninferno`, else `~/.cache/ninferno` (`%LOCALAPPDATA%\NInferno` on Windows). |
+| `--start-timing` | `on` (default), `off`, `retune` | The [duel](route-regret.md#the-duel) of the relative ranking's first routes, which `ninferno` and `ninferno-serve` take, unlike the tuners. A start under `--route-policy relative` times them against each other for the dense calls of its own rounds that are worth it, for three seconds at most, and keeps the winners per board, driver and kernel build. `on` takes an earlier start's winners and times only the calls it has none for; `retune` times all of them again; `off` runs the same kernels on every board of a class, for an A/B between two boards or against a machine without the file. An `--activations exact` start holds none, and `ninferno-perplexity` holds none unless asked. |
+| `--tune-cache DIR` | directory | Where the tuners keep `dense_tune.json` and `moe_tune.json`, read only while a tuner is on, and the duels `route_duel.json`. Default: NInferno's cache directory, `$XDG_CACHE_HOME/ninferno`, else `~/.cache/ninferno` (`%LOCALAPPDATA%\NInferno` on Windows). |
 
 ### Route pins
 
@@ -109,8 +110,9 @@ Where the pins reach:
 - the generic projection path (`ops/generic`): every format and shape a registered shape table does
   not own, all ggml block formats among them; a pin stands before the route tables' and the dense
   tuner's choices;
-- the registered shapes' hand-off gates: R8 decode (`--decode-route r8` keeps the rule's 1-token
-  hand-off; any other decode pin keeps the call on the shape's own BF16 kernel), the int8 prefill
+- the registered shapes' hand-off gates (`registered_decision`): R8 decode (`--decode-route r8`
+  keeps the rule's 1-token hand-off; any other decode pin keeps the call on the shape's own BF16
+  kernel, whatever a duel or the board's missing BF16 MMA says), the int8 prefill
   tiers of Q8 G32 and Q4/Q5/Q6 G64, and the NVFP4 W4A8 prefill (`a16` keeps the plan's A16 route);
 - the NVFP4 and FP8 shape tables of `linear`: `a16` keeps BF16 activations at the pinned widths,
   and `--prefill-route w4a4` takes A4 from 17 tokens;

@@ -35,6 +35,7 @@ Json pass_json(const PassFacts& p) {
         for (const auto& g : p.linears) {
             groups.push_back(Json{{"format", g.format}, {"n", g.n}, {"k", g.k}, {"count", g.count},
                                   {"head", g.head}, {"expert", g.expert}});
+            if (g.a16 != g.head) { groups.back()["a16"] = g.a16; }
         }
         out["linears"] = std::move(groups);
     }
@@ -64,6 +65,7 @@ PassFacts parse_pass(const Json& doc) {
             l.count  = g.at("count").get<std::int32_t>();
             l.head   = g.value("head", false);
             l.expert = g.value("expert", false);
+            l.a16    = g.value("a16", l.head);
             if (l.format.empty() || l.n < 1 || l.k < 1 || l.count < 1) {
                 throw std::runtime_error("round facts: a linear's format, rows, columns or count are malformed");
             }
@@ -100,15 +102,7 @@ double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32
 product::choice::WeightClass weight_class_of_pass(const PassFacts& p) {
     using product::choice::WeightClass;
     const auto class_of = [](std::string_view format) {
-        std::string name = ascii_lower(format);
-        if (name.starts_with("gguf:")) {
-            name = name.substr(5);
-            if (name == "q8_0") { return SchedulingClass::Q8; }
-            name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
-        } else if (name == "f32" || name == "fp32" || name == "f16") {
-            name = "bf16";
-        }
-        const auto q = find_format(name);
+        const auto q = format_of_facts(format);
         return q ? scheduling_class(*q) : SchedulingClass::Other;
     };
     bool k = false, q8 = false, iq4 = false;
@@ -227,6 +221,18 @@ CardRates rates(int major, int minor, int sms, double clock_hz, double dram_byte
 
 } // namespace
 
+std::optional<QType> format_of_facts(std::string_view format) {
+    std::string name = ascii_lower(format);
+    if (name.starts_with("gguf:")) {
+        name = name.substr(5);
+        if (name == "q8_0") { return QType::Q8_G32_FP16; }
+        name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
+    } else if (name == "f32" || name == "fp32" || name == "f16") {
+        name = "bf16";
+    }
+    return find_format(name);
+}
+
 nlohmann::json round_facts_json(const RoundFacts& facts) {
     Json drafters = Json::object();
     for (const auto& [mode, d] : facts.drafters) {
@@ -278,15 +284,20 @@ CardRates card_rates(int compute_capability, int sms, int sm_clock_khz, double d
 }
 
 CardRates card_rates(const GpuKey& gpu) {
-    return card_rates(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz, gpu.dram_gbps,
-                      gpu.mma_slow);
+    CardRates out =
+        card_rates(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz, gpu.dram_gbps, gpu.mma_slow);
+    out.l2_bytes    = gpu.l2_bytes;
+    out.activations = gpu.activations;
+    return out;
 }
 
 CardRates card_rates_of_board(std::uint32_t pci_device_id) {
     const GpuFactsRow* row = pci_device_id != 0 ? find_gpu_facts(pci_device_id) : nullptr;
     if (row == nullptr) { return {}; }
-    return rates(row->major, row->minor, row->sms, row->boost_mhz * 1e6,
-                 row->bus_bits / 8.0 * row->gbps * 1e9, row->mma_slow);
+    CardRates out = rates(row->major, row->minor, row->sms, row->boost_mhz * 1e6,
+                          row->bus_bits / 8.0 * row->gbps * 1e9, row->mma_slow);
+    out.l2_bytes  = row->l2_mib * 1024 * 1024;
+    return out;
 }
 
 namespace {
@@ -364,7 +375,7 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
     const double anchor = verify.seconds[kPricedVerifyRows - 1];
     const double slope =
         verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
-    const double outside = std::max(0.0, row - slope);
+    const double outside = verify.rest_share * std::max(0.0, row - slope);
     return row * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
            outside * double(rows - kPricedVerifyRows);
@@ -372,18 +383,38 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
 
 namespace {
 
-LinearPriceNs& linear_price() {
-    static LinearPriceNs price;
+struct LinearPrice {
+    LinearPriceNs ns;
+    double rest_share = kRowRestShare;
+};
+
+LinearPrice& linear_price() {
+    static LinearPrice price;
     return price;
+}
+
+// The curves already built by the registered price, by board and linears.
+struct VerifyCurves {
+    std::mutex mutex;
+    std::map<std::string, std::shared_ptr<const VerifyLinears>> by_key;
+};
+
+VerifyCurves& verify_curves() {
+    static VerifyCurves curves;
+    return curves;
 }
 
 } // namespace
 
-void set_linear_price(LinearPriceNs price) { linear_price() = std::move(price); }
+void set_linear_price(LinearPriceNs price, double rest_share) {
+    linear_price() = {std::move(price), rest_share};
+    const std::lock_guard<std::mutex> lock(verify_curves().mutex);
+    verify_curves().by_key.clear();
+}
 
 std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                     const CardRates& card) {
-    const LinearPriceNs& price = linear_price();
+    const LinearPriceNs& price = linear_price().ns;
     if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
         card.dram_bytes_per_s <= 0) {
         return nullptr;
@@ -391,27 +422,30 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     std::vector<const LinearGroup*> dense;
     std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
                       ":" + std::to_string(card.clock_hz) + ":" +
-                      std::to_string(card.dram_bytes_per_s);
+                      std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
+                      ":" + std::to_string(int(card.activations));
     for (const LinearGroup& g : target.linears) {
         if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
         dense.push_back(&g);
         key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
-               std::to_string(g.count);
+               std::to_string(g.count) + (g.a16 ? ":a16" : "");
     }
     if (dense.empty()) { return nullptr; }
-    static std::mutex mutex;
-    static std::map<std::string, std::shared_ptr<const VerifyLinears>> cache;
+    VerifyCurves& curves = verify_curves();
     {
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (const auto it = cache.find(key); it != cache.end()) { return it->second; }
+        const std::lock_guard<std::mutex> lock(curves.mutex);
+        if (const auto it = curves.by_key.find(key); it != curves.by_key.end()) {
+            return it->second;
+        }
     }
     auto out              = std::make_shared<VerifyLinears>();
     out->dram_bytes_per_s = card.dram_bytes_per_s;
+    out->rest_share       = linear_price().rest_share;
     out->seconds.assign(kVerifyColumnRows, 0.0);
     for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
         double ns = 0;
         for (const LinearGroup* g : dense) {
-            const double call = price(card, g->format, g->n, g->k, t);
+            const double call = price(card, *g, t);
             if (!(call > 0)) {
                 ns = 0;
                 break;
@@ -422,8 +456,8 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     }
     std::shared_ptr<const VerifyLinears> done;
     if (out->seconds[0] > 0 && out->seconds[kPricedVerifyRows - 1] > 0) { done = std::move(out); }
-    const std::lock_guard<std::mutex> lock(mutex);
-    cache.emplace(key, done);
+    const std::lock_guard<std::mutex> lock(curves.mutex);
+    curves.by_key.emplace(key, done);
     return done;
 }
 

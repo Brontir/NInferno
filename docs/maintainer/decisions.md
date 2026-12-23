@@ -4553,3 +4553,222 @@ the round's kernels as the cause. The remedy is a race the fit lacks and a refit
 The server at 1 and 8 streams records the same 3,572 launches before and after. Milliseconds a round in the order before, after, after, before: 9.370, 9.367, 9.401, 9.377 at one stream and 28.576, 28.321, 28.686, 28.395 at eight.
 
 **What would reverse it.** Nothing reverses handing the policy on. If int8 costs a round accuracy or time, the shape's table or the recorded policy is the place to say so.
+
+## 124. The exact profile adds in integers of one place: the same bytes at every width and cut (23.12, byte tests on three architectures, two models on seven boards)
+
+**Question.** Under `--activations exact` a token must get the same bytes whatever call it runs in. The kernels of that
+profile held it by one order of additions per problem (register MMA, `invariant_rmma`), and a kernel that keeps an order
+cannot be cut freely over the SMs. The ring tile (`Family::RingMma`) cuts a weight into even shares, a tile between two
+CTAs included. What arithmetic lets it?
+
+**Decision.** `ring.exact` adds integers, whose sum has no order (`ExactSums` in `generic_ring.cuh`,
+`quantize_wide_block` in `generic_ring_quantize.cuh`; `tests/ops/linear/ring_exact_reference.h` is the same on the
+host):
+- An activation is a 16-bit code. The scale is per 256 values: with m the largest |x| of them, S = trunc(m 2^24 / 32639)
+  + 1, a whole number of 2^-24, and the code is x 2^24 / S rounded to even.
+- A superblock's product c is worked out in units of 2^-6 from the exact integer sums of its codes and rounded to an
+  int32 once. The output is the int64 sum of rint(c) S, turned to FP32 once.
+- Two int8 columns carry a code (256 h + l), so the kernel is the int8 tile with twice the columns.
+- The route is chosen once a matrix: the ring at every width where it reads the weight (every GGUF K-quant and IQ
+  format, Q4_0 and Q8_0; K a multiple of 256, from 512), else the former kernels at every width.
+
+**Bounds.** A NaN, never another number, is
+- an output of a token with an |x| of 4e6 or more (S is an int32), an infinity or a NaN;
+- one with a c of 2^31 or more, weights of 4 in the mean over a superblock;
+- one whose largest |c| times the token's largest S times K / 256 is 2^62 or more: the int64 holds any sum below that,
+  whatever the order. By 4e6 and a K of 25600 it takes weights of 0.04 in the mean, all of the activations' signs;
+- one of 2^21 or more.
+
+A lane checks two rows at once, and a call may cut K: where one row is past a bound the other may be a NaN too, and
+where only a part of K is, a call gives the exact output or a NaN. On the matrices below |x| reaches 3.7e3 and the sum
+2^39. The projections that read the residual stream itself (`ple_gate` of Gemma 4 E2B and E4B, `feature_projection` of
+a DFlash drafter) see its largest values, 1e5 to 8e5 for the Gemma 3 models
+([2503.22329](https://arxiv.org/abs/2503.22329), figure 10).
+
+**Accuracy.** Error of an output relative to the outputs' RMS, against the FP64 product, before BF16; activations of a
+run:
+
+| 4 formats each | RMS (geometric mean) | Worst token | Outputs whose BF16 differs from the exact product's |
+|---|---:|---:|---:|
+| 21 matrices of Qwen 3.8 27B | 6.4e-5 | 2.3e-4 | 5.0 % |
+| 18 matrices of Gemma 4 12B | 7.1e-5 | 3.2e-4 | 6.3 % |
+
+The exact sum of the same codes gives 6.4e-5 and 7.0e-5: what is lost is lost in the codes, not in the additions. BF16
+outputs carry 1.6e-3 of their own.
+
+KLD in nats a token against the former exact kernels (BF16 activations), top-1 agreement in brackets, BF16 KV, over the
+accuracy gate's slice (33,518 positions of Gemma, 32,004 of Qwen; `ninferno-perplexity`, RTX 5070 Ti):
+
+| Model | `ring.exact` | int8, prompt | int8, 6 tokens a call | The former kernels, two generations of GPU |
+|---|---:|---:|---:|---:|
+| Gemma 4 12B Q4_K_M | 0.109 (91.4 %) | 0.243 (85.0 %) | 0.203 (86.5 %) | 0.098 (92.5 %) |
+| Qwen 3.8 27B IQ3_XXS | 5.2e-4 (99.1 %) | 1.1e-3 (98.6 %) | 9.4e-4 (98.7 %) | 5.6e-4 (99.1 %) |
+
+The last column is the same BF16 kernels against themselves: an RTX 3090 (Gemma) and a 4070 Ti SUPER (Qwen) against the
+RTX 5070 Ti. The 16-bit ring is no further from them. Gemma's row says how two arithmetics compare, not what a user
+sees: raw text is foreign to an instruction-tuned model (perplexity 257), its logits there are nearly flat, and any
+rounding shows.
+
+As a decode, FP8 KV, against the ring's own exact decode of 16 tokens a call (RTX 5090). The dialogues are 200 answers
+of each model in the exact mode, its chat template around them:
+
+| | Qwen 3.8 27B Q4_K_S, text (261,167 positions) | its dialogues (82,606) | Gemma 4 12B Q4_K_M, its dialogues (84,159) |
+|---|---:|---:|---:|
+| The former exact kernels, 16 tokens a call | 8.6e-4 (98.83 %) | 7.0e-4 (99.25 %) | 5.4e-3 (98.47 %) |
+| The int8 ring, 16 tokens | 1.39e-3 (98.48 %) | 1.13e-3 (99.05 %) | 5.1e-3 (98.17 %) |
+| The former default, 16 tokens | 1.26e-3 (98.53 %) | 1.12e-3 (99.04 %) | 4.3e-3 (98.43 %) |
+| The int8 ring, 6 tokens | 1.48e-3 (98.47 %) | 1.14e-3 (99.06 %) | 5.4e-3 (98.19 %) |
+| The former default, 6 tokens | | 9.5e-4 (99.15 %) | 3.6e-3 (98.52 %) |
+
+The former default kept 16 bits in more of its calls, half the weights of Gemma at 6 tokens. All of it is small beside
+the weights' own four bits: Q4_K_M against Q8_0 is 6.5e-2 (92.83 %) on the same dialogues, int8 against exact
+activations on Q8_0 3.5e-3 (98.61 %) (RTX 5070 Ti).
+
+**The same bytes on whole models.** Log-probabilities of the top 64 tokens, bit for bit:
+- Gemma 4 12B Q4_K_M, a prompt of 1,983 tokens in calls of 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64 and 100 tokens against
+  its prefill (RTX 5090, RTX 3060); the slice in calls of 6 and 12 tokens and in chunks of 256 (RTX 5070 Ti).
+- Qwen 3.8 27B IQ3_XXS, a prompt of 2,002 tokens in the same calls (RTX 4070 Ti SUPER).
+- One request and eight at once: 2,560 of 2,560 tokens (RTX 5070 Ti, RTX 4060 Ti); the texts are the same with
+  speculation.
+- The slice on an RTX 3060, a 3090, a 4060 Ti and a 4070 Ti, and on an RTX 5070 Ti and a 5090.
+
+Those two groups of boards differ from each other, and not by the ring. The attention multiplies BF16 matrices, and the
+hardware of sm_120 rounds that product otherwise than sm_86 and sm_89 (PTX leaves the order of its additions and their
+rounding unspecified). Of 1,048,576 random products (16 terms an output, exponents over 2^8) 23.5 % differ between an
+RTX 3060 and an RTX 5070 Ti, by one unit in the last place as a rule. FMA, division, reciprocal, exp2, log2, sin, exp
+and tanh agree on an RTX 3060, 3090, 4070 Ti, 5070 Ti and 5090.
+
+**Price.** Time of a round's matrices against the int8 ring, %, Gemma 4 12B / Qwen 3.8 27B in Q4_K_M:
+
+| Board | 1 token | 6 | 12 | 24 | 32 |
+|---|---:|---:|---:|---:|---:|
+| RTX 3060 | -0.5 / -0.9 | +1.6 / +1.1 | +5.7 / +5.0 | +19.3 / +19.3 | +37.8 / +44.9 |
+| RTX 3090 | -1.3 / -1.1 | +2.4 / +2.1 | +7.6 / +8.9 | +14.5 / +14.5 | +33.9 / +38.8 |
+| RTX 4060 Ti | -0.2 / -0.2 | +0.3 / +0.4 | -0.4 / +0.1 | +2.8 / +5.5 | +3.3 / +8.1 |
+| RTX 4070 Ti | -0.2 / -0.3 | +0.4 / +0.4 | -0.4 / +1.6 | +9.3 / +11.0 | +9.5 / +15.2 |
+| RTX 4070 Ti SUPER | -0.6 / -0.7 | +0.6 / +0.5 | 0.0 / +1.1 | +8.6 / +13.4 | +11.6 / +16.3 |
+| RTX 4090 | -0.6 / -0.6 | +0.7 / +0.7 | +0.3 / 0.0 | +9.1 / +12.4 | +9.1 / +10.1 |
+| RTX 5070 Ti | -0.6 / -0.3 | +0.6 / +0.7 | +1.3 / +2.1 | +8.2 / +5.7 | +16.8 / +18.2 |
+| RTX 5090 | -1.6 / -1.4 | 0.0 / +0.3 | +1.2 / +3.3 | +7.4 / +6.5 | +12.0 / +13.3 |
+
+Against the former exact kernels, three formats and five matrices from 1024x5120 to 17408x5120, summed time of a call:
+
+| Board | 1 token | 6 | 8 | 16 | 32 | 64 | 128 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | -14.8 % | -8.5 % | -10.0 % | -60.9 % | -53.0 % | -52.9 % | -50.2 % |
+| RTX 4070 Ti | -6.7 % | -8.6 % | -9.2 % | -40.5 % | -39.1 % | -39.5 % | -38.3 % |
+| RTX 5070 Ti | -9.4 % | -8.1 % | -9.3 % | -54.2 % | -59.6 % | -57.2 % | -55.7 % |
+
+**What the matrices do not show.** In this profile Gemma 4's attention runs the prefill kernel at every width, one CTA a
+KV head, so that a token's keys are folded in one order: 65 us a layer on an RTX 5090 at 1,000 to 2,000 keys, against 13
+us for the decode kernel and its combine. A plain step of Gemma 4 12B is 28 % slower than under `fast` there, 18 % on
+the RTX 5070 Ti and 13 % on the RTX 3060. Qwen's attention cuts its keys at absolute places and folds the parts in one
+order, and its plain step costs 8 % (RTX 5070 Ti).
+
+**Tried first.** Two int32 words an output, their unit taken from the token's largest scale. As accurate, and slower:
+the unit needs the whole token before the first product, so a quantizer had to run before every tile and K had a limit.
+The int64 law lets a tile quantize what it multiplies, and lets shares add to one word in memory. Against that first
+form a round is 0.1 to 11.2 % faster over T = 1, 6, 12, 24, 32 on eight boards, and slower in two of the 80 cells (RTX
+4060 Ti +0.2 %, RTX 4070 Ti +1.4 %, both Qwen at 32 tokens).
+
+**Not taken: a second int8 plane in the default profile.** Much of what int8 activations lose sits in the few blocks of
+32 whose largest value dwarfs the rest: a tenth of the blocks holds 88 and 90 % of the error's energy at the inputs of
+Qwen's attention and GDN, 52 to 78 % at the other matrices of both models. Such a block could carry 16-bit codes and the
+tile a second MMA for it. On an RTX 5090 at 16 tokens, over seven matrices with their own activations, that tile took 25
+to 35 % more time than the int8 one, in every case more than the exact one, for 12 to 67 % less error. The answers have
+little to gain by it (the KLD table above).
+
+**The form is the architecture's, the bytes are not.** Which tile takes a width, whether it quantizes its own activation
+and how many CTAs an SM runs (`RingExactForm`, `ring_running_ctas`) follow the board. `ninferno_linear_ring_exact_test`
+compares every format, width, epilogue and random cut with the host, byte for byte, on sm_86, sm_89 and sm_120, and
+holds one number of the arithmetic's own values: a change of the law fails it.
+
+**What would reverse it.** An activation past the limit in a served model (its answers turn to NaN), or a kernel of FP32
+sums that keeps one order at the ring's speed.
+
+## 125. The ranking is fitted to calls timed as a round runs them, and a start duels its first few (#1610, 22-23.12, races on eight boards, recorded rounds of four models, boards held out one at a time)
+
+**Question.** The ranking of DECISIONS 122 was fitted to rows of one kernel's launches: its code and constants stay in the
+caches, while a round runs a kernel once and then thirty others. A board outside the fit lost up to 7.8 % of a round's
+dense time. The NVFP4 checkpoints people download were not ranked at all.
+
+**Decision.**
+- *The races are timed as a round runs a call* ([protocol](route-regret.md#a-launch-as-a-round-runs-it)): behind as many
+  other bytes as the L2 holds, other kernels' code, and the kernel that writes the call's activations. The archives of
+  `rounds/` replace the earlier times of the calls they hold.
+- *The shapes of the published checkpoints are raced*: NVFP4, FP8, AWQ and GPTQ, MXFP4 and Q4_G64 had made-up shapes
+  alone. A call whose checkpoint admits 4-bit activations (`AllowA4`) is ranked as one of 8-bit activations where no
+  4-bit kernel can take it. The evidence walk served all of those.
+- *Two inputs count the pieces of weight the CTAs read at once*: for a bank of the video memory, and by the CTAs an SM
+  holds. The four inputs that named the board (its SMs, bandwidth, clock and L2) are out.
+- *A start times what the ranking leaves close* ([the duel](route-regret.md#the-duel)), on its own board and weights,
+  once: `--start-timing`, on by default, three seconds at most.
+
+**Exam.** The loss of a round's dense time to the best routes, in %: four models at one and eight streams, without the
+calls a rule gives to the ring tile. The mean of seven boards from the RTX 3060 to the 5090 (the worst board):
+
+| Kernels from | Board in the fit | Board held out of it | RTX 2080 Ti, in | RTX 2080 Ti, out |
+|---|---:|---:|---:|---:|
+| the evidence walk | 5.48 (9.41) | 5.48 (9.41) | 5.21 | 5.21 |
+| the fit of DECISIONS 122 | 0.47 (1.01) | 3.38 (7.83) | 0.43 | 4.34 |
+| this fit | 0.31 (0.78) | 2.20 (7.90) | 0.11 | 4.53 |
+| this fit and the duels of a start | 0.20 (0.42) | 1.17 (2.85) | 0.06 | 1.09 |
+
+The published NVFP4 checkpoints of Gemma 4 12B and Qwen3.8-27B, calls of 6 to 16 tokens: the walk lost 14 to 35 % on an
+RTX 4090 and up to 15 % on an RTX 5090, this fit 0.9 and 0.6 % at most. On another set of timings of the two models, rows
+of one kernel's launches that no fit saw, the RTX 4090 loses 1.2 % at most, and the RTX 5090 0.3 % on Gemma and 3.7 % on
+Qwen, all of it in a shape timed there as a store (5120 x 17408), which the model runs as an add.
+Over all formats a held-out board loses 1.9 % of the summed time of its races (the worst 2.3 %), and lost 2.5 % (3.6 %).
+On the three boards of the stored replay, whose times are rows of one kernel, the fit is 0.1 to 0.2 points behind the one
+before it.
+
+**What was tried and left out.**
+- A price that charges the code outside the K loop less past a CTA's first round. It is nearer to 40,928 launches, and a
+  held-out board lost 1.41 % with the duels either way.
+- The fit without the calls the ring tile's rule takes: 2.59 % on a held-out board against 2.47 %.
+
+**What would reverse it.** First starts that take more than three seconds longer, or a served cell that loses 1 % or more
+to `--start-timing off`, twice, in the paired protocol.
+
+## 126. The ring tile takes the verify calls from five tokens, and a round is priced at the kernels its dispatch takes (23.12, races on eight boards, rounds of eight cards)
+
+**Question.** The tile's arithmetic is DECISIONS 124, its kernel and races are proposal AM. Which calls does a server that computes on int8 activations give it, and what does the speculation's price say of a round that runs on it?
+
+**Rule.**
+
+- From five tokens on the tile takes the K-quants and the codebook formats (`ring_verify`). To eight tokens the board's own duel can take the call back.
+- At two to four tokens a call keeps its ranked route, and the tile is one more candidate of the duel. The schedule is the one the call would run.
+- Past eight rows a round's linears are priced at the route the dispatch takes and at the activations each matrix keeps: its recorded policy under the server's mode. The output head is recorded at BF16 in every artifact, so past 32 rows it leaves the tile under `--activations fast` too.
+
+**Measured, two to four tokens.** The summed time of a model's calls on the tile against the ranked routes, percent at 2 / 3 / 4 tokens:
+
+| | Gemma 4 12B Q4_K_M | Qwen3.8 27B UD-Q4_K_S |
+|---|---|---|
+| RTX 3060 | -1.5 / -2.8 / -2.8 | +3.5 / -1.4 / -5.6 |
+| RTX 4070 Ti SUPER | -1.0 / -2.2 / -1.6 | +1.3 / 0.0 / +0.9 |
+| RTX 5070 Ti | -1.7 / -2.0 / -1.9 | -1.2 / -1.8 / -2.2 |
+| RTX 5090 | -0.7 / -4.3 / -1.0 | +1.2 / -1.5 / +1.1 |
+
+The sign changes with the board and the format: no rule takes these widths, and a duel may.
+
+**Measured, served.** RTX 4070 Ti SUPER, Gemma 4 12B Q4_K_M, eight streams at depth 5, 200 requests of 256 tokens:
+
+| | tok/s | ms a round | drafts accepted |
+|---|---:|---:|---:|
+| the engine before the tile | 697.0 | 31.46 | 0.3843 |
+| the tile, `--activations fast` | 830.3 | 26.35 | 0.3853 |
+| the tile, `--activations exact` | 535.5 | 41.60 | 0.3852 |
+
+**Measured, the price.** Against the rounds a start times itself (`tests/fixtures/spec_load/start_rounds.json`: Gemma 4 12B on eight cards and Qwen3.8 27B on the RTX 3090, 4090 and 5090, two to eight streams, depths 2 to 5, both modes, 140 cells). A cell's loss is the throughput its first depth forgoes against the fastest:
+
+| | mean loss | worst | cells over 3 % |
+|---|---:|---:|---:|
+| the former price | 1.81 % | 14.5 % | 33 |
+| this one | 0.23 % | 4.4 % | 5 |
+
+- The five are all of the exact mode, whose price is off in two places. The tile's law of 16-bit activations is up to 21 % off at 48 columns (a round's matrices at 24 tokens: Gemma's on the RTX 5070 Ti +15 %, Qwen's +21, on the RTX 4070 Ti -10 and -11). What those activations add beside the tile is not priced: the norms of Qwen's recurrent layers leave their fused kernel, and the two 48-row projections of each run alone, 96 calls of 8.8 us in a round of 18 rows on the RTX 5090. The round takes 1.4 ms more than under int8, by the price 0.2.
+- On the 28 cells timed after the price was set (Qwen3.8 27B on the RTX 3090, 4090, 4060 Ti and 4070 Ti SUPER, int8) the mean loss is 0.39 % and the worst 4.3 %: UD-IQ3_XXS on the RTX 4070 Ti SUPER at two streams, whose round at depth 5 is priced 8 % low, at depth 3 2 %.
+- A draft pass reads the output head at the rows of the artifact's proposal head, and so do these prices (Qwen's is 90,112 rows, 36 % of the head; the RTX 4090's artifact has none). With the whole head a draft step of Qwen on the RTX 3090 is priced at 1.6 times its time.
+- The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
+
+**What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.

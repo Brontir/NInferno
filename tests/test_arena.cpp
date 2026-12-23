@@ -266,5 +266,38 @@ int main() {
         }
     }
 
+    // The page's signals: as many bytes of 0xFF as asked for, none by default; a view and a move
+    // carry them with the tickets.
+    {
+        ninferno::DeviceArena plain(4096);
+        failures += expect_ptr(plain.page().signals, nullptr, "no signals unasked");
+        ninferno::DeviceArena owner(4096, 1024);
+        failures += expect_size(owner.capacity(), 4096, "the signals are outside the capacity");
+        failures += expect_size(owner.page().signal_bytes, 1024, "the signals asked for");
+        std::array<unsigned char, 1024> host{};
+        CUDA_CHECK(
+            cudaMemcpy(host.data(), owner.page().signals, sizeof(host), cudaMemcpyDeviceToHost));
+        for (const unsigned char byte : host) {
+            if (byte != 0xFF) {
+                ++failures;
+                std::cerr << "a signal is not 0xFF at construction\n";
+                break;
+            }
+        }
+        void* signals = owner.page().signals;
+        ninferno::DeviceArena view(owner.alloc_bytes(1024));
+        failures += expect_ptr(view.page().signals, signals, "a carved view shares the signals");
+        failures += expect_size(view.page().signal_bytes, 1024, "and knows how many they are");
+        ninferno::DeviceArena beside(owner.alloc_bytes(1024).beside());
+        failures += expect_ptr(beside.page().signals, nullptr,
+                               "an arena of another stream's grids has no signals");
+        failures += expect_size(beside.page().signal_bytes, 0, "and asks for none");
+        failures +=
+            expect_ptr(beside.page().tickets, owner.page().tickets, "but the owner's tickets");
+        ninferno::DeviceArena moved(std::move(owner));
+        failures += expect_ptr(moved.page().signals, signals, "a move carries the signals");
+        failures += expect_size(owner.page().signal_bytes, 0, "the moved-from arena has none");
+    }
+
     return failures == 0 ? 0 : fail("arena test failed");
 }

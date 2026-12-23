@@ -4,6 +4,7 @@
 #include "ninferno/types.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_authorities.h"
@@ -23,9 +24,9 @@ namespace ninferno::ops::detail::generic {
 
 // route-tune measures some schedules outside their dispatch bands. In particular W4A8
 // gets a full arena in a sweep even at widths where the engine reserves no such planes.
-bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int tokens) {
+bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int tokens) {
     if (tokens < 1) return false;
-    switch (family) {
+    switch (route.family) {
     case Family::RegisterMma:
         return true;
     case Family::R8Mma:
@@ -39,6 +40,8 @@ bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int
         return tokens <= kMmqMaxTokens
                    ? mmq_call(w, p.policy, p.n, tokens)
                    : p.n % ggml_mmq::kRowMultiple == 0 && mmq_admits(w, p.policy);
+    case Family::RingMma:
+        return ring_dispatched(route.schedule, p, tokens);
     case Family::W4a8Mma:
     case Family::W4a4Mma:
     case Family::StagedMma:
@@ -72,10 +75,10 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
                 (family != Family::RegisterMma || rmma_schedule_info(i).warps_k != k_warps))
                 continue;
             if (!route_admits(r, w, p.policy)) continue;
-            if (!candidate_speed_width(family, p, w, tokens)) return;
+            if (!candidate_speed_width(r, p, w, tokens)) continue;
             const auto resolved = resolve_route(r, w, call);
             if (resolved.reason != Demotion::None || !(resolved.executed == r)) continue;
-            if (executed_workspace_bytes(r, resolved.r8_prequantized, p.k, p.n, p.epilogue,
+            if (executed_workspace_bytes(r, resolved.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
                                          tokens) > capacity)
                 continue;
             visit(r);
@@ -93,6 +96,7 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
     consider(Family::I8Mma, i8_schedule_count());
     consider(Family::GgmlVec, ggml_vec_schedule_count());
     consider(Family::GgmlMmq, 1);
+    consider(Family::RingMma, ring_schedule_count());
 }
 
 std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, const Weight& w,
@@ -121,6 +125,16 @@ struct Eligibility {
     RelativeAbstain reason    = RelativeAbstain::None;
 };
 
+// Whether a kernel of 4-bit activations can take the call. No race holds one. A call without it
+// is under AllowA4 what it is under AllowA8, as every call on a build without those kernels.
+bool a4_candidate(const Problem& p, const Weight& w, int tokens) {
+    for (int i = 0; i < w4a4_schedule_count(); ++i) {
+        const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(i)};
+        if (route_admits(r, w, p.policy) && candidate_speed_width(r, p, w, tokens)) return true;
+    }
+    return false;
+}
+
 // What the inputs and the admission can describe at all, whatever the stored fit holds. The
 // races of a new fit are collected through this half alone (relative_fit_candidates).
 Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
@@ -129,8 +143,7 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
     if (ask.profile != Profile::Speed) return {nullptr, Profile};
     if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
-        ask.lanes > static_cast<int>(kMaximumConcurrency) ||
-        (p.policy != LinearPolicy::AllowA8 && p.policy != LinearPolicy::A16Only) ||
+        ask.lanes > static_cast<int>(kMaximumConcurrency) || a4_candidate(p, w, ask.tokens) ||
         (p.epilogue != Epilogue::Store && p.epilogue != Epilogue::AddResidual &&
          p.epilogue != Epilogue::SwiGlu) ||
         p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || w.qtype != p.qtype || w.k != p.k ||
@@ -167,9 +180,9 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     return {device, None};
 }
 
-// The describable calls the stored fit may score: its architecture, the inputs its trees
-// read, its formats and their widths, all read from the fit (relative_score.h).
-Eligibility eligible(const Ask& ask, const Problem& p, const Weight& w) {
+// The describable calls the stored fit's trees can order at all: its architecture, the inputs
+// they read, its formats and their widths, all read from the fit (relative_score.h).
+Eligibility scorable(const Ask& ask, const Problem& p, const Weight& w) {
     using enum RelativeAbstain;
     const auto base = describable(ask, p, w);
     if (!base.device) return base;
@@ -179,15 +192,21 @@ Eligibility eligible(const Ask& ask, const Problem& p, const Weight& w) {
     const int widest = relative_fit_tokens(p.qtype);
     if (widest == 0) return {nullptr, Format};
     if (ask.tokens > widest) return {nullptr, Width};
-    if (!relative_fit_holds(*base.device) && !relative_fit_carries(ask.tokens))
-        return {nullptr, Board};
     return base;
 }
 
-std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, const Weight& w) {
-    const auto* device = eligible(ask, p, w).device;
-    if (!device) return {};
-    const auto& d = *device;
+// The scorable calls whose order is trusted without a timing: a board the races hold, or one
+// the fit is carried to at this width.
+Eligibility eligible(const Ask& ask, const Problem& p, const Weight& w) {
+    const auto base = scorable(ask, p, w);
+    if (base.device && !relative_fit_holds(*base.device) && !relative_fit_carries(ask.tokens))
+        return {nullptr, RelativeAbstain::Board};
+    return base;
+}
+
+// The ranked list of a call `d` can run and the fit can score, kept for the thread.
+std::span<const RelativeCandidate> ranked(const DeviceClass& d, const Ask& ask, const Problem& p,
+                                          const Weight& w) {
     // Same shapes recur across layers before graph capture. Bound the thread's cache and
     // discard it on a device change. Substitutes are keyed by content, never by address.
     const auto key = std::tuple{p.qtype,
@@ -235,7 +254,7 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
     const auto scope = eligible(ask, problem, weight);
     if (!scope.device) return {scope.reason, {}};
     if (dense_tuned_here(ask, problem, weight)) return {RelativeAbstain::Tuned, {}};
-    const auto list = lookup(ask, problem, weight);
+    const auto list = ranked(*scope.device, ask, problem, weight);
     if (list.empty()) return {RelativeAbstain::Menu, list};
     // Synthetic or extrapolated boards can still inspect the diagnostic ranking. Serving
     // consumes only verified reference facts.
@@ -250,16 +269,7 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
     // order is the round's and the first candidate needs no lead.
     const Route walk  = evidence_route(ask, problem, weight);
     const auto& first = list.front();
-    // A round of several sequences keeps the walk's ggml matrix kernel, whatever the lead.
-    // End to end it holds what one timed call does not show (generic_select.cpp, the MMQ
-    // verify band), and a profiled round repeats that: on an RTX 3090 (Qwen3.8-27B
-    // UD-Q4_K_S, eight sequences) the register MMA raced level with it or 12 % ahead on the
-    // 1024x5120 projections at T 32, with score leads of 1.9 and 3.3. Inside the round it
-    // took 14 to 16 % longer than in its race, and the matrix kernel ran as raced. No margin
-    // separates those leads from the changes towards the matrix kernel that gain 8 to 13 %
-    // of a round on an RTX 4090 at leads of 2.1 to 2.6.
-    if (ask.lanes > 1 && walk.family == Family::GgmlMmq && first.route.family != walk.family)
-        return {RelativeAbstain::Lanes, list};
+    if (round_keeps_matrix(ask, walk, first.route)) return {RelativeAbstain::Lanes, list};
     if (walk.family != first.route.family) {
         const auto held = std::ranges::find(list, walk, &RelativeCandidate::route);
         if (held != list.end() && held->score - first.score < relative_fit_margin())
@@ -269,6 +279,17 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
 }
 
 } // namespace
+
+// End to end the walk's matrix kernel holds what one timed call does not show
+// (generic_select.cpp, the MMQ verify band), and a profiled round repeats that: on an RTX 3090
+// (Qwen3.8-27B UD-Q4_K_S, eight sequences) the register MMA raced level with it or 12 % ahead on
+// the 1024x5120 projections at T 32, with score leads of 1.9 and 3.3. Inside the round it took 14
+// to 16 % longer than in its race, and the matrix kernel ran as raced. No margin separates those
+// leads from the changes towards the matrix kernel that gain 8 to 13 % of a round on an RTX 4090
+// at leads of 2.1 to 2.6.
+bool round_keeps_matrix(const Ask& ask, Route walk, Route other) {
+    return ask.lanes > 1 && walk.family == Family::GgmlMmq && other.family != walk.family;
+}
 
 void append_relative_probe(std::string& bytes, const DeviceClass& d, const Problem& p,
                            const Weight& w, int tokens) {
@@ -291,15 +312,27 @@ std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, con
     const auto* device = describable(ask, p, w).device;
     if (!device) return {};
     std::vector<Route> routes;
+    // The ring is raced for the next fit: the stored one has no inputs for it, so none ranks it.
     admitted(p, w, ask.tokens, nvfp4_wide_k_warps(ask, p, w).value_or(0), [&](Route r) {
-        if (relative_inputs(*device, p, ask.tokens, r)) routes.push_back(r);
+        if (r.family == Family::RingMma || relative_inputs(*device, p, ask.tokens, r))
+            routes.push_back(r);
     });
     return routes;
 }
 
 std::vector<RelativeCandidate> relative_candidates(const Ask& ask, const Problem& problem,
                                                    const Weight& weight) {
-    const auto list = lookup(ask, problem, weight);
+    const auto* device = eligible(ask, problem, weight).device;
+    if (!device) return {};
+    const auto list = ranked(*device, ask, problem, weight);
+    return {list.begin(), list.end()};
+}
+
+std::vector<RelativeCandidate> relative_shortlist(const Ask& ask, const Problem& problem,
+                                                  const Weight& weight) {
+    const auto* device = scorable(ask, problem, weight).device;
+    if (!device) return {};
+    const auto list = ranked(*device, ask, problem, weight);
     return {list.begin(), list.end()};
 }
 

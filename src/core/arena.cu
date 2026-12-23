@@ -142,7 +142,7 @@ DeviceArena::Scope::Scope(Scope&& other) noexcept
     other.arena_ = nullptr;
 }
 
-DeviceArena::DeviceArena(std::size_t capacity_bytes) {
+DeviceArena::DeviceArena(std::size_t capacity_bytes, std::size_t signal_bytes) {
     if (capacity_bytes == 0) {
         throw std::invalid_argument("DeviceArena capacity must be nonzero");
     }
@@ -157,32 +157,42 @@ DeviceArena::DeviceArena(std::size_t capacity_bytes) {
     cap_  = capacity_bytes;
     off_  = 0;
 
+    constexpr std::size_t kTicketBytes = kArenaTicketInts * sizeof(int);
+    static_assert(kTicketBytes % 128 == 0, "the signals start on a cache line");
     void* page                 = nullptr;
-    const cudaError_t page_err = cudaMalloc(&page, kArenaTicketInts * sizeof(int));
+    const cudaError_t page_err = cudaMalloc(&page, kTicketBytes + signal_bytes);
     if (page_err != cudaSuccess) {
         free_device(base_);
         base_ = nullptr;
         throw std::runtime_error(
-            cuda_error_message("cudaMalloc of the ticket page failed", page_err));
+            cuda_error_message("cudaMalloc of the arena's page failed", page_err));
     }
-    // The memset runs on the legacy stream and may return before it lands; the compute streams are
-    // non-blocking, so settle it here (as DeviceBuffer::fill does): the first router or D1 grid
+    // The memsets run on the legacy stream and may return before they land; the compute streams are
+    // non-blocking, so settle them here (as DeviceBuffer::fill does): the first router or D1 grid
     // must count from zero, and nothing re-zeroes a ticket afterwards.
-    cudaError_t zero_err = cudaMemset(page, 0, kArenaTicketInts * sizeof(int));
+    void* signals        = static_cast<unsigned char*>(page) + kTicketBytes;
+    cudaError_t zero_err = cudaMemset(page, 0, kTicketBytes);
+    if (zero_err == cudaSuccess && signal_bytes > 0) {
+        zero_err = cudaMemset(signals, 0xFF, signal_bytes);
+    }
     if (zero_err == cudaSuccess) zero_err = cudaStreamSynchronize(nullptr);
     if (zero_err != cudaSuccess) {
         free_device(page);
         free_device(base_);
         base_ = nullptr;
-        throw std::runtime_error(cuda_error_message("zeroing the ticket page failed", zero_err));
+        throw std::runtime_error(cuda_error_message("setting the arena's page failed", zero_err));
     }
-    tickets_      = static_cast<int*>(page);
-    owns_tickets_ = true;
+    page_.tickets = static_cast<int*>(page);
+    if (signal_bytes > 0) {
+        page_.signals      = signals;
+        page_.signal_bytes = signal_bytes;
+    }
+    owns_page_ = true;
 }
 
 DeviceArena::DeviceArena(DeviceSpan storage)
-    : base_(storage.data), cap_(storage.bytes), owns_(false), tickets_(storage.ticket_page),
-      owns_tickets_(false) {
+    : base_(storage.data), cap_(storage.bytes), owns_(false), page_(storage.page),
+      owns_page_(false) {
     if (base_ == nullptr || cap_ == 0) {
         throw std::invalid_argument("borrowed DeviceArena storage must be non-empty");
     }
@@ -190,31 +200,29 @@ DeviceArena::DeviceArena(DeviceSpan storage)
 
 DeviceArena::~DeviceArena() {
     if (owns_) { free_device(base_); }
-    if (owns_tickets_) {
-        void* page = tickets_;
+    if (owns_page_) {
+        void* page = page_.tickets;
         free_device(page);
     }
 }
 
 DeviceArena::DeviceArena(DeviceArena&& other) noexcept
     : base_(other.base_), cap_(other.cap_), off_(other.off_), peak_(other.peak_),
-      generation_(other.generation_), owns_(other.owns_), tickets_(other.tickets_),
-      owns_tickets_(other.owns_tickets_) {
+      generation_(other.generation_), owns_(other.owns_), page_(std::exchange(other.page_, {})),
+      owns_page_(std::exchange(other.owns_page_, false)) {
     other.base_         = nullptr;
     other.cap_          = 0;
     other.off_          = 0;
     other.peak_         = 0;
     other.owns_         = true;
-    other.tickets_      = nullptr;
-    other.owns_tickets_ = false;
 }
 
 DeviceArena& DeviceArena::operator=(DeviceArena&& other) noexcept {
     if (this == &other) { return *this; }
 
     if (owns_) { free_device(base_); }
-    if (owns_tickets_) {
-        void* page = tickets_;
+    if (owns_page_) {
+        void* page = page_.tickets;
         free_device(page);
     }
     base_         = other.base_;
@@ -223,16 +231,14 @@ DeviceArena& DeviceArena::operator=(DeviceArena&& other) noexcept {
     peak_         = other.peak_;
     generation_   = other.generation_;
     owns_         = other.owns_;
-    tickets_      = other.tickets_;
-    owns_tickets_ = other.owns_tickets_;
+    page_         = std::exchange(other.page_, {});
+    owns_page_    = std::exchange(other.owns_page_, false);
 
     other.base_         = nullptr;
     other.cap_          = 0;
     other.off_          = 0;
     other.peak_         = 0;
     other.owns_         = true;
-    other.tickets_      = nullptr;
-    other.owns_tickets_ = false;
     return *this;
 }
 
@@ -260,7 +266,7 @@ DeviceSpan DeviceArena::alloc_bytes(std::size_t bytes, std::size_t align) {
     auto* ptr = static_cast<unsigned char*>(base_) + aligned_offset;
     off_      = end;
     if (off_ > peak_) { peak_ = off_; }
-    return DeviceSpan{ptr, bytes, tickets_};
+    return DeviceSpan{ptr, bytes, page_};
 }
 
 Tensor DeviceArena::alloc(DType dtype, std::initializer_list<std::int32_t> shape,

@@ -204,6 +204,18 @@ NOT_DECIDING = {
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
     "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
+    # the ring tile's kernels; admission: generic_ring.cpp
+    "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
+    "src/ops/generic/generic_ring_codecs.cuh", "src/ops/generic/generic_ring_launch.cuh",
+    "src/ops/generic/generic_ring_quantize.cuh",
+    "src/ops/generic/generic_ring_iq3s.cu", "src/ops/generic/generic_ring_iq3xxs.cu",
+    "src/ops/generic/generic_ring_iq4xs.cu", "src/ops/generic/generic_ring_q4k.cu",
+    "src/ops/generic/generic_ring_q5k.cu", "src/ops/generic/generic_ring_q6k.cu",
+    "src/ops/generic/generic_ring_q8.cu", "src/ops/generic/generic_ring_iq4nl.cu",
+    "src/ops/generic/generic_ring_q3k.cu", "src/ops/generic/generic_ring_q2k.cu",
+    "src/ops/generic/generic_ring_iq2xxs.cu", "src/ops/generic/generic_ring_iq2xs.cu",
+    "src/ops/generic/generic_ring_iq2s.cu", "src/ops/generic/generic_ring_iq1s.cu",
+    "src/ops/generic/generic_ring_iq1m.cu", "src/ops/generic/generic_ring_q40.cu",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
@@ -222,6 +234,8 @@ NOT_DECIDING = {
     "src/ops/wrapper/linear_swiglu.cpp",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
+    # the round's price: it asks the dispatch's rules which route a call takes, it gives none
+    "src/spec/analyzer_price.cpp",
     # the plan document: it reads machine_facts' rows only to name a listed variant's subsystem in
     # the device block (#903); it decides nothing
     "src/product/plan/plan_quants.cpp",
@@ -707,7 +721,7 @@ HOST_FN_SCOPE = gg.glob_to_regex("src/ops/generic/**/*.cu*")  # .cu and .cuh
 HOST_FN_HEADERS = gg.glob_to_regex("src/ops/generic/**/*.h")
 HOST_FN_DECL = re.compile(r"^[ \t]*(?:\[\[nodiscard\]\]\s*)?(?:inline\s+|constexpr\s+|static\s+)*[\w:<>,*&\s]+?[\s*&]"
                           r"(\w+)\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?;", re.M)
-HOST_FN_DEF = re.compile(r"^(?![ \t#/])(?!static\b|template\b|__)[\w:<>,*&\s]*?[\s*&](\w+)\s*\([^;{]*\)\s*"
+HOST_FN_DEF = re.compile(r"^(?![\s#/])(?!static\b|template\b|__)[\w:<>,*&\s]*?[\s*&](\w+)\s*\([^;{]*\)\s*"
                          r"(?:const\s*)?(?:noexcept\s*)?\{", re.M)
 RUNS_A_ROUTE = "launch_"
 
@@ -747,6 +761,12 @@ class HostFunctions(unittest.TestCase):
                "namespace ninferno {\nbool tiled_fits(int schedule, WeightCodec codec) {\n    return true;\n}\n}\n"}
         self.assertEqual(host_decision_functions(files, new),
                          {"src/ops/generic/generic_new_kernel.cu": ["tiled_fits"]})
+
+    def test_a_member_of_a_device_class_is_not_a_host_function(self):
+        new = {"src/ops/generic/generic_new_kernel.cuh":
+               "struct Sums {\n    long long sum;\n\n    __device__ __forceinline__ static bool "
+               "tiled_fits(int v) {\n        return v > 0;\n    }\n};\n"}
+        self.assertEqual(host_decision_functions(tracked(), new), {})
 
     def test_the_finder_sees_the_functions_of_the_listed_files(self):
         # the same finder, with the manifest ignored, must find each function named in the review of #649

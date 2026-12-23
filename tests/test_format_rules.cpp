@@ -178,6 +178,9 @@ int main(int argc, char** argv) {
             // generic edge of four (kVecRuleMaxTokens, generic_select.cpp).
             if (vec_cap_rule(rule)) {
                 if (r.value < 1 || r.value >= 4) fail(name + ": a vec cap row's value is no cap");
+            } else if (rule == fr::Rule::RingVerify) {
+                // Its first width: past R8's and the vector kernel's verify, within a pass.
+                if (r.value < 5 || r.value > 64) fail(name + ": no verify width of the ring tile");
             } else if (!threshold && r.value != 0) {
                 fail(name + ": a format-set row with a value");
             }
@@ -244,11 +247,11 @@ int main(int argc, char** argv) {
         if (!listed) fail(str(fr::rule_name(rule)) + ": a vec cap scope not in kAllRules");
     }
     for (const auto& r : fr::kFormatRules) {
-        if (!vec_cap_rule(r.rule)) continue;
+        if (!vec_cap_rule(r.rule) && r.rule != fr::Rule::RingVerify) continue;
         for (int v = 0; v < fr::FormatSet::kCapacity; ++v) {
             const auto q = static_cast<QType>(v);
-            if (r.formats.has(q) && fr::vec_cap(r.rule, q) != r.value) {
-                fail(str(fr::rule_name(r.rule)) + ": vec_cap disagrees with its row");
+            if (r.formats.has(q) && fr::value_of(r.rule, q) != r.value) {
+                fail(str(fr::rule_name(r.rule)) + ": value_of disagrees with its row");
             }
         }
     }

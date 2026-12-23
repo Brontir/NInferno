@@ -10,6 +10,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include <algorithm>
@@ -243,6 +244,7 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
     case Family::W4a8Mma:
     case Family::I8Mma:
     case Family::Fp8BlockMma:
+    case Family::RingMma:
     case Family::W4a4Mma:
     case Family::Nvfp4TiledMma:
     case Family::GgmlMmq:
@@ -258,7 +260,7 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
     const std::int32_t rows =
         rows_asked > 0 ? rows_asked : (epilogue == Epilogue::SwiGlu ? w.n / 2 : w.n);
     const std::size_t workspace =
-        executed_workspace_bytes(route, false, w.k, rows, epilogue, tokens);
+        executed_workspace_bytes(route, false, w.qtype, w.k, rows, epilogue, tokens);
     const ResolvedRoute resolved =
         resolve_route(route, w,
                       CallLayout{.x_aligned16    = true,
@@ -301,6 +303,9 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
             break;
         case Family::Fp8BlockMma:
             launch_fp8_block_a8(epilogue, args, nullptr, nullptr);
+            break;
+        case Family::RingMma:
+            launch_ring(route.schedule, codec, epilogue, args, nullptr, nullptr);
             break;
 #ifndef NINFERNO_WITHOUT_NVFP4
         case Family::W4a4Mma:

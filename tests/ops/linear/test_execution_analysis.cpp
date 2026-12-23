@@ -91,12 +91,13 @@ void compare() {
 
 void finite_w4a8() {
     // The evidence walk's W4A8 launch of this call is the subject: where the build ranks the
-    // board (the relative policy on its own architecture) another route may take it.
+    // board (the relative policy on its own architecture) another route may take it, and the ring
+    // tile takes the width of a GGUF block format.
     const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
     const auto d = board(0x2782);
     for (auto mode : {a::LaunchMode::Graph, a::LaunchMode::Stream}) {
         const a::Settings settings{.launch = mode};
-        a::ExecutionQuery q{{QType::GGML_Q4_K, g::Epilogue::Store, 4096, 4096, 24}};
+        a::ExecutionQuery q{{QType::Q4_G64_FP16, g::Epilogue::Store, 4096, 4096, 24}};
         q.finite_launch = true;
         const auto base = a::analyze_execution(d, q, settings);
         check(base.execution && base.w4a8_finite_wave && base.finite_launch_ns &&

@@ -263,7 +263,7 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
                                                              ops::LinearPolicy::A16Only, tokens);
     DeviceArena owning(ticket_page ? ws : 256);
     DeviceBuffer plain(ticket_page ? 256 : ws);
-    DeviceArena view(DeviceSpan{plain.p, plain.bytes, nullptr});
+    DeviceArena view(DeviceSpan{plain.p, plain.bytes});
     DeviceArena& arena = ticket_page ? owning : view;
     // The Op's own choice: by width for the fused kernels' weights, else unfused.
     const auto own   = ops::detail::qwen4_hc_fusable(weights) ? ops::detail::qwen4_hc_form(tokens)

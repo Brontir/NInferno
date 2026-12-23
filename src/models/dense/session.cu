@@ -11,6 +11,7 @@
 #include "core/decode_graph.h"
 #include "core/nvtx.h"
 #include "ninferno/ops/argmax.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
@@ -105,7 +106,7 @@ struct Session::Impl {
 
     Impl(const Model& m, DeviceContext& d, SessionOptions o)
         : model(m), c(m.config()), device(d), options(checked(o)),
-          work(workspace_bytes(m, options)),
+          work(workspace_bytes(m, options), ops::linear_signal_bytes()),
           target(m, d, work, options.max_context, options.prefill_chunk, options.kv_fp8),
           driver(speculation::DriverOptions::of(options)) {
         const auto chunk = options.prefill_chunk;

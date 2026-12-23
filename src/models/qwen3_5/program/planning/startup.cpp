@@ -25,6 +25,7 @@
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/gdn_gating_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -243,10 +244,14 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
     auto impl        = sequence_plan_shell(inputs, main_page_groups);
     impl->persistent = impl->model->persistent_layout(*impl);
     impl->workspace  = impl->model->workspace_plan(*impl);
+    // A model that only plans has no arena, and so no page beside it.
+    impl->workspace.signals = impl->workspace.capacity > 0 ? ops::linear_signal_bytes() : 0;
     plan_graph_allowance(*impl, inputs.graph_memory_held);
-    impl->device_reservation_bytes = checked_add(
-        checked_add(impl->persistent.bytes, impl->workspace.capacity, "sequence memory plan"),
-        impl->graph_allowance_bytes, "sequence graph allowance");
+    impl->device_reservation_bytes =
+        checked_add(checked_add(checked_add(impl->persistent.bytes, impl->workspace.capacity,
+                                            "sequence memory plan"),
+                                impl->workspace.signals, "sequence signals"),
+                    impl->graph_allowance_bytes, "sequence graph allowance");
     return impl;
 }
 

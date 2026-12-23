@@ -27,6 +27,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_i8_schedules.h"
 #include "ops/generic/generic_schedule_tables.h"
@@ -275,7 +276,7 @@ std::int32_t vec_rule_max_tokens(QType qtype) {
     try {
         const ArchFacts facts = current_arch_facts();
         for (const auto& scope : format_rules::kVecCapScopes) {
-            const std::int64_t c = format_rules::vec_cap(scope.rule, qtype);
+            const std::int64_t c = format_rules::value_of(scope.rule, qtype);
             if (c > 0 && c < cap && satisfied(scope.arch, facts)) {
                 cap = static_cast<std::int32_t>(c);
             }
@@ -337,6 +338,59 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens) {
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
+}
+
+std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qtype) {
+    const auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
+    return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
+}
+
+int ring_call_schedule(const Problem& p, std::int32_t tokens) {
+    return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+}
+
+std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+    const int schedule = ring_call_schedule(p, tokens);
+    const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
+    if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
+    return schedule;
+}
+
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    const auto schedule = ring_verify_schedule(p, tokens);
+    if (!schedule) return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
+    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+}
+
+bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
+    if (invariant_routes_active()) return schedule == kRingExact;
+    if (prefill_routes_active()) return false;
+    if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
+    return tokens >= kRingMinTokens && tokens <= kRingContestedTokens &&
+           schedule == ring_call_schedule(p, tokens);
+}
+
+// Split rows copy half the activation into the tile's shared memory and read a weight row 256
+// values at a time, not 512. The copies grow with the columns past the 16 at which both read alike,
+// and a tile of 128 rows cut over several CTAs adds its sums up through memory: split rows want
+// tiles enough for every SM. Medians of split rows against pairs, Q4_K, IQ4_XS, IQ3_S and IQ3_XXS
+// on five matrices at 20 to 40 tokens, by (columns / 8 - 2) x tiles / SMs: RTX 3090 and 3060 below
+// 1 +8 to +18 %, 1 to 2 +1 to +3 %, 2 to 3 -5 %, past 3 -8 to -10 % (IQ3_XXS level). And a weight
+// row short enough: at two tiles an SM and more, to the 144 bytes of Q4_K -4 to -12 % on either
+// card (IQ3_XXS -4 and level), Q5_K's 176 -8 % on the RTX 3060 and +7 on the 3090, Q6_K's 212 +5
+// and +6: what a longer row takes is the DRAM's time, which a pair of superblocks reads in longer
+// runs.
+int heuristic_ring(const Problem& p, std::int32_t tokens) {
+    const auto& d = device_class();
+    if (!ga10x_cc(d.major, d.minor) ||
+        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability()) ||
+        ring_codec(*format_facts(p.qtype).codec).row_bytes > kRingSplitMostRowBytes) {
+        return kRingA8;
+    }
+    const std::int64_t tiles = (call_weight_rows(p) + kRingSplitRows - 1) / kRingSplitRows;
+    const std::int64_t past  = ring_columns(kRingSplit, tokens) / 8 - 2;
+    return past * tiles >= std::int64_t{2} * d.sms ? kRingSplit : kRingA8;
 }
 
 namespace {
@@ -1692,7 +1746,8 @@ DeviceFeatures route_requires(Route route) {
         f.mma_bf16        = route.schedule == 1;
         f.mma_bf16_native = route.schedule == 1;
         return f;
-    case Family::I8Mma: // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
+    case Family::I8Mma:   // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
+    case Family::RingMma: // the same with s8 x s8, and the BF16 MMA of the mins
         f.mma_bf16        = true;
         f.mma_bf16_native = true;
         return f;
@@ -2011,6 +2066,9 @@ bool route_admits(Route route, const Weight& w, LinearPolicy policy) {
     if (route.family == Family::Fp8BlockMma) {
         return fp8_block_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
+    if (route.family == Family::RingMma) {
+        return ring_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
+    }
     if (route.family == Family::W4a4Mma) {
         return w4a4_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
@@ -2057,6 +2115,8 @@ bool route_is_token_invariant(Route route) {
         return true;      // one lane order per element, independent of T
     case Family::GgmlMmq: // stream-k splits K by the call's tile count
         return false;
+    case Family::RingMma: // ring_grid cuts K by the call's width: only integer sums do not see it
+        return route.schedule == kRingExact;
     case Family::GgmlVec: // a lane's slices and one butterfly per token, whatever T
         return true;
     case Family::I8Mma: // K groups ascending, never split: a token's sums are its own
