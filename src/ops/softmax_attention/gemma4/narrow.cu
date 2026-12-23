@@ -8,6 +8,7 @@
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -108,7 +109,8 @@ bool gemma4_narrow_takes(std::int32_t head_dim, std::int32_t q_heads, std::int32
                          std::int32_t tokens, bool block, bool sinks) {
     const std::int32_t group = q_heads / kv_heads;
     return kBuilt && (head_dim == 256 || head_dim == 512) && (group & (group - 1)) == 0 &&
-           group <= 16 && tokens <= kGemma4DecodeMaxTokens && !block && !sinks;
+           group <= 16 && (kv_heads & (kv_heads - 1)) == 0 && tokens <= kGemma4DecodeMaxTokens &&
+           !block && !sinks;
 }
 
 std::size_t gemma4_narrow_bytes(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
@@ -153,13 +155,15 @@ bool gemma4_narrow_launch(const Gemma4AttentionLaunch& launch, std::int32_t batc
             const NarrowShape s     = shape(rows);
             auto scope              = workspace.scope();
             Gemma4NarrowMemory mem{
-                .weights   = static_cast<uint4*>(workspace.alloc_bytes(s.weight_bytes()).data),
-                .peaks     = static_cast<uint4*>(page.signals),
-                .ticket    = page.tickets + arena_tickets::kGemma4Weigh,
-                .key_tiles = s.key_tiles,
-                .chunks    = s.chunks,
-                .row_tiles = s.row_tiles,
-                .batch     = rows};
+                .weights    = static_cast<uint4*>(workspace.alloc_bytes(s.weight_bytes()).data),
+                .peaks      = static_cast<uint4*>(page.signals),
+                .ticket     = page.tickets + arena_tickets::kGemma4Weigh,
+                .key_tiles  = s.key_tiles,
+                .chunks     = s.chunks,
+                .row_tiles  = s.row_tiles,
+                .batch      = rows,
+                .rows_log2  = std::countr_zero(static_cast<unsigned>(args.q_heads / args.kv_heads)),
+                .heads_log2 = std::countr_zero(static_cast<unsigned>(args.kv_heads))};
             if (own_signals(rows)) {
                 mem.peaks  = static_cast<uint4*>(workspace.alloc_bytes(s.signal_bytes()).data);
                 mem.ticket = static_cast<int*>(workspace.alloc_bytes(sizeof(uint4)).data);

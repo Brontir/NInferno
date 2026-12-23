@@ -54,19 +54,43 @@ struct Gemma4NarrowMemory {
     int chunks;    // of them, Gemma4WeighTile::Tiles each
     int row_tiles; // the most of a call
     int batch;     // batch rows of the launch
+    int rows_log2; // log2 of a token's rows, the query heads of a KV head: a tile has 16
+    int heads_log2; // of the KV heads
+};
+
+// The kernels run for some 5 us, and a division of integers is thirty instructions to fetch: they
+// shift where they can. a = quot * b + rem of an a below 2^24, by b's reciprocal.
+struct Gemma4Divided {
+    int quot, rem;
+
+    __device__ __forceinline__ Gemma4Divided(int a, int b, float inverse)
+        : quot(static_cast<int>(static_cast<float>(a) * inverse)), rem(a - quot * b) {
+        if (rem < 0) {
+            --quot;
+            rem += b;
+        } else if (rem >= b) {
+            ++quot;
+            rem -= b;
+        }
+    }
 };
 
 // A row tile of a call: up to 16 / G of its tokens of one KV head, whose rows share key tiles.
 struct Gemma4RowTile {
-    int group;        // row m is head m % group of the tile's token m / group
+    int rows_log2;    // of a token: row m is one of the tile's token m >> rows_log2
     int first, count; // the call's tokens in it; count 0: none
     int lo, hi;       // the keys its key tiles start and end at
     int dead;         // the keys from lo on that no row of the call may read
     int p0, p_last, window;
 
-    __device__ __forceinline__ bool live(int m) const { return m / group < count; }
+    __device__ __forceinline__ bool live(int m) const { return m >> rows_log2 < count; }
 
-    __device__ __forceinline__ int token(int m) const { return first + m / group; }
+    __device__ __forceinline__ int token(int m) const { return first + (m >> rows_log2); }
+
+    // Row m's query head.
+    __device__ __forceinline__ int head(int kv_head, int m) const {
+        return (kv_head << rows_log2) + (m & ((1 << rows_log2) - 1));
+    }
 
     // The last key row m sees; a padding column is the last real one again (gemma4_call_end).
     __device__ __forceinline__ int newest(int m) const { return min(p0 + token(m), p_last); }
@@ -90,57 +114,64 @@ struct Gemma4RowSpan {
     int begin, end; // tokens
     int lo;         // the key
 
-    __device__ __forceinline__ Gemma4RowSpan(const Gemma4AttentionArgs& a, int2 ends, int begin_)
-        : begin(begin_), lo(origin(a, ends, begin_)) {
-        const int block = 32 / (a.q_heads / a.kv_heads);
-        end             = ((ends.x + begin) | (block - 1)) + 1 - ends.x;
-        while (end < a.tokens && origin(a, ends, end) == lo) { end += block; }
+    // `block`: tokens of a row block.
+    __device__ __forceinline__ Gemma4RowSpan(const Gemma4AttentionArgs& a, int2 ends, int block,
+                                             int begin_)
+        : begin(begin_), end(a.tokens), lo(0) {
+        if (a.window == 0) { return; }
+        const auto origin = [&](int t) {
+            return max(0, min((ends.x + t) & -block, ends.y) - a.window + 1);
+        };
+        lo  = origin(begin);
+        end = ((ends.x + begin) | (block - 1)) + 1 - ends.x;
+        while (end < a.tokens && origin(end) == lo) { end += block; }
         end = min(end, a.tokens);
-    }
-
-    __device__ __forceinline__ static int origin(const Gemma4AttentionArgs& a, int2 ends, int t) {
-        const int block = 32 / (a.q_heads / a.kv_heads);
-        return a.window > 0 ? max(0, min((ends.x + t) & -block, ends.y) - a.window + 1) : 0;
-    }
-
-    __device__ __forceinline__ int tiles(const Gemma4AttentionArgs& a) const {
-        return div_up(end - begin, 16 / (a.q_heads / a.kv_heads));
     }
 };
 
-__device__ __forceinline__ int gemma4_row_tiles(const Gemma4AttentionArgs& a, int2 ends) {
-    int n = 0;
+// Calls f(the tokens' span, its row tiles) for the spans of a call until one is true.
+template <class F>
+__device__ __forceinline__ void gemma4_row_spans(const Gemma4AttentionArgs& a, int rows_log2,
+                                                 int2 ends, F&& f) {
+    const int per = 16 >> rows_log2; // tokens a row tile
     for (int t = 0; t < a.tokens;) {
-        const Gemma4RowSpan span(a, ends, t);
-        n += span.tiles(a);
+        const Gemma4RowSpan span(a, ends, 2 * per, t);
+        if (f(span, (span.end - t + per - 1) >> (4 - rows_log2))) { return; }
         t = span.end;
     }
+}
+
+__device__ __forceinline__ int gemma4_row_tiles(const Gemma4AttentionArgs& a, int rows_log2,
+                                                int2 ends) {
+    int n = 0;
+    gemma4_row_spans(a, rows_log2, ends, [&](const Gemma4RowSpan&, int tiles) {
+        n += tiles;
+        return false;
+    });
     return n;
 }
 
 // Row tile `u` of a call, in the order of its tokens.
-__device__ __forceinline__ Gemma4RowTile gemma4_row_tile(const Gemma4AttentionArgs& a, int2 ends,
-                                                         int u) {
+__device__ __forceinline__ Gemma4RowTile gemma4_row_tile(const Gemma4AttentionArgs& a,
+                                                         int rows_log2, int2 ends, int u) {
     Gemma4RowTile r{};
-    r.group       = a.q_heads / a.kv_heads;
-    r.window      = a.window;
-    r.p0          = ends.x;
-    r.p_last      = ends.y;
-    const int per = 16 / r.group;
-    for (int t = 0; t < a.tokens;) {
-        const Gemma4RowSpan span(a, ends, t);
-        const int tiles = span.tiles(a);
-        if (u < tiles) {
-            r.first = t + u * per;
-            r.count = min(per, span.end - r.first);
-            r.lo    = span.lo;
-            r.hi    = min(r.p0 + r.first + r.count - 1, r.p_last) + 1;
-            r.dead  = a.window > 0 ? max(0, r.p0 - a.window + 1 - r.lo) : 0;
-            break;
+    r.rows_log2 = rows_log2;
+    r.window    = a.window;
+    r.p0        = ends.x;
+    r.p_last    = ends.y;
+    gemma4_row_spans(a, rows_log2, ends, [&](const Gemma4RowSpan& span, int tiles) {
+        if (u >= tiles) {
+            u -= tiles;
+            return false;
         }
-        u -= tiles;
-        t = span.end;
-    }
+        const int per = 16 >> rows_log2;
+        r.first       = span.begin + u * per;
+        r.count       = min(per, span.end - r.first);
+        r.lo          = span.lo;
+        r.hi          = min(r.p0 + r.first + r.count - 1, r.p_last) + 1;
+        r.dead        = a.window > 0 ? max(0, r.p0 - a.window + 1 - r.lo) : 0;
+        return true;
+    });
     return r;
 }
 
@@ -149,6 +180,7 @@ struct Gemma4HeadPlane {
     std::int64_t elements; // before the plane in the layer's k and v
     const std::int32_t* table;
     int capacity;
+    int first, slot; // a key none before which is read, and its slot
 
     // Slots of the 32 positions from `key` on: a slot storage's ring wraps at most once in them.
     struct Rows {
@@ -162,17 +194,20 @@ struct Gemma4HeadPlane {
     };
 
     __device__ __forceinline__ Rows rows(int key) const {
-        return {table, key, key % capacity, capacity};
+        const int at = slot + key - first;
+        return {table, key, at >= capacity ? at - capacity : at, capacity};
     }
 };
 
 template <int D>
 __device__ __forceinline__ Gemma4HeadPlane gemma4_head_plane(const Gemma4AttentionArgs& a,
-                                                             int batch_row, int kv_head) {
-    const int binding = detail::gemma4_kv_binding(a.kv, batch_row);
+                                                             int batch_row, int kv_head,
+                                                             const Gemma4RowTile& rows) {
+    const int binding = detail::gemma4_kv_binding(a.kv, batch_row), first = rows.lo + rows.dead;
     return {detail::gemma4_kv_plane_offset(a.kv, binding) +
                 static_cast<std::int64_t>(kv_head) * a.capacity * D,
-            detail::gemma4_kv_table(a.kv, binding), a.capacity};
+            detail::gemma4_kv_table(a.kv, binding), a.capacity, first,
+            a.kv.tables != nullptr ? 0 : first % a.capacity};
 }
 
 // A signal word nobody has left: no largest score has these bits, fmaxf returns no NaN.
@@ -229,11 +264,10 @@ struct Gemma4KeyScores {
         for (int r = 0; r < 2; ++r) {
             const int m         = gid + 8 * r;
             const bool live     = rows.live(m);
-            const auto* const x = q_ +
-                                  (static_cast<std::int64_t>(rows.token(m)) * a.q_heads +
-                                   kv_head * rows.group + m % rows.group) *
-                                      D +
-                                  (kDirect ? 4 : 2) * tig;
+            const auto* const x =
+                q_ +
+                (static_cast<std::int64_t>(rows.token(m)) * a.q_heads + rows.head(kv_head, m)) * D +
+                (kDirect ? 4 : 2) * tig;
             const auto word = [&](int at) {
                 return live ? __ldg(reinterpret_cast<const unsigned*>(x + at)) : 0U;
             };
@@ -342,7 +376,8 @@ __launch_bounds__(Gemma4WeighTile<D, Fp8>::Threads) __global__
     if (threadIdx.x == 0) { next_unit = atomicAdd(mem.ticket, 1); }
     if (static_cast<int>(threadIdx.x) < mem.batch) {
         const int2 ends = gemma4_call_ends(args.positions + threadIdx.x * args.tokens, args.tokens);
-        calls[threadIdx.x] = make_int4(ends.x, ends.y, gemma4_row_tiles(args, ends), 0);
+        calls[threadIdx.x] =
+            make_int4(ends.x, ends.y, gemma4_row_tiles(args, mem.rows_log2, ends), 0);
     }
     __syncthreads();
     // The most keys and row tiles a call of the launch has, of those there is memory for.
@@ -352,18 +387,23 @@ __launch_bounds__(Gemma4WeighTile<D, Fp8>::Threads) __global__
         live = max(live, calls[b].z);
     }
     const int most  = min(div_up(keys, 32), mem.key_tiles);
-    const int width = mem.batch * args.kv_heads * live; // units a chunk
+    const int heads = mem.batch << mem.heads_log2, width = heads * live; // units a chunk
+    const float per_width = __fdividef(1.0f, static_cast<float>(width)),
+                per_live  = __fdividef(1.0f, static_cast<float>(live));
     for (int turn = 0;; ++turn) {
-        const int unit = next_unit, chunk = unit / width, at = unit - chunk * width;
+        const Gemma4Divided unit(next_unit, width, per_width);
+        const int chunk = unit.quot;
         if (chunk * Tile::Tiles >= most) { return; }
         int taken = 0; // the unit after this one, asked for while this one's keys are on their way
         if (threadIdx.x == 0) { taken = atomicAdd(mem.ticket, 1); }
 
-        const int head_at = at / live, u = at - head_at * live;
-        const int b = head_at / args.kv_heads, kv_head = head_at - b * args.kv_heads;
+        const Gemma4Divided at(unit.rem, live, per_live);
+        const int head_at = at.quot, u = at.rem, b = head_at >> mem.heads_log2,
+                  kv_head        = head_at - (b << mem.heads_log2);
         const std::int64_t r     = static_cast<std::int64_t>(head_at) * mem.row_tiles + u;
         const Gemma4BatchRow row = gemma4_batch_row(args, b, D);
-        const Gemma4RowTile rows = gemma4_row_tile(args, make_int2(calls[b].x, calls[b].y), u);
+        const Gemma4RowTile rows =
+            gemma4_row_tile(args, mem.rows_log2, make_int2(calls[b].x, calls[b].y), u);
         const int tiles = rows.tiles(), first = chunk * Tile::Tiles, k = first + warp;
         const int here = min(Tile::Tiles, tiles - first); // key tiles of the unit; none or fewer
         const int k0   = rows.lo + k * 32;
@@ -371,7 +411,7 @@ __launch_bounds__(Gemma4WeighTile<D, Fp8>::Threads) __global__
 
         Gemma4KeyScores<D, Fp8> scores;
         if (own) {
-            const Gemma4HeadPlane plane = gemma4_head_plane<D>(args, row.batch_row, kv_head);
+            const Gemma4HeadPlane plane = gemma4_head_plane<D>(args, row.batch_row, kv_head, rows);
             const auto slot_of          = plane.rows(k0);
             const int from              = rows.dead - k * 32,
                       to                = rows.hi - k0; // of the tile's keys, to be read
@@ -530,11 +570,12 @@ __launch_bounds__(Gemma4StreamTile<Fp8, Stages>::Threads) __global__
     constexpr int kStep = Tile::Tiles;
     extern __shared__ __align__(128) unsigned char smem[];
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, gid = lane >> 2, tig = lane & 3;
-    const int b = blockIdx.z / args.kv_heads, kv_head = blockIdx.z - b * args.kv_heads;
+    const int b              = static_cast<int>(blockIdx.z) >> mem.heads_log2,
+              kv_head        = static_cast<int>(blockIdx.z) - (b << mem.heads_log2);
     const int d0             = static_cast<int>(blockIdx.x) * Tile::Dims;
     const Gemma4BatchRow row = gemma4_batch_row(args, b, D);
-    const Gemma4RowTile rows =
-        gemma4_row_tile(args, gemma4_call_ends(row.positions, args.tokens), blockIdx.y);
+    const Gemma4RowTile rows = gemma4_row_tile(
+        args, mem.rows_log2, gemma4_call_ends(row.positions, args.tokens), blockIdx.y);
     const bool resets = blockIdx.x + blockIdx.y + blockIdx.z == 0;
     if (resets && threadIdx.x == 0) { // every ticket is taken once the first kernel has ended
         pdl::wait_for_dependencies();
@@ -550,7 +591,7 @@ __launch_bounds__(Gemma4StreamTile<Fp8, Stages>::Threads) __global__
 
     if (warp < kStep) {
         constexpr int kUnit         = Fp8 ? 1 : 2;
-        const Gemma4HeadPlane plane = gemma4_head_plane<D>(args, row.batch_row, kv_head);
+        const Gemma4HeadPlane plane = gemma4_head_plane<D>(args, row.batch_row, kv_head, rows);
         const auto* const values =
             static_cast<const unsigned char*>(args.cache_v) + (plane.elements + d0) * kUnit;
         const int oldest = rows.lo + rows.dead;
@@ -735,7 +776,7 @@ __launch_bounds__(Gemma4StreamTile<Fp8, Stages>::Threads) __global__
         const float inverse = 1.0f / warp_sum<4>(total[i]);
         const int m         = gid + 8 * i;
         if (!rows.live(m)) { continue; }
-        const int head = kv_head * rows.group + m % rows.group;
+        const int head = rows.head(kv_head, m);
         __nv_bfloat16* const to =
             row.out + (static_cast<std::int64_t>(rows.token(m)) * args.q_heads + head) * D + d0;
         const float x = acc[2 * i] * inverse, y = acc[2 * i + 1] * inverse;
