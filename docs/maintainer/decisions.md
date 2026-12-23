@@ -4784,7 +4784,8 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
 - **Boards:** an L2 of 32 MiB or more on compute capability 8.9 and up. On an RTX 3090 (6 MiB) one call's weight does not fit, and
   the lab's round grew.
 - **Shape:** one CTA an SM on 9/16 of the SMs, four warps each, one per register partition.
-- **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it.
+- **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it. Graphs
+  of 28 and 32 tokens make the same calls among as many kernels, and have a trial each.
   Tiles heavy in instructions wait for their SMs more than for the DRAM: Qwen3.8-27B UD-IQ3_XXS on an RTX 4070 Ti SUPER, one
   sequence, took 26.90 ms a round without it, 27.41 with it, and 26.89 with the trial.
 - **A call it cannot follow** (another kernel's) leaves no marks. Its weight counts as still to come until the next call of the
@@ -4811,7 +4812,16 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
 **Exam.** Gemma 4 12B Q4_K_M with its drafter, a server of eight lanes, milliseconds a round without the companion / with the trial
 at 1, 2, 4 and 8 sequences. Servers in the order off, auto, auto, off, 20 requests of 128 tokens a sequence; zero is 0.5 % or less:
 
-WALK_TABLE
+| Board | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 6.73 / 6.48 (-3.8 %) | 7.68 / 7.53 (-2.1 %) | 8.21 / 8.16 (-0.5 %) | 11.12 / 11.11 (zero) |
+| RTX 5070 Ti | 11.74 / 11.55 (-1.5 %) | 13.39 / 13.03 (-2.7 %) | 15.58 / 15.60 (zero) | 18.97 / 18.97 (zero) |
+| RTX 4090 | 10.93 / 10.33 (-5.5 %) | 12.25 / 11.47 (-6.3 %) | 14.30 / 13.62 (-4.7 %) | 17.02 / 16.44 (-3.4 %) |
+| RTX 4070 Ti SUPER | 15.65 / 14.88 (-4.9 %) | 17.44 / 16.77 (-3.8 %) | 20.65 / 20.19 (-2.2 %) | 24.73 / 24.70 (zero) |
+| RTX 4070 Ti | 20.14 / 19.38 (-3.8 %) | 22.21 / 21.28 (-4.2 %) | 25.94 / 25.16 (-3.0 %) | 30.88 / 30.28 (-2.0 %) |
+| RTX 4060 Ti | 33.59 / 32.55 (-3.1 %) | 36.79 / 35.75 (-2.8 %) | 42.52 / 41.58 (-2.2 %) | 50.24 / 49.57 (-1.3 %) |
+| RTX 3090 | 12.99 / 12.99 (zero) | 13.36 / 13.36 (zero) | 16.08 / 16.15 (zero) | 22.16 / 22.14 (zero) |
+| RTX 3060 | 28.71 / 28.70 (zero) | 33.07 / 32.99 (zero) | 40.78 / 40.90 (zero) | 51.22 / 51.24 (zero) |
 
 A long conversation keeps the gain. Six prompts of 12 000 to 14 000 tokens after short ones, on which the trial had fallen, one
 sequence: 7.23 / 6.94 ms on an RTX 5090, 11.57 / 10.92 on an RTX 4090, 12.45 / 12.28 on an RTX 5070 Ti, 16.55 / 15.81 on an RTX 4070
