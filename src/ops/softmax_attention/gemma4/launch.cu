@@ -469,6 +469,30 @@ Gemma4AttentionArgs make_args(const Gemma4AttentionLaunch& launch) {
     };
 }
 
+// The combine of a call's `splits` splits (gemma4_combine_form), at the split boundaries Bc of the
+// route that wrote the partials.
+struct CombineKernel {
+    void (*kernel)(Gemma4AttentionArgs) = nullptr;
+    unsigned threads                    = 0;
+};
+
+template <class Geo, int Bc>
+CombineKernel combine_kernel(int splits) {
+    const int form = gemma4_combine_form(splits);
+    CombineKernel picked;
+    [&]<int... Forms>(std::integer_sequence<int, Forms...>) {
+        (
+            [&] {
+                constexpr Gemma4CombineForm f = kGemma4CombineForms[Forms];
+                if (Forms != form) { return; }
+                picked = {gemma4_attention_combine_kernel<Geo, Bc, f.warps, f.batch, f.registers>,
+                          static_cast<unsigned>(f.warps * 32)};
+            }(),
+            ...);
+    }(std::make_integer_sequence<int, kGemma4CombineFormCount>{});
+    return picked;
+}
+
 // Batch row b of a batched call: its slice of q, positions and out, and its binding.
 Gemma4AttentionArgs row_args(Gemma4AttentionArgs args, std::int32_t b, std::int32_t head_dim) {
     const std::int64_t columns = static_cast<std::int64_t>(b) * args.tokens;
@@ -806,11 +830,11 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
             }
             // The combine launches under the attention grid's tail (programmatic dependent): its
             // launch and prologue leave the chain.
-            // The split boundaries of the route that wrote the partials.
-            const auto combine = volta ? gemma4_attention_combine_kernel<Geo, kGemma4VoltaDecodeBc>
-                                       : gemma4_attention_combine_kernel<Geo, kGeoDecodeBc<Geo>>;
-            CUDA_CHECK(pdl::launch({combine_grid, dim3(kGemma4CombineWarps * 32), 0, stream},
-                                   device_class().features.pdl, false, combine, row));
+            const CombineKernel combine =
+                volta ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits)
+                      : combine_kernel<Geo, kGeoDecodeBc<Geo>>(plan.splits);
+            CUDA_CHECK(pdl::launch({combine_grid, dim3(combine.threads), 0, stream},
+                                   device_class().features.pdl, false, combine.kernel, row));
         }
     });
 }
