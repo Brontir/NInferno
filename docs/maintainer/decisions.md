@@ -4572,11 +4572,18 @@ host):
 - The route is chosen once a matrix: the ring at every width where it reads the weight (every GGUF K-quant and IQ
   format, Q4_0 and Q8_0; K a multiple of 256, from 512), else the former kernels at every width.
 
-**Bounds.** Let n = K / 256. A token with an |x| of 8e6 / n or more, an infinity or a NaN gives NaNs, so n S <= 8e6 *
-2^24 / 32639 + n = 4.112e9 (n to 256). The conversion of c saturates at 2^31. So |sum| <= 8.83e18 < 2^63 = 9.22e18 for
-any weights, activations and order; the test drives it to 0.948 of 2^63. An output of 2^21 or more is a NaN. Where only
-a part of K reaches 2^21, a call gives the exact output or a NaN, by its cut, and never another number. On the matrices
-below |x| reaches 3.7e3 and the sum 2^39.
+**Bounds.** A NaN, never another number, is
+- an output of a token with an |x| of 4e6 or more (S is an int32), an infinity or a NaN;
+- one with a c of 2^31 or more, weights of 4 in the mean over a superblock;
+- one whose largest |c| times the token's largest S times K / 256 is 2^62 or more: the int64 holds any sum below that,
+  whatever the order. By 4e6 and a K of 25600 it takes weights of 0.04 in the mean, all of the activations' signs;
+- one of 2^21 or more.
+
+A lane checks two rows at once, and a call may cut K: where one row is past a bound the other may be a NaN too, and
+where only a part of K is, a call gives the exact output or a NaN. On the matrices below |x| reaches 3.7e3 and the sum
+2^39. The projections that read the residual stream itself (`ple_gate` of Gemma 4 E2B and E4B, `feature_projection` of
+a DFlash drafter) see its largest values, 1e5 to 8e5 for the Gemma 3 models
+([2503.22329](https://arxiv.org/abs/2503.22329), figure 10).
 
 **Accuracy.** Error of an output relative to the outputs' RMS, against the FP64 product, before BF16; activations of a
 run:

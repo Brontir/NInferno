@@ -49,8 +49,7 @@ namespace qw      = ninferno::test::quantized_weight;
 
 constexpr int kStage = generic::kRingStageK;
 
-int failures       = 0;
-double largest_sum = 0.0; // of |rint(c) * S| over an output's superblocks
+int failures = 0;
 
 void fail(const std::string& what) {
     if (++failures <= 20) std::cerr << "FAIL: " << what << '\n';
@@ -92,7 +91,7 @@ Bits activation(std::mt19937& rng, int tokens, int k, int row) {
             v[pick(rng, 0, k - 1)] = 0x7FC1; // a NaN
             break;
         case 5: { // the largest value the schedule holds, the next, or far past them
-            const std::uint32_t limit = qw::detail::float_bits(ring_exact::value_limit(k)) - 1U;
+            const std::uint32_t limit = qw::detail::float_bits(ring_exact::kValueLimit) - 1U;
             const int kind            = pick(rng, 0, 2);
             if (kind == 2) scale(0, k, 118);
             v[pick(rng, 0, k - 1)] = static_cast<std::uint16_t>((limit >> 16) + (kind == 1));
@@ -470,11 +469,6 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
     check_reference(s, x);
-    // What an int64 holds, whatever the order.
-    if (s.values.most_sum >= 0x1p63) {
-        fail(s.label + ": the reference's sums reach " + std::to_string(s.values.most_sum));
-    }
-    largest_sum             = std::max(largest_sum, s.values.most_sum);
     constexpr int kWidths[] = {1, 8, 5, 32, 2, 17, 6, 56, 4, 12, 33, 7, 16, 3, 24, 9, 64, 28};
     constexpr int kRuns     = static_cast<int>(std::size(kWidths));
     const int runs          = all ? tokens * 3 : kRuns;
@@ -594,13 +588,15 @@ int main() {
             check_weight(name, w, x, kTokens, turn++, all, rng);
         }
         // The largest sums: every value the same but for its sign, which is one over all of K, over
-        // whole superblocks or a value's own. An output just below the 2^21 it may reach, and the
-        // largest values there are, whose sum is as near 2^63 as any and an output of it a NaN. The
-        // weights of 4 in the mean, and once of 8: with one sign a superblock is past its places.
+        // whole superblocks or a value's own. An output just below the 2^21 it may reach; the
+        // largest values there are, by small weights and by the largest, whose sum wraps 64 bits;
+        // and weights of which a superblock with one sign is past its 2^31 places.
         constexpr int kLoud = 33, kLoudK = 17 * kStage;
-        const std::uint32_t limit = qw::detail::float_bits(ring_exact::value_limit(kLoudK)) - 1U;
-        const std::pair<double, float> sizes[] = {
-            {3.99, 0x1.F8p20F / (4 * kLoudK)}, {3.99, qw::detail::bits_float(limit)}, {8.0, 1.0F}};
+        const std::uint32_t limit = qw::detail::float_bits(ring_exact::kValueLimit) - 1U;
+        const std::pair<double, float> sizes[] = {{3.99, 0x1.F8p20F / (4 * kLoudK)},
+                                                  {0.001, qw::detail::bits_float(limit)},
+                                                  {3.99, qw::detail::bits_float(limit)},
+                                                  {8.0, 1.0F}};
         for (const auto [mean, v] : sizes) {
             const qw::PackedWeight loud = loudest(q, 48, kLoudK, mean);
             const auto size =
@@ -612,12 +608,11 @@ int main() {
                     x[i] |= 0x8000U;
                 }
             }
-            check_weight(name + (mean < 4.0 ? " at its largest" : " past it"), loud, x, kLoud,
-                         turn++, false, rng);
+            check_weight(name + " of " + std::to_string(mean) + " by " + std::to_string(v), loud, x,
+                         kLoud, turn++, false, rng);
         }
         std::cout << name << ": " << (failures == 0 ? "the reference's bytes" : "FAILED") << '\n';
     }
-    std::cout << "the largest sum is " << largest_sum / 0x1p63 << " of 2^63\n";
     if (failures > 0) std::cerr << "ring exact: " << failures << " failures\n";
     return failures == 0 ? 0 : 1;
 }

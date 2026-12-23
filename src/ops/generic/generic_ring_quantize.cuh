@@ -234,7 +234,7 @@ __global__ __launch_bounds__(Threads) void ring_quantize_kernel(const __nv_bfloa
 
 // A block of 32 values in 16 bits, or a half of one: its codes 256 h + l as the bytes h and l of
 // two columns, the sums of each over sixteen values, and its superblock's scale, of which
-// kScalePlace is one; negative for a superblock with a value of value_limit or more, an infinity or
+// kScalePlace is one; negative for a superblock with a value of kValueLimit or more, an infinity or
 // a NaN.
 template <int Values>
 struct WideBlock {
@@ -244,12 +244,7 @@ struct WideBlock {
 };
 
 inline constexpr float kScalePlace = 0x1p-24F;
-
-// The values an exact sum of K holds are below this: K / 256 scales of such are below 2^32
-// (generic_ring.cuh ExactSums).
-__device__ __forceinline__ float value_limit(int k) {
-    return 8.0e6F / static_cast<float>(k / kRingStageK);
-}
+inline constexpr float kValueLimit = 4.0e6F; // a scale is below 2^31 places
 
 // The larger magnitude; a NaN if either is.
 __device__ __forceinline__ float larger_magnitude(float a, float b) {
@@ -266,8 +261,7 @@ __device__ __forceinline__ float larger_magnitude(float a, float b) {
 // Of the calling thread's values. The threads of a superblock are the lanes from a multiple of
 // their number on.
 template <int Values>
-__device__ __forceinline__ WideBlock<Values> quantize_wide_block(const uint4 (&x)[Values / 8],
-                                                                 float limit) {
+__device__ __forceinline__ WideBlock<Values> quantize_wide_block(const uint4 (&x)[Values / 8]) {
     float v[Values], amax = 0.0F;
     values_of(x, v);
 #pragma unroll
@@ -278,7 +272,7 @@ __device__ __forceinline__ WideBlock<Values> quantize_wide_block(const uint4 (&x
     }
     // The least whole number of places that holds amax in 32639 steps, or the next.
     WideBlock<Values> out{.sums = {}};
-    const bool finite = amax < limit;
+    const bool finite   = amax < kValueLimit;
     out.scale = finite ? static_cast<int>(amax * (1.0F / kScalePlace / 32639.0F)) + 1 : INT_MIN;
     const float inverse = finite ? 1.0F / kScalePlace / static_cast<float>(out.scale) : 0.0F;
     // Half a low byte more in the constant rounds the high byte; the low one gets it back.
@@ -324,7 +318,7 @@ __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv
     uint4 in[4] = {};
     if (own) load_block(x + static_cast<std::size_t>(token) * ldx, b, in);
     for (int i = task; i < parts; i += gridDim.x * Threads) out.parts[i] = missing_words();
-    const auto q    = quantize_wide_block<32>(in, value_limit(k));
+    const auto q    = quantize_wide_block<32>(in);
     const int stage = b >> 3, block = b & 7;
     if (own && block == 0) {
         out.scales[static_cast<std::size_t>(stage) * (columns / 2) + token] =
