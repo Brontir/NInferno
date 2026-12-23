@@ -10,6 +10,8 @@
 
 namespace ninferno::spec {
 
-void register_analyzer_linear_price();
+// `ring` false: the price of an engine without the ring tile, whose rounds the stands' earlier
+// sweeps measured (tests/test_spec_joint_exam.cpp).
+void register_analyzer_linear_price(bool ring = true);
 
 } // namespace ninferno::spec

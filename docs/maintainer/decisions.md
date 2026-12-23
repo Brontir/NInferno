@@ -3088,6 +3088,9 @@ term for those tiles comes first.
 
 ## 93. The route policy is evidence by default (#614 F2, 17.11, rule from an A/B)
 
+(Superseded by DECISIONS 122: the release's policy is `relative`. The walk below answers the calls
+the ranking leaves.)
+
 **Decision.** `--route-policy evidence` (#614 F1, `docs/maintainer/environment.md#route-policy`)
 is the release's selection: a route-table answer that is `borrowed` or `transferred` (measured on
 another board) yields to the ranker, which prices the call from the board's facts. `legacy`, the
@@ -4469,3 +4472,64 @@ The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 i
   What is left is the section acceptance of the profile's text against the served text, a profile question (#1557), and the RTX 3090's dearer deep-call misses (priced scale 0.88 at C 2, measured 0.78).
 - **Turing.** There is no round-cost row, so the offload is not priced and the load table is 2:0 (RTX 2080 Ti, Gemma 4: -14..-18 % at C 4-8, #1331), whatever this rule says. That stand's host link is degraded (2.7-3.8 GB/s), so it is left out of the fit.
 - **Quadro GV100.** It serves about four lanes at once, so its C 8 cells are C 4 plus a queue.
+
+## 122. The route policy is relative by default: a ranking fitted to timed races picks the kernel (#1610, 19-23.12, races on ten boards, held-out boards and shapes, end-to-end A/B on eight)
+
+**Question.** The kernel of a dense projection came from the evidence walk (DECISIONS 93): the analyzer's price at T 1-8,
+route tables, the dense tuner's entries, the cost model, rules. On the races of the fit the walk loses 5.6 to 15.3 % of the summed
+time, by architecture, to the fastest route each race found. Can one ranking of the admitted kernels, fitted offline, decide better?
+
+**Decision.** `--route-policy relative` is the release's selection (`kReleaseRoutePolicy`, `include/ninferno/option_enums.h`).
+The admitted schedules of a decode or verify call are ordered by trees fitted to timed races
+([relative kernel selection](route-regret.md#relative-kernel-selection)), and the first one takes the call. The walk of
+DECISIONS 93 answers every call the ranking leaves, each with one named reason. `--route-policy evidence` is the walk
+alone: deprecated, taint by name, kept until the next minor release at the least.
+
+**What the ranking may decide is measured, not assumed.**
+- Its scope (formats, widths, boards) is written by the fitter from the races and stored beside the trees. No list of
+  formats, widths or boards stands in the code.
+- A board without races is ranked only at the width bands where every raced board of its architecture, held out of the
+  fit, beat the walk. That leaves out widths 9-16 on Ada and every Turing board but the RTX 2080 Ti.
+- A change of kernel family needs a lead over the walk's route, read off races no tree of the scoring fit saw. In a round
+  of several sequences the walk's ggml matrix kernel stands.
+
+**Exam.** Summed time over the fastest route of each race, for races the scoring fit never saw:
+
+| Held out of the scoring fit | Races | Ranking | Evidence walk |
+|---|---:|---:|---:|
+| projection shapes, SM75 | 16,457 | 2.9 % | 15.3 % |
+| projection shapes, SM86 | 32,914 | 1.5 % | 5.6 % |
+| projection shapes, SM89 | 49,371 | 2.1 % | 10.6 % |
+| projection shapes, SM120 | 36,306 | 1.6 % | 5.7 % |
+| every geometry of Muse-Glimmer-1.5-30B UD-Q4_K_XL | 320 | 2.1 % | 7.1 % |
+| every geometry of Qwen3.8-27B UD-IQ3_XXS | 11,848 | 2.1 % | 4.5 % |
+| every geometry of Qwen3.8-27B UD-Q4_K_S | 7,512 | 2.7 % | 4.8 % |
+| every geometry of Qwen4-35B-A3B UD-Q4_K_M | 4,000 | 3.2 % | 43.9 % |
+| every geometry of gemma-4-12b-it Q4_K_M | 2,208 | 0.9 % | 3.7 % |
+| every geometry of gemma-4-26B-A4B-it UD-Q4_K_XL | 1,600 | 3.6 % | 18.9 % |
+| a board never raced, RTX 3080 | 800 | 0.7 % | 5.5 % |
+| a board never raced, RTX 3070 | 800 | 4.0 % | 7.3 % |
+| a board never raced, RTX 4060 Ti | 800 | 1.2 % | 4.2 % |
+
+End to end (default speculation, 200 prompts of 128 tokens, greedy, arms ev-rel-rel-ev, milliseconds a token):
+Of 68 cells 44 are faster, 23 are not resolved and 1 is slower (RTX 3090, Qwen3.8-27B UD-Q4_K_S at eight streams, +1.4 %). The mean is -2.1 %, the best cell -13.0 %. The cells are in the [release notes](../release-notes/v0.1.0.md).
+On the RTX 3090 at eight streams the difference of -1 to +1 % a round comes from the state of the CUDA graph, which is equally
+possible under either policy.
+
+**Quality.** Among the kernels a policy admits the ranking goes by time alone, and `--activations fast` admits kernels that keep
+16-bit activations beside kernels that round them to 8 bits. At 8 tokens it takes more of the latter than the walk did. KLD
+against exact activations in nats a token, top-1 agreement in brackets, over the 32,004 positions of the accuracy gate's slice
+with the gate's INT8 KV and f16 state (`ninferno-perplexity --step-tokens`):
+
+| KLD (top-1) | 8 tokens a call | 4 | 2 | The same start's prefill |
+|---|---:|---:|---:|---:|
+| Qwen3.5-9B Q4_K_M, RTX 4070 Ti, ranking | 0.00112 (98.80 %) | 0.00136 (98.54 %) | 0.00140 (98.49 %) | 0.00154 (98.54 %) |
+| the same, evidence walk | 0.00071 (98.97 %) | 0.00129 (98.69 %) | 0.00140 (98.49 %) | 0.00154 (98.54 %) |
+| Qwen3.8-27B UD-IQ3_XXS, RTX 5070 Ti, ranking | 0.00075 (98.83 %) | 0.00107 (98.62 %) | 0.00108 (98.61 %) | 0.00111 (98.70 %) |
+| the same, evidence walk | 0.00061 (99.05 %) | 0.00104 (98.58 %) | 0.00099 (98.63 %) | 0.00111 (98.70 %) |
+
+Every figure is under the KLD of the same start's prefill, and `--activations exact` is not touched. The accuracy gate (#1482)
+scores its verify arm on the decode kernels now, and its two cells are rewritten.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--route-policy evidence` in the paired protocol, twice, with
+the round's kernels as the cause. The remedy is a race the fit lacks and a refit, not a table row.

@@ -114,23 +114,23 @@ std::size_t chain_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_
     return bytes == 0 ? 0 : bytes + 256;
 }
 
-// Batch rows whose partials fit in the arena's free bytes, 1..batch.
-std::int32_t rows_per_launch(const WorkspaceArena& workspace, const Profile& profile,
-                             const detail::Gemma4DecodePlan& plan, std::int32_t batch) {
-    if (batch <= 1) return 1;
-    const std::size_t per_row = static_cast<std::size_t>(plan.rows) * profile.kv_heads *
-                                plan.splits * (profile.head_dim + 2) * sizeof(float);
-    const std::size_t slack = 3 * 256; // three allocations' alignment
-    const std::size_t used  = workspace.used();
-    const std::size_t cap   = workspace.capacity();
-    if (used + slack >= cap) return 1;
-    const std::size_t fit = (cap - used - slack) / per_row;
-    return static_cast<std::int32_t>(std::clamp<std::size_t>(fit, 1, batch));
-}
+// What the three allocations of the partials may lose to their alignment.
+constexpr std::size_t kPartialAlignment = 3 * 256;
 
 } // namespace
 
 namespace detail {
+
+std::int32_t gemma4_rows_per_launch(const WorkspaceArena& workspace, const Gemma4DecodePlan& plan,
+                                    std::int32_t head_dim, std::int32_t kv_heads,
+                                    std::int32_t batch) {
+    if (batch <= 1) return 1;
+    const std::size_t per_row = static_cast<std::size_t>(plan.rows) * kv_heads * plan.splits *
+                                (head_dim + 2) * sizeof(float);
+    const std::size_t used = workspace.used() + kPartialAlignment, cap = workspace.capacity();
+    if (used >= cap) return 1;
+    return static_cast<std::int32_t>(std::clamp<std::size_t>((cap - used) / per_row, 1, batch));
+}
 
 Gemma4KvBinding gemma4_kv_binding(const Gemma4KvLayer& cache, std::int32_t head_dim,
                                   std::int32_t kv_heads, const char* op) {
@@ -288,7 +288,7 @@ std::size_t gemma4_attention_batch_workspace_bytes(const WorkspaceArena& arena, 
     // Room for the carve's own alignment.
     const std::size_t used = arena.used() + 4096;
     const std::size_t room = arena.capacity() > used ? arena.capacity() - used : 0;
-    return std::max(one, std::min(one * static_cast<std::size_t>(batch), room));
+    return std::max(one, std::min(one * static_cast<std::size_t>(batch) + kPartialAlignment, room));
 }
 
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
@@ -377,7 +377,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     // As many batch rows per launch as the arena's free bytes hold partials for (the workspace
     // bound sizes one row; the arena is the model's widest op, usually far more). Each row is
     // the single-row call whatever the count, so the count changes launches, not bytes.
-    const std::int32_t rows  = rows_per_launch(workspace, *profile, plan, binding.batch);
+    const std::int32_t rows  = detail::gemma4_rows_per_launch(workspace, plan, profile->head_dim,
+                                                              profile->kv_heads, binding.batch);
     PartialWorkspace partial = allocate_partials(workspace, *profile, plan, rows);
     detail::gemma4_attention_decode_launch(launch, plan, binding.batch, rows, partial.acc,
                                            partial.m, partial.l, stream);

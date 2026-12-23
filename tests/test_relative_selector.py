@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "tools/bench"))
 import relative_fit_trees
 
 
-BOARDS = {86: 0x2204, 89: 0x2782, 120: 0x2C02}
+BOARDS = {75: 0x1E07, 86: 0x2204, 89: 0x2782, 120: 0x2C02}
 TILE = "rmma.m1.n1.w1x4"
 # The rule that gives the ring tile a verify whole, ahead of the ranking and of the evidence walk.
 RING = "ring-verify-rule"
@@ -269,6 +269,12 @@ class RelativeSelector(unittest.TestCase):
                                  memory_bus_bits=192))
         estimated, given = self.query(
             [query, dict(query, driver=dict(query["driver"], l2_bytes=32 * 1048576))])
+        if not estimated["fit_carried"]:
+            # An architecture of one raced board carries its fit to no other board.
+            self.assertEqual(self.fitted, 75)
+            for answer in (estimated, given):
+                self.assertEqual((answer["relative_abstain"], answer["shortlist"]), ("board", []))
+            return
         self.ranked(estimated, diagnostic=True)
         self.ranked(given, diagnostic=True)
         self.assertTrue(estimated["relative_l2_imputed"])

@@ -286,6 +286,10 @@ def prepare_fit(args, pci, queries):
             raise ValueError(f'{key}: mixed fit analyzer identities')
         expected = identity
         names = answer.get('fit_candidates')
+        # A call another authority keeps by a summation contract (a wide NVFP4 A16 one) has no
+        # menu to race. The fitter leaves a race of one out by the same reply.
+        if names == [] and frozen is None and answer.get('relative_abstain') == 'profile':
+            continue
         validate_names(names, key)
         if not 2 <= len(names) <= 256:
             raise ValueError(f'{key}: a fit race requires 2 to 256 launch-admitted candidates')
@@ -298,6 +302,8 @@ def prepare_fit(args, pci, queries):
         elif frozen is not None and set(frozen) != set(names):
             raise ValueError(f'{key}: frozen shortlist differs from the native fit menu')
         plans[key] = names if frozen is None else frozen
+    if not plans:
+        raise ValueError('no call of the input has a fit menu')
     return plans, expected
 
 
@@ -534,11 +540,13 @@ def run(args):
         raise ValueError('use a new or empty output directory for each race')
     frozen = {k: dict(zip(KEYS, k), pci_id=pci, shortlist=names) for k, names in plans.items()}
     write_rows(args.output / 'shortlist.jsonl', frozen.values())
+    # The calls of a fit input that have no menu to race.
+    kept = {'without_menu': len(queries) - len(plans)} if fitting else {}
     if args.plan_only:
-        return {'cases': len(plans), 'plan_only': True}
+        return {'cases': len(plans), 'plan_only': True, **kept}
     lab = Lab(args, pci, expected_fit)
     if fitting:
-        return collect_fit(args, lab, plans, pci)
+        return {**collect_fit(args, lab, plans, pci), **kept}
     first, noisy, screens = repeated(lab, 'screen', plans, args.stable)
     pairs = {k: p for k, names in plans.items() if (p := finalists(names, first[k]))}
     if args.stable:

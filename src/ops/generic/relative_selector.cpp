@@ -41,7 +41,7 @@ bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int t
                    ? mmq_call(w, p.policy, p.n, tokens)
                    : p.n % ggml_mmq::kRowMultiple == 0 && mmq_admits(w, p.policy);
     case Family::RingMma:
-        return ring_dispatched(route.schedule, w.qtype, p.policy, tokens);
+        return ring_dispatched(route.schedule, p, tokens);
     case Family::W4a8Mma:
     case Family::W4a4Mma:
     case Family::StagedMma:
@@ -71,8 +71,8 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
     const auto consider = [&](Family family, int schedules) {
         for (int i = 0; i < schedules; ++i) {
             const Route r{family, static_cast<std::uint8_t>(i)};
-            if (k_warps != 0 && (family != Family::RegisterMma ||
-                                 rmma_schedule_info(i).warps_k != k_warps))
+            if (k_warps != 0 &&
+                (family != Family::RegisterMma || rmma_schedule_info(i).warps_k != k_warps))
                 continue;
             if (!route_admits(r, w, p.policy)) continue;
             if (!candidate_speed_width(r, p, w, tokens)) continue;
@@ -272,11 +272,12 @@ Decision decide(const Ask& ask, const Problem& problem, const Weight& weight) {
 } // namespace
 
 // End to end the walk's matrix kernel holds what one timed call does not show
-// (generic_select.cpp, the MMQ verify band), and the races repeat that: on an RTX 3090
+// (generic_select.cpp, the MMQ verify band), and a profiled round repeats that: on an RTX 3090
 // (Qwen3.8-27B UD-Q4_K_S, eight sequences) the register MMA raced level with it or 12 % ahead on
-// the 1024x5120 projections at T 32, with score leads of 1.9 and 3.3, and the round lost 0.9 to
-// 1.3 %. No margin separates those leads from the changes towards the matrix kernel that gain
-// 8 to 13 % of a round on an RTX 4090 at leads of 2.1 to 2.6.
+// the 1024x5120 projections at T 32, with score leads of 1.9 and 3.3. Inside the round it took 14
+// to 16 % longer than in its race, and the matrix kernel ran as raced. No margin separates those
+// leads from the changes towards the matrix kernel that gain 8 to 13 % of a round on an RTX 4090
+// at leads of 2.1 to 2.6.
 bool round_keeps_matrix(const Ask& ask, Route walk, Route other) {
     return ask.lanes > 1 && walk.family == Family::GgmlMmq && other.family != walk.family;
 }

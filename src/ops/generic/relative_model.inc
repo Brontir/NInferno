@@ -8,6 +8,7 @@
 // Races SHA-256 44ecd057e35d0aec6d71cb6ee5c1b671efe10733c8b7eaa2aa563de75619e25c
 // Races SHA-256 b7e0cfc03822278104c4a8806a134245826c208f518bcf750a99ff90bce31e24
 // Races SHA-256 c248fae2bc8723ec82c84e225c0ccb0b85f895e1632e87e35151906d63f801ba
+// nvfp4 races wider than 16 tokens left out.
 // Build architecture, the kernels the races timed, the feature exporter of the fit.
 constexpr FitIdentity kFitIdentities[] = {
     {75, "a4ef36a68ab828d77f779042aef48b6934c4a6095ca77abb5b813a89093277e7",

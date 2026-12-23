@@ -105,41 +105,45 @@ int main() {
                     return kv.first.find(std::to_string(p.n) + 'x' + std::to_string(p.k) + " of " +
                                          std::to_string(s.parent_rows)) != std::string::npos;
                 });
-                check(found != lines.end(), "a line for " + std::to_string(p.n) + "x" + std::to_string(p.k));
+                check(found != lines.end(),
+                      "a line for " + std::to_string(p.n) + "x" + std::to_string(p.k));
                 if (found == lines.end()) continue;
                 for (std::int32_t t = 1; t <= rt::kDecisionRouteWidths; ++t) {
-                    const auto r = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, t,
-                                                        false, s.parent_rows, s.layout);
+                    const auto r = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k,
+                                                        t, false, s.parent_rows, s.layout);
                     check(route_at(found->second, t) == (r ? generic::route_name(*r) : "none"),
                           found->first + " T=" + std::to_string(t) + ": " + found->second);
                 }
                 // A verify round of one sequence or of several: where it selects otherwise than the
                 // width alone, the line has its own runs.
-                for (const auto& [lanes, label] : {std::pair{1, "; one lane "},
-                                                   std::pair{rt::kDecisionRouteSeveralLanes, "; several lanes "}}) {
+                for (const auto& [lanes, label] :
+                     {std::pair{1, "; one lane "},
+                      std::pair{rt::kDecisionRouteSeveralLanes, "; several lanes "}}) {
                     const ops::ScopedRoundLanes round(lanes);
-                    const auto r = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, 12,
-                                                        false, s.parent_rows, s.layout);
+                    const auto r = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k,
+                                                        12, false, s.parent_rows, s.layout);
                     const std::string name = r ? generic::route_name(*r) : "none";
                     const auto at          = found->second.find(label);
                     if (name == route_at(found->second, 12)) continue;
                     check(at != std::string::npos &&
-                              route_at(found->second.substr(at + std::string_view(label).size()), 12) == name,
-                          found->first + " T=12 with " + std::to_string(lanes) + " lane(s): " + name +
-                              ", the line " + found->second);
+                              route_at(found->second.substr(at + std::string_view(label).size()),
+                                       12) == name,
+                          found->first + " T=12 with " + std::to_string(lanes) +
+                              " lane(s): " + name + ", the line " + found->second);
                 }
-                const auto pre = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, chunk,
-                                                      true, s.parent_rows, s.layout);
-                check(found->second.ends_with("; prefill 1024 " + (pre ? generic::route_name(*pre) : "none")),
+                const auto pre = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k,
+                                                      chunk, true, s.parent_rows, s.layout);
+                check(found->second.ends_with("; prefill 1024 " +
+                                              (pre ? generic::route_name(*pre) : "none")),
                       found->first + " prefill: " + found->second);
             }
             // Replayed from the text alone.
-            check(rt::replay_routes(d, lines, policy) == lines,
-                  "the lines replay to themselves");
+            check(rt::replay_routes(d, lines, policy) == lines, "the lines replay to themselves");
             // The problems' order is not an input.
             auto reversed = list;
             std::reverse(reversed.begin(), reversed.end());
-            check(rt::routes_of(d, reversed, chunk, false, policy) == lines, "the problems' order changes nothing");
+            check(rt::routes_of(d, reversed, chunk, false, policy) == lines,
+                  "the problems' order changes nothing");
             // An exact start's lines are its invariant routes, and say so.
             const auto exact = rt::routes_of(d, list, chunk, true, policy);
             check(rt::replay_routes(d, exact, policy) == exact,
@@ -151,12 +155,13 @@ int main() {
                                          std::to_string(s.parent_rows)) != std::string::npos;
                 });
                 if (found == exact.end() || !found->first.ends_with(" invariant")) {
-                    check(false, "an invariant line for " + std::to_string(p.n) + "x" + std::to_string(p.k));
+                    check(false, "an invariant line for " + std::to_string(p.n) + "x" +
+                                     std::to_string(p.k));
                     continue;
                 }
                 const ops::ScopedInvariantRoutes invariant(true);
-                const auto r = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, 1, false,
-                                                    s.parent_rows, s.layout);
+                const auto r = generic::route_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, 1,
+                                                    false, s.parent_rows, s.layout);
                 check(route_at(found->second, 1) == (r ? generic::route_name(*r) : "none"),
                       found->first + " T=1 under the invariant profile: " + found->second);
             }
@@ -164,7 +169,9 @@ int main() {
     }
     // The rest reads the evidence walk's lines, and the selector asked beside them is the walk's.
     const ops::ScopedRoutePolicy walk(kWalk);
-    check(rt::routes_of(device_class(), {}, chunk, false, kWalk).at(rt::kDecisionRouteCount).starts_with("0 ("),
+    check(rt::routes_of(device_class(), {}, chunk, false, kWalk)
+              .at(rt::kDecisionRouteCount)
+              .starts_with("0 ("),
           "no problem: the count line says the warm-up did not run");
     std::cout << "lines on the device:\n";
     for (const auto& [key, value] : rt::routes_of(device_class(), list, chunk, false, kWalk)) {

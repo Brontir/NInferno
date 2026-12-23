@@ -111,6 +111,29 @@ def fit_scope(queries):
     return sorted(cells.items())
 
 
+def race_limits(arguments):
+    """{weight format, None for every one: the widest race a fit takes} of --max-tokens."""
+    limits = {}
+    for argument in arguments:
+        form, _, tokens = argument.rpartition("=")
+        if not tokens.isdecimal() or int(tokens) < 1 or (form or None) in limits:
+            raise ValueError(f"--max-tokens {argument}: one [FORMAT=]TOKENS a format")
+        limits[form or None] = int(tokens)
+    return limits
+
+
+def within(limits, query):
+    """Whether the fit takes a race of this width."""
+    return all(query["tokens"] <= limits[form] for form in (None, query["format"])
+               if form in limits)
+
+
+def limit_lines(limits):
+    """The header lines of relative_model.inc naming the races a fit left out by width."""
+    return [f"// {f'{form} races' if form else 'Races'} wider than {limits[form]} tokens left out."
+            for form in sorted(limits, key=lambda form: form or "")]
+
+
 def scope_lines(cells):
     """The scope table of relative_model.inc, in the order fit_scope returns."""
     if not cells:

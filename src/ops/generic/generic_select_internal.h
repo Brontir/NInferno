@@ -160,18 +160,17 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 // of it: the int8 one (heuristic_ring) where the policy has int8 activations, the 16-bit one under
 // an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick
 // among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
-std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
-// The same by the format alone: a weight the tile cannot read (ring_refusal) is not its own.
-std::optional<int> ring_verify_schedule(QType qtype, LinearPolicy policy, std::int32_t tokens);
+// Of the problem alone: whether the tile reads the weight is route_admits'.
+std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens);
 // Whether the dispatch can give a call of the width to the schedule: under the invariant profile
 // the 16-bit one at every width, else the one of ring_verify_schedule where the tile takes the
 // verify whole, and any of them on the tile's eight columns, where it is a candidate of the
 // ranking; none in a prefill. A plan reserves the tile's workspace for these widths alone
 // (ring_capacity_bytes).
-bool ring_dispatched(int schedule, QType qtype, LinearPolicy policy, std::int32_t tokens);
-// Its int8 schedule for a call no fit ranks: kRingSplit where it has kernels of its own and
-// format_rules.h names the format (ring_split_rows_ga10x), else kRingA8.
-int heuristic_ring(QType qtype, std::int32_t tokens);
+bool ring_dispatched(int schedule, const Problem& problem, std::int32_t tokens);
+// Its int8 schedule for a call no fit ranks: kRingSplit on GA10x where its tiles fill the SMs,
+// else kRingA8.
+int heuristic_ring(const Problem& problem, std::int32_t tokens);
 // Whether a tiled-codec call outside the prefill profile takes the tiled route: from
 // kTiledSpeedMinTokens on a native BF16 MMA where its 128x128 tiles fill the SMs (kSpeedFill).
 bool tiled_speed_pays(std::int32_t n, std::int32_t tokens);
