@@ -8,8 +8,8 @@
 //   16 bits (planes 2): a scale a superblock of 256 values and two int8 columns a token, the bytes
 //       of q = rint(x 32639 / amax) = 256 h + l, both signed. A value is off by 1 / 65278 of its
 //       superblock's largest at most, half a BF16 unit of the values down to 1 / 128 of it. The
-//       scales are over the token's unit, the power of two at its largest value, in which the tile
-//       adds the superblocks up as integers (ExactSums).
+//       tile adds the superblocks up as integers, in a unit it takes from the token's scales
+//       (ExactSums).
 //
 // A code is the low bits of fma(x, inverse, 1.5 x 2^23), whose last place is one: a single rounding
 // to the nearest even, the host's std::fma to the bit.
@@ -30,21 +30,19 @@ namespace ninferno::ops::detail::generic::ring {
 //           chunk 4j + c the eight values of the first block of pair j (the codec's kPair) that
 //           lane column c takes (its kOrder), then of its second: the two words of an int8 MMA's B
 //           operand.
-//   scales  FP32. int8: [K / 32, columns]. 16 bits: [K / 256, tokens].
+//   scales  FP32. int8: [K / 32, columns]. 16 bits: [K / 256, columns / 2], a token's amax / 32639
+//           of the superblock; a NaN where it holds an infinity or a NaN.
 //   sums    BF16, of the codec's groups with a min (kMins a superblock, 8 or 16); null for none.
 //           int8: [K / 256, columns, mins], the scale times the sum of the codes. 16 bits:
 //           [K / 256, columns, 2, mins], the sum of the codes in two parts, multiples of 64 and
 //           then what is left, both exact.
 //   parts   [ctas, rows / 16, columns / 8, 32] four words: what a CTA leaves of the tile its share
 //           begins in.
-//   units   16 bits: [tokens] FP32. A NaN for a token with an infinity or a NaN, whose scales are
-//           0: its sums stay small integers and its outputs are NaNs.
 struct Activation {
     std::uint8_t* codes = nullptr;
     float* scales       = nullptr;
     std::uint16_t* sums = nullptr;
     uint4* parts        = nullptr;
-    float* units        = nullptr;
 };
 
 // How a codec takes its activation: kPair, kOrder and kMins (generic_ring_codecs.cuh).
@@ -54,6 +52,8 @@ struct ActivationLayout {
 
 // A word of a part that has not come. No sum is left as it (generic_ring.cuh leave_words).
 inline constexpr unsigned kMissing = 0xffffffffU;
+// A NaN of a superblock that is not finite, above every scale as bits.
+inline constexpr unsigned kNotFinite = 0x7fffffffU;
 
 __device__ __forceinline__ uint4 missing_words() {
     return make_uint4(kMissing, kMissing, kMissing, kMissing);
@@ -214,104 +214,84 @@ __global__ __launch_bounds__(Threads) void ring_quantize_kernel(const __nv_bfloa
     });
 }
 
-// 16 bits: a CTA quantizes a token, whose unit takes the largest of all its values, a thread one of
-// its blocks. Magnitudes are compared as bits: infinities and NaNs come last.
-//
-// The codes and the sums are laid out in shared memory first (ring_quantizer: the warps' largest,
-// the token's two columns, their sums) and leave it in whole lines: written from registers, eight
-// bytes a store, they took K 15360 a microsecond longer.
-template <int MostThreads = kRingExactMostK / 32>
-__global__ __launch_bounds__(MostThreads) void ring_quantize_exact_kernel(
-    const __nv_bfloat16* x, int ldx, int k, int tokens, int columns, ActivationLayout layout,
-    Activation out, int parts) {
-    extern __shared__ __align__(16) std::uint8_t quantize_smem[];
+// 16 bits: the same, with a scale a superblock, on whose largest value its eight threads agree.
+// Magnitudes are compared as bits: infinities and NaNs come last. The threads of a pair of blocks
+// exchange words, so that each writes whole chunks.
+template <int Threads = kRingQuantizeThreads>
+__global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv_bfloat16* x,
+                                                                      int ldx, int k, int tokens,
+                                                                      int columns,
+                                                                      ActivationLayout layout,
+                                                                      Activation out, int parts) {
     wait_for_producer();
     release_dependents();
-    const int threads = blockDim.x, thread = threadIdx.x, token = blockIdx.x, mins = layout.mins;
-    for (int i = token * threads + thread; i < parts; i += gridDim.x * threads) {
-        out.parts[i] = missing_words();
-    }
-    if (token >= tokens) return;
-    // The threads past the last block (K / 32 no multiple of 32) read the first and add nothing.
-    const bool own = thread < k / 32;
-    uint4 in[4];
+    const int task = static_cast<int>(blockIdx.x) * Threads + threadIdx.x, blocks = k / 32;
+    // The threads past the last block quantize zeros and write nothing.
+    const bool own  = task < blocks * tokens;
+    const int token = own ? task / blocks : 0, b = own ? task - token * blocks : 0;
+    uint4 in[4] = {};
+    if (own) load_block(x + static_cast<std::size_t>(token) * ldx, b, in);
+    for (int i = task; i < parts; i += gridDim.x * Threads) out.parts[i] = missing_words();
     float v[32];
-    load_block(x + static_cast<std::size_t>(token) * ldx, own ? thread : 0, in);
     values_of(in, v);
-    unsigned largest = 0; // of the superblock
+    unsigned largest = 0;
 #pragma unroll
     for (int i = 0; i < 32; ++i) largest = max(largest, __float_as_uint(v[i]) & 0x7fffffffU);
-    if (!own) largest = 0;
 #pragma unroll
     for (int d = 1; d < 8; d *= 2) largest = max(largest, __shfl_xor_sync(0xffffffffU, largest, d));
-    unsigned most = largest; // of the token
-#pragma unroll
-    for (int d = 8; d < 32; d *= 2) most = max(most, __shfl_xor_sync(0xffffffffU, most, d));
-    auto* warps = reinterpret_cast<unsigned*>(quantize_smem);
-    if ((thread & 31) == 0) warps[thread >> 5] = most;
-    __syncthreads();
-    for (int i = 0; i < threads >> 5; ++i) most = max(most, warps[i]);
-
-    const bool finite = most < 0x7f800000U;
-    const int unit    = most != 0 ? min(max(static_cast<int>(most >> 23) - 127, -126), 126) : 0;
-    const auto power  = [](int e) { return __uint_as_float(static_cast<unsigned>(e + 127) << 23); };
-    if (thread == 0) out.units[token] = finite ? power(unit) : __uint_as_float(0x7fffffffU);
-    std::uint8_t* codes = quantize_smem + kRingQuantizeTops;
-    std::uint8_t* sums  = codes + 2 * k; // of a stage two columns of 2 mins BF16
-    if (own) {
-        const int stage = thread >> 3, block = thread & 7;
-        // A superblock below 2^-110 is zeros: 32639 / amax stays finite and amax / 32639 normal.
-        const bool zeros    = !finite || largest < 0x08800000U;
-        const float amax    = __uint_as_float(largest);
-        const float inverse = zeros ? 0.0F : 32639.0F / amax;
-        if (block == 0) {
-            out.scales[static_cast<std::size_t>(stage) * (columns / 2) + token] =
-                zeros ? 0.0F : amax / 32639.0F * power(-unit);
-        }
-        // The high byte of a code is its second once half a low byte is added.
-        unsigned words[2][8];
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            unsigned low[4], high[4];
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                low[j]  = code_bits(v[4 * i + j], inverse);
-                high[j] = low[j] + 128U;
-            }
-            words[0][i] = bytes_of(high, 1);
-            words[1][i] = bytes_of(low, 0);
-        }
-        const BlockPlace at = place_of(layout.pair, block);
-#pragma unroll
-        for (int plane = 0; plane < 2; ++plane) {
-            std::uint8_t* to =
-                codes + plane * k + stage * kRingStageK + at.chunk * 16 + at.second * 8;
-#pragma unroll
-            for (int c = 0; c < 4; ++c) {
-                *reinterpret_cast<uint2*>(to + 16 * c) = lane_words(words[plane], layout.order, c);
-            }
-            int halves[2] = {0, 0};
-#pragma unroll
-            for (int i = 0; i < 8; ++i) halves[i >> 2] += byte_sum(words[plane][i]);
-            group_sums(halves, block, mins, [&](int group, int sum) {
-                auto* of = reinterpret_cast<std::uint16_t*>(sums) + (2 * stage + plane) * 2 * mins;
-                const int rest   = ((sum + 32) & 63) - 32;
-                of[group]        = bf16_bits(sum - rest);
-                of[mins + group] = bf16_bits(rest);
-            });
-        }
+    // A superblock below 2^-110 is zeros: 32639 / amax stays finite and amax / 32639 normal.
+    const bool finite = largest < 0x7f800000U, zeros = !finite || largest < 0x08800000U;
+    const float amax    = __uint_as_float(largest);
+    const float inverse = zeros ? 0.0F : 32639.0F / amax;
+    const int stage = b >> 3, block = b & 7;
+    if (own && block == 0) {
+        out.scales[static_cast<std::size_t>(stage) * (columns / 2) + token] =
+            !finite ? __uint_as_float(kNotFinite)
+            : zeros ? 0.0F
+                    : amax / 32639.0F;
     }
-    __syncthreads();
-    auto* column = reinterpret_cast<uint4*>(out.codes + static_cast<std::size_t>(2 * token) * k);
-    for (int i = thread; i < k / 8; i += threads) {
-        column[i] = reinterpret_cast<const uint4*>(codes)[i];
+    // The high byte of a code is its second once half a low byte is added.
+    unsigned words[2][8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        unsigned low[4], high[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            low[j]  = code_bits(v[4 * i + j], inverse);
+            high[j] = low[j] + 128U;
+        }
+        words[0][i] = bytes_of(high, 1);
+        words[1][i] = bytes_of(low, 0);
     }
-    const int chunks = mins / 2; // the 16 bytes of a stage's sums
-    for (int i = thread; i < k / kRingStageK * chunks; i += threads) {
-        const int stage = i / chunks;
-        auto* to        = reinterpret_cast<uint4*>(
-            out.sums + (static_cast<std::size_t>(stage) * columns + 2 * token) * 2 * mins);
-        to[i - stage * chunks] = reinterpret_cast<const uint4*>(sums)[i];
+    const BlockPlace at = place_of(layout.pair, block);
+#pragma unroll
+    for (int plane = 0; plane < 2; ++plane) {
+        const int column = 2 * token + plane;
+        // The first block's thread takes chunks 0 and 1 of the pair's four, the second's 2 and 3.
+        auto* to = reinterpret_cast<uint4*>(out.codes + static_cast<std::size_t>(column) * k +
+                                            stage * kRingStageK) +
+                   at.chunk + 2 * at.second;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint2 low  = lane_words(words[plane], layout.order, i);
+            const uint2 high = lane_words(words[plane], layout.order, i + 2);
+            const uint2 mine = at.second != 0 ? high : low, other = at.second != 0 ? low : high;
+            const uint2 got   = make_uint2(__shfl_xor_sync(0xffffffffU, other.x, layout.pair),
+                                           __shfl_xor_sync(0xffffffffU, other.y, layout.pair));
+            const uint2 first = at.second != 0 ? got : mine, second = at.second != 0 ? mine : got;
+            if (own) to[i] = make_uint4(first.x, first.y, second.x, second.y);
+        }
+        int halves[2] = {0, 0};
+#pragma unroll
+        for (int i = 0; i < 8; ++i) halves[i >> 2] += byte_sum(words[plane][i]);
+        group_sums(halves, block, layout.mins, [&](int group, int sum) {
+            if (!own) return;
+            auto* of =
+                out.sums + (static_cast<std::size_t>(stage) * columns + column) * 2 * layout.mins;
+            const int rest          = ((sum + 32) & 63) - 32;
+            of[group]               = bf16_bits(sum - rest);
+            of[layout.mins + group] = bf16_bits(rest);
+        });
     }
 }
 

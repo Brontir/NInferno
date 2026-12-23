@@ -16,8 +16,9 @@ inline constexpr int kRingMaxColumns = 64;
 // The widest tile that quantizes its activation itself (ring_direct): a 32-value block a thread and
 // stage.
 inline constexpr int kRingDirectColumns = 8;
-// The widest K of a 16-bit activation: a CTA quantizes a token, a thread 32 values of it.
-inline constexpr int kRingExactMostK = 32768;
+// The widest K of a 16-bit activation: its int32 sums hold 256 superblocks (generic_ring.cuh
+// ExactSums).
+inline constexpr int kRingExactMostK = 65536;
 // The shared memory every board with the tile's instructions gives a block.
 inline constexpr int kRingBlockBytes = 99 * 1024;
 // The architecture this tree compiles its kernels for; 0, a lab harness, compiles every one.
@@ -92,16 +93,22 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
     return (tile.columns * column + 127) / 128 * 128;
 }
 
+// What the warps of a tile of 16-bit activations tell one another of the tokens' scales (ExactSums
+// take_units): 16 bytes a warp, or a four tokens where those are more.
+[[nodiscard]] constexpr int ring_tops_bytes(const RingTile& tile) noexcept {
+    if (tile.planes == 1) return 0;
+    const int warps = tile.threads() / 32, fours = tile.columns / 8;
+    return 16 * (warps > fours ? warps : fours);
+}
+
 // A CTA's shared memory: the codec's tables, two slots of a unit's weight and activation, one
-// half's sums of the tile where the halves take a superblock each, and the units of a 16-bit
-// activation's tokens.
+// half's sums of the tile where the halves take a superblock each, and the scales' tops.
 [[nodiscard]] constexpr int ring_shared_bytes(const RingCodec& codec,
                                               const RingTile& tile) noexcept {
     return codec.table_bytes +
            2 * tile.superblocks *
                (tile.rows * codec.row_bytes + ring_activation_bytes(codec, tile)) +
-           (tile.superblocks - 1) * 4 * tile.rows * tile.columns +
-           (tile.planes == 2 ? 2 * tile.columns : 0);
+           (tile.superblocks - 1) * 4 * tile.rows * tile.columns + ring_tops_bytes(tile);
 }
 
 // The unit of a pair of superblocks. From 24 columns one CTA fits an SM, and it takes eight warps
@@ -144,7 +151,8 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
 // multiplies, which the weight's read hides at one block a thread and not at two. Q4_K 17408x5120
 // against the launch before the tile, 8 and 16 tokens: RTX 3060 +0 and +39 %, RTX 3090 -2 and +13,
 // RTX 4070 -1 and 0, RTX 5090 -2 and +3; 3840x4096 -4 and +23, -11 and +1, -5 and -3, -13 and -3.
-// A 16-bit activation is a launch's always: its scales are over the token's largest value.
+// A 16-bit activation is a launch's always: the tile takes a token's unit from the scales of its
+// whole K.
 [[nodiscard]] constexpr bool ring_direct(const RingTile& tile) noexcept {
     return tile.planes == 1 && tile.columns <= kRingDirectColumns;
 }
@@ -187,28 +195,15 @@ struct RingGrid {
 }
 
 // The launch that quantizes `tokens` tokens before the tile and sets the `parts` words-of-four its
-// CTAs leave one another missing (generic_ring_quantize.cuh). int8: a thread a block of 32 values,
-// and enough of them that none sets more than four parts. 16 bits: a CTA a token, and as many more
-// for the parts.
-struct RingQuantizer {
-    int ctas         = 0;
-    int threads      = 0;
-    int shared_bytes = 0;
-};
+// CTAs leave one another missing (generic_ring_quantize.cuh): a thread a block of 32 values, and
+// enough of them that none sets more than four parts. Two warps a CTA: the blocks spread over many
+// SMs, and the tile waits less for them (RTX 5090, Q4_K 3840x4096 at eight tokens of 16 bits: the
+// launch alone 1.73 us at 256 threads a CTA and 1.15 at 64, the call 9.77 and 9.27).
+inline constexpr int kRingQuantizeThreads = 64;
 
-inline constexpr int kRingQuantizeThreads = 256, kRingQuantizeTops = 128;
-
-[[nodiscard]] constexpr RingQuantizer ring_quantizer(const RingCodec& codec, int planes, int k,
-                                                     int tokens, int parts) noexcept {
-    if (planes == 1) {
-        const int blocks = k / 32 * tokens, threads = blocks > parts / 4 ? blocks : (parts + 3) / 4;
-        return {(threads + kRingQuantizeThreads - 1) / kRingQuantizeThreads, kRingQuantizeThreads,
-                0};
-    }
-    const int threads = (k / 32 + 31) / 32 * 32;
-    const int setting = (parts + 4 * threads - 1) / (4 * threads);
-    return {tokens > setting ? tokens : setting, threads,
-            kRingQuantizeTops + 2 * k + k / kRingStageK * 2 * ring_sum_bytes(codec, 2)};
+[[nodiscard]] constexpr int ring_quantizer_ctas(int k, int tokens, int parts) noexcept {
+    const int blocks = k / 32 * tokens, threads = blocks > parts / 4 ? blocks : (parts + 3) / 4;
+    return (threads + kRingQuantizeThreads - 1) / kRingQuantizeThreads;
 }
 
 } // namespace ninferno::ops::detail::generic

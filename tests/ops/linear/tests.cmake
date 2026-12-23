@@ -113,6 +113,13 @@ ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow
     "${CMAKE_CURRENT_LIST_DIR}/sm_hold.cu"
   LIBRARIES ninferno_linear_test_support)
 
+# The 16-bit ring schedule byte for byte against its arithmetic on the host: every codec, widths of
+# 1 to 64 tokens, epilogues and cuts over CTAs.
+ninferno_add_op_test(ninferno_linear_ring_exact_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ring_exact.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/ring_exact_board.cu"
+  LIBRARIES ninferno_linear_test_support)
+
 # A generic launch's overlap with its neighbours (#309): join, release and prefetch with the
 # reason each is refused, as run_route applies them (host only).
 ninferno_add_op_test(ninferno_launch_overlap_test LABELS host

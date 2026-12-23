@@ -190,7 +190,6 @@ void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceA
     x.scales = static_cast<float*>(allocate(p.scales));
     x.sums   = static_cast<std::uint16_t*>(allocate(p.sums));
     x.parts  = static_cast<uint4*>(allocate(p.parts));
-    x.units  = static_cast<float*>(allocate(p.units));
     launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x, stream);
     launch_kernel<C>(a, x, l, stream, eights);
 }

@@ -86,8 +86,7 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
             .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
             .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec, tile.planes)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
-                     static_cast<std::size_t>(tile.rows) * sizeof(float),
-            .units = tile.planes == 2 ? columns / 2 * sizeof(float) : 0};
+                     static_cast<std::size_t>(tile.rows) * sizeof(float)};
 }
 
 std::size_t ring_signal_bytes() {
@@ -109,7 +108,7 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
                                                  std::min(tokens, ring_pass_tokens(schedule))),
                                      k);
     WorkspaceLayoutBuilder layout;
-    for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts, p.units}) {
+    for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
         (void)layout.alloc_bytes(bytes, 256);
     }
     return layout.peak_bytes(1);

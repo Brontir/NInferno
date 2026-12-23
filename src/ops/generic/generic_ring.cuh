@@ -112,7 +112,7 @@ template <class C>
 
 // The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the codec's tables, a
 // weight stage a slot and half, an activation stage a slot and superblock of the unit, the second
-// half's sums, the tokens' units.
+// half's sums, the tops of the tokens' scales.
 template <class C, int Columns, int Rows, int Superblocks, int Planes>
 struct TileMemory {
     static constexpr RingCodec kCodec  = shared_of<C>();
@@ -122,7 +122,8 @@ struct TileMemory {
     static constexpr int kActivation   = ring_activation_bytes(kCodec, kTile);
     static constexpr int kActivationAt = C::kTable + 4 * kWeight;
     static constexpr int kSumsAt       = kActivationAt + 2 * Superblocks * kActivation;
-    static constexpr int kUnitsAt      = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
+    static constexpr int kTopsAt       = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
+    static constexpr int kWarps        = kTile.threads() / 32;
     // Within an activation stage, past its codes.
     static constexpr int kScalesAt    = Columns * kRingStageK;
     static constexpr int kGroupSumsAt = kScalesAt + Columns * ring_scale_bytes(Planes);
@@ -137,7 +138,7 @@ struct TileMemory {
 
     static_assert(kWeight % 128 == 0 && C::kTable % 128 == 0,
                   "the chunks' swizzle is an XOR of the address");
-    static_assert(kUnitsAt + (Planes == 2 ? 2 * Columns : 0) == ring_shared_bytes(kCodec, kTile));
+    static_assert(kTopsAt + ring_tops_bytes(kTile) == ring_shared_bytes(kCodec, kTile));
 };
 
 // A stage of the half's in shared memory: its weight and its activation.
@@ -304,8 +305,8 @@ struct FloatSums {
 // A superblock's dot product c is one FP32 value: the integer sums of its products, a group's
 // scale in them, and one rounding of each step after them; where a group has a d of its own, FP32
 // adds the blocks in K order. Its part of the output, c times the activation's scale, goes into two
-// int32 words: whole units of the token (Activation::units, the power of two at its largest value)
-// and the rest in 2^-22 of one. The words hold the sums exactly, 128 superblocks of them, while a
+// int32 words: whole units of the token (take_units, the power of two at its largest value) and the
+// rest in 2^-22 of one. The words hold the sums exactly, 256 superblocks of them, while a
 // superblock's weights are 8192 in the mean at most.
 //
 // Why two. One word would need the matrix's largest value to place its unit, and a large value in
@@ -320,6 +321,54 @@ struct ExactSums {
 
     // Rows q (0, 1) and q + 8 (2, 3) at token 4n + c: units, and the rest.
     int sum[kTiles][4] = {};
+    // Token 4n + c's unit, and one over it.
+    float unit[kTiles] = {}, per_unit[kTiles] = {};
+
+    // The tokens' units: 2^15 times the power of two at the largest of a token's scales, all of
+    // them read here. A warp takes four tokens, or a share of their superblocks where there are
+    // warps enough, or several fours. Called beside the first stage's copies, which take as long to
+    // come. The unit of a token with an infinity or a NaN is a NaN, and so are its outputs.
+    __device__ __forceinline__ void take_units(const float* scales, int superblocks, int warp,
+                                               int lane, int c) {
+        constexpr int kWarps = M::kWarps, kShare = kWarps > kTiles ? kWarps / kTiles : 1;
+        const auto larger = [](uint4 a, uint4 b) { // as bits: no scale is negative, a NaN is last
+            return make_uint4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w));
+        };
+#pragma unroll
+        for (int i = 0; i < kTiles * kShare; i += kWarps) {
+            const int four = (i + warp) / kShare;
+            uint4 top      = {0, 0, 0, 0};
+            if (four < kTiles) {
+                const auto* from = reinterpret_cast<const uint4*>(scales) + four;
+                for (int s = (warp % kShare) * 32 + lane; s < superblocks; s += kShare * 32) {
+                    top = larger(top, from[static_cast<std::size_t>(s) * kTiles]);
+                }
+            }
+#pragma unroll
+            for (int d = 1; d < 32; d *= 2) {
+                top = larger(top, make_uint4(__shfl_xor_sync(0xffffffffU, top.x, d),
+                                             __shfl_xor_sync(0xffffffffU, top.y, d),
+                                             __shfl_xor_sync(0xffffffffU, top.z, d),
+                                             __shfl_xor_sync(0xffffffffU, top.w, d)));
+            }
+            if (lane == 0 && four < kTiles) {
+                *reinterpret_cast<uint4*>(ring_smem + M::kTopsAt + (i + warp) * 16) = top;
+            }
+        }
+        __syncthreads();
+        const auto power = [](int e) { return __uint_as_float((e + 127) << 23); };
+#pragma unroll
+        for (int n = 0; n < kTiles; ++n) {
+            unsigned top = 0;
+#pragma unroll
+            for (int i = 0; i < kShare; ++i) {
+                top = max(top, shared_load<unsigned>(M::kTopsAt + (n * kShare + i) * 16 + 4 * c));
+            }
+            const int e = top != 0 ? min(static_cast<int>(top >> 23) - 127 + 15, 126) : 0;
+            unit[n]     = top < kNotFinite ? power(e) : __uint_as_float(kNotFinite);
+            per_unit[n] = power(-e);
+        }
+    }
 
     __device__ __forceinline__ void add_superblock(const Stage& at, const Lane& l,
                                                    typename C::St& state) {
@@ -358,7 +407,7 @@ struct ExactSums {
 #pragma unroll
         for (int n = 0; n < kTiles; ++n) {
             const float scale =
-                shared_load<float>(at.activation + M::kScalesAt + 4 * (n * 4 + l.c));
+                shared_load<float>(at.activation + M::kScalesAt + 4 * (n * 4 + l.c)) * per_unit[n];
             float least[4] = {}; // the mins' products
             const unsigned b =
                 at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 4 * C::kMins + 4 * l.c;
@@ -418,11 +467,10 @@ struct ExactSums {
 
     __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
 
-    __device__ __forceinline__ float value(const Lane& l, int i, int half) const {
-        const float unit = shared_load<float>(M::kUnitsAt + 4 * token(l, i));
+    __device__ __forceinline__ float value(const Lane&, int i, int half) const {
         return fmaf(static_cast<float>(sum[i][2 * half + 1]), 1.0F / kParts,
                     static_cast<float>(sum[i][2 * half])) *
-               unit;
+               unit[i];
     }
 };
 
@@ -596,13 +644,8 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
     load_weight(tile, step, 0);
     wait_for_producer();
     load_activation(step, 0);
-    if constexpr (Planes == 2) {
-        // Four tokens' units a copy, there from the first wait on.
-        if (thread < Columns / 8) {
-            copies.copy16_cached(M::kUnitsAt + thread * 16, x.units + thread * 4);
-        }
-    }
     copies.commit();
+    if constexpr (Planes == 2) { sums.take_units(x.scales, superblocks, thread >> 5, l.lane, l.c); }
     if constexpr (Direct) own.quantize(thread % kActivationBy);
 
     int closing = -1; // the tile to close
