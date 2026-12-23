@@ -196,9 +196,14 @@ int Duel::rows() const {
 }
 
 int Duel::lengthened() const {
+    if (turns() == 0) return 0;
+    // Every row holds the filler's work: a quiet row of the filler outlasts none of them.
+    double quickest = fastest(rows_.back());
+    for (const auto& r : rows_) quickest = std::min(quickest, fastest(r));
     std::ptrdiff_t n = 0;
     for (const auto& r : rows_) {
-        n += std::ranges::count_if(r, [&](double us) { return us > kLengthened * fastest(r); });
+        const double quiet = &r == &rows_.back() ? quickest : fastest(r);
+        n += std::ranges::count_if(r, [&](double us) { return us > kLengthened * quiet; });
     }
     return static_cast<int>(n);
 }

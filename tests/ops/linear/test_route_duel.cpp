@@ -96,6 +96,8 @@ void check_busy() {
     }
     check(!drowned.sound() && play(us, 3, 400).sound(),
           "a row no longer than the filler alone makes no duel");
+    check(drowned.lengthened() == 2 && board_busy(drowned.rows(), drowned.lengthened()),
+          "and the filler's rows all count as lengthened, though each took as long as the other");
 }
 
 void check_order() {
