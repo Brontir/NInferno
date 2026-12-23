@@ -1,33 +1,58 @@
 # Relative projection races
 
-These are the frozen compressed benchmark inputs for the [fit and replay](../../../../docs/maintainer/route-regret.md#relative-kernel-selection).
-Keep the original file bytes when reproducing the generated C++ include. The data contain
-projection geometry, device facts, schedule names and timings in microseconds. The holdout
-also contains the original ranking, control and grouping labels. Neither file contains
-model weights or customer prompts.
+These are the compressed benchmark inputs for the [fit and its validation](../../../../docs/maintainer/route-regret.md#relative-kernel-selection).
+Keep the original file bytes when reproducing the generated C++ include: its header names
+every archive of the fit by SHA-256. The data contain projection geometry, device facts,
+schedule names and timings in microseconds. The holdout also contains the original ranking,
+control and grouping labels. No file contains model weights or customer prompts.
 
-| Input | SHA-256 |
-| --- | --- |
-| holdout.jsonl.gz | `d3a2d70b3b48d5bb2d1814f894669050e446dec2a43a82015cf5845f27f1e5ce` |
-| train.jsonl.gz | `4d144326364025bbb35407c4bf52c70498883243f5f469e193dc06f83d3dba7d` |
+| Input | Races | SHA-256 |
+| --- | --- | --- |
+| holdout.jsonl.gz | 4,000 | `d3a2d70b3b48d5bb2d1814f894669050e446dec2a43a82015cf5845f27f1e5ce` |
+| train.jsonl.gz | 10,176 | `4d144326364025bbb35407c4bf52c70498883243f5f469e193dc06f83d3dba7d` |
+| races/120-gb202-2b85.jsonl.gz | 16,673 | `a7996a15bc1cc559c0545c925d1a67f3146a9ab8b3485365d0f5c90a8b6bbed9` |
+| races/120-gb203-2c05.jsonl.gz | 16,673 | `ec5f1dba5a19778a4b8b15a742f8e54bd64bd8db58532d41dbc025292970f7e3` |
+| races/75-tu102-1e07.jsonl.gz | 16,673 | `e7dc27a4c33fe7d607fff3d2de4caaa628dec4b3b996be6ea4557a576f648b26` |
+| races/86-ga102-2204.jsonl.gz | 14,977 | `a68e774008cf2ac93d6fb0396ef00377efeb4e952f24ef5306457b70513d7a6a` |
+| races/86-ga106-2504.jsonl.gz | 14,977 | `dec6e4697425f86ee783d501b7a828de25c4f747fff8fc5dfdfc580e4ec2d572` |
+| races/89-ad102-2684.jsonl.gz | 14,977 | `44ecd057e35d0aec6d71cb6ee5c1b671efe10733c8b7eaa2aa563de75619e25c` |
+| races/89-ad103-2705.jsonl.gz | 16,673 | `b7e0cfc03822278104c4a8806a134245826c208f518bcf750a99ff90bce31e24` |
+| races/89-ad104-2782.jsonl.gz | 14,977 | `c248fae2bc8723ec82c84e225c0ccb0b85f895e1632e87e35151906d63f801ba` |
+
+`train.jsonl.gz` is the frozen archive of the first fit: six development GPUs, seven weight
+formats, widths 1 to 32. It predates per-row identities and is known by its bytes.
+
+`races/` holds one archive a board, named by build architecture, chip and PCI device id, the
+way [`relative_board.py`](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker)
+packs it, of the calls of [`census.jsonl`](census.jsonl): 1,088 projection shapes, 131 of them
+recorded from served models and raced at every width a round takes. A row carries its
+`query`, the median `times_us` of every admitted route, the routes whose repeated passes
+disagreed (`unstable`), the protocol, sample and call counts, the chip with its SM count as
+`device`, and the kernel identity of the measuring build as `fit_kernel_sha256`. A query is
+raced once: a board's archive holds none of the frozen archive's queries. The races were
+timed when the kernel identity covered the sources of the first fit's families only. The
+rows state the identity of the same checkout over the full list of
+[`relative_fit_inputs.txt`](../../../../src/ops/generic/relative_fit_inputs.txt), which names the same kernels.
 
 Run the tools from the repository root. The reference fit used CPython 3.14.4, NumPy 2.5.5
-and LightGBM 4.7.0. Reproduce the checked-in fit with `--replay-historical` and the matching
-native Linux feature exporters for SM 86, 89 and 120a. This flag accepts only the exact frozen
-training archive and the recorded projection identities for those exporters. The archived
-races predate per-row identity records.
+and LightGBM 4.7.0 with native Linux feature exporters of each architecture. A fit records
+the kernel identity of its races. The fitter checks that the exporter was built from the
+current checkout, and a build of other kernels reports that a refit is due. Keep the
+original tuner build and measurement provenance with new race data. Verifying the CUDA
+binary that ran the measurements requires separate evidence.
 
-Collect new training data with the [fit-race collector](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker).
-New races must carry a `fit_kernel_sha256` recorded at collection and consistent across all
-rows for each architecture. The fitter checks it against the native exporter's identity,
-which covers selected CUDA sources, embedded dense kernel facts, and admission and feature
-probes for that architecture. Keep the original tuner build and measurement provenance with
-the race data. The exporter identifies the inputs it uses. Verifying the CUDA binary that
-ran the measurements requires separate evidence.
-
-The original holdout order is the pre-cluster reference. Supply the three native hosts to
-evaluate the current fit against the same timings. Changing fit inputs requires independent
-evaluation. Keep the final sweep out of the selection rule.
+The original holdout order is the pre-cluster reference. Supply the native hosts to
+evaluate the current fit against the same timings. The holdout was held from the first fit
+only. Two of its five boards, the RTX 5090 (`0x2b85`) and the RTX 5070 Ti (`0x2c05`), have
+archives under `races/` now, 1,120 of their held queries among them, so their rows examine
+nothing the fit has not seen. The RTX 3080 (`0x2206`), RTX 3070 (`0x2484`) and RTX 4060 Ti
+(`0x2805`) are in no archive of the fit: `fit_relative_selector.py --test holdout.jsonl.gz`
+scores exactly the boards no `--races` archive holds, and those three are the external
+examination of a fit. Changing fit inputs requires independent evaluation:
+`fit_relative_selector.py --validate` scores every race with a fit that never saw its board,
+its projection shape, or its served model (`census.jsonl` names the models of a shape; a
+model leaves the fit with every race of its geometries). Keep the final sweep out of the
+selection rule.
 
 ## Held service profiles
 
