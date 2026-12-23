@@ -333,6 +333,20 @@ class RaceTest(unittest.TestCase):
         self.assertEqual((row['protocol'], row['calls'], row['samples']), ('round', 8, 3))
         self.assertEqual((row['times_us'], row['unstable']), ({B: 8., C: 11.}, [C]))
 
+        # Other work lengthened the rows without the call: the second run's time stands, unstable.
+        times = {'round': {B: (8., .01), C: (-1., -2.)}, 'round-again': {C: (12., .01)}}
+        args.output = self.root/'disturbed'
+        with patch.object(race.subprocess, 'run', side_effect=runner):
+            race.run(args)
+        with gzip.open(args.output/'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
+            row = json.loads(file.readline())
+        self.assertEqual((row['times_us'], row['unstable']), ({B: 8., C: 12.}, [C]))
+        times['round-again'][C] = (-1., .01)
+        args.output = self.root/'disturbed twice'
+        with patch.object(race.subprocess, 'run', side_effect=runner):
+            with self.assertRaisesRegex(ValueError, 'round-again: invalid measurement'):
+                race.run(args)
+
         args = self.args([dict(QUERY, shortlist=[D])], fit_races=True, round=True, analyzer='host',
                          output=self.root/'other')
         with patch.object(race.subprocess, 'run', side_effect=self.fit_analyzer):

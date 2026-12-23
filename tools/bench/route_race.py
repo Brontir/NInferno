@@ -360,9 +360,11 @@ class Lab:
                         raise ValueError(f'{phase}: unexpected timing protocol for {key}')
                     self.measured_fit = observed
                 if args.round:
-                    self.spreads[key, route] = float(row['spread'])
+                    # Work beside the race can lengthen the rows without the call past those with.
+                    self.spreads[key, route] = float(row['spread']) if ns > 0 else math.inf
                 rotated = 'round' if args.round else 'graph' if args.launch == 'graph' else 'copies'
-                if (not math.isfinite(ns) or ns <= 0 or int(row['samples']) != args.samples
+                if (not math.isfinite(ns) or (ns <= 0 and phase != 'round')
+                        or int(row['samples']) != args.samples
                         or not run or not device or int(row['pci_device_id'], 0) != self.pci
                         or (self.device is not None and device != self.device)
                         or not ((protocol == rotated and calls > 1)
@@ -476,8 +478,9 @@ def noise_floor(forward, reverse):
 def in_turns(lab, plans):
     """Times of a race whose routes took turns in one run (route-tune --round 1).
 
-    The turns of a route that lie more than 5 % apart are taken again in a second run. Where the
-    two medians then differ by more than 5 % the route is named unstable.
+    The turns of a route that lie more than 5 % apart are taken again in a second run, and so are
+    those whose median is no time at all. Where the two medians then differ by more than 5 % the
+    route is named unstable.
     """
     first = lab.measure('round', plans)
     apart = {key: again for key, names in plans.items()
@@ -485,9 +488,10 @@ def in_turns(lab, plans):
     unresolved = {key: [] for key in plans}
     for key, times in lab.measure('round-again', apart).items():
         for name, ns in times.items():
-            if max(ns, first[key][name]) > 1.05 * min(ns, first[key][name]):
+            before = first[key][name]
+            if max(ns, before) > 1.05 * min(ns, before):
                 unresolved[key].append(name)
-            first[key][name] = (first[key][name] + ns) / 2
+            first[key][name] = (before + ns) / 2 if before > 0 else ns
     return first, unresolved, sum(map(len, plans.values())) + sum(map(len, apart.values()))
 
 
