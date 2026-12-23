@@ -989,6 +989,78 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
     return packed;
 }
 
+// Moves the fields of a K-quant with mins (Q4_K, Q5_K, Q2_K) to where a quantizer leaves them for
+// weights about zero: a group's min at the middle of its codes (dmin min = centre d scale) and the
+// codes crowded about that middle. A patterned weight's fields are independent bytes, so its min
+// term is 0.1 to 0.6 of the output; a tensor's is two to three times it, the term and the codes'
+// cancelling, and only such a weight shows what a kernel loses in the term (the int8 ring with a
+// BF16 an operand lost 0.5 % of the output there, and passed on the patterned weight).
+inline void centre_k_quant(PackedWeight& packed) {
+    const QType qtype        = packed.weight.qtype;
+    const std::size_t blocks = static_cast<std::size_t>(packed.weight.n) * (packed.weight.k / 256);
+    auto& p                  = packed.payload;
+    const auto set_dmin      = [&](std::size_t d_at, float times) {
+        const float d = detail::f16_to_f32(detail::load_u16_le(p, d_at));
+        detail::store_u16_le(p, d_at + 2, detail::f32_to_f16(d * times));
+    };
+    if (qtype == QType::GGML_Q4_K || qtype == QType::GGML_Q5_K) {
+        const bool q5        = qtype == QType::GGML_Q5_K;
+        const std::size_t bb = q5 ? 176 : 144;
+        for (std::size_t b = 0; b < blocks; ++b) {
+            std::uint8_t* block = p.data() + b * bb;
+            std::uint8_t* s     = block + 4;
+            // dmin = 8 d (16 d) and min = 15 / 16 (31 / 32) of the scale: 7.5 (15.5) d scale.
+            set_dmin(b * bb, q5 ? 16.0F : 8.0F);
+            for (int j = 0; j < 4; ++j) {
+                const int low = s[j] & 63, high = (s[8 + j] & 15) | ((s[j] >> 6) << 4);
+                const int min0 = q5 ? (low * 31 + 16) / 32 : (low * 15 + 8) / 16;
+                const int min1 = q5 ? (high * 31 + 16) / 32 : (high * 15 + 8) / 16;
+                s[4 + j]       = static_cast<std::uint8_t>(min0 | ((min1 >> 4) << 6));
+                s[8 + j]       = static_cast<std::uint8_t>((s[8 + j] & 15) | ((min1 & 15) << 4));
+            }
+            std::uint8_t* codes = block + (q5 ? 48 : 16);
+            for (int i = 0; i < 128; ++i) {
+                const int a = codes[i] & 15, c = codes[i] >> 4;
+                if (!q5) { // two of sixteen to their mean and to their mirrored mean
+                    codes[i] =
+                        static_cast<std::uint8_t>(((a + c + 1) >> 1) | (((a + 15 - c) >> 1) << 4));
+                    continue;
+                }
+                // Twelve of the sixteen next to the high bit: 4 .. 15 below it, 16 .. 27 above.
+                const int l = i % 32, j = 2 * (i / 32);
+                const auto near = [&](int nibble, int sub) {
+                    const int f = (nibble * 3) >> 2;
+                    return ((block[16 + l] >> sub) & 1) != 0 ? 11 - f : 4 + f;
+                };
+                codes[i] = static_cast<std::uint8_t>(near(a, j) | (near(c, j + 1) << 4));
+            }
+        }
+        return;
+    }
+    if (qtype != QType::GGML_Q2_K) {
+        throw std::invalid_argument("quantized-weight fixture: a K-quant with mins to centre");
+    }
+    for (std::size_t b = 0; b < blocks; ++b) {
+        // dmin = 2 d and min = 3 / 4 of the scale: 1.5 d scale. Three codes of four are 1 or 2.
+        set_dmin(packed.scale_plane_offset + b * 4, 2.0F);
+        std::uint8_t* scales = p.data() + packed.high_plane_offset + b * 16;
+        for (int g = 0; g < 16; ++g) {
+            const int scale = scales[g] & 15;
+            scales[g]       = static_cast<std::uint8_t>(scale | (((scale * 3 + 2) / 4) << 4));
+        }
+        std::uint8_t* codes = p.data() + b * 64;
+        for (int i = 0; i < 64; ++i) {
+            int byte = codes[i];
+            for (int j = 0; j < 4; ++j) {
+                if (((i + j) & 3) == 3) continue;
+                const int code = (byte >> (2 * j)) & 3;
+                byte           = (byte & ~(3 << (2 * j))) | ((1 + (code & 1)) << (2 * j));
+            }
+            codes[i] = static_cast<std::uint8_t>(byte);
+        }
+    }
+}
+
 // Independent logical decode for numerical oracles. The packed representation is materialized as
 // its specified logical FP32 weight before the complete Op oracle receives it.
 inline double logical_weight_fp64(const PackedWeight& packed, std::int32_t row,
