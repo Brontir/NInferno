@@ -585,8 +585,9 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
          "Q4_K_M on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, "
          "Qwen3.8 27B UD-Q4_K_S on the RTX 5090; two to eight streams, depths 2 to 5, int8 and "
          "BF16 activations)",
-         "0.33 % on the mean, 7.9 % at worst (RTX 3060 at eight streams of BF16 activations); of "
-         "int8 activations alone 0.09 and 2.2 (RTX 5070 Ti at three)",
+         "0.16 % on the mean, 4.0 % at worst (RTX 5090 at four streams of BF16 activations); of "
+         "int8 activations alone 0.02 and 0.4. Over 21 cells timed after it, Qwen3.8 27B on the "
+         "RTX 3090 and 4090 (UD-Q4_K_S) and 4060 Ti (UD-IQ3_XXS), int8: 0.69 and 4.6",
          "spec/round_cost.h at kRowRestShare")},
     {kMoeShare, "kMoeRoutedShare",
      Holdout::none(
