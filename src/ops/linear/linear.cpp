@@ -644,9 +644,9 @@ LinearPolicy drafter_linear_policy(const Weight& weight, LinearPolicy recorded, 
 }
 
 std::size_t linear_signal_bytes() {
-    using namespace detail::generic;
-    // The ring tile's, once its rule takes calls narrow enough to read them.
-    return kRingVerifyMinTokens <= kRingDirectColumns ? ring_signal_bytes() : 0;
+    // The ring tile's: the ranking may give it a call narrow enough to read them.
+    static_assert(detail::generic::kRingMinTokens <= detail::generic::kRingDirectColumns);
+    return detail::generic::ring_signal_bytes();
 }
 
 std::size_t linear_workspace_capacity_bytes(QType qtype, std::int32_t output_rows,

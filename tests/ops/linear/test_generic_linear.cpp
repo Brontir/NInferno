@@ -1637,13 +1637,17 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
     const auto activation     = make_linear_activation(k, wide, seed + 3U, ActivationCompute::A16);
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
-    DeviceArena workspace(std::max<std::size_t>(
-        std::max(generic::route_workspace_bytes(generic::Route{generic::Family::W4a4Mma, 0}, k, wide),
-                 generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, k, wide)),
-        256));
     const ops::LinearPolicy policy = f.qtype == QType::NVFP4 ? ops::LinearPolicy::AllowA4
                                      : generic::w4a8_supports(f.qtype) ? ops::LinearPolicy::AllowA8
                                                                        : ops::LinearPolicy::A16Only;
+    const generic::Epilogue epilogue =
+        gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+    const std::size_t capacity = [&] {
+        const ops::ScopedInvariantRoutes invariant(true);
+        return generic::workspace_capacity_bytes({f.qtype, policy, out_rows, k, epilogue},
+                                                 &device.weight, 1, wide);
+    }();
+    DeviceArena workspace(std::max<std::size_t>(capacity, 256));
     const auto run = [&](std::int32_t offset, std::int32_t t, std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(static_cast<std::size_t>(out_rows) * t * 2);
         cuda_check(cudaMemset(out.p, 0, out.bytes), "zero");
@@ -1657,14 +1661,15 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
         call.up_offset       = gated(op) ? out_rows : 0;
         call.gelu_gate       = op == Op::GeGlu;
         call.relu2           = op == Op::Relu2;
-        call.epilogue        = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+        call.epilogue        = epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
         generic::run(call, policy, &workspace, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
     };
-    int failures = 0;
+    int failures                  = 0;
+    const std::uint64_t demotions = generic::route_demotion_count();
     for (const bool prefill : {false, true}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
@@ -1685,6 +1690,11 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
                 ++failures;
             }
         }
+    }
+    if (generic::route_demotion_count() != demotions) {
+        std::cerr << f.name << " " << op_name(op) << " K=" << k
+                  << " invariant profile: a call short of its workspace took another route\n";
+        ++failures;
     }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k

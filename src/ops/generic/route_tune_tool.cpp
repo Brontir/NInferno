@@ -154,6 +154,14 @@ struct Problem {
     std::vector<std::pair<std::int32_t, generic::Route>> probes;
 };
 
+// The widths a plan may time a route at: those the speed profile could give it, and every one for
+// the ring tile's 16-bit schedule, which the invariant profile runs whatever the width.
+bool planned_width(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t) {
+    const bool invariant =
+        r.family == generic::Family::RingMma && r.schedule == generic::kRingExact;
+    return invariant || generic::candidate_speed_width(r, p, w, t);
+}
+
 // Never construct a host buffer from unchecked plan dimensions. Describe the same
 // aligned weight as random_weight, without touching its bytes or allocating it.
 void preflight(const Problem& p, int rows, int max_tokens) {
@@ -173,7 +181,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
     for (const auto& [t, r] : p.probes) {
         if (!generic::supports(w) || !generic::route_admits(r, w, policy) ||
-            !generic::candidate_speed_width(r, gp, w, t))
+            !planned_width(r, gp, w, t))
             throw std::invalid_argument("inadmissible measurement: " + generic::route_name(r) +
                                         " at T=" + std::to_string(t));
     }
@@ -183,8 +191,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
 // actual launch variant again on this device before attributing a time to its name.
 bool measurable(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t,
                 std::size_t workspace) {
-    if (!generic::route_admits(r, w, p.policy) || !generic::candidate_speed_width(r, p, w, t))
-        return false;
+    if (!generic::route_admits(r, w, p.policy) || !planned_width(r, p, w, t)) return false;
     const generic::CallLayout layout{.x_aligned16    = true,
                                      .ldx            = p.k,
                                      .tokens         = t,

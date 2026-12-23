@@ -15,6 +15,8 @@ import relative_fit_trees
 
 BOARDS = {86: 0x2204, 89: 0x2782, 120: 0x2C02}
 TILE = "rmma.m1.n1.w1x4"
+# The rule that gives the ring tile a verify whole, ahead of the ranking and of the evidence walk.
+RING = "ring-verify-rule"
 
 
 def projection(pci_id, **options):
@@ -85,7 +87,10 @@ class RelativeSelector(unittest.TestCase):
         abstain = answer["relative_abstain"]
         if diagnostic:
             self.assertEqual(abstain, "unverified")
-        if abstain == "none":
+        if answer["authority"] == RING:
+            # The ranking is listed all the same.
+            self.assertTrue(answer["executed"].startswith("ring"))
+        elif abstain == "none":
             self.assertEqual(answer["authority"], "relative")
             self.assertEqual(answer["evidence"], "predicted")
             self.assertEqual(answer["demotion"], "none")
@@ -147,7 +152,7 @@ class RelativeSelector(unittest.TestCase):
         # Every outcome by its rule, over calls of the fit's own formats: a schedule of the
         # walk's own family needs no lead, another family needs the fit's margin.
         calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, epilogue=epilogue)
-                 for form in ("q4k", "q6k", "iq4xs")
+                 for form in ("q4k", "q6k", "iq4xs", "q8")
                  for n, k, epilogue in ((4096, 4096, "store"), (5120, 5120, "store"),
                                         (5120, 17408, "add"), (17408, 5120, "swiglu"),
                                         (1024, 5120, "store"))
@@ -160,6 +165,9 @@ class RelativeSelector(unittest.TestCase):
         stood = yielded = rescheduled = 0
         for call, walk, answer, pair in zip(calls, walks, answers, pairs):
             routes = self.ranked(answer)
+            if walk["authority"] == RING:
+                self.assertEqual(answer["executed"], walk["executed"], call)
+                continue
             scores, held = answer["relative_scores"], walk["executed"]
             held_family, first_family = pair["relative_families"]
             changes = held_family != first_family
@@ -176,8 +184,9 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
 
     def test_a_round_of_several_sequences_keeps_the_walks_matrix_kernel(self):
+        # Formats without a ring codec: the ring tile takes the others from nine tokens on.
         calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, lanes=8)
-                 for form in ("q4k", "q5k", "q6k", "iq4xs")
+                 for form in ("q40", "q41", "q50", "q51")
                  for n, k in ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096))
                  for tokens in (16, 24, 32)]
         walks = self.query(calls)
@@ -384,11 +393,12 @@ class RelativeSelector(unittest.TestCase):
                 # The ring tile's schedules are raced for the next fit and ranked by none; they need
                 # a workspace, and split rows more than 16 tokens.
                 planes = "workspace_bytes" not in q
-                self.assertEqual("ring" in reply["fit_candidates"], planes and q["tokens"] > 4)
-                self.assertEqual("ring.rows" in reply["fit_candidates"],
-                                 planes and q["tokens"] > 16)
-                self.assertCountEqual([r for r in reply["fit_candidates"]
-                                       if r not in ("ring", "ring.rows")], reply["shortlist"])
+                rings = {"ring": 5, "ring.exact": 5, "ring.rows": 17}
+                for name, least in rings.items():
+                    self.assertEqual(name in reply["fit_candidates"],
+                                     planes and q["tokens"] >= least, name)
+                self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],
+                                      reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
 
     def test_features_are_independent_ordered_and_nullable(self):

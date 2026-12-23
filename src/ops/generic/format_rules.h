@@ -43,7 +43,8 @@
 //             Unknown for a carried row);
 //   formats   the formats of the row;
 //   value     a threshold's value (the constant the code reads), a vec cap row's cap (the widest
-//             T the vector kernel keeps, kVecCapScopes), 0 for any other format-set row;
+//             T the vector kernel keeps, kVecCapScopes), a ring_verify row's first width, 0 for any
+//             other format-set row;
 //   boards    device class ids (chip:Nsm) of the cards, "none" for a carried row;
 //   cards     the products, comma-separated, "none" for a carried row;
 //   evidence  TwoCards, SingleCard or Carried (above);
@@ -85,6 +86,8 @@ enum class Rule : std::uint8_t {
     MmqVerifyTuringLow,    // mmq_verify_rule: the formats Turing keeps on mmq below
                            // kMmqVerifyMinTokens
     RingSplitRowsGa10x,    // heuristic_ring: the formats whose ring tile splits its rows on GA10x
+    RingVerify,            // ring_verify_min_tokens: the ring tile's first width of the band it
+                           // takes whole (a width a row)
 };
 
 inline constexpr std::array kAllRules = {Rule::LightStep,
@@ -102,7 +105,8 @@ inline constexpr std::array kAllRules = {Rule::LightStep,
                                          Rule::VecCapGa10x,
                                          Rule::VecCapAda,
                                          Rule::MmqVerifyTuringLow,
-                                         Rule::RingSplitRowsGa10x};
+                                         Rule::RingSplitRowsGa10x,
+                                         Rule::RingVerify};
 
 constexpr std::string_view rule_name(Rule rule) {
     switch (rule) {
@@ -138,6 +142,8 @@ constexpr std::string_view rule_name(Rule rule) {
         return "mmq_verify_turing_low";
     case Rule::RingSplitRowsGa10x:
         return "ring_split_rows_ga10x";
+    case Rule::RingVerify:
+        return "ring_verify";
     }
     return "";
 }
@@ -376,6 +382,21 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "Ti the pair is 6-12 % ahead for every format. No one fact of a board orders these: the "
      "format decides with the card"},
 
+    // --- ring_verify: the first width the ring tile takes whole (ring_verify_min_tokens) ---
+    {Rule::RingVerify, Basis::Measured,
+     FormatSet{Q::GGML_Q4_K, Q::GGML_Q5_K, Q::GGML_Q6_K, Q::GGML_Q3_K, Q::GGML_IQ4_XS,
+               Q::GGML_IQ4_NL, Q::GGML_IQ3_S, Q::GGML_IQ3_XXS},
+     9, "ga106:28sm, ad104:60sm", "RTX 3060, RTX 4070 Ti", Evidence::TwoCards,
+     "route_tune sweeps of every route, 5 matrices of 1024x5120 to 17408x5120, T 12 / 16 / 24 / 32",
+     "2026-12-23",
+     "the ring tile's time against the best other route of the call. Int8 activations, Q4_K and "
+     "IQ3_S: RTX 3060 T 12-16 25-41 % less, T 24-32 25-50 %; RTX 4070 Ti 10-36 % and 2-47 %. "
+     "16-bit "
+     "ones against the A16 routes, RTX 4070 Ti: T 12-16 4-29 % less, T 24-32 from 1 % more to 39 % "
+     "less. At T 6-8 the routes lie closer (from 16 % less to 6 % more on the RTX 4070 Ti), and "
+     "the "
+     "ranking keeps them"},
+
     // --- the thresholds ---
     {Rule::R8VerifyQ40MinValues, Basis::PlacedBetweenMeasured, FormatSet{Q::GGML_Q4_0},
      kR8VerifyQ40MinValues, "ad102:128sm, ga102:82sm", "RTX 4090, RTX 3090", Evidence::TwoCards,
@@ -552,8 +573,9 @@ inline constexpr std::array kVecCapScopes = {
     VecCapScope{Rule::VecCapAda, ArchRequires{.cc_any_of = {{{8, 9}}}}},
 };
 
-// The cap a scope's rows give format q (0: no row names it).
-constexpr std::int64_t vec_cap(Rule rule, QType q) noexcept {
+// The value the rule's rows give format q: a scope's cap, the ring tile's first width (0: no row
+// names it).
+constexpr std::int64_t value_of(Rule rule, QType q) noexcept {
     for (const FormatRule& r : kFormatRules) {
         if (r.rule == rule && r.formats.has(q)) return r.value;
     }

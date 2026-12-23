@@ -156,10 +156,11 @@ bool vec_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens,
                      int lanes);
-// The int8 ring tile for the verify band, whole: the calls of kRingVerifyMinTokens tokens to a pass
-// of it whose weight it reads. No ranking there: one kernel for every call is
-// within 0.1 % of the best pick among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti).
-bool ring_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
+// The ring tile's schedule for a verify it takes whole, a call of ring_verify_min_tokens to a pass
+// of it: the int8 one (heuristic_ring) where the policy has int8 activations, the 16-bit one under
+// an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick
+// among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
+std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
 // Its int8 schedule for a call no fit ranks: kRingSplit where it has kernels of its own and
 // format_rules.h names the format (ring_split_rows_ga10x), else kRingA8.
 int heuristic_ring(QType qtype, std::int32_t tokens);

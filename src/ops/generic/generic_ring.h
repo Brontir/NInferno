@@ -18,9 +18,6 @@ namespace ninferno::ops::detail::generic {
 // verify. The widest is one pass over the weight, ring_pass_tokens; a launch takes any width, a
 // pass at a time.
 inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
-// The width from which the tile takes every int8 verify of its formats (ring_verify_rule), 9 by the
-// timings of its calls. Past the widest tile, so for none, until its model runs are read.
-inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
 [[nodiscard]] bool ring_supports(QType qtype);
@@ -28,6 +25,12 @@ inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;
 // Whether the schedule runs a kernel of its own for a call of `tokens` tokens, by its first pass:
 // kRingSplit does at some widths (ring_split_compiled), the others at every one.
 [[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens);
+
+// The width from which the tile takes a verify of the format whole on `board`, ahead of what ranks
+// a call's routes (ring_verify_schedule); below it the tile is one candidate of the ranking. The
+// one place that says so. nullopt: every call is ranked.
+[[nodiscard]] std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board,
+                                                                 QType qtype);
 
 // The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
 // SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two
@@ -53,8 +56,9 @@ struct RingPlanes {
 [[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
                                                std::int32_t rows, Epilogue epilogue,
                                                std::int32_t tokens);
-// The most a call of [min_tokens, max_tokens] takes on any schedule at the tile's own widths; 0
-// where the tile takes none of them (`weight` null: the format, policy and K decide).
+// The most a call of [min_tokens, max_tokens] takes on any schedule at the tile's own widths, under
+// the invariant profile on the 16-bit one at every width; 0 where the tile takes none of them
+// (`weight` null: the format, policy and K decide).
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 

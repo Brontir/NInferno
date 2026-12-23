@@ -6,6 +6,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+# A verify of a format without a ring codec: the ring tile takes the others from nine tokens on, and
+# the analyzer has no price for it.
+PRICED = "q40"
+
 
 def run(rows, launch="graph", error=False):
     lines = "\n".join(s if isinstance(s, str) else json.dumps(s) for s in rows)
@@ -22,7 +26,7 @@ def registry():
     # the registry. This checks coverage and sensitivity, not prediction accuracy.
     path = Path(__file__).resolve().parents[1] / "src/core/data/gpu_facts.json"
     boards = json.loads(path.read_text(encoding="utf-8"))["gpus"]
-    shape = dict(format="q4k", n=4096, k=4096, tokens=24, lanes=4)
+    shape = dict(format=PRICED, n=4096, k=4096, tokens=24, lanes=4)
     named = [dict(shape, pci_id=int(b["id"], 16)) for b in boards]
     hidden = [dict(shape, cc=b["cc"], sms=b["sms"], driver=dict(
         sm_clock_khz=round((b.get("boost_min_mhz") or b["boost_mhz"]) * 1000),
@@ -165,7 +169,7 @@ def compare_routes(q):
 
 
 def lab_timing():
-    q = dict(pci_id=0x20B0, format="q4k", n=4096, k=4096, tokens=24, compare=True)
+    q = dict(pci_id=0x20B0, format=PRICED, n=4096, k=4096, tokens=24, compare=True)
     missing, = run([q])
     assert missing["reason"] == "missing_timing_facts"
     bench = Path(__file__).resolve().parents[1] / "tools/bench"
@@ -206,8 +210,8 @@ def lab_timing():
 
 
 def finite_launch():
-    rows = [dict(pci_id=0x2782, format="q4k", epilogue="store", n=4096, k=4096, tokens=24),
-            dict(pci_id=0x2782, format="q6k", n=248320, k=1024, tokens=24, policy="a16"),
+    rows = [dict(pci_id=0x2782, format=PRICED, epilogue="store", n=4096, k=4096, tokens=24),
+            dict(pci_id=0x2782, format="q6k", n=248320, k=1024, tokens=8, policy="a16"),
             dict(pci_id=0x2782, format="q4k", n=512, k=1024, tokens=1),
             dict(cc=990, sms=42, format="q4k", n=4096, k=4096, tokens=4)]
     for mode in ("graph", "stream"):
@@ -254,7 +258,7 @@ def finite_launch():
 def main():
     lab_timing()
     finite_launch()
-    q = dict(pci_id=0x2782, format="q4k", n=4096, k=4096, tokens=24, lanes=4)
+    q = dict(pci_id=0x2782, format=PRICED, n=4096, k=4096, tokens=24, lanes=4)
     compare_routes(q)
     full, zero, absent, other, swiglu, again = run([
         q, dict(q, workspace_bytes=0), dict(q, workspace_bytes=None),

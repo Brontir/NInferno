@@ -13,7 +13,9 @@ import check_execution_prices as check
 from release_policy import release_route_policy
 
 HOST = None
-CASES = [("q4k", "store", 4096, 4096, t) for t in (4, 9, 16, 24)]
+# A format without a ring codec: the ring tile takes a verify of the others, and has no price.
+FORMAT = "q40"
+CASES = [(FORMAT, "store", 4096, 4096, t) for t in (4, 9, 16, 24)]
 
 
 class ExecutionPrices(unittest.TestCase):
@@ -50,14 +52,15 @@ class ExecutionPrices(unittest.TestCase):
         root = Path(tmp.name)
         args = SimpleNamespace(launch="graph", selected=[], routes=[], shapes=root / "grid",
                                points="4,9,16,24")
-        args.shapes.write_text("q4k a16 store 4096 4096\n")
+        args.shapes.write_text(f"{FORMAT} a16 store 4096 4096\n")
         header = "format,compute,epilogue,n,k,T,run,device,pci_device_id,"
         for i, us in enumerate((10, 20, 90)):
             sel, timed = root / f"s{i}", root / f"r{i}"
             picks = header + "asked,selected\n"
             times = header + "route,median_us,protocol,calls,samples\n"
             for case, route in zip(CASES, routes, strict=True):
-                key = f"q4k,a8,store,4096,4096,{case[-1]},{self.run_id(i)},ad104:60sm,0x2782,"
+                key = (f"{FORMAT},a8,store,4096,4096,{case[-1]},{self.run_id(i)},"
+                       "ad104:60sm,0x2782,")
                 picks += f"{key}requested,{route}\n"
                 times += f"{key}requested,1,graph,4,7\n{key}{route},{us},graph,4,7\n"
             sel.write_text(picks)
@@ -238,7 +241,7 @@ class ExecutionPrices(unittest.TestCase):
 
     def test_recorded_epilogues_and_protocols(self):
         args = self.grid(["ran"] * 4)
-        args.shapes.write_text("q4k a16 add 4096 4096\nq4k a16 swiglu 4096 4096\n")
+        args.shapes.write_text(f"{FORMAT} a16 add 4096 4096\n{FORMAT} a16 swiglu 4096 4096\n")
         for path in args.selected + args.routes:
             header, data = path.read_text().split("\n", 1)
             second = data.replace(",store,", ",swiglu,").replace(",graph,4,", ",flushed,1,")

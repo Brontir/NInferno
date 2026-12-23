@@ -276,7 +276,7 @@ std::int32_t vec_rule_max_tokens(QType qtype) {
     try {
         const ArchFacts facts = current_arch_facts();
         for (const auto& scope : format_rules::kVecCapScopes) {
-            const std::int64_t c = format_rules::vec_cap(scope.rule, qtype);
+            const std::int64_t c = format_rules::value_of(scope.rule, qtype);
             if (c > 0 && c < cap && satisfied(scope.arch, facts)) {
                 cap = static_cast<std::int32_t>(c);
             }
@@ -340,9 +340,20 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
 }
 
-bool ring_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
-    return tokens >= kRingVerifyMinTokens && tokens <= ring_pass_tokens(kRingA8) &&
-           ring_refusal(kRingA8, w, policy) == ScheduleRefusal::None;
+std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qtype) {
+    const auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
+    return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
+}
+
+std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
+    const bool int8 = allows_a8(policy);
+    if (ring_refusal(int8 ? kRingA8 : kRingExact, w, policy) != ScheduleRefusal::None) {
+        return std::nullopt;
+    }
+    const int schedule = int8 ? heuristic_ring(w.qtype, tokens) : kRingExact;
+    const auto from    = ring_verify_min_tokens(device_class(), w.qtype);
+    if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
+    return schedule;
 }
 
 int heuristic_ring(QType qtype, std::int32_t tokens) {
@@ -2074,8 +2085,9 @@ bool route_is_token_invariant(Route route) {
     case Family::Scalar:
         return true;      // one lane order per element, independent of T
     case Family::GgmlMmq: // stream-k splits K by the call's tile count
-    case Family::RingMma: // ring_grid cuts K by the call's width
         return false;
+    case Family::RingMma: // ring_grid cuts K by the call's width: only integer sums do not see it
+        return route.schedule == kRingExact;
     case Family::GgmlVec: // a lane's slices and one butterfly per token, whatever T
         return true;
     case Family::I8Mma: // K groups ascending, never split: a token's sums are its own

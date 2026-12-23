@@ -193,13 +193,6 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "verify. An edge of the candidate list (candidate_speed_width), not a choice: the tile was "
      "timed from six tokens on",
      ""},
-    {"kRingVerifyMinTokens", Basis::Structural, "generic_ring.h",
-     "inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;", 65, kUnknown,
-     kUnknown,
-     "off: past the widest tile, so ring_verify_rule holds for no call. 9 by the call timings (one "
-     "kernel for every call of 9 to 40 tokens within 0.1 % of the best pick, RTX 3060, 4070 Ti "
-     "SUPER, 4090, 5070 Ti); set once the tile's model runs are read",
-     ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
      "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "

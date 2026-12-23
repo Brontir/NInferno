@@ -62,6 +62,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -213,8 +214,7 @@ bool in_auto_list(std::string_view source) {
 struct BoardTally {
     int cells = 0, borrowed = 0, transferred = 0, measured = 0, moved = 0, demoted_same_route = 0;
     int kept_rules = 0; // Borrowed or Transferred answers of the rules list, kept by design
-    int kept_mmq_boundary = 0; // demoted ggml_mmq entries kept at T 9..16 (keeps_mmq_boundary)
-    int analyzer      = 0; // T 1-8 answered by the analyzer's ranked list under evidence
+    int analyzer   = 0; // T 1-8 answered by the analyzer's ranked list under evidence
     std::map<std::string, int> moved_by_regime;
     Json moves = Json::array();
     std::set<std::string> moved_problems; // "<format>|<epilogue>|n<N>|k<K>"
@@ -275,8 +275,9 @@ void check_dense_tune_reader() {
 // store, every decode and wide width under both policies agrees with the dispatch's authority. The
 // R8 call at T = 1 under AllowA8 is the case the table-only skip got wrong: the table holds the
 // width, the dispatch's route-table authority stands aside for the call, so the tuner times it.
-// The MMQ verify rule's widths (IQ4_XS, T 9..16, a C4 verify) stay untimed at every lane count:
-// the entry has no lanes key and would overrule the rule the dispatch reads after it.
+// The ring rule answers ahead of every timing. The MMQ verify rule's widths (a C4 verify of 9 to 16
+// tokens, of a weight the ring tile does not read) stay untimed at every lane count: the entry has
+// no lanes key and would overrule the rule the dispatch reads after it.
 void check_answered_before_tuner() {
     const RegretBoard* board = nullptr;
     for (const RegretBoard& b : kRegretBoards) {
@@ -304,8 +305,8 @@ void check_answered_before_tuner() {
                 continue;
             }
             const std::string_view source = answer->evidence.source;
-            const bool dispatch =
-                source == "route-table" || source == "nvfp4-half-l2" || source == "analyzer";
+            const bool dispatch           = source == "route-table" || source == "nvfp4-half-l2" ||
+                                  source == "analyzer" || source == "ring-verify-rule";
             ++compared;
             from_table += source == "route-table" ? 1 : 0;
             if (*answered != dispatch) {
@@ -332,28 +333,36 @@ void check_answered_before_tuner() {
     const auto r8_answered =
         generic::answered_before_tuner_query(d, a8.qtype, a8.policy, a8.epilogue, a8.n, a8.k, 1);
     if (!r8_answered || *r8_answered) fail("q4k 4096x6656 a8 T=1: the tuner skips the R8 call");
-    // The MMQ verify rule: a C4 verify takes mmq by the rule; the tuner times none of its widths,
-    // outside a round (lanes 0, where tune_dense runs) or in a round of one sequence.
+    // A C4 verify of a codebook format: the ring tile's rule takes it, and the MMQ verify rule
+    // where the tile cannot read the weight (a K of one superblock). The tuner times none of
+    // either's widths, outside a round (lanes 0, where tune_dense runs) or in a round of one
+    // sequence.
     const generic::Problem iq{QType::GGML_IQ4_XS, LinearPolicy::AllowA8, 4096, 4096,
                               generic::Epilogue::Store};
-    for (const std::int32_t t : {9, 12, 16}) {
-        const std::string at = "iq4_xs 4096x4096 a8 T=" + std::to_string(t);
-        {
-            const ops::ScopedRoundLanes c4(4);
-            const auto answer =
-                generic::route_answer_query(d, iq.qtype, iq.policy, iq.epilogue, iq.n, iq.k, t);
-            if (!answer || answer->evidence.source != "mmq-verify-rule") {
-                fail(at + ": a C4 verify is not the MMQ verify rule's: the case is not met");
-                continue;
+    generic::Problem narrow = iq;
+    narrow.k                = 256;
+    for (const auto& [verify, rule] :
+         {std::pair{iq, "ring-verify-rule"}, std::pair{narrow, "mmq-verify-rule"}}) {
+        for (const std::int32_t t : {9, 12, 16}) {
+            const std::string at =
+                "iq4_xs 4096x" + std::to_string(verify.k) + " a8 T=" + std::to_string(t);
+            {
+                const ops::ScopedRoundLanes c4(4);
+                const auto answer = generic::route_answer_query(
+                    d, verify.qtype, verify.policy, verify.epilogue, verify.n, verify.k, t);
+                if (!answer || answer->evidence.source != rule) {
+                    fail(at + ": a C4 verify is not the " + rule + "'s: the case is not met");
+                    continue;
+                }
             }
-        }
-        for (const int lanes : {0, 1, 4}) {
-            const ops::ScopedRoundLanes round(lanes);
-            const auto answered = generic::answered_before_tuner_query(d, iq.qtype, iq.policy,
-                                                                       iq.epilogue, iq.n, iq.k, t);
-            if (!answered || !*answered) {
-                fail(at + " lanes " + std::to_string(lanes) +
-                     ": the tuner times a width the MMQ verify rule holds");
+            for (const int lanes : {0, 1, 4}) {
+                const ops::ScopedRoundLanes round(lanes);
+                const auto answered = generic::answered_before_tuner_query(
+                    d, verify.qtype, verify.policy, verify.epilogue, verify.n, verify.k, t);
+                if (!answered || !*answered) {
+                    fail(at + " lanes " + std::to_string(lanes) + ": the tuner times a width the " +
+                         rule + " holds");
+                }
             }
         }
     }
@@ -424,17 +433,6 @@ void check_cell(const DeviceClass& d, const Cell& c, const std::string& at,
     const bool auto_list = in_auto_list(le.source);
     if (le.kind == Kind::Borrowed) ++(auto_list ? tally.borrowed : tally.kept_rules);
     if (le.kind == Kind::Transferred) ++(auto_list ? tally.transferred : tally.kept_rules);
-    // The MMQ boundary (#614 F2, route_authorities.cpp keeps_mmq_boundary): a demoted ggml_mmq
-    // entry at 9 to 16 tokens keeps the call where the ranker would take the register MMA; the
-    // answer is then legacy's, with nothing named demoted.
-    const bool mmq_boundary = legacy.route.family == generic::Family::GgmlMmq && c.tokens >= 9 &&
-                              c.tokens <= 16 && evidence.route == legacy.route &&
-                              ee.source == le.source && ee.kind == le.kind &&
-                              ee.demoted_source.empty();
-    if (auto_list && generic::policy_demotes(RoutePolicy::Evidence, le.kind) && mmq_boundary) {
-        ++tally.kept_mmq_boundary;
-        return;
-    }
     // T 1-8 outside a prefill under evidence, and the verify widths up to kVerifyMaxTokens on the
     // chips of kVerifyChips (route_analyzer.h answers_width): the analyzer's ranked list
     // (route_authorities.cpp analyzer_entry) answers ahead of every authority but the pins, the
@@ -447,8 +445,9 @@ void check_cell(const DeviceClass& d, const Cell& c, const std::string& at,
         ++tally.analyzer;
     } else if (auto_list && generic::policy_demotes(RoutePolicy::Evidence, le.kind)) {
         // Under legacy the entry won; under evidence it yields to the ranker. It would stand only
-        // where the ranker has no candidate (the scalar fallback), which no cell of this grid is,
-        // or at the MMQ boundary above.
+        // where the ranker has no candidate (the scalar fallback) or at the MMQ boundary
+        // (keeps_mmq_boundary), and no cell of this grid is either: from nine tokens the ring tile
+        // takes its formats ahead of both lists.
         if (ee.kind == Kind::Borrowed || ee.kind == Kind::Transferred || in_auto_list(ee.source)) {
             fail(at + ": the " + generic::evidence_kind_name(le.kind) + " entry did not yield: '" +
                  evidence_text + "'");
@@ -578,7 +577,8 @@ std::filesystem::path tables_without(const std::filesystem::path& dir,
 constexpr generic::Route kRanked{generic::Family::RegisterMma, 0};
 
 // The MMQ boundary dispatch and the tuner share (#808, codex on #1008): a demoted ggml_mmq answer
-// stands against the register MMA at 9..16 tokens only.
+// stands against the register MMA at 9..16 tokens only, for the weights the ring tile does not
+// take.
 static_assert(generic::keeps_mmq_boundary({generic::Family::GgmlMmq, 0}, kRanked, 9) &&
               generic::keeps_mmq_boundary({generic::Family::GgmlMmq, 0}, kRanked, 16) &&
               !generic::keeps_mmq_boundary({generic::Family::GgmlMmq, 0}, kRanked, 8) &&
@@ -787,7 +787,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("no shipped route-table directory");
         }
         std::map<std::string, Json> written;
-        int borrowed = 0, transferred = 0, measured = 0, kept_boundary = 0, analyzer = 0;
+        int borrowed = 0, transferred = 0, measured = 0, analyzer = 0;
         for (const RegretBoard& b : kRegretBoards) {
             if (!only.empty() && only != b.name) continue;
             const auto own = own_table(shipped, b);
@@ -802,7 +802,6 @@ int main(int argc, char** argv) {
                 if (dir) std::filesystem::remove_all(*dir);
                 check_dense_tune_free(board_class(b), b, tables, t.moved_problems);
                 borrowed += t.borrowed;
-                kept_boundary += t.kept_mmq_boundary;
                 transferred += t.transferred;
                 measured += t.measured;
                 analyzer += t.analyzer;
@@ -814,7 +813,7 @@ int main(int argc, char** argv) {
                     std::cout << " [" << regime << ": " << n << ']';
                 }
                 std::cout << ", " << t.demoted_same_route << " demoted to the same route, "
-                          << t.kept_mmq_boundary << " kept at the MMQ boundary, " << t.analyzer
+                          << t.analyzer
                           << " answered by the analyzer's list (T 1-8; verify chips to T 16)\n";
                 if (std::string_view(b.own_build_set) == kBuildSet) {
                     written[std::string(b.name) + "/" + tables] = board_json(b, tables, t);
@@ -833,11 +832,6 @@ int main(int argc, char** argv) {
         // untested (#1214 item 3).
         if (only.empty() && analyzer == 0) {
             fail("no cell answered by the analyzer's list in the grid: the T 1-8 switch is idle");
-        }
-        // The MMQ boundary must keep some demoted entry over the grid, or its exception above is
-        // idle. F1's A/B lost on q4k swiglu 12288x4096 at T 12, 16.
-        if (only.empty() && kept_boundary == 0) {
-            fail("no cell kept at the MMQ boundary: keeps_mmq_boundary is idle in the grid");
         }
         ops::set_route_policy(RoutePolicy::Evidence);
         if (!write.empty()) write_moves(write, written);
