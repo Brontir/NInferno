@@ -368,16 +368,10 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
     }
 }
 
-// The fixture's weight; of Q8, whose values run to 20 and more, a quarter: the schedule holds
-// superblocks of 4 in the mean.
+// The fixture's weight; of Q8 a quarter, which the sums hold.
 qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
     qw::PackedWeight w = qw::make_patterned_weight(qtype, n, k, seed);
-    if (qtype != QType::Q8_G32_FP16) return w;
-    for (std::size_t i = 0; i < w.scale_plane_bytes; i += 2) {
-        const std::size_t at = w.scale_plane_offset + i;
-        const float d        = qw::detail::f16_to_f32(qw::detail::load_u16_le(w.payload, at));
-        qw::detail::store_u16_le(w.payload, at, qw::detail::f32_to_f16(d / 4.0F));
-    }
+    if (qtype == QType::Q8_G32_FP16) { qw::scale_values(w, 0.25F); }
     return w;
 }
 
