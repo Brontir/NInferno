@@ -318,19 +318,21 @@ struct ExactSums {
     static constexpr int kTiles   = M::kTile.columns / 8;
     static constexpr int kTokens  = kTiles;     // of a lane
     static constexpr float kParts = 4194304.0F; // 2^22, of a unit
+    static constexpr int kWarps   = M::kWarps;
+    static constexpr int kShare   = kWarps > kTiles ? kWarps / kTiles : 1; // the warps of a four
+    // A wider tile has no registers left to hold its units in.
+    static constexpr bool kHeld = kTiles <= 5;
 
     // Rows q (0, 1) and q + 8 (2, 3) at token 4n + c: units, and the rest.
     int sum[kTiles][4] = {};
-    // Token 4n + c's unit, and one over it.
-    float unit[kTiles] = {}, per_unit[kTiles] = {};
+    float held[kHeld ? kTiles : 1] = {}; // token 4n + c's unit
 
     // The tokens' units: 2^15 times the power of two at the largest of a token's scales, all of
     // them read here. A warp takes four tokens, or a share of their superblocks where there are
     // warps enough, or several fours. Called beside the first stage's copies, which take as long to
-    // come. The unit of a token with an infinity or a NaN is a NaN, and so are its outputs.
+    // come.
     __device__ __forceinline__ void take_units(const float* scales, int superblocks, int warp,
                                                int lane, int c) {
-        constexpr int kWarps = M::kWarps, kShare = kWarps > kTiles ? kWarps / kTiles : 1;
         const auto larger = [](uint4 a, uint4 b) { // as bits: no scale is negative, a NaN is last
             return make_uint4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w));
         };
@@ -356,18 +358,26 @@ struct ExactSums {
             }
         }
         __syncthreads();
-        const auto power = [](int e) { return __uint_as_float((e + 127) << 23); };
+        if constexpr (kHeld) {
 #pragma unroll
-        for (int n = 0; n < kTiles; ++n) {
-            unsigned top = 0;
-#pragma unroll
-            for (int i = 0; i < kShare; ++i) {
-                top = max(top, shared_load<unsigned>(M::kTopsAt + (n * kShare + i) * 16 + 4 * c));
-            }
-            const int e = top != 0 ? min(static_cast<int>(top >> 23) - 127 + 15, 126) : 0;
-            unit[n]     = top < kNotFinite ? power(e) : __uint_as_float(kNotFinite);
-            per_unit[n] = power(-e);
+            for (int n = 0; n < kTiles; ++n) held[n] = unit_of(n, c);
         }
+    }
+
+    // Token 4n + c's unit from the warps' tops. Of a token with an infinity or a NaN it is a NaN,
+    // and so are the outputs.
+    __device__ __forceinline__ static float unit_of(int n, int c) {
+        unsigned top = 0;
+#pragma unroll
+        for (int i = 0; i < kShare; ++i) {
+            top = max(top, shared_load<unsigned>(M::kTopsAt + (n * kShare + i) * 16 + 4 * c));
+        }
+        return __uint_as_float(top < kNotFinite ? min((top >> 23) + 15, 253U) << 23 : kNotFinite);
+    }
+
+    __device__ __forceinline__ float unit(int n, int c) const {
+        if constexpr (kHeld) return held[n];
+        return unit_of(n, c);
     }
 
     __device__ __forceinline__ void add_superblock(const Stage& at, const Lane& l,
@@ -406,8 +416,10 @@ struct ExactSums {
         }
 #pragma unroll
         for (int n = 0; n < kTiles; ++n) {
+            // One over a power of two; of a NaN, no matter what.
+            const float per_unit = __uint_as_float((254U << 23) - __float_as_uint(unit(n, l.c)));
             const float scale =
-                shared_load<float>(at.activation + M::kScalesAt + 4 * (n * 4 + l.c)) * per_unit[n];
+                shared_load<float>(at.activation + M::kScalesAt + 4 * (n * 4 + l.c)) * per_unit;
             float least[4] = {}; // the mins' products
             const unsigned b =
                 at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 4 * C::kMins + 4 * l.c;
@@ -467,10 +479,10 @@ struct ExactSums {
 
     __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
 
-    __device__ __forceinline__ float value(const Lane&, int i, int half) const {
+    __device__ __forceinline__ float value(const Lane& l, int i, int half) const {
         return fmaf(static_cast<float>(sum[i][2 * half + 1]), 1.0F / kParts,
                     static_cast<float>(sum[i][2 * half])) *
-               unit[i];
+               unit(i, l.c);
     }
 };
 
