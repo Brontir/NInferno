@@ -317,6 +317,7 @@ ProgramImpl::make_capture_physical_candidate(const CaptureAssessment& assessment
     details->transfer_requirements            = assessment.implementation->transfers;
     details->needs_transfer                   = assessment.needs_transfer;
     details->checkpoint_moves                 = assessment.implementation->checkpoint_moves;
+    details->replacements                     = assessment.implementation->replacements;
     details->identity_pressure_deficit        = materialization_deficit(*details);
     details->identity_assessment.machine_work = materialization_machine_work(*details, {}, {});
     details->identity_assessment.physical_status =
