@@ -333,15 +333,21 @@ struct VerifyLinears {
     }
 };
 
-// The dense operations of a joint verify of `rows` rows past kPricedVerifyRows on `verify`'s card,
-// in the price's bytes (#1526): the small-T price of kPricedVerifyRows rows (what the facts' fit
-// counts there), the analyzer's step of the linears from kPricedVerifyRows rows to `rows` (their
-// seconds at the card's DRAM rate), and each row past kPricedVerifyRows at the part of the small-T
-// row price the linears' own slope over 1..kPricedVerifyRows does not hold (the work outside the
-// linears a row adds: attention, norms, sampling). No fitted term: the fit's kappa, the analyzer's
-// prices, the card's DRAM rate. `verify` covers `rows` (VerifyLinears::covers).
-[[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
-                                       const VerifyLinears& verify) noexcept;
+// The dense operations of a joint verify of `rows` rows of each of `streams` requests, more than
+// kPricedVerifyRows together, on `verify`'s card, in the price's bytes (#1526): the small-T price
+// of kPricedVerifyRows rows (what the facts' fit counts there), the analyzer's step of the linears
+// from kPricedVerifyRows rows to them all (their seconds at the card's DRAM rate), and for each
+// stream past those of the first kPricedVerifyRows rows the part of the small-T row price the
+// linears' own slope over 1..kPricedVerifyRows does not hold: the work outside the linears. That
+// work is a stream's, not a row's: the attention reads each stream's context and a recurrent layer
+// its state, whatever the rows. By the kernels' times of rounds of four rows a stream (nsys,
+// 2026-12-23), what a further stream adds outside the linears against this part, ms: Gemma 4 12B
+// Q4_K_M RTX 3060 0.55 and 0.62, RTX 3090 0.21 and 0.21, RTX 4070 Ti 0.15 and 0.20, RTX 4090 0.08
+// and 0.09, RTX 5090 0.09 and 0.07; Qwen3.8 27B UD-Q4_K_S RTX 3090 0.51 and 0.29, RTX 5090 0.19 and
+// 0.10. No fitted term: the fit's kappa, the analyzer's prices, the card's DRAM rate. `verify`
+// covers the rows (VerifyLinears::covers).
+[[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, std::int32_t streams,
+                                       double kappa, const VerifyLinears& verify) noexcept;
 
 // The time (ns) of one call of a dense linear on `card`'s board: an `n` x `k` weight stored as
 // `format` (a facts' LinearGroup format: "gguf:q4_k", "nvfp4", "bf16") at `tokens` columns; 0
