@@ -1,7 +1,10 @@
 #include "spec/analyzer_price.h"
 
 #include "core/ascii.h"
+#include "core/device_class.h"
 #include "core/format_facts.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
 #include "spec/round_cost.h"
 
@@ -28,6 +31,19 @@ std::optional<QType> qtype_of(std::string_view format) {
     return find_format(name);
 }
 
+// The ring tile's route where the dispatch gives it an int8 verify ahead of any ranking: its own
+// rule (ring_verify_schedule), asked of the card's board.
+std::optional<std::string> ring_route(const CardRates& card, QType qtype, std::int32_t tokens) {
+    namespace generic = ops::detail::generic;
+    const ScopedDeviceClass board(
+        synthetic_device_class(0, card.compute_capability / 10, card.compute_capability % 10,
+                               card.sms, static_cast<std::size_t>(card.l2_bytes), 0));
+    const auto schedule = generic::ring_verify_schedule(qtype, ops::LinearPolicy::AllowA8, tokens);
+    if (!schedule) { return std::nullopt; }
+    return generic::route_name(
+        generic::Route{generic::Family::RingMma, static_cast<std::uint8_t>(*schedule)});
+}
+
 } // namespace
 
 void register_analyzer_linear_price() {
@@ -40,10 +56,13 @@ void register_analyzer_linear_price() {
         const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
                                        card.dram_bytes_per_s * 1e-9);
         if (!board) { return 0.0; }
+        const ra::Call call{*q, ops::detail::generic::Epilogue::Store, std::int32_t(n),
+                            std::int32_t(k), tokens};
         try {
-            const auto ranked =
-                ra::rank(*board, ra::Call{*q, ops::detail::generic::Epilogue::Store,
-                                          std::int32_t(n), std::int32_t(k), tokens});
+            if (const auto ring = ring_route(card, *q, tokens)) {
+                if (const auto ns = ra::price_ns(*board, call, *ring)) { return *ns; }
+            }
+            const auto ranked = ra::rank(*board, call);
             return ranked.empty() ? 0.0 : ranked.front().ns;
         } catch (const std::exception&) { return 0.0; }
     });

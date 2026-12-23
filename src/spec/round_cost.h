@@ -229,6 +229,7 @@ struct CardRates {
     int compute_capability = 0;
     std::int32_t sms       = 0;
     double clock_hz        = 0;
+    double l2_bytes        = 0; // its L2 cache, which a dispatch rule may read; 0 where unknown
     // The target's linears priced by the route analyzer at each verify width on this card, for
     // the model priced (VerifyLinears); null: the tiles' price (verify_tile_rows).
     std::shared_ptr<const VerifyLinears> verify;

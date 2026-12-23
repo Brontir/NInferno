@@ -710,10 +710,13 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
             return verify_reduction(label + " (int8 x)", got, ref_q, a8);
         }
     }
+    // The dispatch's own case names the route it judged.
+    const std::string judged =
+        route != nullptr ? label : label + " (" + generic::route_name(taken) + ")";
     if (mmq_route && (gated(op) || op == Op::Relu2)) {
-        return verify_propagated(label, got, ref, scale, criterion);
+        return verify_propagated(judged, got, ref, scale, criterion);
     }
-    return verify_reduction(label, got, ref, criterion);
+    return verify_reduction(judged, got, ref, criterion);
 }
 
 bool tiled_format(QType qtype) {
@@ -1580,6 +1583,8 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         board.smem_per_sm =
             static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
             1024;
+        // Without the memory's facts a tile that can quantizes its activation itself.
+        board.facts = {};
         const ScopedDeviceClass substitute(board);
         const std::string label = std::string(f.name) + " " + generic::route_name(ring) + " " +
                                   op_name(op) + " [" + std::to_string(out_rows) + "," +

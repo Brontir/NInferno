@@ -161,6 +161,8 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 // an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick
 // among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
 std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
+// The same by the format alone: a weight the tile cannot read (ring_refusal) is not its own.
+std::optional<int> ring_verify_schedule(QType qtype, LinearPolicy policy, std::int32_t tokens);
 // Whether the dispatch can give a call of the width to the schedule: under the invariant profile
 // the 16-bit one at every width, else the one of ring_verify_schedule where the tile takes the
 // verify whole, and any of them on the tile's eight columns, where it is a candidate of the

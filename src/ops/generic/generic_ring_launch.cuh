@@ -28,11 +28,12 @@ namespace ring {
 // The kernel's codec of a weight codec, by NINFERNO_RING_CODECS.
 template <WeightCodec>
 struct CodecOf;
-#define NINFERNO_RING_CODEC_OF(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES)                          \
+#define NINFERNO_RING_CODEC_OF(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE)           \
     template <>                                                                                    \
     struct CodecOf<WeightCodec::CODEC> {                                                           \
         using type = TYPE;                                                                         \
-        static_assert(shared_of<type>() == RingCodec{ROW_BYTES, MINS, TABLE_BYTES});               \
+        static_assert(shared_of<type>() == RingCodec{ROW_BYTES, MINS, TABLE_BYTES} &&              \
+                      type::kGroup == GROUP);                                                      \
     };
 NINFERNO_RING_CODECS(NINFERNO_RING_CODEC_OF)
 #undef NINFERNO_RING_CODEC_OF
@@ -133,8 +134,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
                                      l.grid));
 }
 
-// The kernel of the launch's tile, where the schedule gives that tile `Columns` columns: without
-// codes in `x` the form that quantizes them, where the tile has one (ring_direct).
+// The kernel of the launch's tile, where the schedule gives that tile `Columns` columns: the form
+// that quantizes the activation where the launch takes it (RingLaunch::direct).
 template <class C, int Schedule, int Columns, bool Gated>
 void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                   cudaStream_t stream) {
@@ -146,7 +147,7 @@ void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, con
                       "the tile's two stages do not fit a block");
         if (!(l.tile == tile)) return;
         if constexpr (ring_direct(tile)) {
-            if (x.codes == nullptr) {
+            if (l.direct) {
                 launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, true>(a, x, l,
                                                                                         stream);
                 return;
@@ -164,10 +165,10 @@ void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, co
     (launch_width<C, kRingExact, 8 * (Eights + 1)>(a, x, l, stream), ...);
 }
 
-// One pass of the call: the tile alone where it quantizes its activation itself (a kernel describe
-// takes it so), else the quantizer into the workspace, then the tile.
+// One pass of the call: the tile alone where it quantizes its activation itself and the arena has
+// the signals for its parts, else the quantizer into the workspace, then the tile.
 template <class C, bool Gated>
-void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceArena* workspace,
+void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
     const std::make_integer_sequence<int, kRingMaxColumns / 8> eights{};
     const RingPlanes p = ring_planes(l, a.k);
@@ -176,7 +177,8 @@ void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceA
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
-    if (ring_direct(l.tile) && p.parts <= workspace->page().signal_bytes) {
+    l.direct = l.direct && p.parts <= workspace->page().signal_bytes;
+    if (l.direct) {
         const ring::Activation own{.parts = static_cast<uint4*>(workspace->page().signals)};
         launch_kernel<C>(a, own, l, stream, eights);
         return;

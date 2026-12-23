@@ -37,14 +37,30 @@ bool ring_k(int schedule, std::int32_t k) {
            (schedule != kRingExact || k <= kRingExactMostK);
 }
 
-RingCodec shared_of(WeightCodec codec) {
+const RingCompiledCodec& compiled_of(WeightCodec codec) {
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
-        if (c.codec == codec) return {c.row_bytes, c.mins, c.table_bytes};
+        if (c.codec == codec) return c;
     }
     throw std::invalid_argument("generic ring: the format has no ring codec");
 }
 
+// An SM's share of the board's memory, bytes a clock; 0 where the board's facts have no rates.
+double sm_dram_bytes(const DeviceClass& board) {
+    if (!board.facts.has_roofline() || board.sms < 1) return 0;
+    return board.facts.dram_bytes_per_s() / (board.facts.reference_clock_hz() * board.sms);
+}
+
 } // namespace
+
+RingCodec ring_codec(WeightCodec codec) {
+    const RingCompiledCodec& c = compiled_of(codec);
+    return {c.row_bytes, c.mins, c.table_bytes};
+}
+
+RingWork ring_work(WeightCodec codec) {
+    const RingCompiledCodec& c = compiled_of(codec);
+    return {c.group, c.decode};
+}
 
 bool ring_supports(QType qtype) { return compiled(Variant::Ring, qtype); }
 
@@ -54,7 +70,7 @@ bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens) {
     if (!ring_supports(qtype)) return false;
     if (schedule != kRingSplit) return true;
     return ring_split_compiled(
-        shared_of(*format_facts(qtype).codec),
+        ring_codec(*format_facts(qtype).codec),
         ring_columns(schedule, std::min(tokens, ring_pass_tokens(schedule))));
 }
 
@@ -72,11 +88,14 @@ ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                        Epilogue epilogue, std::int32_t tokens) {
     const DeviceClass& board = device_class();
-    RingLaunch out{.codec = shared_of(codec)};
+    RingLaunch out{.codec = ring_codec(codec)};
     out.tile = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens));
     out.grid =
         ring_grid(out.codec, out.tile, epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k,
                   board.sms, static_cast<int>(board.smem_per_sm));
+    const double bytes = sm_dram_bytes(board);
+    out.direct         = ring_direct(out.tile) &&
+                 (bytes <= 0 || ring_hides_quantizer(out.codec, ring_work(codec), out.tile, bytes));
     return out;
 }
 
@@ -96,7 +115,8 @@ std::size_t ring_signal_bytes() {
     const DeviceClass& board = device_class();
     std::size_t most         = 0;
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
-        RingLaunch full{.codec = shared_of(c.codec), .tile = ring_pair_tile(kRingDirectColumns, 1)};
+        RingLaunch full{.codec = ring_codec(c.codec),
+                        .tile  = ring_pair_tile(kRingDirectColumns, 1)};
         full.grid.ctas =
             ring_most_ctas(full.codec, full.tile, board.sms, static_cast<int>(board.smem_per_sm));
         most = std::max(most, ring_planes(full, 0).parts);

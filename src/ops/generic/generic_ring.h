@@ -39,10 +39,18 @@ struct RingLaunch {
     RingCodec codec;
     RingTile tile;
     RingGrid grid;
+    // Whether the tile quantizes its activation itself, a launch fewer: where it can (ring_direct)
+    // and the board's memory leaves the tile the time (ring_hides_quantizer).
+    bool direct = false;
 };
 
 [[nodiscard]] RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k,
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
+
+// What the format's codec costs the tile's warps, for a price of the call (route_analyzer.cpp).
+[[nodiscard]] RingWork ring_work(WeightCodec codec);
+// The codec's shape in shared memory; both throw std::invalid_argument for one the ring lacks.
+[[nodiscard]] RingCodec ring_codec(WeightCodec codec);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
 // allocates them, each 256-aligned; no group sums for a codec without mins. A tile that quantizes

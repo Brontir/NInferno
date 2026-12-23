@@ -38,6 +38,14 @@ struct RingCodec {
     friend constexpr bool operator==(const RingCodec&, const RingCodec&) = default;
 };
 
+// What a weight codec costs the warps: the values one scale covers, 32 or 16 (a group of 16 takes
+// twice the products), and the instructions a warp runs on the codes of its half of a unit,
+// whatever the columns (`decode`, counted in the kernels: tools/kernel_facts/ring_counts.py).
+struct RingWork {
+    int group  = 32;
+    int decode = 0;
+};
+
 // What a CTA multiplies at a time, its unit of work: `rows` weight rows of `superblocks`
 // superblocks of K by `columns` int8 columns of the activation, `planes` of them a token. The CTA's
 // warps are two halves of a unit. Of a pair of superblocks each half takes one: a row's 512 values
@@ -145,15 +153,51 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
     return split ? ring_split_tile(codec, columns, planes) : ring_pair_tile(columns, planes);
 }
 
-// Whether the tile quantizes its activation itself (generic_ring.cuh OwnBlock) where it may: it
+// The int8 products a warp runs on its half of a unit for each eight columns.
+[[nodiscard]] constexpr int ring_products(const RingWork& work) noexcept {
+    return kRingStageK / work.group;
+}
+
+// The instructions of a warp on its half of a unit: the codec's, and for each eight columns the
+// products with the sums they go to, FP32 of int8 activations and integers of 16-bit ones. Within
+// 10 % of the count of every tile compiled for sm_86 and sm_89 (sm_120 runs a tenth fewer).
+[[nodiscard]] constexpr int ring_warp_instructions(const RingWork& work,
+                                                   const RingTile& tile) noexcept {
+    const int products = ring_products(work);
+    const int each     = tile.planes == 1 ? 48 + 9 * products : 42 + 19 * products / 4;
+    return work.decode + tile.columns / 8 * each;
+}
+
+// What the tile's own quantization of its activation adds to them (ring_direct).
+inline constexpr int kRingQuantizeInstructions = 255;
+
+// Whether the tile can quantize its activation itself (generic_ring.cuh OwnBlock): it
 // saves the launch before the tile, 1 to 2 us, and costs every CTA the quantization of what it
 // multiplies, which the weight's read hides at one block a thread and not at two. Q4_K 17408x5120
 // against the launch before the tile, 8 and 16 tokens: RTX 3060 +0 and +39 %, RTX 3090 -2 and +13,
 // RTX 4070 -1 and 0, RTX 5090 -2 and +3; 3840x4096 -4 and +23, -11 and +1, -5 and -3, -13 and -3.
+// Where a board's memory outruns the tile's instructions it does not (RingLaunch::direct).
 // A 16-bit activation is a launch's always: the tile takes a token's unit from the scales of its
 // whole K.
 [[nodiscard]] constexpr bool ring_direct(const RingTile& tile) noexcept {
     return tile.planes == 1 && tile.columns <= kRingDirectColumns;
+}
+
+// The share of a unit's read the tile's instructions may take before its own quantization shows in
+// the call. Medians of five matrices at eight tokens, the tile alone against the launch before it:
+// RTX 3060 at 0.84 (IQ4_NL) 0 % and at 0.99 (IQ4_XS) +10 %, RTX 3090 at 0.79 -3 % and at 0.92
+// +2 %; Q3_K, IQ3_S and IQ3_XXS, past 1 on both, +13 to +23 %.
+inline constexpr double kRingDirectShare = 0.9;
+
+// Whether the weight's read hides the tile's own quantization: the instructions of a unit's warps,
+// one a clock on each of an SM's four partitions, against the clocks its weight takes at `bytes`,
+// an SM's share of the board's memory a clock.
+[[nodiscard]] constexpr bool ring_hides_quantizer(const RingCodec& codec, const RingWork& work,
+                                                  const RingTile& tile, double bytes) noexcept {
+    const double run = (ring_warp_instructions(work, tile) + kRingQuantizeInstructions) *
+                       (tile.threads() / 32) / 4.0;
+    const double read = tile.rows * tile.superblocks * codec.row_bytes / bytes;
+    return run <= kRingDirectShare * read;
 }
 
 // The columns `tokens` tokens of a pass take: whole eights, and eight tokens at least.
