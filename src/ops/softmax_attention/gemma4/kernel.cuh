@@ -325,9 +325,15 @@ __device__ __forceinline__ void gemma4_store_release(std::int32_t* p, int v) {
 // 5090, 26B/31B T=1024..2048, where the plain launch's triangle balanced itself).
 inline constexpr int kGemma4ChainMinTiles = 64;
 
+// thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own.
+#if defined(NINFERNO_GEMMA4_THIN_DECODE)
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
+__global__ __maxnreg__(208) void gemma4_attention_thin_kernel(const Gemma4AttentionArgs args) {
+#else
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
 __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     void gemma4_attention_kernel(const Gemma4AttentionArgs args) {
+#endif
     static_assert(!(Chain && Partial), "a chained launch is a prefill launch");
     const Gemma4BatchRow row_ =
         gemma4_batch_row(args, Partial ? static_cast<int>(blockIdx.z) / args.kv_heads : 0, Geo::D);
