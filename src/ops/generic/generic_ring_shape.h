@@ -188,6 +188,10 @@ inline constexpr const RingExactForm* kRingExactForms = kRingBuildArch < 89 ? kR
 // The weight rows of an int8 unit of one superblock.
 inline constexpr int kRingSplitRows = 128;
 
+// The longest row of a superblock whose tile splits its rows where it may do either
+// (heuristic_ring).
+inline constexpr int kRingSplitMostRowBytes = 144;
+
 // The int8 unit of one superblock with its rows split: 128 of them, or 64 where a block does not
 // hold two stages of 128 of the codec's rows with their activation (Q8_0, 272 bytes a row, from 56
 // columns).

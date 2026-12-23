@@ -199,6 +199,15 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
      "call reads the weight once per 64 columns, the prefill tiles' ground",
      ""},
+    {"kRingSplitMostRowBytes", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitMostRowBytes = 144;", 144, "ga106:28sm, ga102:82sm",
+     "RTX 3060, RTX 3090",
+     "heuristic_ring's comment: the ring tile with split rows against pairs of superblocks, "
+     "route_tune graphs of five matrices at 20 to 40 tokens, 2026-12-23. With two tiles an SM and "
+     "more, medians: Q4_K -11 % (RTX 3060) and -5 % (RTX 3090), IQ4_XS -9 and -8, IQ3_S -10 and "
+     "-9, Q3_K -9 and -12; past the edge Q5_K, 176 bytes, -8 and +7, Q6_K, 212 bytes, +5 and +6. "
+     "Nothing between 144 and 176 bytes. A schedule of one kernel, with the same arithmetic",
+     ""},
     {"kRingDirectColumns", Basis::Measured, "generic_ring_shape.h",
      "inline constexpr int kRingDirectColumns = 8;", 8,
      "ga106:28sm, ga102:82sm, ad104:60sm, "

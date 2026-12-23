@@ -365,10 +365,15 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
 // and a tile of 128 rows cut over several CTAs adds its sums up through memory: split rows want
 // tiles enough for every SM. Medians of split rows against pairs, Q4_K, IQ4_XS, IQ3_S and IQ3_XXS
 // on five matrices at 20 to 40 tokens, by (columns / 8 - 2) x tiles / SMs: RTX 3090 and 3060 below
-// 1 +8 to +18 %, 1 to 2 +1 to +3 %, 2 to 3 -5 %, past 3 -8 to -10 % (IQ3_XXS level).
+// 1 +8 to +18 %, 1 to 2 +1 to +3 %, 2 to 3 -5 %, past 3 -8 to -10 % (IQ3_XXS level). And a weight
+// row short enough: at two tiles an SM and more, to the 144 bytes of Q4_K -4 to -12 % on either
+// card (IQ3_XXS -4 and level), Q5_K's 176 -8 % on the RTX 3060 and +7 on the 3090, Q6_K's 212 +5
+// and +6: what a longer row takes is the DRAM's time, which a pair of superblocks reads in longer
+// runs.
 int heuristic_ring(const Problem& p, std::int32_t tokens) {
     const auto& d = device_class();
-    if (!ga10x_cc(d.major, d.minor) || !ring_schedule_runs(kRingSplit, p.qtype, tokens)) {
+    if (!ga10x_cc(d.major, d.minor) || !ring_schedule_runs(kRingSplit, p.qtype, tokens) ||
+        ring_codec(*format_facts(p.qtype).codec).row_bytes > kRingSplitMostRowBytes) {
         return kRingA8;
     }
     const std::int64_t tiles = (call_weight_rows(p) + kRingSplitRows - 1) / kRingSplitRows;
