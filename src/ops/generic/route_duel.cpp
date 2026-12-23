@@ -4,6 +4,7 @@
 #include "core/device_class.h"
 #include "core/sha256.h"
 #include "core/sys.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
@@ -129,8 +130,10 @@ double fastest(const std::vector<double>& rows) { return *std::ranges::min_eleme
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
-    // The ring tile takes its widths whole, before the ranking.
-    if (ring_verify_route(problem, weight, ask.tokens)) return menu;
+    // The ring tile takes its widths by a rule, ahead of the ranking: the first ones a duel may
+    // still give to another route, the wider ones none.
+    const auto ruled = ring_verify_route(problem, weight, ask.tokens);
+    if (ruled && ask.tokens > kRingContestedTokens) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
     if (ranked.size() > 1) menu.gap = ranked[1].score - ranked[0].score;
@@ -138,7 +141,7 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     const auto add   = [&](Route r) {
         if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
     };
-    add(relative_route(ask, problem, weight).value_or(walk));
+    add(ruled ? *ruled : relative_route(ask, problem, weight).value_or(walk));
     const float first = ranked.front().score;
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
@@ -148,8 +151,8 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
-    // The ranking has no inputs of the ring tile: under the widths it takes whole nothing but a
-    // duel can give it a call.
+    // The ranking has no inputs of the ring tile: a format the rule does not name goes to it by a
+    // duel alone.
     const Route ring{Family::RingMma,
                      static_cast<std::uint8_t>(ring_call_schedule(problem, ask.tokens))};
     if (route_admits(ring, weight, problem.policy) &&

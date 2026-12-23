@@ -611,7 +611,7 @@ LinearPolicy drafter_linear_policy(const Weight& weight, LinearPolicy recorded, 
 }
 
 std::size_t linear_signal_bytes() {
-    // The ring tile's: the ranking may give it a call narrow enough to read them.
+    // The ring tile's: it takes calls narrow enough to read them.
     static_assert(detail::generic::kRingMinTokens <= detail::generic::kRingDirectColumns);
     return detail::generic::ring_signal_bytes();
 }

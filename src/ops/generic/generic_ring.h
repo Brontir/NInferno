@@ -32,6 +32,11 @@ inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
 [[nodiscard]] std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board,
                                                                  QType qtype);
 
+// The widest call another route may still lead the tile at: one tile of eight columns, where a row
+// a warp (R8, the vector kernel) does. To it a duel (route_duel.h) stands over the rule and over
+// the ranking; past it the tile takes the formats of the rule and no others.
+inline constexpr std::int32_t kRingContestedTokens = 8;
+
 // The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
 // SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two
 // factors of an output.

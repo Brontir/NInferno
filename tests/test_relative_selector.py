@@ -399,13 +399,11 @@ class RelativeSelector(unittest.TestCase):
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                # The ring tile is raced for the next fit and ranked by none. It needs a workspace;
-                # past its eight columns only the schedule of its rule is in the menu.
+                # The ring tile is raced for the next fit and ranked by none. It needs a workspace,
+                # and only the schedule of its rule is in the menu.
                 rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
                 if q["tokens"] < 5 or "workspace_bytes" in q:
                     self.assertEqual(rings, [])
-                elif q["tokens"] <= 8:
-                    self.assertCountEqual(rings, ["ring", "ring.exact"])
                 else:
                     self.assertIn(rings, (["ring"], ["ring.rows"]))
                 self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],

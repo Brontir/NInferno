@@ -192,7 +192,10 @@ std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
     const auto ring = ring_verify_route(problem, weight, ask.tokens);
-    return ring ? std::optional(by_rule(*ring, "ring-verify-rule")) : std::nullopt;
+    if (!ring) return std::nullopt;
+    // This board's own times stand over the rule, for the tile or against it.
+    if (const auto r = dueled_route(ask, problem, weight)) return measured_here(*r, "duel");
+    return by_rule(*ring, "ring-verify-rule");
 }
 
 constexpr NamedAuthority kSelectAuthorities[] = {

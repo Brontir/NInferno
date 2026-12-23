@@ -367,7 +367,7 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return false;
     if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
-    return tokens >= kRingMinTokens && tokens <= kRingDirectColumns &&
+    return tokens >= kRingMinTokens && tokens <= kRingContestedTokens &&
            ring_schedule_runs(schedule, p.qtype, tokens);
 }
 

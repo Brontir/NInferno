@@ -211,7 +211,7 @@ def lab_timing():
 
 def finite_launch():
     rows = [dict(PRICED, pci_id=0x2782, epilogue="store", tokens=24),
-            dict(pci_id=0x2782, format="q6k", n=248320, k=1024, tokens=8, policy="a16"),
+            dict(pci_id=0x2782, format="q6k", n=248320, k=1024, tokens=4, policy="a16"),
             dict(pci_id=0x2782, format="q4k", n=512, k=1024, tokens=1),
             dict(cc=990, sms=42, format="q4k", n=4096, k=4096, tokens=4)]
     for mode in ("graph", "stream"):
