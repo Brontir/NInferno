@@ -322,12 +322,12 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // row past kPricedVerifyRows takes: the attention, the recurrent layers, the norms and the sampling
 // of a row. The whole rest is the fit's, of rounds of one stream before the attention of a round's
 // streams became one launch (#1642). The kernels of a row by nsys take 0.2 to 0.3 of it in Gemma 4
-// 12B (five cards) and 0.3 to 0.6 in Qwen3.8 27B, whose recurrent layers are among them. Over the
+// 12B (five cards) and 0.3 to 0.6 in Qwen3.8 27B, whose recurrent layers are among them. Over 420
 // rounds a start times itself (two to eight streams at depths 2 to 5, Gemma on eight cards and Qwen
-// on the RTX 5090, int8 and BF16 activations, 338 of them past 8 rows, 2026-12-23) the price is
-// 6.6 % off with none of it, 7.4 with a fifth, 7.8 with a quarter and 10.7 with half, and the
-// depth it ranks first is slower than the fastest by 0.19, 0.16, 0.16 and 0.39 % on the mean: of
-// the shares that rank best, the one the kernels' times allow.
+// on the RTX 3090, 4090 and 5090, int8 and BF16 activations, 2026-12-23) the price is 7.9 % off
+// with none of it, 8.1 with a fifth, 8.3 with a quarter and 10.0 with half, and the depth it ranks
+// first is slower than the fastest by 0.27, 0.23, 0.23 and 0.34 % on the mean: of the shares that
+// rank best, the one the kernels' times allow.
 inline constexpr double kRowRestShare = 0.2;
 
 // The target's linears of one verify of T rows as the route analyzer prices them on a card (#1526):
