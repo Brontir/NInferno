@@ -3,6 +3,7 @@
 // and the file two starts share. The calls are ranked on a board of the build's architecture; where
 // the fit has none, or is stale, that half is skipped.
 #include "core/device_class.h"
+#include "core/weight_view.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_query.h"
@@ -14,6 +15,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -141,14 +144,14 @@ void check_file(const std::filesystem::path& directory) {
     const Route route{Family::RegisterMma, 0};
 
     next_start(directory, "1.0");
-    keep_duel_result(p, 1, {route, {{route, 10.5}}});
+    keep_duel_result({p, 1}, {route, {{route_name(route), 10.5}}});
     save_duel_results();
     next_start(directory, "2.0");
-    check(!duel_result(p, 1), "another driver's timings do not answer");
-    keep_duel_result(p, 2, {route, {}});
+    check(!duel_result({p, 1}), "another driver's timings do not answer");
+    keep_duel_result({p, 2}, {route, {}});
     save_duel_results();
     next_start(directory, "1.0");
-    check(duel_result(p, 1) && duel_result(p, 1)->times_us.size() == 1 && !duel_result(p, 2),
+    check(duel_result({p, 1}) && duel_result({p, 1})->times_us.size() == 1 && !duel_result({p, 2}),
           "but they stay in the file for their own");
 
 #ifndef _WIN32
@@ -160,7 +163,7 @@ void check_file(const std::filesystem::path& directory) {
         if (child == 0) {
             next_start(directory, "3.0");
             for (int e = 0; e < kEntries; ++e) {
-                keep_duel_result(p, 1 + i * kEntries + e, {route, {}});
+                keep_duel_result({p, 1 + i * kEntries + e}, {route, {}});
                 save_duel_results();
             }
             ::_exit(0);
@@ -174,24 +177,24 @@ void check_file(const std::filesystem::path& directory) {
     }
     next_start(directory, "3.0");
     int found = 0;
-    for (int w = 1; w <= kStarts * kEntries; ++w) found += duel_result(p, w).has_value();
+    for (int w = 1; w <= kStarts * kEntries; ++w) found += duel_result({p, w}).has_value();
     check(saved && found == kStarts * kEntries, "starts at once lose none of each other's winners");
 #endif
 
     std::ofstream(directory / "route_duel.json") << "{ not a duel's file";
     next_start(directory, "1.0");
-    check(!duel_result(p, 1), "a broken file holds no winner");
-    keep_duel_result(p, 1, {route, {}});
+    check(!duel_result({p, 1}), "a broken file holds no winner");
+    keep_duel_result({p, 1}, {route, {}});
     save_duel_results();
     next_start(directory, "1.0");
-    check(duel_result(p, 1).has_value(), "and the next start writes a whole one");
+    check(duel_result({p, 1}).has_value(), "and the next start writes a whole one");
 
     // Where the file cannot be written the winners serve the process that timed them.
     next_start(directory / "route_duel.json", "1.0"); // a file in the directory's place
-    keep_duel_result(p, 1, {route, {}});
-    check(!why_not_saved().empty() && duel_result(p, 1), "a file that cannot be written says so");
+    keep_duel_result({p, 1}, {route, {}});
+    check(!why_not_saved().empty() && duel_result({p, 1}), "a file that cannot be written says so");
     set_route_duel(TuneMode::Off, {}, "");
-    check(!duel_result(p, 1), "nothing answers while the duel is off");
+    check(!duel_result({p, 1}), "nothing answers while the duel is off");
 }
 
 void check_calls(const std::filesystem::path& directory) {
@@ -216,12 +219,13 @@ void check_calls(const std::filesystem::path& directory) {
     check(menu.front() == without.route, "a menu starts with the route the call takes");
     const Route winner = menu.back();
 
-    keep_duel_result(p, 4, {winner, {}});
+    keep_duel_result({p, 4}, {winner, {}});
     check(route(4).route == without.route, "no winner answers while the duel is off");
     set_route_duel(TuneMode::On, directory, "1.0");
     check(route(4).route == without.route && route_duel_source(model) == "none",
           "no file, no winner");
-    keep_duel_result(p, 4, {winner, {{winner, 10.5}, {without.route, 11.5}}});
+    keep_duel_result({p, 4},
+                     {winner, {{route_name(winner), 10.5}, {route_name(without.route), 11.5}}});
     const auto won = route(4);
     check(won.route == winner && won.evidence.source == "duel" &&
               won.evidence.kind == Evidence::Kind::Measured,
@@ -231,23 +235,23 @@ void check_calls(const std::filesystem::path& directory) {
     save_duel_results();
 
     next_start(directory, "1.0");
-    const auto read = duel_result(p, 4);
+    const auto read = duel_result({p, 4});
     check(route(4).route == winner && route_duel_source(model) == source && read &&
               read->times_us.size() == 2,
           "a second start reads the same winner");
     Problem foreign = p;
     foreign.n       = 1024;
-    keep_duel_result(foreign, 4, {winner, {}});
+    keep_duel_result({foreign, 4}, {winner, {}});
     check(route_duel_source(model) == source, "another model's winners are not this one's source");
     set_route_duel(TuneMode::Retune, directory, "1.0");
-    check(!duel_result(p, 4), "retune reads no winner");
+    check(!duel_result({p, 4}), "retune reads no winner");
 
     // Past 8 tokens a winner answers for its whole tile, but only where the width's own menu has
     // it.
     set_route_duel(TuneMode::On, directory, "3.0");
     const auto edge = duel_menu_query(board, p, 16, 1, false, 0).routes;
     if (!edge.empty()) {
-        keep_duel_result(p, 16, {edge.back(), {}});
+        keep_duel_result({p, 16}, {edge.back(), {}});
         for (int t = 9; t <= 16; ++t) {
             const auto own  = duel_menu_query(board, p, t, 1, false, 0).routes;
             const bool held = std::ranges::find(own, edge.back()) != own.end();
@@ -272,6 +276,46 @@ void check_calls(const std::filesystem::path& directory) {
           "a board the fit is not carried to duels the walk's route against the ranking's first");
 }
 
+// A call an op has a kernel of its own for: the routes have to beat that kernel, and only a route
+// that did takes the call from it.
+void check_own(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2048, 4096, Epilogue::Store};
+    const auto menu = duel_menu_query(board, p, 4, 1, false, 0).routes;
+    if (menu.size() < 2) return; // no ranked menu on this build (check_calls says so)
+    // The weight's description; nothing reads its bytes.
+    const std::uint64_t shape[2] = {2048, 4096};
+    WeightParent parent;
+    parent.data     = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
+    parent.geometry = weight_geometry(p.qtype, default_weight_layout(p.qtype), shape);
+    WeightView view;
+    view.shape          = {shape[0], shape[1]};
+    view.parts          = {WeightRegion{&parent, 0, shape[0] * shape[1]}};
+    const Weight weight = native_weight(view, 0.0F);
+    const auto taken    = [&] { return dueled_over_own(resolve_ask(4, false), p, weight); };
+    const auto winner   = [&] { return dueled_route(resolve_ask(4, false), p, weight); };
+
+    next_start(directory, "1.0");
+    keep_duel_result({p, 4}, {menu.back(), {}});
+    check(!taken() && winner() == menu.back(),
+          "a duel its shape's own kernel had no part in moves no call off it");
+    keep_duel_result({p, 4, true}, {std::nullopt, {{std::string(kOwnKernel), 7.5}}});
+    check(!taken(), "a kernel no route beat keeps its call");
+    save_duel_results();
+    next_start(directory, "1.0");
+    const auto read = duel_result({p, 4, true});
+    check(read && !read->route && read->times_us.size() == 1 && !taken() && duel_result({p, 4}),
+          "the file tells the two duels of a shape apart");
+
+    next_start(directory, "2.0");
+    keep_duel_result({p, 4, true}, {menu.back(), {}});
+    check(taken() && winner() == menu.back(), "a route that beat it takes the call, and serves it");
+    set_route_duel(TuneMode::Off, {}, "");
+    check(!taken(), "nothing takes it while the duel is off");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -282,6 +326,8 @@ int main(int argc, char** argv) {
     check_order();
     check_width();
     check_calls(directory);
+    std::filesystem::remove_all(directory);
+    check_own(directory);
     std::filesystem::remove_all(directory);
     check_file(directory);
     std::filesystem::remove_all(directory);

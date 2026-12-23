@@ -159,7 +159,7 @@ int main() {
     set_route_duel(TuneMode::On, directory.path(), "1.0");
     const auto without = selected();
     const auto kept    = [&] {
-        return !duel_result(problem, kTokens) && selected().route == without.route;
+        return !duel_result({problem, kTokens}) && selected().route == without.route;
     };
 
     auto report = hold_duels(calls, {.seconds = 0, .bytes = enough.bytes}, stream);
@@ -180,9 +180,9 @@ int main() {
     check(report.held == 1 && report.failed == 0 && !report.busy &&
               report.known + report.left + report.no_room == 0,
           "the call is dueled");
-    const auto result = duel_result(problem, kTokens);
+    const auto result = duel_result({problem, kTokens});
     const auto menu   = duel_menu_query(device, problem, kTokens, 1, false, 0).routes;
-    check(result && std::ranges::find(menu, result->route) != menu.end() &&
+    check(result && std::ranges::find(menu, *result->route) != menu.end() &&
               menu[0] == without.route,
           "a route of the menu wins, the call's own route first in it");
     check(result &&
@@ -202,7 +202,7 @@ int main() {
     check(kept(), "another driver's winners are none of this one's");
     set_route_duel(TuneMode::On, directory.path() / "route_duel.json", "2.0"); // no directory
     report               = hold_duels(calls, enough, stream);
-    const auto unwritten = duel_result(problem, kTokens);
+    const auto unwritten = duel_result({problem, kTokens});
     check(report.held == 1 && !report.unwritten.empty() && unwritten &&
               selected().route == unwritten->route,
           "where the file cannot be written the winner serves this start");

@@ -1,0 +1,119 @@
+#include "ops/generic/registered_claim.h"
+
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_select_internal.h"
+#include "ops/generic/relative_score.h"
+#include "ops/generic/route_duel.h"
+#include "ops/generic/route_duel_run.h"
+#include "ops/generic/route_table.h"
+#include "ops/route_pins.h"
+
+#include <algorithm>
+
+namespace ninferno::ops::detail::generic {
+namespace {
+
+// What takes a decode or verify call: Owned where nothing does, or where a pin of the decode
+// widths keeps the call on the shape's kernel (owned_decode_r8).
+RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::int32_t tokens) {
+    if (tokens <= kDecodePinMaxTokens && route_pins().decode != DecodeRoute::Auto) {
+        return RegisteredClaim::Owned;
+    }
+    if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
+    if (ring_verify_rule(weight, problem.policy, tokens)) return RegisteredClaim::RingVerify;
+    return dueled_over_own(resolve_ask(tokens, false), problem, weight) ? RegisteredClaim::Duel
+                                                                        : RegisteredClaim::Owned;
+}
+
+} // namespace
+
+const char* registered_claim_name(RegisteredClaim claim) {
+    switch (claim) {
+    case RegisteredClaim::Owned:
+        return "owned";
+    case RegisteredClaim::Invariant:
+        return "invariant";
+    case RegisteredClaim::Unregistered:
+        return "unregistered";
+    case RegisteredClaim::OwnedDecodeR8:
+        return "owned_decode_r8";
+    case RegisteredClaim::PrefillA8:
+        return "prefill_a8";
+    case RegisteredClaim::OwnedPrefillW4a8:
+        return "owned_prefill_w4a8";
+    case RegisteredClaim::VoltaTiled:
+        return "volta_tiled";
+    case RegisteredClaim::Bf16Emulated:
+        return "bf16_emulated";
+    case RegisteredClaim::RingVerify:
+        return "ring_verify";
+    case RegisteredClaim::Duel:
+        return "duel";
+    case RegisteredClaim::RouteTable:
+        return "route_table";
+    }
+    return "unknown";
+}
+
+bool owned_bf16_emulated(QType qtype) {
+    const auto features = current_features();
+    return qtype == QType::Q8_G32_FP16 && features.mma_tensor && !features.mma_bf16_native;
+}
+
+RegisteredDecision registered_decision(const Weight& weight, LinearPolicy policy,
+                                       std::int32_t tokens, Epilogue epilogue, bool registered) {
+    const LinearPolicy a8_policy = prefill_a8_policy(weight.qtype, policy);
+    const bool prefill_a8        = q8_prefill_a8(weight, a8_policy, tokens);
+    RegisteredDecision d{.policy = prefill_a8 ? a8_policy : policy};
+    const bool swiglu = epilogue == Epilogue::SwiGlu;
+    const Problem problem{weight.qtype, d.policy, swiglu ? weight.n / 2 : weight.n, weight.k,
+                          epilogue};
+    if (!registered) {
+        d.claim =
+            invariant_routes_active() ? RegisteredClaim::Invariant : RegisteredClaim::Unregistered;
+        return d;
+    }
+    if (!swiglu && owned_decode_r8(weight, d.policy, tokens)) {
+        d.claim = RegisteredClaim::OwnedDecodeR8;
+    } else if (prefill_a8) {
+        d.claim = RegisteredClaim::PrefillA8;
+    } else if (owned_prefill_w4a8(weight, d.policy, tokens)) {
+        d.claim = RegisteredClaim::OwnedPrefillW4a8;
+    } else if (volta_generic_owns(weight, d.policy, tokens)) {
+        d.claim = RegisteredClaim::VoltaTiled;
+    } else if (!prefill_routes_active() && !invariant_routes_active() && supports(weight)) {
+        d.claim = verify_claim(problem, weight, tokens);
+    }
+    if (d.claim == RegisteredClaim::Owned && table_claims(problem, tokens, prefill_routes_active()))
+        d.claim = RegisteredClaim::RouteTable;
+    return d;
+}
+
+void run_own(const Call& call, LinearPolicy policy, const OwnLaunch& own, cudaStream_t stream) {
+    record_own_call(call, policy, own, stream);
+    own(call, stream);
+}
+
+void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* workspace,
+                    const OwnLaunch& own, cudaStream_t stream) {
+    const auto d = registered_decision(*call.weight, policy, call.x->ne[1], call.epilogue,
+                                       !invariant_routes_active());
+    if (d.claim == RegisteredClaim::Owned) {
+        run_own(call, policy, own, stream);
+    } else {
+        run(call, d.policy, workspace, stream);
+    }
+}
+
+std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
+                                       std::int32_t max_tokens) {
+    if (!allows_a8(problem.policy)) return 0; // the A16 routes of these widths take none
+    const int dueled =
+        route_policy() == RoutePolicy::Relative ? relative_fit_tokens(problem.qtype) : 0;
+    const std::int32_t widest = std::max<std::int32_t>(kR8DecodeTokens, dueled);
+    return min_tokens > widest ? 0
+                               : workspace_capacity_bytes(problem, nullptr, min_tokens,
+                                                          std::min(max_tokens, widest));
+}
+
+} // namespace ninferno::ops::detail::generic

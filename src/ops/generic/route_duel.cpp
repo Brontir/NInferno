@@ -57,6 +57,10 @@ constexpr double kGain     = 0.037;
 constexpr double kGainRate = 0.8;
 constexpr double kLagGain  = 0.04;
 constexpr double kMostGain = 0.5;
+// And this much where the shape's own kernel holds the call: of the time of the Q8_G32 calls of two
+// models' rounds the best routes saved 0 to 3 % at one stream and 5 to 25 % at eight (RTX 3090,
+// 4090 and 5090).
+constexpr double kOwnGain = 0.05;
 // Calls whose duels would save less than this share of the rounds together keep their routes.
 constexpr double kWorth = 0.0025;
 
@@ -87,8 +91,8 @@ std::string call_name(const Store& s, const Problem& p) {
            "|t";
 }
 
-std::string entry_name(const Store& s, const Problem& p, std::int32_t width) {
-    return call_name(s, p) + std::to_string(width);
+std::string entry_name(const Store& s, const DuelCall& c) {
+    return call_name(s, c.problem) + std::to_string(c.width) + (c.own ? "|own" : "");
 }
 
 // Everything a timing depends on but the call: the board, its driver, the build's kernels.
@@ -99,18 +103,22 @@ std::string board_name(const DeviceClass& d, std::string_view driver) {
            std::string(relative_kernel_digest());
 }
 
+std::string winner_name(const DuelResult& r) {
+    return r.route ? route_name(*r.route) : std::string(kOwnKernel);
+}
+
 Json to_json(const DuelResult& r) {
     Json times = Json::object();
-    for (const auto& [route, us] : r.times_us) times[route_name(route)] = us;
-    return {{"route", route_name(r.route)}, {"us", times}};
+    for (const auto& [name, us] : r.times_us) times[name] = us;
+    return {{"route", winner_name(r)}, {"us", times}};
 }
 
 std::optional<DuelResult> from_json(const Json& entry) {
-    const auto route = parse_route(entry.at("route").get<std::string>());
-    if (!route) return std::nullopt; // one this build does not have
-    DuelResult r{*route, {}};
-    for (const auto& [name, us] : entry.at("us").items()) {
-        if (const auto timed = parse_route(name)) r.times_us.emplace_back(*timed, us.get<double>());
+    const auto name = entry.at("route").get<std::string>();
+    DuelResult r{parse_route(name), {}};
+    if (!r.route && name != kOwnKernel) return std::nullopt; // one this build does not have
+    for (const auto& [timed, us] : entry.at("us").items()) {
+        r.times_us.emplace_back(timed, us.get<double>());
     }
     return r;
 }
@@ -201,7 +209,9 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        const double share = kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        const double share =
+            bids[i].own ? kOwnGain
+                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
         return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };
@@ -244,19 +254,19 @@ void set_route_duel(TuneMode mode, const std::filesystem::path& directory,
     }
 }
 
-std::optional<DuelResult> duel_result(const Problem& problem, std::int32_t width) {
+std::optional<DuelResult> duel_result(const DuelCall& call) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
     if (s.mode == TuneMode::Off) return std::nullopt;
-    const auto it = s.results.find(entry_name(s, problem, width));
+    const auto it = s.results.find(entry_name(s, call));
     return it == s.results.end() ? std::nullopt : std::optional(it->second);
 }
 
-void keep_duel_result(const Problem& problem, std::int32_t width, DuelResult result) {
+void keep_duel_result(const DuelCall& call, DuelResult result) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
     if (s.mode == TuneMode::Off) return;
-    s.results.insert_or_assign(entry_name(s, problem, width), std::move(result));
+    s.results.insert_or_assign(entry_name(s, call), std::move(result));
 }
 
 void save_duel_results() {
@@ -271,28 +281,42 @@ void save_duel_results() {
 std::string route_duel_source(std::span<const SeenProblem> calls) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    std::map<std::string, Route> winners;
+    std::map<std::string, std::string> winners;
     for (const SeenProblem& call : calls) {
         const auto name = call_name(s, call.problem);
         for (auto it = s.results.lower_bound(name);
              it != s.results.end() && it->first.starts_with(name); ++it) {
-            winners.emplace(it->first, it->second.route);
+            winners.emplace(it->first, winner_name(it->second));
         }
     }
     std::string text;
-    for (const auto& [name, route] : winners) text += name + ' ' + route_name(route) + '\n';
+    for (const auto& [name, route] : winners) text += name + ' ' + route + '\n';
     return winners.empty() ? "none"
                            : std::to_string(winners.size()) + " calls sha256:" + sha256_hex(text);
 }
 
-std::optional<Route> dueled_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+namespace {
+
+// The winner of the call's duel, with or without its shape's own kernel in it.
+std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
+                               bool own) {
     if (ask.policy != RoutePolicy::Relative || ask.profile != Profile::Speed) return std::nullopt;
-    const auto width  = duel_width(ask.tokens);
-    const auto result = duel_result(problem, width);
-    if (!result) return std::nullopt;
+    const auto result = duel_result({problem, duel_width(ask.tokens), own});
+    if (!result || !result->route) return std::nullopt;
     const auto menu = duel_menu(ask, problem, weight).routes;
-    return std::ranges::find(menu, result->route) == menu.end() ? std::nullopt
-                                                                : std::optional(result->route);
+    return std::ranges::find(menu, *result->route) == menu.end() ? std::nullopt : result->route;
+}
+
+} // namespace
+
+std::optional<Route> dueled_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+    // A route that beat the shape's own kernel beat the other routes too.
+    const auto route = winner_of(ask, problem, weight, false);
+    return route ? route : winner_of(ask, problem, weight, true);
+}
+
+bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
+    return winner_of(ask, problem, weight, true).has_value();
 }
 
 } // namespace ninferno::ops::detail::generic

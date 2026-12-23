@@ -33,12 +33,16 @@ public:
     [[nodiscard]] std::span<const RecordedCall> calls() const noexcept { return calls_; }
 
 private:
-    friend void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
+    friend void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
+                            cudaStream_t stream);
     std::vector<RecordedCall> calls_;
 };
 
-// The dispatcher's hook (generic::run): nothing on a thread without a recorder.
+// The dispatchers' hooks: nothing on a thread without a recorder. A call of the generic path
+// (generic::run), and one a registered shape's own kernel runs (run_registered).
 void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
+void record_own_call(const Call& call, LinearPolicy policy, const OwnLaunch& own,
+                     cudaStream_t stream);
 
 // What a start's duels may take.
 struct DuelLimits {

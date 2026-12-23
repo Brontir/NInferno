@@ -106,7 +106,7 @@ std::size_t round_race_bytes(const TimedCall& call, int launches) {
 }
 
 RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches)
-    : timer_(timer), call_(c.call), launches_(launches), weights_(c.weights) {
+    : timer_(timer), call_(c.call), own_(c.own), launches_(launches), weights_(c.weights) {
     const std::size_t l2_bytes = device_class().l2_bytes;
     if (const auto bytes = scratch_bytes(c, launches, l2_bytes);
         !timer.scratch_ || bytes > timer.scratch_->capacity()) {
@@ -150,12 +150,6 @@ void RoundRace::fill(int i) {
     }
 }
 
-void RoundRace::launch(Route route, int i) {
-    fill(i);
-    call_.weight = &weights_[static_cast<std::size_t>(i) % weights_.size()];
-    run_route(route, call_, &*workspace_, timer_.stream_);
-}
-
 template <class Launch>
 RoundRace::Row RoundRace::row(Launch&& launch) {
     Row r;
@@ -166,12 +160,26 @@ RoundRace::Row RoundRace::row(Launch&& launch) {
     return r;
 }
 
-bool RoundRace::add(Route route) {
+template <class Launch>
+bool RoundRace::add_kernel(Launch&& launch) {
+    const auto behind = [&](int i) {
+        fill(i);
+        call_.weight = &weights_[static_cast<std::size_t>(i) % weights_.size()];
+        launch();
+    };
     const auto demotions = route_demotion_count();
-    launch(route, 0); // loads the kernels, which a capture must not
+    behind(0); // loads the kernels, which a capture must not
     if (route_demotion_count() != demotions) return false;
-    rows_.push_back(row([&](int i) { launch(route, i); }));
+    rows_.push_back(row(behind));
     return true;
+}
+
+bool RoundRace::add(Route route) {
+    return add_kernel([&] { run_route(route, call_, &*workspace_, timer_.stream_); });
+}
+
+void RoundRace::add_own() {
+    (void)add_kernel([&] { own_(call_, timer_.stream_); });
 }
 
 std::vector<double> RoundRace::time(std::span<const std::size_t> routes) {

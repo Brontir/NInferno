@@ -1447,6 +1447,11 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
          bool* released = nullptr);
 
 // Convenience entry points used by the op wrappers' fallbacks.
+// The call of one weight on a whole x: into `out`, onto the residual, or gated by its first half.
+[[nodiscard]] Call store_call(const Tensor& x, const Weight& w, Tensor& out);
+[[nodiscard]] Call add_call(const Tensor& x, const Weight& w, Tensor& residual);
+[[nodiscard]] Call swiglu_call(const Tensor& x, const Weight& gate_up, Tensor& out);
+
 void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
             WorkspaceArena* workspace, cudaStream_t stream);
 // linear with Call::release_next; returns run()'s `released`.

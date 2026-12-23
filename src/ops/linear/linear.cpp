@@ -129,48 +129,9 @@ bool side_by_side_admits(const Tensor& x, const Weight& weight, LinearPolicy pol
 }
 
 LinearDecision linear_decision(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
-    LinearDecision d;
-    const LinearPolicy a8_policy = generic::prefill_a8_policy(w.qtype, policy);
-    const bool prefill_a8        = generic::q8_prefill_a8(w, a8_policy, tokens);
-    d.policy                     = prefill_a8 ? a8_policy : policy;
-    // A shape the tuned tables do not own takes the generic path (the tables win when they do);
-    // under the invariant route profile every shape the generic path reads does (prefill_routes.h),
-    // and so does an owned shape whose route-table entry claims this call (RouteEntry::claim: the
-    // generic route measured faster than the shape's own kernels at these widths), and, on a GPU
-    // without tensor mma.sync, a call the tiled tensor-core route takes (volta_tiled_route). An
-    // NVFP4 prefill call (T >= 17) whose policy allows A8 but not A4 takes the generic W4A8
-    // (owned_prefill_w4a8): the native NVFP4 shapes compute A16 and A4 only.
-    if (invariant_routes_active()) {
-        d.claim = LinearClaim::Invariant;
-    } else if (!linear_shape_registered(w.qtype, w.n, w.k)) {
-        d.claim = LinearClaim::Unregistered;
-    } else if (generic::owned_decode_r8(w, d.policy, tokens)) {
-        d.claim = LinearClaim::OwnedDecodeR8;
-    } else if (prefill_a8) {
-        d.claim = LinearClaim::PrefillA8;
-    } else if (generic::owned_prefill_w4a8(w, d.policy, tokens)) {
-        d.claim = LinearClaim::OwnedPrefillW4a8;
-    } else if (generic::volta_generic_owns(w, d.policy, tokens)) {
-        d.claim = LinearClaim::VoltaTiled;
-    } else if (generic::table_claims({w.qtype, d.policy, w.n, w.k, generic::Epilogue::Store},
-                                     tokens, prefill_routes_active())) {
-        d.claim = LinearClaim::RouteTable;
-    }
-    return d;
-}
-
-const char* linear_claim_name(LinearClaim claim) {
-    switch (claim) {
-    case LinearClaim::Owned: return "owned";
-    case LinearClaim::Invariant: return "invariant";
-    case LinearClaim::Unregistered: return "unregistered";
-    case LinearClaim::OwnedDecodeR8: return "owned_decode_r8";
-    case LinearClaim::PrefillA8: return "prefill_a8";
-    case LinearClaim::OwnedPrefillW4a8: return "owned_prefill_w4a8";
-    case LinearClaim::VoltaTiled: return "volta_tiled";
-    case LinearClaim::RouteTable: return "route_table";
-    }
-    return "unknown";
+    return generic::registered_decision(w, policy, tokens, generic::Epilogue::Store,
+                                        !invariant_routes_active() &&
+                                            linear_shape_registered(w.qtype, w.n, w.k));
 }
 
 namespace {
@@ -285,7 +246,7 @@ std::vector<LinearCandidate> linear_candidates(const Weight& w, LinearPolicy pol
             owned.id += "." + *launch;
         }
         owned.status = runs_owned ? Status::Selected : Status::Inadmissible;
-        if (!runs_owned) { owned.why = linear_claim_name(decision.claim); }
+        if (!runs_owned) { owned.why = generic::registered_claim_name(decision.claim); }
     }
     out.push_back(std::move(owned));
     LinearCandidate route;
@@ -298,7 +259,7 @@ std::vector<LinearCandidate> linear_candidates(const Weight& w, LinearPolicy pol
         route.id += ":" + generic::route_name(
                               generic::select_route(problem, w, tokens, prefill_routes_active()));
         route.status = runs_generic ? Status::Selected : Status::Inadmissible;
-        route.why    = runs_generic ? linear_claim_name(decision.claim) : "owned";
+        route.why    = runs_generic ? generic::registered_claim_name(decision.claim) : "owned";
     }
     out.push_back(std::move(route));
     if (!generic_reads) return out;
@@ -317,8 +278,9 @@ std::vector<LinearCandidate> linear_candidates(const Weight& w, LinearPolicy pol
     out[1].seconds = selected_seconds;
     const auto us  = [](double s) { return std::to_string(static_cast<long long>(s * 1e6 + 0.5)); };
     const std::string chose =
-        runs_generic ? std::string("select_route (") + linear_claim_name(decision.claim) + ")"
-                     : std::string("the shape's own kernels");
+        runs_generic
+            ? std::string("select_route (") + generic::registered_claim_name(decision.claim) + ")"
+            : std::string("the shape's own kernels");
     for (const auto& a : alternatives) {
         if (a.family == selected.family) continue;
         LinearCandidate c;
@@ -452,7 +414,12 @@ bool dispatch_linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy
         detail::q6_dispatch(x, w, out, policy, stream);
         return false;
     case QType::Q8_G32_FP16:
-        detail::q8_dispatch(x, w, out, policy, stream);
+        detail::generic::run_own(
+            detail::generic::store_call(x, w, out), policy,
+            [policy](const detail::generic::Call& c, cudaStream_t s) {
+                detail::q8_dispatch(*c.x, *c.weight, *c.out[0], policy, s);
+            },
+            stream);
         return false;
     case QType::BF16:
         detail::bf16_dispatch(x, w, out, policy, stream);
@@ -659,15 +626,10 @@ std::size_t linear_workspace_capacity_bytes(QType qtype, std::int32_t output_row
                                                      min_tokens, max_tokens),
                  detail::generic::volta_prefill_workspace_bytes(qtype, output_rows, input_rows,
                                                                 max_tokens, false));
-    // A decode call of an owned shape may take the generic R8 (owned_decode_r8).
-    if (!allows_a8(policy) ||
-        min_tokens > detail::generic::kR8DecodeTokens) {
-        return own;
-    }
     return std::max(own,
-                    detail::generic::workspace_capacity_bytes(
+                    detail::generic::registered_workspace_bytes(
                         {qtype, policy, output_rows, input_rows, detail::generic::Epilogue::Store},
-                        nullptr, min_tokens, detail::generic::kR8DecodeTokens));
+                        min_tokens, max_tokens));
 }
 
 void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,

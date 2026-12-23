@@ -26,15 +26,16 @@ constexpr int kTelling = 16;
 
 thread_local DenseCallRecorder* recorder = nullptr;
 
-using CallKey = std::tuple<int, int, int, std::int32_t, std::int32_t, std::int32_t>;
+using CallKey = std::tuple<int, int, int, std::int32_t, std::int32_t, std::int32_t, bool>;
 
-CallKey key_of(const Problem& p, std::int32_t tokens) {
+CallKey key_of(const Problem& p, std::int32_t tokens, bool own) {
     return {static_cast<int>(p.qtype),
             static_cast<int>(p.policy),
             static_cast<int>(p.epilogue),
             p.n,
             p.k,
-            tokens};
+            tokens,
+            own};
 }
 
 // The recorded calls one duel answers for: a problem at the widths of one tile.
@@ -45,6 +46,16 @@ struct Group {
     std::int32_t width       = 0;
     int lanes                = 0; // the fewest of its rounds: one sequence's hold no route back
     DuelMenu menu;
+
+    [[nodiscard]] bool own() const { return call->own != nullptr; }
+
+    [[nodiscard]] DuelCall key() const { return {call->problem, width, own()}; }
+
+    // Whether `result` moves the call off the kernel it takes without a duel.
+    [[nodiscard]] bool moved_by(const DuelResult& result) const {
+        return own() ? result.route.has_value()
+                     : !menu.routes.empty() && result.route != menu.routes[0];
+    }
 };
 
 // How often a round launches the call, as far as a start can know: a round of one sequence and a
@@ -67,7 +78,7 @@ std::vector<Group> groups_of(std::span<const RecordedCall> calls) {
     std::map<CallKey, Group> groups;
     for (const auto& c : calls) {
         const auto width = duel_width(c.tokens);
-        Group& g         = groups[key_of(c.problem, width)];
+        Group& g         = groups[key_of(c.problem, width, c.own != nullptr)];
         const double w   = weighted_launches(c, speculates, full);
         g.width          = width;
         g.lanes          = g.call == nullptr ? c.lanes : std::min(g.lanes, c.lanes);
@@ -105,11 +116,12 @@ DuelBid bid_of(const Group& g, const DeviceClass& device) {
     const double us       = call_us(g.call->problem, device);
     const double evict_us =
         static_cast<double>(device.l2_bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0) + 10;
-    return {.round_us = g.launches * us,
-            .timing_us =
-                static_cast<double>(g.menu.routes.size()) * (launches * (us + evict_us) + kRouteUs),
+    return {.round_us  = g.launches * us,
+            .timing_us = static_cast<double>(g.menu.routes.size() + g.own()) *
+                         (launches * (us + evict_us) + kRouteUs),
             .gap = g.menu.gap,
-            .lag = g.menu.lag};
+            .lag = g.menu.lag,
+            .own = g.own()};
 }
 
 // The group's call as its duel times it.
@@ -130,10 +142,14 @@ struct Rows {
 std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, Rows& rows) {
     const int launches = duel_launches(*g.call);
     RoundRace race(timer, timed_call(g), launches);
-    std::vector<Route> routes;
+    std::vector<std::optional<Route>> routes; // none: the shape's own kernel
+    if (g.own()) {
+        race.add_own();
+        routes.emplace_back();
+    }
     for (const Route route : g.menu.routes) {
         if (race.add(route)) {
-            routes.push_back(route);
+            routes.emplace_back(route);
         } else if (routes.empty()) {
             return std::nullopt;
         }
@@ -147,7 +163,8 @@ std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, Rows& rows) {
     rows.lengthened += duel.lengthened();
     DuelResult result{routes[duel.winner()], {}};
     for (std::size_t r = 0; r < routes.size(); ++r) {
-        result.times_us.emplace_back(routes[r], duel.row_us(r) / launches);
+        result.times_us.emplace_back(routes[r] ? route_name(*routes[r]) : std::string(kOwnKernel),
+                                     duel.row_us(r) / launches);
     }
     return result;
 }
@@ -161,7 +178,8 @@ DenseCallRecorder::DenseCallRecorder() {
 
 DenseCallRecorder::~DenseCallRecorder() { recorder = nullptr; }
 
-void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream) {
+void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
+                 cudaStream_t stream) {
     if (recorder == nullptr || prefill_routes_active()) return;
     auto capture = cudaStreamCaptureStatusNone;
     CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
@@ -170,7 +188,8 @@ void record_dense_call(const Problem& problem, const Call& call, cudaStream_t st
     const int lanes           = std::max(1, round_lanes());
     auto& calls               = recorder->calls_;
     auto it                   = std::ranges::find_if(calls, [&](const RecordedCall& c) {
-        return c.lanes == lanes && key_of(c.problem, c.tokens) == key_of(problem, tokens);
+        return c.lanes == lanes && key_of(c.problem, c.tokens, c.own != nullptr) ==
+                                       key_of(problem, tokens, own != nullptr);
     });
     if (it == calls.end()) {
         RecordedCall c;
@@ -178,6 +197,7 @@ void record_dense_call(const Problem& problem, const Call& call, cudaStream_t st
         c.tokens   = tokens;
         c.lanes    = lanes;
         c.call     = call;
+        c.own      = own;
         c.x_values = call.x->ne[0];
         for (int s = 0; s < call.segments; ++s) c.out_values[s] = call.out[s]->ne[0];
         it = calls.insert(calls.end(), std::move(c));
@@ -186,6 +206,16 @@ void record_dense_call(const Problem& problem, const Call& call, cudaStream_t st
     const bool seen = std::ranges::any_of(
         it->weights, [&](const Weight& w) { return w.qdata == call.weight->qdata; });
     if (!seen && it->weights.size() < kLayers) it->weights.push_back(*call.weight);
+}
+
+void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream) {
+    record_call(problem, call, {}, stream);
+}
+
+void record_own_call(const Call& call, LinearPolicy policy, const OwnLaunch& own,
+                     cudaStream_t stream) {
+    record_call({call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue}, call, own,
+                stream);
 }
 
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
@@ -203,10 +233,10 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         rounds_us += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        if (const auto known = duel_result(g.call->problem, g.width)) {
+        if (const auto known = duel_result(g.key())) {
             ++report.known;
-            report.known_changed += !g.menu.routes.empty() && !(known->route == g.menu.routes[0]);
-        } else if (g.menu.routes.size() > 1) {
+            report.known_changed += g.moved_by(*known);
+        } else if (g.menu.routes.size() > (g.own() ? 0U : 1U)) {
             bids.push_back(bid_of(g, device_class()));
             groups.push_back(std::move(g));
         }
@@ -235,7 +265,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
                 continue;
             }
             ++report.held;
-            report.changed += !(result->route == g.menu.routes[0]);
+            report.changed += g.moved_by(*result);
             results.emplace_back(&g, std::move(*result));
         } catch (const std::exception& error) {
             if (report.failed++ == 0) report.error = error.what();
@@ -244,9 +274,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     }
     report.busy = board_busy(rows.timed, rows.lengthened);
     if (!report.busy && !results.empty()) {
-        for (auto& [g, result] : results) {
-            keep_duel_result(g->call->problem, g->width, std::move(result));
-        }
+        for (auto& [g, result] : results) keep_duel_result(g->key(), std::move(result));
         try {
             save_duel_results();
         } catch (const std::exception& error) { report.unwritten = error.what(); }

@@ -18,6 +18,7 @@
 #include "core/tune_timer.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 
 #include <cuda_runtime.h>
 
@@ -40,6 +41,7 @@ struct TimedCall {
     std::int32_t x_values = 0;
     std::array<std::int32_t, kMaxSegments> out_values{};
     std::vector<Weight> weights; // of one shape, a layer's each; a launch reads them in turn
+    OwnLaunch own;               // the shape's own kernel, where it runs the call
 };
 
 // The launches of a race's row, by the weight each of them reads: enough of them for the timer's
@@ -74,6 +76,7 @@ public:
 
     // Readies a route: false where the call's own layout does not take it and another would run.
     [[nodiscard]] bool add(Route route);
+    void add_own(); // readies TimedCall::own
 
     // Times a row of the filler alone, then one of each of the routes named, by the order they were
     // added in: microseconds a row, the filler's first.
@@ -88,11 +91,13 @@ private:
 
     template <class Launch>
     Row row(Launch&& launch);
+    template <class Launch>
+    bool add_kernel(Launch&& launch);
     void fill(int i);
-    void launch(Route route, int i);
 
     RoundTimer& timer_;
     Call call_;
+    OwnLaunch own_;
     int launches_;
     Tensor x_;
     std::optional<Tensor> hidden_; // what a norm makes the activations of, where one does
