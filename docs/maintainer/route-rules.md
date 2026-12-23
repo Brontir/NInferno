@@ -281,11 +281,13 @@ The count of banks is sixteen a channel:
 What the sources do not say and the law takes: that the sixteen banks are a channel's and not a
 chip's is read from each channel having its own command and address bus; that two chips on one
 channel (the x8 mode: the RTX 3090's 24 chips, the RTX 4060 Ti 16 GB) open the same row together
-and so count as one chip follows from their sharing that bus. The facts of a card carry no memory
-type, so `ring_dram_banks` takes a board of 24 Gbit/s a pin and more for GDDR7. A GDDR7 board
-clocked lower is counted with half its banks; of the boards in `gpu_facts.json` that moves one
-count, if that board is GDDR7: the RTX PRO 4000 Blackwell SFF (18 Gbit/s, 70 SMs) runs two CTAs of
-a light tile for three. A memory type among the facts would end the guess.
+and so count as one chip follows from their sharing that bus. The width of a channel is the
+memory's, which a board's row names (`memory_type` in `gpu_facts.json`, `dram_channel_bits`): a
+pin rate does not tell it, two GDDR7 boards are clocked at 18 Gbit/s, and one of them, the RTX PRO
+4000 Blackwell SFF Edition (70 SMs), would run two CTAs of a light tile for three by its rate
+(`ninferno_generic_routes_host_test` holds every board of the table to its count). Of GDDR5 and
+HBM nothing was read: they keep the 16 bits a channel they had, which bound no board of the table.
+A board off the table has no memory named and is taken for GDDR7 from 24 Gbit/s a pin.
 
 ### The measurement
 

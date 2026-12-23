@@ -27,6 +27,30 @@ std::string_view to_string(FactSource source) noexcept {
     return "none";
 }
 
+std::string_view to_string(MemoryType type) noexcept {
+    switch (type) {
+    case MemoryType::Gddr5:
+        return "GDDR5";
+    case MemoryType::Gddr6:
+        return "GDDR6";
+    case MemoryType::Gddr6x:
+        return "GDDR6X";
+    case MemoryType::Gddr7:
+        return "GDDR7";
+    case MemoryType::Hbm2:
+        return "HBM2";
+    case MemoryType::Hbm2e:
+        return "HBM2e";
+    case MemoryType::Hbm3:
+        return "HBM3";
+    case MemoryType::Hbm3e:
+        return "HBM3e";
+    case MemoryType::Unknown:
+        break;
+    }
+    return "unknown";
+}
+
 std::string_view to_string(Segment segment) noexcept {
     switch (segment) {
     case Segment::GeForce:
@@ -83,6 +107,16 @@ std::uint32_t pci_id_of(const std::string& s) {
     return static_cast<std::uint32_t>(v);
 }
 
+// A row's memory_type, spelled as to_string spells it.
+MemoryType memory_type_of(const std::string& s) {
+    for (const MemoryType t :
+         {MemoryType::Gddr5, MemoryType::Gddr6, MemoryType::Gddr6x, MemoryType::Gddr7,
+          MemoryType::Hbm2, MemoryType::Hbm2e, MemoryType::Hbm3, MemoryType::Hbm3e}) {
+        if (s == to_string(t)) return t;
+    }
+    throw std::runtime_error("memory_type \"" + s + "\" is not a memory the table knows");
+}
+
 GpuFactsRow parse_row(const Json& j) {
     GpuFactsRow r;
     r.pci_device_id = pci_id_of(j.at("id").get<std::string>());
@@ -98,6 +132,7 @@ GpuFactsRow parse_row(const Json& j) {
     r.boost_min_mhz = j.value("boost_min_mhz", 0);
     r.bus_bits      = j.at("bus_bits").get<int>();
     r.gbps          = j.at("gbps").get<double>();
+    r.memory_type   = memory_type_of(j.at("memory_type").get<std::string>());
     r.tdp_w         = j.at("tdp_w").get<int>();
     r.vram_gib      = j.at("vram_gib").get<double>();
     r.pcie_gen      = j.at("pcie").get<int>();
@@ -295,6 +330,7 @@ MachineFacts machine_facts(const DriverReport& driver, std::span<const GpuFactsR
         f.reference_clock_khz = row->boost_mhz * 1000;
         f.memory_bus_bits     = row->bus_bits;
         f.memory_clock_khz    = memory_clock_khz_of(row->gbps);
+        f.memory_type         = row->memory_type;
         f.tdp_w               = row->tdp_w;
         f.vram_gib            = row->vram_gib;
         f.pcie_gen            = row->pcie_gen;

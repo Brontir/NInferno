@@ -1483,7 +1483,11 @@ std::optional<Card> card_of(const GpuFactsRow& row) {
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
     auto card = card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
                           row.chip);
-    if (card) card->banks = detail::generic::ring_dram_banks(row.bus_bits, row.gbps);
+    if (card) {
+        card->banks = detail::generic::ring_dram_banks(
+            row.bus_bits,
+            dram_channel_bits(row.memory_type, static_cast<int>(std::lround(row.gbps * 5e5))));
+    }
     return card;
 }
 

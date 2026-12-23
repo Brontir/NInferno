@@ -307,6 +307,13 @@ DecisionSection facts_of(const DeviceClass& d, const DeviceFeatures& build, int 
     out["machine.reference_clock_khz"] = number(m.reference_clock_khz);
     out["machine.memory_clock_khz"]    = number(m.memory_clock_khz);
     out["machine.memory_bus_bits"]     = number(m.memory_bus_bits);
+    // The row's memory where its channels are not the width the memory clock alone says (a GDDR7
+    // board clocked below 24 Gbit/s; the ring tile's CTAs an SM read the width); absent
+    // otherwise, so every other device's fingerprint is unchanged.
+    if (dram_channel_bits(m.memory_type, m.memory_clock_khz) !=
+        dram_channel_bits(MemoryType::Unknown, m.memory_clock_khz)) {
+        out["machine.memory_type"] = std::string(to_string(m.memory_type));
+    }
     out["machine.share"]               = bits(m.share);
     // A MIG slice's memory share where it is not its SM share (#906); absent otherwise, so every
     // other device's fingerprint is unchanged.
