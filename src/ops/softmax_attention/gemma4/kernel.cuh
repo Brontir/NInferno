@@ -1227,39 +1227,74 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     } // per unit
 }
 
-inline constexpr int kGemma4CombineWarps = 8;
-// Splits one combine warp loads in a single round trip (6 registers each). Warps x Batch = 192
-// covers the split counts the decode plan makes for the Gemma 4 layers on RTX 50 and RTX PRO 6000
-// cards (at most one D=512 CTA per SM, so at most the SM count); more take extra round trips.
-inline constexpr int kGemma4CombineBatch = 24;
+// The partials of one output row fold in eight chains: chain c takes splits c, c + 8, ... in
+// ascending order, then the chains add up in ascending order.
+inline constexpr int kGemma4CombineChains = 8;
+
+// A form of the combine: the warps of a CTA, which share the chains, and the splits each of them
+// loads in one round trip, four registers a split. A call takes the smallest form that holds its
+// splits (gemma4_combine_form). Eight warps of 24 on every call took 248 registers, one CTA an SM:
+// the 192 CTAs of a D = 256 layer at six tokens ran in two waves on the RTX 5090's 170 SMs, in
+// three on the RTX 5070 Ti's 70, and twice as long beside another kernel.
+//
+// At 96 to 104 registers an SM holds four or five CTAs of four warps, and four beside a kernel that
+// has a warp of up to 96 registers in each quarter of the SM. Fewer registers would shut the grid
+// out there. An SM that runs another kernel takes a CTA only if the shared memory of as many CTAs
+// as the registers allow on an SM, each with the 1 KB the device keeps of it, fits the SM's present
+// split between shared memory and L1: 32 KB beside a kernel that uses none. Five CTAs of these fit,
+// six (warps of nine splits in 80 registers) do not: 192 CTAs beside such a kernel on 5/8 of an RTX
+// 5070 Ti's SMs took 3.80 us, all of them on the other 27 SMs, against 2.52; alone both 2.50.
+//
+// The last form covers the counts the decode plan makes on RTX 50 and RTX PRO 6000 cards (at most
+// one D = 512 CTA per SM, so at most the SM count); more splits take extra round trips.
+struct Gemma4CombineForm {
+    int warps     = 0;
+    int batch     = 0;
+    int registers = 0; // at most
+
+    [[nodiscard]] constexpr int splits() const { return warps * batch; }
+};
+
+inline constexpr Gemma4CombineForm kGemma4CombineForms[] = {
+    {4, 12, 104}, {4, 16, 104}, {8, 16, 104}, {8, 24, 128}};
+inline constexpr int kGemma4CombineFormCount = 4;
+inline constexpr int kGemma4CombineMostSplits =
+    kGemma4CombineForms[kGemma4CombineFormCount - 1].splits();
+
+[[nodiscard]] constexpr int gemma4_combine_form(int splits) {
+    int form = 0;
+    while (form + 1 < kGemma4CombineFormCount && kGemma4CombineForms[form].splits() < splits) {
+        ++form;
+    }
+    return form;
+}
 
 // Merge the live splits of one (token, query head) row over a 128-wide feature chunk. Grid is
 // (D / 128, Hq, T * B): the head, the token and the batch row come from the grid, and the head
 // counts enter only as the stride between splits, so no head count is divided at run time.
 //
 // The kernel is latency-bound (a few dozen CTAs of a few KiB each), so its time is the number of
-// dependent memory round trips. Warp w owns splits w, w + 8, ...; its first Batch of them are
+// dependent memory round trips. Warp w owns splits w, w + Warps, ...; its first Batch of them are
 // loaded in one round trip, before the running maximum is known, and the call's maximum is taken
-// from those same values instead of a separate pass over partial_m. The partials are then folded
-// in ascending split order per warp and the warps in ascending order: the same arithmetic in the
-// same order as a split-at-a-time loop, so the output is independent of the batch size.
-template <class Geo, int Bc>
-__launch_bounds__(kGemma4CombineWarps * 32) __global__
-    void gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
+// from those same values instead of a separate pass over partial_m. A split's maximum and key sum
+// are one value for the whole warp: lane i loads those of the warp's split i, and leaves its weight
+// to the others. The arithmetic is the chains' (kGemma4CombineChains), whatever the form.
+template <class Geo, int Bc, int Warps, int Batch, int Registers>
+__global__ __maxnreg__(Registers) void
+gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
-    // Launched as the attention grid's dependent (where the device has PDL): the partials are
-    // its output.
-    pdl::wait_for_dependencies();
-    constexpr int D     = Geo::D;
-    constexpr int Warps = kGemma4CombineWarps;
-    constexpr int Batch = kGemma4CombineBatch;
-    const float NegInf  = -CUDART_INF_F;
+    constexpr int D       = Geo::D;
+    constexpr int Chains  = kGemma4CombineChains / Warps; // a warp's
+    const float NegInf    = -CUDART_INF_F;
+    static_assert(Chains * Warps == kGemma4CombineChains && Batch <= 32);
 
     __shared__ float max_s[Warps];
-    __shared__ float4 acc_s[Warps][32];
-    __shared__ float l_s[Warps];
+    __shared__ float4 weight_s[Warps][8]; // [i / 4]: of the warp's split i
+    __shared__ float4 keys_s[Warps][8];   // the sum of its keys
+    __shared__ float4 acc_s[kGemma4CombineChains][32];
+    __shared__ float l_s[kGemma4CombineChains];
 
     const int tid        = static_cast<int>(threadIdx.x);
     const int warp       = tid >> 5;
@@ -1277,84 +1312,115 @@ __launch_bounds__(kGemma4CombineWarps * 32) __global__
     const int feature    = static_cast<int>(blockIdx.x) * 128 + lane * 4;
     const bool in_head   = feature < D; // a 64-wide head leaves half the lanes idle
 
-    // Partial row of split s: (s * Hkv + kv_head) * rows_total + row.
+    // Partial row of the batch row's split s: (s * Hkv + kv_head) * rows_total + row, from the
+    // call's first partial: the addresses then need this one index and the arguments, no pointer of
+    // the batch row's in registers beside the loads.
     const std::int64_t split_stride = static_cast<std::int64_t>(args.kv_heads) * rows_total;
-    const std::int64_t first_row    = static_cast<std::int64_t>(kv_head) * rows_total + row;
+    const std::int64_t first_row    = batch_row * (args.splits * split_stride) +
+                                   static_cast<std::int64_t>(kv_head) * rows_total + row;
 
     int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
     gemma4_union_range(row_.positions, tokens, args.window, lo, hi);
     gemma4_split_range(lo, hi, args.splits, Bc, 0, begin, end, active);
+    // Launched as the attention grid's dependent (where the device has PDL): the partials are its
+    // output. What stands above is the call's own input, which that grid has read itself.
+    pdl::wait_for_dependencies();
 
     // This warp's first Batch splits: every load in flight together.
-    float m_b[Batch];
-    float l_b[Batch];
+    const std::int64_t warp_row = first_row + warp * split_stride; // of split i: + i * warp_step
+    const std::int64_t warp_step = Warps * split_stride;
+    const auto live              = [&](int i) { return warp + i * Warps < active; };
+    // Whether the warp is done before its split i. A test keeps the loads on its two sides from
+    // leaving together, so it comes every fourth split, and first at twelve, past most calls of the
+    // smaller forms; the last form tests from the fourth on, or ptxas spills at its register cap.
+    constexpr int kFirstTest = Batch > 16 ? 4 : 12;
+    const auto leaves        = [&](int i) { return i >= kFirstTest && i % 4 == 0 && !live(i); };
+    const auto load_features = [&](int i) {
+        return *reinterpret_cast<const float4*>(args.partial_acc + (warp_row + i * warp_step) * D +
+                                                feature);
+    };
+    float m_own = NegInf;
+    float l_own = 0.0f;
+    if (live(lane)) {
+        m_own = args.partial_m[warp_row + lane * warp_step];
+        l_own = args.partial_l[warp_row + lane * warp_step];
+    }
     float4 x_b[Batch];
 #pragma unroll
     for (int i = 0; i < Batch; ++i) {
-        const int split = warp + i * Warps;
-        if (split >= active) { break; }
-        const std::int64_t index = first_row + split * split_stride;
-        m_b[i]                   = row_.partial_m[index];
-        l_b[i]                   = row_.partial_l[index];
-        x_b[i] = in_head ? *reinterpret_cast<const float4*>(row_.partial_acc + index * D + feature)
-                         : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (leaves(i)) { break; }
+        if (live(i) && in_head) { x_b[i] = load_features(i); }
     }
 
-    float m_max = NegInf;
-#pragma unroll
-    for (int i = 0; i < Batch; ++i) {
-        if (warp + i * Warps >= active) { break; }
-        m_max = fmaxf(m_max, m_b[i]);
-    }
-    // Splits past the batch, if any: the block's threads stride over them.
-    if (active > Warps * Batch) {
-        for (int split = Warps * Batch + tid; split < active; split += Warps * 32) {
-            m_max = fmaxf(m_max, row_.partial_m[first_row + split * split_stride]);
+    float m_max = m_own;
+    if constexpr (Warps * Batch == kGemma4CombineMostSplits) {
+#pragma unroll 1
+        for (int i = 32 + lane; live(i); i += 32) { // splits past the lanes' own, if any
+            m_max = fmaxf(m_max, args.partial_m[warp_row + i * warp_step]);
         }
-        m_max = warp_max(m_max);
     }
+    m_max = warp_max(m_max);
     if (lane == 0) { max_s[warp] = m_max; }
     __syncthreads();
 #pragma unroll
     for (int w = 0; w < Warps; ++w) { m_max = fmaxf(m_max, max_s[w]); }
 
-    float4 acc  = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float l_sum = 0.0f;
-    const auto fold = [&](float m, float l, const float4& x) {
-        const float w = m == NegInf ? 0.0f : exp2_approx(m - m_max);
-        l_sum         = __fmaf_rn(w, l, l_sum);
-        acc.x         = __fmaf_rn(w, x.x, acc.x);
-        acc.y         = __fmaf_rn(w, x.y, acc.y);
-        acc.z         = __fmaf_rn(w, x.z, acc.z);
-        acc.w         = __fmaf_rn(w, x.w, acc.w);
+    const auto weight = [&](float m) { return m == NegInf ? 0.0f : exp2_approx(m - m_max); };
+    float4 acc[Chains];
+    float l_sum[Chains];
+#pragma unroll
+    for (int c = 0; c < Chains; ++c) {
+        acc[c]   = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        l_sum[c] = 0.0f;
+    }
+    const auto fold = [&](int c, float w, float l, const float4 x) {
+        l_sum[c] = __fmaf_rn(w, l, l_sum[c]);
+        acc[c].x = __fmaf_rn(w, x.x, acc[c].x);
+        acc[c].y = __fmaf_rn(w, x.y, acc[c].y);
+        acc[c].z = __fmaf_rn(w, x.z, acc[c].z);
+        acc[c].w = __fmaf_rn(w, x.w, acc[c].w);
     };
+    reinterpret_cast<float*>(weight_s[warp])[lane] = weight(m_own);
+    reinterpret_cast<float*>(keys_s[warp])[lane]   = l_own;
+    __syncwarp();
+    const auto part = [](const float4 v, int i) {
+        return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w;
+    };
+    float4 w4, l4;
 #pragma unroll
     for (int i = 0; i < Batch; ++i) {
-        if (warp + i * Warps >= active) { break; }
-        fold(m_b[i], l_b[i], x_b[i]);
+        if (leaves(i)) { break; }
+        if (i % 4 == 0) {
+            w4 = weight_s[warp][i / 4];
+            l4 = keys_s[warp][i / 4];
+        }
+        if (live(i)) { fold(i % Chains, part(w4, i % 4), part(l4, i % 4), x_b[i]); }
     }
-#pragma unroll 4
-    for (int split = warp + Warps * Batch; split < active; split += Warps) {
-        const std::int64_t index = first_row + split * split_stride;
-        fold(row_.partial_m[index], row_.partial_l[index],
-             in_head ? *reinterpret_cast<const float4*>(row_.partial_acc + index * D + feature)
-                     : make_float4(0.0f, 0.0f, 0.0f, 0.0f));
+    if constexpr (Warps * Batch == kGemma4CombineMostSplits) {
+#pragma unroll 1
+        for (int i = Batch; live(i); ++i) {
+            fold(i % Chains, weight(args.partial_m[warp_row + i * warp_step]),
+                 args.partial_l[warp_row + i * warp_step],
+                 in_head ? load_features(i) : make_float4(0.0f, 0.0f, 0.0f, 0.0f));
+        }
     }
-    acc_s[warp][lane] = acc;
-    if (lane == 0) { l_s[warp] = l_sum; }
+#pragma unroll
+    for (int c = 0; c < Chains; ++c) {
+        acc_s[warp + c * Warps][lane] = acc[c];
+        if (lane == 0) { l_s[warp + c * Warps] = l_sum[c]; }
+    }
     __syncthreads();
     if (warp != 0) { return; }
-    float total_l = 0.0f;
+    float4 sum    = acc_s[0][lane];
+    float total_l = l_s[0];
 #pragma unroll
-    for (int w = 0; w < Warps; ++w) {
-        const float4 x = acc_s[w][lane];
-        if (w != 0) {
-            acc.x += x.x;
-            acc.y += x.y;
-            acc.z += x.z;
-            acc.w += x.w;
-        }
-        total_l += l_s[w];
+    for (int c = 1; c < kGemma4CombineChains; ++c) {
+        const float4 x = acc_s[c][lane];
+        sum.x += x.x;
+        sum.y += x.y;
+        sum.z += x.z;
+        sum.w += x.w;
+        total_l += l_s[c];
     }
     if (args.sinks != nullptr) {
         total_l += exp2_approx(args.sinks[head] * 1.4426950408889634074f - m_max);
@@ -1363,8 +1429,8 @@ __launch_bounds__(kGemma4CombineWarps * 32) __global__
     if (!in_head) { return; }
     __nv_bfloat16* dst =
         row_.out + (static_cast<std::int64_t>(token) * args.q_heads + head) * D + feature;
-    store_vec(dst, make_uint2(pack_bf16x2(acc.x * inv, acc.y * inv),
-                              pack_bf16x2(acc.z * inv, acc.w * inv)));
+    store_vec(dst, make_uint2(pack_bf16x2(sum.x * inv, sum.y * inv),
+                              pack_bf16x2(sum.z * inv, sum.w * inv)));
 }
 
 // Bit-exact row copy into a layer's storage: one thread per 16-byte chunk of K and of V. Column c
