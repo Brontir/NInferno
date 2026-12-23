@@ -346,6 +346,34 @@ struct Q6K : NoTable {
     }
 };
 
+// kvalues_iq4nl of four nibbles held in bytes: a byte permute picks among the eight values of each
+// half of the table, a second the half by the nibble's top bit.
+__device__ __forceinline__ unsigned iq4nl_values(unsigned nibbles) {
+    const unsigned t = nibbles | (nibbles >> 4), c = __byte_perm(t, 0U, 0x4420U);
+    const unsigned pick = c & 0x7777U, half = ((c & 0x8888U) >> 1) | 0x3210U;
+    return __byte_perm(__byte_perm(0xbfad9881U, 0xf6eaddcfU, pick),
+                       __byte_perm(0x26190d01U, 0x71594535U, pick), half);
+}
+
+// The codes of two blocks whose bytes hold a nibble into kvalues_iq4nl a value: the first block is
+// words x and y (its values 0 .. 15 the low nibbles, 16 .. 31 the high ones), the second z and w.
+__device__ __forceinline__ void nibble_codes(const uint4& w, unsigned (&codes)[2][4]) {
+    codes[0][0] = iq4nl_values(w.x & 0x0f0f0f0fU);
+    codes[0][1] = iq4nl_values(w.y & 0x0f0f0f0fU);
+    codes[0][2] = iq4nl_values((w.x >> 4) & 0x0f0f0f0fU);
+    codes[0][3] = iq4nl_values((w.y >> 4) & 0x0f0f0f0fU);
+    codes[1][0] = iq4nl_values(w.z & 0x0f0f0f0fU);
+    codes[1][1] = iq4nl_values(w.w & 0x0f0f0f0fU);
+    codes[1][2] = iq4nl_values((w.z >> 4) & 0x0f0f0f0fU);
+    codes[1][3] = iq4nl_values((w.w >> 4) & 0x0f0f0f0fU);
+}
+
+// The FP16 d of block 2j + g out of a row's eight, where a block has a d of its own.
+__device__ __forceinline__ float block_d_of(const uint4& d, int j, int g) {
+    const unsigned w = j < 2 ? (j == 0 ? d.x : d.y) : (j == 2 ? d.z : d.w);
+    return half_value((w >> (16 * g)) & 0xffffU);
+}
+
 // IQ4_XS: 128 bytes of nibbles into ggml's kvalues_iq4nl a superblock (codes), the low four bits of
 // its eight scales (high), its FP16 d and the scales' two high bits (scales).
 struct Iq4Xs : NoTable {
@@ -383,29 +411,10 @@ struct Iq4Xs : NoTable {
         }
     }
 
-    // kvalues_iq4nl of four nibbles held in bytes: a byte permute picks among the eight values of
-    // each half of the table, a second the half by the nibble's top bit.
-    __device__ __forceinline__ static unsigned values(unsigned nibbles) {
-        const unsigned t = nibbles | (nibbles >> 4), c = __byte_perm(t, 0U, 0x4420U);
-        const unsigned pick = c & 0x7777U, half = ((c & 0x8888U) >> 1) | 0x3210U;
-        return __byte_perm(__byte_perm(0xbfad9881U, 0xf6eaddcfU, pick),
-                           __byte_perm(0x26190d01U, 0x71594535U, pick), half);
-    }
-
-    // Block 2j is words x and y (its values 0 .. 15 the low nibbles, 16 .. 31 the high ones),
-    // block 2j + 1 words z and w.
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
                                                 float (&scales)[2][2][2]) {
-        const uint4 w = load_chunks<8>(at, l, 2 * j);
-        codes[0][0]   = values(w.x & 0x0f0f0f0fU);
-        codes[0][1]   = values(w.y & 0x0f0f0f0fU);
-        codes[0][2]   = values((w.x >> 4) & 0x0f0f0f0fU);
-        codes[0][3]   = values((w.y >> 4) & 0x0f0f0f0fU);
-        codes[1][0]   = values(w.z & 0x0f0f0f0fU);
-        codes[1][1]   = values(w.w & 0x0f0f0f0fU);
-        codes[1][2]   = values((w.z >> 4) & 0x0f0f0f0fU);
-        codes[1][3]   = values((w.w >> 4) & 0x0f0f0f0fU);
+        nibble_codes(load_chunks<8>(at, l, 2 * j), codes);
 #pragma unroll
         for (int g = 0; g < 2; ++g) {
 #pragma unroll
@@ -467,11 +476,150 @@ struct Q8 : NoTable {
         codes[1][2]          = second.z;
         codes[1][3]          = second.w;
 #pragma unroll
+        for (int g = 0; g < 2; ++g) {
+            scales[g][0][0] = block_d_of(x.d[0], j, g);
+            scales[g][0][1] = block_d_of(x.d[1], j, g);
+        }
+    }
+};
+
+// IQ4_NL: a 32-value block is 16 bytes of nibbles into ggml's kvalues_iq4nl (codes: value j the low
+// nibble of byte j, value 16 + j the high one, so a superblock's 128 bytes lie as IQ4_XS's) and an
+// FP16 d (scales, two bytes a block: a chunk a superblock).
+struct Iq4Nl : NoTable {
+    static constexpr int kGroup = 32, kPair = 1;
+    static constexpr bool kMin = false;
+    static constexpr int kRow  = 128 + 16;
+
+    // Rows q (0) and q + 8 (1): the d of the row's eight blocks.
+    struct St {
+        uint4 d[2];
+    };
+
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        const auto blocks = static_cast<std::size_t>(a.k / 256);
+        stage_plane<8>(copies, a, a.codes + static_cast<std::size_t>(s) * 128, blocks * 128, row0,
+                       to, tid, rows);
+        stage_plane<1>(copies, a, a.scales + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
+                       to + rows * 128, tid, rows);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args&, int /*row0*/, int /*s*/, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+        const unsigned d = at + rows * 128 + (l.warp * 16 + l.q) * 16;
+        x.d[0]           = shared_load<uint4>(d);
+        x.d[1]           = shared_load<uint4>(d + 128);
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                float (&scales)[2][2][2]) {
+        nibble_codes(load_chunks<8>(at, l, 2 * j), codes);
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+            scales[g][0][0] = block_d_of(x.d[0], j, g);
+            scales[g][0][1] = block_d_of(x.d[1], j, g);
+        }
+    }
+};
+
+// Q3_K: 32 bytes of hmask then 64 of qs a superblock (codes), twelve bytes of 6-bit scales (high)
+// and an FP16 d (scales, two bytes a block). Value l of block 4h + jj is bits 2jj of qs[32h + l],
+// less 4 unless bit 4h + jj of hmask[l] is set: -4 .. 3. A scale a 16 values, scale
+// 8h + 2jj + l / 16, less 32. The four blocks of a half lie in the same 32 bytes: one ldmatrix a
+// half, kept over its two pairs.
+struct Q3K : NoTable {
+    static constexpr int kGroup = 16, kPair = 2;
+    static constexpr bool kMin = false;
+    static constexpr int kRow  = 64 + 32 + 16;
+
+    // The qs words of the half in work and the hmask words, turned; rows q (0) and q + 8 (1): the
+    // sixteen scales less 32 as int8 bytes, and d.
+    struct St {
+        uint4 low, not_high;
+        unsigned scale[2][4];
+        float d[2];
+    };
+
+    // A row's twelve scale bytes and its word of d: sixteen bytes, two words a thread.
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        const auto blocks         = static_cast<std::size_t>(a.k / 256);
+        const std::uint8_t* block = a.codes + static_cast<std::size_t>(s) * 96;
+        stage_plane<4>(copies, a, block + 32, blocks * 96, row0, to, tid, rows);
+        stage_plane<2>(copies, a, block, blocks * 96, row0, to + rows * 64, tid, rows);
+        const int r         = tid < rows ? tid : tid - rows;
+        const std::size_t b = static_cast<std::size_t>(a.row(row0 + r)) * blocks + s;
+        const unsigned at   = to + rows * 96 + r * 16;
+        if (tid < rows) {
+            copies.copy4(at, a.high + b * 12);
+            copies.copy4(at + 4, a.high + b * 12 + 4);
+        } else {
+            copies.copy4(at + 8, a.high + b * 12 + 8);
+            copies.copy4(at + 12, a.scales + ((b * 2) & ~std::size_t{3}));
+        }
+    }
+
+    // Four 6-bit scales, their low four bits and their high two in bytes, less 32: bit 5 turned is
+    // the sign, and v + 6 (v & 0x20) copies it into bits 6 and 7.
+    __device__ __forceinline__ static unsigned scales_of(unsigned low, unsigned high) {
+        const unsigned v = ((low & 0x0f0f0f0fU) | ((high & 0x03030303U) << 4)) ^ 0x20202020U;
+        return v + (v & 0x20202020U) * 6U;
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int s, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+        const uint4 high = load_chunks<2>(at + rows * 64, l, 0);
+        x.not_high       = make_uint4(~high.x, ~high.y, ~high.z, ~high.w);
+#pragma unroll
         for (int i = 0; i < 2; ++i) {
-            const uint4& d   = x.d[i];
-            const unsigned w = j < 2 ? (j == 0 ? d.x : d.y) : (j == 2 ? d.z : d.w);
-            scales[0][0][i]  = half_value(w & 0xffffU);
-            scales[1][0][i]  = half_value(w >> 16);
+            const int r     = l.warp * 16 + l.q + 8 * i;
+            const int block = a.row(row0 + r) * (a.k / 256) + s;
+            const uint4 w   = shared_load<uint4>(at + rows * 96 + r * 16);
+            x.scale[i][0]   = scales_of(w.x, w.z);
+            x.scale[i][1]   = scales_of(w.y, w.z >> 2);
+            x.scale[i][2]   = scales_of(w.x >> 4, w.z >> 4);
+            x.scale[i][3]   = scales_of(w.y >> 4, w.z >> 6);
+            x.d[i]          = block_d(w.w, block);
+        }
+    }
+
+    // Four codes: two bits each, and 0xfc on them where the hmask bit is clear (-4 .. -1).
+    __device__ __forceinline__ static unsigned code(unsigned low, unsigned not_high, int low_at,
+                                                    int high_at) {
+        return ((low >> low_at) & 0x03030303U) + ((not_high >> high_at) & 0x01010101U) * 0xfcU;
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                float (&scales)[2][2][2]) {
+        const int half = j >> 1, u = j & 1;
+        if (u == 0) x.low = load_chunks<4>(at, l, 2 * half);
+        const unsigned v[4]   = {x.low.x, x.low.y, x.low.z, x.low.w};
+        const unsigned bit[4] = {x.not_high.x, x.not_high.y, x.not_high.z, x.not_high.w};
+#pragma unroll
+        for (int g = 0; g < 2; ++g) { // blocks 4 half + u and that + 2
+            const int quarter = u + 2 * g;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                codes[g][i] = code(v[i], bit[i], 2 * quarter, 4 * half + quarter);
+            }
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                // Scales 8 half + 4g .. + 3 are one word: bytes 2u and 2u + 1 are the block's.
+                const unsigned w = half != 0 ? x.scale[i][2 + g] : x.scale[i][g];
+#pragma unroll
+                for (int e = 0; e < 2; ++e) {
+                    scales[g][e][i] =
+                        x.d[i] *
+                        static_cast<float>(static_cast<int>(w << (24 - 8 * (2 * u + e))) >> 24);
+                }
+            }
         }
     }
 };
