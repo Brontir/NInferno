@@ -4746,8 +4746,10 @@ The sign changes with the board and the format: no rule takes these widths, and 
 | | mean loss | worst | cells over 3 % |
 |---|---:|---:|---:|
 | the former price | 1.67 % | 17.0 % | 30 |
-| this one | 0.33 % | 7.9 % | 7 |
+| this one | 0.16 % | 4.0 % | 4 |
 
-The seven are all of the exact mode. The tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (DECISIONS 124 has the times), more than two depths lie apart there.
+- The four are all of the exact mode. The tile's law of 16-bit activations is up to 21 % off at 48 columns (a round's matrices at 24 tokens: Gemma's on the RTX 5070 Ti +15 %, Qwen's +21, on the RTX 4070 Ti -10 and -11), more than two depths lie apart there.
+- On 21 cells timed after the price was set (Qwen3.8 27B on the RTX 3090, 4090 and 4060 Ti, int8) the mean loss is 0.69 % and the worst 4.6 %: UD-IQ3_XXS on the RTX 4060 Ti at five streams, whose rounds are priced 12 to 21 % high.
+- The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.

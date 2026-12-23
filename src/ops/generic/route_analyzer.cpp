@@ -1118,10 +1118,11 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // The share has two sides: the SM's, its units' instructions, one a clock on each of its four
 // partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling. A CTA
 // reads a unit while it multiplies the one before, so the first unit's read and the last one's
-// product stand alone and the rest take both at once: their 2.5-norm, between the longer side (all
-// of the shorter hidden) and the root of squares other kernels' rounds take. Over 288 calls of six
-// formats and matrices at 6 to 64 tokens on each of the RTX 3060, 3090, 4070 Ti and 5090 the price
-// is 5 to 8 % off, 1 to 3 % low on the mean; with the root of squares 5 to 10 %.
+// product stand alone and the rest take both at once: their 4-norm, the longer side and little more
+// (other kernels' rounds take the root of squares). Over a round's matrices of Gemma 4 12B Q4_K_M
+// and Qwen3.8 27B UD-Q4_K_S at 1, 6, 12, 24 and 32 tokens on eight boards, RTX 3060 to 5090, the
+// price is 2.9 % off with int8 activations and 4.6 with 16-bit ones; with a 2.5-norm 5.6 and 7.2,
+// with the longer side alone 3.9 and 6.3.
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
                        int T, double bytes, int schedule) {
     namespace g              = detail::generic;
@@ -1152,7 +1153,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)
                                            : load.others * g::ring_part_clocks(tile) / c.clk;
-    const double both   = std::pow(std::pow(sm, 2.5) + std::pow(read, 2.5), 0.4);
+    const double both   = std::sqrt(std::hypot(sm * sm, read * read));
     if (g_terms != nullptr) {
         note("ctas", grid.ctas);
         note("launch (tile)", launch);

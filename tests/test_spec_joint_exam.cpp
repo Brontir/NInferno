@@ -93,9 +93,9 @@ constexpr const char* kQ8Curve =
     "#1537's per-chip step at 9-32 verify rows";
 
 constexpr const char* kExactRounds =
-    "the tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (a round's matrices "
-    "over the int8 tile's at 24 tokens: RTX 5070 Ti +8 %, priced +17; RTX 4090 +9, priced 0; at 32 "
-    "tokens RTX 3060 +38, priced +25), and the two depths lie 3 to 8 % apart";
+    "the tile's law of 16-bit activations is up to 15 % off at 48 columns (a round's matrices of "
+    "Gemma 4 12B at 24 tokens: RTX 5070 Ti +15 %, RTX 5090 +7, RTX 4090 -8), and the two depths "
+    "lie 4 % apart";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
@@ -322,9 +322,7 @@ constexpr Known kKnown[] = {
     {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
     {"l4090 Q4_K_M exact start rounds C3", kExactRounds},
     {"l4090 Q4_K_M exact start rounds C4", kExactRounds},
-    {"l5070 Q4_K_M exact start rounds C3", kExactRounds},
     {"l5070 Q4_K_M exact start rounds C4", kExactRounds},
-    {"l5090 Q4_K_M exact start rounds C3", kExactRounds},
     {"l5090 Q4_K_M exact start rounds C4", kExactRounds},
 };
 int known_open = 0;
