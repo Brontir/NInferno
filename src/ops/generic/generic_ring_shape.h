@@ -297,6 +297,16 @@ inline constexpr int kRingMostShares = 15;
     return held > 1 ? held : 1;
 }
 
+// The CTAs an SM the kernel's launch bound asks for (ring_kernel): the ones it holds, so that the
+// compiler keeps the registers that fit them. From sm_100 on 0, the compiler's own choice: no more
+// than eight warps of the tile run there (ring_fed_warps), whatever their registers, and by itself
+// it gives a thread of a tile to 32 columns 80 to 170 of them. Asked for one CTA or two it gives up
+// to 255, no call runs faster (RTX 5090, a round of 12 tokens of 16 bits: 128 against 195, 9.95 and
+// 9.93 ms), and a kernel beside the tile finds no room.
+[[nodiscard]] constexpr int ring_bound_ctas(const RingCodec& codec, const RingTile& tile) noexcept {
+    return kRingBuildArch < 100 ? ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) : 0;
+}
+
 // The warps of the tile an SM runs at once: eight where the DRAM brings an SM up to six bytes a
 // clock, sixteen where it brings more.
 //

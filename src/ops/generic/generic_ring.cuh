@@ -662,7 +662,7 @@ struct OwnBlock {
 // order of their index, which CUDA does not promise, and on nothing past it. check_ring_cuts
 // (test_generic_linear.cpp) runs every cut with all SMs but one held by other kernels.
 //
-// The launch bound names the CTAs an SM of the build's architecture holds (ring_held_ctas): the
+// The launch bound names the CTAs an SM of the build's architecture holds (ring_bound_ctas): the
 // compiler keeps the registers that fit them, so the law that counts an SM's CTAs asks no kernel
 // for its registers (sm_89, Q3_K: the tile of eight columns that quantizes its own activation took
 // 133 and 145 registers a thread, three CTAs an SM where four were counted; 122 and 126 now).
@@ -670,12 +670,12 @@ struct OwnBlock {
 // `Direct`: the tile quantizes its activation itself, as ring_direct says it may; an int8 tile may
 // be launched after a quantizer all the same.
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
-__global__
-__launch_bounds__(2 * Rows * Superblocks,
-                  ring_held_ctas(shared_of<C>(), RingTile{Columns, Rows, Superblocks, Planes},
-                                 ring_sm_bytes(kRingBuildArch))) void ring_kernel(Args a,
-                                                                                  Activation x,
-                                                                                  RingGrid grid) {
+__global__ __launch_bounds__(2 * Rows * Superblocks,
+                             ring_bound_ctas(shared_of<C>(),
+                                             RingTile{Columns, Rows, Superblocks,
+                                                      Planes})) void ring_kernel(Args a,
+                                                                                 Activation x,
+                                                                                 RingGrid grid) {
     using M              = TileMemory<C, Columns, Rows, Superblocks, Planes>;
     using Sums           = std::conditional_t<Planes == 1, FloatSums<C, M>, ExactSums<C, M>>;
     constexpr bool kPair = Superblocks == 2;
