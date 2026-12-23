@@ -27,7 +27,8 @@ import relative_census
 from relative_fit_folds import (carried_bands, carry_votes, fold_of, margin_lead, margin_pair,
                                 model_fold, race_weight, regret_table, served_pick)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, board_lines, feature_identity, fit_menu,
-                                 fit_scope, kernel_digest, measurement_identity, scope_lines)
+                                 fit_scope, kernel_digest, limit_lines, measurement_identity,
+                                 race_limits, scope_lines, within)
 
 
 def relevance(times):
@@ -84,13 +85,13 @@ def archive_digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def batches(sources, max_tokens=None):
+def batches(sources, limits):
     """Rows of every archive in the order given, in runs of one architecture.
 
     The frozen first archive is known by its bytes, and only its rows may lack an
-    identity.
+    identity. limits: the widths the fit takes (relative_fit_digest.race_limits).
     """
-    seen = set()
+    seen, formats = set(), {None}
     pending = []
     for source in sources:
         historical = archive_digest(source) == HISTORICAL_ARCHIVE
@@ -101,7 +102,8 @@ def batches(sources, max_tokens=None):
                 if key in seen:
                     raise ValueError(f"duplicate query {key}")
                 seen.add(key)
-                if max_tokens and row["query"]["tokens"] > max_tokens:
+                formats.add(row["query"]["format"])
+                if not within(limits, row["query"]):
                     continue
                 row["identity"] = measurement_identity(row, historical)
                 if pending and (len(pending) >= 128 or pending[0]["arch"] != row["arch"]):
@@ -110,12 +112,14 @@ def batches(sources, max_tokens=None):
                 pending.append(row)
     if pending:
         yield pending
+    if unknown := limits.keys() - formats:
+        raise ValueError(f"--max-tokens names a format without races: {', '.join(unknown)}")
 
 
-def dataset(sources, hosts, expected_digest, max_tokens=None):
+def dataset(sources, hosts, expected_digest, limits):
     identities, exporters = {}, set()
     features, labels, races, kept = [], [], [], []
-    for batch in batches(sources, max_tokens):
+    for batch in batches(sources, limits):
         arch = batch[0]["arch"]
         for row in batch:
             identity = row["identity"]
@@ -148,17 +152,24 @@ def race_weights(races, census):
 
 
 def train(x, y, groups, weights):
-    # Sized on the races of eight boards. 200 trees of 23 leaves lost 3.7 % of the summed time
+    # Sized on the races of eight boards: 200 trees of 23 leaves lost 3.7 % of the summed time
     # to the best route on a projection shape the fit never saw (--validate shape), these
-    # 1.4 %, and on the calls of the served models they hold, 0.3 %. Leaves of eight
-    # candidates keep a served shape's own order where its neighbours' differs. Neither more
-    # leaves nor more trees gained further, and 500 trees of 63 leaves fit the 16-bit node
-    # index.
+    # 1.4 %. On the stored fit's ten boards they lose 2.0 %, and 0.5 % on the served shapes
+    # the fit holds. Leaves of eight candidates keep a served shape's own order where its
+    # neighbours' differs. Neither more leaves nor more trees gained further, and 500 trees of
+    # 63 leaves fit the 16-bit node index.
     params = dict(objective="lambdarank", lambdarank_truncation_level=5, learning_rate=.06,
                   num_leaves=63, min_data_in_leaf=8, lambda_l2=.25, max_bin=127, num_threads=6,
                   force_col_wise=True, verbosity=-1, deterministic=True, seed=4837)
     data = lgb.Dataset(x, label=y, group=groups, weight=np.repeat(weights, groups))
     return lgb.train(params, data, num_boost_round=500)
+
+
+def predictions(model, parts):
+    """The scores of every race, given the inputs of each. One pass over all of them: LightGBM
+    starts its threads at every call, which costs a race's few rows far more than the trees."""
+    cuts = np.cumsum([len(part) for part in parts])[:-1]
+    return np.split(model.predict(np.concatenate(parts)), cuts)
 
 
 def evidence_choice(hosts, races):
@@ -191,10 +202,10 @@ def held_out(x, y, races, weights, hosts, by):
     for fold in sorted(set(folds)):
         inside = np.repeat(folds != fold, sizes)
         model = train(x[inside], y[inside], sizes[folds != fold], weights[folds != fold])
-        for i in np.flatnonzero(folds == fold):
-            race = races[i]
-            scored.append((race, model.predict(x[ends[i] - sizes[i]:ends[i]]),
-                           walk_of(race, evidence[i])))
+        held = np.flatnonzero(folds == fold)
+        scores = predictions(model, [x[ends[i] - sizes[i]:ends[i]] for i in held])
+        scored += [(races[i], given, walk_of(races[i], evidence[i]))
+                   for i, given in zip(held, scores, strict=True)]
     return scored
 
 
@@ -222,9 +233,10 @@ def held_out_models(x, y, races, weights, hosts, models):
             raise ValueError(f"--validate model: no races to fit or to test for {name}")
         rows = np.repeat(inside, sizes)
         model = train(x[rows], y[rows], sizes[inside], weights[inside])
-        scored[name] = [(races[i], model.predict(x[ends[i] - sizes[i]:ends[i]]),
-                         walk_of(races[i], evidence[i]))
-                        for i in np.flatnonzero(folds == "test")]
+        held = np.flatnonzero(folds == "test")
+        scores = predictions(model, [x[ends[i] - sizes[i]:ends[i]] for i in held])
+        scored[name] = [(races[i], given, walk_of(races[i], evidence[i]))
+                        for i, given in zip(held, scores, strict=True)]
     return scored
 
 
@@ -260,8 +272,8 @@ def test_boards(model, rows, hosts, expected_digest):
                 races.append(Race(arch, row["query"], names, np.asarray(times), families, board))
                 features.append(np.asarray(x, dtype=np.float32))
     evidence = evidence_choice(hosts, races)
-    return [(race, model.predict(x), walk_of(race, route))
-            for race, x, route in zip(races, features, evidence, strict=True)]
+    return [(race, scores, walk_of(race, route)) for race, scores, route in
+            zip(races, predictions(model, features), evidence, strict=True)]
 
 
 def write_table(path, key, table):
@@ -297,7 +309,8 @@ def validate(scored, lead, keys=None, calls=None):
     """The regret table of held-out races under the engine's served pick.
 
     keys: the table's first key of each race, its architecture where none is given.
-    calls: how many times a round makes each race's call, once where none is given.
+    calls: how many times a round makes each race's call, once where none is given. A race of
+    a call no round makes is left out.
     """
     keys = keys or [race.arch for race, _, _ in scored]
     calls = calls or [1] * len(scored)
@@ -305,7 +318,7 @@ def validate(scored, lead, keys=None, calls=None):
         (key, race.query["tokens"], n * race.times.min(),
          n * race.times[served_pick(scores, race.families, walk, lead)],
          None if walk is None else n * race.times[walk])
-        for key, n, (race, scores, walk) in zip(keys, calls, scored, strict=True))
+        for key, n, (race, scores, walk) in zip(keys, calls, scored, strict=True) if n)
 
 
 def carry(scored, lead):
@@ -339,7 +352,7 @@ def as_float(value):
     return v + ("f" if "." in v or "e" in v else ".0f")
 
 
-def export(model, archives, inputs, cells, boards, carried, width, lead, max_tokens=None):
+def export(model, archives, inputs, cells, boards, carried, width, lead, limits):
     nodes, roots = [], []
 
     def node(tree):
@@ -366,7 +379,7 @@ def export(model, archives, inputs, cells, boards, carried, width, lead, max_tok
         raise ValueError("model exceeds native index range")
     lines = ["// Generated by tools/bench/fit_relative_selector.py. Do not edit.",
              *(f"// Races SHA-256 {digest}" for digest in archives),
-             *([f"// Races wider than {max_tokens} tokens left out."] if max_tokens else []),
+             *limit_lines(limits),
              "// Build architecture, the kernels the races timed, the feature exporter of the fit.",
              "constexpr FitIdentity kFitIdentities[] = {",
              *(f'    {{{arch}, "{inputs[arch][0]}",\n     "{inputs[arch][1]}"}},'
@@ -403,15 +416,17 @@ def main():
                         help="the typical time the evidence walk's route must lose to a first "
                              "candidate of another kernel family before the ranking changes "
                              "the family")
-    parser.add_argument("--max-tokens", type=int,
-                        help="leave wider races out: the fit serves every width it holds")
+    parser.add_argument("--max-tokens", action="append", default=[], metavar="[FORMAT=]N",
+                        help="leave wider races out, of one format or of all: the fit serves "
+                             "every width it holds")
     args = parser.parse_args()
     hosts = {int(s): Path(name).resolve() for s, name in (item.split("=", 1) for item in args.host)}
     inputs = kernel_digest()
     archives = [archive_digest(path) for path in args.races]
     if len(set(archives)) != len(archives):
         raise ValueError("a race archive is named twice")
-    x, y, races, identities, cells = dataset(args.races, hosts, inputs, args.max_tokens)
+    limits = race_limits(args.max_tokens)
+    x, y, races, identities, cells = dataset(args.races, hosts, inputs, limits)
     weights = race_weights(races, relative_census.read(args.census))
     if args.validate and args.test:
         raise ValueError("--validate and --test write one table each: give one")
@@ -446,7 +461,7 @@ def main():
     lead = margin(held_out(x, y, races, weights, hosts, "shape"), args.margin_percent)
     boards, carried = carry(held_out(x, y, races, weights, hosts, "board"), lead)
     args.out.write_text(export(model, archives, identities, cells, boards, carried, x.shape[1],
-                               lead, args.max_tokens),
+                               lead, limits),
                         encoding="utf-8", newline="\n")
     print(f"{len(groups)} races, {len(y)} candidates, {model.num_trees()} trees")
 

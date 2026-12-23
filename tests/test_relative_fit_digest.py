@@ -3,9 +3,12 @@
 
 import argparse
 import collections
+import contextlib
 import gzip
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -13,12 +16,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (RULES, board_lines, fit_menu, fit_scope, kernel_digest,
-                                 measurement_identity, scope_lines, selected_inputs)
+                                 limit_lines, measurement_identity, race_limits, scope_lines,
+                                 selected_inputs, within)
 
+import relative_board
 import relative_census
 from relative_fit_folds import (SHAPE_FOLDS, band, carried_bands, carry_votes, fold_of,
                                 margin_lead, margin_pair, model_fold, race_weight, regret_table,
@@ -127,6 +133,9 @@ class RelativeFitValidationTest(unittest.TestCase):
         rows = {(key, name): rest for key, name, *rest in fitter.validate(
             scored["m"] + [other], 5.0, ["all models"] * 2, [12, 1])}
         self.assertAlmostEqual(rows[("all models", "all")][1], 100 * (250.0 / 130.0 - 1))
+        # A call no round makes is no race of the table.
+        rows = fitter.validate(scored["m"] + [other], 5.0, ["m", "n"], [12, 0])
+        self.assertEqual(rows, fitter.validate(scored["m"], 5.0, ["m"]))
         with self.assertRaisesRegex(ValueError, "names the models"):
             fitter.held_out_models(x, y, races, weights, {}, {})
         with self.assertRaisesRegex(ValueError, "no races to fit or to test for m"):
@@ -260,6 +269,187 @@ class RelativeFitCarryTest(unittest.TestCase):
             board_lines({}, [])
 
 
+class RelativeBoardTest(unittest.TestCase):
+    @staticmethod
+    def row(tokens, device="ad102:128sm GPU-0a1b2c3d", **more):
+        return dict({"arch": 89, "device": device, "fit_kernel_sha256": "k" * 64,
+                     "query": {"pci_id": 0x2684, "format": "q4k", "n": 64, "k": 64,
+                               "tokens": tokens},
+                     "times_us": {"a": 1.0, "b": 2.0}}, **more)
+
+    def test_an_archive_names_its_board_and_keeps_no_gpu_identity(self):
+        rows = [self.row(4), self.row(1)]
+        name, data = relative_board.pack(rows)
+        self.assertEqual(name, "89-ad102-2684.jsonl.gz")
+        packed = [json.loads(line) for line in gzip.decompress(data).decode().splitlines()]
+        self.assertEqual([row["query"]["tokens"] for row in packed], [1, 4])
+        self.assertEqual({row["device"] for row in packed}, {"ad102:128sm"})
+        self.assertNotIn(b"GPU-", gzip.decompress(data))
+        self.assertEqual(relative_board.pack(rows[::-1]), (name, data))
+        self.assertEqual(relative_board.pack(packed), (name, data))
+
+    def test_rows_of_two_boards_or_builds_or_a_repeated_query_are_refused(self):
+        for bad, what in ((self.row(1), "raced twice"),
+                          (self.row(2, device="ad103:80sm GPU-1"), "several GPUs"),
+                          (self.row(2, device="ad102:128sm GPU-1"), "several GPUs"),
+                          (self.row(2, fit_kernel_sha256="j" * 64), "several kernel builds"),
+                          (self.row(2, arch=86), "several architectures")):
+            with self.assertRaisesRegex(ValueError, what):
+                relative_board.pack([self.row(1), bad])
+        other = self.row(2)
+        other["query"]["pci_id"] = 0x2704
+        with self.assertRaisesRegex(ValueError, "several PCI device ids"):
+            relative_board.pack([self.row(1), other])
+        with self.assertRaisesRegex(ValueError, "no races"):
+            relative_board.pack([])
+
+    @unittest.skipUnless(os.name == "posix", "the stand-ins are scripts with a shebang")
+    def test_an_interrupted_board_goes_on_and_ends_in_its_archive(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        head = f"#!{sys.executable}\nimport csv, json, os, sys\n"
+        # The host: a menu of three routes, none for a wide NVFP4 call, one known board.
+        host = """
+for line in sys.stdin:
+    q = json.loads(line)
+    if q["pci_id"] == 0x9999:
+        print(json.dumps({"error": "no facts"}))
+        sys.exit(2)
+    kept = q["format"] == "nvfp4" and q["tokens"] > 16
+    print(json.dumps({"launch": "graph", "fit_arch": int(os.environ["ARCH"]), "chip": "ad102",
+                      "fit_kernel_sha256": os.environ["DIGEST"], "relative_fit": "active",
+                      "relative_fit_raced": os.environ["DIGEST"][0] == "a",
+                      "relative_abstain": "device" if q["pci_id"] == 0x2204 else
+                                          "profile" if kept else "none",
+                      "fit_candidates": [] if kept else
+                          ["rmma.m1.n1.w1x4", "rmma.m1.n1.w1x8", "rmma.m1.n1.w2x2"]}))
+"""
+        # The tuner: made-up times, one line in `log` a pass, a failure where DIE names a chunk.
+        tuner = """
+option = lambda name: sys.argv[sys.argv.index(name) + 1]
+plan, out = option("--measure-only"), option("--routes-out")
+with open(os.environ["LOG"], "a") as log:
+    print(plan, file=log)
+if os.environ.get("DIE") and os.environ["DIE"] in plan:
+    sys.exit("the GPU fell off the bus")
+head = ("format compute epilogue n k T route median_us run device protocol calls samples "
+        "pci_device_id fit_arch fit_kernel_sha256").split()
+with open(out, "w", newline="") as file:
+    rows = csv.writer(file)
+    rows.writerow(head)
+    for line in open(plan):
+        call = line.split()
+        rows.writerow(call + [10 + int(call[-1][-1]), out, "ad102:128sm GPU-1", "graph", 2,
+                              option("--samples"), "0x2684", os.environ["ARCH"],
+                              os.environ["DIGEST"]])
+"""
+        for name, text in (("host", host), ("tuner", tuner)):
+            (root / name).write_text(head + text)
+            (root / name).chmod(0o755)
+        shape = {"policy": "a16", "epilogue": "store", "n": 64, "k": 64, "models": {"m": 1}}
+        (root / "census.jsonl").write_text("".join(
+            json.dumps(dict(shape, format=f)) + "\n" for f in ("nvfp4", "q4k")))
+        # One call of the board, and the same one of another board, are in the frozen archive.
+        with gzip.open(root / "train.jsonl.gz", "wt") as file:
+            for pci in (0x2684, 0x2704):
+                query = dict(shape, format="q4k", tokens=1, pci_id=pci)
+                del query["models"]
+                print(json.dumps({"query": query}), file=file)
+        log = root / "log"
+
+        def board(*more, pci="0x2684", **env):
+            log.write_text("")
+            said = io.StringIO()
+            argv = ["relative_board.py", "--pci-id", pci, "--run", str(root / "run"), "--analyzer",
+                    str(root / "host"), "--tuner", str(root / "tuner"), "--census",
+                    str(root / "census.jsonl"), "--races", str(root / "races"), *more]
+            env = {"LOG": str(log), "DIGEST": "a" * 64, "ARCH": "89", **env}
+            with patch.multiple(relative_board, CHUNK=10, FROZEN=root / "train.jsonl.gz"), \
+                    patch.object(sys, "argv", argv), patch.dict(os.environ, env), \
+                    contextlib.redirect_stdout(said):
+                try:
+                    relative_board.main()
+                except SystemExit as stop:
+                    said.write(str(stop.code))
+            raced = sorted({Path(line).parent.name for line in log.read_text().splitlines()})
+            return said.getvalue(), raced
+
+        widths = len(relative_census.SERVED_WIDTHS)
+        wide = sum(t > 16 for t in relative_census.SERVED_WIDTHS)
+        calls = 2 * widths - wide - 1
+        chunks = -(-calls // 10)
+        every = [f"chunk-{i:03}" for i in range(chunks)]
+        for env, error in (({"pci": "0x9999"}, "no facts of PCI device 0x9999"),
+                           ({"pci": "0x2204"}, "a build for SM89 and 0x2204"),
+                           ({"ARCH": "70"}, "SM70 has no tensor mma.sync")):
+            said, raced = board("--plan", **env)
+            self.assertIn(error, said)
+            self.assertEqual(raced, [])
+        said, raced = board("--plan")
+        self.assertIn(f"{calls} of {2 * widths} census calls race on this build, "
+                      f"{wide} nvfp4 calls have no menu, 1 are in train.jsonl.gz", said)
+        self.assertEqual((raced, (root / "run").exists()), ([], False))
+        self.assertNotIn("timed other kernels", said)
+        self.assertIn("SM89 timed other kernels", board("--plan", DIGEST="b" * 64)[0])
+        # A trial races the head of the first chunk, which the full run then does not take for it.
+        said, raced = board("--calls", "3")
+        self.assertIn("a trial of 3 races is complete", said)
+        self.assertEqual((raced, (root / "races").exists()), (every[:1], False))
+        # The second chunk fails: the first is kept, and the same command does not race it again.
+        said, raced = board(DIE="chunk-001")
+        self.assertIn(f"chunk 2 of {chunks} failed", said)
+        self.assertEqual((raced, (root / "races").exists()), (every[:2], False))
+        # A chunk cut short is raced again, whatever its files are called.
+        said, raced = board(DIE="chunk-002")
+        self.assertEqual(raced, every[1:3])
+        cut = root / "run/chunk-001/fit-races.jsonl.gz"
+        cut.write_bytes(cut.read_bytes()[:-20])
+        # Races of another build are refused before the GPU is asked for anything.
+        said, raced = board(DIGEST="b" * 64)
+        self.assertIn("holds races of another build", said)
+        self.assertEqual(raced, [])
+        said, raced = board()
+        self.assertEqual(raced, every[1:], said)
+        archive = root / "races/89-ad102-2684.jsonl.gz"
+        self.assertIn(f"the archive is {archive}", said)
+        with gzip.open(archive, "rt", encoding="utf-8") as file:
+            rows = [json.loads(line) for line in file]
+        self.assertEqual((len(rows), {row["device"] for row in rows}), (calls, {"ad102:128sm"}))
+        self.assertNotIn(("q4k", 1), {(r["query"]["format"], r["query"]["tokens"]) for r in rows})
+        # A finished run only packs, and never writes over other races of the board.
+        before = archive.read_bytes()
+        self.assertEqual(board()[1], [])
+        self.assertEqual(archive.read_bytes(), before)
+        archive.write_bytes(b"other races")
+        self.assertIn("is left as it is", board()[0])
+        self.assertEqual(archive.read_bytes(), b"other races")
+
+    def test_the_checked_in_archives_are_what_the_packer_writes(self):
+        for path in sorted((ROOT / "tools/bench/data/relative/races").glob("*.jsonl.gz")):
+            with gzip.open(path, "rt", encoding="utf-8") as file:
+                rows = [json.loads(line) for line in file]
+            self.assertEqual(relative_board.pack(rows), (path.name, path.read_bytes()), path.name)
+
+
+class RelativeDataReadmeTest(unittest.TestCase):
+    def test_it_lists_the_archives_and_the_census_as_they_are(self):
+        data = ROOT / "tools/bench/data/relative"
+        text = (data / "README.md").read_text(encoding="utf-8")
+        listed = {name: (int(rows.replace(",", "")), digest) for name, rows, digest in re.findall(
+            r"^\| (\S+\.gz) \| ([\d,]+) \| `([0-9a-f]{64})` \|$", text, re.M)}
+        held = {}
+        for path in data.rglob("*.jsonl.gz"):
+            if path.name == "field.jsonl.gz":
+                continue  # a separate evaluation set, with a section of its own
+            raw = path.read_bytes()
+            held[path.relative_to(data).as_posix()] = (gzip.decompress(raw).count(b"\n"),
+                                                       hashlib.sha256(raw).hexdigest())
+        self.assertEqual(listed, held)
+        census = relative_census.read(data / "census.jsonl")
+        self.assertIn(f"{len(census):,} projection shapes, {sum(map(bool, census.values()))} of "
+                      "them recorded", " ".join(text.split()))
+
+
 class RelativeCensusTest(unittest.TestCase):
     SERVED = ("q4k", "a8", "store", 6144, 3840)
 
@@ -389,13 +579,30 @@ class RelativeFitDigestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             scope_lines([])
 
+    def test_a_width_limit_holds_for_its_format_and_is_named_in_the_header(self):
+        limits = race_limits(["64", "nvfp4=16"])
+        self.assertEqual(limits, {None: 64, "nvfp4": 16})
+        taken = [(form, tokens) for form in ("nvfp4", "q4k") for tokens in (16, 17, 64, 65)
+                 if within(limits, dict(format=form, tokens=tokens))]
+        self.assertEqual(taken, [("nvfp4", 16), ("q4k", 16), ("q4k", 17), ("q4k", 64)])
+        self.assertTrue(within(race_limits([]), dict(format="q4k", tokens=4096)))
+        self.assertEqual(limit_lines(limits), ["// Races wider than 64 tokens left out.",
+                                               "// nvfp4 races wider than 16 tokens left out."])
+        self.assertEqual(limit_lines({}), [])
+        for bad in (["0"], ["nvfp4="], ["nvfp4=x"], ["16", "32"], ["nvfp4=16", "nvfp4=17"]):
+            with self.subTest(arguments=bad), self.assertRaisesRegex(ValueError, "--max-tokens"):
+                race_limits(bad)
+
     def test_checked_in_fit_carries_the_scope_of_its_archive(self):
         # The table is derived, never typed: the fit in the tree states the scope of the
         # archives its header names, through the functions the fitter writes it with.
         fit = (ROOT / GENERIC / "relative_model.inc").read_text(encoding="utf-8")
         header = fit.split("constexpr", 1)[0]
         named = re.findall(r"^// Races SHA-256 ([0-9a-f]{64})$", header, re.M)
-        widest = re.search(r"^// Races wider than (\d+) tokens left out\.$", header, re.M)
+        limits = {form or None: int(tokens) for form, tokens in
+                  re.findall(r"^// (?:(\w+) r|R)aces wider than (\d+) tokens left out\.$",
+                             header, re.M)}
+        self.assertIn("\n".join(["", *limit_lines(limits), ""]), header)
         data = ROOT / "tools/bench/data/relative"
         stored = {hashlib.sha256(path.read_bytes()).hexdigest(): path
                   for path in [data / "train.jsonl.gz", *sorted((data / "races").glob("*.gz"))]}
@@ -405,20 +612,12 @@ class RelativeFitDigestTest(unittest.TestCase):
         for digest in named:
             with gzip.open(stored[digest], "rt", encoding="utf-8") as archive:
                 races += [(row["arch"], row["query"]) for row in map(json.loads, archive)
-                          if not widest or row["query"]["tokens"] <= int(widest.group(1))]
-        # A race enters the scope with the ranking it entered: the fitter leaves out the calls
-        # a summation contract keeps (a wide NVFP4 A16 one) and races of one described route,
-        # so a cell is a raced width of its format and never past the widest.
-        raced = {}
-        for arch, query in races:
-            raced.setdefault((arch, query["format"]), set()).add(query["tokens"])
+                          if within(limits, row["query"])]
         scope = fit[fit.index("// The races' scope"):fit.index("// The boards the races timed")]
         boards = fit[fit.index("// The boards the races timed"):fit.index("// The score lead")]
         cells = {(int(arch), form): int(tokens) for arch, form, tokens in
                  re.findall(r'^    \{(\d+), "(\w+)", (\d+)\},$', scope, re.M)}
-        self.assertEqual(set(cells), set(raced))
-        for cell, tokens in cells.items():
-            self.assertIn(tokens, raced[cell], cell)
+        self.assertEqual(sorted(cells.items()), fit_scope(races))
         self.assertEqual("\n".join(scope_lines(sorted(cells.items()))) + "\n", scope)
         # The board tables too, through the function the fitter writes them with: every
         # architecture of the scope has its raced boards, no more of them than its races

@@ -3,8 +3,8 @@
   "written_by": "tools/bench/accuracy_dial.py --write-baseline",
   "cells": {
     "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16@NVIDIA GeForce RTX 4070 Ti": {
-      "commit": "8c1006a9e38f4732a19b7fed3e6f01f1d4b1b334",
-      "written": "2026-12-09",
+      "commit": "e3e7bc035ef9780839878cab0442367f469a2137",
+      "written": "2026-12-23",
       "card": {
         "name": "NVIDIA GeForce RTX 4070 Ti",
         "compute_capability": "8.9",
@@ -53,9 +53,9 @@
           "positions": 32004
         },
         "verify8_kv_int8_state_f16_fast": {
-          "kld_mean": 0.001193153688571176,
-          "kld_p99": 0.0034328812216172897,
-          "top1": 0.9902824646919135,
+          "kld_mean": 0.0011153221781224246,
+          "kld_p99": 0.0056492338455770355,
+          "top1": 0.9880327459067616,
           "positions": 32004
         },
         "kv_k8v4": {
@@ -89,17 +89,17 @@
           "act_int8"
         ]
       ],
-      "free_mib": 11925,
+      "free_mib": 11956,
       "needles": {
         "default_start": {
-          "context": 230144,
+          "context": 262144,
           "fixtures": {
             "long_niah_8k": "PASS",
             "long_niah_64k": "PASS"
           }
         },
         "exact_preset": {
-          "context": 120192,
+          "context": 193536,
           "fixtures": {
             "long_niah_8k": "PASS",
             "long_niah_64k": "PASS"
@@ -114,8 +114,8 @@
       }
     },
     "Qwen3.6-35B-A3B-UD-IQ2_XXS.qwen3_6_35b_a3b@NVIDIA GeForce RTX 4070 Ti": {
-      "commit": "8c1006a9e38f4732a19b7fed3e6f01f1d4b1b334",
-      "written": "2026-12-09",
+      "commit": "e3e7bc035ef9780839878cab0442367f469a2137",
+      "written": "2026-12-23",
       "card": {
         "name": "NVIDIA GeForce RTX 4070 Ti",
         "compute_capability": "8.9",
@@ -164,9 +164,9 @@
           "positions": 32004
         },
         "verify8_kv_int8_state_f16_fast": {
-          "kld_mean": 0.00452037651969639,
-          "kld_p99": 0.04198297275891109,
-          "top1": 0.9734720659917511,
+          "kld_mean": 0.004461372491021881,
+          "kld_p99": 0.04545490723510192,
+          "top1": 0.9730971128608924,
           "positions": 32004
         },
         "kv_k8v4": {
@@ -200,7 +200,7 @@
           "act_int8"
         ]
       ],
-      "free_mib": 11925,
+      "free_mib": 11956,
       "needles": {
         "default_start": {
           "context": 115072,
@@ -210,7 +210,7 @@
           }
         },
         "exact_preset": {
-          "context": 57536,
+          "context": 60096,
           "fixtures": {
             "long_niah_8k": "PASS",
             "long_niah_64k": "SKIP"

@@ -1,7 +1,7 @@
 // The route policy (#614 F1, --route-policy; ops/generic/route_authorities.h): the precedence the
-// selector applies over evidence. Under legacy, the release's, the first authority that answers
-// decides; under evidence a Borrowed or Transferred answer of the auto list (a route-table entry
-// measured on another board) yields to the ranker.
+// selector applies over evidence. Under legacy the first authority that answers decides; under
+// evidence a Borrowed or Transferred answer of the auto list (a route-table entry measured on
+// another board) yields to the ranker.
 //
 // Asked on the nine boards of the A5 regret sweep (tools/bench/data/route_regret/, the boards by
 // the PCI id of the lab's card, their gpu_facts.json row substituted as the selector goldens

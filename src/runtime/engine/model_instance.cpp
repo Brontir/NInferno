@@ -669,7 +669,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     "--route-policy shortlist: the table was prepared for the model with source "
                     "identity " +
                     bound + ". This artifact has " + served +
-                    ". Prepare a table for this model or serve with --route-policy evidence");
+                    ". Prepare a table for this model or serve without --route-policy");
             }
         }
     }

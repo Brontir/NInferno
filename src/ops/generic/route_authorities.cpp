@@ -797,7 +797,7 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, b
         const auto actual = resolve_route(r, weight, call);
         if (actual.reason == Demotion::None && actual.executed == r) {
             // R8's in-CTA and prequantized forms share a schedule name. Compare to the
-            // preparation that the opt-in authorities priced with the ordinary arena.
+            // preparation that the ranking and the shortlist priced with the ordinary arena.
             const auto capacity =
                 workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
             const auto priced =

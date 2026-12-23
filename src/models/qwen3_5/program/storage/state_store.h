@@ -97,17 +97,18 @@ private:
 // Whether a prompt-frontier capture forks its checkpoint on Device (a Device-to-Device copy now,
 // the same for a later restore) instead of snapshotting it to Host. A Device checkpoint of an
 // active lineage is not reclaimable by admission pressure (only catalogued continuations are),
-// so with a Host tier the fork must leave one free Device image for each request that waits for
-// admission and has an idle lane to take: otherwise the checkpoints of the first requests fill
-// the pool and the next request waits for a finish. Without a Host tier, or when the capture
-// recycles the lineage's own Device checkpoint, the fork is the only placement.
+// so with a Host tier the fork must leave one free Device image for each idle lane: a request
+// that arrives a moment later (eight sent together reach the queue one by one, after the first
+// ones have captured) takes its lane without waiting for a finish. Counting only the requests
+// already waiting let the first captures of a burst fill the pool: at a 1M-token shared pool and 8
+// lanes the eighth request waited 3.7-4.0 s on an RTX 5090 (3 cached images), and two waited 17 s
+// on a Quadro GV100 (none) (#1633). Without a Host tier, or when the capture recycles the
+// lineage's own Device checkpoint, the fork is the only placement.
 [[nodiscard]] constexpr bool capture_prefers_device(std::uint32_t free_device_images,
-                                                    std::uint32_t idle_lanes,
-                                                    std::uint32_t waiting_admissions,
-                                                    bool host_tier,
+                                                    std::uint32_t idle_lanes, bool host_tier,
                                                     bool recycles_device_checkpoint) noexcept {
     if (recycles_device_checkpoint || !host_tier) { return true; }
-    return free_device_images > std::min(idle_lanes, waiting_admissions);
+    return free_device_images > idle_lanes;
 }
 
 // Program-private logical StateImage ownership. Logical identity is independent from Device and
