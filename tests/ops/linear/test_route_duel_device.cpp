@@ -84,9 +84,11 @@ void capture(const std::vector<Layer>& layers, cudaStream_t stream, Launch&& lau
     cuda_check(cudaGraphDestroy(graph), "destroy");
 }
 
-// Another program's work on the board while it lives: a millisecond of copies in video memory,
-// then as long a pause, by the board's clock. By the host's it slept too long beside a build on
-// every thread of the machine, and one start in five saw too little of it.
+// Another program's work on the board while it lives: a copy in video memory, then as long a pause,
+// by the board's clock. By the host's it slept too long beside a build on every thread of the
+// machine. Both are shorter than a row of the duel, so that no two rows meet the same work: beside
+// a millisecond of each, a row was all inside the copies or all outside, and a route whose rows
+// all were inside showed nothing.
 class OtherWork {
 public:
     explicit OtherWork(int device) : thread_([this, device] { run(device); }) {
@@ -101,24 +103,18 @@ public:
 private:
     void run(int device) {
         constexpr std::size_t kBytes = std::size_t{32} << 20;
-        constexpr double kUs         = 1000;
         cuda_check(cudaSetDevice(device), "device");
         cudaStream_t stream = nullptr;
         cuda_check(cudaStreamCreate(&stream), "stream");
         {
             DeviceBuffer from(kBytes), to(kBytes);
-            TuneTimer turns(stream, 0, 16);
-            turns.set_lead_us(kUs);
-            const auto copies = [&](int count) {
-                return turns.median_us([&](cudaStream_t s) {
-                    for (int i = 0; i < count; ++i)
-                        cuda_check(
-                            cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, s),
-                            "copy");
-                });
-            };
-            const int count = std::max(1, static_cast<int>(kUs / copies(1)));
-            for (; !stop_; started_ = true) (void)copies(count);
+            TuneTimer turns(stream, 0, 64);
+            for (; !stop_; started_ = true) {
+                turns.set_lead_us(turns.median_us([&](cudaStream_t s) {
+                    cuda_check(cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, s),
+                               "copy");
+                }));
+            }
         }
         cuda_check(cudaStreamDestroy(stream), "destroy stream");
     }
@@ -141,6 +137,7 @@ DuelReport quiet_start(std::span<const RecordedCall> calls, cudaStream_t stream)
         std::this_thread::sleep_for(std::chrono::seconds(1));
         report = hold_duels(calls, kEnough, stream);
     }
+    std::cout << report.lengthened << " of " << report.rows << " rows lengthened\n";
     return report;
 }
 
@@ -263,9 +260,9 @@ int main() {
         const OtherWork work(current_device_ordinal_or_none());
         report = hold_duels(calls, kEnough, stream);
     }
+    std::cout << report.lengthened << " of " << report.rows << " rows lengthened by other work\n";
     check(report.busy && kept(), "a start beside other work keeps every route");
     if (failures != 0) {
-        std::cerr << report.lengthened << " of " << report.rows << " rows lengthened\n";
         if (const auto times = duel_result({problem, kTokens})) {
             for (const auto& [name, us] : times->times_us)
                 std::cerr << name << ' ' << us << " us\n";
