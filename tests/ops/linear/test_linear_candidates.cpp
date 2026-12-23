@@ -166,14 +166,17 @@ void claims(const std::string& directory) {
         const ops::ScopedPrefillRoutes prefill(true);
         check(claim(24) != LinearClaim::Bf16Emulated, "but no prefill call");
     }
-    const auto ampere = board_of(8, 6, 0x2204, 82);
-    const ninferno::ScopedDeviceClass scoped(ampere);
+    // A board of the build's own architecture: the ranking has no other's kernels.
+    const auto native = NINFERNO_BUILD_ARCH / 10 == 12 ? board_of(12, 0, 0x2B85, 170)
+                        : NINFERNO_BUILD_ARCH == 89    ? board_of(8, 9, 0x2684, 128)
+                                                       : board_of(8, 6, 0x2204, 82);
+    const ninferno::ScopedDeviceClass scoped(native);
     const ops::ScopedRoutePolicy policy(ninferno::RoutePolicy::Relative);
     generic::set_route_duel(ninferno::TuneMode::On, directory, "1.0");
     check(claim(24) == LinearClaim::Owned, "a shape's own kernel holds its call without a duel");
     const generic::Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2048, 4096,
                              generic::Epilogue::Store};
-    const auto menu = generic::duel_menu_query(ampere, p, 24, 1, false, 0).routes;
+    const auto menu = generic::duel_menu_query(native, p, 24, 1, false, 0).routes;
     if (!menu.empty()) {
         generic::keep_duel_result({p, 24, true}, {menu.back(), {}});
         check(claim(24) == LinearClaim::Duel && claim(4) == LinearClaim::Owned,
