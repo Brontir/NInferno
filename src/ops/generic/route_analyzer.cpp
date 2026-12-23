@@ -1107,7 +1107,9 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // latency and the share: a CTA reads a unit while it multiplies the one before, so the first
 // unit's read and the last one's product stand alone and the rest take hypot(the SM side: the
 // units' instructions, one a clock on each of an SM's four partitions, and the partitions' MMAs;
-// the weight's bytes at the die's read ceiling).
+// the weight's bytes at the die's read ceiling). Then the CTA a tile begins in reads the sums of
+// the other CTAs the tile is cut over, four bytes a row and column, at an SM's rate from the L2:
+// each CTA's own, or, of 16-bit activations, the one word an output they all add to.
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
                        int T, double bytes, int schedule) {
     namespace g              = detail::generic;
@@ -1134,14 +1136,19 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double quantizer =
         direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + second_kernel(c);
     const double launch = launch_ns(c, s, grid.ctas);
+    const double others = std::max(0.0, static_cast<double>(grid.ctas) / grid.tiles - 1.0);
+    const double gather = (tile.planes == 2 ? std::min(others, 1.0) : others) * tile.rows *
+                          tile.columns * 4.0 / (c.l2bpc * c.clk);
     if (g_terms != nullptr) {
         note("ctas", grid.ctas);
         note("launch (tile)", launch);
         note("launch (quantizer)", quantizer);
         note("DRAM latency L0", c.l0);
+        note("sums of a tile's other CTAs", gather);
         note_round("share", share, sm / share, read / share, std::hypot(sm, read) / share);
     }
-    return launch + quantizer + c.l0 + (sm + read + (share - 1) * std::hypot(sm, read)) / share;
+    return launch + quantizer + c.l0 + gather +
+           (sm + read + (share - 1) * std::hypot(sm, read)) / share;
 }
 
 // A call of any width: the passes of the schedule's widest tile, then the rest.
