@@ -11,8 +11,8 @@ namespace ninferno::test::ring_exact {
 [[nodiscard]] std::vector<std::uint16_t> swiglu(const std::vector<float>& gate,
                                                 const std::vector<float>& up);
 
-// What ring::ring_quantize_exact_kernel writes (ring::Activation) for the BF16 x [tokens, ldx] and
-// a codec of that kPair, kOrder and kMins.
+// What the ring's quantizers write (ring::Activation) for the BF16 x [tokens, ldx] and a codec of
+// that kPair, kOrder and kMins: int8 of one plane, 16 bits of two.
 struct Planes {
     std::vector<std::uint8_t> codes;
     std::vector<float> scales;
@@ -20,7 +20,7 @@ struct Planes {
     std::vector<std::uint32_t> parts;
 };
 
-[[nodiscard]] Planes quantized(const std::vector<std::uint16_t>& x, int ldx, int k, int tokens,
-                               int columns, int pair, int order, int mins, int parts);
+[[nodiscard]] Planes quantized(int planes, const std::vector<std::uint16_t>& x, int ldx, int k,
+                               int tokens, int columns, int pair, int order, int mins, int parts);
 
 } // namespace ninferno::test::ring_exact

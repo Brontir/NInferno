@@ -6,8 +6,9 @@
 // of the family, K of an odd number of superblocks among them, the codes at their largest, and
 // tokens of zeros, denormals, near the largest numbers, with an infinity or a NaN.
 //
-// The quantizer's codes, scales and sums are compared by themselves first: a call that went wrong
-// there says so.
+// The quantizers' codes, scales and sums are compared by themselves first, the int8 one's too: the
+// rounding of a code is one rule for the tile that quantizes its activation itself, for both
+// quantizers and for the host.
 //
 // A sample of the cases with a fixed seed, seconds on a board. NINFERNO_RING_EXACT_ALL=1: every
 // width with every epilogue.
@@ -120,73 +121,124 @@ std::size_t differing(const Bits& got, const Bits& want) {
 
 // ---- the quantizer -----------------------------------------------------------------------------
 
-void check_quantizer(std::mt19937& rng) {
+// The byte of a column's stage that holds value i of the superblock (generic_ring_quantize.cuh
+// Activation).
+std::size_t place(int i, int pair, int order) {
+    const int b = i / 32, word = i % 32 / 4;
+    const int chunk  = pair == 1 ? b / 2 * 4 : (b / 4 * 2 + b % 2) * 4;
+    const int second = pair == 1 ? b % 2 : b / 2 % 2;
+    const int lane   = order == 1 ? word / 2 : word % 4;
+    const int at     = order == 1 ? word % 2 : word / 4;
+    return static_cast<std::size_t>((chunk + lane) * 16 + second * 8 + at * 4 + i % 4);
+}
+
+// Both quantizers against the host: of 16 bits ring_exact::quantize, and the int8 one, whose block
+// rule (quantize_block) the tile that quantizes its activation itself shares.
+void check_quantizers(std::mt19937& rng) {
     std::size_t codes = 0;
-    for (int c = 0; c < 48; ++c) {
-        const int k      = kStage * (c % 8 == 7 ? pick(rng, 60, 90) : pick(rng, 2, 24));
-        const int tokens = pick(rng, 1, 32), columns = (2 * tokens + 7) / 8 * 8;
+    for (int c = 0; c < 96; ++c) {
+        const int planes = 1 + c % 2;
+        const int k      = kStage * (c % 16 >= 14 ? pick(rng, 60, 90) : pick(rng, 2, 24));
+        const int tokens = pick(rng, 1, 64 / planes), columns = (planes * tokens + 7) / 8 * 8;
         const int row = k + 16 * pick(rng, 0, 4), parts = pick(rng, 0, 20000);
-        const int pair = 1 + c % 2, order = pair == 1 ? c / 2 % 2 : 0, mins = 8 * (c / 4 % 3);
+        const int pair = 1 + c / 2 % 2, order = pair == 1 ? c / 4 % 2 : 0, mins = 8 * (c / 8 % 3);
         const Bits x = activation(rng, tokens, k, row);
-        const auto got =
-            ring_exact::quantized(x, row, k, tokens, columns, pair, order, mins, parts);
-        const auto stages = static_cast<std::size_t>(k / kStage);
+        const ring_exact::Planes got =
+            ring_exact::quantized(planes, x, row, k, tokens, columns, pair, order, mins, parts);
+        std::size_t off_codes = 0, off_scales = 0, off_sums = 0, off_parts = 0;
+        const int stages = k / kStage;
+        // Compares a column's superblock: its codes, and its group sums once of(group, sum) has
+        // them in the parts the tile reads.
+        const auto compare = [&](int column, int stage, const std::array<int, kStage>& want,
+                                 int terms, const auto& of) {
+            const std::uint8_t* from =
+                &got.codes[static_cast<std::size_t>(column) * k + stage * kStage];
+            for (int i = 0; i < kStage; ++i) {
+                off_codes += from[place(i, pair, order)] != static_cast<std::uint8_t>(want[i]);
+            }
+            const std::size_t at =
+                (static_cast<std::size_t>(stage) * columns + column) * terms * mins;
+            for (int g = 0; g < mins; ++g) {
+                int sum = 0;
+                for (int i = 0; i < kStage / mins; ++i) sum += want[g * kStage / mins + i];
+                const std::array<float, 2> parts_of = of(g, sum);
+                for (int i = 0; i < terms; ++i) {
+                    off_sums += got.sums[at + i * mins + g] != f32_to_bf16(parts_of[i]);
+                }
+            }
+            codes += kStage;
+        };
         Bits dense(static_cast<std::size_t>(tokens) * k);
         for (int t = 0; t < tokens; ++t) {
             std::copy_n(x.begin() + static_cast<std::ptrdiff_t>(t) * row, k,
                         dense.begin() + static_cast<std::ptrdiff_t>(t) * k);
         }
-        const ring_exact::Activation want = ring_exact::quantize(dense, k, tokens);
-        std::size_t off_codes = 0, off_scales = 0, off_sums = 0;
+        const ring_exact::Activation wide = ring_exact::quantize(dense, k, tokens);
         for (int t = 0; t < tokens; ++t) {
-            for (std::size_t s = 0; s < stages; ++s) {
-                const float scale = want.scales[t * stages + s];
-                const float board = got.scales[s * (columns / 2) + t];
-                if (std::isnan(scale)) {
-                    off_scales += !std::isnan(board);
+            for (int s = 0; s < stages; ++s) {
+                const std::size_t from = (static_cast<std::size_t>(t) * stages + s) * kStage;
+                std::array<int, kStage> want{};
+                if (planes == 2) {
+                    const float scale = wide.scales[static_cast<std::size_t>(t) * stages + s];
+                    const float board = got.scales[static_cast<std::size_t>(s) * (columns / 2) + t];
+                    off_scales += std::isnan(scale) ? !std::isnan(board) : board != scale;
+                    if (std::isnan(scale)) continue;
+                    for (int plane = 0; plane < 2; ++plane) {
+                        const auto& codes_of = plane == 0 ? wide.high : wide.low;
+                        std::copy_n(codes_of.begin() + static_cast<std::ptrdiff_t>(from), kStage,
+                                    want.begin());
+                        compare(2 * t + plane, s, want, 2, [](int, int sum) {
+                            const int rest = ((sum + 32) & 63) - 32;
+                            return std::array<float, 2>{static_cast<float>(sum - rest),
+                                                        static_cast<float>(rest)};
+                        });
+                    }
                     continue;
                 }
-                off_scales += board != scale;
-                for (int plane = 0; plane < 2; ++plane) {
-                    const int column = 2 * t + plane;
-                    const auto& from = plane == 0 ? want.high : want.low;
-                    const auto code  = [&](int i) { return from[(t * stages + s) * kStage + i]; };
-                    for (int i = 0; i < kStage; ++i) {
-                        // Value i % 32 of block i / 32 (generic_ring_quantize.cuh Activation).
-                        const int b = i / 32, word = i % 32 / 4;
-                        const int chunk        = pair == 1 ? b / 2 * 4 : (b / 4 * 2 + b % 2) * 4;
-                        const int second       = pair == 1 ? b % 2 : b / 2 % 2;
-                        const int lane         = order == 1 ? word / 2 : word % 4;
-                        const int at           = order == 1 ? word % 2 : word / 4;
-                        const std::size_t byte = static_cast<std::size_t>(column) * k + s * kStage +
-                                                 (chunk + lane) * 16 + second * 8 + at * 4 + i % 4;
-                        off_codes += got.codes[byte] != static_cast<std::uint8_t>(code(i));
+                std::array<float, 8> scales{};
+                bool finite = true;
+                for (int b = 0; b < 8; ++b) {
+                    float most = 0.0F;
+                    for (int i = 0; i < 32; ++i) {
+                        const float v = bf16_to_f32(dense[from + 32 * b + i]);
+                        most          = std::max(most, std::fabs(v));
+                        finite        = finite && std::isfinite(v);
                     }
-                    for (int g = 0; g < mins; ++g) {
-                        int sum = 0;
-                        for (int i = 0; i < kStage / mins; ++i) sum += code(g * kStage / mins + i);
-                        const std::size_t at = (s * columns + column) * 2 * mins + g;
-                        const int rest       = ((sum + 32) & 63) - 32;
-                        off_sums += bf16_to_f32(got.sums[at]) != static_cast<float>(sum - rest);
-                        off_sums += bf16_to_f32(got.sums[at + mins]) != static_cast<float>(rest);
+                    const float inverse = most > 0.0F ? 127.0F / most : 0.0F;
+                    finite              = finite && std::isfinite(inverse);
+                    scales[b]           = most / 127.0F;
+                    for (int i = 32 * b; i < 32 * b + 32; ++i) {
+                        want[i] = static_cast<std::int8_t>(
+                            qw::detail::float_bits(std::fma(bf16_to_f32(dense[from + i]), inverse,
+                                                            ring_exact::kRound)) &
+                            255U);
                     }
                 }
-                codes += 2 * kStage;
+                if (!finite) continue; // no rule for them
+                for (int b = 0; b < 8; ++b) {
+                    off_scales +=
+                        got.scales[static_cast<std::size_t>(s * 8 + b) * columns + t] != scales[b];
+                }
+                compare(t, s, want, 1, [&](int group, int sum) {
+                    return std::array<float, 2>{
+                        scales[mins == 16 ? group / 2 : group] * static_cast<float>(sum), 0.0F};
+                });
             }
         }
-        std::size_t off_parts = 0;
         for (std::size_t i = 0; i < got.parts.size(); ++i) {
-            off_parts += got.parts[i] != (i < std::size_t{4} * parts ? 0xFFFFFFFFU : 0x55555555U);
+            off_parts += got.parts[i] !=
+                         (i < 4 * static_cast<std::size_t>(parts) ? 0xFFFFFFFFU : 0x55555555U);
         }
         if (off_codes + off_scales + off_sums + off_parts > 0) {
-            fail("quantizer K=" + std::to_string(k) + " T=" + std::to_string(tokens) + " pair " +
-                 std::to_string(pair) + " order " + std::to_string(order) + " mins " +
-                 std::to_string(mins) + ": " + std::to_string(off_codes) + " codes, " +
-                 std::to_string(off_scales) + " scales, " + std::to_string(off_sums) + " sums, " +
-                 std::to_string(off_parts) + " parts differ from the host's");
+            fail("quantizer of " + std::to_string(8 * planes) + " bits, K=" + std::to_string(k) +
+                 " T=" + std::to_string(tokens) + " pair " + std::to_string(pair) + " order " +
+                 std::to_string(order) + " mins " + std::to_string(mins) + ": " +
+                 std::to_string(off_codes) + " codes, " + std::to_string(off_scales) + " scales, " +
+                 std::to_string(off_sums) + " sums, " + std::to_string(off_parts) +
+                 " parts differ from the host's");
         }
     }
-    std::cout << "quantizer: " << codes << " codes compared\n";
+    std::cout << "quantizers: " << codes << " codes compared\n";
 }
 
 // ---- the calls ---------------------------------------------------------------------------------
@@ -347,7 +399,7 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     if (std::max(most[0], most[1]) >= (std::int64_t{1} << 30)) {
         fail(s.label + ": the reference's sums reach 2^30");
     }
-    constexpr int kWidths[]     = {1, 8, 5, 32, 2, 17, 6, 64, 4, 12, 33, 7, 16, 3, 24, 9, 40, 28};
+    constexpr int kWidths[]     = {1, 8, 5, 32, 2, 17, 6, 56, 4, 12, 33, 7, 16, 3, 24, 9, 64, 28};
     constexpr int kRuns         = static_cast<int>(std::size(kWidths));
     const std::vector<Cut> cuts = {{device_class().sms, false},
                                    {1, true},
@@ -392,14 +444,15 @@ int main() {
     }
     const bool all = std::getenv("NINFERNO_RING_EXACT_ALL") != nullptr;
     std::mt19937 rng(20261223U);
-    check_quantizer(rng);
+    check_quantizers(rng);
     int turn = 0;
     for (const QType q : kFormats) {
         if (!generic::ring_supports(q)) continue;
         const std::string name(format_facts(q).name);
         constexpr int kTokens = 72;
-        for (const int least : {3, 4, 11}) { // odd, even, odd
-            const int k = (least + 2 * pick(rng, 0, 4)) * kStage, n = 2 * pick(rng, 20, 130);
+        for (const int least : {3, 4, 11}) { // odd, even, odd; one tile of rows first
+            const int k              = (least + 2 * pick(rng, 0, 4)) * kStage;
+            const int n              = 2 * pick(rng, 20, least == 3 ? 32 : 130);
             const qw::PackedWeight w = qw::make_patterned_weight(q, n, k, rng());
             const Bits x             = activation(rng, kTokens, k, k);
             check_weight(name, w, x, kTokens, turn++, all, rng);

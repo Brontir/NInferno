@@ -47,12 +47,13 @@ std::vector<std::uint16_t> swiglu(const std::vector<float>& gate, const std::vec
     return download<std::uint16_t>(out);
 }
 
-Planes quantized(const std::vector<std::uint16_t>& x, int ldx, int k, int tokens, int columns,
-                 int pair, int order, int mins, int parts) {
+Planes quantized(int planes, const std::vector<std::uint16_t>& x, int ldx, int k, int tokens,
+                 int columns, int pair, int order, int mins, int parts) {
     const std::size_t stages = static_cast<std::size_t>(k / generic::kRingStageK) * columns;
     const DeviceBuffer in    = upload(x);
-    DeviceBuffer codes(stages * generic::kRingStageK), scales(stages / 2 * sizeof(float));
-    DeviceBuffer sums(stages * 2 * static_cast<std::size_t>(mins > 0 ? mins : 1) * 2);
+    DeviceBuffer codes(stages * generic::kRingStageK);
+    DeviceBuffer scales(stages * static_cast<std::size_t>(generic::ring_scale_bytes(planes)));
+    DeviceBuffer sums(stages * planes * static_cast<std::size_t>(mins > 0 ? mins : 1) * 2);
     DeviceBuffer left(static_cast<std::size_t>(parts + 1) * sizeof(uint4));
     for (DeviceBuffer* b : {&codes, &scales, &sums, &left}) b->fill(0x55);
     const generic::ring::Activation out{.codes  = static_cast<std::uint8_t*>(codes.p),
@@ -60,10 +61,11 @@ Planes quantized(const std::vector<std::uint16_t>& x, int ldx, int k, int tokens
                                         .sums   = mins > 0 ? static_cast<std::uint16_t*>(sums.p)
                                                            : nullptr,
                                         .parts  = static_cast<uint4*>(left.p)};
-    generic::ring::ring_quantize_exact_kernel<>
-        <<<generic::ring_quantizer_ctas(k, tokens, parts), generic::kRingQuantizeThreads>>>(
-            static_cast<const __nv_bfloat16*>(in.p), ldx, k, tokens, columns, {pair, order, mins},
-            out, parts);
+    const auto kernel = planes == 1 ? generic::ring::ring_quantize_kernel<>
+                                    : generic::ring::ring_quantize_exact_kernel<>;
+    kernel<<<generic::ring_quantizer_ctas(k, tokens, parts), generic::kRingQuantizeThreads>>>(
+        static_cast<const __nv_bfloat16*>(in.p), ldx, k, tokens, columns, {pair, order, mins}, out,
+        parts);
     CUDA_CHECK(cudaGetLastError());
     return {download<std::uint8_t>(codes), download<float>(scales), download<std::uint16_t>(sums),
             download<std::uint32_t>(left)};
