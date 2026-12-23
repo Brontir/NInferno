@@ -15,6 +15,7 @@
 #include "ninferno/ops/route_table.h"
 #include "ninferno/option_enums.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
@@ -162,6 +163,15 @@ int check_case(const Case& c, cudaStream_t stream) {
             // tuner left it untimed as the evidence walk's, and nothing here models the ranking.
             if (generic::select_answer(problem, d.weight, t, false).evidence.source == "relative")
                 continue;
+            // A verify the ring tile takes whole is its rule's, ahead of the analyzer.
+            if (const auto ring = generic::ring_verify_route(problem, d.weight, t)) {
+                if (!(chosen == *ring)) {
+                    std::cerr << c.name << " T=" << t << ": untuned width "
+                              << generic::route_name(chosen) << " left the ring tile's rule\n";
+                    ++failures;
+                }
+                continue;
+            }
             // A width the engine's analyzer answers (route_analyzer.h device_routes: T 1-8 off
             // the held chips and formats and T 9-16 on kVerifyChips, ahead of the tuner's entry and
             // the heuristic, #1227) takes its first admitted route; any other width keeps the
