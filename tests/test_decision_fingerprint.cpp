@@ -404,6 +404,9 @@ int facts_reach_their_section() {
         {"facts.reference_clock_khz", [](DeviceClass& d) { d.facts.reference_clock_khz = 1; }},
         {"facts.memory_clock_khz", [](DeviceClass& d) { d.facts.memory_clock_khz = 1; }},
         {"facts.memory_bus_bits", [](DeviceClass& d) { d.facts.memory_bus_bits = 1; }},
+        // A memory whose channels are not the width the board's 28 Gbit/s say.
+        {"facts.memory_type",
+         [](DeviceClass& d) { d.facts.memory_type = ninferno::MemoryType::Gddr6; }},
         {"facts.share", [](DeviceClass& d) { d.facts.share = 0.5; }},
         {"facts.memory_share", [](DeviceClass& d) { d.facts.memory_share = 0.25; }},
         {"facts.mma_slow", [](DeviceClass& d) { d.facts.mma_slow = true; }},

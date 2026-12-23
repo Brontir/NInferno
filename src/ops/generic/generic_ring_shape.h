@@ -266,17 +266,18 @@ struct RingBoard {
     int banks            = 0;
 };
 
-// The banks of a board's DRAM, each with one row of the memory open at a time: sixteen a channel.
-// GDDR7 has a channel each 8 bits of the bus, GDDR6 and GDDR6X each 16; the facts name no memory,
-// and a board of 24 Gbps a pin and more is taken for GDDR7. Two chips on a channel (RTX 3090, RTX
+// The banks of a board's DRAM, each with one row of the memory open at a time: sixteen a channel,
+// a channel each `channel_bits` of the bus (core/machine_facts.h dram_channel_bits: 8 of GDDR7, 16
+// of GDDR6 and GDDR6X, by the memory the board's row names). Two chips on a channel (RTX 3090, RTX
 // 4060 Ti 16 GB) are one chip of twice the rows to it. The sources and what they do not say:
 // docs/maintainer/route-rules.md.
-[[nodiscard]] constexpr int ring_dram_banks(int bus_bits, double gbps) noexcept {
-    return bus_bits > 0 && gbps > 0.0 ? 16 * (bus_bits / (gbps >= 24.0 ? 8 : 16)) : 0;
+[[nodiscard]] constexpr int ring_dram_banks(int bus_bits, int channel_bits) noexcept {
+    return bus_bits > 0 && channel_bits > 0 ? 16 * (bus_bits / channel_bits) : 0;
 }
 
-static_assert(ring_dram_banks(384, 21.0) == 384 && ring_dram_banks(512, 28.0) == 1024 &&
-              ring_dram_banks(192, 15.0) == 192 && ring_dram_banks(0, 0.0) == 0);
+static_assert(ring_dram_banks(384, 16) == 384 && ring_dram_banks(512, 8) == 1024 &&
+              ring_dram_banks(192, 16) == 192 && ring_dram_banks(0, 16) == 0 &&
+              ring_dram_banks(192, 0) == 0);
 
 // The shared memory of an SM on the boards of an architecture the tile is compiled for, the
 // architecture table's (generic_ring.cpp holds the two equal): what a kernel's CTAs share.

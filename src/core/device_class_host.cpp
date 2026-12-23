@@ -542,7 +542,7 @@ std::string device_class_key(const DeviceClass& d) {
          {d.major, d.minor, d.sms, d.max_threads_per_sm, d.max_blocks_per_sm, d.registers_per_sm,
           d.memory_bus_bits, d.memory_clock_khz, d.sm_clock_khz, m.reference_clock_khz,
           m.memory_bus_bits, m.memory_clock_khz, m.tdp_w, m.pcie_gen, static_cast<int>(m.source),
-          static_cast<int>(m.segment), static_cast<int>(m.form)}) {
+          static_cast<int>(m.segment), static_cast<int>(m.form), static_cast<int>(m.memory_type)}) {
         add(v);
     }
     for (const auto v : {d.l2_bytes, d.smem_per_block_optin, d.smem_per_sm, d.global_bytes,

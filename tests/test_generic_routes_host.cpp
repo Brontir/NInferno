@@ -3,9 +3,14 @@
 // routes share a name, the register-MMA variant rules decide as their comments say, and every
 // committed kernel-facts snapshot is readable. CPU, no toolkit.
 
+#include "core/machine_facts.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
 #include "ops/generic/kernel_facts.h"
+#include "ops/generic/route_analyzer.h"
+
+#include <cmath>
 
 #include <iostream>
 #include <set>
@@ -29,6 +34,53 @@ struct FamilyCount {
     gen::Family family;
     int count;
 };
+
+// The ring tile's CTAs an SM (generic_ring_shape.h ring_running_ctas) on every board of the facts
+// table, each as the price takes it (route_analyzer card_of). The memory a row names moves one
+// board from the count its pin rate alone gave: the RTX PRO 4000 Blackwell SFF Edition, GDDR7
+// clocked at 18 Gbit/s, runs three CTAs of a light tile for two.
+void ring_ctas_by_memory() {
+    struct Tile {
+        const char* name;
+        gen::RingCodec codec;
+        gen::RingWork work;
+        gen::RingTile tile;
+        bool light;
+    };
+
+    const Tile tiles[] = {{"Q4_K, int8", {144, 8, 0}, {32, 450}, {8, 32, 2, 1}, true},
+                          {"Q4_K, 16-bit", {144, 8, 0}, {32, 450}, {8, 32, 2, 2}, true},
+                          {"Q3_K, int8", {112, 0, 0}, {16, 630}, {8, 32, 2, 1}, false}};
+    int boards = 0, moved = 0;
+    for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
+        const auto card = ninferno::ops::route_analyzer::card_of(row);
+        if (!card) continue;
+        ++boards;
+        const int clock_khz = static_cast<int>(std::lround(row.gbps * 5e5));
+        const int by_rate   = gen::ring_dram_banks(
+            row.bus_bits, ninferno::dram_channel_bits(ninferno::MemoryType::Unknown, clock_khz));
+        for (const Tile& t : tiles) {
+            const auto ctas = [&](int banks) {
+                return gen::ring_running_ctas(t.codec, t.work, t.tile,
+                                              {static_cast<int>(card->sms),
+                                               static_cast<int>(card->smem_sm), card->bpc, banks});
+            };
+            const int now = ctas(card->banks), before = ctas(by_rate);
+            const std::string what = row.name + ", " + t.name + ": " + std::to_string(now) +
+                                     " CTAs an SM, " + std::to_string(before) +
+                                     " by its pin rate alone";
+            if (row.pci_device_id == 0x2C33 && t.light) {
+                check(now == 3 && before == 2, what + " (three and two expected)");
+                ++moved;
+            } else {
+                check(now == before, what);
+            }
+        }
+    }
+    check(boards >= 60 && moved == 2,
+          "the ring's CTAs were counted on " + std::to_string(boards) +
+              " boards, the RTX PRO 4000 Blackwell SFF Edition among them");
+}
 
 } // namespace
 
@@ -97,6 +149,8 @@ int main() {
         const auto header = kf::snapshot_header(arch);
         check(header && header->kernels > 0, "snapshot readable: " + std::string(arch));
     }
+
+    ring_ctas_by_memory();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

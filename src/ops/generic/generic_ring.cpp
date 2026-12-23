@@ -98,7 +98,10 @@ ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
 RingBoard ring_board(const DeviceClass& board) {
     // A slice of a board (MIG) has its memory's share of the banks.
     const MachineFacts& f = board.facts;
-    const int banks       = ring_dram_banks(f.memory_bus_bits, f.memory_clock_khz * 2e-6);
+    const int banks       = f.memory_clock_khz > 0
+                                ? ring_dram_banks(f.memory_bus_bits,
+                                                  dram_channel_bits(f.memory_type, f.memory_clock_khz))
+                                : 0;
     return {.sms           = board.sms,
             .shared_per_sm = static_cast<int>(board.smem_per_sm),
             .bytes_a_clock = sm_dram_bytes(board),
