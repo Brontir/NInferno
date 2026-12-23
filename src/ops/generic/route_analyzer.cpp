@@ -1117,9 +1117,9 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const g::RingWork work   = g::ring_work(codec);
     const g::RingTile tile =
         g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k);
-    const g::RingGrid grid =
-        g::ring_grid(shape, tile, static_cast<int>(rows), k,
-                     g::RingBoard{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc});
+    const g::RingGrid grid = g::ring_grid(
+        shape, work, tile, static_cast<int>(rows), k,
+        g::RingBoard{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks});
     const double eights      = tile.columns / 8.0;
     const double products    = g::ring_products(work);
     const double mma         = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
@@ -1488,8 +1488,10 @@ void set_board_limits(Card& c, int cc, int sms, double mhz, double bus_bytes_ns)
 std::optional<Card> card_of(const GpuFactsRow& row) {
     const int mhz =
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
-    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
-                     row.chip);
+    auto card = card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
+                          row.chip);
+    if (card) card->banks = detail::generic::ring_dram_banks(row.bus_bits, row.gbps);
+    return card;
 }
 
 std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz, double dram_gb_s) {
@@ -1504,10 +1506,12 @@ std::optional<Card> card_of(const DeviceClass& device) {
     // the driver's values on the facts grid for an unknown id): for a stock board the row's.
     const MachineFacts& f = device.facts;
     if (f.reference_clock_khz <= 0 || f.dram_gbps() <= 0) return std::nullopt;
-    return card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
-                     f.dram_gbps(),
-                     gpu_chip(device.pci_device_id, device.compute_capability() / 10,
-                              device.compute_capability() % 10, device.sms));
+    auto card = card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
+                          f.dram_gbps(),
+                          gpu_chip(device.pci_device_id, device.compute_capability() / 10,
+                                   device.compute_capability() % 10, device.sms));
+    if (card) card->banks = detail::generic::ring_board(device).banks;
+    return card;
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,

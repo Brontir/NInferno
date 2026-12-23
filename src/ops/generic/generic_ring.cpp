@@ -96,9 +96,13 @@ ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
 }
 
 RingBoard ring_board(const DeviceClass& board) {
+    // A slice of a board (MIG) has its memory's share of the banks.
+    const MachineFacts& f = board.facts;
+    const int banks       = ring_dram_banks(f.memory_bus_bits, f.memory_clock_khz * 2e-6);
     return {.sms           = board.sms,
             .shared_per_sm = static_cast<int>(board.smem_per_sm),
-            .bytes_a_clock = sm_dram_bytes(board)};
+            .bytes_a_clock = sm_dram_bytes(board),
+            .banks         = static_cast<int>(banks * f.memory_share)};
 }
 
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
@@ -106,9 +110,9 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
     const RingBoard board = ring_board(device_class());
     RingLaunch out{.codec = ring_codec(codec)};
     out.tile        = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
-    out.grid        = ring_grid(out.codec, out.tile,
+    out.grid        = ring_grid(out.codec, ring_work(codec), out.tile,
                          epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, board);
-    out.block_bytes = ring_block_bytes(out.codec, out.tile, board);
+    out.block_bytes = ring_block_bytes(out.codec, ring_work(codec), out.tile, board);
     // A 16-bit tile's form is its architecture's (RingExactForm).
     out.direct = ring_direct(out.tile) &&
                  (out.tile.planes == 2 || board.bytes_a_clock <= 0 ||
@@ -141,7 +145,8 @@ std::size_t ring_signal_bytes() {
                     RingLaunch full{.codec = ring_codec(c.codec)};
                     full.tile = ring_schedule_tile(full.codec, schedule, columns, k);
                     if (!ring_direct(full.tile)) continue;
-                    full.grid.ctas = ring_most_ctas(full.codec, full.tile, board);
+                    full.grid.ctas =
+                        ring_most_ctas(full.codec, {c.group, c.decode}, full.tile, board);
                     most           = std::max(most, ring_planes(full, 0).parts);
                 }
             }
