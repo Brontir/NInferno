@@ -4,6 +4,7 @@ namespace ninferno::ops {
 namespace {
 
 thread_local bool t_prefill_routes   = false;
+thread_local bool t_speed_only       = false;
 thread_local bool t_invariant_routes = false;
 thread_local int t_round_lanes       = 0;
 
@@ -12,10 +13,16 @@ thread_local int t_round_lanes       = 0;
 bool prefill_routes_active() noexcept { return t_prefill_routes; }
 
 ScopedPrefillRoutes::ScopedPrefillRoutes(bool active) noexcept : previous_(t_prefill_routes) {
-    t_prefill_routes = active;
+    t_prefill_routes = active && !t_speed_only;
 }
 
 ScopedPrefillRoutes::~ScopedPrefillRoutes() { t_prefill_routes = previous_; }
+
+ScopedSpeedRoutesOnly::ScopedSpeedRoutesOnly(bool active) noexcept : previous_(t_speed_only) {
+    t_speed_only = active;
+}
+
+ScopedSpeedRoutesOnly::~ScopedSpeedRoutesOnly() { t_speed_only = previous_; }
 
 bool invariant_routes_active() noexcept { return t_invariant_routes; }
 
