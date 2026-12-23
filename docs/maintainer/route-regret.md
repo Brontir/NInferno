@@ -194,6 +194,12 @@ The duels are held before the served graphs are captured:
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
   matrix kernel here too.
+- *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
+  those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
+  the route that beats it gets the call (`registered_decision` in
+  `src/ops/generic/registered_claim.h`, which every such op asks). On a board without a BF16
+  MMA (Turing) there is nothing to time: these kernels take 2 to 5 times the best route's time
+  there, and the generic path has their decode and verify calls outright.
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.

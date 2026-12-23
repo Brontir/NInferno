@@ -1,6 +1,7 @@
 #include "ops/generic/registered_claim.h"
 
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
@@ -108,9 +109,12 @@ void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* works
 std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
                                        std::int32_t max_tokens) {
     if (!allows_a8(problem.policy)) return 0; // the A16 routes of these widths take none
-    const int dueled =
-        route_policy() == RoutePolicy::Relative ? relative_fit_tokens(problem.qtype) : 0;
-    const std::int32_t widest = std::max<std::int32_t>(kR8DecodeTokens, dueled);
+    std::int32_t widest = kR8DecodeTokens;
+    if (owned_bf16_emulated(problem.qtype)) widest = max_tokens;
+    if (kRingVerifyMinTokens <= kRingMaxColumns) widest = std::max(widest, kRingMaxColumns);
+    if (route_policy() == RoutePolicy::Relative) {
+        widest = std::max<std::int32_t>(widest, relative_fit_tokens(problem.qtype));
+    }
     return min_tokens > widest ? 0
                                : workspace_capacity_bytes(problem, nullptr, min_tokens,
                                                           std::min(max_tokens, widest));

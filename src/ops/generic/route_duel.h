@@ -35,10 +35,11 @@ namespace ninferno::ops::detail::generic {
 // The name of a shape's own kernel beside the routes'.
 inline constexpr std::string_view kOwnKernel = "own";
 
-// What a duel of one call times. `routes[0]` is the route the call takes without a duel, which a
-// winner has to beat; then the ranking's first ones and the evidence walk's. `gap`: the score of
-// the ranking's second route over its first; `lag`: that of `routes[0]` over it, where the walk's
-// route serves. Fewer than two routes: nothing to time.
+// The routes a duel of one call times: first the one the generic path takes without a duel, then
+// the ranking's first ones and the evidence walk's. `gap`: the score of the ranking's second route
+// over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has
+// to beat `routes[0]`, or the own kernel of the weight's shape where that one runs the call
+// (DuelCall::own). Without another kernel to beat it there is nothing to time.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap = 0;
@@ -115,6 +116,9 @@ struct DuelResult {
 // process has, Retune forgets both, Off all.
 void set_route_duel(TuneMode mode, const std::filesystem::path& directory, std::string_view driver);
 [[nodiscard]] std::optional<DuelResult> duel_result(const DuelCall& call);
+// The one that decides a call launched now: for a call of the generic path also that of the duel in
+// which a route took it from its shape's own kernel.
+[[nodiscard]] std::optional<DuelResult> answering_duel(const DuelCall& call);
 void keep_duel_result(const DuelCall& call, DuelResult result);
 // Adds what the process has to the file, beside what other processes left there. Throws where it
 // cannot be written.

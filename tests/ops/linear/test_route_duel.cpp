@@ -301,17 +301,21 @@ void check_own(const std::filesystem::path& directory) {
     keep_duel_result({p, 4}, {menu.back(), {}});
     check(!taken() && winner() == menu.back(),
           "a duel its shape's own kernel had no part in moves no call off it");
-    keep_duel_result({p, 4, true}, {std::nullopt, {{std::string(kOwnKernel), 7.5}}});
-    check(!taken(), "a kernel no route beat keeps its call");
     save_duel_results();
-    next_start(directory, "1.0");
-    const auto read = duel_result({p, 4, true});
-    check(read && !read->route && read->times_us.size() == 1 && !taken() && duel_result({p, 4}),
-          "the file tells the two duels of a shape apart");
-
     next_start(directory, "2.0");
+    keep_duel_result({p, 4, true}, {std::nullopt, {{std::string(kOwnKernel), 7.5}}});
+    check(!taken() && !answering_duel({p, 4}), "a kernel no route beat keeps its call");
+    save_duel_results();
+    next_start(directory, "2.0");
+    const auto read = duel_result({p, 4, true});
+    check(read && !read->route && read->times_us.size() == 1 && !taken() && !duel_result({p, 4}),
+          "the file says so to the next start");
+
+    next_start(directory, "3.0");
     keep_duel_result({p, 4, true}, {menu.back(), {}});
     check(taken() && winner() == menu.back(), "a route that beat it takes the call, and serves it");
+    check(answering_duel({p, 4}) && !answering_duel({p, 5}),
+          "and the next start, which finds the call on the generic path, does not time it again");
     set_route_duel(TuneMode::Off, {}, "");
     check(!taken(), "nothing takes it while the duel is off");
 }

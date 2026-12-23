@@ -233,7 +233,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         rounds_us += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        if (const auto known = duel_result(g.key())) {
+        if (const auto known = answering_duel(g.key())) {
             ++report.known;
             report.known_changed += g.moved_by(*known);
         } else if (g.menu.routes.size() > (g.own() ? 0U : 1U)) {

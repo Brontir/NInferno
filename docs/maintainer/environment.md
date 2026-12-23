@@ -110,8 +110,9 @@ Where the pins reach:
 - the generic projection path (`ops/generic`): every format and shape a registered shape table does
   not own, all ggml block formats among them; a pin stands before the route tables' and the dense
   tuner's choices;
-- the registered shapes' hand-off gates: R8 decode (`--decode-route r8` keeps the rule's 1-token
-  hand-off; any other decode pin keeps the call on the shape's own BF16 kernel), the int8 prefill
+- the registered shapes' hand-off gates (`registered_decision`): R8 decode (`--decode-route r8`
+  keeps the rule's 1-token hand-off; any other decode pin keeps the call on the shape's own BF16
+  kernel, whatever a duel or the board's missing BF16 MMA says), the int8 prefill
   tiers of Q8 G32 and Q4/Q5/Q6 G64, and the NVFP4 W4A8 prefill (`a16` keeps the plan's A16 route);
 - the NVFP4 and FP8 shape tables of `linear`: `a16` keeps BF16 activations at the pinned widths,
   and `--prefill-route w4a4` takes A4 from 17 tokens;

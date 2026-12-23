@@ -6,9 +6,10 @@ happen in the lab and reach the runtime only as facts or as constants.
 
 The exception is [the duel](route-regret.md#the-duel): at a model's first start on a board it times
 the few kernels the ranking finds equally good for a decode or verify call, and the starts after it
-read the winners. It chooses among kernels of one precision, never the precision, the plan or the
-speculation, and `--route-duel off` takes it out. The boards the lab has raced lose 1 to 2 % of a
-round's dense time without it, those of an architecture it has not up to 10 %.
+read the winners; `--route-duel off` takes it out. It chooses among the kernels the artifact's
+activations allow the call, never the activations, the plan or the speculation. Without it a board
+of an architecture the lab has raced loses 1 to 2 % of a round's dense time to the best kernels, a
+board of another about 5 %.
 
 Decisions are deterministic per commit, not per binary. The register-MMA price on sm_86 and sm_120
 reads the registers and spill the compiler made of the kernels (nvcc 12.8 and 13.x differ, #556),

@@ -295,28 +295,40 @@ std::string route_duel_source(std::span<const SeenProblem> calls) {
                            : std::to_string(winners.size()) + " calls sha256:" + sha256_hex(text);
 }
 
+std::optional<DuelResult> answering_duel(const DuelCall& call) {
+    auto result = duel_result(call);
+    if (!result && !call.own) {
+        result = duel_result({call.problem, call.width, true});
+        if (result && !result->route) result.reset();
+    }
+    return result;
+}
+
 namespace {
 
-// The winner of the call's duel, with or without its shape's own kernel in it.
+// The route that won `duel`, where the call's own menu holds it.
 std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
-                               bool own) {
-    if (ask.policy != RoutePolicy::Relative || ask.profile != Profile::Speed) return std::nullopt;
-    const auto result = duel_result({problem, duel_width(ask.tokens), own});
-    if (!result || !result->route) return std::nullopt;
+                               const std::optional<DuelResult>& duel) {
+    if (!duel || !duel->route) return std::nullopt;
     const auto menu = duel_menu(ask, problem, weight).routes;
-    return std::ranges::find(menu, *result->route) == menu.end() ? std::nullopt : result->route;
+    return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
+}
+
+bool takes_duels(const Ask& ask) {
+    return ask.policy == RoutePolicy::Relative && ask.profile == Profile::Speed;
 }
 
 } // namespace
 
 std::optional<Route> dueled_route(const Ask& ask, const Problem& problem, const Weight& weight) {
-    // A route that beat the shape's own kernel beat the other routes too.
-    const auto route = winner_of(ask, problem, weight, false);
-    return route ? route : winner_of(ask, problem, weight, true);
+    if (!takes_duels(ask)) return std::nullopt;
+    return winner_of(ask, problem, weight, answering_duel({problem, duel_width(ask.tokens)}));
 }
 
 bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
-    return winner_of(ask, problem, weight, true).has_value();
+    if (!takes_duels(ask)) return false;
+    return winner_of(ask, problem, weight, duel_result({problem, duel_width(ask.tokens), true}))
+        .has_value();
 }
 
 } // namespace ninferno::ops::detail::generic
