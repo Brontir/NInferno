@@ -23,7 +23,7 @@ constexpr bool kBuilt = NINFERNO_HAS_CP_ASYNC != 0;
 // Up to so many keys, the least envelope of a decode graph, a call of one batch row stays with the
 // prefill kernel: two launches cost more than its one CTA a KV head takes for them. ms a round of
 // Gemma 4 12B, one request in short chats, by the prefill kernel / by the two / by this rule: RTX
-// 3060 29.79 / 30.18 / 29.81, RTX 4070 Ti 20.52 / 20.63 / 20.49, RTX 5090 7.15 / 7.20 / 7.14.
+// 3060 29.79 / 30.18 / 29.81, RTX 4070 Ti 20.52 / 20.62 / 20.50, RTX 5090 7.15 / 7.20 / 7.14.
 constexpr std::int32_t kFewKeys = 128;
 
 // What a launch of `batch` batch rows has of everything.

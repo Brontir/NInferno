@@ -15,9 +15,9 @@
 //     a tile is two MMAs of it. Helper warps keep the next tiles' values and weights in shared
 //     memory, so the chain waits for its own MMAs alone.
 //
-// RTX 5090, Gemma 4 12B with FP8 rows, one token, us a layer, the prefill kernel and these two:
-// a sliding layer at 1500 keys 52 and 7.4, the full layer at 1500 keys 117 and 10, at 14000 1071
-// and 41.
+// RTX 5090, Gemma 4 12B with BF16 rows, one token, us a layer, the prefill kernel and these two:
+// a sliding layer at 1000 keys 48 and 12, the full layer at 1500 keys 117 and 12, at 14000 1074
+// and 48.
 
 #include "core/pdl.cuh"
 #include "ops/common/math.cuh"
