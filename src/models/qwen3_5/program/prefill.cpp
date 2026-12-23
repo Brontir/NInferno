@@ -1434,6 +1434,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         const bool prompt_frontier_capture =
             staged.next_capture < staged.capture_groups.size() &&
             staged.capture_groups[staged.next_capture].frontier == prompt_tokens;
+        const runtime::PrefillWork work = unit_work(); // reads the staged prompt
         if (!prompt_frontier_capture) { request.prefill.reset(); }
         request.pending   = PendingCandidate{.kind          = PendingKind::Begin,
                                              .base_E        = 0,
@@ -1443,17 +1444,17 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         request.lifecycle = Lifecycle::Pending;
         return runtime::PrefillStepResult{
             .summary = summary,
-            .round   = runtime::GeneratedRound{.tokens     = std::span<const TokenId>(host_tokens, 1),
-                                               .row_faults = prefill_fault != 0U
-                                                                 ? std::span<const std::uint8_t>(
-                                                                     &prefill_fault, 1)
-                                                                 : std::span<const std::uint8_t>{},
-                                               .logprobs = wants_logprobs
-                                                               ? std::span<const ops::TokenLogprobs>(
-                                                                     host_token_logprobs, 1)
-                                                               : std::span<const ops::TokenLogprobs>{}},
+            .round =
+                runtime::GeneratedRound{
+                    .tokens     = std::span<const TokenId>(host_tokens, 1),
+                    .row_faults = prefill_fault != 0U
+                                      ? std::span<const std::uint8_t>(&prefill_fault, 1)
+                                      : std::span<const std::uint8_t>{},
+                    .logprobs   = wants_logprobs
+                                      ? std::span<const ops::TokenLogprobs>(host_token_logprobs, 1)
+                                      : std::span<const ops::TokenLogprobs>{}},
             .processed_prompt_tokens = processed_prompt_tokens,
-            .work                    = unit_work(),
+            .work                    = work,
             .complete                = true,
             .timing                  = timing.finish(),
         };

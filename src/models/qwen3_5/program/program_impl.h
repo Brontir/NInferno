@@ -258,6 +258,7 @@ struct ResourceCandidateState {
     std::size_t blocked_host_allocation_bytes = 0;
     detail::PhysicalDemand demand;
     detail::CheckpointMovePlan checkpoint_moves;
+    detail::CaptureReplacements replacements; // a capture's
     // Resources released by consuming this private owner alone. Shared aliases are intentionally
     // absent; complete pressure targets settle their joint reference graph separately.
     detail::PhysicalResources source_resources;
@@ -1225,9 +1226,11 @@ private:
     resumed_checkpoint(const ResourceCandidateState& admission) const;
     // The checkpoints that move to Host for an admission or a capture (storage/context.cpp; the
     // pool's rule is in storage/state_store.h). One that goes with a consumed source, or that the
-    // capture replaces, is not among them.
+    // capture replaces, is not among them. A plan counts them before its pressure ran
+    // (`before_pressure`): what that releases is gone when they move.
     [[nodiscard]] std::vector<StateImageHandle>
-    movable_checkpoints(const ResourceCandidateState& admission) const;
+    movable_checkpoints(const ResourceCandidateState& candidate,
+                        bool before_pressure = false) const;
     [[nodiscard]] std::vector<StateImageHandle>
     movable_checkpoints(const detail::CaptureReplacements& replacements) const;
     [[nodiscard]] bool replaced_by_capture(const detail::CaptureReplacements& replacements,
@@ -1237,10 +1240,10 @@ private:
     kept_checkpoints(const SequenceState& capturing,
                      const detail::CaptureReplacements& replacements) const;
     // The peak of `plan` with `pressure` applied and with the checkpoints on Host already that move
-    // for the Device StateImages it still lacks; their number.
+    // for the Device StateImages it still lacks, `movable` at most; their number.
     [[nodiscard]] std::pair<detail::PhysicalResources, std::uint32_t>
-    peak_with_moves(const detail::CheckpointMovePlan& plan,
-                    const detail::PhysicalDelta& pressure) const;
+    peak_with_moves(const detail::CheckpointMovePlan& plan, const detail::PhysicalDelta& pressure,
+                    std::uint32_t movable) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
     // Move the first `planned` of `states`: start the copies on device.transfer_stream (their
@@ -1408,6 +1411,9 @@ private:
     sequence_exclusive_state_resources(const SequenceState& sequence) const;
     [[nodiscard]] std::uint32_t owned_checkpoint_references(const SequenceState& sequence,
                                                             StateImageHandle state) const noexcept;
+    // The StateImage of a checkpoint of the sequence; none where it has no such checkpoint.
+    [[nodiscard]] static std::optional<StateImageHandle>
+    checkpoint_state(const SequenceState& sequence, runtime::CheckpointRef checkpoint);
     [[nodiscard]] bool state_exclusive_to_sequence(const SequenceState& sequence,
                                                    StateImageHandle state) const noexcept;
     [[nodiscard]] bool compose_pressure_candidate(

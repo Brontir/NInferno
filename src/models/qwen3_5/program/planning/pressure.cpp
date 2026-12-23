@@ -1469,46 +1469,17 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
         }
     }
 
-    const auto dropped_checkpoint_state =
-        [&](const SequenceState& sequence,
-            runtime::CheckpointRef checkpoint) -> std::optional<StateImageHandle> {
-        if (checkpoint.kind == runtime::CheckpointKind::SessionEndpoint) {
-            return sequence.endpoint_valid ? std::optional<StateImageHandle>(sequence.state.read)
-                                           : std::nullopt;
-        }
-        if (checkpoint.kind == runtime::CheckpointKind::TurnClosure ||
-            checkpoint.kind == runtime::CheckpointKind::ResponseReplay) {
-            return sequence.rewrite_state;
-        }
-        if (checkpoint.kind == runtime::CheckpointKind::LongAnchor) {
-            const auto anchor =
-                std::find_if(sequence.long_anchors.begin(), sequence.long_anchors.end(),
-                             [&](const LongAnchorCheckpoint& candidate) {
-                                 return candidate.frontier == checkpoint.frontier &&
-                                        candidate.ordinal == checkpoint.ordinal;
-                             });
-            return anchor == sequence.long_anchors.end()
-                       ? std::nullopt
-                       : std::optional<StateImageHandle>(anchor->state);
-        }
-        return std::nullopt;
-    };
     const auto removed_state_references = [&](StateImageHandle state) {
         std::uint32_t references = 0;
         for (std::uint32_t index = 0; index < continuation_capacity; ++index) {
             const SequenceState& sequence = continuation_states[index];
             if ((private_owner_state[index] & kOwnerEvicted) != 0) {
-                if (sequence.rewrite_state && *sequence.rewrite_state == state) { ++references; }
-                references += static_cast<std::uint32_t>(std::count_if(
-                    sequence.long_anchors.begin(), sequence.long_anchors.end(),
-                    [&](const LongAnchorCheckpoint& anchor) { return anchor.state == state; }));
+                references += owned_checkpoint_references(sequence, state);
                 continue;
             }
             for (const runtime::CheckpointRef checkpoint : dropped_private[index]) {
-                const std::optional<StateImageHandle> dropped =
-                    dropped_checkpoint_state(sequence, checkpoint);
-                if (dropped && *dropped == state &&
-                    checkpoint.kind != runtime::CheckpointKind::SessionEndpoint) {
+                if (checkpoint.kind != runtime::CheckpointKind::SessionEndpoint &&
+                    checkpoint_state(sequence, checkpoint) == state) {
                     ++references;
                 }
             }
@@ -1696,7 +1667,7 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
         } else if (!dropped_private[index].empty()) {
             for (const runtime::CheckpointRef checkpoint : dropped_private[index]) {
                 const std::optional<StateImageHandle> dropped =
-                    dropped_checkpoint_state(sequence, checkpoint);
+                    checkpoint_state(sequence, checkpoint);
                 if (!dropped) { return std::nullopt; }
                 append_state(*dropped);
             }
@@ -1765,7 +1736,7 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
                 for (const runtime::CheckpointRef checkpoint : dropped_private[index]) {
                     if (checkpoint.kind == runtime::CheckpointKind::SessionEndpoint) { continue; }
                     const std::optional<StateImageHandle> dropped =
-                        dropped_checkpoint_state(sequence, checkpoint);
+                        checkpoint_state(sequence, checkpoint);
                     if (dropped && *dropped == state) { ++selected_checkpoint_references; }
                 }
             }
@@ -2198,6 +2169,8 @@ bool ProgramImpl::compose_pressure_candidate(
     details.demand.reservation_added =
         checked_resource_sum(details.demand.reservation_added, added);
     details.checkpoint_moves.peak_before = details.demand.physical_peak_additional;
+    details.checkpoint_moves.movable =
+        static_cast<std::uint32_t>(movable_checkpoints(details, /*before_pressure=*/true).size());
     plan_checkpoint_moves(details.demand, details.checkpoint_moves,
                           projection->unique_object_delta);
     details.demand.final_removed =
