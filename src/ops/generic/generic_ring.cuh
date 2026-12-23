@@ -863,7 +863,11 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         } else {
 #pragma unroll
             for (int m = 0; m < kCopies; ++m) {
-                if ((M::kPastL1 || m >= kWhole) && copy[m].from == nullptr) continue;
+                if constexpr (M::kPastL1) {
+                    if (copy[m].from == nullptr) continue;
+                } else if (m >= kWhole && copy[m].from == nullptr) {
+                    break;
+                }
                 const int apart  = m < kWhole ? kRingStageK : copy[m].step;
                 const auto* from = copy[m].from + s * apart;
                 if constexpr (M::kPastL1) {

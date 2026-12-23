@@ -330,12 +330,14 @@ inline constexpr int kRingMostShares = 15;
     return kRingBuildArch < 89 ? ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) : 0;
 }
 
-// Whether a CTA copies its activation past L1: from sm_89 on where an SM has room for no other,
-// which would copy the same bytes. A round of 36 to 48 tokens takes 3.5 to 5.3 % less for it on an
-// RTX 4070 Ti SUPER (Qwen3.8 27B UD-IQ3_XXS), 0.4 to 1.5 on an RTX 5070 Ti (Gemma 4 12B Q4_K_M);
-// one of 18 and 24 on an RTX 3060 0.6 % more.
+// Whether a CTA copies its activation past L1: int8 ones from Ada on where an SM has room for no
+// other CTA, which would copy the same bytes. A round of 30 tokens, Gemma 4 12B Q4_K_M: RTX 4060 Ti
+// 0, RTX 4070 Ti -0.4 %, RTX 5070 Ti -0.6, RTX 5090 -0.8; one of 12 to 24 on an RTX 3060 +0.6. A
+// 16-bit tile of 64 columns has one warp for each partition of its SM and copies twice the bytes
+// of its weight: past L1 it is 0.9 % slower on an RTX 5070 Ti, and the same on an RTX 4070 Ti.
 [[nodiscard]] constexpr bool ring_past_l1(const RingCodec& codec, const RingTile& tile) noexcept {
-    return kRingBuildArch >= 89 && ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;
+    return tile.planes == 1 && kRingBuildArch >= 89 &&
+           ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;
 }
 
 // The instructions a tile's warps run a byte of its weight.
@@ -493,11 +495,12 @@ inline constexpr double kRingDirectShare = 0.9;
 inline constexpr int kRingRowRead = 256;
 
 // Whether a unit reads less of a weight row than that, split rows of 4 to 6 bits and pairs of 3 and
-// fewer, on boards whose memory may be behind the tile's warps: from Ada on (Ampere's give an SM
-// 5.5 bytes a clock and more).
+// fewer, on Ada's boards: Ampere's bring an SM more than its warps multiply, and Blackwell's read a
+// short run as fast (an RTX 5090's rounds of 36 to 48 tokens take 0.6 to 1.5 % more for two units
+// at once, those of 18 and 24 tokens of 16 bits 2.5 %).
 [[nodiscard]] constexpr bool ring_short_reads(const RingCodec& codec, const RingTile& tile,
                                               int arch = kRingBuildArch) noexcept {
-    return arch >= 89 && tile.superblocks * codec.row_bytes < kRingRowRead;
+    return arch >= 89 && arch < 100 && tile.superblocks * codec.row_bytes < kRingRowRead;
 }
 
 // Whether every other unit of a tile brings the L2 the next one's weight with its own, so that two
@@ -530,14 +533,16 @@ static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx4
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx4070TiS) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx3060) == 3);
-// Split rows of Q4_K read ahead where the board's memory is behind its warps, pairs, which read 288
-// bytes of a row, nowhere; IQ3_XXS's pairs, 200 bytes, to 24 columns.
-static_assert(kRingBuildArch < 89 ||
-              ring_reads_ahead({144, 8, 0}, {32, 450}, {48, 128, 1, 1}, kRingRtx4090));
-static_assert(!ring_reads_ahead({144, 8, 0}, {32, 450}, {40, 64, 2, 1}, kRingRtx4090));
-static_assert(kRingBuildArch < 89 ||
-              ring_reads_ahead({100, 0, 1152}, {32, 750}, {24, 64, 2, 1}, kRingRtx4070TiS));
-static_assert(!ring_reads_ahead({100, 0, 1152}, {32, 750}, {32, 64, 2, 1}, kRingRtx4070TiS));
+// Split rows of Q4_K read ahead on an RTX 4090, its pairs, 288 bytes of a row, do not; on an RTX
+// 4070 Ti SUPER IQ3_XXS's pairs, 200 bytes, to 24 columns.
+static_assert(ring_reads_ahead({144, 8, 0}, {32, 450}, {48, 128, 1, 1},
+                               {128, 102400, 3.12, 384, 89}));
+static_assert(!ring_reads_ahead({144, 8, 0}, {32, 450}, {40, 64, 2, 1},
+                                {128, 102400, 3.12, 384, 89}));
+static_assert(ring_reads_ahead({100, 0, 1152}, {32, 750}, {24, 64, 2, 1},
+                               {66, 102400, 3.9, 256, 89}));
+static_assert(!ring_reads_ahead({100, 0, 1152}, {32, 750}, {32, 64, 2, 1},
+                                {66, 102400, 3.9, 256, 89}));
 // The 16-bit tile of eight columns has room for four.
 static_assert(ring_held_ctas({144, 8, 0}, {8, 32, 2, 2}, 102400) == 4);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx4090) == 2);
