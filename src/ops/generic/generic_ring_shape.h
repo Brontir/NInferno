@@ -513,22 +513,30 @@ struct RingLoad {
     return (run > read ? run + read / 2 : read + run / 2) + load.others * ring_part_clocks(tile);
 }
 
+// The most of the clocks of as many CTAs as run that a whole number a tile may take: equal shares
+// start their reads one distance apart, and where that distance falls on few of the DRAM's channels
+// they wait for one another (RTX 3090, Q4_K 5120x17408 at 32 tokens: 95.9 us with 80 CTAs, a tile
+// each, CAMP82 with 82).
+inline constexpr double kRingCutSaves = 0.97;
+
 // The CTAs of an int8 call: as many as the board runs, or a whole number a tile where that takes
 // fewer clocks: the sums a small weight's tiles leave one another outlast what more CTAs save. Us
 // with as many CTAs as the board runs and with this many: RTX 5090, 170 SMs, Q4_K 1024x5120 at 32
 // tokens 7.2 and 6.8, at 48 14.4 and 10.6; RTX 4070 Ti, 60 SMs, 1024x4096 at 24 tokens 10.6
 // and 9.5. Over 236 calls of the RTX 5090 (matrices of 4 to 89 million weights at 6 to 64 tokens,
-// one to eight CTAs a tile) what is picked is 0.8 % slower than the fastest and as many as run 3.0
-// %; over 171 of the RTX 4070 Ti 0.7 and 1.5 %; on the RTX 3060, 28 SMs, as many as run are the
+// one to eight CTAs a tile) what is picked is 1.0 % slower than the fastest and as many as run 3.0
+// %; over 171 of the RTX 4070 Ti 0.8 and 1.5 %; on the RTX 3060, 28 SMs, as many as run are the
 // fastest.
 [[nodiscard]] constexpr int ring_best_ctas(const RingCodec& codec, const RingWork& work,
                                            const RingTile& tile, const RingGrid& grid,
                                            const RingBoard& board) noexcept {
-    int best = grid.ctas;
+    int best     = grid.ctas;
+    double least = kRingCutSaves * ring_call_clocks(codec, work, tile, grid, board, grid.ctas);
     for (int ctas = grid.tiles; ctas < grid.ctas; ctas += grid.tiles) {
-        if (ring_call_clocks(codec, work, tile, grid, board, ctas) <
-            ring_call_clocks(codec, work, tile, grid, board, best)) {
-            best = ctas;
+        const double clocks = ring_call_clocks(codec, work, tile, grid, board, ctas);
+        if (clocks < least) {
+            best  = ctas;
+            least = clocks;
         }
     }
     return best;

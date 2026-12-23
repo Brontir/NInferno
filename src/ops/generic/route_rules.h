@@ -218,6 +218,15 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "3060, Q4_K 17408x5120). The kernel's lab harness, 2026-12-23. No choice of a route: a form "
      "of the launch, with the same bytes",
      ""},
+    {"kRingCutSaves", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingCutSaves = 0.97;", 0.97,
+     "gb202:170sm, ad104:60sm, ga106:28sm, ga102:82sm", "RTX 5090, RTX 4070 Ti, RTX 3060, RTX 3090",
+     "ring_best_ctas' comment: one to eight CTAs a tile against as many as run, Q4_K, Q5_K, Q6_K, "
+     "Q3_K and IQ3_S at 6 to 64 tokens. At 1.00 five calls of 407 on the RTX 5090 and 4070 Ti are "
+     "1 to 5 % slower than with as many CTAs as run and one on the RTX 3090 CAMPPCT %; at 0.97 "
+     "none is by more than 1 %, and the picks are 0.1 % further from the fastest. route_tune "
+     "graphs, 2026-12-23. No choice of a route: the CTAs of a launch",
+     ""},
     {"kRingBankShare", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
      "inline constexpr double kRingBankShare = 0.8;", 0.8,
      "ad102:128sm, ad104:60sm, ad106:34sm, ad103:66sm, gb202:170sm, gb203:70sm, ga102:82sm, "
