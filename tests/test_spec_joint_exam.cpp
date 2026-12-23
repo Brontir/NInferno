@@ -87,6 +87,16 @@ constexpr const char* kStep17 =
     "20 on the RTX 4070 Ti, 5.3 % slower; on the RTX 5070 Ti 2.4 %; C6: depth 4 at 30 rows on the "
     "RTX 4090, 1.6-2.8 %): the analyzer's prices past 16 rows (#1474, #1537)";
 
+constexpr const char* kQ8Curve =
+    "the analyzer's curve prices the model's verify past 8 rows since its Q8_0 matrices have a "
+    "price (format_of_facts), and the depth it picks is 3 to 6 % slower than the sweep's fastest: "
+    "#1537's per-chip step at 9-32 verify rows";
+
+constexpr const char* kExactRounds =
+    "a round of BF16 activations is anchored at 8 rows on the facts' int8 rounds, and the 16-bit "
+    "tile's own law ranks two depths 3 to 4 % apart the other way (Gemma 4 12B: 12 to 24 rows on "
+    "the RTX 5070 Ti and 5090, 24 and 32 on the RTX 3060)";
+
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
     // oracle's rows force the depth these cells miss.
@@ -139,10 +149,6 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M mtp pr1471 C6 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 table", kStep2},
-    {"l3090 Q4_K_M dflash f1q9d C2 pick", kStep2},
-    {"l3090 Q4_K_M dflash f1q9d C2 table", kStep2},
-    {"l3090 Q4_K_M dflash pr1471d C2 pick", kStep2},
-    {"l3090 Q4_K_M dflash pr1471d C2 table", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 pick", kStep2},
@@ -150,7 +156,6 @@ constexpr Known kKnown[] = {
     {"l4070 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 pick", kStep2},
-    {"l4070s Q4_K_M dflash f1q9 C2 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C4 pick", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C4 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C8 pick", kStep2},
@@ -161,8 +166,6 @@ constexpr Known kKnown[] = {
     {"l4090 Q4_K_M dflash pr1471d C6 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 table", kStep2},
-    {"l5090 Q4_K_M dflash pr1471d C2 pick", kStep2},
-    {"l5090 Q4_K_M dflash pr1471d C2 table", kStep2},
     // #1526: past 8 rows at the analyzer's linears, the price ranks mtp:3 first at 6 streams on the
     // RTX 3060 (2.1 % under the sweep's fastest, mtp:4), but the table runs mtp:2 there.
     {"l3060 Q4_K_M mtp pr1471 C6 table",
@@ -184,10 +187,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l3060 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
@@ -200,10 +199,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C2 *",
      "the mode the sweep's server served (an older build's DFlash default) against MTP forced "
      "faster under load: the resolver's mode (#1523, E2), not the price's depth"},
@@ -253,10 +248,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l5070 unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C8 *",
-     "gemma-4 26B-A4B on GB203 (10.12 oracle kg26_l5070): the price runs depth 2 at C8, the "
-     "assistant's forced depth 3 is 5.0 % ahead (AD103's same cell is met: the law runs depth 3 "
-     "there); #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C1*",
      "Qwen3.8-27B on GA102 (10.12 oracle kdr_l3090): z-lab's DFlash2 at one stream ahead of the "
      "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's "
@@ -290,10 +281,6 @@ constexpr Known kKnown[] = {
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l4090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C8 *",
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
@@ -305,23 +292,11 @@ constexpr Known kKnown[] = {
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *",
      "GB203 / GB202 at C6: the price runs depth 4 where the forced depth 3 runs faster (k1526b "
      "oracle): #1537's GB20x step at 9-32 verify rows"},
-    {"l5090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l5090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
      "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C5 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C4 *",
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
@@ -338,6 +313,18 @@ constexpr Known kKnown[] = {
      "Ti, where master ran 3 and mtp:3 is the fastest; measured -6.2 % (A/B i4070, 225.9 "
      "against 240.7 tok/s). Two streams at depth 5 are 12 verify rows: AD104's A(12) - A(8) is "
      "priced at 0.8-0.95 of the route-tune step (#1537)"},
+    // The exam's older sweeps, whose engine priced these models' verify past 8 rows by the tiles:
+    // their Q8_0 matrices had no price of the analyzer's.
+    {"l4070s Q4_K_M dflash pr1471d C3 pick", kQ8Curve},
+    {"l4090 Q4_K_M dflash pr1471d C3 pick", kQ8Curve},
+    {"l2080 unsloth/Qwen3.5-9B-GGUF Q4_K_M C8 *", kQ8Curve},
+    {"l4070s unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *", kQ8Curve},
+    {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
+    {"l3060 Q4_K_M exact start rounds C8", kExactRounds},
+    {"l5070 Q4_K_M exact start rounds C3", kExactRounds},
+    {"l5070 Q4_K_M exact start rounds C4", kExactRounds},
+    {"l5090 Q4_K_M exact start rounds C3", kExactRounds},
+    {"l5090 Q4_K_M exact start rounds C4", kExactRounds},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
@@ -440,6 +427,77 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
     }
     r.regret = 1 - at->second / r.best_rate;
     return r;
+}
+
+// The rounds a start of this engine timed itself (fixtures/spec_load/start_rounds.json), by card,
+// model and activations: at each count of streams the depth the price ranks first against the
+// fastest by those times, both at the profile's tokens a round, and the price of the round itself.
+int judge_start_rounds(const sp::Registry& registry) {
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                     "/tests/fixtures/spec_load/start_rounds.json");
+    const nlohmann::json rounds = nlohmann::json::parse(in);
+    sp::register_analyzer_linear_price();
+    int cells = 0;
+    for (const auto& row : rounds.at("rows")) {
+        const auto& model             = row.at("model");
+        const std::string quant       = model.at("quant");
+        const std::string activations = row.at("activations");
+        const std::string name =
+            row.at("host").get<std::string>() + " " + quant + " " + activations + " start rounds";
+        sp::GpuKey gpu  = key_of_board(static_cast<std::uint32_t>(
+            std::stoul(row.at("board").get<std::string>(), nullptr, 16)));
+        gpu.activations = activations == "exact" ? ninferno::ActivationMode::Exact
+                                                 : ninferno::ActivationMode::Fast;
+        const auto card = sp::card_rates(gpu);
+        const auto choice =
+            sp::pair_choice(registry.pairs(), model.at("weights").get<std::string>(),
+                            model.at("engine").get<std::string>(),
+                            model.at("kinds").get<std::vector<std::string>>(),
+                            sp::label_bits(quant), sp::gpu_generation(gpu), {}, {},
+                            ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
+        expect(choice.has_value() && choice->facts.has_value(), name + ": the registry prices it");
+        if (!choice || !choice->facts) { continue; }
+        sp::Profile profile = choice->profile;
+        sp::price_load(profile, *choice->facts, card, nullptr);
+        double error = 0;
+        int timed    = 0;
+        for (int streams = 2; streams <= sp::kPricedStreams; ++streams) {
+            const double plain =
+                sp::plain_step_cost(*choice->facts, card.kappa(), 1, card.generation) /
+                card.dram_bytes_per_s * 1e3;
+            std::map<std::string, double> rate; // by the times: tokens a round over the round
+            std::string pick;
+            double pick_price = 0;
+            for (const auto& [cfg, ms] : row.at("ms").items()) {
+                const auto config = sp::SpecConfig::parse(cfg);
+                const auto one    = profile.round_price_one.find(config.label());
+                const auto scale  = profile.joint_scale.find(config.label());
+                const auto gain   = sp::measured_gain(profile, config, std::nullopt);
+                if (one == profile.round_price_one.end() || !gain) { continue; }
+                const double time = ms.at(streams - 1);
+                rate[cfg]         = *gain * one->second / time;
+                if (*gain * scale->second.at(streams) > pick_price) {
+                    pick_price = *gain * scale->second.at(streams);
+                    pick       = cfg;
+                }
+                error += std::abs(one->second / scale->second.at(streams) * plain / time - 1);
+                ++timed;
+            }
+            if (rate.size() < 2) { continue; }
+            const auto r = regret_of(rate, pick);
+            std::printf("%s C%d: priced first %s, the fastest %s: regret %.1f %%\n", name.c_str(),
+                        streams, pick.c_str(), r->best.c_str(), 100 * r->regret);
+            check(r->regret <= kPickRegret, name + " C" + std::to_string(streams),
+                  name + " C" + std::to_string(streams) + ": the priced " + pick +
+                      " within 3 % of the fastest " + r->best);
+            ++cells;
+        }
+        if (timed > 0) {
+            std::printf("%s: the price of %d rounds %.1f %% off on the mean\n", name.c_str(), timed,
+                        100 * error / timed);
+        }
+    }
+    return cells;
 }
 
 } // namespace
@@ -767,6 +825,8 @@ int main() {
         }
     }
     expect(load_cells >= 10, "the automatic choice's cells judged: " + std::to_string(load_cells));
+    const int start_cells = judge_start_rounds(registry);
+    expect(start_cells >= 90, "the start's own rounds judged: " + std::to_string(start_cells));
     expect(r1_cells >= 20 && joint_cells >= 10 && pick_cells >= 14 && table_cells >= 30,
            "the exam covers the stands' cells (" + std::to_string(r1_cells) + " R_1, " +
                std::to_string(joint_cells) + " R_1 / R_C, " + std::to_string(pick_cells) +

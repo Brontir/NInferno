@@ -70,7 +70,10 @@ void register_analyzer_linear_price(bool ring) {
         if (!board) { return 0.0; }
         const ra::Call call{*q, generic::Epilogue::Store, std::int32_t(group.n),
                             std::int32_t(group.k), tokens};
-        const auto recorded = group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
+        // The price of an engine before the tile stays as its sweeps were judged: eight bits for
+        // every linear, a head's second read held by the whole rest of a row.
+        const auto recorded =
+            ring && group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
         try {
             // To kPricedVerifyRows the price is the facts', whose rounds ran before the tile and at
             // the recorded activations: the curve anchors there (verify_dense_cost) at the routes
