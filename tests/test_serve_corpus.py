@@ -15,6 +15,7 @@ from tools.bench.run_serve_corpus import (
 )
 from tools.bench.run_serve_concurrency import build_points
 from tools.bench import run_serve_corpus as corpus
+from tools.bench.release_policy import release_route_policy
 from tools.bench import run_serve_concurrency as concurrency
 
 
@@ -279,15 +280,25 @@ def test_route_pins_reach_server_and_bind_the_campaign(tmp_path, concurrent):
             corpus.route_pins_of(args),
         )
     pins = corpus.route_pins_of(args)
+    release = release_route_policy()
     assert pins == {"prefill_route": "mmq", "decode_route": "vec", "moe_path": "auto",
-                    "route_policy": "evidence"}
+                    "route_policy": release}
     assert command[command.index("--prefill-route") + 1] == "mmq"
     assert command[command.index("--decode-route") + 1] == "vec"
     assert "--moe-path" not in command
-    assert "--route-policy" not in command  # evidence, the release's (#614 F2), is never passed
+    assert "--route-policy" not in command  # the release's is never passed
     event = {"engine": {"maintainer": {"prefill_route": "mmq", "decode_route": "vec",
-                                       "moe_path": "auto", "route_policy": "evidence"}}}
+                                       "moe_path": "auto", "route_policy": release}}}
     corpus.require_route_pins(event, pins)
+    # A start that names no policy runs the engine's, whatever it is: the campaign's default
+    # is read from the engine, and every other policy is an arm that passes its flag.
+    assert f'{{"route_policy", "{release}"}}' in (
+        Path(corpus.__file__).parents[2] / "src/runtime/engine/decision_fingerprint.cpp"
+    ).read_text(encoding="utf-8")
+    for arm in set(corpus.ROUTE_PINS["route_policy"][1]) - {release}:
+        assert corpus.route_pin_flags({"route_policy": arm}) == ["--route-policy", arm]
+        with pytest.raises(corpus.CampaignError, match="route pins"):
+            corpus.require_route_pins(event, {**pins, "route_policy": arm})
     event["engine"]["maintainer"]["decode_route"] = "auto"
     with pytest.raises(corpus.CampaignError, match="route pins"):
         corpus.require_route_pins(event, pins)

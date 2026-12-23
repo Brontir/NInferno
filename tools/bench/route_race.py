@@ -121,6 +121,10 @@ def token(value):
     return isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9._-]+', value)
 
 
+# The widest speed-profile call: eight sequences of fifteen drafts and their verified token.
+MAX_TOKENS = 128
+
+
 def read_queries(path):
     queries = {}
     devices = set()
@@ -140,7 +144,7 @@ def read_queries(path):
                     or row['policy'] not in ('a16', 'a8')
                     or row['epilogue'] not in ('store', 'add', 'swiglu')
                     or any(type(row[k]) is not int or not 0 < row[k] <= 2**24
-                           for k in ('n', 'k', 'tokens')) or row['tokens'] > 32):
+                           for k in ('n', 'k', 'tokens')) or row['tokens'] > MAX_TOKENS):
                 raise ValueError(f'line {i}: invalid board, shape or policy')
             devices.add(pci)
             key = tuple(row[k] for k in KEYS)
@@ -158,9 +162,9 @@ def eligible(key, name, *, comparison=False):
     """Reject impossible bands early. The tuner checks the actual build and layout."""
     _, policy, _, _, _, t = key
     family = name.split('.')[0]
-    if policy == 'a16' and family in ('r8', 'w4a8', 'w4a8ws', 'ggml_vec', 'ggml_mmq'):
+    if policy == 'a16' and family in ('r8', 'w4a8', 'w4a8ws', 'i8', 'ggml_vec', 'ggml_mmq'):
         return False
-    if family in ('staged', 'tiled', 'nvfp4t', 'w4a8', 'w4a8ws'):
+    if family in ('staged', 'tiled', 'nvfp4t', 'w4a8', 'w4a8ws', 'w4a4', 'i8'):
         return t >= 17
     if family == 'r8':
         return t <= 8
@@ -282,12 +286,18 @@ def prepare_fit(args, pci, queries):
             raise ValueError(f'{key}: mixed fit analyzer identities')
         expected = identity
         names = answer.get('fit_candidates')
+        # A call another authority keeps by a summation contract (a wide NVFP4 A16 one) has no
+        # menu to race. The fitter leaves a race of one out by the same reply.
+        if names == [] and frozen is None and answer.get('relative_abstain') == 'profile':
+            continue
         validate_names(names, key)
         if not 2 <= len(names) <= 256:
             raise ValueError(f'{key}: a fit race requires 2 to 256 launch-admitted candidates')
         if frozen is not None and set(frozen) != set(names):
             raise ValueError(f'{key}: frozen shortlist differs from the native fit menu')
         plans[key] = names if frozen is None else frozen
+    if not plans:
+        raise ValueError('no call of the input has a fit menu')
     return plans, expected
 
 
@@ -398,8 +408,11 @@ def decide(names, screen, confirm):
     return winner, unstable
 
 
-def repeated(lab, phase, plan, stable):
-    """Reverse order, then break disagreements with an independent third pass."""
+def repeated(lab, phase, plan, stable, passes=None):
+    """Reverse order, then break disagreements with an independent third pass.
+
+    `passes`, when given, receives the two raw passes before they are merged.
+    """
     first = lab.measure(phase, plan)
     count = sum(map(len, plan.values()))
     unresolved = {key: [] for key in plan}
@@ -407,6 +420,8 @@ def repeated(lab, phase, plan, stable):
         return first, unresolved, count
     reverse = {key: names[::-1] for key, names in reversed(list(plan.items()))}
     second = lab.measure(phase + '-reverse', reverse)
+    if passes is not None:
+        passes.append(({key: dict(times) for key, times in first.items()}, second))
     retry = {}
     for key, names in plan.items():
         again = []
@@ -429,6 +444,54 @@ def repeated(lab, phase, plan, stable):
     return first, unresolved, 2 * count + sum(map(len, retry.values()))
 
 
+def noise_floor(forward, reverse):
+    """What two passes over the same routes say when nothing was chosen between them.
+
+    `repeat` compares each route with itself. `oracle` takes the fastest route of the
+    forward pass and scores it in the reverse pass against that pass's own fastest: the
+    regret a perfect selector is still charged. Both use single passes, so they bound
+    the noise of the merged verification from above.
+    """
+    shifts = sorted(100 * abs(math.log(forward[key][name] / reverse[key][name]))
+                    for key, names in forward.items() for name in names)
+    picked = fastest = 0.
+    losses = []
+    for key, times in forward.items():
+        again = reverse[key]
+        ns, best = again[min(times, key=times.get)], min(again.values())
+        picked += ns
+        fastest += best
+        losses.append(100 * (ns / best - 1))
+    return dict(repeat_median_pct=statistics.median(shifts),
+                repeat_p95_pct=shifts[math.ceil(.95 * len(shifts)) - 1],
+                oracle_mean_regret_pct=statistics.mean(losses),
+                oracle_summed_time_regret_pct=100 * (picked / fastest - 1))
+
+
+def collect_fit(args, lab, plans, pci):
+    """Time the whole fit menu. Nothing is chosen, so no screen or confirmation runs.
+
+    Each race is timed in both orders, and a route whose two medians differ by more than
+    5 % a third time. The row keeps the median, and names the routes whose three passes
+    still disagree, so a fit can leave a noisy label out without losing the race.
+    """
+    passes = []
+    times, unresolved, probes = repeated(lab, 'fit', plans, True, passes)
+    arch, digest = lab.measured_fit
+    with gzip.open(args.output / 'fit-races.jsonl.gz', 'xt', encoding='utf-8') as file:
+        for key, held in times.items():
+            protocol, calls = lab.protocols[key]
+            row = dict(query=dict(zip(KEYS, key), pci_id=pci), arch=arch, fit_kernel_sha256=digest,
+                       protocol=protocol, calls=calls, samples=args.samples, device=lab.device,
+                       times_us={name: ns / 1000 for name, ns in held.items()},
+                       unstable=sorted(unresolved[key]))
+            print(json.dumps(row, allow_nan=False, sort_keys=True), file=file)
+    return dict(cases=len(plans), device=lab.device, fit_probes=probes,
+                unstable_routes=sum(map(len, unresolved.values())),
+                noise_floor=noise_floor(*passes[0]) if passes else None,
+                scope='fit races, full native menu')
+
+
 def run(args):
     pci, queries = read_queries(args.input)
     fitting = getattr(args, 'fit_races', False)
@@ -441,9 +504,13 @@ def run(args):
         raise ValueError('use a new or empty output directory for each race')
     frozen = {k: dict(zip(KEYS, k), pci_id=pci, shortlist=names) for k, names in plans.items()}
     write_rows(args.output / 'shortlist.jsonl', frozen.values())
+    # The calls of a fit input that have no menu to race.
+    kept = {'without_menu': len(queries) - len(plans)} if fitting else {}
     if args.plan_only:
-        return {'cases': len(plans), 'plan_only': True}
+        return {'cases': len(plans), 'plan_only': True, **kept}
     lab = Lab(args, pci, expected_fit)
+    if fitting:
+        return {**collect_fit(args, lab, plans, pci), **kept}
     first, noisy, screens = repeated(lab, 'screen', plans, args.stable)
     pairs = {k: p for k, names in plans.items() if (p := finalists(names, first[k]))}
     if args.stable:
@@ -467,8 +534,9 @@ def run(args):
                            protocol=protocol, calls=calls, samples=args.samples)
     write_rows(args.output / 'choices.jsonl', chosen.values())
     # No result from this fresh pass can change or expand the frozen choices.
+    passes = []
     held, verify_noise, checks = repeated(
-        lab, 'verify', {k: names[::-1] for k, names in plans.items()}, args.stable)
+        lab, 'verify', {k: names[::-1] for k, names in plans.items()}, args.stable, passes)
     verified = []
     for key, row in chosen.items():
         times = held[key]
@@ -478,15 +546,6 @@ def run(args):
                              verification_unstable=verify_noise[key],
                              regret_pct=100*(ns/times[best]-1)))
     write_rows(args.output / 'verified.jsonl', verified)
-    if fitting:
-        arch, digest = lab.measured_fit
-        with gzip.open(args.output / 'fit-races.jsonl.gz', 'xt', encoding='utf-8') as file:
-            for key, times in held.items():
-                protocol, calls = lab.protocols[key]
-                row = dict(query=dict(zip(KEYS, key), pci_id=pci), arch=arch, fit_kernel_sha256=digest,
-                           protocol=protocol, calls=calls, samples=args.samples,
-                           times_us={name: ns / 1000 for name, ns in times.items()})
-                print(json.dumps(row, allow_nan=False, sort_keys=True), file=file)
     gaps = sorted(r['regret_pct'] for r in verified)
     return dict(cases=len(plans), device=lab.device, confirmed=len(pairs),
                 selection_probes=screens + confirms, verification_probes=checks,
@@ -494,6 +553,11 @@ def run(args):
                 unstable_checks=sum(bool(r['verification_unstable']) for r in verified),
                 exact=sum(g == 0 for g in gaps), within_3pct=sum(g <= 3+1e-8 for g in gaps),
                 mean_regret_pct=statistics.mean(gaps), p95_regret_pct=gaps[math.ceil(.95*len(gaps))-1],
+                # The mean weighs a microsecond call like a millisecond one. This does not.
+                summed_time_regret_pct=100 * (sum(r['verify_ns'] for r in verified) /
+                                              sum(r['fastest_ns'] for r in verified) - 1),
+                # Only --stable repeats the verification. One pass cannot measure its noise.
+                noise_floor=noise_floor(*passes[0]) if passes else None,
                 scope='verified shortlist only')
 
 

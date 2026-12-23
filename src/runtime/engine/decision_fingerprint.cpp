@@ -83,7 +83,7 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 13> kMaintai
     {"prefill_route", "auto"},
     {"decode_route", "auto"},
     {"moe_path", "auto"},
-    {"route_policy", "evidence"},
+    {"route_policy", "relative"},
     {"expert_file_layers", "auto"},
 }};
 

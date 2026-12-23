@@ -11,10 +11,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/bench"))
 import execution_trace as trace
+from release_policy import release_route_policy
+
+RELEASE = release_route_policy()
 
 
 BOARD = ("facts.pci_device_id\t10114\nfacts.chip\tad104\nfacts.sms\t60\n"
-         "options.maintainer.route_policy\tevidence\n")
+         f"options.maintainer.route_policy\t{RELEASE}\n")
 GATE = ("routes.q4k allowa8 swiglu 3584x1024 of 7168 ggml_blocks_v1 speed\t"
         "1-1 r8.w4r1, 2-16 rmma.m1.n2.w2x2; prefill 1024 ggml_mmq")
 HEAD = ("routes.q6k a16only store 248320x1024 of 248320 ggml_planes_v1 speed\t"
@@ -30,7 +33,7 @@ def start(*keys, board=BOARD):
 
 
 def answer(route, **updates):
-    row = dict(chip="ad104", sms=60, chip_from_pci=True, launch="graph", route_policy="evidence",
+    row = dict(chip="ad104", sms=60, chip_from_pci=True, launch="graph", route_policy=RELEASE,
                asked=route, executed=route, demotion="none", source="analyzer", ns=123.5)
     return dict(row, **updates)
 
@@ -73,10 +76,12 @@ class ExecutionTrace(unittest.TestCase):
         self.assertEqual(len(rows), 4)
         self.assertEqual(rows[0], dict(pci_id=10114, format="q4k", epilogue="swiglu",
                                       n=3584, k=1024, parent_rows=7168, policy="a8",
-                                      tokens=1, lanes=1, prefill=False))
+                                      tokens=1, lanes=1, prefill=False,
+                                  **({"relative": True} if RELEASE == "relative" else {})))
         self.assertEqual(rows[-1], dict(pci_id=10114, format="q6k", epilogue="store",
                                        n=248320, k=1024, parent_rows=248320, policy="a16",
-                                       tokens=16, lanes=1, prefill=False))
+                                       tokens=16, lanes=1, prefill=False,
+                                   **({"relative": True} if RELEASE == "relative" else {})))
 
     def test_lanes_and_prefill(self):
         for lanes, route in [(0, "ggml_mmq"), (1, "rmma.m1.n2.w1x4"), (4, "r8.w4r1")]:
@@ -116,7 +121,8 @@ class ExecutionTrace(unittest.TestCase):
         for record in [incomplete, start(), {"event": "server_start"},
                        start(HEAD, board=BOARD.replace("10114", "9860")),
                        start(HEAD, board=BOARD + "facts.pci_device_id\t10114\n"),
-                       start(HEAD, board=BOARD.replace("evidence", "legacy")),
+                       *(start(HEAD, board=BOARD.replace(RELEASE, other))
+                         for other in {"evidence", "relative", "legacy"} - {RELEASE}),
                        start(HEAD, board=BOARD + "taint.maintainer\t1\n")]:
             self.invoke([start(GATE), record], "--tokens", "1", status=2)
 

@@ -154,8 +154,8 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
 std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
-    // The opt-in ranking answers only covered speed calls. Otherwise the ordinary analyzer,
-    // tables, dense tuner and rules retain their precedence under the evidence policy.
+    // The ranking and a shortlist answer only the speed calls they cover. Every other call
+    // keeps the analyzer, tables, dense tuner and rules in the evidence walk's precedence.
     if (ask.policy == RoutePolicy::Shortlist) {
         if (const auto r = shortlist_route(ask, problem, weight))
             return measured_here(*r, "shortlist");
@@ -222,14 +222,23 @@ std::optional<RouteAnswer> nvfp4_half_l2(const Ask& ask, const Problem& problem,
     return std::nullopt;
 }
 
-// The Ask the authorities after the half-L2 rule see: an NVFP4 A16 wide call as the prefill
-// profile's.
+} // namespace
+
+std::optional<int> nvfp4_wide_k_warps(const Ask& ask, const Problem& problem,
+                                      const Weight& weight) {
+    if (!nvfp4_a16_wide(ask, problem, weight)) return std::nullopt;
+    const auto kept = nvfp4_half_l2(ask, problem, weight);
+    return kept ? rmma_schedule_info(kept->route.schedule).warps_k : 0;
+}
+
 Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!nvfp4_a16_wide(ask, problem, weight)) return ask;
     Ask out     = ask;
     out.profile = Profile::Prefill;
     return out;
 }
+
+namespace {
 
 // The W4A8 tile a speed-profile call (a speculative verify round, a decode batch) leaves where the
 // BF16 MMA is native: the 32-token tile, whose grid is one CTA a 128 rows. A 4096-row projection
@@ -710,6 +719,11 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
            keeps_mmq_boundary(table->route, ranked, tokens);
 }
 
+bool dense_tuned_here(const Ask& ask, const Problem& problem, const Weight& weight) {
+    return tuned_dense_route(problem, ask.tokens).has_value() &&
+           dense_tune_entry(ask, problem, weight).has_value();
+}
+
 RouteAnswer ranker_answer(const Ask& ask, const Problem& problem, const Weight& weight) {
     const Ask asked = nvfp4_promoted(ask, problem, weight);
     if (auto answer = nvfp4_half_l2(asked, problem, weight)) {
@@ -730,6 +744,10 @@ static RouteAnswer select_for_ask(const Ask& ask, const Problem& problem, const 
 RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
                           bool prefill) {
     return select_for_ask(resolve_ask(tokens, prefill), problem, weight);
+}
+
+Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+    return select_for_ask(without_isolated_overrides(ask), problem, weight).route;
 }
 
 Route select_gated_pair_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
@@ -761,7 +779,7 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, b
         const auto actual = resolve_route(r, weight, call);
         if (actual.reason == Demotion::None && actual.executed == r) {
             // R8's in-CTA and prequantized forms share a schedule name. Compare to the
-            // preparation that the opt-in authorities priced with the ordinary arena.
+            // preparation that the ranking and the shortlist priced with the ordinary arena.
             const auto capacity =
                 workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
             const auto priced =

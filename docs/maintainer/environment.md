@@ -47,7 +47,7 @@ while a tuner is on (it is read only then), and a `--drafter-registry` file in p
 (`drafter_registry`). The route pins enter as `options.maintainer.prefill_route`,
 `options.maintainer.decode_route` and `options.maintainer.moe_path` by their spelling, and each one
 not `auto` is taint by name; `--route-policy` enters as `options.maintainer.route_policy` and is
-taint when not `evidence` (the default since #614 F2). The request log's `server_start` record carries them
+taint when not `relative` (the default). The request log's `server_start` record carries them
 (`engine.decode_pacing`, `engine.maintainer` with `drafter_registry`, the three pins and
 `route_policy`; `--decode-steps` as `auto` or its integer).
 
@@ -153,15 +153,17 @@ record.
 
 ### Route policy
 
-`--route-policy evidence|legacy|relative|shortlist` (`ninferno`, `ninferno-serve`, `ninferno-perplexity` and
-`ninferno-serve route-tune`) sets the generic selector's precedence over evidence (#614 F1,
-`src/ops/generic/route_authorities.h`). The experimental [relative policy](route-regret.md#relative-kernel-selection)
-ranks the admitted schedules of supported speed calls on the current GPU. It uses the evidence
-walk elsewhere. The opt-in [shortlist policy](../../tools/bench/shortlist/README.md)
+`--route-policy relative|evidence|legacy|shortlist` (`ninferno`, `ninferno-serve`, `ninferno-perplexity` and
+`ninferno-serve route-tune`) sets the generic selector's policy (#614 F1,
+`src/ops/generic/route_authorities.h`). `relative`, the default, is the release's selection: the
+[relative ranking](route-regret.md#relative-kernel-selection) orders the admitted schedules of the
+speed calls its fit holds on the current GPU, and the evidence walk answers everywhere else.
+The opt-in [shortlist policy](../../tools/bench/shortlist/README.md)
 loads a previously measured file from `--route-dir DIR` at engine startup. Its scope is
 single-token decode and ordinary four-sequence decode. The server does no calibration during
-load or service. `evidence`, the default since #614 F2, is the release's
-selection (`ninferno_selector_golden_test` holds it); `legacy` is the selection before F2: the
+load or service. `evidence` is the walk alone, the release's selection from #614 F2 until the
+ranking and deprecated as an option (`ninferno_selector_golden_test` holds the walk, which still
+answers every call the ranking abstains on); `legacy` is the selection before F2: the
 first authority that answers decides, and the expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
 `tools/bench/moe_expert_law.py pick`, #987): under `evidence` they answer a grouped MoE layer at
 decode widths (T 1-8) where the board's table holds no entry for the layer measured on this board
@@ -293,7 +295,7 @@ never for timing. Graph-captured passes are skipped.
 | `NINFERNO_SCORE_ARGMAX` | file path | The same, the argmax id per scored column, for top-1 agreement. |
 | `NINFERNO_MOE_PLAN_RECORD` | file path | Appends every distinct call of the generic MoE op as `<gate_up> <down> E<n> k<n> H<n>[ pad<n>] F<n> p<policy> T=<n> <speed\|prefill\|invariant> <plan> <authority>`, the layer named as the MoE plan goldens name it (a ggml_frag_v1 bank is `<format>.frag`): the plan a model's MoE layers take at each width and which authority of the plan cascade chose it (`moe-pick`, `decode-r8`, `decode-streaming`, `table`, `tuner`, ...). Distinct also by device class and route profile. Steers no decision. |
 | `NINFERNO_PROJECTION_RECORD` | file path | Appends every distinct specialized NVFP4 projection call (attention input, GDN input, linear-add, SwiGLU, plain linear) as `<op> <route> <T> <N> <K>`: the route a call of that width took (`a4`, `a16`, `a16_exact` under the exact contract, `a16_verify` for the same kernel at 2..8 tokens under another policy, `w4a8`, fused variants). Also records generic calls after workspace fallback as `generic.<format>.<policy>.<epilogue>.<phase>.l<lanes> <route> <T> <N> <K>`. Includes CUDA graph capture. Graph replay adds no new projection records. With replay logging enabled, captured generic calls have a `capture.<id>.` prefix. |
-| `NINFERNO_GRAPH_RECORD` | file path | Lab diagnostics. For each successful decode graph launch, append the host steady-clock timestamp in nanoseconds and the process-local graph definition ID, separated by a space. Pair with `NINFERNO_PROJECTION_RECORD` in the same process. Use fresh files, stop the process cleanly to flush records and disable both logs for independent throughput tests. |
+| `NINFERNO_GRAPH_RECORD` | file path | Lab diagnostics. For each successful decode graph launch, append the host steady-clock timestamp in nanoseconds and the process-local graph definition ID, separated by a space. Pair with `NINFERNO_PROJECTION_RECORD` in the same process. Use fresh files and disable both logs for independent throughput tests. While launches continue they are written out up to four times a second, and the rest at a clean stop: a process that dies while launching loses less than a quarter second of launches, one that dies idle loses the tail of its last burst, and the last line can be incomplete. |
 | `NINFERNO_ROUTE_RECORD` | file path | Appends every distinct problem that reaches the generic GEMM path, in `ninferno_route_tune --shapes` format, so a model's shapes come from running it (see [bench/README.md](../../bench/README.md)). |
 
 ### Fault injection

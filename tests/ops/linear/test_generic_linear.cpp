@@ -18,6 +18,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/r8_decode_table.h"
@@ -529,19 +530,23 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         taken.family == generic::Family::GgmlMmq || taken.family == generic::Family::GgmlVec;
     // The dispatch's route decides what it computes in: where it takes an int8 route the section
     // expected A16 of, x is quantized all the same. That is ggml's kernels (the R8 and W4A8 rules
-    // they model) and any int8 route of the engine's analyzer, which answers any A16 shape at
-    // T 1-8 off the held boards and T 9-16 on kVerifyChips (route_analyzer.h device_routes,
-    // #1227). Elsewhere an A16 section
+    // they model) and any int8 route of the engine's predicting authorities: the analyzer, which
+    // answers any A16 shape at T 1-8 off the held boards and T 9-16 on kVerifyChips
+    // (route_analyzer.h device_routes, #1227), and the release's ranking, which answers every
+    // format and width its races hold (relative_selector.h). Elsewhere an A16 section
     // that lands on an int8 route stays a failure: the tables and rules it models changed.
     // Where the dispatch weighs an A16 tile faster than the int8 ones the section expected
     // (AllowA8 permits int8, it does not require it), x stays BF16.
     const bool a8_route = mmq_route || taken.family == generic::Family::W4a8Mma ||
                           taken.family == generic::Family::R8Mma ||
                           taken.family == generic::Family::I8Mma;
-    const bool analyzer_answers =
-        route == nullptr && !ops::route_analyzer::device_routes(problem, t).empty();
+    const bool predicted =
+        route == nullptr &&
+        (!ops::route_analyzer::device_routes(problem, t).empty() ||
+         generic::select_answer(problem, weight, t, ops::prefill_routes_active()).evidence.source ==
+             "relative");
     if (route == nullptr && compute == ActivationCompute::A16 &&
-        (mmq_route || (a8_route && analyzer_answers)) && policy != ops::LinearPolicy::A16Only) {
+        (mmq_route || (a8_route && predicted)) && policy != ops::LinearPolicy::A16Only) {
         compute = ActivationCompute::A8;
     }
     if (route == nullptr && compute == ActivationCompute::A8 && !a8_route) {

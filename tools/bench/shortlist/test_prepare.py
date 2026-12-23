@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -222,10 +223,17 @@ class Prepare(unittest.TestCase):
             self.skipTest('requires --host and a supported --arch')
         b = prep.manifest.compact(event(self.arch))['board']
         keys = [('q8','a16','store',2048,4096,t) for t in (1,4)]
-        relative = prep.candidates(self.host, b, keys)
+        build = {}
+        relative = prep.candidates(self.host, b, keys, build=build)
         measured = prep.candidates(self.host, b, keys, unscored=True)
+        stale = build['relative_fit'] != {'active'}
+        if stale:
+            self.assertEqual(build['relative_fit'], {'stale'})
+            print('Relative model stale. Checked the unranked native menu.', file=sys.stderr)
         for k in keys:
-            self.assertTrue(relative[k])
+            # A stale fit ranks nothing and leaves the whole native menu to measure.
+            self.assertEqual(bool(relative[k]), not stale)
+            self.assertTrue(measured[k])
             self.assertEqual(measured[k][:len(relative[k])], relative[k])
             self.assertEqual(any('.c' in n for n in measured[k]), self.arch==120)
 
@@ -285,6 +293,68 @@ class Prepare(unittest.TestCase):
                          dict(routes=self.inv['routes'])):
             with self.assertRaises(ValueError):
                 prep.verify_loaded(dict(live, **override), result)
+
+    def bound_fit(self, answers, model='a'*64):
+        fields = event()
+        fields['decision']['canonical'] += f'options.source_identity\t{model}\n'
+        log = self.root/'bound.jsonl'
+        log.write_bytes(prep.encode(fields))
+        inv = prep.startup(log)
+        def run(args, **kwargs):
+            if args[1] == 'route-tune':
+                return self.fake_tuner(args, **kwargs)
+            self.assertTrue(all(json.loads(row)['shortlist_candidates']
+                                for row in kwargs['input'].splitlines()))
+            return subprocess.CompletedProcess(args, 0, stdout=b''.join(map(prep.encode, answers)))
+        with patch.object(subprocess, 'run', run):
+            return inv, prep.fit(Path('server'), inv, [1,4], REPO)
+
+    def test_bound_table_names_the_kernel_build_and_model(self):
+        answer = dict(chip='ad104', sms=60, shortlist=['ggml_vec', STOCK, 'r8.w8r2'],
+                      shortlist_candidates=[STOCK], kernel_sha256='b'*64)
+        inv, result = self.bound_fit([answer]*2)
+        identity = dict(kernels='b'*64, model='a'*64)
+        self.assertEqual((result['schema'], result['identity']), (prep.BOUND, identity))
+        prep.install(self.stock, self.target, result)
+        payload = (self.target/'tuner/shortlist.json').read_bytes()
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), result['sha256'])
+        self.assertEqual(json.loads(payload), ['ninferno-shortlist/2', [89,60,0x2782,'ad104'],
+                                              [[*KEY,1,'ggml_vec'], [*KEY,4,STOCK]], identity])
+        line = f'1-16 {STOCK}; one lane 1-1 ggml_vec, 2-16 {STOCK}; prefill 512 scalar'
+        live = dict(inv, policy='shortlist', relative_masks={PROBLEM:0},
+                    shortlist_source='shortlist.json sha256:'+result['sha256'],
+                    shortlist_masks={PROBLEM:(1<<16)|(1<<35)}, routes={PROBLEM:line})
+        prep.verify_loaded(live, result)
+        for other in ('c'*64, None):
+            with self.assertRaisesRegex(ValueError, 'model other than'):
+                prep.verify_loaded(dict(live, source_identity=other), result)
+        # The identity is part of the digested bytes. Dropping it is another table.
+        self.assertNotEqual(prep.table_bytes(dict(result, identity=None)), payload)
+        for forged in (dict(identity, kernels='B'*64), dict(identity, model='none'),
+                       dict(model='a'*64), dict(identity, server='d'*64)):
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                prep.table_bytes(dict(result, identity=forged))
+
+    def test_table_binding_follows_what_the_binary_and_log_state(self):
+        answer = dict(chip='ad104', sms=60, shortlist=['ggml_vec', STOCK, 'r8.w8r2'],
+                      shortlist_candidates=[STOCK])
+        # No source identity in the log (an artifact converted before it existed).
+        _, result = self.bound_fit([dict(answer, kernel_sha256='b'*64)]*2, model='none:'+'0'*32)
+        self.assertEqual(result['identity'], dict(kernels='b'*64))
+        self.assertEqual(json.loads(prep.table_bytes(result))[3], dict(kernels='b'*64))
+        # A binary that reports no kernel identity leaves the v1 table, bound to its board alone.
+        for silent in (answer, dict(answer, kernel_sha256='')):
+            self.passes.clear()
+            _, result = self.bound_fit([silent]*2)
+            self.assertEqual(result['schema'], prep.SCHEMA)
+            self.assertNotIn('identity', result)
+            self.assertEqual(json.loads(prep.table_bytes(result))[0], 'ninferno-shortlist/1')
+        for answers, message in (
+                ([dict(answer, kernel_sha256='b'*64), dict(answer, kernel_sha256='c'*64)], 'disagree'),
+                ([dict(answer, kernel_sha256='b'*64), answer], 'disagree'),
+                ([dict(answer, kernel_sha256='short')]*2, 'malformed dense kernel')):
+            with self.assertRaisesRegex(ValueError, message):
+                self.bound_fit(answers)
 
     def test_reject_unsafe_install_and_corrupt_payload(self):
         result = dict(board=self.inv['board'], rows=[], sha256='bad')
@@ -352,10 +422,34 @@ class Prepare(unittest.TestCase):
         self.inv = prep.startup(log)
         def run(args, **kwargs):
             return RUN(args, **kwargs) if args[1]=='route-analyzer' else self.fake_tuner(args, **kwargs)
+        build = {}
+        prep.candidates(self.host, self.inv['board'], [(*KEY,1)], build=build)
+        if build['relative_fit'] != {'active'}:
+            # The donor search has no ranked head to time. It must say why, and a native
+            # search must still prepare a table bound to this build.
+            self.assertEqual(build['relative_fit'], {'stale'})
+            with patch.object(subprocess, 'run', run):
+                with self.assertRaisesRegex(ValueError, 'relative fit is stale'):
+                    prep.fit(self.host, self.inv, [1,4], REPO)
+                self.assertEqual(self.passes, [])
+                result = prep.fit(self.host, self.inv, [1,4], None, exhaustive=True)
+            self.assertEqual([r['key'] for r in result['rows']], [[*KEY,1],[*KEY,4]])
+            self.assertEqual((result['schema'], result['relative_fit']), (prep.BOUND, 'stale'))
+            self.assertRegex(result['identity']['kernels'], r'^[0-9a-f]{64}$')
+            self.assertTrue(all(r['relative'] is None and STOCK in r['options']
+                                for r in result['rows']))
+            print('Relative model stale. Checked the refusal and a native search.',
+                  file=sys.stderr)
+            return
         with patch.object(subprocess, 'run', run):
             result = prep.fit(self.host, self.inv, [1,4], REPO)
         self.assertEqual([r['key'] for r in result['rows']], [[*KEY,1],[*KEY,4]])
         self.assertEqual(len(self.passes), 2)
+        # The compiled analyzer names its dense kernels, so the table is bound to this build.
+        # The fixture log names no model.
+        self.assertEqual(result['schema'], prep.BOUND)
+        self.assertEqual(result['identity'].keys(), {'kernels'})
+        self.assertRegex(result['identity']['kernels'], r'^[0-9a-f]{64}$')
         for row in result['rows']:
             self.assertEqual(row['relative'], row['legal'][0])
             self.assertIn(STOCK, row['options'])

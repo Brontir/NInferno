@@ -2,13 +2,18 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import re
 import subprocess
 import sys
 import unittest
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/bench"))
+import relative_fit_trees
 
-BOARDS = {86: 0x2204, 89: 0x2782, 120: 0x2C02}
+
+BOARDS = {75: 0x1E07, 86: 0x2204, 89: 0x2782, 120: 0x2C02}
 TILE = "rmma.m1.n1.w1x4"
 
 
@@ -56,6 +61,7 @@ class RelativeSelector(unittest.TestCase):
         if not matched:
             raise unittest.SkipTest("relative scoring unavailable for this build")
         cls.pci = BOARDS[matched[0]]
+        cls.fitted = matched[0]
         state = answers[list(BOARDS).index(matched[0])]["relative_fit"]
         if state == "stale":
             base = projection(cls.pci)
@@ -76,20 +82,157 @@ class RelativeSelector(unittest.TestCase):
         routes, scores = answer["shortlist"], answer["relative_scores"]
         self.assertEqual(answer["route_policy"], "relative")
         self.assertTrue(routes)
+        abstain = answer["relative_abstain"]
         if diagnostic:
-            self.assertNotEqual(answer["authority"], "relative")
-        else:
+            self.assertEqual(abstain, "unverified")
+        if abstain == "none":
             self.assertEqual(answer["authority"], "relative")
             self.assertEqual(answer["evidence"], "predicted")
             self.assertEqual(answer["demotion"], "none")
             self.assertEqual(answer["asked"], routes[0])
             self.assertEqual(answer["executed"], routes[0])
+        else:
+            # The evidence walk's route stands: unverified facts, or a first candidate of
+            # another kernel family whose lead over it is inside the fit's margin.
+            self.assertIn(abstain, ("unverified", "margin"))
+            self.assertNotEqual(answer["authority"], "relative")
+        if abstain == "margin":
+            lead = scores[routes.index(answer["asked"])] - scores[0]
+            self.assertNotEqual(answer["asked"], routes[0])
+            self.assertTrue(0 <= lead < answer["fit_margin"])
         self.assertEqual(len(routes), len(set(routes)))
         self.assertEqual(len(scores), len(routes))
         self.assertTrue(all(finite(score) for score in scores))
         pairs = list(zip(scores, routes))
         self.assertEqual(pairs, sorted(pairs))
         return routes
+
+    def test_the_score_is_the_sum_of_the_stored_trees(self):
+        # The fitter validates its trees and reads the margin off them, so the engine ranks
+        # by exactly their sum. Long grids on a board of few SMs and short ones alike.
+        fit = relative_fit_trees.read(
+            (ROOT / "src/ops/generic/relative_model.inc").read_text(encoding="utf-8"))
+        calls = [projection(self.pci, n=n, k=k, tokens=tokens, epilogue=epilogue, relative=True)
+                 for n, k, epilogue in ((4096, 4096, "store"), (17408, 5120, "swiglu"),
+                                        (65536, 2048, "store"), (5120, 17408, "add"))
+                 for tokens in (1, 6, 16)]
+        ranked = self.query(calls)
+        listed = self.query([dict(call, features_for=answer["shortlist"])
+                             for call, answer in zip(calls, ranked)])
+        compared = 0
+        for call, answer in zip(calls, listed):
+            self.assertTrue(answer["shortlist"], call)
+            for route, engine, inputs in zip(answer["shortlist"], answer["relative_scores"],
+                                             answer["relative_inputs"], strict=True):
+                self.assertAlmostEqual(engine, relative_fit_trees.score(fit, inputs), delta=2e-3,
+                                       msg=f"{route} of {call}")
+                compared += 1
+        self.assertGreater(compared, 60)
+
+    def test_the_fit_was_raced_on_this_builds_kernels(self):
+        # An aged fit keeps ranking, and nothing else would say so before a release ships it:
+        # a kernel change either comes with its races or is listed with its reason.
+        answer = self.query([projection(self.pci, relative=True, features_for=[TILE],
+                                        fit_candidates=True)])[0]
+        if answer["relative_fit_raced"]:
+            return
+        listed = [line.split()[:2] for line in
+                  (ROOT / "src/ops/generic/relative_fit_aged.txt").read_text().splitlines()
+                  if line.strip() and not line.startswith("#")]
+        self.assertIn([str(self.fitted), answer["fit_kernel_sha256"]], listed,
+                      "the dense kernels changed since the fit's races: race them and refit, "
+                      "or list this build in src/ops/generic/relative_fit_aged.txt")
+
+    def test_the_margin_guards_a_change_of_kernel_family_only(self):
+        # Every outcome by its rule, over calls of the fit's own formats: a schedule of the
+        # walk's own family needs no lead, another family needs the fit's margin.
+        calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, epilogue=epilogue)
+                 for form in ("q4k", "q6k", "iq4xs")
+                 for n, k, epilogue in ((4096, 4096, "store"), (5120, 5120, "store"),
+                                        (5120, 17408, "add"), (17408, 5120, "swiglu"),
+                                        (1024, 5120, "store"))
+                 for tokens in (1, 2, 4, 6, 8, 12, 16)]
+        walks = self.query(calls)
+        answers = self.query([dict(call, relative=True) for call in calls])
+        # The tool names a route's kernel family; the test reads no spelling.
+        pairs = self.query([dict(call, features_for=[walk["executed"], answer["shortlist"][0]])
+                            for call, walk, answer in zip(calls, walks, answers)])
+        stood = yielded = rescheduled = 0
+        for call, walk, answer, pair in zip(calls, walks, answers, pairs):
+            routes = self.ranked(answer)
+            scores, held = answer["relative_scores"], walk["executed"]
+            held_family, first_family = pair["relative_families"]
+            changes = held_family != first_family
+            inside = (changes and held in routes and
+                      scores[routes.index(held)] - scores[0] < answer["fit_margin"])
+            self.assertEqual((answer["relative_abstain"], answer["executed"]),
+                             ("margin", held) if inside else ("none", routes[0]), call)
+            self.assertEqual(answer["authority"] == "relative", not inside, call)
+            stood += inside
+            yielded += changes and not inside
+            rescheduled += not changes and held != routes[0]
+        self.assertGreater(stood, 0, "no call of the grid left the walk's family in place")
+        self.assertGreater(yielded, 0, "no call of the grid changed the walk's family")
+        self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
+
+    def test_a_round_of_several_sequences_keeps_the_walks_matrix_kernel(self):
+        calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, lanes=8)
+                 for form in ("q4k", "q5k", "q6k", "iq4xs")
+                 for n, k in ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096))
+                 for tokens in (16, 24, 32)]
+        walks = self.query(calls)
+        answers = self.query([dict(call, relative=True) for call in calls])
+        alone = self.query([dict(call, relative=True, lanes=1) for call in calls])
+        kept = 0
+        for call, walk, answer, single in zip(calls, walks, answers, alone):
+            self.assertNotEqual(single["relative_abstain"], "lanes", call)
+            if walk["executed"] != "ggml_mmq":
+                # No boundary to keep: the walk's own authorities left the matrix kernel.
+                self.assertNotEqual(answer["relative_abstain"], "lanes", call)
+                continue
+            kept += 1
+            self.assertEqual(answer["executed"], "ggml_mmq", call)
+            if answer["shortlist"] and answer["shortlist"][0] != "ggml_mmq":
+                self.assertEqual(answer["relative_abstain"], "lanes", call)
+                self.assertNotEqual(answer["authority"], "relative", call)
+        self.assertGreater(kept, 0, "the walk took the matrix kernel for no call of the grid")
+
+    def test_a_wide_nvfp4_a16_call_keeps_its_summation_order(self):
+        # From 17 tokens such a call takes one summation order at every width (the half-L2
+        # rule), whatever a race says of another's speed. Where the rule gives a register
+        # MMA, a token's order is its K split's, so the menu is the schedules of that split
+        # and nothing else. Where it leaves the call to the prefill profile, nothing is ranked.
+        split = lambda route: route.rsplit("x", 1)[1].split(".")[0]
+        base = projection(self.pci, format="nvfp4", policy="a16", n=5120, k=5120)
+        ranked = kept = 0
+        for n, k in ((5120, 5120), (1024, 2048), (2048, 768), (43008, 5376)):
+            for tokens in (17, 32, 64):
+                call = dict(base, n=n, k=k, tokens=tokens)
+                walk, answer, menu = self.query([
+                    call, dict(call, relative=True),
+                    dict(call, relative=True, features_for=[TILE], fit_candidates=True)])
+                if walk["authority"] != "nvfp4-half-l2":
+                    kept += 1
+                    self.assertEqual(answer["relative_abstain"], "profile", call)
+                    self.assertEqual((answer["executed"], answer["shortlist"]),
+                                     (walk["executed"], []), call)
+                    self.assertEqual(menu["fit_candidates"], [], call)
+                    continue
+                ranked += 1
+                self.assertIn(walk["executed"], menu["fit_candidates"], call)
+                for route in menu["fit_candidates"]:
+                    self.assertTrue(route.startswith("rmma."), (call, route))
+                    self.assertEqual(split(route), split(walk["executed"]), (call, route))
+                self.assertNotEqual(answer["relative_abstain"], "profile", call)
+                if answer["relative_abstain"] == "none":
+                    self.assertIn(answer["executed"], menu["fit_candidates"], call)
+                else:
+                    self.assertEqual(answer["executed"], walk["executed"], call)
+        self.assertGreater(ranked, 0, "the half-L2 rule answered no call of the grid")
+        self.assertGreater(kept, 0, "no call of the grid was left to the prefill profile")
+        narrow = self.query([dict(base, tokens=16, relative=True)])[0]
+        if narrow["fit_tokens"] >= 16:
+            self.ranked(narrow)
 
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
@@ -114,18 +257,27 @@ class RelativeSelector(unittest.TestCase):
                                  memory_bus_bits=192))
         estimated, given = self.query(
             [query, dict(query, driver=dict(query["driver"], l2_bytes=32 * 1048576))])
+        if not estimated["fit_carried"]:
+            # An architecture of one raced board carries its fit to no other board.
+            self.assertEqual(self.fitted, 75)
+            for answer in (estimated, given):
+                self.assertEqual((answer["relative_abstain"], answer["shortlist"]), ("board", []))
+            return
         self.ranked(estimated, diagnostic=True)
         self.ranked(given, diagnostic=True)
         self.assertTrue(estimated["relative_l2_imputed"])
         self.assertNotIn("relative_l2_imputed", given)
 
     def test_eligible_families(self):
-        widths = (1, 4, 5, 8, 9, 16, 17, 24, 32)
+        # Every width the fit's races hold is served: the scope is the fit's, not this test's.
+        widest = self.query([projection(self.pci, relative=True)])[0]["fit_tokens"]
+        widths = [t for t in (1, 4, 5, 8, 9, 16, 17, 24, 32) if t <= widest]
+        self.assertGreaterEqual(len(widths), 6)
         requests = [projection(self.pci, relative=True, tokens=t, policy=policy)
                     for policy in ("a8", "a16") for t in widths]
         for row, answer in zip(requests, self.query(requests)):
             with self.subTest(tokens=row["tokens"], policy=row["policy"]):
-                names = self.ranked(answer, diagnostic=row["tokens"] > 16)
+                names = self.ranked(answer)
                 t = row["tokens"]
                 a8 = row["policy"] == "a8"
                 self.assertTrue(any(r.startswith("rmma.") for r in names))
@@ -138,16 +290,45 @@ class RelativeSelector(unittest.TestCase):
         # MMQ requires whole 128-row tiles. Use a slice of a larger parent.
         partial, = self.query([projection(self.pci, relative=True, n=4032, parent_rows=8192,
                                           tokens=24, epilogue="swiglu")])
-        self.assertNotIn("ggml_mmq", self.ranked(partial, diagnostic=True))
+        self.assertNotIn("ggml_mmq", self.ranked(partial))
 
     def test_fallback_keeps_the_evidence_walk(self):
-        cases = [dict(prefill=True), dict(tokens=33), dict(policy="a4"), dict(format="q2k"),
-                 dict(format="iq4xs", tokens=12, lanes=4)]
-        for options in cases:
+        # Each abstention names its one reason, and the answer is Evidence's to the field.
+        # The fit states its own scope (fit_tokens): one call past a format's widest race, and
+        # every format its races do not hold.
+        formats = [dict(format="q2k"), dict(format="nvfp4", policy="a16"),
+                   dict(format="fp8b128", policy="a16")]
+        held = [a["fit_tokens"] for a in self.query(
+            [projection(self.pci, relative=True, **f) for f in [{}, *formats]])]
+        # A round of several sequences abstains where the walk runs the matrix kernel of the
+        # measured verify band; where another authority of the walk answers ahead of that
+        # rule there is no boundary to keep, and the board has no such case.
+        band = [dict(format=form, n=n, k=k, tokens=tokens, lanes=4)
+                for form in ("iq4xs", "iq3s") for n, k in ((6144, 5120), (17408, 5120))
+                for tokens in (12, 16)]
+        kept = [options for options, answer in zip(band, self.query(
+                    [projection(self.pci, relative=True, **options) for options in band]))
+                if answer["relative_abstain"] == "lanes"]
+        for options in kept:
+            self.assertEqual(self.query([projection(self.pci, **options)])[0]["executed"],
+                             "ggml_mmq", options)
+        cases = [(dict(prefill=True), "profile"), (dict(tokens=held[0] + 1), "width"),
+                 (dict(policy="a4"), "call"),
+                 *((f, "format") for f, tokens in zip(formats, held[1:]) if not tokens),
+                 *((options, "lanes") for options in kept[:1])]
+        self.assertGreater(held[0], 0)
+        for options, reason in cases:
             with self.subTest(**options):
                 base = projection(self.pci, **options)
                 release, relative = self.query([base, dict(base, relative=True)])
                 self.assertEqual(relative.pop("relative_fit"), "active")
+                self.assertIsInstance(relative.pop("relative_fit_raced"), bool)
+                relative.pop("fit_tokens")
+                self.assertEqual(len(relative.pop("relative_board")), 6)
+                relative.pop("fit_board")
+                relative.pop("fit_carried")
+                relative.pop("fit_margin")
+                self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
                 self.assertEqual(relative.pop("route_policy"), "relative")
@@ -185,9 +366,10 @@ class RelativeSelector(unittest.TestCase):
             full, *limited, again = self.query(
                 [base, *(dict(base, workspace_bytes=n) for n in (None, 0, 1)), base])
             self.assertEqual(full, again)
-            self.ranked(full, diagnostic=tokens > 16)
+            self.ranked(full)
+            # The register MMA and the BF16 tile read the caller's activation in place.
             expected = [(r, s) for r, s in zip(full["shortlist"], full["relative_scores"])
-                        if r.startswith("rmma.")]
+                        if r.startswith(("rmma.", "tiled."))]
             self.assertTrue(0 < len(expected) < len(full["shortlist"]))
             for answer in limited:
                 self.assertEqual(list(zip(answer["shortlist"], answer["relative_scores"])),
@@ -211,22 +393,39 @@ class RelativeSelector(unittest.TestCase):
     def test_features_are_independent_ordered_and_nullable(self):
         names = ["ggml_vec", TILE, "scalar", "ggml_vec"]
         base = projection(self.pci)
-        plain, features, combined, unsupported, empty = self.query([
+        plain, features, combined, unfitted, unsupported, empty = self.query([
             base, dict(base, features_for=names), dict(base, relative=True, features_for=names),
-            dict(base, format="q2k", features_for=names), dict(base, features_for=[])])
+            dict(base, format="q2k", relative=True, features_for=names),
+            dict(base, format="nvfp4", policy="a16", relative=True, features_for=names),
+            dict(base, features_for=[])])
         vectors = features.pop("relative_inputs")
+        # Beside each row its route's kernel family, whether or not the inputs describe it.
+        families = features.pop("relative_families")
         self.assertEqual(features, plain)
         self.ranked(combined)
         self.assertEqual(combined["relative_inputs"], vectors)
+        self.assertEqual(combined["relative_families"], families)
+        self.assertEqual(len(families), len(names))
+        self.assertEqual(families[0], families[3])
+        self.assertEqual(len(set(families)), 3)
         self.assertEqual(len(vectors), len(names))
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 54)
+            self.assertEqual(len(vector), 65)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
-        self.assertEqual(unsupported["relative_inputs"], [None] * len(names))
+        # A format is described whether or not the fit holds it, so its races can be collected.
+        # Outside the fit it is never scored. A vector grants no launch: admission is the
+        # menu's half.
+        for reply in (unfitted, unsupported):
+            self.assertEqual([v is None for v in reply["relative_inputs"]],
+                             [False, False, True, False])
+            if not reply["fit_tokens"]:
+                self.assertEqual(reply["shortlist"], [])
+                self.assertEqual(reply["relative_abstain"], "format")
         self.assertEqual(empty["relative_inputs"], [])
+        self.assertEqual(empty["relative_families"], [])
 
     def test_invalid_rows_do_not_leak_policy(self):
         base = projection(self.pci)
@@ -240,6 +439,39 @@ class RelativeSelector(unittest.TestCase):
         for request, answer in zip(bad, errors):
             self.assertTrue(answer.get("error"), request)
         self.assertEqual(after, self.query([base])[0])
+
+
+class RelativeBoards(unittest.TestCase):
+    """The fit ranks the boards it raced, and another only where a held-out board carried."""
+    # Reference boards of each architecture: the first of a row has races in every fit.
+    BOARDS = (0x1E07, 0x1E84, 0x1E87, 0x2204, 0x2206, 0x2484, 0x2782, 0x2805, 0x2704,
+              0x2B85, 0x2C02, 0x2F04)
+
+    def test_a_board_without_races_is_ranked_only_at_a_carried_width(self):
+        if not RelativeSelector.binary:
+            self.skipTest("requires ninferno_route_analyzer_host")
+        calls = [projection(pci, tokens=tokens) for pci in self.BOARDS for tokens in (4, 12, 24)]
+        walks = RelativeSelector.query(calls)
+        answers = RelativeSelector.query(
+            [dict(call, relative=True, features_for=[TILE]) for call in calls])
+        raced = others = 0
+        for call, walk, answer in zip(calls, walks, answers):
+            # A board of another architecture than the build's has no inputs and no say here.
+            if answer["relative_inputs"][0] is None or answer["relative_fit"] != "active":
+                continue
+            self.assertEqual(answer["facts"], "verified", call)
+            raced += answer["fit_board"]
+            others += not answer["fit_board"]
+            if answer["fit_board"] or answer["fit_carried"]:
+                self.assertNotEqual(answer["relative_abstain"], "board", call)
+            else:
+                self.assertEqual(answer["relative_abstain"], "board", call)
+                self.assertEqual((answer["shortlist"], answer["relative_scores"]), ([], []), call)
+                self.assertEqual((answer["executed"], answer["authority"]),
+                                 (walk["executed"], walk["authority"]), call)
+        if raced + others:
+            self.assertGreater(raced, 0, "the fit holds no reference board of its architecture")
+            self.assertGreater(others, 0, "every reference board of the architecture has races")
 
 
 if __name__ == "__main__":

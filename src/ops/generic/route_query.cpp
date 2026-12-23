@@ -214,7 +214,7 @@ std::vector<Candidate> checked_candidates(
     const DeviceClass& device, const Problem& p, int tokens,
     std::optional<std::size_t> workspace_free, int lanes, bool prefill, int parent_rows,
     std::vector<Candidate> (*enumerate)(const Ask&, const Problem&, const Weight&), auto route_of) {
-    if (p.n <= 0 || p.k <= 0 || tokens <= 0 || tokens > 32 || prefill ||
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 || prefill ||
         (parent_rows != 0 && parent_rows < call_weight_rows(p)))
         return {};
     const ScopedDeviceClass scoped(device);
@@ -252,6 +252,19 @@ std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& devi
     return checked_candidates(device, p, tokens, workspace_free, lanes, prefill, parent_rows,
                               relative_candidates,
                               [](const RelativeCandidate& c) { return c.route; });
+}
+
+RelativeAbstain relative_abstain_query(const DeviceClass& device, const Problem& p, int tokens,
+                                       int lanes, bool prefill, int parent_rows) {
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 ||
+        (parent_rows != 0 && parent_rows < call_weight_rows(p)))
+        return RelativeAbstain::Call;
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    return relative_abstain(resolve_ask(tokens, prefill), p, described.weight);
 }
 
 std::vector<Route> relative_fit_candidates_query(const DeviceClass& device, const Problem& p,

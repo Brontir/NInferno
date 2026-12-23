@@ -716,6 +716,9 @@ void check_law_before() {
 } // namespace
 
 int main() {
+    // The R8 law answers inside the evidence walk (the analyzer's lists and the rules below
+    // them), which the release's ranking stands ahead of on the boards it has races for.
+    const ninferno::ops::ScopedRoutePolicy walk(ninferno::RoutePolicy::Evidence);
     check_terms();
     check_kernel_keys();
     check_a8_occupancy_keys();

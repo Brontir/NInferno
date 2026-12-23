@@ -10,19 +10,21 @@
 // new is that every answer names its authority and its evidence.
 //
 // The precedence over evidence (#614 F1, the Ask's RoutePolicy: --route-policy, ops/route_pins.h).
-// Legacy is the order alone: the first answer wins, as above. Evidence, the default since F2,
-// demotes, in the auto list (auto_answer), an answer whose evidence is Borrowed or Transferred (a
-// route-table entry measured on another board: lent by a farther table, or the nearest table past
-// kCarryDistance) below the ranker: the walk goes on past it (the dense tuner's entry, measured
-// here, may still answer), then the ranker answers (the cost model where it prices the call, else
-// the rules) and the dense tuner's prefill band may refine that answer as usual. Where the ranker
-// has no candidate (its answer is the scalar route of scalar-fallback, which only stands where no
-// rule names a route the build admits) the demoted answer stands, its evidence unchanged. Never
-// demoted: Pin, Measured (this board's own table, the dense tuner), Carried (a board within
-// kCarryDistance, every quantity compared), Predicted and Ranker. The select list (the profiles,
-// the probe, the pins, Volta's fixed routes) and the rules list are walked as under Legacy: the
-// rules' one answer that can be Transferred (mmq-prefill-gate) comes after the cost model already,
-// and answers where the cost model abstains (the prefill band, no clocks, NVFP4).
+// Legacy is the order alone: the first answer wins, as above. Evidence demotes, in the auto list
+// (auto_answer), an answer whose evidence is Borrowed or Transferred (a route-table entry measured
+// on another board: lent by a farther table, or the nearest table past kCarryDistance) below the
+// ranker: the walk goes on past it (the dense tuner's entry, measured here, may still answer), then
+// the ranker answers (the cost model where it prices the call, else the rules) and the dense
+// tuner's prefill band may refine that answer as usual. Where the ranker has no candidate (its
+// answer is the scalar route of scalar-fallback, which only stands where no rule names a route the
+// build admits) the demoted answer stands, its evidence unchanged. Never demoted: Pin, Measured
+// (this board's own table, the dense tuner), Carried (a board within kCarryDistance, every quantity
+// compared), Predicted and Ranker. The select list (the profiles, the probe, the pins, Volta's
+// fixed routes) and the rules list are walked as under Legacy: the rules' one answer that can be
+// Transferred (mmq-prefill-gate) comes after the cost model already, and answers where the cost
+// model abstains (the prefill band, no clocks, NVFP4). Relative, the release's policy, and
+// Shortlist ask a list of their own first (relative_selector.h, shortlist.h) and walk as Evidence
+// does where it abstains.
 //
 // Evidence kinds. Pin: a maintainer's choice (a route pin, a route probe). Measured: timed on this
 // board (a route table measured here, the dense tuner's entry of this class and build, the R8
@@ -255,13 +257,41 @@ struct NamedAuthority {
 [[nodiscard]] std::optional<Route> analyzer_walk(std::span<const Route> ranked, const Ask& ask,
                                                  const Problem& problem, const Weight& weight);
 
+// The Ask the authorities after the half-L2 rule see, and the ranking with them: an NVFP4 A16
+// call of 17 tokens or more as the prefill profile's. Such a call takes one summation order at
+// every width (route_authorities.cpp nvfp4_half_l2), which no speed ranking may reorder.
+[[nodiscard]] Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight);
+
+// The summation order such a call keeps, for the ranking: nullopt for any other call; the K
+// warps of the register MMA the half-L2 rule gives it (a token's order of summation depends
+// on the K split alone, generic_select.cpp invariant_rmma), so every register-MMA schedule
+// of that split writes the same bytes at every width and the ranking may order them; 0 where
+// the rule leaves the call to the prefill profile's route, which nothing reorders. Reads
+// the device's L2.
+[[nodiscard]] std::optional<int> nvfp4_wide_k_warps(const Ask& ask, const Problem& problem,
+                                                    const Weight& weight);
+
+// Whether the dense tuner (--dense-tune, generic_tune.cpp) timed this call's width and its entry
+// answers the evidence walk: a timing made on this board, in this start or its tune cache, at
+// the maintainer's request. The ranking, fitted to races of other boards' kernels alone,
+// leaves such a call to it (RelativeAbstain::Tuned).
+[[nodiscard]] bool dense_tuned_here(const Ask& ask, const Problem& problem, const Weight& weight);
+
+// The evidence walk's route for an ask of any policy: what the call takes where the relative
+// ranking or a shortlist does not overrule it. The ranking measures its own first candidate
+// against this one (relative_selector.h, RelativeAbstain::Margin). Under --dense-tune the walk
+// reads the tuner's entry (dense-tune, off by default and a tainted start), so the walk's
+// route and the margin's outcome with it follow what the tuner has timed.
+[[nodiscard]] Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weight);
+
 // select_route, auto_route and heuristic_route with the evidence of the answer.
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens, bool prefill);
 // Gate/up pairs have their own kernels. Isolated Store timings cannot decide their fusion.
 [[nodiscard]] Route select_gated_pair_route(const Problem& problem, const Weight& weight,
                                             std::int32_t tokens, bool prefill);
-// Decline an opt-in pick if the actual call would run a different route or preparation.
+// Decline a ranked or shortlisted pick if the actual call would run a different route or
+// preparation, and take the evidence walk's answer.
 // The workspace-only adapter describes an aligned, contiguous, single-segment call.
 [[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
                                                bool prefill, const CallLayout& call);

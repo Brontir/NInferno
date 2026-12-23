@@ -66,11 +66,11 @@ def field_panel(arm, qa_budget):
             'wrong field panel size or request budget')
 
 
-def projections(profile, decision, margin_audit=None):
+def projections(profile, decision, margin_audit=None, halves=None):
     cal = profile['cal']
     table = hashlib.sha256(prepare.table_bytes(cal)).hexdigest()
     width = decision['identity']['width']
-    require(cal['schema'] == prepare.SCHEMA and cal['search'] == 'adaptive'
+    require(cal['schema'] in (prepare.SCHEMA, prepare.BOUND) and cal['search'] == 'adaptive'
             and cal['widths'] == [width] and cal['rows'], 'wrong calibration')
     require(table == cal['sha256'] == decision['table_sha256'], 'table digest mismatch')
     require(qualify.sha256_json([cal, decision['policy'], table]) == profile['seal'],
@@ -92,6 +92,9 @@ def projections(profile, decision, margin_audit=None):
         timings(values, row['legal'], 4)
         prices = {name: median(samples) for name, samples in values.items()}
         best = min(prices.values())
+        if halves is not None:
+            halves.append((row['evidence'], {name: (mean(passes[:2]), mean(passes[2:]))
+                                             for name, passes in values.items()}))
         choices = expected[encoded].copy()
         choices['chosen'] = choices[decision['policy']]
         choices['ranked_or_evidence'] = row['evidence']
@@ -143,6 +146,46 @@ def margin_summary(samples):
                     margin_savings / original_savings if original_savings else None))
 
 
+def spread(ratios):
+    """Describe ratios that would all equal one without measurement noise."""
+    ratios = list(ratios)
+    gaps = sorted(100 * abs(math.log(ratio)) for ratio in ratios)
+    return dict(geometric_mean=geometric_mean(ratios), median_abs_log_pct=median(gaps),
+                p95_abs_log_pct=gaps[math.ceil(.95 * len(gaps)) - 1], worst_abs_log_pct=gaps[-1])
+
+
+def projection_noise(halves):
+    """Split the four held passes in two. No route differs between the halves.
+
+    `evidence_repeat` compares the stock route with itself. `oracle` picks the fastest
+    route of the first half and scores it against the fastest of the second, which is
+    the regret a selector with perfect knowledge of one half would still be charged.
+    """
+    repeat, oracle = [], []
+    for evidence, prices in halves:
+        repeat.append(prices[evidence])
+        pick = min(prices, key=lambda name: prices[name][0])
+        oracle.append((prices[pick][1], min(second for _, second in prices.values())))
+    first, second = zip(*repeat)
+    return dict(calls=len(repeat),
+                evidence_repeat=dict(spread(a / b for a, b in repeat),
+                                     summed_time_pct=100 * (sum(first) / sum(second) - 1)),
+                oracle=regret(oracle))
+
+
+def service_placebo(profile):
+    """Evidence against Evidence in the held blocks EA, AE, AE, EA.
+
+    The outer and inner Evidence arms form two pairs in opposite time order, as the
+    real comparison does. Any departure from one is drift or noise, never a route.
+    """
+    outer_a, inner_a, inner_b, outer_b = (block['E'] for block in profile['hold'])
+    require(len({arm['tokens'] for arm in (outer_a, inner_a, inner_b, outer_b)}) == 1,
+            'held token counts differ')
+    return math.sqrt(inner_a['seconds'] / outer_a['seconds'] *
+                     inner_b['seconds'] / outer_b['seconds'])
+
+
 def service(profile, decision):
     table = decision['table_sha256']
     tasks = set().union(*(pair[0]['answers'] for phase in qualify.ORDERS
@@ -171,6 +214,7 @@ def replay(profiles, *, exclude_gpus=(), audit_margin=False):
     per_gpu = defaultdict(list)
     selected, measured, seen = [], [], set()
     margin_audit = [] if audit_margin else None
+    halves, placebos, inside = [], [], 0
     accepted = lost = gained = 0
     for profile in profiles:
         decision = qualify.qualify(profile['obs'], minimum_correct=8)
@@ -183,10 +227,12 @@ def replay(profiles, *, exclude_gpus=(), audit_margin=False):
         key = identity['device'], identity['model_sha256'], identity['width']
         require(key not in seen, 'repeated profile')
         seen.add(key)
-        for label, values in projections(profile, decision, margin_audit).items():
+        for label, values in projections(profile, decision, margin_audit, halves).items():
             samples[label].extend(values)
         ratio, misses, gains = service(profile, decision)
         use_table = decision['policy'] == 'shortlist'
+        placebos.append(service_placebo(profile))
+        inside += use_table and abs(math.log(ratio)) <= abs(math.log(placebos[-1]))
         accepted += use_table
         lost += misses if use_table else 0
         gained += gains if use_table else 0
@@ -201,7 +247,12 @@ def replay(profiles, *, exclude_gpus=(), audit_margin=False):
                   projection_regret=stats, shortlist_over_evidence=geometric_mean(measured),
                   chosen_over_evidence=geometric_mean(selected), worst_chosen=min(selected),
                   equal_board_chosen=geometric_mean(geometric_mean(v) for v in per_board.values()),
-                  chosen_answers_lost=lost, chosen_answers_gained=gained)
+                  chosen_answers_lost=lost, chosen_answers_gained=gained,
+                  # Controls only. No decision or headline above reads them.
+                  noise_floor=dict(
+                      projection=projection_noise(halves),
+                      service=dict(spread(placebos), profiles=len(placebos),
+                                   accepted_within_own_placebo=int(inside))))
     if margin_audit is not None:
         result['exploratory_margin_audit'] = margin_summary(margin_audit)
     if exclude_gpus:

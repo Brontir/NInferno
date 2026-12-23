@@ -11,6 +11,7 @@
 #include "core/host_cpu_quota.h"
 #include "core/host_memory.h"
 #include "ninferno/ops/argmax.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/target_logprobs.h"
 #include "ninferno/ops/token_distribution.h"
 #include "structured/vocabulary.h"
@@ -706,6 +707,11 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
                 0,
                 nullptr};
             mark_workspace_usage(workspace_plan.text_prefill);
+            // Targets scored a decode step's or a round's tokens per call take that call's
+            // routes (the speed profile, the release's ranking among them), not a prefill
+            // chunk's of the same width.
+            const ops::ScopedSpeedRoutesOnly as_decode(request.step_tokens != 0 &&
+                                                       cursor >= scored_predictor_begin);
             const execution::PrefillChunkResult result =
                 model.prefill_text_chunk(schedule_state, std::span<const TokenId>(prompt.token_ids),
                                          nominal, std::nullopt, false);

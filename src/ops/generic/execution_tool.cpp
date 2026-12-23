@@ -176,6 +176,9 @@ ra::ExecutionQuery projection(const Json& row) {
     const auto fmt = row.at("format").get<std::string>();
     auto type      = ra::format_of_name(fmt);
     if (!type) type = find_format(fmt);
+    // The route spelling of a format the cost law has no row for (u4zp, fp8b128): the name
+    // the route tables, the tuner and the fit's scope use.
+    if (!type) type = find_route(fmt);
     if (!type) throw std::invalid_argument("unknown format");
     ra::ExecutionQuery q;
     auto& c = q.call;
@@ -399,17 +402,25 @@ LabTiming timing_of(const Json& data) {
 
 // Offline feature extraction is independent of route admission and of the active policy.
 // Preserve the caller's order, including repeated names and unsupported feature rows.
-Json features(const Json& names, const DeviceClass& d, const g::Problem& p, int tokens) {
+// Beside each row, the route's kernel family: the selector holds its margin on a change of
+// family, and the fitter reads the family here, never off a route's spelling.
+struct Features {
+    Json inputs   = Json::array();
+    Json families = Json::array();
+};
+
+Features features(const Json& names, const DeviceClass& d, const g::Problem& p, int tokens) {
     if (!names.is_array() || names.size() > 256)
         throw std::invalid_argument("features_for expects an array of at most 256 route names");
-    auto rows = Json::array();
+    Features rows;
     for (const auto& value : names) {
         if (!value.is_string() || value.get_ref<const std::string&>().size() > 64)
             throw std::invalid_argument("invalid route name in features_for");
         const auto route = g::parse_route(value.get_ref<const std::string&>());
         if (!route) throw std::invalid_argument("unknown route in features_for");
         const auto inputs = g::relative_inputs(d, p, tokens, *route);
-        rows.push_back(inputs ? Json(*inputs) : Json(nullptr));
+        rows.inputs.push_back(inputs ? Json(*inputs) : Json(nullptr));
+        rows.families.push_back(g::family_name(route->family));
     }
     return rows;
 }
@@ -455,8 +466,10 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     const bool fit = row.value("fit_candidates", false);
     if (fit && (!relative || !row.contains("features_for")))
         throw std::invalid_argument("fit_candidates requires relative and features_for");
-    std::optional<ops::ScopedRoutePolicy> policy;
-    if (relative) policy.emplace(RoutePolicy::Relative);
+    // A row names its policy whatever the process default is: the relative ranking where it
+    // asks for it, the evidence walk otherwise, so a report of either does not move with the
+    // release's default.
+    const ops::ScopedRoutePolicy policy(relative ? RoutePolicy::Relative : RoutePolicy::Evidence);
     if (lab) {
         if (d.pci_device_id != static_cast<unsigned>(lab->pci_id) || d.facts.memory_share != 1 ||
             !d.chip_from_pci || row.contains("driver") || row.contains("global_bytes") ||
@@ -485,6 +498,18 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     const g::Problem problem{c.qtype, query.policy, c.n, c.k, c.epilogue};
     if (relative) {
         out["relative_fit"] = g::relative_fit_status();
+        // False where the fit ranks by races of earlier kernels (a refit is due).
+        out["relative_fit_raced"] = g::relative_fit_raced();
+        // The widest call of this weight format the fit's races hold, 0 for a format outside it.
+        out["fit_tokens"] = g::relative_fit_tokens(c.qtype);
+        // The board as the trees read it, whether the races hold it, and whether another
+        // board carries the width.
+        const auto board      = g::relative_board(d);
+        out["relative_board"] = board ? Json(*board) : Json(nullptr);
+        out["fit_board"]      = g::relative_fit_holds(d);
+        out["fit_carried"]    = g::relative_fit_carries(c.tokens);
+        // The score lead under which the evidence walk's route stands.
+        out["fit_margin"] = g::relative_fit_margin();
         auto& routes = out["shortlist"] = Json::array();
         auto& scores = out["relative_scores"] = Json::array();
         if (a.execution) {
@@ -496,11 +521,15 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             }
         }
         if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
+        // The one reason the engine leaves this call to Evidence, "none" where it ranks it.
+        out["relative_abstain"] = g::relative_abstain_name(g::relative_abstain_query(
+            d, problem, c.tokens, query.lanes, query.prefill, query.parent_rows));
     }
     if (fit) {
-        out["fit_source_sha256"] = g::relative_source_digest();
-        out["fit_kernel_sha256"] = g::relative_kernel_digest();
-        out["fit_arch"]          = NINFERNO_BUILD_ARCH;
+        out["fit_source_sha256"]  = g::relative_source_digest();
+        out["fit_kernel_sha256"]  = g::relative_kernel_digest();
+        out["fit_feature_sha256"] = g::relative_feature_digest();
+        out["fit_arch"]           = NINFERNO_BUILD_ARCH;
         auto& menu = out["fit_candidates"] = Json::array();
         if (a.execution) {
             for (const auto& route :
@@ -510,6 +539,8 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         }
     }
     if (row.value("shortlist_candidates", false)) {
+        // What a table timed from this menu is bound to (shortlist.h). Empty without a snapshot.
+        out["kernel_sha256"] = g::relative_kernel_digest();
         auto& menu = out["shortlist_candidates"] = Json::array();
         for (const auto& route :
              g::shortlist_candidates_query(d, problem, c.tokens, query.workspace_free, query.lanes,
@@ -517,8 +548,11 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             menu.push_back(g::route_name(route));
         }
     }
-    if (row.contains("features_for"))
-        out["relative_inputs"] = features(row.at("features_for"), d, problem, c.tokens);
+    if (row.contains("features_for")) {
+        auto rows                = features(row.at("features_for"), d, problem, c.tokens);
+        out["relative_inputs"]   = std::move(rows.inputs);
+        out["relative_families"] = std::move(rows.families);
+    }
     if (lab) {
         out["timing_source"]     = "lab";
         out["narrow_load_facts"] = lab->card.nr_bank > 0;

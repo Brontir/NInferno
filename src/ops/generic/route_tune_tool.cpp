@@ -7,7 +7,7 @@
 //                     [--samples 15] [--prefill-chunk 1024] [--prefill-only 1] [--decode-only 1]
 //                     [--points T,T,...] [--rotate 0|1] [--routes-out FILE.csv]
 //                     [--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1]
-//                     [--group-sums-plane 1] [--route-policy evidence|legacy|relative|shortlist]
+//                     [--group-sums-plane 1] [--route-policy relative|evidence|legacy|shortlist]
 //                     [--route-dir DIR]
 //                     [--graph 1]
 //   ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv [--samples N] [--graph 1]
@@ -71,16 +71,15 @@
 // --group-sums-plane 1 turns on the min-term formats' group-sums plane (#619), off by default since
 // its A/B (#709, docs/maintainer/kernel-proposals.md entry A): a lab switch for the plane's next
 // A/B, which then times the plane where the prefill profile reads it.
-// --route-policy evidence selects as the engine's --route-policy evidence does (#614 F1,
-// route_authorities.h): a route-table entry measured on another board (borrowed, transferred)
-// yields to the ranker. It moves what --selected-out and --describe report as the production pick
-// (the evidence columns then name the authority that answered under it), never what is timed or
-// written to the table: the two arms of an A/B are one sweep each, evidence (the default since
-// #614 F2) and legacy. --route-dir DIR selects with the default lookup in DIR instead of the
+// --route-policy POLICY selects as the engine's --route-policy does (route_authorities.h); the
+// default is the release's (kReleaseRoutePolicy). It moves what --selected-out and --describe
+// report as the production pick (the evidence columns then name the authority that answered
+// under it), never what is timed or written to the table: the two arms of an A/B are one sweep
+// each. --route-dir DIR selects with the default lookup in DIR instead of the
 // shipped routes/ (the engine's --route-dir): a copy of routes/ without the board's own table runs
 // the board as a card the tables do not hold, its nearest table another board's. Both settings are
-// in every row's run id ("-policy.legacy" off the default, "-routedir.<name>"), so a CSV says which
-// arm wrote it.
+// in every row's run id ("-policy.<name>" always, "-routedir.<name>"), so a CSV says which arm
+// wrote it whatever the release selected with on the day.
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
@@ -133,6 +132,9 @@ namespace {
 // 02.12). A wider call keeps the one flushed call.
 constexpr std::int32_t kCopiesMaxTokens = 32;
 static_assert(kCopiesMaxTokens == ninferno::ops::route_analyzer::kMaxTokens);
+// A fit race times every speed-profile width as the round runs it, layer after layer over the
+// weight copies: up to eight sequences of fifteen drafts and their verified token.
+constexpr std::int32_t kFitRaceMaxTokens = 128;
 
 using namespace ninferno;
 namespace generic = ninferno::ops::detail::generic;
@@ -236,7 +238,8 @@ int route_tune_main(int argc, char** argv) {
         const bool measure_only =
             opt.count("--measure-only") ||
             (argc % 2 == 0 && std::string(argv[argc - 1]) == "--measure-only");
-        const bool fit_races = opt.count("--fit-races") != 0;
+        const bool fit_races                 = opt.count("--fit-races") != 0;
+        const std::int32_t copies_max_tokens = fit_races ? kFitRaceMaxTokens : kCopiesMaxTokens;
         if (fit_races && (!measure_only || opt.at("--fit-races") != "1" || !opt.count("--graph") ||
                           opt.at("--graph") != "1")) {
             throw std::invalid_argument("--fit-races 1 requires --measure-only and --graph 1");
@@ -266,7 +269,7 @@ int route_tune_main(int argc, char** argv) {
                    "[--routes-out FILE.csv] "
                    "[--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1] "
                    "[--rotate 0|1] [--describe 1] [--group-sums-plane 1] "
-                   "[--route-policy evidence|legacy|relative|shortlist] [--route-dir DIR] [--graph "
+                   "[--route-policy relative|evidence|legacy|shortlist] [--route-dir DIR] [--graph "
                    "1]\n"
                    "       ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv "
                    "[--samples N] [--graph 1] [--fit-races 1]\n";
@@ -274,18 +277,18 @@ int route_tune_main(int argc, char** argv) {
         }
 
         // The arm's policy and table directory, for this run alone (the process's are back to
-        // the release's, evidence, and the shipped tables on return).
+        // the release's and the shipped tables on return).
         struct PolicyReset {
             ~PolicyReset() {
                 ops::detail::generic::clear_shortlist();
-                ops::set_route_policy(RoutePolicy::Evidence);
+                ops::set_route_policy(kReleaseRoutePolicy);
                 ops::set_route_table_dir({});
             }
         } policy_reset;
 
         const RoutePolicy policy = opt.count("--route-policy")
                                        ? parse_route_policy(opt["--route-policy"])
-                                       : RoutePolicy::Evidence;
+                                       : kReleaseRoutePolicy;
         ops::set_route_policy(policy);
         if (opt.count("--route-dir")) ops::set_route_table_dir(opt["--route-dir"]);
         if (policy == RoutePolicy::Shortlist)
@@ -340,17 +343,16 @@ int route_tune_main(int argc, char** argv) {
         // Every row names the run that wrote it and the board it ran on, so a collector pairs a
         // pass's --routes-out with its own --selected-out and never mixes boards (#518). An A/B
         // arm's settings are in it too (#614 F1), so its rows say which arm they are:
-        // "-policy.legacy" under --route-policy legacy (before #614 F2, when legacy was the
-        // default,
-        // "-policy.evidence" under evidence), "-routedir.<name>" under --route-dir
+        // "-policy.<name>" always, the release's policy included: the release's has changed
+        // twice (legacy, evidence, relative), and a row without the label says nothing of the
+        // policy that selected it (a build before this wrote none for the release's of its day),
+        // "-routedir.<name>" under --route-dir
         // (the directory's last component, characters outside [A-Za-z0-9._] as '_').
         const std::string run_id = [&] {
             std::random_device entropy;
             char hex[17];
             std::snprintf(hex, sizeof(hex), "%08x%08x", entropy(), entropy());
-            std::string arm;
-            if (policy != RoutePolicy::Evidence)
-                arm += std::string("-policy.") + route_policy_name(policy);
+            std::string arm = std::string("-policy.") + route_policy_name(policy);
             if (opt.count("--route-dir")) {
                 std::string name = std::filesystem::path(opt["--route-dir"]).filename().string();
                 if (name.empty()) {
@@ -453,7 +455,7 @@ int route_tune_main(int argc, char** argv) {
                     std::string name, extra;
                     if (!(fields >> t >> name) || (fields >> extra) ||
                         (comp != "a16" && comp != "a8") || n <= 0 || k <= 0 || n > (1 << 24) ||
-                        k > (1 << 24) || t <= 0 || t > kCopiesMaxTokens)
+                        k > (1 << 24) || t <= 0 || t > copies_max_tokens)
                         throw std::invalid_argument("invalid measurement: " + line);
                     // Bound the signed launch units used by the MMQ width picker, just
                     // as analyze_execution does before constructing a projection.
@@ -554,7 +556,7 @@ int route_tune_main(int argc, char** argv) {
         const bool times_small_t =
             !prefill_only && (custom_points.empty() ||
                               std::any_of(custom_points.begin(), custom_points.end(),
-                                          [](std::int32_t t) { return t <= kCopiesMaxTokens; }));
+                                          [&](std::int32_t t) { return t <= copies_max_tokens; }));
         std::vector<generic::RouteEntry> entries;
 
         for (const Problem& p : problems) {
@@ -694,7 +696,7 @@ int route_tune_main(int argc, char** argv) {
                 // long against both and keeps the one flushed call, and so does every prefill
                 // timing (the prefill route and its bands, T 32 included), whatever else the run
                 // times.
-                const bool over_copies = t <= kCopiesMaxTokens && !ops::prefill_routes_active();
+                const bool over_copies = t <= copies_max_tokens && !ops::prefill_routes_active();
                 // The GPU waits while the host enqueues the sample (20 us a call), so a sample of
                 // short calls times the kernels and not the host's launch rate. Launch overlap
                 // between the calls is the stream's front end only: the tuner sets no PDL joins.

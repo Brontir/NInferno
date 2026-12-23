@@ -529,7 +529,7 @@ void check_known() {
         // the rules, the MMQ gate
         {"rtx4090", q4k, own, a16, 512, true, 0, "route-table", "measured"},
         // the 4096x4096 store entry ad102.json lacks: borrowed, and under --route-policy evidence
-        // (the default, #614 F2) demoted to the rules, the borrowed answer named
+        // (#614 F2) demoted to the rules, the borrowed answer named
         {"rtx4090", q4k, big, a16, 512, true, 0, "tiled-rule", "demoted=route-table:borrowed"},
         // AD102 is held out of the analyzer at T 1-8 (route_analyzer.h kHeldChips, #1211): its
         // decode
@@ -907,6 +907,10 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
 
 int main() {
     try {
+        // The authorities of the evidence walk and their precedence are the subject. The
+        // release's ranking answers ahead of them where it has races
+        // (tests/test_relative_selector.py), and names none of these sources.
+        const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
         const auto names = listed_sources();
         check_lists();
         check_words();

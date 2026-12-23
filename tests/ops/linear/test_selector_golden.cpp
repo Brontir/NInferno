@@ -452,13 +452,10 @@ int run_clock_invariance(const GoldenBoard& b) {
 
 int main(int argc, char** argv) {
     try {
-        // The goldens are the evidence route policy's (#614 F2: --route-policy evidence, the
-        // release's default), pinned here rather than assumed: a default that moved would fail
-        // first.
-        if (ops::route_policy() != RoutePolicy::Evidence) {
-            std::cerr << "selector golden: the default route policy is not evidence\n";
-            return 1;
-        }
+        // The goldens are the evidence walk's (#614 F2), pinned here: it answers every call the
+        // relative ranking abstains on (prefill, the invariant profile, pins, boards of another
+        // architecture than the build's), and a base build set serves two architectures, of
+        // which the ranking takes only its own.
         ops::set_route_policy(RoutePolicy::Evidence);
         bool update = false;
         std::string board;

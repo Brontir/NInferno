@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -131,6 +132,64 @@ void files(const Table& table, const DeviceClass& d) {
     }
     check(wrong_board, "a shared wrong-board shortlist was accepted");
     check(g::shortlist_source() == source, "a rejected replacement changed the installed table");
+}
+
+// A /2 table names the dense kernel build that timed it and may name one model. The build is
+// checked at load. The Engine compares the model with the artifact it serves.
+void identity(const Table& table, const DeviceClass& d) {
+    const auto bound = [&](const std::string& tail) {
+        auto text = document(d, one);
+        text.replace(text.find("shortlist/1"), 11, "shortlist/2");
+        text.insert(text.size() - 2, tail); // ahead of the closing bracket and newline
+        return text;
+    };
+    const auto kernels = [](const std::string& digest) { return "\"kernels\":\"" + digest + "\""; };
+    const std::string built{g::relative_kernel_digest()};
+    const std::string other(64, built == std::string(64, 'e') ? 'd' : 'e');
+    const std::string model(64, 'a');
+    g::clear_shortlist();
+    const std::vector<std::string> malformed{
+        "",
+        ",1",
+        ",{}",
+        ",{\"model\":\"" + model + "\"}",
+        ",{" + kernels(std::string(63, 'e')) + "}",
+        ",{" + kernels(std::string(64, 'E')) + "}",
+        ",{\"kernels\":7}",
+        ",{" + kernels(other) + ",\"model\":\"none\"}",
+        ",{" + kernels(other) + ",\"server\":\"" + model + "\"}",
+        ",{" + kernels(other) + ",\"model\":\"" + model + "\",\"server\":\"" + model + "\"}",
+        ",{" + kernels(other) + "},1"};
+    for (const auto& tail : malformed) {
+        table.write(bound(tail));
+        rejects(table.dir.path(), d, tail, "expected");
+        check(g::shortlist_source() == "none", "a malformed bound table was published");
+    }
+    // Well formed, timed by another build of the dense kernels.
+    table.write(bound(",{" + kernels(other) + "}"));
+    rejects(table.dir.path(), d, "another build", "Prepare the table again with this binary");
+    check(g::shortlist_source() == "none" && g::shortlist_binding() == "none" &&
+              g::shortlist_model().empty(),
+          "a table of another kernel build was published");
+    if (built.empty()) {
+        std::cout << "Bound table accepted nowhere: this build has no dense kernel identity\n";
+        return;
+    }
+    table.load(bound(",{" + kernels(built) + "}"));
+    check(g::shortlist_model().empty() &&
+              g::shortlist_binding().find("kernel build") != std::string::npos &&
+              g::shortlist_binding().find("model") == std::string::npos,
+          "a table without a model reported one");
+    table.load(bound(",{" + kernels(built) + ",\"model\":\"" + model + "\"}"));
+    check(g::shortlist_model() == model &&
+              g::shortlist_binding().find("the model") != std::string::npos,
+          "the bound model was not kept");
+    // The unbound format is still read, and says what it is.
+    table.load(document(d, one));
+    check(g::shortlist_model().empty() && g::shortlist_binding().find("v1") != std::string::npos,
+          "a v1 table inherited an identity");
+    g::clear_shortlist();
+    check(g::shortlist_model().empty() && g::shortlist_binding() == "none", "identity after clear");
 }
 
 struct Call {
@@ -407,6 +466,7 @@ int main() try {
     const ScopedDeviceClass device(d);
     const Table table;
     files(table, d);
+    identity(table, d);
     if (cc == 80 || cc == 86 || cc == 89 || cc == 120) {
         selection(table, d);
         launch_guard(table, d);

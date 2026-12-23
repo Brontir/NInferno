@@ -8,17 +8,61 @@ rows left out.
 
 ## Relative kernel selection
 
-Pass `--route-policy relative` to opt into the host ranker in the inference engine. The release
-default is still `evidence`. The ranker reads canonical board facts and compiled schedules.
+The release's route policy, `--route-policy relative`, runs the host ranker in the inference
+engine. `--route-policy evidence` selects without it and is deprecated. The ranker reads
+canonical board facts and compiled schedules.
 It does no startup benchmarking, online learning, model-name lookup or network access.
-Use a build matching the GPU. Its current scope is generic speed-profile decode and verification
-at 1–16 tokens with verified reference facts on SM 86, 89 and 120, with BF16, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K and IQ4_XS
-weights and the A16 or AllowA8 policy. A16 excludes kernels requiring quantized activations.
+Use a build matching the GPU. The scope is not written in the selection code. The fitter
+stores it with the trees in `relative_model.inc`: one cell per build architecture and weight
+format with the widest width its races measured. The selector scores no call outside those
+cells and serves every call inside them, so a new board generation, format or width enters
+with its races and a refit. The host tool reports a format's widest raced width as
+`fit_tokens`.
+
+The fit also says which boards it serves. It lists the boards its races timed, each by what
+the trees read of a board (multiprocessors, DRAM bandwidth, reference clock, L2 a
+multiprocessor, and whether the BF16 MMA is emulated or slow; `relative_board`), and ranks
+those at every width of its cells (`fit_board`). Two boards equal in these are one board to
+the trees whatever their PCI id; a variant of a chip with another memory bus is another
+board. Whether the fit ranks a board without races is measured, not assumed. The fitter
+holds every raced board out in turn and ranks it with the fit of the others. A band of
+widths (1 to 4, 5 to 8, 9 to 16, 17 to 32, wider) is carried to the other boards of an
+architecture (`fit_carried`) where every held-out board of it with at least 100 races in
+the band beat the evidence walk on the races that timed the walk's route, by more than
+0.1 % of the summed time: the fastest route of one pass of a race loses 0.05 to 0.06 % in
+its repeat pass, and two regrets are compared. A board held out at either end of its
+architecture's range is ranked from one side only, so the same votes measure the carry
+below the smallest and above the largest raced board, and no bound on the multiprocessor
+count is added.
+
+With the stored races every band of SM86 and SM120 is carried (a held-out board lost 0.8
+to 5.7 % by band, the evidence walk 2.6 to 12.1 %). On SM89 widths 9 to 16 are not:
+ranked by the other two boards, the RTX 4090 lost 9.0 % there against 7.4 % and the RTX
+4070 Ti 6.4 % against 6.1 %, so another Ada board keeps the evidence walk at those
+widths and is ranked at the others (0.7 to 5.4 % against 1.2 to 25.7 %). Three boards
+the fit never raced agree: the ranking beats the evidence walk in every band on the RTX
+3080 (0.7 % of the summed time against 5.5 %), the RTX 3070 (4.0 % against 7.3 %) and
+the RTX 4060 Ti (1.2 % against 4.2 %; at 9 to 16 tokens, where the engine leaves it to
+the walk, 0.8 % against 1.3 %). Turing has one raced board, the RTX 2080 Ti. Held out,
+nothing of SM75 is left in the fit, so the validation measured no carry within the
+architecture and none is stored: the ranking serves the RTX 2080 Ti alone, and another
+Turing board keeps the evidence walk (`board`) until a second SM75 board is raced.
+Ranked by other architectures alone the RTX 2080 Ti lost more than the evidence walk at
+every width to 16 tokens (6.4 to 11.1 % by band against 3.9 to 6.7 %). A held-out
+board's figure in one band moves by one to three points between fits, so a band near the
+line may change sides with a refit; the fitter prints every vote.
+
+The stored fit covers generic speed-profile decode and verification with
+verified reference facts, under the A16 or AllowA8 policy. A16 excludes kernels requiring
+quantized activations. Volta stays outside: without tensor `mma.sync` the launch replaces
+a register-MMA route with the HMMA or GEMV kernel, so a route name does not identify the
+kernel a race would time, and its fixed routes keep the selection.
 The speed profile can change reduction order and generated tokens. The invariant profile,
 prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
 existing path. Grouped experts and attention use their existing selectors.
 Fused gate/up admission and the lab dense tuner's shared cache keep the Evidence
-policy for both opt-ins. Isolated Store timings cannot price that fused product.
+policy under the ranking and under a shortlist. Isolated Store timings cannot price that
+fused product.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
@@ -28,41 +72,104 @@ For example, send this line to `ninferno_route_analyzer_host route-analyzer --ex
 ```
 
 `executed` is the route resolved for the described call. `authority` names its selection
-source. `relative_fit` reports `active`, `stale` or `unsupported` for the build. `shortlist`
+source. `relative_fit` reports `active`, `stale` or `unsupported` for the build, and
+`relative_fit_raced` whether the fit's races timed this build's kernels.
+`relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
+`policy`, `profile` (prefill and invariant calls, and an NVFP4 A16 call of 17 tokens or
+more that the prefill profile's route takes: such a call keeps one summation order at every
+width; where the half-L2 rule gives it a register MMA, its menu is the schedules of that
+K split alone, which write the same bytes, and the stored fit holds no such width), `call` (a shape, activation policy or
+layout the ranker does not describe), `pin` (a maintainer's probe; a route pin answers ahead
+of the ranking where its family can take the call and leaves every other call ranked),
+`device`, `facts`, `architecture` (no races for the build's architecture), `stale`,
+`format`, `width` (past the format's widest race: 128 tokens for BF16, Q8_0 and the K and IQ
+formats, 16 for NVFP4, 64 for the rest),
+`board` (the races do not hold this board, and the held-out boards of its architecture did
+not carry this width),
+`lanes` (a round of several sequences where the walk runs ggml's matrix kernel: the
+measured MMQ verify boundary, or a first candidate that would leave that kernel), `menu` (no scored candidate),
+`unverified` (ranked for diagnosis only: the board's facts are not its reference row),
+`tuned` (the dense tuner of a `--dense-tune` start timed the call on this board) and
+`margin` (the evidence walk's route is a kernel of another family than the first candidate
+and ranks within the fit's margin of it).
+A coverage report of a model is the tally of this field over its calls. `shortlist`
 contains ranked legal candidates with a parallel `relative_scores` array, lowest first.
 An active fit can still abstain on an individual call. Scores compare candidates of one
-call only. The existing `rank_ns` and `rank_first` still describe the earlier cost model.
-Explicit workspace constraints can demote the selection and filter the list. When both the
-registry and driver lack L2 capacity,
-`relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
-Memory planning never uses this estimate. For diagnostic queries the order is also
-available through width 32 and on extrapolated boards. Outside the serving scope the
-reported execution follows evidence even if the diagnostic list has entries.
+call only.
 
-The fit identity combines the full build architecture label, selected dense projection
-CUDA sources, the dense sections of the kernel-facts snapshot embedded for that build,
-and a fixed set of native probes. The probes record admitted route names and the float32
-feature values presented to the trees. The trainer and CMake share the source manifest,
-using repository-relative paths and normalized line endings. Unrelated expert sections
-and the snapshot's aggregate source tag are outside the identity. Platform-specific
-snapshots can produce different identities for the same architecture.
+The first candidate takes the call. Where it is a kernel of another family than the
+evidence walk's route, it needs a lead over that route of `fit_margin` score units. A
+schedule of the walk's own family needs none, and neither does a walk's route the ranking
+does not hold. A race times a kernel alone, over rotated weights, and what it leaves out
+belongs to the family: the kernel a round runs before it, and the activation preparation a
+family shares across the projections of a round. On an RTX 4090 (Qwen3.8-27B UD-Q4_K_S,
+one sequence) every register-MMA schedule ran in the round as raced, while ggml's vector
+kernel ran as raced on most projections and 7 to 17 % slower on those of K = 17408. On
+races scored out of fold, changes of schedule inside a family carry most of the time the
+ranking gains over the walk, so the margin costs little: projection shapes the fit never
+saw lose 2.0 % of their summed time to the best route with the margin on family changes,
+1.9 % without a margin, and 2.5 % with the margin on every change.
+
+One change of family has no margin at all: in a round of several sequences the walk's ggml
+matrix kernel stands. On an RTX 3090 (Qwen3.8-27B UD-Q4_K_S, eight sequences) the register
+MMA raced level with it or 12 % ahead on the 1024x5120 projections at T 32. Inside the
+round it took 14 to 16 % longer than in its race, where the matrix kernel ran as raced, at
+score leads no margin separates from the changes towards the matrix kernel that gain 8 to
+13 % of a round on an RTX 4090. Over the recorded calls of four models on six boards the
+rule gives up at most 0.6 % of raced time.
+
+The fitter reads the margin off races no tree of the scoring fit saw. It scores every race
+with a fit that left the race's projection shape out, keeps the races whose first candidate
+changes the family of the evidence route, and takes the lead at which that route is
+typically `--margin-percent` (5) slower. One margin serves every architecture and width:
+read per architecture and width band the same lead came out within the windows' noise, and
+a table of them moved no held-out figure.
+
+The evidence walk's route is the release's own and the same at every start. A maintainer's
+`--dense-tune` start is the exception: the walk then reads the dense tuner's entry, so its
+route and the margin's outcome follow what the tuner timed. Such a start is tainted and
+stays out of a comparison of policies.
+The existing `rank_ns` and `rank_first` still describe the earlier cost model. Explicit
+workspace constraints can demote the selection and filter the list. When both the registry
+and driver lack L2 capacity, `relative_l2_imputed` marks the median cache per SM of the
+same architecture used for ranking.
+Memory planning never uses this estimate. For diagnostic queries the order is also
+available on extrapolated boards, where the reported execution follows evidence even if the
+diagnostic list has entries.
+
+A fit has two identities for each build architecture. The kernel identity combines the
+architecture label, selected dense projection CUDA sources and the dense sections of the
+kernel-facts snapshot embedded for that build: it is what a timing belongs to, and races
+stay valid for as long as it does. The feature identity combines the architecture label
+and a fixed set of native probes, which record admitted route names and the float32
+feature values presented to the trees: it is what the trees belong to. A fit is active
+when the feature identity matches the build, so a change of the inputs needs a refit on the
+stored races and no new measurement. The trainer and CMake share the source manifest, using
+repository-relative paths and normalized line endings. Unrelated expert sections and the
+snapshot's aggregate source tag are outside the identity. Platform-specific snapshots can
+produce different identities for the same architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
-An eligible architecture with no matching fit reports `stale`. An architecture outside
-the fit's scope reports `unsupported`. Both states suppress the relative scores and use
-Evidence for route selection. Startup reports the inactive fit. The analyzer can still
-export raw features and list admitted schedules for lab measurement. The guard checks
-embedded facts and probe output. Verification of locally compiled CUDA kernels is a
-separate check.
+A build whose feature identity differs from the fit's reports `stale`. An architecture
+outside the fit's scope reports `unsupported`. Both states suppress the relative scores and
+use Evidence for route selection. Startup reports the inactive fit. The analyzer can still
+export raw features and list admitted schedules for lab measurement.
 
-The score combines a pairwise tree ranker with an analytical prior for long grids. The features
-encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
+A build whose kernels changed since the races keeps ranking. Every route the fit can name
+is still admitted by the build, the order is that of the earlier kernels, as the order of
+a measured route table would be, and falling back to Evidence would replace it with
+tables of the same age. Startup says a refit is due, and the fitter stores the kernel
+identity of the races it was given, never the one of the build that exports the features.
+Race the changed kernels again before a release. The guard checks embedded facts and probe
+output. Verification of locally compiled CUDA kernels is a separate check.
+
+The score is the sum of a pairwise tree ranker, the same sum the fitter validates and reads
+its margin from. The features encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
 cache pressure, bandwidth per SM clock and cost relative to one reference tile.
 For register MMA a cluster of CTAs shares the output tile. Count the CTAs in
 the launch grid, split the K work per CTA and expose both full-cluster waves
 and a reduction-work proxy. The same scoring path handles one CTA.
-The prior fades in from 16 to 48 logical 16-row tiles per SM. A missing analytical price remains
-distinguishable from a zero cost. The score is evaluated only after policy, build, width,
+A missing analytical price remains distinguishable from a zero cost. The score is evaluated only after policy, build, width,
 layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
 and clears the cache on a device change.
 
@@ -71,8 +178,18 @@ and clears the cache on a device change.
 Use the [calibration tool](../../tools/bench/shortlist/README.md) to prepare a separate route
 directory on the lab GPU. `--route-policy shortlist` loads its `tuner/shortlist.json`.
 Startup refuses a table for a different compute capability, SM count, PCI product or chip
-than the bound CUDA device. The v1 table is keyed to that board class and projection shapes.
-Use it with the calibrated model and build because v1 has no model or binary identity.
+than the bound CUDA device. The table is keyed to that board class and projection shapes.
+
+A table prepared by the current tool has the schema `ninferno-shortlist/2` and carries an
+identity object as its fourth element. `kernels` is the build's dense kernel identity, the
+same digest that gates the `relative` fit: the dense kernel-facts sections, the dense CUDA
+sources and the native admission and feature probes. Startup refuses a table whose `kernels` differs
+from the loading binary, since its timings belong to other kernels. `model`, present when
+the startup log named one, is the source identity of the artifact the table was prepared
+with. The Engine refuses another artifact before it loads weights, because a table is
+qualified on one model's answers while its rows are matched by shape. A `ninferno-shortlist/1`
+table has neither field and still loads. The startup line then says it is bound to the
+board alone, and keeping it with its model and build is the operator's job.
 
 The engine applies a winner only after rechecking the call's layout, lanes and launch
 legality. Uncovered calls follow Evidence. The startup banner counts distinct table rows
@@ -102,6 +219,11 @@ It screens the list and rechecks close finalists. In stable mode it repeats each
 reversed order and measures a third time on disagreement above 5%. An unresolved comparison
 keeps the first static candidate. `choices.jsonl` is written before independent verification.
 Read `unstable_choices` and `unstable_checks` alongside the loss. All rows remain in the report.
+`summed_time_regret_pct` weighs each call by its time, where `mean_regret_pct` weighs a
+microsecond call like a millisecond one. Lead with the summed figure. In stable mode
+`noise_floor` compares the two verification passes: each route against itself, and the
+regret charged to the fastest route of one pass when scored in the other. A loss at or
+below that oracle figure is not a measured loss. Without `--stable` the field is `null`.
 Verification here covers the list only. An exhaustive admitted sweep is needed to evaluate
 candidates left off the list. The race writes lab artifacts only and cannot install a route table.
 
@@ -130,51 +252,134 @@ exporter whose architecture, source digest or projection identity differs from i
 It checks the source tree and archive again before writing. These comparisons depend on the
 recorded measurement provenance. Collect fresh timings when the measured kernels change.
 
-For new training data, run the matching analyzer and tuner on the measured GPU.
+The projections a fit is raced on are the [census](../../tools/bench/data/relative/census.jsonl):
+weight format, activation policy, epilogue, N and K, one line a shape. A shape recorded from
+a served model is raced at every width a decode or verify round takes, a shape that only
+spreads the geometry at fewer. A served shape names its models, each with its layers: the
+weights of that shape in the model, which is how many calls of it one round makes. The
+record alone cannot say that, since it names a shape once a graph capture. To bring a model
+in, run it once with `NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes with
+the `conversion.json` of its artifact.
 
 ```sh
-python3 tools/bench/route_race.py --fit-races --input calls.jsonl --output fit-run-01 \
-  --analyzer build/tests/ninferno_route_analyzer_host \
-  --tuner build/bench/ninferno_route_tune --samples 15
+python3 tools/bench/relative_census.py add --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S \
+  --conversion Qwen3.8-27B-UD-Q4_K_S.qwen3_5_bf16.ninferno.conversion.json record.txt
 ```
 
-This races the full native fit menu. It times a graph over rotated weights or a single
-L2-flushed call when one weight already fills the rotation budget. It rejects warm timings
-and changes of protocol between passes. It checks the identity reported by the measuring
-tuner against the analyzer and writes independent verification medians, protocol, sample
-and call counts, and identity to `fit-run-01/fit-races.jsonl.gz`. Each run covers one GPU.
-For a fit spanning multiple GPUs, combine their JSONL rows into one gzip archive with
-distinct queries and supply a matching feature exporter for each architecture.
-
-The [reproduction data](../../tools/bench/data/relative/README.md) include `train.jsonl.gz` whose SHA-256 is
-embedded in `src/ops/generic/relative_model.inc`. The file contains 10,176 groups from six
-development GPUs. Each JSON object has an integer `arch`, an execution `query` and a
-`times_us` object keyed by route. This historical archive predates per-row identities.
-`--replay-historical` requires its exact bytes and matches each exporter against the
-recorded reference identity for that architecture. For the byte comparison, use the
-Linux x86-64 Release host builds for 86, 89 and 120a with LightGBM 4.7.0 and NumPy.
+One command races a board. Build the analyzer host and the tuner of the board's architecture
+from one checkout, leave the GPU idle, and give the board's PCI device id:
 
 ```sh
-python3 tools/bench/fit_relative_selector.py --replay-historical \
+python3 tools/bench/relative_board.py --pci-id 0x2684 --run fit-run-01 \
+  --analyzer build/tests/ninferno_route_analyzer_host --tuner build/bench/ninferno_route_tune
+```
+
+It asks the host for the menu of every census call on that board, races them 250 at a time
+and ends with `tools/bench/data/relative/races/<arch>-<chip>-<pci>.jsonl.gz` and its SHA-256.
+That file is the contribution: it names the chip and its SM count, never the GPU's UUID. An
+archive of the board that is already there is not written over. A full census is 67 chunks,
+many hours on one GPU, and a chunk's races are written when it ends: after an interruption
+the same command keeps the finished chunks and goes on with the next one. Calls the
+frozen `train.jsonl.gz` holds of the board are left out, since a fit takes a query once.
+
+- `--plan` stops after the menus and needs neither a GPU nor a tuner. It fails where the host
+  has no facts of the board (add its row to `src/core/data/gpu_facts.json` first), where the
+  host is a build for another architecture, and on SM70, whose launch replaces the kernel a
+  route names.
+- `--calls 250` races one chunk as a trial, prints its time and writes no archive.
+- A fit takes the races of one kernel build an architecture. The command says so at its start
+  where the stored races of the architecture timed other kernels than this build's: such an
+  archive enters a fit only when every stored board of the architecture is raced again.
+
+The ranking serves the board after a refit with its archive. Until then it is ranked at the
+widths the fit is carried to, or keeps the evidence walk.
+
+`relative_board.py` runs `route_race.py --fit-races`, which also takes a call list of your own
+(`relative_census.py calls --pci-id 0x2684` writes a board's). A wide NVFP4 A16 call that its
+summation contract keeps from the ranking has no menu, and is counted instead of raced.
+
+A fit race times the full native menu to 128 tokens. It times a graph over rotated weights or
+a single L2-flushed call when one weight already fills the rotation budget. It rejects warm
+timings and changes of protocol between passes. Every route is timed in a forward and a
+reverse pass, a route whose passes disagree by more than 5 % once more, and one that still
+disagrees is listed as `unstable` in its row: it was raced, and the fitter leaves its time
+out. The run checks the identity reported by the measuring tuner against the analyzer and
+writes the medians, protocol, sample and call counts, and identity to
+`fit-races.jsonl.gz` in its output directory. Each run covers one GPU. A fit takes any number of
+archives with distinct queries and a matching feature exporter for each architecture.
+
+The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
+SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
+10,176 groups from six development GPUs, which predates per-row identities and is known by
+its bytes, and one archive a board under `races/`. Each JSON object has an integer `arch`,
+an execution `query` and a `times_us` object keyed by route. For the byte comparison, use
+Linux x86-64 Release host builds of each architecture with LightGBM 4.7.0 and NumPy, and
+name the archives in the order of the header.
+
+```sh
+python3 tools/bench/fit_relative_selector.py \
   --races tools/bench/data/relative/train.jsonl.gz \
+  $(printf -- '--races %s ' tools/bench/data/relative/races/*.jsonl.gz) \
+  --host 75=build-75/tests/ninferno_route_analyzer_host \
   --host 86=build-86/tests/ninferno_route_analyzer_host \
   --host 89=build-89/tests/ninferno_route_analyzer_host \
-  --host 120=build-120a/tests/ninferno_route_analyzer_host --out reproduced.inc
+  --host 120=build-120a/tests/ninferno_route_analyzer_host \
+  --max-tokens nvfp4=16 --out reproduced.inc
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
 
-Run `python3 tools/bench/check_relative_selector.py tools/bench/data/relative/holdout.jsonl.gz` for the frozen decisions,
-or supply the same three `--host` arguments to recompute the order. The held-out records add
-`board`, `group`, the executed baseline `stock`, and the ordered candidate list `order`. Each
-`times_us` value contains three independent medians. The lab replay uses the first two for
-selection and the third for scoring. `top6_bound` is the best possible result within the six
-suggestions, computed with hindsight. The historical `relative` column scores the first ranked candidate for every held
-case, including diagnostic calls outside the current serving scope. The native policy can
-abstain and use Evidence on those calls. These figures do not measure service throughput.
+The scope table of the result is the races' own: a format or width enters the fit by being
+raced, and `--max-tokens` leaves wider races out, of every format or of the one it names.
+The stored fit takes NVFP4 to 16 tokens, and its header says so: a wider NVFP4 A16 call
+keeps one summation order and stays with the walk's route for it. A race of a shape served models run weighs
+twice one that only spreads the geometry, and once more for every doubling of its layers, so
+the fixed-size trees keep the order of the calls a server makes most. Before a fit replaces
+the stored one, the same command with `--validate board` or `--validate shape` scores every race with a fit that
+never saw its board, or its projection shape at any width, and writes the summed-time regret
+by architecture and width band beside the regret of the evidence choice on the same races.
+`--validate model` holds out one served model of the census at a time: its projections are
+scored by a fit that saw no race of their geometries (N and K), whatever the format, so
+neither another quantization of the model nor the weight of its served shapes teaches the
+fit its own examination. A race's time counts once a layer of its shape in the model, as
+a round of the model makes the call, times the share of the race's width among the model's
+calls of the shape where the census row carries `widths`. A model without them is named,
+and its rounds count every raced width alike. This is the figure to quote for a model the
+fit has not met; the regret on the fit's own races is not. The stored fit's tables are in
+[DECISIONS 122](decisions.md).
+`--test tools/bench/data/relative/holdout.jsonl.gz` fits the given races and scores the
+holdout's boards that none of them holds, by board.
+
+The widths come from the served model itself: one server run a load, each with
+`NINFERNO_PROJECTION_RECORD` and `NINFERNO_GRAPH_RECORD`, then
+
+```sh
+python3 tools/bench/relative_census.py widths --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S \
+  projections-c1.txt graphs-c1.txt projections-c8.txt graphs-c8.txt
+```
+
+Every load counts alike. The shares are the speculation profile's and the load's, not the
+board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 agreed to 3 % of
+the calls (Qwen3.8-27B UD-Q4_K_S, Gemma 4 12B Q4_K_M), while one sequence puts 87 % of the
+calls at 6 tokens and eight put half at 32.
+
+Run `python3 tools/bench/check_relative_selector.py tools/bench/data/relative/holdout.jsonl.gz` for the frozen decisions
+of the first fit. With `--host ARCH=PATH` for 86, 89 and 120 it scores the present builds: the
+route each serves under `relative` first, which is the evidence walk's where the ranking leaves
+the call, then the rest of its ranking. The held-out records add `board`, `group`, the executed
+baseline `stock`, and the ordered candidate list `order`. Each `times_us` value contains three
+independent medians. The lab replay uses the first two for selection and the third for scoring.
+`top6_bound` is the best possible result within the six suggestions, computed with hindsight. The
+`relative` column scores the first route of the order. In the frozen order that is the first ranked
+candidate of every held case, calls outside the serving scope of its day included. These figures do
+not measure service throughput.
+
+The stored fit serves a route that loses 1.63% on average, Evidence 7.03%. It holds races of the
+RTX 5090 and the RTX 5070 Ti, two of the replay's five boards. On the three it never raced it loses
+1.12% (RTX 3080, Evidence 6.93%), 2.83% (RTX 3070, 7.10%) and 2.42% (RTX 4060 Ti, 6.30%).
 
 The stored order predates the cluster features. Preserve it as a control.
-The cluster-aware fit uses 217,466 candidates from the same training groups.
-On the unchanged 4,000 development replay cases it changes 3,921 lists.
+The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.
+On the unchanged 4,000 development replay cases it changed 3,921 lists.
 The first choice's mean loss went from 1.8406% to 1.7508%. The two-pass
 race among six choices went from 0.1661% to 0.0549%, with 3,994 cases
 within 3% of the fastest measured schedule. The recorded Evidence mean loss
@@ -197,8 +402,8 @@ paired service measurements below estimate throughput for the tested requests.
 
 The field study ran with speculation **off** (`--spec none`) at decode widths 1 and 4, with
 matching lane counts. The throughput results apply to those non-speculative workloads.
-The default remains Evidence. Table setup cost,
-occasional answer changes and uncovered workloads make automatic rollout premature.
+The measured table is not a default: its setup cost, occasional answer changes and
+uncovered workloads make automatic rollout premature.
 
 The primary engine build was `0f8a3c73c` with GCC 15.2, CUDA 13.4.92, Linux Release and native
 architectures 80, 86, 89 and 120a. Of 59 assigned profiles, 57 completed on
@@ -254,6 +459,21 @@ these measurements. It retained 82.87% of the table's summed time savings over E
 The gap to the fastest measured routes increased from 0.0095% to 0.3353%. The rule was
 proposed after the study. It has no paired service or answer-quality result. The replay
 keeps the original qualification and dispatch decisions unchanged.
+
+**Noise floor.** The replay's `noise_floor` field holds two controls that compare a route
+with itself. Neither changes a decision or a figure above.
+
+* `projection` splits the four held passes into two halves. Evidence against Evidence
+  differs by 0.09% in summed time (median 0.16% per call, 95th percentile 1.68%).
+  A split-half oracle, the fastest route of one half scored against the fastest of the
+  other, is charged a summed gap of 0.008% and a mean of 0.017% by noise alone. The measured
+  table's 0.009% and 0.018% are therefore at the floor of this protocol, not a measured loss.
+* `service` pairs the outer and the inner Evidence arms of the held blocks (EA, AE, AE, EA)
+  in opposite time order, as the real comparison does. Across the 57 profiles the geometric
+  mean is 0.9998 and the median absolute shift 0.06% (95th percentile 0.91%, worst 2.54%).
+  One of the 29 accepted tables has a held gain no larger than its own Evidence shift.
+  The placebo uses two pairs where the comparison uses four, and its arms are further
+  apart in time, so it overstates the noise of the comparison somewhat.
 
 **Service with speculation off.** Each qualification phase used two pairs of fresh processes,
 with the arm order reversed between pairs. Screen and confirmation each used 16 distinct prompts.
@@ -444,6 +664,9 @@ python3 tools/bench/check_execution_prices.py --analyzer "$HOST89" --policy a16 
 ```
 
 Use a matching release build. Host-only builds can omit dense tuning authorities.
+`check_execution_prices.py` prices passes selected under `--route-policy evidence` only.
+The tuner names its policy in every run id (`-policy.<name>`); for passes of an earlier
+tuner, whose run ids name none, say which policy selected them with `--unlabelled-policy`.
 A warm-up inventory gives unique problems and selector answers. It does not record
 the number of times a projection ran or prove the launched schedule. A timing
 sweep can also flush a large weight and use a stream even when the server uses
