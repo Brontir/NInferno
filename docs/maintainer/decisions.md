@@ -4748,15 +4748,16 @@ The sign changes with the board and the format: no rule takes these widths, and 
 | the tile, `--activations fast` | 830.3 | 26.35 | 0.3853 |
 | the tile, `--activations exact` | 535.5 | 41.60 | 0.3852 |
 
-**Measured, the price.** Against the rounds a start times itself (`tests/fixtures/spec_load/start_rounds.json`: Gemma 4 12B on eight cards and Qwen3.8 27B on the RTX 5090, two to eight streams, depths 2 to 5, both modes, 126 cells). A cell's loss is the throughput its first depth forgoes against the fastest:
+**Measured, the price.** Against the rounds a start times itself (`tests/fixtures/spec_load/start_rounds.json`: Gemma 4 12B on eight cards and Qwen3.8 27B on the RTX 3090, 4090 and 5090, two to eight streams, depths 2 to 5, both modes, 140 cells). A cell's loss is the throughput its first depth forgoes against the fastest:
 
 | | mean loss | worst | cells over 3 % |
 |---|---:|---:|---:|
-| the former price | 1.67 % | 17.0 % | 30 |
-| this one | 0.16 % | 4.0 % | 4 |
+| the former price | 1.81 % | 14.5 % | 33 |
+| this one | 0.23 % | 4.4 % | 5 |
 
-- The four are all of the exact mode. The tile's law of 16-bit activations is up to 21 % off at 48 columns (a round's matrices at 24 tokens: Gemma's on the RTX 5070 Ti +15 %, Qwen's +21, on the RTX 4070 Ti -10 and -11), more than two depths lie apart there.
-- On 21 cells timed after the price was set (Qwen3.8 27B on the RTX 3090, 4090 and 4060 Ti, int8) the mean loss is 0.69 % and the worst 4.6 %: UD-IQ3_XXS on the RTX 4060 Ti at five streams, whose rounds are priced 12 to 21 % high.
+- The five are all of the exact mode, whose price is off in two places. The tile's law of 16-bit activations is up to 21 % off at 48 columns (a round's matrices at 24 tokens: Gemma's on the RTX 5070 Ti +15 %, Qwen's +21, on the RTX 4070 Ti -10 and -11). What those activations add beside the tile is not priced: the norms of Qwen's recurrent layers leave their fused kernel, and the two 48-row projections of each run alone, 96 calls of 8.8 us in a round of 18 rows on the RTX 5090. The round takes 1.4 ms more than under int8, by the price 0.2.
+- On the 28 cells timed after the price was set (Qwen3.8 27B on the RTX 3090, 4090, 4060 Ti and 4070 Ti SUPER, int8) the mean loss is 0.39 % and the worst 4.3 %: UD-IQ3_XXS on the RTX 4070 Ti SUPER at two streams, whose round at depth 5 is priced 8 % low, at depth 3 2 %.
+- A draft pass reads the output head at the rows of the artifact's proposal head, and so do these prices (Qwen's is 90,112 rows, 36 % of the head; the RTX 4090's artifact has none). With the whole head a draft step of Qwen on the RTX 3090 is priced at 1.6 times its time.
 - The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
