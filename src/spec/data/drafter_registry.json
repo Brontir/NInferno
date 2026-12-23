@@ -20,7 +20,7 @@
         "Gemma4UnifiedAssistantForCausalLM"
       ],
       "recipe": "gemma4_assistant_published",
-      "quant": "q8",
+      "quant": "nvfp4",
       "proposal_rows": 98304,
       "ranking": "gemma4_ranking2.i64"
     },
@@ -83,10 +83,7 @@
           "repo": "google/gemma-4-26B-A4B-it-assistant",
           "revision": "6e5aaaf4c42b98394530b8fda2e95cadd65c151c",
           "recipe": "gemma4_assistant_published",
-          "license": "apache-2.0",
-          "variants": [
-            "nvfp4"
-          ]
+          "license": "apache-2.0"
         }
       ],
       "profiles": [
@@ -429,7 +426,7 @@
           "default": {
             "acceptance": 0.5731537389688807,
             "config": "mtp:3",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.6014804172633255,
             "plain_tok_s": 345.76094027075374,
             "speedup": 1.6543334570172459,
@@ -443,7 +440,7 @@
           "non_thinking": {
             "acceptance": 0.5151921358355674,
             "config": "mtp:3",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.5964944382948754,
             "plain_tok_s": 345.94222729340714,
             "speedup": 1.580810391242438,
@@ -454,7 +451,7 @@
             "default": {
               "acceptance": 0.5731537389688807,
               "config": "mtp:3",
-              "drafter": "assistant.nvfp4",
+              "drafter": "assistant",
               "floor_tokens_per_round": 1.6014804172633255,
               "plain_tok_s": 345.76094027075374,
               "speedup": 1.6543334570172459,
@@ -464,7 +461,7 @@
             "non_thinking": {
               "acceptance": 0.5151921358355674,
               "config": "mtp:3",
-              "drafter": "assistant.nvfp4",
+              "drafter": "assistant",
               "floor_tokens_per_round": 1.5964944382948754,
               "plain_tok_s": 345.94222729340714,
               "speedup": 1.580810391242438,
@@ -474,7 +471,7 @@
             "thinking": {
               "acceptance": 0.6432291666666666,
               "config": "mtp:4",
-              "drafter": "assistant.nvfp4",
+              "drafter": "assistant",
               "floor_tokens_per_round": 1.7686023342534283,
               "plain_tok_s": 345.2182174297763,
               "speedup": 2.0103759260594023,
@@ -483,13 +480,13 @@
             }
           },
           "requires": [
-            "assistant.nvfp4"
+            "assistant"
           ],
           "source": "spec-tune 2026-09-29T04:26:04Z (ninferno-spec-1, 206 s)",
           "thinking": {
             "acceptance": 0.6432291666666666,
             "config": "mtp:4",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.7686023342534283,
             "plain_tok_s": 345.2182174297763,
             "speedup": 2.0103759260594023,
@@ -1094,7 +1091,7 @@
           "default": {
             "acceptance": 0.7087775408670931,
             "config": "mtp:3",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.9982077785520787,
             "plain_tok_s": 427.51991886797265,
             "speedup": 1.5206675388642459,
@@ -1108,7 +1105,7 @@
           "non_thinking": {
             "acceptance": 0.6490956072351421,
             "config": "mtp:3",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.9973223814747905,
             "plain_tok_s": 427.8637426249319,
             "speedup": 1.4571901959446487,
@@ -1119,7 +1116,7 @@
           "thinking": {
             "acceptance": 0.7118942731277533,
             "config": "mtp:5",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 2.528989198355558,
             "plain_tok_s": 426.49175511199445,
             "speedup": 1.7837218200822123,
@@ -1138,7 +1135,7 @@
           ],
           "load_measured_on": "gemma4_26b_a4b_nvfp4_r0926.ninferno, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, 2026-09-27T22:22:02Z",
           "requires": [
-            "assistant.nvfp4"
+            "assistant"
           ],
           "session": {
             "thinking": {
@@ -1183,10 +1180,7 @@
           "repo": "google/gemma-4-31B-it-assistant",
           "revision": "627c5ec1458b9086b841a91e0512fd31fd2fbbf1",
           "recipe": "gemma4_assistant_published",
-          "license": "apache-2.0",
-          "variants": [
-            "nvfp4"
-          ]
+          "license": "apache-2.0"
         }
       ],
       "profiles": [
@@ -1489,7 +1483,7 @@
           "default": {
             "acceptance": 0.41174438687392056,
             "config": "mtp:10",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.3760808077076032,
             "plain_tok_s": 81.34173367543677,
             "speedup": 3.562893286156243,
@@ -1503,7 +1497,7 @@
           "non_thinking": {
             "acceptance": 0.36209386281588446,
             "config": "mtp:10",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.375286549067691,
             "plain_tok_s": 81.39094667150417,
             "speedup": 3.322799090925749,
@@ -1514,7 +1508,7 @@
             "default": {
               "acceptance": 0.4791157294213529,
               "config": "mtp:8",
-              "drafter": "assistant.nvfp4",
+              "drafter": "assistant",
               "floor_tokens_per_round": 1.312109698838684,
               "plain_tok_s": 81.34173367543677,
               "speedup": 3.5360722296273672,
@@ -1524,7 +1518,7 @@
             "non_thinking": {
               "acceptance": 0.42709529276693453,
               "config": "mtp:8",
-              "drafter": "assistant.nvfp4",
+              "drafter": "assistant",
               "floor_tokens_per_round": 1.3114065159400168,
               "plain_tok_s": 81.39094667150417,
               "speedup": 3.3221606583011334,
@@ -1534,7 +1528,7 @@
             "thinking": {
               "acceptance": 0.537920489296636,
               "config": "mtp:10",
-              "drafter": "assistant.nvfp4",
+              "drafter": "assistant",
               "floor_tokens_per_round": 1.3777133901878384,
               "plain_tok_s": 81.19445112005161,
               "speedup": 4.545936031762109,
@@ -1546,7 +1540,7 @@
           "thinking": {
             "acceptance": 0.537920489296636,
             "config": "mtp:10",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.3777133901878384,
             "plain_tok_s": 81.19445112005161,
             "speedup": 4.545936031762109,
@@ -1569,7 +1563,7 @@
           ],
           "load_measured_on": "gemma4_31b_nvfp4.ninferno, NVIDIA GeForce RTX 5090, C 2,4,8 (max_context 1024, prefill chunk 512), temperature 1.0, thinking on, built-in corpus x1, 2026-09-28T04:34:21Z (C=8 bound 5 737.6, bound 7 734.7, plain 467.1 tok/s)",
           "requires": [
-            "assistant.nvfp4"
+            "assistant"
           ],
           "session": {
             "thinking": {
@@ -2105,7 +2099,7 @@
           "default": {
             "acceptance": 0.40458015267175573,
             "config": "mtp:10",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.318969023594198,
             "plain_tok_s": 67.97401254135013,
             "speedup": 3.6465676865663608,
@@ -2119,7 +2113,7 @@
           "non_thinking": {
             "acceptance": 0.3531615925058548,
             "config": "mtp:10",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.3179601439163873,
             "plain_tok_s": 68.01685833950184,
             "speedup": 3.380643658843763,
@@ -2130,7 +2124,7 @@
           "thinking": {
             "acceptance": 0.5396923076923077,
             "config": "mtp:10",
-            "drafter": "assistant.nvfp4",
+            "drafter": "assistant",
             "floor_tokens_per_round": 1.3213046307645762,
             "plain_tok_s": 67.84579841376869,
             "speedup": 4.769179124038989,
@@ -2138,7 +2132,7 @@
             "tokens_per_round": 6.396923076923077
           },
           "requires": [
-            "assistant.nvfp4"
+            "assistant"
           ],
           "session": {
             "thinking": {

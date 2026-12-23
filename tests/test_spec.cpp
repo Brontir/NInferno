@@ -1798,7 +1798,7 @@ int test_kind_rule() {
         const auto* entry = registry.by_repo(repo);
         const bool ok     = entry != nullptr && !entry->drafters.empty() &&
                         entry->drafters[0].kind == "gemma4_assistant" &&
-                        entry->drafters[0].quant == "q8" && entry->drafters[0].proposal_rows == 98304 &&
+                        entry->drafters[0].quant == "nvfp4" && entry->drafters[0].proposal_rows == 98304 &&
                         entry->drafters[0].ranking == "gemma4_ranking2.i64";
         failures += check(ok, std::string("the Gemma 4 assistant of ") + repo + " takes its kind's rule");
     }
