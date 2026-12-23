@@ -2100,7 +2100,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - `ring`: int8 activations, a unit of a pair of superblocks;
   - `ring.rows`: the same with split rows (GA10x, from 24 columns, where the tiles fill the SMs);
   - `ring.exact`: 16-bit activations as two int8 planes, sums in integers. Its bytes do not depend on
-    the call's width, the cut or the board (DECISIONS 123).
+    the call's width, the cut or the board (DECISIONS 124).
 - **Prediction.** Not frozen: written after the code.
 - **Acceptance.** `ninferno_linear_generic_test` (every width against FP64, every cut with the SMs held
   by other kernels), `ninferno_linear_ring_exact_test` (bytes against a host model),
