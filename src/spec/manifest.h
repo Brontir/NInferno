@@ -114,6 +114,9 @@ struct ResolvedSpeculation {
     // load table with them before the artifact exists (spec::price_load); a start reads the
     // artifact's own instead. nullopt for a resolved artifact.
     std::optional<RoundFacts> planned_facts;
+    // The draft head rows the planned target's conversion will keep (resolve_planned_speculation's
+    // `rows`): the load table's price reads them with planned_facts.
+    std::optional<ProposalRows> planned_rows;
     // A resolved artifact's own round facts (product's price_resolved_load reads them from its
     // tensor tables): what the expert offload's miss price (price_expert_offload) reads. nullopt
     // where they are unreadable and for a planned target.
@@ -149,14 +152,15 @@ struct ResolvedSpeculation {
 struct ModelEntry;
 // The lab's pairs answer first (spec/pairs.h): by `weights` (the planned files' identity, "":
 // unknown), the drafters the manifest attaches or the components carry, `quant`'s bit class and
-// the `engine` family, and `repo` (org/name@commit: its sibling quantizations, spec::pair_choice); then
-// the published profiles as above.
-[[nodiscard]] ResolvedSpeculation
-resolve_planned_speculation(const std::optional<SpeculationManifest>& manifest,
-                            const ModelEntry* entry, const std::set<std::string>& components,
-                            const GpuKey& gpu, const std::filesystem::path& label,
-                            std::string_view weights = {}, std::string_view quant = {},
-                            std::string_view engine = {}, std::string_view repo = {});
+// the `engine` family, and `repo` (org/name@commit: its sibling quantizations, spec::pair_choice);
+// then the published profiles as above. Their rounds are priced at `rows`, the draft head rows the
+// conversion will keep (convert::planned_proposal), as a start prices the artifact's own; absent:
+// the lab artifact's.
+[[nodiscard]] ResolvedSpeculation resolve_planned_speculation(
+    const std::optional<SpeculationManifest>& manifest, const ModelEntry* entry,
+    const std::set<std::string>& components, const GpuKey& gpu, const std::filesystem::path& label,
+    std::string_view weights = {}, std::string_view quant = {}, std::string_view engine = {},
+    std::string_view repo = {}, const std::optional<ProposalRows>& rows = {});
 
 // Why the tune at `tune` would not serve the artifact `artifact_id` on GPU class `gpu_class` (the
 // device's full class id, as resolve_speculation checks it; empty: the GPU is not checked, for a

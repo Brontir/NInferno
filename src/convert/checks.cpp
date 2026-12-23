@@ -718,6 +718,7 @@ PlannedProposal planned_proposal(double head_bytes, double target_bytes, double 
                 spec::draft_head_rows(totals, k * full / (verify(k) + k * (mtp_read + full)), k).rows;
             out.mtp = asked != 0;
             rows    = std::max(rows, asked);
+            if (asked != 0) { out.rows.rows["mtp"] = asked; }
         }
         if (drafter_bytes > 0) {
             const std::int32_t k = spec::kDraftHeadDepth;
@@ -725,6 +726,7 @@ PlannedProposal planned_proposal(double head_bytes, double target_bytes, double 
                 spec::draft_head_rows(totals, full / (verify(k) + drafter_bytes + full), k).rows;
             out.dflash = asked != 0;
             rows       = std::max(rows, asked);
+            if (asked != 0) { out.rows.rows["dflash"] = asked; }
         }
         // The gathered rows and their int32 token ids (proposal/token_ids).
         out.bytes = static_cast<std::uint64_t>(static_cast<double>(rows) * rows_bytes) +

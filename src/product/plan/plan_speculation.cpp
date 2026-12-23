@@ -216,6 +216,30 @@ bool default_proposal_possible(const PlannedTarget& target, const SpeculationAsk
     return false;
 }
 
+namespace {
+
+// The draft head rows the conversion will keep for the drafters `subject` carries
+// (convert::default_proposal), which its rounds are then priced at: a lab artifact without a
+// restricted head prices a draft pass at the whole one, and a first start fetched a DFlash drafter
+// that the converted file's MTP beat (Qwen3.5-9B UD-Q5_K_XL on an RTX 4070 Ti, four and eight
+// streams). nullopt where the Engine runs no such head or the facts do not say its size.
+std::optional<spec::ProposalRows> planned_rows(const PlanSourceFacts& facts,
+                                               const SpeculationSubject& subject) {
+    const auto& m = facts.model;
+    if (!subject.support.proposal_head || m.vocab == 0 || m.hidden == 0 || m.weight_bytes == 0) {
+        return std::nullopt;
+    }
+    DryRunInputs at;
+    at.subject          = &subject;
+    at.proposal_planned = true;
+    // A companion's bytes are read after its subject is planned (attached_drafter_memory). Left
+    // out of the round they ask for 8,192 rows less, 3 % of the head.
+    at.proposal_drafter_bytes = subject.components.contains("dflash") ? 1.0 : 0.0;
+    return proposal_at(facts, at).rows;
+}
+
+} // namespace
+
 SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& gpu) {
     const PlanSourceFacts& facts = target.facts;
     SpeculationSubject out;
@@ -252,12 +276,12 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                 }
             }
         }
-        out.resolved = spec::resolve_planned_speculation(manifest, entry, out.components, gpu,
-                                                         label, target.weights, target.quant,
-                                                         engine,
-                                                         target.repo.empty() || target.commit.empty()
-                                                             ? std::string()
-                                                             : HubRevision{target.repo, target.commit}.id());
+        out.resolved = spec::resolve_planned_speculation(
+            manifest, entry, out.components, gpu, label, target.weights, target.quant, engine,
+            target.repo.empty() || target.commit.empty()
+                ? std::string()
+                : HubRevision{target.repo, target.commit}.id(),
+            planned_rows(facts, out));
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());

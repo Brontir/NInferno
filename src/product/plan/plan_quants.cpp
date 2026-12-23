@@ -177,8 +177,6 @@ DryRunInputs inputs_for(const DryRunInputs& inputs, const QuantListing& quant) {
     return out;
 }
 
-namespace {
-
 convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     const auto& m = facts.model;
     if (!inputs.proposal_planned) { return {}; }
@@ -260,8 +258,6 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
                                      facts.shape.experts > 0, mtp_read,
                                      target ? &*target : nullptr);
 }
-
-} // namespace
 
 void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
                               const convert::FetchOptions& fetch, const std::string& quant) {
