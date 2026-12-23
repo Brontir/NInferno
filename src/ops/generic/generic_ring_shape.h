@@ -338,6 +338,9 @@ inline constexpr double kRingRichBytes = 6.0;
 // 136 registers a thread at most (tests/ops/linear/test_generic_linear.cpp holds the kernels to
 // it).
 inline constexpr int kRingCompanionRegisters = 4 * 3072;
+// The shared memory of an SM that padded CTAs leave the same kernel (ring_padded_bytes): a word of
+// its own, for which the driver takes 256 bytes and 1 KiB.
+inline constexpr int kRingCompanionBytes = 2048;
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
 
@@ -484,11 +487,22 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRt
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx5090) == 1);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 102400}) == 4);
 
+// The shared memory of a CTA that leaves an SM room for `each` of them and the weight walk's
+// companion, and for no CTA more: whole KiBs, of a block's most at most. The companion is on its
+// SMs before the round's first tile. Without its bytes the CTAs fill the SM (two of 49 KiB and the
+// driver's 1 KiB make 100), and beside it one of them finds no room, the only one where `each` is
+// one (a probe beside such a kernel on 95 of an RTX 5090's 170 SMs: one CTA of 49 KiB there for
+// two, three of 24 for four).
+[[nodiscard]] constexpr int ring_padded_bytes(int shared_per_sm, int each) noexcept {
+    const int alone = ((shared_per_sm - kRingCompanionBytes) / each - 1024) / 1024 * 1024;
+    return alone < kRingBlockBytes ? alone : kRingBlockBytes;
+}
+
 // The shared memory a CTA of a grid of `ctas` asks for: its tile's, or, where the SM has room for
-// more CTAs than it is to have, so much that it has room for those alone: whole KiBs, of a block's
-// most at most. An SM is to have the CTAs it runs (ring_running_ctas), and of a grid of fewer than
-// the board runs its even share, the grid over the SMs, rounded up. The SM's count is then the
-// hardware's own, whatever else waits for a place. A grid of fewer CTAs than the SMs have room for
+// more CTAs than it is to have, so much that it has room for those alone (ring_padded_bytes). An SM
+// is to have the CTAs it runs (ring_running_ctas), and of a grid of fewer than the board runs its
+// even share, the grid over the SMs, rounded up. The SM's count is then the hardware's own,
+// whatever else waits for a place. A grid of fewer CTAs than the SMs have room for
 // is not spread evenly (RTX 5090, 170 SMs: Q3_K 5120x17408 at eight tokens, two CTAs an SM, 34.5
 // us with room for four and 27.6 with room for two; Q4_K 1024x5120, 320 CTAs, with room for three
 // and for two, int8 at one token 3.55 and 3.21 us, at six 3.70 and 3.46, 16-bit at six 3.38 and
@@ -503,24 +517,43 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 10240
     const int share   = board.sms > 0 ? (ctas + board.sms - 1) / board.sms : running;
     const int each    = share < 1 ? 1 : share < running ? share : running;
     if (ring_room(board.shared_per_sm, own) <= each) return own;
-    const int alone = (board.shared_per_sm / each - 1024) / 1024 * 1024;
-    return alone < kRingBlockBytes ? alone : kRingBlockBytes;
+    return ring_padded_bytes(board.shared_per_sm, each);
 }
 
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090, 256) == 50176);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090, 256) == 49152);
+// Four of the tile's own bytes, the most an SM has room for: nothing to pad.
 static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx3060, 112) == 24576);
 // A grid of 320 CTAs on the RTX 5090's 170 SMs, which run three of Q4_K's tile: room for two.
-static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 320) == 50176);
+static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 320) == 49152);
 static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 170) ==
-              kRingBlockBytes);
-// An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 81 KiB each for two, 40 for four.
+              97 * 1024);
+// An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 80 KiB each for two, 39 for four.
 static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0}, 216) ==
-              82944);
+              80 * 1024);
 static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0}, 432) ==
-              40960);
-static_assert(ring_room(167936, 40960) == 4 && ring_room(102400, 50176) == 2 &&
+              39 * 1024);
+static_assert(ring_room(167936, 39 * 1024) == 4 && ring_room(102400, 49152) == 2 &&
               ring_room(102400, 33109) == 2 && ring_room(102400, 32768) == 3 &&
               ring_room(102400, kRingBlockBytes) == 1);
+
+// Padded CTAs beside the companion are as many as without it, and one more finds no room even
+// without it: the shared memory of an SM on Turing (64 KiB), Volta (96), Ampere to Blackwell (100)
+// and sm_80 (164). The CTAs an SM has room for by a tile's own bytes are more than `each`, so the
+// tile fits what they are padded to.
+constexpr bool ring_padding_holds(int shared_per_sm) noexcept {
+    for (int each = 1; each <= 4; ++each) {
+        const int bytes = ring_padded_bytes(shared_per_sm, each);
+        const int own   = shared_per_sm / (each + 1) - 1024; // the largest tile that is padded
+        if (each * (bytes + 1024) + kRingCompanionBytes > shared_per_sm ||
+            ring_room(shared_per_sm, bytes) != each || bytes < own / 256 * 256) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(ring_padding_holds(64 * 1024) && ring_padding_holds(96 * 1024) &&
+              ring_padding_holds(100 * 1024) && ring_padding_holds(164 * 1024));
 
 // The CTAs of a tile a board runs at once.
 [[nodiscard]] constexpr int ring_most_ctas(const RingCodec& codec, const RingWork& work,

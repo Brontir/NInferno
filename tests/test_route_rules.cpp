@@ -834,6 +834,8 @@ const std::vector<NotRule>& not_rules() {
         {"generic_ring_codecs.cuh", "kMins", 13, "a codec's groups with a min (counted)"},
         {"generic_ring_shape.h", "kRingBlockBytes", 1,
          "the shared memory a board gives a block (a device limit)"},
+        {"generic_ring_shape.h", "kRingCompanionBytes", 1,
+         "the shared memory padded CTAs leave a kernel beside them (that kernel's need)"},
         {"generic_ring_shape.h", "kRingSplitRows", 1,
          "the ring's tile rows with its rows split (a tile shape, counted)"},
         {"generic_i8.cu", "kRingBytes", 1, "a kernel's load ring size (counted)"},

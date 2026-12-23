@@ -1664,6 +1664,16 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
                           << board.registers_per_sm - registers << " of an SM's\n";
                 ++failures;
             }
+            // Bytes past the tile's own (ring_block_bytes) keep one CTA more off the SM, not that
+            // kernel (kRingCompanionBytes).
+            const int own   = generic::ring_shared_bytes(planned.codec, planned.tile);
+            const int bytes = static_cast<int>(launched->static_smem + launched->dynamic_smem);
+            const int left  = static_cast<int>(board.smem_per_sm) - each * (bytes + 1024);
+            if (bytes > own && left < generic::kRingCompanionBytes) {
+                std::cerr << label << ": " << each << " CTAs of " << bytes
+                          << " bytes of shared memory leave a kernel beside them " << left << "\n";
+                ++failures;
+            }
         }
         const auto got = run({out_rows});
         if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
