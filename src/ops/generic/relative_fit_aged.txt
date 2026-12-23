@@ -1,0 +1,11 @@
+# Kernel builds allowed to rank from races of earlier kernels (tests/test_relative_selector.py).
+#
+# The relative fit keeps ranking after a dense kernel changes (docs/maintainer/route-regret.md):
+# the start says a refit is due. That state is a debt, so the host test fails on it unless the
+# build's kernel identity is listed here, one line each:
+#
+#   <build architecture> <kernel identity, the host tool's fit_kernel_sha256>  <why, and the issue>
+#
+# A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
+# that the races are scheduled. Race the changed kernels, refit, and empty this list before a
+# release tag.

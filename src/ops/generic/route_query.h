@@ -97,6 +97,13 @@ relative_candidates_query(const DeviceClass& device, const Problem& problem, int
                           std::optional<std::size_t> workspace_free, int lanes, bool prefill,
                           int parent_rows);
 
+// Why the engine would not take the ranked answer for the described call under the caller's
+// route policy (relative_selector.h); None where it does. A reduced workspace can still demote
+// a ranked answer at the launch: `demotion` reports that half.
+[[nodiscard]] RelativeAbstain relative_abstain_query(const DeviceClass& device,
+                                                     const Problem& problem, int tokens, int lanes,
+                                                     bool prefill, int parent_rows);
+
 // The same physical checks with feature eligibility in place of scores, for offline training.
 [[nodiscard]] std::vector<Route>
 relative_fit_candidates_query(const DeviceClass& device, const Problem& problem, int tokens,
