@@ -255,6 +255,21 @@ The gap to the fastest measured routes increased from 0.0095% to 0.3353%. The ru
 proposed after the study. It has no paired service or answer-quality result. The replay
 keeps the original qualification and dispatch decisions unchanged.
 
+**Noise floor.** The replay's `noise_floor` field holds two controls that compare a route
+with itself. Neither changes a decision or a figure above.
+
+* `projection` splits the four held passes into two halves. Evidence against Evidence
+  differs by 0.09% in summed time (median 0.16% per call, 95th percentile 1.68%).
+  A split-half oracle, the fastest route of one half scored against the fastest of the
+  other, is charged a summed gap of 0.008% and a mean of 0.017% by noise alone. The measured
+  table's 0.009% and 0.018% are therefore at the floor of this protocol, not a measured loss.
+* `service` pairs the outer and the inner Evidence arms of the held blocks (EA, AE, AE, EA)
+  in opposite time order, as the real comparison does. Across the 57 profiles the geometric
+  mean is 0.9998 and the median absolute shift 0.06% (95th percentile 0.91%, worst 2.54%).
+  One of the 29 accepted tables has a held gain no larger than its own Evidence shift.
+  The placebo uses two pairs where the comparison uses four, and its arms are further
+  apart in time, so it overstates the noise of the comparison somewhat.
+
 **Service with speculation off.** Each qualification phase used two pairs of fresh processes,
 with the arm order reversed between pairs. Screen and confirmation each used 16 distinct prompts.
 The checks require an actual changed graph route, no lost correct answer, at least eight
