@@ -15,6 +15,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/registered_claim.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_duel_run.h"
@@ -139,6 +140,29 @@ DuelReport quiet_start(std::span<const RecordedCall> calls, cudaStream_t stream)
     }
     std::cout << report.lengthened << " of " << report.rows << " rows lengthened\n";
     return report;
+}
+
+// What an op reserves for a registered shape's calls holds every route a duel may set against the
+// shape's own kernel: a winner without room would leave the call to a route that nothing timed.
+void check_own_workspace() {
+    using ops::LinearPolicy;
+    for (const auto& [qtype, policy] : {std::pair{QType::Q8_G32_FP16, LinearPolicy::A16Only},
+                                        std::pair{QType::Q8_G32_FP16, LinearPolicy::AllowA8},
+                                        std::pair{QType::NVFP4, LinearPolicy::AllowA8}}) {
+        const Problem problem{qtype, policy, 12288, 2048, Epilogue::Store};
+        for (std::int32_t tokens = 1; tokens <= kRingMaxColumns; ++tokens) {
+            const auto reserved = registered_workspace_bytes(problem, tokens, tokens);
+            for (const Route r :
+                 duel_menu_query(device_class(), problem, tokens, 1, false, 0).routes) {
+                const auto taken = executed_workspace_bytes(r, true, qtype, problem.k, problem.n,
+                                                            problem.epilogue, tokens);
+                check(taken <= reserved, "a registered shape's calls have room for " +
+                                             route_name(r) + " at " + std::to_string(tokens) +
+                                             " tokens: " + std::to_string(taken) + " bytes, " +
+                                             std::to_string(reserved) + " reserved");
+            }
+        }
+    }
 }
 
 // The call of a registered Q8_G32 shape, which the own kernel of the shape runs without a duel.
@@ -303,6 +327,7 @@ int main() {
           "where the file cannot be written the winner serves this start");
 
     set_route_duel(TuneMode::Off, {}, "");
+    check_own_workspace();
     check_own(stream);
     cuda_check(cudaStreamDestroy(stream), "destroy stream");
     if (failures == 0) std::cout << "route duel on a device: ok\n";

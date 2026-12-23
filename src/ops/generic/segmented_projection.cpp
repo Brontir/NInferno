@@ -44,11 +44,16 @@ bool same_parent(const ProjectionSlice& a, const ProjectionSlice& b) {
 
 std::size_t slice_capacity(const ProjectionSlice& s, std::int32_t min_tokens,
                            std::int32_t max_tokens) {
-    // Consecutive slices of one parent can become a call up to the parent's rows.
-    return generic::workspace_capacity_bytes({s.parent.qtype, s.policy,
-                                              std::max(s.rows, s.parent.n), s.parent.k,
-                                              generic::Epilogue::Store},
-                                             &s.parent, min_tokens, max_tokens);
+    // Consecutive slices of one parent can become a call up to the parent's rows. The ring tile's
+    // CTAs, and with them its workspace, need not grow with the rows.
+    std::size_t most = 0;
+    for (const std::int32_t rows : {s.rows, std::max(s.rows, s.parent.n)}) {
+        most =
+            std::max(most, generic::workspace_capacity_bytes({s.parent.qtype, s.policy, rows,
+                                                              s.parent.k, generic::Epilogue::Store},
+                                                             &s.parent, min_tokens, max_tokens));
+    }
+    return most;
 }
 
 // Runs the projection: consecutive slices of one parent become one call; each call's rows are

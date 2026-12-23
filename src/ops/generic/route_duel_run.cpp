@@ -297,6 +297,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
          !duels.empty() && held_so_far < kTelling && seconds() < limits.seconds;) {
         held_so_far += std::ssize(duels);
         std::erase_if(duels, [&](Held& h) {
+            if (seconds() >= limits.seconds) return false;
             const auto again = held(*h.group);
             if (again) h.duel.add(again->duel);
             return !again;

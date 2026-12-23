@@ -375,10 +375,9 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                 ++deeper.k;
                 counted = launches.find(deeper.label());
             }
+            const bool launched = counted != launches.end() && lab.launch_bytes() > 0;
             const std::vector<RoundLaunches> sections =
-                counted != launches.end() && lab.launch_bytes() > 0
-                    ? counted->second
-                    : std::vector<RoundLaunches>{RoundLaunches{}};
+                launched ? counted->second : std::vector<RoundLaunches>{RoundLaunches{}};
             const std::vector<RoundLaunches> wide = wide_launches(launches, config);
             auto& by_streams = p.joint_scale[config.label()];
             double one_price = 0; // R_1, the same at every stream count it is priced beside
@@ -386,8 +385,8 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                 double one   = 0;
                 double joint = 0;
                 bool priced  = true;
-                const bool widens =
-                    streams * (k + 1) > kNarrowVerifyRows && wide.size() == sections.size();
+                const bool widens = launched && streams * (k + 1) > kNarrowVerifyRows &&
+                                    wide.size() == sections.size();
                 for (std::size_t i = 0; i < sections.size(); ++i) {
                     const RoundLaunches& section = sections[i];
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
