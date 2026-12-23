@@ -27,7 +27,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -42,6 +44,9 @@ using namespace generic;
 
 constexpr std::int32_t kRows = 1024, kValues = 5120, kTokens = 4;
 constexpr DuelLimits kEnough{.seconds = 10, .bytes = std::size_t{1} << 30};
+// Whether a start takes the board for busy (board_busy) is a matter of how other work falls on its
+// rows, so what depends on it is tried in this many starts at most.
+constexpr int kStarts = 3;
 
 int failures = 0;
 
@@ -117,6 +122,17 @@ private:
     std::thread thread_;
 };
 
+// The duels of a start that has the board to itself. One that does not keeps no winner, and the
+// next one times the calls again: here a second later.
+DuelReport quiet_start(std::span<const RecordedCall> calls, cudaStream_t stream) {
+    auto report = hold_duels(calls, kEnough, stream);
+    for (int start = 1; report.busy && start < kStarts; ++start) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        report = hold_duels(calls, kEnough, stream);
+    }
+    return report;
+}
+
 // The call of a registered Q8_G32 shape, which the own kernel of the shape runs without a duel.
 void check_own(cudaStream_t stream) {
     constexpr std::int32_t rows = 2048, values = 4096, tokens = 24;
@@ -147,7 +163,7 @@ void check_own(cudaStream_t stream) {
     }
     check(calls.size() == 1 && calls[0].own && calls[0].launches == 3,
           "the call of a shape's own kernel is recorded with it");
-    auto report       = hold_duels(calls, kEnough, stream);
+    auto report       = quiet_start(calls, stream);
     const auto result = duel_result({problem, tokens, true});
     check(report.held == 1 && report.failed == 0 && result && result->times_us.size() > 1 &&
               result->times_us.front().first == kOwnKernel,
@@ -232,7 +248,11 @@ int main() {
     report = hold_duels(calls, {.seconds = kEnough.seconds, .bytes = 0}, stream);
     check(report.no_room == 1 && report.held == 0 && kept(),
           "a call whose rows find no memory keeps its route");
-    {
+    // The neighbour pauses by the host's clock. Beside a build on every thread of the machine it
+    // comes back late, and one start in thirty had fewer rows lengthened than it takes for busy.
+    for (int start = 0; start < kStarts && !report.busy; ++start) {
+        std::filesystem::remove(directory.path() / "route_duel.json");
+        set_route_duel(TuneMode::On, directory.path(), "1.0");
         const OtherWork work(current_device_ordinal_or_none());
         report = hold_duels(calls, kEnough, stream);
     }
@@ -247,7 +267,7 @@ int main() {
     set_route_duel(TuneMode::On, directory.path(), "1.0");
     check(kept(), "and writes none");
 
-    report = hold_duels(calls, kEnough, stream);
+    report = quiet_start(calls, stream);
     check(report.held == 1 && report.failed == 0 && !report.busy &&
               report.known + report.left + report.no_room == 0,
           "the call is dueled");
@@ -272,7 +292,7 @@ int main() {
     set_route_duel(TuneMode::On, directory.path(), "2.0");
     check(kept(), "another driver's winners are none of this one's");
     set_route_duel(TuneMode::On, directory.path() / "route_duel.json", "2.0"); // no directory
-    report               = hold_duels(calls, kEnough, stream);
+    report               = quiet_start(calls, stream);
     const auto unwritten = duel_result({problem, kTokens});
     check(report.held == 1 && !report.unwritten.empty() && unwritten &&
               selected().route == unwritten->route,
