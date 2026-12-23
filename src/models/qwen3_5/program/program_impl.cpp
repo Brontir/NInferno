@@ -66,8 +66,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       draft_width(plan.draft_width),
       watchdog_policy{plan.acceptance_floor, plan.watchdog_window, plan.watchdog_min_rounds},
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
-      copy_min_match(plan.ngram_min_match), default_step_down(plan.step_down),
-      speculation_load(plan.load), speculation_context_limit(plan.context_limit),
+      copy_min_match(plan.ngram_min_match), side_drafts(plan.side_drafts),
+      default_step_down(plan.step_down), speculation_load(plan.load),
+      speculation_context_limit(plan.context_limit),
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
       use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
       kv_payload_bytes(plan.persistent.kv_payload_bytes),
@@ -350,24 +351,33 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         throw std::logic_error("DFlash decode frame does not match the sequence plan");
     }
     if (plan.launch_windows.empty() != (speculative_backend == SpeculativeBackend::None) ||
-        (!plan.launch_windows.empty() && plan.launch_windows.back() != draft_window)) {
+        plan.launch_window_shapes.size() != plan.launch_windows.size() ||
+        (!plan.launch_windows.empty() &&
+         *std::max_element(plan.launch_windows.begin(), plan.launch_windows.end()) !=
+             draft_window)) {
         throw std::logic_error("speculative launch windows do not match the sequence plan");
     }
     launch_windows.reserve(plan.launch_windows.size());
     for (std::size_t w = 0; w < plan.launch_windows.size(); ++w) {
-        const std::uint32_t drafts = plan.launch_windows[w];
-        LaunchWindow& window       = launch_windows.emplace_back();
-        window.drafts              = drafts;
-        window.depth               = drafts;
+        const LaunchWindowShape& shape = plan.launch_window_shapes[w];
+        const std::uint32_t drafts     = plan.launch_windows[w];
+        if (shape.drafts != drafts || shape.sides >= drafts) {
+            throw std::logic_error("a launch window's shape does not match the sequence plan");
+        }
+        LaunchWindow& window = launch_windows.emplace_back();
+        window.drafts        = drafts;
+        window.sides         = shape.sides;
+        window.depth         = window_chain(shape);
         if (copy_window_drafts != 0 && w + 1 == plan.launch_windows.size()) {
             if (w == 0 || drafts != copy_window_drafts) {
                 throw std::logic_error("the copy window does not match the sequence plan");
             }
             window.copy  = true;
-            window.depth = plan.launch_windows[w - 1];
+            window.depth = window_chain(plan.launch_window_shapes[w - 1]);
         }
-        window.min_batch           = plan.launch_window_min_batch.at(w);
-        window.batches             = plan.launch_window_batches.at(w);
+        window.min_batch = shape.min_batch;
+        window.rows      = shape.rows;
+        window.batches   = plan.launch_window_batches.at(w);
         window.graph_bytes =
             w < plan.launch_window_graph_bytes.size() ? plan.launch_window_graph_bytes[w] : 0;
         if (io.mtp_decode) { window.mtp = io.mtp_decode->narrowed(drafts); }
@@ -495,6 +505,10 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     if (io.mtp) {
         CUDA_CHECK(
             cudaMemsetAsync(io.mtp->position.data, 0, io.mtp->position.bytes(), device.stream));
+    }
+    if (io.mtp_decode) { // zero between a round's draft steps (ops::draft_choices)
+        const Tensor& arrived = io.mtp_decode->choices_arrived;
+        CUDA_CHECK(cudaMemsetAsync(arrived.data, 0, arrived.bytes(), device.stream));
     }
     if (!causal_scoring) {
         CUDA_CHECK(cudaMemsetAsync(token_counts.data, 0, token_counts.bytes(), device.stream));

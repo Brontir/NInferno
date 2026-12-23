@@ -42,9 +42,10 @@ std::uint64_t vector_bytes(KvCacheStorage storage, std::uint64_t width, bool key
     return 2 * width;
 }
 
-// The widest round's logits columns the workspace estimate counts: the deepest draft depth, or an
-// MTP copy window (resolved: models::qwen3_5::detail::resolve_copy_window) deeper still, and the
-// anchor. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up reads as the
+// The widest round's logits columns the workspace estimate counts: the deepest draft depth, a
+// chain with its side drafts or an MTP copy window wider still, and the anchor. The windows are
+// resolved (models::qwen3_5::detail::resolve_windows): an automatic copy window counts for
+// nothing. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up reads as the
 // draft window + 1.
 std::uint64_t workspace_round_columns(const SpeculativeOptions& speculative) {
     std::uint32_t window = speculative.draft_tokens;
@@ -52,6 +53,10 @@ std::uint64_t workspace_round_columns(const SpeculativeOptions& speculative) {
     if (speculative.backend == SpeculativeBackend::Mtp &&
         speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto) {
         window = std::max(window, speculative.ngram_draft_tokens);
+    }
+    for (const auto& shape :
+         models::qwen3_5::detail::launch_window_shapes(speculative, kMaximumConcurrency)) {
+        window = std::max(window, shape.drafts);
     }
     return window + 1U;
 }
@@ -352,12 +357,12 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
         // ring_call) holds at most that many, except with vision (a call holds a whole image).
         // The ring is window + that call - 1 rows whatever the context, as the layout allocates
         // it (the attention requires them, #1266).
-        // A round's columns as the layout's draft window takes them: the deepest draft, or the MTP
-        // copy window (resolved as the plan resolves it) deeper still, and the anchor.
+        // A round's columns as the layout's draft window takes them: the widest launch window
+        // (resolved as the plan resolves them) and the anchor.
         const std::uint64_t round =
-            workspace_round_columns(models::qwen3_5::detail::resolve_copy_window(
-                options.speculative,
-                models::qwen3_5::detail::family_copy_rounds(model.state.family)));
+            workspace_round_columns(models::qwen3_5::detail::resolve_windows(
+                options, models::qwen3_5::detail::family_copy_rounds(model.state.family),
+                models::qwen3_5::detail::family_side_drafts(model.state.family)));
         const std::uint64_t widest = std::max<std::uint64_t>(chunk, round); // chunk <= context
         const std::uint64_t ring_call =
             model.state.ring_call != 0 && !options.enable_vision
@@ -491,17 +496,19 @@ PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
     if (!model.offline_bytes) {
         throw std::logic_error("plan_rung_bytes needs the facts of the model's state");
     }
-    // The options a start plans this rung with (construct_or_plan, planned_at), its copy window
-    // resolved by the family's rule as the start's planner resolves it (sequence_planning_inputs).
+    // The options a start plans this rung with (construct_or_plan, planned_at), its launch windows
+    // resolved by the family's rule as the start's planner resolves them
+    // (sequence_planning_inputs).
     const bool copy_rounds                   = detail::family_copy_rounds(model.state.family);
+    const bool side_drafts                   = detail::family_side_drafts(model.state.family);
     EngineOptions planned                    = options;
     planned.max_context                      = rung.max_context;
     planned.max_concurrency                  = concurrency;
     planned.prefill_chunk                    = rung.prefill_chunk;
     planned.context_cache.device_state_slots = rung.cached_states;
-    planned.speculative = detail::resolve_copy_window(planned.speculative, copy_rounds);
+    planned.speculative = detail::resolve_windows(planned, copy_rounds, side_drafts);
     const detail::SequencePlanningInputs inputs =
-        detail::sequence_planning_inputs(planned, copy_rounds, 0, false);
+        detail::sequence_planning_inputs(planned, copy_rounds, 0, false, side_drafts);
     const detail::SequencePageRange range =
         detail::sequence_page_range(inputs.capacity, inputs.max_concurrency);
     // An automatic pool's pages are the planner's curve's (a start clamps them the same way); an

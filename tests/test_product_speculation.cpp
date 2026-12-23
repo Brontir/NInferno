@@ -5,6 +5,7 @@
 // MTP head over the benchmark's wave (product::pool_rule, #777) with its properties.
 
 #include "models/qwen3_5/program/planning/copy_proposal.h"
+#include "models/qwen3_5/program/planning/side_drafts.h"
 #include "models/qwen3_5/program/planning/speculation_load.h"
 #include "product/choice/choice.h"
 #include "product/choice/choice_constants.h"
@@ -19,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -31,6 +33,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1798,8 +1801,17 @@ int main() {
             for (const std::uint32_t batch : list) { mask |= 1U << (batch - 1U); }
             return mask;
         };
+        // Windows of chains alone: each its drafts and the smallest batch its graphs cover.
+        const auto chains =
+            [](std::initializer_list<std::pair<std::uint32_t, std::uint32_t>> list) {
+                std::vector<plan::LaunchWindowShape> out;
+                for (const auto& [drafts, first] : list) {
+                    out.push_back({.drafts = drafts, .min_batch = first});
+                }
+                return out;
+            };
         const std::vector<std::uint32_t> qwen =
-            plan::launch_window_batches({2, 3, 5, 7, 11}, {1, 2, 1, 1, 1},
+            plan::launch_window_batches(chains({{2, 1}, {3, 2}, {5, 1}, {7, 1}, {11, 1}}),
                                         {{.lanes = 2, .draft_tokens = 3}}, 8, 8);
         failures += check(qwen == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6, 7, 8}),
                                                              batches({2, 3, 4, 5, 6, 7, 8}),
@@ -1808,18 +1820,20 @@ int main() {
                           "2:3 at C=8: windows 5, 7 and 11 run one row only");
         // Unbounded: every window every batch from its own first.
         const std::vector<std::uint32_t> unbounded_masks =
-            plan::launch_window_batches({2, 5}, {1, 1}, {}, 4, 4);
+            plan::launch_window_batches(chains({{2, 1}, {5, 1}}), {}, 4, 4);
         failures += check(unbounded_masks == std::vector<std::uint32_t>{batches({1, 2, 3, 4}),
                                                                         batches({1, 2, 3, 4})},
                           "without bounds every window runs every batch");
         // Gemma 4 31B on gb202 (2:7,3:3,5:5, menu 3,7): a launch of 3 or 4 rows in a step of 5
         // rows or more runs depth 5, whose graphs start at 5 rows, so it takes window 7; a bound
         // of 0 at 7 lanes ends every window at 6 rows.
-        const std::vector<std::uint32_t> gemma = plan::launch_window_batches(
-            {3, 5, 7}, {1, 5, 1},
-            {{.lanes = 2, .draft_tokens = 7}, {.lanes = 3, .draft_tokens = 3},
-             {.lanes = 5, .draft_tokens = 5}, {.lanes = 7, .draft_tokens = 0}},
-            8, 6);
+        const std::vector<std::uint32_t> gemma =
+            plan::launch_window_batches(chains({{3, 1}, {5, 5}, {7, 1}}),
+                                        {{.lanes = 2, .draft_tokens = 7},
+                                         {.lanes = 3, .draft_tokens = 3},
+                                         {.lanes = 5, .draft_tokens = 5},
+                                         {.lanes = 7, .draft_tokens = 0}},
+                                        8, 6);
         failures += check(gemma == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6}),
                                                               batches({5, 6}),
                                                               batches({1, 2, 3, 4})},
@@ -1827,7 +1841,7 @@ int main() {
         // The copy window (the last, 15 drafts) runs every batch the launches reach, its load
         // bound notwithstanding (#1559): the same 2:3 table at C=8 with copy rounds.
         const std::vector<std::uint32_t> copying = plan::launch_window_batches(
-            {2, 3, 15}, {1, 2, 1}, {{.lanes = 2, .draft_tokens = 3}}, 8, 8, true);
+            chains({{2, 1}, {3, 2}, {15, 1}}), {{.lanes = 2, .draft_tokens = 3}}, 8, 8, true);
         failures += check(copying == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6, 7, 8}),
                                                                 batches({2, 3, 4, 5, 6, 7, 8}),
                                                                 batches({1, 2, 3, 4, 5, 6, 7, 8})},
@@ -1842,7 +1856,8 @@ int main() {
         // concurrency, each step of `rows` rows launching `batch` of them (the rest plain) at
         // every depth up to the step's bound (the engine's window when unbounded). The window is
         // checked against its definition, not against launch_window_of's own loop: windows
-        // ascend, it covers the depth and the batch, and no narrower one does. The layouts do not
+        // ascend, it covers the depth and the batch, and no narrower one does; it verifies as many
+        // side drafts as its depth has at that batch. The layouts do not
         // depend on the backend (the options below say MTP), so the launches up to the bound hold
         // for MTP and DFlash alike. Deeper launches come from DFlash only: a row still appending
         // the features of a wider round launches deeper than the bound (up to the engine's window,
@@ -1850,17 +1865,25 @@ int main() {
         // it out (it then runs without one, ungraphed_rounds). MTP rows never exceed the bound.
         const auto covers = [](const plan::LaunchWindowShape& shape, std::uint32_t depth,
                                std::uint32_t batch) {
-            return shape.drafts >= depth && shape.min_batch <= batch;
+            return shape.drafts - shape.sides >= depth && shape.min_batch <= batch &&
+                   ((shape.rows >> (batch - 1U)) & 1U) != 0;
         };
         const auto launches_hold = [&](const ninferno::SpeculativeOptions& speculative,
                                        std::uint32_t concurrency) {
             const auto shapes = plan::launch_window_shapes(speculative, concurrency);
-            std::vector<std::uint32_t> depths;
-            std::vector<std::uint32_t> firsts;
+            std::uint32_t deepest = 0; // the last window's chain
+            std::uint32_t rows_of = 0; // the batches of the windows so far of that chain
+            std::uint32_t sides   = 0;
             for (const plan::LaunchWindowShape& shape : shapes) {
-                if (!depths.empty() && shape.drafts <= depths.back()) { return -1; }
-                depths.push_back(shape.drafts);
-                firsts.push_back(shape.min_batch);
+                const std::uint32_t chain = shape.drafts - shape.sides;
+                if (chain < deepest) { return -1; }
+                // One chain's windows differ in their side drafts and share no batch.
+                if (chain == deepest && ((rows_of & shape.rows) != 0 || shape.sides <= sides)) {
+                    return -1;
+                }
+                rows_of = chain == deepest ? rows_of | shape.rows : shape.rows;
+                deepest = chain;
+                sides   = shape.sides;
             }
             // The window a launch takes, by its definition.
             const auto narrowest = [&](std::size_t w, std::uint32_t depth, std::uint32_t batch) {
@@ -1871,26 +1894,27 @@ int main() {
             const std::uint32_t limit =
                 shapes.empty() ? 0U : plan::speculative_batch_limit(speculative.load, concurrency);
             const auto masks =
-                plan::launch_window_batches(depths, firsts, speculative.load, concurrency, limit);
+                plan::launch_window_batches(shapes, speculative.load, concurrency, limit);
             std::uint32_t launches = 0;
             for (std::uint32_t rows = 1; rows <= concurrency; ++rows) {
                 const std::uint32_t bound =
                     shapes.empty()
                         ? 0U
-                        : std::min(plan::speculation_load_bound(speculative.load, rows),
-                                   depths.back());
+                        : std::min(plan::speculation_load_bound(speculative.load, rows), deepest);
                 for (std::uint32_t batch = 1; batch <= std::min(rows, limit); ++batch) {
                     for (std::uint32_t depth = 1; depth <= bound; ++depth) {
                         const auto w = plan::launch_window_of(shapes, depth, batch);
                         if (!w || !narrowest(*w, depth, batch) ||
-                            !plan::window_runs_batch(masks.at(*w), batch)) {
+                            !plan::window_runs_batch(masks.at(*w), batch) ||
+                            shapes[*w].sides !=
+                                plan::side_draft_columns(
+                                    speculative, shapes[*w].drafts - shapes[*w].sides, batch)) {
                             return -1;
                         }
                         ++launches;
                     }
                     // DFlash rows appending a wider round's features (not MTP): past the bound.
-                    for (std::uint32_t depth = bound + 1; bound > 0 && depth <= depths.back();
-                         ++depth) {
+                    for (std::uint32_t depth = bound + 1; bound > 0 && depth <= deepest; ++depth) {
                         const auto w = plan::launch_window_of(shapes, depth, batch);
                         if (!w || !narrowest(*w, depth, batch)) { return -1; }
                     }
@@ -1913,45 +1937,59 @@ int main() {
             {{.lanes = 2, .draft_tokens = 0}},
             {{.lanes = 2, .draft_tokens = 5}, {.lanes = 4, .draft_tokens = 2}}};
         const std::vector<std::vector<std::uint32_t>> menus = {{7}, {2, 5, 7, 11}, {3, 7}, {1, 4}};
-        int walked                                          = 0;
-        bool held                                           = true;
+        // Side drafts: none; at one row only; falling with the rows, at depths of a menu and of a
+        // bound; the same at every batch.
+        using Sides                     = std::vector<ninferno::SideDrafts>;
+        const std::vector<Sides> beside = {{},
+                                           {{.draft_tokens = 7, .rows = 1, .columns = 8}},
+                                           {{.draft_tokens = 5, .rows = 1, .columns = 10},
+                                            {.draft_tokens = 5, .rows = 2, .columns = 2},
+                                            {.draft_tokens = 5, .rows = 3, .columns = 2},
+                                            {.draft_tokens = 3, .rows = 2, .columns = 4},
+                                            {.draft_tokens = 3, .rows = 4, .columns = 1}},
+                                           {{.draft_tokens = 4, .rows = 1, .columns = 3},
+                                            {.draft_tokens = 4, .rows = 2, .columns = 3}}};
+        int walked                      = 0;
+        bool held                       = true;
         for (const auto& menu : menus) {
             for (const Load& load : loads) {
-                for (std::uint32_t concurrency = 1; concurrency <= 8; ++concurrency) {
-                    ninferno::SpeculativeOptions speculative;
-                    speculative.request_draft_tokens.assign(menu.begin(), menu.end() - 1);
-                    speculative.backend      = SpeculativeBackend::Mtp;
-                    speculative.draft_tokens = menu.back();
-                    speculative.load         = load;
-                    if (!plan::speculation_load_valid(speculative)) { continue; }
-                    const int launches = launches_hold(speculative, concurrency);
-                    held               = held && launches >= 0;
-                    walked += launches > 0 ? 1 : 0;
+                for (const Sides& sides : beside) {
+                    for (std::uint32_t concurrency = 1; concurrency <= 8; ++concurrency) {
+                        ninferno::SpeculativeOptions speculative;
+                        speculative.request_draft_tokens.assign(menu.begin(), menu.end() - 1);
+                        speculative.backend      = SpeculativeBackend::Mtp;
+                        speculative.draft_tokens = menu.back();
+                        speculative.load         = load;
+                        speculative.side_drafts  = sides;
+                        if (!plan::speculation_load_valid(speculative)) { continue; }
+                        const int launches = launches_hold(speculative, concurrency);
+                        held               = held && launches >= 0;
+                        walked += launches > 0 ? 1 : 0;
+                    }
                 }
             }
         }
-        failures += check(held && walked > 100,
-                          "a launch's window does not run its batch (" + std::to_string(walked) +
-                              " layouts walked)");
+        failures += check(held && walked > 400, "a launch's window does not run its batch (" +
+                                                    std::to_string(walked) + " layouts walked)");
         // One request: every depth from one row, every window runs batch 1 only.
         ninferno::SpeculativeOptions single;
         single.backend              = SpeculativeBackend::DFlash;
         single.draft_tokens         = 7;
         single.request_draft_tokens = {3};
         single.load                 = {{.lanes = 2, .draft_tokens = 3}};
-        failures += check(launches_hold(single, 1) == 7 &&
-                              plan::launch_window_shapes(single, 1).size() == 2 &&
-                              plan::launch_window_batches({3, 7}, {1, 1}, single.load, 1, 1) ==
-                                  std::vector<std::uint32_t>{batches({1}), batches({1})},
-                          "C=1: both windows run one row, every depth finds one");
+        failures += check(
+            launches_hold(single, 1) == 7 && plan::launch_window_shapes(single, 1).size() == 2 &&
+                plan::launch_window_batches(chains({{3, 1}, {7, 1}}), single.load, 1, 1) ==
+                    std::vector<std::uint32_t>{batches({1}), batches({1})},
+            "C=1: both windows run one row, every depth finds one");
         // Plain decode: no windows, no masks, no launch.
         const ninferno::SpeculativeOptions none;
-        failures += check(plan::launch_window_shapes(none, 4).empty() &&
-                              plan::launch_window_batches({}, {}, {}, 4, 4).empty() &&
-                              !plan::launch_window_of(std::vector<plan::LaunchWindowShape>{},
-                                                      1, 1) &&
-                              launches_hold(none, 4) == 0,
-                          "an empty window list plans and finds nothing");
+        failures +=
+            check(plan::launch_window_shapes(none, 4).empty() &&
+                      plan::launch_window_batches({}, {}, 4, 4).empty() &&
+                      !plan::launch_window_of(std::vector<plan::LaunchWindowShape>{}, 1, 1) &&
+                      launches_hold(none, 4) == 0,
+                  "an empty window list plans and finds nothing");
 
         // Stopped rows ride at the width of the window the launch takes: menu 3,7 with 4:5 at C=8
         // (depth 5 captured from four rows). A drafting row at depth 5 in a launch of three rows
@@ -1990,14 +2028,104 @@ int main() {
                               plan::launch_window_of(copy_shapes, 3, 1) == 1U &&
                               plan::launch_window_of(copy_shapes, 15, 1) == 2U,
                           "the copy window comes last, from one row");
-        failures +=
-            check(plan::launch_window_batches({2, 3, 15}, {2, 1, 1}, copies.load, 4, 4).back() ==
-                      batches({1}),
-                  "a load bound below the copy window keeps it to the rows it allows");
+        failures += check(plan::launch_window_batches(copy_shapes, copies.load, 4, 4).back() ==
+                              batches({1}),
+                          "a load bound below the copy window keeps it to the rows it allows");
         ninferno::SpeculativeOptions dflash_copies = copies;
         dflash_copies.backend                    = SpeculativeBackend::DFlash;
         failures += check(plan::launch_window_shapes(dflash_copies, 4).back().drafts == 3,
                           "a DFlash engine has no copy window");
+
+        // Side drafts (SpeculativeOptions::side_drafts): MTP 5 at C=4 with ten of them for one
+        // row, two for two and three, and copy rounds. Depth 5 has a window for each number of
+        // them, fewest first; a launch takes its batch's. The copy window follows, chains only.
+        ninferno::SpeculativeOptions beside_chains;
+        beside_chains.backend            = SpeculativeBackend::Mtp;
+        beside_chains.draft_tokens       = 5;
+        beside_chains.ngram_draft_tokens = 15;
+        beside_chains.side_drafts        = {{.draft_tokens = 5, .rows = 1, .columns = 10},
+                                            {.draft_tokens = 5, .rows = 2, .columns = 2},
+                                            {.draft_tokens = 5, .rows = 3, .columns = 2}};
+        const auto side_shapes           = plan::launch_window_shapes(beside_chains, 4);
+        const auto shaped = [&](std::size_t w, std::uint32_t drafts, std::uint32_t sides,
+                                std::uint32_t first, std::uint32_t rows) {
+            return side_shapes[w].drafts == drafts && side_shapes[w].sides == sides &&
+                   side_shapes[w].min_batch == first && side_shapes[w].rows == rows;
+        };
+        failures += check(side_shapes.size() == 4 && shaped(0, 5, 0, 4, batches({4})) &&
+                              shaped(1, 7, 2, 2, batches({2, 3})) &&
+                              shaped(2, 15, 10, 1, batches({1})) && side_shapes[3].drafts == 15 &&
+                              side_shapes[3].sides == 0 && side_shapes[3].min_batch == 1,
+                          "a depth has a window for each number of side drafts");
+        failures += check(plan::launch_window_of(side_shapes, 5, 1) == 2U &&
+                              plan::launch_window_of(side_shapes, 4, 1) == 2U &&
+                              plan::launch_window_of(side_shapes, 5, 3) == 1U &&
+                              plan::launch_window_of(side_shapes, 1, 4) == 0U &&
+                              plan::launch_window_of(side_shapes, 6, 1) == 3U,
+                          "a launch takes its batch's window, a longer chain the copy window");
+        failures += check(plan::launch_window_batches(side_shapes, {}, 4, 4, true) ==
+                              std::vector<std::uint32_t>{batches({4}), batches({2, 3}),
+                                                         batches({1}), batches({1, 2, 3, 4})},
+                          "each window runs its own batches, the copy window every batch");
+        // A count asked for goes to every depth and batch, as much of it as fits; a DFlash engine
+        // has none, nor has a depth of 15.
+        ninferno::SpeculativeOptions counted = beside_chains;
+        counted.side_draft_tokens            = 12;
+        counted.load                         = {{.lanes = 3, .draft_tokens = 2}};
+        const auto counted_shapes            = plan::launch_window_shapes(counted, 4);
+        failures +=
+            check(counted_shapes.size() == 3 && counted_shapes[0].drafts == 14 &&
+                      counted_shapes[0].sides == 12 && counted_shapes[0].min_batch == 3 &&
+                      counted_shapes[1].drafts == 15 && counted_shapes[1].sides == 10 &&
+                      counted_shapes[2].sides == 0 && plan::side_draft_columns(counted, 15, 1) == 0,
+                  "a count of side drafts holds at every depth and batch");
+        counted.side_draft_tokens = 0;
+        failures += check(plan::launch_window_shapes(counted, 4)[1].drafts == 5,
+                          "--side-drafts off beats what the products chose");
+        ninferno::SpeculativeOptions masked = beside_chains;
+        masked.backend                      = SpeculativeBackend::DFlash;
+        failures += check(plan::launch_window_shapes(masked, 4).size() == 1 &&
+                              plan::launch_window_shapes(masked, 4)[0].drafts == 5,
+                          "side drafts are MTP's");
+
+        // Which tokens they are: the likeliest to be needed, a place's chance being that the chain
+        // holds up to it (each draft before it with the cube of its probability).
+        {
+            using plan::choose_side_drafts;
+            using plan::DraftStepChoices;
+            using plan::SideDraft;
+            const std::vector<DraftStepChoices> steps{
+                {{10, 11, 12, 13, 14, 15, 16, 17}, {0.5F, 0.25F, 0.125F, 0.0625F, 0, 0, 0, 0}},
+                {{20, 21, 22, 23, 24, 25, 26, 27}, {0.5F, 0.5F, 0, 0, 0, 0, 0, 0}},
+                {{30, 31, 32, 33, 34, 35, 36, 37}, {0.25F, 0.25F, 0.25F, 0.125F, 0.125F, 0, 0, 0}}};
+            // 11: 1/4; 12: 1/8; 13 and 21 (1/8 x 1/2): 1/16, the earlier place first; 31, 32:
+            // 1/64 x 1/4; 33, 34: 1/64 x 1/8; the rest are impossible.
+            const std::vector<SideDraft> expected{{11, 0}, {12, 0}, {13, 0}, {21, 1},
+                                                  {31, 2}, {32, 2}, {33, 2}, {34, 2}};
+            std::array<SideDraft, 15> out{};
+            const std::size_t all = choose_side_drafts(steps, out);
+            failures += check(all == expected.size() &&
+                                  std::equal(expected.begin(), expected.end(), out.begin()),
+                              "side drafts come in the order of their chance to be needed");
+            std::array<SideDraft, 2> two{};
+            failures += check(choose_side_drafts(steps, two) == 2 && two[0] == expected[0] &&
+                                  two[1] == expected[1] &&
+                                  choose_side_drafts(steps, std::span<SideDraft>{}) == 0 &&
+                                  choose_side_drafts({}, out) == 0,
+                              "as many side drafts as there is room and choice for");
+            // Room: the launch's free columns, within the places of the row's KV cache.
+            using plan::side_draft_room;
+            failures += check(
+                side_draft_room(15, 5, 100, 4096) == 10 && side_draft_room(5, 5, 100, 4096) == 0 &&
+                    side_draft_room(15, 5, 240, 256) == 10 &&
+                    side_draft_room(15, 5, 249, 256) == 1 &&
+                    side_draft_room(15, 5, 250, 256) == 0 && side_draft_room(15, 5, 254, 256) == 0,
+                "side drafts keep within the pages the request may map");
+            std::vector<DraftStepChoices> unknown = steps;
+            unknown[0].probabilities.fill(std::numeric_limits<float>::quiet_NaN());
+            failures += check(choose_side_drafts(unknown, out) == 0,
+                              "a step without probabilities gives no side drafts");
+        }
 
         // The copy proposal: the continuation of the most recent occurrence of the longest
         // recurring suffix, at most `limit` tokens; nothing below the minimum match.

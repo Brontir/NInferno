@@ -297,6 +297,10 @@ OperationalRecord render_request_done(const RequestLogContext& context,
             << " rounds, " << product::format_pretty_count(metrics.speculative_copy_accepted)
             << " accepted";
     }
+    if (metrics.speculative_side_drafted != 0) {
+        out << " | mended " << product::format_pretty_count(metrics.speculative_mended_rounds)
+            << " rounds";
+    }
     if (metrics.speculative_load_plain) {
         out << " | load plain " << product::format_pretty_count(metrics.speculative_plain_steps);
     }

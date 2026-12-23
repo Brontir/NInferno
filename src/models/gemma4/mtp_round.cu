@@ -3,6 +3,7 @@
 #include "models/gemma4/workspace.h"
 
 #include "ninferno/ops/argmax.h"
+#include "ninferno/ops/draft_choices.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/linear_swiglu.h"
@@ -49,7 +50,7 @@ DrafterPass::DrafterPass(const Drafter& drafter, const Model& target, DeviceCont
 }
 
 std::size_t DrafterPass::workspace_bytes(const Drafter& drafter, std::int32_t max_context,
-                                         std::int32_t batch) {
+                                         std::int32_t batch, bool choices) {
     const auto& dw = drafter.weights();
     // Every projection the pass runs, as the plan without the weights lists them too
     // (models/gemma4/workspace.h): one function sizes both.
@@ -68,7 +69,7 @@ std::size_t DrafterPass::workspace_bytes(const Drafter& drafter, std::int32_t ma
     const Projection& head = dw.head;
     return drafter_pass_bytes(drafter.config(), projections,
                               {head.weight.qtype, head.weight.n, head.weight.k, head.policy},
-                              max_context, batch);
+                              max_context, batch, choices);
 }
 
 MtpRound::MtpRound(const Drafter& drafter, const Target& target, DeviceContext& device,
@@ -108,7 +109,7 @@ void MtpRound::draft(const std::int32_t* position, const std::int32_t* token,
         Tensor next(static_cast<std::int32_t*>(draft_ids_.p) + i + 1, DType::I32, {1});
         pass_.step(work_, token, i == 0 ? carried : drafted, qpos, kpos,
                    target_.kv(pass_.sliding_source()), target_.kv(pass_.full_source()), envelope,
-                   next, drafted, i);
+                   next, drafted, nullptr, i);
     }
 }
 
@@ -116,7 +117,8 @@ void MtpRound::draft(const std::int32_t* position, const std::int32_t* token,
 void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& hidden_in,
                        const Tensor& qpos, const Tensor& kpos, const ops::Gemma4KvLayer& sliding,
                        const ops::Gemma4KvLayer& full, ops::Gemma4AttentionEnvelope envelope,
-                       Tensor& next, Tensor& carry_out, std::int32_t dump_step) const {
+                       Tensor& next, Tensor& carry_out, DraftChoices* choices,
+                       std::int32_t dump_step) const {
     const cudaStream_t s     = device_.stream;
     const auto& dc           = drafter_.config();
     const auto& dw           = drafter_.weights();
@@ -209,10 +211,15 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
         debug_dump(input.data, input.bytes(), (step + ".input").c_str());
         debug_dump(logits.data, logits.bytes(), (step + ".logits").c_str());
     }
-    ops::argmax(logits, next, dw.head.weight.n, s);
-    if (dw.head_token_ids.data != nullptr) {
-        ops::proposal_remap_token_ids(
-            next, static_cast<const std::int32_t*>(dw.head_token_ids.data), dw.head.weight.n, s);
+    const auto* head_token_ids = static_cast<const std::int32_t*>(dw.head_token_ids.data);
+    if (choices != nullptr) {
+        ops::draft_choices(logits, head_token_ids, next, choices->tokens, choices->probabilities,
+                           choices->arrived, work_, s);
+    } else {
+        ops::argmax(logits, next, dw.head.weight.n, s);
+        if (head_token_ids != nullptr) {
+            ops::proposal_remap_token_ids(next, head_token_ids, dw.head.weight.n, s);
+        }
     }
     project(hn, dw.post_projection, carry_out, work_, s);
 }

@@ -59,6 +59,9 @@ struct KvBindings {
     // The call is one image's soft tokens (batch 1): the sliding layers attend them to one another
     // (Gemma4AttentionMask::Block, use_bidirectional_attention "vision"); full layers stay causal.
     bool image_block = false;
+    // I32 [T], or null: where each column stands in its text, for a verify whose side drafts stand
+    // beside the chain (ops::gemma4_attention's places); `pos` says where its keys and values go.
+    const Tensor* places = nullptr;
 };
 
 // The forward pass over caches it does not own: the Program's paged pools and state-image rings,

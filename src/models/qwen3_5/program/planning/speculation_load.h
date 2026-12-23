@@ -3,12 +3,15 @@
 // The Engine's load bounds (SpeculativeOptions::load) as the planner and the decode step read
 // them. Header-only and free of device types, so CPU tests check them directly.
 
+#include "models/qwen3_5/program/planning/side_drafts.h"
 #include "ninferno/types.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -85,18 +88,55 @@ namespace ninferno::models::qwen3_5::detail {
     return max_concurrency;
 }
 
+// The side drafts of a row in a launch of `rows` rows whose chains are `draft_tokens` deep
+// (SpeculativeOptions::side_draft_tokens): as many as asked and fit beside its chain, or what the
+// first entry of side_drafts for them says.
+[[nodiscard]] inline std::uint32_t side_draft_columns(const SpeculativeOptions& options,
+                                                      std::uint32_t draft_tokens,
+                                                      std::uint32_t rows) noexcept {
+    constexpr auto most = static_cast<std::uint32_t>(kMaximumRowDrafts);
+    if (options.backend != SpeculativeBackend::Mtp || draft_tokens >= most) { return 0; }
+    std::uint32_t asked = options.side_draft_tokens;
+    if (asked == SpeculativeOptions::kSideDraftsAuto) {
+        asked = 0;
+        for (const SideDrafts& entry : options.side_drafts) {
+            if (entry.draft_tokens == draft_tokens && entry.rows == rows) {
+                asked = entry.columns;
+                break;
+            }
+        }
+    }
+    return std::min(asked, most - draft_tokens);
+}
+
+// Whether `mask` (launch_window_batches, LaunchWindowShape::rows) holds a batch of `batch` rows.
+[[nodiscard]] inline bool window_runs_batch(std::uint32_t mask, std::uint32_t batch) noexcept {
+    return batch >= 1 && batch <= 32 && ((mask >> (batch - 1U)) & 1U) != 0;
+}
+
 // A launch window's shape as the planner lays it out (ProgramImpl's LaunchWindow has the same
-// members): its draft depth and the smallest speculative batch its graphs cover.
+// members): the drafts a row of its launches verifies, those beside the row's chain among them, and
+// the speculative batches its graphs may cover: from min_batch rows on, those of `rows`.
 struct LaunchWindowShape {
-    std::uint32_t drafts    = 0;
+    std::uint32_t drafts    = 0; // its launches verify drafts + 1 columns a row
     std::uint32_t min_batch = 1;
+    std::uint32_t sides     = 0; // of the drafts, side drafts (side_draft_columns)
+    // The batches its side drafts are for, bit (batch - 1); every batch in a depth without any.
+    std::uint32_t rows = std::numeric_limits<std::uint32_t>::max();
 };
 
-// The launch windows an engine captures for `speculative` at `max_concurrency`, ascending: every
-// menu depth (draft_tokens and request_draft_tokens) from one row, and every depth only a load
-// bound asks from the fewest lanes of the bounds that ask it (a smaller speculative batch takes
-// the next wider window; a bound of more lanes than the engine admits never applies), then the
-// copy window. None for plain decode.
+// The deepest chain of drafts a launch in `window` verifies.
+template <class Window>
+[[nodiscard]] std::uint32_t window_chain(const Window& window) noexcept {
+    return window.drafts - window.sides;
+}
+
+// The launch windows an engine captures for `speculative` at `max_concurrency`, ascending by chain:
+// every menu depth (draft_tokens and request_draft_tokens) from one row, and every depth only a
+// load bound asks from the fewest lanes of the bounds that ask it (a smaller speculative batch
+// takes the next wider window; a bound of more lanes than the engine admits never applies), then
+// the copy window. A depth whose batches differ in their side drafts has a window for each number
+// of them, ascending. None for plain decode.
 [[nodiscard]] inline std::vector<LaunchWindowShape>
 launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_concurrency) {
     std::vector<LaunchWindowShape> out;
@@ -121,7 +161,22 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
                 }
             }
         }
-        out.push_back({.drafts = depth, .min_batch = first});
+        const std::uint32_t last = speculative_batch_limit(speculative.load, max_concurrency);
+        std::map<std::uint32_t, std::uint32_t> batches; // by side drafts
+        for (std::uint32_t batch = first; batch <= std::min(last, 32U); ++batch) {
+            batches[side_draft_columns(speculative, depth, batch)] |= 1U << (batch - 1U);
+        }
+        if (batches.size() <= 1) {
+            const std::uint32_t sides = batches.empty() ? 0U : batches.begin()->first;
+            out.push_back({.drafts = depth + sides, .min_batch = first, .sides = sides});
+            continue;
+        }
+        for (const auto& [sides, rows] : batches) {
+            out.push_back({.drafts    = depth + sides,
+                           .min_batch = static_cast<std::uint32_t>(std::countr_zero(rows)) + 1U,
+                           .sides     = sides,
+                           .rows      = rows});
+        }
     }
     // The copy window (SpeculativeOptions::ngram_draft_tokens): a round that verifies a request's
     // copy proposal, deeper than every depth, from one row on. The widest window.
@@ -133,17 +188,21 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
     return out;
 }
 
-// The window a speculative launch of `batch` rows takes when its deepest row verifies `drafts`:
-// the narrowest of `windows` (ascending by drafts, with drafts and min_batch members) that covers
-// `drafts` and whose graphs cover `batch` rows (a depth only a load bound asks is captured from
-// the bound's lanes on). None when no window does. ProgramImpl::launch_window_for, the masks of
-// launch_window_batches and the riding budget (stopped_rows_ride) all take this one.
+// The window a speculative launch of `batch` rows takes when its deepest row's chain is `drafts`:
+// the first of `windows` (ascending by chain, with LaunchWindowShape's members) whose chain covers
+// it and whose graphs cover `batch` rows (a depth only a load bound asks is captured from the
+// bound's lanes on; one with side drafts for the batches that have so many). None when no window
+// does. ProgramImpl::launch_window_for, the masks of launch_window_batches and the riding budget
+// (stopped_rows_ride) all take this one.
 template <class Window>
 [[nodiscard]] std::optional<std::size_t>
 launch_window_of(const std::vector<Window>& windows, std::uint32_t drafts,
                  std::uint32_t batch) noexcept {
     for (std::size_t i = 0; i < windows.size(); ++i) {
-        if (windows[i].drafts >= drafts && windows[i].min_batch <= batch) { return i; }
+        if (window_chain(windows[i]) >= drafts && windows[i].min_batch <= batch &&
+            window_runs_batch(windows[i].rows, batch)) {
+            return i;
+        }
     }
     return std::nullopt;
 }
@@ -158,42 +217,32 @@ template <class Window>
 }
 
 // The speculative batches each launch window runs under `load`, as bit (batch - 1) of the window's
-// mask: `windows` ascending (the last the engine's window), each captured from `min_batch` rows
-// on. A launch of `batch` rows in a step of `rows` >= batch rows (the rest decode plainly) verifies
+// mask: `windows` as launch_window_shapes lays them out (the last chain the engine's deepest). A
+// launch of `batch` rows in a step of `rows` >= batch rows (the rest decode plainly) verifies
 // at most the step's bound per row (speculation_load_bound; 0 launches nothing), and takes the
 // window launch_window_of picks for its deepest row. Batches up to `batch_limit` (at most 32).
 // `copy_window`: the last window is the copy window (SpeculativeOptions::ngram_draft_tokens),
 // which runs every batch: a copy round is not bounded by the load (copy_launch_runs decides it).
 [[nodiscard]] inline std::vector<std::uint32_t>
-launch_window_batches(const std::vector<std::uint32_t>& windows,
-                      const std::vector<std::uint32_t>& min_batch,
+launch_window_batches(const std::vector<LaunchWindowShape>& windows,
                       const std::vector<SpeculationLoad>& load, std::uint32_t max_concurrency,
                       std::uint32_t batch_limit, bool copy_window = false) {
     std::vector<std::uint32_t> out(windows.size(), 0U);
-    if (windows.empty() || min_batch.size() != windows.size()) { return out; }
-    std::vector<LaunchWindowShape> shapes;
-    for (std::size_t w = 0; w < windows.size(); ++w) {
-        shapes.push_back({.drafts = windows[w], .min_batch = min_batch[w]});
-    }
+    if (windows.empty()) { return out; }
     for (std::uint32_t batch = 1; batch <= std::min(batch_limit, 32U); ++batch) {
         std::uint32_t deepest = 0;
         for (std::uint32_t rows = batch; rows <= max_concurrency; ++rows) {
-            deepest =
-                std::max(deepest, std::min(speculation_load_bound(load, rows), windows.back()));
+            deepest = std::max(deepest, std::min(speculation_load_bound(load, rows),
+                                                 window_chain(windows.back())));
         }
         for (std::uint32_t depth = 1; depth <= deepest; ++depth) {
-            if (const auto w = launch_window_of(shapes, depth, batch)) {
+            if (const auto w = launch_window_of(windows, depth, batch)) {
                 out[*w] |= 1U << (batch - 1U);
             }
         }
-        if (copy_window && min_batch.back() <= batch) { out.back() |= 1U << (batch - 1U); }
+        if (copy_window && windows.back().min_batch <= batch) { out.back() |= 1U << (batch - 1U); }
     }
     return out;
-}
-
-// Whether `mask` (launch_window_batches) holds a batch of `batch` rows.
-[[nodiscard]] inline bool window_runs_batch(std::uint32_t mask, std::uint32_t batch) noexcept {
-    return batch >= 1 && batch <= 32 && ((mask >> (batch - 1U)) & 1U) != 0;
 }
 
 } // namespace ninferno::models::qwen3_5::detail

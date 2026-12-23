@@ -211,6 +211,11 @@ void print_generation_summary(const ninferno::GenerationResult& result,
                          std::to_string(speculative.copy_rounds) + " (" +
                              std::to_string(speculative.copy_accepted_tokens) + " accepted)");
         }
+        if (speculative.side_drafted_tokens != 0) {
+            print_metric(backend + " mended rounds",
+                         std::to_string(speculative.mended_rounds) + " (" +
+                             std::to_string(speculative.side_drafted_tokens) + " side drafts)");
+        }
         if (speculative.step_downs != 0) {
             print_metric(backend + " watchdog steps",
                          std::to_string(speculative.step_downs) + " down to depth " +

@@ -43,6 +43,7 @@ std::string usage_text(const char* argv0) {
            "       [--spec auto|none|mtp|dflash|dflash2 "
            "--draft-tokens N]\n"
            "       [--ngram-draft-tokens N [--ngram-min-match M]]  copy rounds beside MTP\n"
+           "       [--side-drafts auto|off|N]  the drafter's next choices beside an MTP chain\n"
            "       [--lm-head-draft] [--acceptance-floor TOKENS_PER_ROUND]\n"
            "       [--spec-profile TUNE.json]  a maintainer's own tune, read only when named\n"
            "       [--temperature F] [--top-p F] [--top-k N] [--min-p F]\n"
@@ -155,6 +156,8 @@ Options parse_options(int argc, char** argv) {
                 parse_u32(value(arg), "ngram-draft-tokens", /*allow_zero=*/true);
         } else if (arg == "--ngram-min-match") {
             options.speculative.ngram_min_match = parse_u32(value(arg), "ngram-min-match");
+        } else if (arg == "--side-drafts") {
+            options.speculative.side_draft_tokens = product::parse_side_drafts(value(arg));
         } else if (arg == "--lm-head-draft") {
             options.speculative.proposal_head = ProposalHead::Optimized;
         } else if (arg == "--raw-output") {

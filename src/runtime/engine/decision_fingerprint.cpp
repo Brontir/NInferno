@@ -431,6 +431,13 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.request_draft_tokens"] = joined(depths);
     out["speculative.ngram_draft_tokens"]   = number(s.ngram_draft_tokens);
     out["speculative.ngram_min_match"]      = number(s.ngram_min_match);
+    std::vector<std::string> sides;
+    for (const SideDrafts& entry : s.side_drafts) {
+        sides.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
+                        number(entry.columns));
+    }
+    out["speculative.side_draft_tokens"]       = number(s.side_draft_tokens);
+    out["speculative.side_drafts"]             = joined(sides);
     out["speculative.proposal_head"]        = std::string(head_name(s.proposal_head));
     out["speculative.draft_width"]          = std::string(width_name(s.draft_width));
     out["speculative.drafter_source_identity"] = std::string(drafter_source_identity);

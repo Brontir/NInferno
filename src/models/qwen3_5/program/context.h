@@ -104,8 +104,11 @@ struct MtpBatchContext {
     qwen3_5::MtpDecodeEgress& host_egress;
     Tensor& continuation_hidden_store;
     // The depth the drafter proposes for the next round; 0: the round's draft window (a copy
-    // window verifies more drafts than the drafter proposes).
+    // window and one with side drafts verify more drafts than the drafter proposes).
     std::uint32_t draft_depth = 0;
+    // The engine's rounds verify side drafts (SpeculativeOptions::side_draft_tokens): the round
+    // accepts them, and its drafter reports each step's best tokens.
+    bool side_drafts = false;
 };
 
 struct DFlashBatchContext {

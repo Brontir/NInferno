@@ -64,7 +64,7 @@ std::string serve_usage_text(const char* argv0) {
            "auto|device|host|disk [--host-table-cache PERCENT]] "
            "[--expert-offload off|auto|MIB [--expert-cpu on|off]] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
-           "[--ngram-draft-tokens N [--ngram-min-match M]] "
+           "[--ngram-draft-tokens N [--ngram-min-match M]] [--side-drafts auto|off|N] "
            "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
            "[--spec auto [--spec-select fixed|thinking]] [--spec-load LANES:DEPTH,...|none] "
            "[--spec-profile TUNE.json] "
@@ -585,6 +585,9 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             if (options.speculative.ngram_min_match == 0) {
                 throw std::invalid_argument("--ngram-min-match must be at least 1");
             }
+        } else if (arg == "--side-drafts") {
+            options.speculative.side_draft_tokens =
+                product::parse_side_drafts(require_value("--side-drafts"));
         } else if (arg == "--drafter") {
             // A converted drafter file runs under an explicit --spec; anything else names a
             // drafter to check, fetch and attach (ServeOptions::named_drafter).

@@ -242,6 +242,16 @@ struct SpeculationLoad {
     DFlashDraftWidth draft_width = DFlashDraftWidth::Default;
 };
 
+// How many side drafts a row of an MTP launch gets (SpeculativeOptions::side_drafts): `columns`
+// past its chain in a launch of `rows` rows whose chains are `draft_tokens` deep.
+struct SideDrafts {
+    std::uint32_t draft_tokens = 0;
+    std::uint32_t rows         = 0;
+    std::uint32_t columns      = 0;
+
+    friend bool operator==(const SideDrafts&, const SideDrafts&) = default;
+};
+
 struct SpeculativeOptions {
     SpeculativeBackend backend = SpeculativeBackend::None;
     // The default K of a request: MTP 1..5; DFlash and DFlash2 1..15 (query width K+1).
@@ -265,6 +275,19 @@ struct SpeculativeOptions {
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match    = 12;
+    // Side drafts (MTP, on a family whose verify runs them: Gemma 4): columns of a verify past a
+    // row's chain that hold the drafter's next best tokens for places of that chain. Where the
+    // chain breaks at such a place and the target's token is the side draft, the round goes on from
+    // it and yields one more token. Verified as every draft is, so greedy output is unchanged.
+    // side_draft_tokens columns a row, as many of them as fit beside its chain in 15 drafts; 0:
+    // none. kSideDraftsAuto: what `side_drafts` says of the launch's depth and rows (the products
+    // fill it from the round's price; nothing said: none), and none where the family runs none or
+    // under --activations exact. In an engine with side drafts any column a row's chain leaves
+    // free in a launch holds one. A row with a token mask or a depth of its own
+    // (ExecutionOptions::speculation) has none, nor has a copy round.
+    static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
+    std::uint32_t side_draft_tokens                = kSideDraftsAuto;
+    std::vector<SideDrafts> side_drafts;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the
@@ -1502,6 +1525,11 @@ struct SpeculativeStats {
     // the drafts they accepted; both are also counted in rounds and accepted_tokens.
     std::uint64_t copy_rounds          = 0;
     std::uint64_t copy_accepted_tokens = 0;
+    // Side drafts this request verified (SpeculativeOptions::side_draft_tokens), beside the chains
+    // drafted_tokens counts, and the rounds that went on from one: its token is the last of the
+    // round's accepted_tokens.
+    std::uint64_t side_drafted_tokens = 0;
+    std::uint64_t mended_rounds       = 0;
     // Rounds this request verified in a launch run without its CUDA graph: a DFlash window the
     // load bounds leave out at the launch's batch, which a row still appending the features of a
     // wider round from before its step grew needs (SpeculativeOptions::load).

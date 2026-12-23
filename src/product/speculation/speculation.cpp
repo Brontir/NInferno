@@ -440,9 +440,10 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
-    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds ride MTP
+    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds and side drafts ride MTP
         picked.ngram_draft_tokens = given.ngram_draft_tokens;
         picked.ngram_min_match    = given.ngram_min_match;
+        picked.side_draft_tokens  = given.side_draft_tokens;
     }
     return picked;
 }

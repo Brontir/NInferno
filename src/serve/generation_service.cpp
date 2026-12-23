@@ -1607,6 +1607,8 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.metrics.speculative_capped_rounds         = result.speculative.capped_rounds;
     outcome.metrics.speculative_copy_rounds           = result.speculative.copy_rounds;
     outcome.metrics.speculative_copy_accepted         = result.speculative.copy_accepted_tokens;
+    outcome.metrics.speculative_side_drafted          = result.speculative.side_drafted_tokens;
+    outcome.metrics.speculative_mended_rounds         = result.speculative.mended_rounds;
     outcome.metrics.speculative_trips_held            = result.speculative.shared_trip_deferrals;
     outcome.metrics.speculative_load_plain            = result.speculative.load_plain;
     outcome.metrics.speculative_context_plain         = result.speculative.context_plain;
