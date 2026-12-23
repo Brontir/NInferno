@@ -464,8 +464,6 @@ inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;
 // regardless). Never under the invariant route profile (--activations exact).
 [[nodiscard]] LinearPolicy prefill_a8_policy(QType qtype, LinearPolicy policy);
 [[nodiscard]] bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens);
-[[nodiscard]] bool q8_prefill_a8_fused(const Weight& weight, LinearPolicy policy,
-                                       std::int32_t tokens);
 
 // Throws std::invalid_argument naming `op` when the weight is a ggml_frag_v1 routed-expert bank
 // (core/ggml_frag.h): only the grouped MoE kernel reads that layout, never a projection path

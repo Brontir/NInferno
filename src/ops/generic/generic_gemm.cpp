@@ -459,10 +459,6 @@ bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t token
     return tier;
 }
 
-bool q8_prefill_a8_fused(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    return q8_prefill_a8(weight, policy, tokens);
-}
-
 LinearPolicy fixed_parent_prefill_a8_policy(QType qtype) {
     return prefill_a8_policy(qtype, LinearPolicy::A16Only);
 }
