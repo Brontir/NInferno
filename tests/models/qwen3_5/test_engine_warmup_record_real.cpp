@@ -12,6 +12,7 @@
 
 #include "support/posix.h"
 #include "support/temp_dir.h"
+#include "support/engine_options.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -35,7 +36,7 @@ constexpr std::uint64_t kAllowance = 64 * kMiB;
 constexpr std::uint64_t kRecorded  = 512 * kMiB;
 
 ninferno::EngineOptions options_for(const std::string& artifact) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path   = artifact;
     options.max_context     = 4096;
     options.max_concurrency = 2;

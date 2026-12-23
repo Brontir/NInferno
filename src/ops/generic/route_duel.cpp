@@ -1,0 +1,353 @@
+#include "ops/generic/route_duel.h"
+
+#include "core/cache_file.h"
+#include "core/device_class.h"
+#include "core/sha256.h"
+#include "core/sys.h"
+#include "ops/generic/generic_select_internal.h"
+#include "ops/generic/relative_score.h"
+#include "ops/generic/relative_selector.h"
+#include "ops/generic/route_table.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <mutex>
+#include <numeric>
+#include <stdexcept>
+#include <utility>
+
+namespace ninferno::ops::detail::generic {
+namespace {
+
+// The constants below were chosen on the races of the eight fitted boards, each ranked by a fit
+// that had not seen it, for the recorded rounds of four models (docs/maintainer/route-regret.md).
+
+// The shortlist: this many of the ranking's first routes, within this score of its first. A
+// board the fit is not carried to, where the walk serves without a duel, takes the longer one:
+// the ranking knows its kernels only from other boards.
+struct Shortlist {
+    std::size_t routes;
+    float span;
+};
+
+constexpr Shortlist kTrusted{6, 3.0F};
+constexpr Shortlist kUnseen{8, 6.0F};
+// Two turns time every route and drop those this far behind the best; two more settle the rest.
+constexpr double kDrop       = 0.05;
+constexpr std::size_t kOfAll = 2;
+constexpr std::size_t kTurns = 4;
+// What a winner has to gain on the route the call takes without a duel. Two timings of one
+// kernel differ by less; a smaller gain is not worth other bytes.
+constexpr double kLead = 0.01;
+// A row this far over the fastest of its kind was lengthened by other work on the board: on a
+// quiet RTX 4070 Ti SUPER none of 6,000 rows was. Of the rows of a start's duels, desktop frames
+// of 0.4 and 1.7 ms lengthened 5 to 13 % and another program's 24 ms bursts 15 %, and the winners
+// lost 0.2 % to the best routes at most; beside a program that never rested it was 26 %, and one
+// winner in ten was slower than the route it replaced.
+constexpr double kLengthened = 1.03;
+constexpr double kBusy       = 0.20;
+// The share of a call's time a duel saves: this much where the ranking's first two scores are
+// equal, and less by this rate over their gap; and this much a point of score the route it takes
+// without one lies behind the first.
+constexpr double kGain     = 0.037;
+constexpr double kGainRate = 0.8;
+constexpr double kLagGain  = 0.04;
+constexpr double kMostGain = 0.5;
+// And this much where the shape's own kernel holds the call: of the time of the Q8_G32 calls of two
+// models' rounds the best routes saved 0 to 3 % at one stream and 5 to 25 % at eight (RTX 3090,
+// 4090 and 5090).
+constexpr double kOwnGain = 0.05;
+// Calls whose duels would save less than this share of the rounds together keep their routes.
+constexpr double kWorth = 0.0025;
+
+constexpr std::string_view kSchema = "ninferno-route-duel/1";
+constexpr const char* kSection     = "duels";
+
+using Json = nlohmann::json;
+
+struct Store {
+    std::mutex mutex;
+    TuneMode mode = TuneMode::Off;
+    std::filesystem::path file;
+    std::map<int, std::string> boards;         // by device: what its results are kept under
+    std::map<std::string, DuelResult> results; // by board and call, as the file names them
+};
+
+Store& store() {
+    static Store s;
+    return s;
+}
+
+// "<board>|q4k|a8|swiglu|n17408|k5120|t", which a width ends; the store's lock is held.
+std::string call_name(const Store& s, const Problem& p) {
+    const auto board = s.boards.find(device_class().device);
+    return (board == s.boards.end() ? std::string("?") : board->second) + '|' +
+           qtype_name(p.qtype) + '|' + (p.policy == LinearPolicy::A16Only ? "a16" : "a8") + '|' +
+           epilogue_name(p.epilogue) + "|n" + std::to_string(p.n) + "|k" + std::to_string(p.k) +
+           "|t";
+}
+
+std::string entry_name(const Store& s, const DuelCall& c) {
+    return call_name(s, c.problem) + std::to_string(c.width) + (c.own ? "|own" : "");
+}
+
+// Everything a timing depends on but the call: the board, its driver, the build's kernels.
+std::string board_name(const DeviceClass& d, std::string_view driver) {
+    char pci[16];
+    std::snprintf(pci, sizeof(pci), "0x%04x", static_cast<unsigned>(d.pci_device_id));
+    return std::string(pci) + ':' + std::to_string(d.sms) + "sm|" + std::string(driver) + '|' +
+           std::string(relative_kernel_digest());
+}
+
+std::string winner_name(const DuelResult& r) {
+    return r.route ? route_name(*r.route) : std::string(kOwnKernel);
+}
+
+Json to_json(const DuelResult& r) {
+    Json times = Json::object();
+    for (const auto& [name, us] : r.times_us) times[name] = us;
+    return {{"route", winner_name(r)}, {"us", times}};
+}
+
+std::optional<DuelResult> from_json(const Json& entry) {
+    const auto name = entry.at("route").get<std::string>();
+    DuelResult r{parse_route(name), {}};
+    if (!r.route && name != kOwnKernel) return std::nullopt; // one this build does not have
+    for (const auto& [timed, us] : entry.at("us").items()) {
+        r.times_us.emplace_back(timed, us.get<double>());
+    }
+    return r;
+}
+
+double fastest(const std::vector<double>& rows) { return *std::ranges::min_element(rows); }
+
+} // namespace
+
+DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
+    DuelMenu menu;
+    // The ring tile takes its widths whole, before the ranking.
+    if (ring_verify_route(problem, weight, ask.tokens)) return menu;
+    auto ranked = relative_shortlist(ask, problem, weight);
+    if (ranked.empty()) return menu;
+    if (ranked.size() > 1) menu.gap = ranked[1].score - ranked[0].score;
+    const Route walk = evidence_route(ask, problem, weight);
+    const auto add   = [&](Route r) {
+        if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
+    };
+    add(relative_route(ask, problem, weight).value_or(walk));
+    const float first = ranked.front().score;
+    if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
+        taken != ranked.end())
+        menu.lag = taken->score - first;
+    const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
+    ranked.resize(std::min(ranked.size(), list.routes));
+    std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
+    for (const auto& c : ranked) add(c.route);
+    add(walk);
+    // The ranking has no inputs of the ring tile: under the widths it takes whole nothing but a
+    // duel can give it a call.
+    const Route ring{Family::RingMma,
+                     static_cast<std::uint8_t>(ring_call_schedule(problem, ask.tokens))};
+    if (route_admits(ring, weight, problem.policy) &&
+        candidate_speed_width(ring, problem, weight, ask.tokens))
+        add(ring);
+    std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
+    return menu;
+}
+
+double Duel::row_us(std::size_t route) const {
+    return fastest(rows_[route]) - fastest(rows_.back());
+}
+
+std::vector<std::size_t> Duel::close() const {
+    std::vector<std::size_t> in(rows_.size() - 1);
+    std::iota(in.begin(), in.end(), std::size_t{0});
+    if (turns() < kOfAll) return in;
+    std::erase_if(in, [&](std::size_t r) { return rows_[r].size() < turns(); });
+    double best = row_us(in.front());
+    for (const std::size_t r : in) best = std::min(best, row_us(r));
+    std::erase_if(in, [&](std::size_t r) { return r != 0 && row_us(r) > best * (1 + kDrop); });
+    return in;
+}
+
+std::vector<std::size_t> Duel::turn() const {
+    auto in = close();
+    if (turns() >= kTurns || in.size() < 2) in.clear();
+    // Every other turn runs the other way: a drift of the clocks falls on all alike.
+    if (turns() % 2 == 1) std::ranges::reverse(in);
+    return in;
+}
+
+void Duel::add(std::span<const std::size_t> routes, std::span<const double> us) {
+    rows_.back().push_back(us[0]);
+    for (std::size_t i = 0; i < routes.size(); ++i) rows_[routes[i]].push_back(us[i + 1]);
+}
+
+std::size_t Duel::winner() const {
+    if (turns() == 0) return 0; // one route is no duel
+    std::size_t best = 0;
+    for (const std::size_t r : close()) {
+        if (row_us(r) < row_us(best)) best = r;
+    }
+    return row_us(best) <= row_us(0) * (1 - kLead) ? best : 0;
+}
+
+int Duel::rows() const {
+    std::size_t n = 0;
+    for (const auto& r : rows_) n += r.size();
+    return static_cast<int>(n);
+}
+
+int Duel::lengthened() const {
+    if (turns() == 0) return 0;
+    // Every row holds the filler's work: a quiet row of the filler outlasts none of them.
+    double quickest = fastest(rows_.back());
+    for (const auto& r : rows_) quickest = std::min(quickest, fastest(r));
+    std::ptrdiff_t n = 0;
+    for (const auto& r : rows_) {
+        const double quiet = &r == &rows_.back() ? quickest : fastest(r);
+        n += std::ranges::count_if(r, [&](double us) { return us > kLengthened * quiet; });
+    }
+    return static_cast<int>(n);
+}
+
+bool Duel::sound() const {
+    for (std::size_t r = 0; r + 1 < rows_.size(); ++r) {
+        if (row_us(r) <= 0) return false;
+    }
+    return true;
+}
+
+bool board_busy(int rows, int lengthened) { return lengthened > kBusy * rows; }
+
+std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us) {
+    std::vector<std::size_t> order(bids.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    const auto saved = [&](std::size_t i) {
+        const double share =
+            bids[i].own ? kOwnGain
+                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        return bids[i].round_us * std::min(share, kMostGain);
+    };
+    const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };
+    std::ranges::stable_sort(order,
+                             [&](std::size_t a, std::size_t b) { return rate(a) > rate(b); });
+    double left = 0;
+    while (!order.empty() && left + saved(order.back()) < kWorth * rounds_us) {
+        left += saved(order.back());
+        order.pop_back();
+    }
+    return order;
+}
+
+void set_route_duel(TuneMode mode, const std::filesystem::path& directory,
+                    std::string_view driver) {
+    Store& s = store();
+    std::lock_guard lock(s.mutex);
+    s.mode = mode;
+    if (mode == TuneMode::Off) {
+        s.results.clear();
+        return;
+    }
+    const auto folder       = directory.empty() ? sys::cache_dir() : directory;
+    s.file                  = folder.empty() ? folder : folder / "route_duel.json";
+    const auto& device      = device_class();
+    const auto board        = board_name(device, driver);
+    s.boards[device.device] = board;
+    const auto ours = [&](const std::string& name) { return name.starts_with(board + '|'); };
+    if (mode == TuneMode::Retune) {
+        std::erase_if(s.results, [&](const auto& r) { return ours(r.first); });
+        return;
+    }
+    const auto document = read_cache_file(s.file, kSchema, kSection);
+    if (!document) return;
+    for (const auto& [name, entry] : (*document)[kSection].items()) {
+        if (!ours(name)) continue;
+        try {
+            if (auto result = from_json(entry)) s.results.try_emplace(name, std::move(*result));
+        } catch (const std::exception&) {} // no entry this build writes: the call is dueled again
+    }
+}
+
+std::optional<DuelResult> duel_result(const DuelCall& call) {
+    Store& s = store();
+    std::lock_guard lock(s.mutex);
+    if (s.mode == TuneMode::Off) return std::nullopt;
+    const auto it = s.results.find(entry_name(s, call));
+    return it == s.results.end() ? std::nullopt : std::optional(it->second);
+}
+
+void keep_duel_result(const DuelCall& call, DuelResult result) {
+    Store& s = store();
+    std::lock_guard lock(s.mutex);
+    if (s.mode == TuneMode::Off) return;
+    s.results.insert_or_assign(entry_name(s, call), std::move(result));
+}
+
+void save_duel_results() {
+    Store& s = store();
+    std::lock_guard lock(s.mutex);
+    if (s.file.empty()) throw std::runtime_error("no cache directory (HOME unset)");
+    Json document{{"schema", kSchema}, {kSection, Json::object()}};
+    for (const auto& [name, result] : s.results) document[kSection][name] = to_json(result);
+    save_cache_file(s.file, document, kSchema, kSection);
+}
+
+std::string route_duel_source(std::span<const SeenProblem> calls) {
+    Store& s = store();
+    std::lock_guard lock(s.mutex);
+    std::map<std::string, std::string> winners;
+    for (const SeenProblem& call : calls) {
+        const auto name = call_name(s, call.problem);
+        for (auto it = s.results.lower_bound(name);
+             it != s.results.end() && it->first.starts_with(name); ++it) {
+            winners.emplace(it->first, winner_name(it->second));
+        }
+    }
+    std::string text;
+    for (const auto& [name, route] : winners) text += name + ' ' + route + '\n';
+    return winners.empty() ? "none"
+                           : std::to_string(winners.size()) + " calls sha256:" + sha256_hex(text);
+}
+
+std::optional<DuelResult> answering_duel(const DuelCall& call) {
+    auto result = duel_result(call);
+    if (!result && !call.own) {
+        result = duel_result({call.problem, call.width, true});
+        if (result && !result->route) result.reset();
+    }
+    return result;
+}
+
+namespace {
+
+// The route that won `duel`, where the call's own menu holds it.
+std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
+                               const std::optional<DuelResult>& duel) {
+    if (!duel || !duel->route) return std::nullopt;
+    const auto menu = duel_menu(ask, problem, weight).routes;
+    return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
+}
+
+bool takes_duels(const Ask& ask) {
+    return ask.policy == RoutePolicy::Relative && ask.profile == Profile::Speed;
+}
+
+} // namespace
+
+std::optional<Route> dueled_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+    if (!takes_duels(ask)) return std::nullopt;
+    return winner_of(ask, problem, weight, answering_duel({problem, duel_width(ask.tokens)}));
+}
+
+bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
+    if (!takes_duels(ask)) return false;
+    return winner_of(ask, problem, weight, duel_result({problem, duel_width(ask.tokens), true}))
+        .has_value();
+}
+
+} // namespace ninferno::ops::detail::generic

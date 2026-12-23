@@ -6,6 +6,7 @@
 // context, 4096: two Engines' weights must fit on the card).
 #include "ninferno/engine.h"
 #include "ninferno/types.h"
+#include "support/engine_options.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -17,7 +18,7 @@
 namespace {
 
 ninferno::EngineOptions options_for(const std::string& artifact, std::uint32_t context) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path = artifact;
     options.max_context   = context;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(context);

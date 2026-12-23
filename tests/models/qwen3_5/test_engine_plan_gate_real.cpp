@@ -6,6 +6,7 @@
 // NINFERNO_TEST_ARTIFACT (else skip 77).
 #include "ninferno/engine.h"
 #include "ninferno/types.h"
+#include "support/engine_options.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -26,7 +27,7 @@ void expect(bool ok, const std::string& what) {
 }
 
 ninferno::EngineOptions options_for(const std::string& artifact) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path   = artifact;
     options.max_context     = 4096;
     options.max_concurrency = 4;

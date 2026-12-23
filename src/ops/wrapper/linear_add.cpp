@@ -5,6 +5,7 @@
 
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/route_pins.h"
 #include "ops/linear_add/bf16/bf16_linear_add_plan.h"
 #include "ops/linear/fp8/fp8_geometry.h"
@@ -199,16 +200,11 @@ std::size_t linear_add_workspace_capacity_bytes(QType qtype, std::int32_t output
         a8 != 0) {
         return std::max({volta, own, a8, dedicated});
     }
-    // A decode call of an owned shape may take the generic R8 (owned_decode_r8).
-    if (!allows_a8(policy) ||
-        min_tokens > detail::generic::kR8DecodeTokens) {
-        return std::max({volta, own, dedicated});
-    }
-    return std::max({volta, dedicated, own,
-                     detail::generic::workspace_capacity_bytes(
-                         {qtype, policy, output_rows, input_rows,
-                          detail::generic::Epilogue::AddResidual},
-                         nullptr, min_tokens, detail::generic::kR8DecodeTokens)});
+    return std::max(
+        {volta, dedicated, own,
+         detail::generic::registered_workspace_bytes(
+             {qtype, policy, output_rows, input_rows, detail::generic::Epilogue::AddResidual},
+             min_tokens, max_tokens)});
 }
 
 namespace {
@@ -239,25 +235,24 @@ void linear_add(const Tensor& x, const Weight& w, Tensor& residual_out, LinearPo
     if (overlaps(x, residual_out)) {
         throw std::invalid_argument("linear_add: x and residual_out must not overlap");
     }
-    const LinearPolicy a8_policy = detail::generic::prefill_a8_policy(w.qtype, policy);
-    const bool prefill_a8        = detail::generic::q8_prefill_a8_fused(w, a8_policy, t);
-    if (dedicated_a8_add(prefill_a8) && detail::a8_add_supported(w, t) &&
-        w.padded_shape[1] == w.k && x.is_contiguous() && aligned_to(x.data, 16) &&
-        residual_out.is_contiguous()) {
+    using detail::generic::RegisteredClaim;
+    // A registered shape stored with padded K is not the plan's problem.
+    const auto decision = detail::generic::registered_decision(
+        w, policy, t, detail::generic::Epilogue::AddResidual,
+        shape_plan_runs(w.qtype, w.n, w.k, policy) &&
+            (w.layout != QuantLayout::RowSplit || w.padded_shape[1] == w.k));
+    if (dedicated_a8_add(detail::generic::q8_prefill_a8(w, decision.policy, t)) &&
+        detail::a8_add_supported(w, t) && w.padded_shape[1] == w.k && x.is_contiguous() &&
+        aligned_to(x.data, 16) && residual_out.is_contiguous()) {
         detail::a8_add_launch(x, w, residual_out, ws, stream);
         return;
     }
-    // A registered shape stored with padded K is not the plan's problem either, nor an NVFP4
-    // prefill call the generic W4A8 takes (owned_prefill_w4a8: the plan has no 8-bit form).
-    const bool w4a8       = detail::generic::owned_prefill_w4a8(w, policy, t);
-    const bool registered = shape_plan_runs(w.qtype, w.n, w.k, policy) &&
-                            (w.layout != QuantLayout::RowSplit || w.padded_shape[1] == w.k) &&
-                            !detail::generic::owned_decode_r8(w, policy, t) && !prefill_a8 &&
-                            !w4a8 && !detail::generic::volta_generic_owns(w, policy, t);
+    const bool registered = decision.claim == RegisteredClaim::Owned;
     if (!registered && detail::generic::supports(w)) {
-        if (w4a8) { detail::generic::record_projection_route("linear_add", "w4a8", t, w.n, w.k); }
-        detail::generic::linear_add(x, w, residual_out, prefill_a8 ? a8_policy : policy, &ws,
-                                    stream);
+        if (decision.claim == RegisteredClaim::OwnedPrefillW4a8) {
+            detail::generic::record_projection_route("linear_add", "w4a8", t, w.n, w.k);
+        }
+        detail::generic::linear_add(x, w, residual_out, decision.policy, &ws, stream);
         return;
     }
     if (!registered && invariant_routes_active()) {
@@ -315,7 +310,12 @@ void linear_add(const Tensor& x, const Weight& w, Tensor& residual_out, LinearPo
             throw std::invalid_argument(
                 "linear_add: Q8 requires 16-byte x/residual/code/scale alignment");
         }
-        detail::q8_linear_add_dispatch(x, w, residual_out, stream);
+        detail::generic::run_own(
+            detail::generic::add_call(x, w, residual_out), policy,
+            [](const detail::generic::Call& c, cudaStream_t s) {
+                detail::q8_linear_add_dispatch(*c.x, *c.weight, *c.out[0], s);
+            },
+            stream);
         return;
     }
 

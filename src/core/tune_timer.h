@@ -50,6 +50,37 @@ public:
         return median();
     }
 
+    // One timed run(i, stream) for each i below `count` (at most warm + reps), each after a flush:
+    // the times of a turn between several candidates, in their order.
+    template <class Run>
+    std::vector<double> each_us(std::size_t count, Run&& run) {
+        for (std::size_t i = 0; i < count; ++i) {
+            flush();
+            record(start_.at(i));
+            run(i, stream_);
+            record(stop_.at(i));
+        }
+        return elapsed_us(0, count);
+    }
+
+    // Launches what a model's round leaves of a kernel's traces before it runs the kernel again: a
+    // read of one L2 of other bytes and 132 KB of straight code. `i` counts the launches of a row.
+    //
+    // A kernel launched over and over finds its code in the caches. In a round the other calls'
+    // kernels have taken its place on the multiprocessors and their weights its place in the L2,
+    // and it comes from memory each time: ggml's vector kernel of a K = 17408 projection, 100 to
+    // 200 KB of code, took 4 to 8 us more in a round of other calls than in a row of its own on
+    // an RTX 3060 and an RTX 3090, 5 to 15 us more on an RTX 5090, 6 to 20 us on an RTX 4070 Ti.
+    void evict(int i);
+
+    // Launches a kernel that writes `bytes` at `x`, for the next launch to find in the L2.
+    void write(void* x, std::size_t bytes);
+
+    // The same as a long kernel does that is written to be followed (core/pdl.cuh): the next launch
+    // may start at once, and waits `us` microseconds for what this one writes at its end. Under it
+    // a dependent's launch and the first read of its code cost nothing.
+    void write_late(void* x, std::size_t bytes, double us);
+
     // A wait of `us` microseconds on the stream before each sample's start, outside the timed
     // window (0, the default: none): a sample of many short calls is enqueued by the host while
     // the GPU waits, so the times are the GPU's and not the host's launch rate.
@@ -63,6 +94,7 @@ private:
     void flush();
     void lead();
     void record(cudaEvent_t event);
+    std::vector<double> elapsed_us(std::size_t first, std::size_t count); // waits for the stream
     float median();
 
     cudaStream_t stream_;

@@ -2,19 +2,24 @@
 // shape-owned Q8_G32 kernel with the launch its table selects at each width, and the generic route;
 // the one dispatch_linear runs is Selected, and it is the one linear_decision names. The Q4/Q5/Q6_G64
 // and BF16 tables' launches are named the same way (owned_launch_id).
+#include "core/device_class.h"
 #include "core/weight_view.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/linear/linear_registry.h"
+#include "ops/generic/route_duel.h"
+#include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 #include "ops/linear/bf16/bf16_dispatch.h"
 #include "ops/linear/q4/q4_dispatch.h"
 #include "ops/linear/q5/q5_dispatch.h"
 #include "ops/linear/q6/q6_dispatch.h"
 #include "ops/linear/q8/q8_dispatch.h"
+#include "ops/route_pins.h"
 
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -132,6 +137,59 @@ void call(std::int32_t n, std::int32_t k, std::int32_t t, ops::LinearPolicy poli
     }
 }
 
+// Who takes the decode and verify calls of a registered Q8_G32 shape: without a BF16 MMA the
+// generic path, all of them; elsewhere the shape's own kernel, until a route beats it on the board.
+// A prefill call keeps its rule, and so does the format's weight in every other claim.
+void claims(const std::string& directory) {
+    using ops::detail::LinearClaim;
+    namespace generic = ops::detail::generic;
+    const Described d(2048, 4096);
+    const auto claim = [&](std::int32_t t) {
+        return ops::detail::linear_decision(d.weight, ops::LinearPolicy::A16Only, t).claim;
+    };
+    const auto board_of = [](int major, int minor, int pci, int sms) {
+        ninferno::BoardClassSpec spec;
+        spec.major         = major;
+        spec.minor         = minor;
+        spec.pci_device_id = pci;
+        spec.sms           = sms;
+        return ninferno::board_class(spec);
+    };
+    {
+        const auto turing = board_of(7, 5, 0x1E07, 68);
+        const ninferno::ScopedDeviceClass scoped(turing);
+        for (const std::int32_t t : {1, 4, 24, 32}) {
+            check(claim(t) == LinearClaim::Bf16Emulated,
+                  "Turing takes a registered shape's call off its own kernel, T=" +
+                      std::to_string(t));
+        }
+        const ops::ScopedPrefillRoutes prefill(true);
+        check(claim(24) != LinearClaim::Bf16Emulated, "but no prefill call");
+    }
+    // A board of the build's own architecture: the ranking has no other's kernels.
+    const auto native = NINFERNO_BUILD_ARCH / 10 == 12 ? board_of(12, 0, 0x2B85, 170)
+                        : NINFERNO_BUILD_ARCH == 89    ? board_of(8, 9, 0x2684, 128)
+                                                       : board_of(8, 6, 0x2204, 82);
+    const ninferno::ScopedDeviceClass scoped(native);
+    const ops::ScopedRoutePolicy policy(ninferno::RoutePolicy::Relative);
+    generic::set_route_duel(ninferno::TuneMode::On, directory, "1.0");
+    check(claim(24) == LinearClaim::Owned, "a shape's own kernel holds its call without a duel");
+    const generic::Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2048, 4096,
+                             generic::Epilogue::Store};
+    const auto menu = generic::duel_menu_query(native, p, 16, 1, false, 0).routes;
+    if (!menu.empty()) {
+        generic::keep_duel_result({p, 16, true}, {menu.back(), {}});
+        check(claim(16) == LinearClaim::Duel && claim(4) == LinearClaim::Owned,
+              "a route that beat it takes that width alone");
+        ops::set_route_pins({.decode = ninferno::DecodeRoute::A16});
+        check(claim(16) == LinearClaim::Owned, "a decode pin keeps the shape's own kernel");
+        ops::set_route_pins({});
+    } else {
+        std::cerr << "no ranked menu on this build: the duel's claim is not checked\n";
+    }
+    generic::set_route_duel(ninferno::TuneMode::Off, {}, "");
+}
+
 // A shape-owned table's launches at every width 1..max_t: the identity changes from the width
 // before exactly where the table's selection does, starts at launch0, and the owned candidate of a
 // weight of that format and shape carries it.
@@ -225,6 +283,7 @@ int main() {
                   << describe(ops::detail::linear_candidates(d.weight, ops::LinearPolicy::A16Only, 64))
                   << '\n';
     }
+    claims((std::filesystem::temp_directory_path() / "ninferno_linear_candidates").string());
     if (failures != 0) {
         std::cerr << "linear candidates: " << failures << " failure(s)\n";
         return 1;

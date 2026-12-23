@@ -932,6 +932,14 @@ const std::vector<NotRule>& not_rules() {
          "fact)"},
         {"rmma_geometry.h", "kTileBytes", 1,
          "the bytes of one accumulator tile, 4 floats a lane (a layout fact)"},
+        {"round_timer.cpp", "kRowsAtOnce", 1,
+         "the rows one turn of a race times, as the timer has events; no route is chosen by it"},
+        {"round_timer.cpp", "kSmallBytes", 1,
+         "the weight below which a timed row holds more launches, for the timer's grain; no route "
+         "is chosen by it"},
+        {"round_timer.cpp", "kLargeBytes", 1,
+         "the weight from which a timed row holds fewer launches, of a millisecond each; no route "
+         "is chosen by it"},
         {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
          "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
          "copies"},

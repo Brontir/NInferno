@@ -17,6 +17,7 @@
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
+#include "ops/generic/route_duel_run.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/shortlist.h"
 #include "ops/route_pins.h"
@@ -456,10 +457,6 @@ bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t token
                 (a8 && allows_i8(weight, policy) ? family_bit(PrefillRoute::I8) : 0U));
     }
     return tier;
-}
-
-bool q8_prefill_a8_fused(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    return q8_prefill_a8(weight, policy, tokens);
 }
 
 LinearPolicy fixed_parent_prefill_a8_policy(QType qtype) {
@@ -1206,6 +1203,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
+    record_dense_call(problem, call, stream);
     tune_dense(problem, call, stream);
     const auto layout  = call_layout(call, workspace);
     const bool prefill = prefill_routes_active();
@@ -1236,8 +1234,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     }
 }
 
-void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
-            WorkspaceArena* workspace, cudaStream_t stream) {
+Call store_call(const Tensor& x, const Weight& w, Tensor& out) {
     Call call;
     call.x               = &x;
     call.weight          = &w;
@@ -1245,79 +1242,63 @@ void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
     call.epilogue        = Epilogue::Store;
     call.out[0]          = &out;
     call.segment_rows[0] = w.n;
-    run(call, policy, workspace, stream);
+    return call;
+}
+
+Call add_call(const Tensor& x, const Weight& w, Tensor& residual) {
+    Call call     = store_call(x, w, residual);
+    call.epilogue = Epilogue::AddResidual;
+    return call;
+}
+
+Call swiglu_call(const Tensor& x, const Weight& gate_up, Tensor& out) {
+    if ((gate_up.n % 2) != 0) {
+        throw std::invalid_argument("generic linear_swiglu: gate/up rows must be even");
+    }
+    Call call            = store_call(x, gate_up, out);
+    call.epilogue        = Epilogue::SwiGlu;
+    call.rows            = gate_up.n / 2;
+    call.up_offset       = gate_up.n / 2;
+    call.segment_rows[0] = gate_up.n / 2;
+    return call;
+}
+
+void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
+            WorkspaceArena* workspace, cudaStream_t stream) {
+    run(store_call(x, w, out), policy, workspace, stream);
 }
 
 void linear_relu2(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
                   WorkspaceArena* workspace, cudaStream_t stream) {
-    Call call;
-    call.x               = &x;
-    call.weight          = &w;
-    call.rows            = w.n;
-    call.epilogue        = Epilogue::Store;
-    call.relu2           = true;
-    call.out[0]          = &out;
-    call.segment_rows[0] = w.n;
+    Call call  = store_call(x, w, out);
+    call.relu2 = true;
     run(call, policy, workspace, stream);
 }
 
 bool linear_release_next(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
                          WorkspaceArena* workspace, cudaStream_t stream) {
-    Call call;
-    call.x               = &x;
-    call.weight          = &w;
-    call.rows            = w.n;
-    call.epilogue        = Epilogue::Store;
-    call.out[0]          = &out;
-    call.segment_rows[0] = w.n;
-    call.release_next    = true;
-    bool released        = false;
+    Call call         = store_call(x, w, out);
+    call.release_next = true;
+    bool released     = false;
     run(call, policy, workspace, stream, &released);
     return released;
 }
 
 void linear_add(const Tensor& x, const Weight& w, Tensor& residual, LinearPolicy policy,
                 WorkspaceArena* workspace, cudaStream_t stream) {
-    Call call;
-    call.x               = &x;
-    call.weight          = &w;
-    call.rows            = w.n;
-    call.epilogue        = Epilogue::AddResidual;
-    call.out[0]          = &residual;
-    call.segment_rows[0] = w.n;
-    run(call, policy, workspace, stream);
+    run(add_call(x, w, residual), policy, workspace, stream);
 }
-
-namespace {
-
-void run_gated(const Tensor& x, const Weight& gate_up, Tensor& out, LinearPolicy policy,
-               WorkspaceArena* workspace, cudaStream_t stream, bool gelu) {
-    if ((gate_up.n % 2) != 0) {
-        throw std::invalid_argument("generic linear_swiglu: gate/up rows must be even");
-    }
-    Call call;
-    call.x               = &x;
-    call.weight          = &gate_up;
-    call.rows            = gate_up.n / 2;
-    call.up_offset       = gate_up.n / 2;
-    call.epilogue        = Epilogue::SwiGlu;
-    call.gelu_gate       = gelu;
-    call.out[0]          = &out;
-    call.segment_rows[0] = gate_up.n / 2;
-    run(call, policy, workspace, stream);
-}
-
-
-} // namespace
 
 void linear_swiglu(const Tensor& x, const Weight& gate_up, Tensor& out, LinearPolicy policy,
                    WorkspaceArena* workspace, cudaStream_t stream) {
-    run_gated(x, gate_up, out, policy, workspace, stream, false);
+    run(swiglu_call(x, gate_up, out), policy, workspace, stream);
 }
 
 void linear_geglu(const Tensor& x, const Weight& gate_up, Tensor& out, LinearPolicy policy,
                   WorkspaceArena* workspace, cudaStream_t stream) {
-    run_gated(x, gate_up, out, policy, workspace, stream, true);
+    Call call      = swiglu_call(x, gate_up, out);
+    call.gelu_gate = true;
+    run(call, policy, workspace, stream);
 }
 
 } // namespace ninferno::ops::detail::generic
