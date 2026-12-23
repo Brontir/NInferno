@@ -76,7 +76,7 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 14> kMaintai
     {"route_dir", "unset"},
     {"dense_tune", "off"},
     {"moe_tune", "off"},
-    {"route_duel", "off"},
+    {"route_duel", "on"},
     {"tune_cache", "unset"},
     {"debug_prefill_cuts", ""},
     {"debug_poison", "unset"},
@@ -454,8 +454,8 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.moe_tune"]             = tune_mode_name(m.moe_tune);
     out["maintainer.route_duel"]           = tune_mode_name(m.route_duel);
     // --tune-cache is read only while a tuner is on: alone it decides nothing and is not hashed.
-    const bool tuner_on = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off ||
-                          m.route_duel != TuneMode::Off;
+    // What the route duel reads there enters by content (sources.route_duel).
+    const bool tuner_on = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off;
     out["maintainer.tune_cache"] = given(tuner_on ? m.tune_cache : std::filesystem::path());
     std::vector<std::string> cuts;
     for (const std::uint64_t cut : m.debug_prefill_cuts) { cuts.push_back(number(cut)); }

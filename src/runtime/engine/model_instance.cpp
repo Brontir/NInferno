@@ -194,9 +194,6 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
         line("sources.shortlist", ops::detail::generic::shortlist_source());
     }
     add("sources", ops::detail::generic::dense_tune_file_sources());
-    if (ops::detail::generic::route_duel_mode() != TuneMode::Off) {
-        line("sources.route_duel", ops::detail::generic::route_duel_source());
-    }
     return text;
 }
 
@@ -295,6 +292,12 @@ void check_route_pin_options(const EngineOptions& options) {
 }
 
 } // namespace
+
+bool takes_route_duels(const EngineOptions& options) {
+    return options.maintainer.route_duel != TuneMode::Off &&
+           options.maintainer.route_policy == RoutePolicy::Relative &&
+           options.activations != ActivationMode::Exact;
+}
 
 void validate_engine_options(const EngineOptions& options) {
     if (options.artifact_path.empty()) {
@@ -660,17 +663,6 @@ std::string grouped_count(std::uint64_t value) {
 // the calls left out cost at most 0.04 % of a round.
 constexpr double kRouteDuelSeconds = 3.0;
 
-std::string route_duel_text(const ops::detail::generic::DuelReport& r) {
-    char text[200];
-    std::snprintf(text, sizeof(text),
-                  "route duel: %d calls timed in %.1f s, %d of them took another route; %d known "
-                  "from an earlier start, %d not worth timing",
-                  r.held, r.seconds, r.changed, r.known, r.left);
-    return r.failed == 0
-               ? std::string(text)
-               : text + (", " + std::to_string(r.failed) + " failed (" + r.error + ")");
-}
-
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
 // rung the free memory picks (no tuner, no kernel warm-up, no Program).
 ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& device,
@@ -694,14 +686,13 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         }
     }
-    // The duels order speed routes of the relative ranking: an exact start has none, and neither has
-    // another route policy.
-    const bool route_duels = options.maintainer.route_duel != TuneMode::Off &&
-                             options.maintainer.route_policy == RoutePolicy::Relative &&
-                             options.activations != ActivationMode::Exact;
-    ops::detail::generic::set_route_duel(
-        route_duels ? options.maintainer.route_duel : TuneMode::Off, options.maintainer.tune_cache,
-        nvidia_driver_release());
+    // An exact engine leaves the winners of a fast one beside it alone.
+    const bool route_duels = takes_route_duels(options);
+    if (options.activations != ActivationMode::Exact) {
+        ops::detail::generic::set_route_duel(route_duels ? options.maintainer.route_duel
+                                                         : TuneMode::Off,
+                                             options.maintainer.tune_cache, nvidia_driver_release());
+    }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
     if (!loaded.execution || !loaded.make_frontend) {
@@ -924,7 +915,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const bool warm_up_cacheable = [&] {
         MaintainerOptions steering = options.maintainer;
         steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
-        steering.route_duel        = MaintainerOptions{}.route_duel;  // its results are in the key
+        // The duels choose among decode kernels, which a start with a kept loop launches too.
+        steering.route_duel = MaintainerOptions{}.route_duel;
         const std::string commit   = build_of()["git_commit"];
         return steering == MaintainerOptions{} && !commit.ends_with("-dirty") &&
                commit != "unknown";
@@ -1682,18 +1674,25 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             // Every completed loop writes the record: a cold one its measurement (confirmed once
             // a second cold loop measured the same, at the larger of the two), a warm one its
             // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
-            std::optional<WarmUpRecord> record;
             if (!use_kept && !in.key_text.empty()) {
-                record = merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
-                                            warm_up.stack_limit_source, warm_up.cold);
-                write_warm_up_record(in.key_text, *record);
+                write_warm_up_record(in.key_text,
+                                     merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
+                                                        warm_up.stack_limit_source, warm_up.cold));
             }
             if (recorder) {
-                // Before the served Program captures its graphs, which take the winners.
+                // Before the served Program captures its graphs, which take the winners, and
+                // while the memory of its sequences is free.
                 const std::size_t loop_stack = current_stack_limit_bytes();
+                const std::uint64_t free_now = current_free_device_bytes();
+                const std::uint64_t kept_free =
+                    std::max(margins.base, margins.reserve) + margins.allowance;
+                const std::uint64_t room = free_now > kept_free ? free_now - kept_free : 0;
                 try {
-                    summary.moe_tune.push_back(route_duel_text(ops::detail::generic::hold_duels(
-                        recorder->calls(), kRouteDuelSeconds, device.stream)));
+                    summary.moe_tune.push_back(
+                        ops::detail::generic::hold_duels(
+                            recorder->calls(),
+                            {.seconds = kRouteDuelSeconds, .bytes = room}, device.stream)
+                            .text());
                 } catch (const std::exception& error) {
                     // A start serves without them: every call keeps the route it had.
                     summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
@@ -1703,8 +1702,6 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, loop_stack));
                 }
                 left = taken_since_probe();
-                // The next start reads the winners, so its record has another key.
-                if (record) { write_warm_up_record(warm_up_inputs(resolved).key_text, *record); }
             }
             warm_up.allowance_reserve_bytes =
                 warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);

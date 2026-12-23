@@ -86,7 +86,9 @@ struct Options {
     // MIB (0: every call's experts copied), for a model whose experts do not fit the GPU.
     std::optional<std::uint32_t> expert_cache_mib;
     ninferno::DecodePacingOptions pacing;   // --cuda-sync (the decode flags do not apply: scoring)
-    ninferno::MaintainerOptions maintainer; // --route-table ... --debug-poison-skip
+    // --route-table ... --debug-poison-skip. No duel unless asked: two runs score on one set of
+    // routes.
+    ninferno::MaintainerOptions maintainer{.route_duel = ninferno::TuneMode::Off};
 };
 
 std::string usage_text() {
@@ -228,9 +230,11 @@ Options parse_options(int argc, char** argv) {
         // The rows' protocol (choice::kQuantKldCorpus and beside it), and the release's forward:
         // another protocol, a decode or speculative step (--step-tokens), another state format,
         // a RoPE factor or a route, table or tuner pin scores another NLL, which the check would
-        // accept or refuse for no fault of the forward. Only the weights' I/O mode is free.
+        // accept or refuse for no fault of the forward. Only the weights' I/O mode is free, and the
+        // route duel, which an exact forward never holds.
         ninferno::MaintainerOptions pins = out.maintainer;
         pins.artifact_io                 = ninferno::MaintainerOptions{}.artifact_io;
+        pins.route_duel                  = ninferno::MaintainerOptions{}.route_duel;
         if (!out.corpus || !out.quick || out.context != choice::kQuantKldContext ||
             out.stride != choice::kQuantKldStride || out.kld ||
             out.kv != ninferno::KvCacheStorage::BFloat16 ||

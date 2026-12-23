@@ -172,11 +172,11 @@ and clears the cache on a device change.
 ### The duel
 
 The ranking leaves the slow kernels out well and orders its first few less well: they lie a
-few percent apart. `--route-duel on`, off by default, has a start time those few against each
-other on its own board and its own weights. The recorded rounds of four models say what that is
-worth: they were ranked on eight boards by fits that never saw the board, and the duels played
-with its races. The table gives the loss of a round's dense time to the best routes at one and
-at eight streams, the mean of the models, and the time the duels take.
+few percent apart. So a start times those few against each other on its own board and its own
+weights, once (`--route-duel`). The recorded rounds of four models say what that is worth: they
+were ranked on eight boards by fits that never saw the board, and the duels played with its
+races. The table gives the loss of a round's dense time to the best routes at one and at eight
+streams, the mean of the models, and the time the duels take.
 
 | Boards | Served without a duel | Loss | With duels | Seconds |
 | --- | --- | ---: | ---: | ---: |
@@ -200,18 +200,40 @@ The duels are held before the served graphs are captured:
   The best ratio goes first, and the list ends where all that are left together would save
   less than 0.25 % of the rounds. For the four models that is 50 to 90 calls. Three seconds
   are the bound.
-- *How.* A route is launched eight times in a row, on another layer's weights each time (a
-  model's head twice, on its only weights), [as a round launches
-  it](#a-launch-as-a-round-runs-it). The first turn times every route, two
-  more those within 5 % of the best, every other turn in the opposite order.
-- *Who wins.* The fastest by the median, if it gains at least 1 % on the route the call takes
+- *How.* A row is four launches of a route, on another layer's weights each time (twelve of a
+  weight under 8 MiB, one of a model's head), [as a round launches
+  it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
+  5 % of the best and the route the call takes without a duel, every other turn in the opposite
+  order.
+- *Who wins.* The route of the fastest row, if it gains at least 1 % on the one the call takes
   without a duel. The call then answers with the authority `duel`.
 
-The winners are kept in `route_duel.json` of the tuners' cache directory under the board, the
-display driver and the build's projection kernels. A later start takes them from there and
-times nothing, so its routes are the first start's; a call the list or the bound left out
-stays with the ranking in later starts too. `--route-duel retune` times all of them again.
-The decision fingerprint names the winners (`sources.route_duel`).
+The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
+display driver and the build's projection kernels, for every model the board runs. A later
+start takes them from there and times only what is still worth it: nothing, unless the three
+seconds ended before the list did. `--route-duel retune` times all of them again. The decision
+fingerprint names the winners of the model's calls (`sources.route_duel`).
+
+The start's log has a line on it: `route duel: 90 calls timed in 1.7 s, 13 took another route`.
+What can go wrong leaves the calls with the routes they had, and never stops a start:
+
+- *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows
+  are short. In races on an RTX 4070 Ti SUPER beside desktop frames of 0.4 and 1.7 ms or
+  another program's bursts of 24 ms, 5 to 15 % of the rows were lengthened and the winners lost
+  0.3 % at most to the best routes. Beside a program that never rested it was 26 %, and one
+  winner in ten was slower than the route it replaced. A start that finds more than a fifth of
+  its rows more than 3 % over the fastest of their kind therefore keeps no winner and writes
+  none. The next start times them again.
+- *Too little memory.* The duels run while the memory of the sequences is still free. A call
+  whose rows need more than that is left out and counted in the line. The code of the routes
+  that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's
+  warm-up allowance.
+- *Starts at once* time nothing wrong, by the first point, and add to the file one after
+  another, so that none loses what the other found. Where the file cannot be written the
+  winners serve this start alone, and the line says why.
+
+A start whose context, KV capacity, prefill chunk and device states are all given runs no warm-up
+and holds no duels. It takes the winners the file has.
 
 On a board the fit is not carried to the ranking alone leaves a call to the walk. With the
 duels its order only names the routes to time, and the timing decides. They are the cure for
@@ -224,7 +246,8 @@ is not dueled.
 A kernel timed in a row of its own launches finds its code in the caches. In a round it does
 not: more bytes than the L2 holds pass between two launches of one kernel, and its
 instructions come from video memory each time. The large kernels pay most. The races for
-the fit (`route_race.py --round`) and the duels therefore time a launch behind
+the fit (`route_race.py --round`, eight launches a row and the median of three) and the duels
+therefore time a launch behind
 
 1. a read of as many other bytes as the L2 holds, and four kernels of 33 KB of code nobody
    else runs;

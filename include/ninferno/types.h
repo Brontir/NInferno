@@ -428,7 +428,8 @@ struct DecodePacingOptions {
 
 // Maintainer options: lab tools and debug aids. Each changes a decision only when set
 // explicitly, and the engine reports what it applied (docs/maintainer/environment.md). The
-// defaults are what a user's engine runs: the release's route tables, no timing, no debug aid.
+// defaults are what a user's engine runs: the release's route tables, no debug aid, and no timing
+// but the route duel's.
 // The route table, tuners and poison are process-wide: the engine applies them at construction.
 struct MaintainerOptions {
     // --route-table FILE: this route table alone, instead of the GPU class's own. A table for
@@ -440,8 +441,9 @@ struct MaintainerOptions {
     TuneMode dense_tune = TuneMode::Off; // --dense-tune
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
     // --route-duel: a start times the routes the relative ranking puts first for the model's decode
-    // and verify calls, for a few seconds, and serves the winners; later starts read them.
-    TuneMode route_duel = TuneMode::Off;
+    // and verify calls, for a few seconds, and serves the winners; later starts read them. Off for
+    // the same kernels on every board of a class.
+    TuneMode route_duel = TuneMode::On;
     // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
     // read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;

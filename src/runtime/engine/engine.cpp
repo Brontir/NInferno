@@ -210,8 +210,9 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
     for (auto& [key, value] : ops::detail::generic::dense_tune_sources()) {
         in.sources[key] = std::move(value);
     }
-    if (ops::detail::generic::route_duel_mode() != TuneMode::Off) {
-        in.sources["route_duel"] = ops::detail::generic::route_duel_source();
+    if (runtime::takes_route_duels(requested)) {
+        in.sources["route_duel"] =
+            ops::detail::generic::route_duel_source(ops::detail::generic::seen_problems());
     }
     for (auto& [key, value] : ops::moe_tune_sources()) { in.sources[key] = std::move(value); }
     in.sources["context_cost.presets"] =
