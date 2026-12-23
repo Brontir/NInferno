@@ -296,9 +296,11 @@ Rules apply in this order:
 2. **B1.**
 3. **B2.**
 4. **S.**
-5. **Speed estimates.** These use a per generation x mechanism efficiency measured in the lab. A
-   law relating SM count and clock to speed serves only as a prior, and only for a generation with
-   no lab card.
+5. **Speed estimates.** The kernel of a dense decode or verify call is the first of a ranking
+   fitted to lab races (DECISIONS 122), else the analyzer's cheapest (#1227). Both read the board's
+   SM count and clocks, and both are held to races of the lab's boards. The other estimates use a
+   per generation x mechanism efficiency measured in the lab. There a law relating SM count and
+   clock to speed serves only as a prior, and only for a generation with no lab card.
 
 ## Facts
 
@@ -645,11 +647,13 @@ the card's facts, or a literal fitted on one or more measured cards and applied 
 the evidence does not tell the two apart, and names no donor), `carried` (a board within the carry
 distance), `transferred` (a donor beyond it, or a board with a quantity its driver did not report,
 such as L2 or bandwidth: that quantity drops out of the distance, so the distance can read 0 and the
-answer is still a transfer), `borrowed`. Each section asks the same deterministic selector, so the
-two name the same route at every width; `replay_route_evidence` asks again from the text like
-`replay_routes`. It is in the manifest text (the startup log at debug level, the server-start
-record's `decision.route_evidence`) and in no hash: not in the fingerprint and not in the
-manifest's `nm1-` id, so every earlier fingerprint and manifest id holds. The same fields end a
+answer is still a transfer), `borrowed`, `predicted` (no table: the analyzer's price from the
+board's facts, or under `authority=relative` the ranking fitted to lab races). Each section asks
+the same deterministic selector, so the two name the same route at every width;
+`replay_route_evidence` asks again from the text like `replay_routes`. It is in the manifest text
+(the startup log at debug level, the server-start record's `decision.route_evidence`) and in no
+hash: not in the fingerprint and not in the manifest's `nm1-` id, so every earlier fingerprint and
+manifest id holds. The same fields end a
 `describe_call` description (`ninferno_route_tune --describe 1`:
 ` authority=<name> evidence=<kind>[ donor=<board> d=<distance>]` after the kernel fields; a
 described explicit route has none), and they name the route the call asked for: for a call without
@@ -675,13 +679,15 @@ takes without a table or tuner entry.
 
 - Any measurement on the user's machine: startup grids, tuning, calibration.
 - A reference table that stores decisions.
-- A law that turns SM count and clock into speed, used inside a decision. It may only serve as a
-  prior for UI estimates.
+- A law that turns SM count and clock into speed, used inside a decision without lab races it is
+  held to. Such a law may only serve as a prior for UI estimates.
 - Corrections by enforced over default power limit.
 - 5 % clock buckets: they move the discontinuity, they do not remove it.
 - Memory type (HBM/GDDR) as an input to a decision.
 - An MMQ gate on `!fp32acc_full_rate`: it only works on wrong rates.
-- A decision tree per generation: it overfits.
+- A decision tree per generation: it overfits. The ranking's trees (DECISIONS 122) are one fit of
+  every generation, and what they may decide on a board or shape without races is what boards and
+  shapes held out of the fit showed.
 - Batch-invariant `fast` by default: its cost is too high.
 - A per-site profile (`--site-profile`). It is deferred until more than 10 % of covered cards leave
   their band.

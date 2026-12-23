@@ -215,8 +215,8 @@ traces, and repeat the check when the deployment or workload changes.
   identity: keep the table with the audited GPU and repeat calibration if they change.
   A `ninferno-shortlist/1` table states no kernel build or model, loads on any build of its
   board and reports that in the startup line. The tool still writes one when the binary
-  reports no dense kernel identity. Reverting to
-  `--route-policy evidence --route-dir "$STOCK"` requires no file edits.
+  reports no dense kernel identity. Going back to the release's selection requires no file
+  edits: serve without `--route-policy` and `--route-dir`.
 * Speed kernels may change floating-point results, including the generated tokens. Validate
   both accuracy and end-to-end throughput on your own workload before enabling a table.
   This tool does not certify numerical equivalence or guarantee a faster service.

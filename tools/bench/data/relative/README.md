@@ -10,21 +10,21 @@ control and grouping labels. No file contains model weights or customer prompts.
 | --- | --- | --- |
 | holdout.jsonl.gz | 4,000 | `d3a2d70b3b48d5bb2d1814f894669050e446dec2a43a82015cf5845f27f1e5ce` |
 | train.jsonl.gz | 10,176 | `4d144326364025bbb35407c4bf52c70498883243f5f469e193dc06f83d3dba7d` |
-| races/120-gb202-2b85.jsonl.gz | 10,363 | `6fc77ab665c8602af30e13a372dc22375efd435e8199c5a050a2ec00d3e1f26e` |
-| races/120-gb203-2c05.jsonl.gz | 11,367 | `cbd89724b2cb0931b8d505c3302d986649cd074c68501345763a69eaee87817f` |
-| races/75-tu102-1e07.jsonl.gz | 5,827 | `c70191c86c47300f021f71c4142c26f6223ab7faaea297319ee8cf6edb7cd8b6` |
-| races/86-ga102-2204.jsonl.gz | 8,917 | `7f2ed4febcd0f07106e8d2a9ebcd5d0b943ed4065ed600974b8d841c3721a642` |
-| races/86-ga106-2504.jsonl.gz | 9,167 | `6ce8cf0e563de4aeee75ed796c9a281db573e6a2a184643a84f6fc49288fcfdb` |
-| races/89-ad102-2684.jsonl.gz | 9,421 | `0c233545db5bdfba065f81d06f8699a571a8578f8accb68f2b085a8e000d4717` |
-| races/89-ad103-2705.jsonl.gz | 13,133 | `7f52afab23bca395b5de853cdbf80d3a5e3254b21befc5670820f44fbdcc02c7` |
-| races/89-ad104-2782.jsonl.gz | 11,437 | `db3ec26d4608175429474ba19324eac06a4b60ab19d2dcaa13da5d589eeba846` |
+| races/120-gb202-2b85.jsonl.gz | 16,673 | `a7996a15bc1cc559c0545c925d1a67f3146a9ab8b3485365d0f5c90a8b6bbed9` |
+| races/120-gb203-2c05.jsonl.gz | 16,673 | `ec5f1dba5a19778a4b8b15a742f8e54bd64bd8db58532d41dbc025292970f7e3` |
+| races/75-tu102-1e07.jsonl.gz | 16,673 | `e7dc27a4c33fe7d607fff3d2de4caaa628dec4b3b996be6ea4557a576f648b26` |
+| races/86-ga102-2204.jsonl.gz | 14,977 | `a68e774008cf2ac93d6fb0396ef00377efeb4e952f24ef5306457b70513d7a6a` |
+| races/86-ga106-2504.jsonl.gz | 14,977 | `dec6e4697425f86ee783d501b7a828de25c4f747fff8fc5dfdfc580e4ec2d572` |
+| races/89-ad102-2684.jsonl.gz | 14,977 | `44ecd057e35d0aec6d71cb6ee5c1b671efe10733c8b7eaa2aa563de75619e25c` |
+| races/89-ad103-2705.jsonl.gz | 16,673 | `b7e0cfc03822278104c4a8806a134245826c208f518bcf750a99ff90bce31e24` |
+| races/89-ad104-2782.jsonl.gz | 14,977 | `c248fae2bc8723ec82c84e225c0ccb0b85f895e1632e87e35151906d63f801ba` |
 
 `train.jsonl.gz` is the frozen archive of the first fit: six development GPUs, seven weight
 formats, widths 1 to 32. It predates per-row identities and is known by its bytes.
 
-`races/` holds one archive a board, named by build architecture, chip and PCI device id, as
-written by the [fit-race collector](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker)
-from the calls of [`census.jsonl`](census.jsonl): 854 projection shapes, 131 of them
+`races/` holds one archive a board, named by build architecture, chip and PCI device id, the
+way [`relative_board.py`](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker)
+packs it, of the calls of [`census.jsonl`](census.jsonl): 1,088 projection shapes, 131 of them
 recorded from served models and raced at every width a round takes. A row carries its
 `query`, the median `times_us` of every admitted route, the routes whose repeated passes
 disagreed (`unstable`), the protocol, sample and call counts, the chip with its SM count as

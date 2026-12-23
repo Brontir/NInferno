@@ -1515,12 +1515,11 @@ private:
             post_capture_state == EngineRequestState::ModelFinished) {
             throw std::logic_error("committed capture offer has invalid Engine ownership");
         }
-        std::uint64_t waiting = 0;
+        std::uint64_t blocked = 0;
         {
             std::lock_guard lock(queue_mutex_);
-            waiting = pending_.size();
+            blocked = pending_.size();
         }
-        std::uint64_t blocked = waiting;
         for (const auto& active : slots_) {
             if (active != nullptr && active != request && !active->terminal_reason) { ++blocked; }
         }
@@ -1529,14 +1528,14 @@ private:
                        ? std::numeric_limits<std::uint32_t>::max()
                        : static_cast<std::uint32_t>(value);
         };
-        // Requests not yet admitted: the Program keeps a free Device StateImage for each of them
-        // (up to the idle lanes) instead of placing this checkpoint on Device.
+        // The Program keeps a free Device StateImage for each idle lane instead of placing this
+        // checkpoint on Device (capture_prefers_device), whether or not a request waits yet.
         // The decision's host time is telemetry for the capture search's declared costs
         // (CapturePlanner::kWorstTargetUs); it decides nothing.
         const auto decision_started = std::chrono::steady_clock::now();
         const auto reserved         = resources_.reserve_active_capture(
             *instance_.program, *request->lane, std::move(offer), saturate(blocked),
-            saturate(waiting), CancellationFlagView{&request->cancelled});
+            CancellationFlagView{&request->cancelled});
         if (const std::uint32_t targets = resources_.last_capture_targets(); targets != 0) {
             const auto elapsed =
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(

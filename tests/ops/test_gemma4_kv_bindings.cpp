@@ -11,6 +11,7 @@
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
+#include "ops/softmax_attention/gemma4/launch.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -570,6 +571,37 @@ int run_padded_tail(const Geometry& g, int tokens, int real, bool invariant, std
 
 } // namespace
 
+// The workspace a pass carves for a batched call from an arena with room to spare holds every row's
+// partials: one attention launch a layer, whatever the batch.
+int run_batch_workspace() {
+    constexpr int kRows = 8;
+    int failures        = 0;
+    for (const Geometry& g : kGeometries) {
+        for (const int tokens : {1, 2, 4, 6}) {
+            const ops::Gemma4AttentionEnvelope envelope{8192, tokens};
+            const auto plan =
+                ops::detail::gemma4_attention_decode_plan(g.D, g.Hq, g.Hkv, g.window, tokens);
+            WorkspaceArena arena(
+                ops::gemma4_attention_workspace_bytes(g.D, g.Hq, g.Hkv, envelope, g.window) *
+                    kRows +
+                65536);
+            for (int batch = 1; batch <= kRows; ++batch) {
+                auto scope = arena.scope();
+                const WorkspaceArena carved(
+                    arena.alloc_bytes(ops::gemma4_attention_batch_workspace_bytes(
+                        arena, batch, g.D, g.Hq, g.Hkv, envelope, g.window)));
+                const int rows =
+                    ops::detail::gemma4_rows_per_launch(carved, plan, g.D, g.Hkv, batch);
+                if (rows == batch) { continue; }
+                ++failures;
+                std::cerr << g.name << " T=" << tokens << " batch " << batch << ": a launch takes "
+                          << rows << " row(s)\n";
+            }
+        }
+    }
+    return failures;
+}
+
 int main() {
     if (cuda_unavailable()) {
         std::cout << "SKIP: no usable CUDA device\n";
@@ -585,6 +617,7 @@ int main() {
                 failures += run_attention(g, tokens, {700, 64, 1500 + tokens % 7}, seed++);
             }
         }
+        failures += run_batch_workspace();
         failures += run_prepare(seed++);
         failures += run_stored(seed++);
         // MTP verify widths at the end of the context: depth 4 with one draft, depth 1 with none.

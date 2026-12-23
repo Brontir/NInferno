@@ -2,7 +2,8 @@
 """Replay three independent exhaustive sweeps. Use only pass three to score decisions.
 
 The input contains the actual evidence selection and the frozen native ranking
-per call. Optional --host ARCH=PATH factors in the current native build instead.
+per call. Optional --host ARCH=PATH scores the current native builds instead: the route
+each serves under the relative policy, then the rest of its ranking.
 A missing measured candidate, duplicate case or incomplete sweep is an error.
 """
 import argparse
@@ -45,16 +46,19 @@ def summary(rows, policy):
 
 
 def native(host, rows):
+    """A build's own order of each case: the route it serves first, which is the evidence
+    walk's where the ranking leaves the call (`relative_abstain`), then the ranking's rest."""
     queries = "".join(json.dumps(dict(r["query"], relative=True)) + "\n" for r in rows)
     result = subprocess.run([host, "route-analyzer", "--execution", "--launch", "graph"],
                             text=True, input=queries, check=True, capture_output=True)
     for line in result.stdout.splitlines():
         answer = json.loads(line)
-        order = answer["shortlist"]
-        # Above T16 and on extrapolated boards only the diagnostic list is ranked.
-        if not order or (answer["authority"] == "relative" and order[0] != answer["executed"]):
-            raise ValueError(f"ranker abstained or was demoted: {line[:200]}")
-        yield order
+        served, ranked = answer["executed"], answer["shortlist"]
+        if answer["relative_fit"] != "active":
+            raise ValueError(f"the build holds no active fit: {line[:200]}")
+        if answer["authority"] == "relative" and ranked[0] != served:
+            raise ValueError(f"the ranking's first route was demoted: {line[:200]}")
+        yield [served, *(route for route in ranked if route != served)]
 
 
 def replay(path, hosts):

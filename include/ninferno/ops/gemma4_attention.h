@@ -208,7 +208,8 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
  */
 /**
  * Workspace for a decode call of `batch` rows that runs them in as few launches as fit: the
- * one-row bound times batch, capped by what `arena` has free (at least the one-row bound).
+ * one-row bound times batch and the partials' alignment, capped by what `arena` has free (at least
+ * the one-row bound).
  */
 [[nodiscard]] std::size_t gemma4_attention_batch_workspace_bytes(
     const WorkspaceArena& arena, std::int32_t batch, std::int32_t head_dim, std::int32_t q_heads,

@@ -127,6 +127,23 @@ class RaceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay.evaluate(case, [A, B])
 
+    def test_a_build_is_scored_by_the_route_it_serves(self):
+        def order(**answer):
+            answer = dict(dict(relative_fit='active', authority='relative', executed=A,
+                               shortlist=[A, B]), **answer)
+            with patch.object(replay.subprocess, 'run') as run:
+                run.return_value.stdout = json.dumps(answer) + '\n'
+                return list(replay.native('host', [dict(query=QUERY)]))
+        self.assertEqual(order(), [[A, B]])
+        # The ranking leaves the call: the walk's route first, whatever the list holds of it.
+        self.assertEqual(order(authority='analyzer', executed=B), [[B, A]])
+        self.assertEqual(order(authority='route-table', executed=D), [[D, A, B]])
+        self.assertEqual(order(authority='analyzer', executed=C, shortlist=[]), [[C]])
+        with self.assertRaisesRegex(ValueError, 'demoted'):
+            order(executed=B)
+        with self.assertRaisesRegex(ValueError, 'no active fit'):
+            order(relative_fit='stale')
+
     def test_reverse_and_independent_retry(self):
         class FakeLab:
             def measure(inner, phase, plan):
@@ -302,6 +319,34 @@ class RaceTest(unittest.TestCase):
                 race.run(args)
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.out.exists())
+
+    def test_fit_races_leave_out_a_call_another_authority_keeps(self):
+        wide = dict(QUERY, format='nvfp4', policy='a16', tokens=20)
+
+        def analyzer(reason):
+            def run(cmd, **kw):
+                rows = []
+                for request in map(json.loads, kw['input'].splitlines()):
+                    held = request['format'] == 'nvfp4'
+                    rows.append(dict(launch='graph', fit_arch=89, fit_kernel_sha256=DIGEST,
+                                     fit_candidates=[] if held else [A, B, C],
+                                     relative_abstain=reason if held else 'none'))
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=''.join(json.dumps(row) + '\n' for row in rows))
+            return run
+
+        args = self.args([wide, QUERY], fit_races=True, analyzer='host', plan_only=True)
+        with patch.object(race.subprocess, 'run', side_effect=analyzer('profile')):
+            self.assertEqual(race.run(args), dict(cases=1, plan_only=True, without_menu=1))
+        frozen = [json.loads(line) for line in (self.out/'shortlist.jsonl').open()]
+        self.assertEqual([row['format'] for row in frozen], ['q4k'])
+        # An empty menu for any other reason is a host that cannot plan the call.
+        for rows, reason, error in (([wide, QUERY], 'format', 'nonempty list'),
+                                    ([wide], 'profile', 'no call of the input has a fit menu')):
+            args = self.args(rows, fit_races=True, analyzer='host', output=self.root/'other')
+            with patch.object(race.subprocess, 'run', side_effect=analyzer(reason)):
+                with self.assertRaisesRegex(ValueError, error):
+                    race.run(args)
 
     def test_singleton_still_verified_via_serve(self):
         args = self.args([dict(QUERY, shortlist=[B])], serve=True)

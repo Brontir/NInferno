@@ -157,7 +157,8 @@ record.
 `ninferno-serve route-tune`) sets the generic selector's policy (#614 F1,
 `src/ops/generic/route_authorities.h`). `relative`, the default, is the release's selection: the
 [relative ranking](route-regret.md#relative-kernel-selection) orders the admitted schedules of the
-speed calls its fit holds on the current GPU, and the evidence walk answers everywhere else. The opt-in [shortlist policy](../../tools/bench/shortlist/README.md)
+speed calls its fit holds on the current GPU, and the evidence walk answers everywhere else.
+The opt-in [shortlist policy](../../tools/bench/shortlist/README.md)
 loads a previously measured file from `--route-dir DIR` at engine startup. Its scope is
 single-token decode and ordinary four-sequence decode. The server does no calibration during
 load or service. `evidence` is the walk alone, the release's selection from #614 F2 until the

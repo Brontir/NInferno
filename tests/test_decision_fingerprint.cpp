@@ -554,13 +554,13 @@ int maintainer_options() {
             if (policy == ninferno::kReleaseRoutePolicy) continue;
             ninferno::EngineOptions other;
             other.maintainer.route_policy = policy;
-            failures += check(
-                taints(other).contains("maintainer") &&
-                    taints(other).at("maintainer") == "route_policy" &&
-                    rt::options_of(other, "id", "sig", "").at("maintainer.route_policy") ==
-                        ninferno::route_policy_name(policy),
-                std::string("--route-policy ") + ninferno::route_policy_name(policy) +
-                    " is not taint by name");
+            failures +=
+                check(taints(other).contains("maintainer") &&
+                          taints(other).at("maintainer") == "route_policy" &&
+                          rt::options_of(other, "id", "sig", "").at("maintainer.route_policy") ==
+                              ninferno::route_policy_name(policy),
+                      std::string("--route-policy ") + ninferno::route_policy_name(policy) +
+                          " is not taint by name");
         }
     }
     // --tune-cache is read only while a tuner is on: alone it is not taint.

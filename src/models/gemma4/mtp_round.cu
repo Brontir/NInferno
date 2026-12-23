@@ -154,10 +154,10 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
         Tensor context                   = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
         {
             auto attention_scope = work_.scope();
-            WorkspaceArena scratch(work_.alloc_bytes(
-                std::max<std::size_t>(ops::gemma4_attention_workspace_bytes(
-                                          d, dc.query_heads, g.kv_heads, envelope, source.window),
-                                      256)));
+            WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
+                ops::gemma4_attention_batch_workspace_bytes(work_, batch, d, dc.query_heads,
+                                                            g.kv_heads, envelope, source.window),
+                256)));
             if (batch == 1) {
                 ops::gemma4_attention(q, kpos, source, 1.0F, envelope, scratch, context, s);
             } else {
