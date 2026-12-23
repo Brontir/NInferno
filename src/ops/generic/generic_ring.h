@@ -42,7 +42,8 @@ struct RingLaunch {
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
-// allocates them, each 256-aligned; no group sums for a codec without mins.
+// allocates them, each 256-aligned; no group sums for a codec without mins. A tile that quantizes
+// its activation itself takes none, its parts being the arena's signals.
 struct RingPlanes {
     std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
 };
@@ -57,8 +58,14 @@ struct RingPlanes {
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 
-// Quantizes the activation into `workspace` and runs the tile. Under a kernel describe
-// (kernel_describe_target) it describes the first slice's tile and reads no workspace.
+// The signals (ArenaPage) with which every tile that can (ring_direct) quantizes its activation
+// itself on the current device, in bytes; 0 where the device does not run the family.
+// A launch whose arena has fewer runs the quantizer first: the same bytes, a launch more.
+[[nodiscard]] std::size_t ring_signal_bytes();
+
+// Runs the tile on the activation, quantized into `workspace` by a launch before it or by the tile.
+// Under a kernel describe (kernel_describe_target) it describes the first pass's tile and reads no
+// workspace.
 void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                  WorkspaceArena* workspace, cudaStream_t stream);
 

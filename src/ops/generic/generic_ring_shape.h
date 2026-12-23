@@ -13,6 +13,9 @@ inline constexpr int kRingStageK = 256;
 // The activation columns of the widest tile compiled: a wider call runs a pass of them at a time
 // (ring_pass_tokens).
 inline constexpr int kRingMaxColumns = 64;
+// The widest tile that quantizes its activation itself (ring_direct), in tokens: a 32-value block
+// a thread and stage.
+inline constexpr int kRingDirectTokens = 8;
 // The shared memory every board with the tile's instructions gives a block.
 inline constexpr int kRingBlockBytes = 99 * 1024;
 // The architecture this tree compiles its kernels for; 0, a lab harness, compiles every one.
@@ -109,6 +112,18 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
                  : ring_pair_tile(columns, ring_planes_of(schedule));
 }
 
+// Whether the tile has a form that quantizes its activation itself (generic_ring.cuh Direct): it
+// saves the launch before the tile, 1 to 2 us, and costs every CTA the quantization of what it
+// multiplies. The weight's read hides that where the SMs have cycles left: at two blocks a thread,
+// 16 tokens, only on Ada, and with 16-bit activations not on Ampere, whose SMs get the most bytes a
+// cycle. Q4_K 17408x5120, the tile's own against the launch before it, at 8 int8 / 8 16-bit / 16
+// int8 tokens: RTX 3060 +0 / +10 / +39 %, RTX 3090 -2 / +3 / +13, RTX 4070 -1 / -1 / 0, RTX 5090
+// -2 / -1 / +3; 3840x4096 -4 / 0 / +23, -11 / -11 / +1, -5 / -7 / -3, -13 / -13 / -3.
+[[nodiscard]] constexpr bool ring_direct(const RingTile& tile) noexcept {
+    return tile.columns <= kRingDirectTokens * tile.planes &&
+           (tile.planes == 1 || kRingBuildArch == 0 || kRingBuildArch >= 89);
+}
+
 // The columns `tokens` tokens of a pass take: whole eights, and eight tokens at least.
 [[nodiscard]] constexpr int ring_columns(int schedule, int tokens) noexcept {
     const int planes = ring_planes_of(schedule), columns = (tokens * planes + 7) / 8 * 8;
@@ -123,15 +138,20 @@ struct RingGrid {
     int ctas  = 0;
 };
 
-// `rows`: the weight rows of the call (SwiGLU: gate and up). As many CTAs as the board holds at
-// once: an SM's shared memory with the 1 KiB the driver keeps a CTA, and its 16 warps of 128
-// registers.
-[[nodiscard]] constexpr RingGrid ring_grid(const RingCodec& codec, const RingTile& tile, int rows,
-                                           int k, int sms, int shared_per_sm) noexcept {
+// The CTAs of a tile a board holds at once: an SM's shared memory with the 1 KiB the driver keeps a
+// CTA, and its 16 warps of 128 registers.
+[[nodiscard]] constexpr int ring_most_ctas(const RingCodec& codec, const RingTile& tile, int sms,
+                                           int shared_per_sm) noexcept {
     const int by_memory    = shared_per_sm / (ring_shared_bytes(codec, tile) + 1024);
     const int by_registers = 16 * 32 / tile.threads();
     const int an_sm        = by_memory < by_registers ? by_memory : by_registers;
-    const int most         = sms * (an_sm > 1 ? an_sm : 1);
+    return sms * (an_sm > 1 ? an_sm : 1);
+}
+
+// `rows`: the weight rows of the call (SwiGLU: gate and up). As many CTAs as the board holds.
+[[nodiscard]] constexpr RingGrid ring_grid(const RingCodec& codec, const RingTile& tile, int rows,
+                                           int k, int sms, int shared_per_sm) noexcept {
+    const int most = ring_most_ctas(codec, tile, sms, shared_per_sm);
     RingGrid grid{.tiles = (rows + tile.rows - 1) / tile.rows,
                   .steps = (k / kRingStageK + tile.superblocks - 1) / tile.superblocks};
     const int units = grid.tiles * grid.steps;

@@ -118,12 +118,12 @@ struct CallArgs : GemmArgs {
 
 namespace {
 
-template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Gated>
+template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, bool Gated>
 void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
     const auto kernel =
-        ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, ring::CallArgs<Gated>>;
-    const std::size_t shared{ring_shared_bytes(ring::shared_of<C>(), l.tile)};
+        ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, ring::CallArgs<Gated>>;
+    const auto shared = static_cast<std::size_t>(ring_shared_bytes(ring::shared_of<C>(), l.tile));
     const dim3 grid(static_cast<unsigned>(l.grid.ctas));
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
@@ -137,7 +137,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
                                      l.grid));
 }
 
-// The kernel of the launch's tile, where the schedule gives that tile `Columns` columns.
+// The kernel of the launch's tile, where the schedule gives that tile `Columns` columns: without
+// codes in `x` the form that quantizes them, where the tile has one (ring_direct).
 template <class C, int Schedule, int Columns, bool Gated>
 void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                   cudaStream_t stream) {
@@ -145,9 +146,15 @@ void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, con
     if constexpr (Schedule == kRingSplit ? ring_split_compiled(codec, Columns)
                                          : Columns >= ring_columns(Schedule, 1)) {
         constexpr RingTile tile = ring_schedule_tile(codec, Schedule, Columns);
-        if (l.tile == tile) {
-            launch_tile<C, tile.columns, tile.rows, tile.superblocks, tile.planes>(a, x, l, stream);
+        if (!(l.tile == tile)) return;
+        if constexpr (ring_direct(tile)) {
+            if (x.codes == nullptr) {
+                launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, true>(a, x, l,
+                                                                                        stream);
+                return;
+            }
         }
+        launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, false>(a, x, l, stream);
     }
 }
 
@@ -159,20 +166,26 @@ void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, co
     (launch_width<C, kRingExact, 8 * (Eights + 1)>(a, x, l, stream), ...);
 }
 
-// One pass of the call: the activation into the workspace, then the tile. The quantizer has as many
+// One pass of the call: the tile alone where it quantizes its activation itself (a kernel describe
+// takes it so), else the quantizer into the workspace, then the tile. The quantizer has as many
 // threads as blocks to quantize, and enough that the parts it also sets take each four stores at
-// most. A kernel describe reads the tile's launch only.
+// most.
 template <class C, bool Gated>
 void launch_pass(const ring::CallArgs<Gated>& a, const RingLaunch& l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
     const std::make_integer_sequence<int, kRingMaxColumns / 8> eights{};
+    const RingPlanes p = ring_planes(l, a.k);
     if (kernel_describe_target() != nullptr) {
         launch_kernel<C>(a, ring::Activation{}, l, stream, eights);
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
+    if (ring_direct(l.tile) && p.parts <= workspace->page().signal_bytes) {
+        const ring::Activation own{.parts = static_cast<float4*>(workspace->page().signals)};
+        launch_kernel<C>(a, own, l, stream, eights);
+        return;
+    }
     auto scope          = workspace->scope();
-    const RingPlanes p  = ring_planes(l, a.k);
     const auto allocate = [&](std::size_t bytes) {
         return bytes > 0 ? workspace->alloc_bytes(bytes, 256).data : nullptr;
     };

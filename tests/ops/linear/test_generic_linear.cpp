@@ -1468,7 +1468,9 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
 // cut only groups one sum otherwise. With other kernels on every SM but two the CTAs run a few at a
 // time, so the end of a tile waits for one that has not started: the grid still ends, on the same
 // bytes (without such a wait a reader finds the sums there already, and the loop around its look at
-// them can be missing unseen).
+// them can be missing unseen). A tile that quantizes its activation itself, in an arena with the
+// signals for it, gives the bytes of the one that does not, takes no workspace and leaves the
+// signals as it found them.
 int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
                     std::int32_t k, std::int32_t t, std::uint32_t seed) {
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
@@ -1487,7 +1489,10 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
     }
     // The outputs [rows, T] of the call whose rows go to `segments` tensors, one after another;
     // none when it does not end while others hold the board (`crowded`).
-    const auto run = [&](const std::vector<std::int32_t>& segments, bool crowded = false) {
+    const std::size_t scratch = generic::ring_workspace_bytes(
+        ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
+    const auto run = [&](const std::vector<std::int32_t>& segments, bool crowded = false,
+                         DeviceArena* own = nullptr) {
         Tensor tx(x.p, DType::BF16, {k, t});
         generic::Call call;
         call.x         = &tx;
@@ -1522,14 +1527,13 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             call.segment_rows[s] = n;
             begin += n;
         }
-        DeviceArena workspace(generic::ring_workspace_bytes(
-            ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t));
+        DeviceArena workspace(scratch);
         const std::uint64_t demotions = generic::route_demotion_count();
         bool ended                    = true;
         {
             std::optional<SmHold> others;
             if (crowded) others.emplace(2);
-            generic::run_route(ring, call, &workspace, nullptr);
+            generic::run_route(ring, call, own != nullptr ? own : &workspace, nullptr);
             if (crowded) ended = SmHold::ends(nullptr, std::chrono::seconds(5));
         }
         cuda_check(cudaDeviceSynchronize(), "run");
@@ -1551,6 +1555,11 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
     const int units    = planned.grid.tiles * planned.grid.steps;
     int failures       = 0;
+    std::optional<DeviceArena> signalled; // the signals of the most CTAs
+    if (generic::ring_direct(planned.tile)) {
+        signalled.emplace(scratch, static_cast<std::size_t>(units) * planned.tile.rows *
+                                       planned.tile.columns * sizeof(float));
+    }
     std::vector<std::uint16_t> whole;
     for (const int ctas : {1, 2, 3, planned.grid.tiles + 1, units - 1, units}) {
         DeviceClass board = current_device_class();
@@ -1578,6 +1587,12 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
                       << " while other kernels hold every SM but two\n";
             ++failures;
         }
+        if (signalled &&
+            (run({out_rows}, false, &*signalled) != got ||
+             run({out_rows}, true, &*signalled) != got || signalled->peak_used() != 0)) {
+            std::cerr << label << ": quantizing its own activation gives other bytes\n";
+            ++failures;
+        }
         if (ctas == 1) whole = got;
         float largest = 0.0F;
         for (const std::uint16_t v : whole) largest = std::max(largest, std::fabs(bf16_to_f32(v)));
@@ -1591,6 +1606,17 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         if (off > 0) {
             std::cerr << label << ": " << off << " of " << got.size()
                       << " outputs are no neighbours of the whole tiles'\n";
+            ++failures;
+        }
+    }
+    if (signalled) {
+        std::vector<std::uint8_t> left(signalled->page().signal_bytes);
+        cuda_check(
+            cudaMemcpy(left.data(), signalled->page().signals, left.size(), cudaMemcpyDeviceToHost),
+            "signals");
+        if (std::any_of(left.begin(), left.end(), [](std::uint8_t b) { return b != 0xFF; })) {
+            std::cerr << f.name << " " << generic::route_name(ring) << " " << op_name(op)
+                      << " T=" << t << ": signals not set back\n";
             ++failures;
         }
     }
@@ -2890,11 +2916,12 @@ int main() {
                     check(op, 196, 2816, t);
                 }
             }
-            for (const std::int32_t columns : {8, 16, 24, 40, 56}) {
-                const std::int32_t t = columns / generic::ring_planes_of(schedule);
+            for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 56}) {
+                const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
+                                       generic::ring_planes_of(schedule);
                 if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                    if (op != Op::Linear && columns != 24) continue;
+                    if (op != Op::Linear && columns != 13 && columns != 24) continue;
                     failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
                 }
             }

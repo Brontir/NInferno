@@ -11,9 +11,12 @@
 //                     [--route-dir DIR]
 //                     [--graph 1]
 //   ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv [--samples N] [--graph 1]
+//                     [--signals 0|1]
 //
 // The lab's PLAN contains "format policy epilogue n k T route" lines. It times exactly those
 // named decode calls, rejecting unsupported or demoted launches, and never writes a route table.
+// --signals 0 gives its workspace no signals (ArenaPage): the ring tile's narrow calls then run
+// their quantizer in a launch of its own.
 //
 // FILE holds one problem per line, "<format> <compute> <epilogue> <n> <k>", for example
 // "nvfp4 a4 store 3584 1024" (format bf16|fp8|nvfp4|q4|q5|q6|q8, compute a16|a8|a4, epilogue
@@ -90,6 +93,7 @@
 #include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/random_weight.h"
 #include "ops/generic/relative_score.h"
@@ -249,9 +253,11 @@ int route_tune_main(int argc, char** argv) {
                 throw std::invalid_argument("--measure-only requires a plan and --routes-out");
             for (const auto& [name, value] : opt) {
                 if (name != "--measure-only" && name != "--routes-out" && name != "--samples" &&
-                    name != "--graph" && name != "--rotate" && name != "--fit-races")
+                    name != "--graph" && name != "--rotate" && name != "--fit-races" &&
+                    name != "--signals")
                     throw std::invalid_argument("unsupported with --measure-only: " + name);
-                if ((name == "--graph" || name == "--rotate") && value != "0" && value != "1")
+                if ((name == "--graph" || name == "--rotate" || name == "--signals") &&
+                    value != "0" && value != "1")
                     throw std::invalid_argument("expected 0 or 1 for " + name);
                 if (name == "--samples" &&
                     value.find_first_not_of("0123456789") != std::string::npos)
@@ -536,6 +542,7 @@ int route_tune_main(int argc, char** argv) {
         // a two-kernel route (vec's quantizer, r8 / mmq's pre-pass) paid it twice. Capture needs a
         // stream of its own: the legacy default stream cannot be captured.
         const bool graph         = opt.count("--graph") && opt["--graph"] == "1";
+        const bool signals       = !opt.count("--signals") || opt["--signals"] != "0";
         cudaStream_t tune_stream = nullptr;
         if (graph) CUDA_CHECK(cudaStreamCreateWithFlags(&tune_stream, cudaStreamNonBlocking));
 
@@ -611,29 +618,33 @@ int route_tune_main(int argc, char** argv) {
             }
             DeviceBuffer y(static_cast<std::size_t>(p.n) * t_max * 2);
             y.fill(0);
-            DeviceArena workspace(std::max<std::size_t>(
-                {generic::route_workspace_bytes({generic::Family::W4a4Mma, 0}, p.k, t_max),
-                 generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k, t_max),
-                 generic::route_workspace_bytes({generic::Family::R8Mma, 0}, p.k,
-                                                generic::kR8VerifyTokens),
-                 // R8's verify form reads the activation pre-quantized into the workspace (its
-                 // planes are within the W4A8 ones at that width, as the dense tuner sizes it).
-                 generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k,
-                                                generic::kR8VerifyTokens),
-                 generic::ggml_mmq_workspace_bytes(
-                     p.k, rows,
-                     a8_sweep || measure_only ? std::min(t_max, generic::kMmqPrefillSlice) : 16) +
-                     256,
-                 // What a plan reserves for this weight up to t_max, so every route runs the form
-                 // it takes in the product: on Volta the tiled route at T >= 17 runs CUTLASS over
-                 // a decoded copy of the weight only where the workspace holds that copy, and its
-                 // own tile (a CUTLASS-only format: the scalar kernel) where it does not (#787,
-                 // GV100, q4_K 8192x4096: a decode-only run sized for T = 32 timed tiled at T = 32
-                 // 4072 us against 430 us; a full run fell short above T 2048, 24155 against 9414
-                 // us at T = 8192, and for SwiGLU at every width).
-                 generic::workspace_capacity_bytes(
-                     generic::Problem{p.qtype, policy, p.n, p.k, p.epilogue}, &w.weight, 1, t_max),
-                 std::size_t{256}}));
+            DeviceArena workspace(
+                std::max<std::size_t>(
+                    {generic::route_workspace_bytes({generic::Family::W4a4Mma, 0}, p.k, t_max),
+                     generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k, t_max),
+                     generic::route_workspace_bytes({generic::Family::R8Mma, 0}, p.k,
+                                                    generic::kR8VerifyTokens),
+                     // R8's verify form reads the activation pre-quantized into the workspace (its
+                     // planes are within the W4A8 ones at that width, as the dense tuner sizes it).
+                     generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k,
+                                                    generic::kR8VerifyTokens),
+                     generic::ggml_mmq_workspace_bytes(
+                         p.k, rows,
+                         a8_sweep || measure_only ? std::min(t_max, generic::kMmqPrefillSlice)
+                                                  : 16) +
+                         256,
+                     // What a plan reserves for this weight up to t_max, so every route runs the
+                     // form it takes in the product: on Volta the tiled route at T >= 17 runs
+                     // CUTLASS over a decoded copy of the weight only where the workspace holds
+                     // that copy, and its own tile (a CUTLASS-only format: the scalar kernel) where
+                     // it does not (#787, GV100, q4_K 8192x4096: a decode-only run sized for T = 32
+                     // timed tiled at T = 32 4072 us against 430 us; a full run fell short above T
+                     // 2048, 24155 against 9414 us at T = 8192, and for SwiGLU at every width).
+                     generic::workspace_capacity_bytes(
+                         generic::Problem{p.qtype, policy, p.n, p.k, p.epilogue}, &w.weight, 1,
+                         t_max),
+                     std::size_t{256}}),
+                signals ? generic::ring_signal_bytes() : 0);
 
             std::vector<generic::Route> routes;
             for (int i = 0; i < generic::rmma_schedule_count(); ++i) {

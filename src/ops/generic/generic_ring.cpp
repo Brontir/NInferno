@@ -84,6 +84,23 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
                      static_cast<std::size_t>(launch.tile.rows) * sizeof(float)};
 }
 
+std::size_t ring_signal_bytes() {
+    if (!ring_on_device()) return 0;
+    const DeviceClass& board = device_class();
+    std::size_t most         = 0;
+    for (const RingCompiledCodec& c : kCompiledRingCodecs) {
+        for (const int planes : {1, 2}) {
+            RingLaunch full{.codec = shared_of(c.codec),
+                            .tile  = ring_pair_tile(kRingDirectTokens * planes, planes)};
+            if (!ring_direct(full.tile)) continue;
+            full.grid.ctas = ring_most_ctas(full.codec, full.tile, board.sms,
+                                            static_cast<int>(board.smem_per_sm));
+            most           = std::max(most, ring_planes(full, 0).parts);
+        }
+    }
+    return most;
+}
+
 std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                                  Epilogue epilogue, std::int32_t tokens) {
     const RingPlanes p = ring_planes(ring_launch(schedule, codec, k, rows, epilogue,

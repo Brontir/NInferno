@@ -351,7 +351,7 @@ ProgramImpl::reserve_materialization(AdmissionCandidate&& plan, PreparedPromptDa
             request.prefill->vision = model.begin_vision_prefill(
                 device,
                 DeviceSpan{workspace_storage.base(), workspace_storage.capacity(),
-                           workspace_storage.ticket_page()},
+                           workspace_storage.page()},
                 *workspace_plan.vision, request.prefill->prompt, *request.prefill->vision_plan,
                 vision_handoff_peak_bytes);
         }

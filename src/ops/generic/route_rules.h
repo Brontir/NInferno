@@ -206,6 +206,16 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
      "call reads the weight once per 64 columns, the prefill tiles' ground",
      ""},
+    {"kRingDirectTokens", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingDirectTokens = 8;", 8,
+     "ga106:28sm, ga102:82sm, ad104:60sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4070, RTX 5090",
+     "ring_direct's comment: the ring tile quantizes its own activation at one 32-value block a "
+     "thread, 8 tokens; at 16 the call is up to 39 % longer than with the launch before it (RTX "
+     "3060, Q4_K 17408x5120). The kernel's lab harness, 2026-12-23. No choice of a route: a form "
+     "of the launch, with the same bytes",
+     ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",
      "see kMmqMaxTokens",
