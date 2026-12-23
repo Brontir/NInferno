@@ -620,7 +620,9 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
                 for (int n = 0; n < kTiles; ++n) leave_words(parts_of(mine, n), sums.words(n));
             } else {
                 // Every sum of the shares it goes on in is asked for at once, or of as many as the
-                // registers hold: one trip to L2 a try, not one a share.
+                // registers hold: one trip to L2 a try, not one a share. Past the last share it
+                // asks for the last again: a load under a condition waits for the tests of the
+                // loads before it.
                 const int last = share_of(begin + grid.steps - 1);
                 for (int i = mine + 1; i <= last; i += kShares) {
                     uint4 left[kShares][kTiles];
@@ -631,8 +633,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Ac
                         for (int j = 0; j < kShares; ++j) {
 #pragma unroll
                             for (int n = 0; n < kTiles; ++n) {
-                                left[j][n] =
-                                    i + j <= last ? load_words(parts_of(i + j, n)) : uint4{};
+                                left[j][n] = load_words(parts_of(min(i + j, last), n));
                             }
                         }
 #pragma unroll
