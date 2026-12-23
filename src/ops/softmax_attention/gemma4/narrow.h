@@ -49,8 +49,8 @@ struct Gemma4StreamTile {
 
 namespace detail {
 
-// Whether a call of `tokens` tokens is one of theirs: a causal layer of head width 256 or 512 and a
-// group of a power of two, without sinks, in a build of sm_80 or newer.
+// Whether a call of `tokens` tokens is one of theirs: a causal layer of head width 256 or 512, its
+// KV heads and their group a power of two, without sinks, in a build of sm_80 or newer.
 [[nodiscard]] bool gemma4_narrow_takes(std::int32_t head_dim, std::int32_t q_heads,
                                        std::int32_t kv_heads, std::int32_t tokens, bool block,
                                        bool sinks);
