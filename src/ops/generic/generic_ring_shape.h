@@ -161,14 +161,21 @@ inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, t
     return tile.planes == 2 && ring_direct(tile, arch) ? 1 : 2;
 }
 
+// The largest scales of a 16-bit tile's tokens (generic_ring.cuh ExactSums): a word a token for
+// each superblock of the unit, beside the slots for all of the CTA's units.
+[[nodiscard]] constexpr int ring_most_bytes(const RingTile& tile) noexcept {
+    return tile.planes == 2 ? tile.superblocks * 2 * tile.columns : 0;
+}
+
 // A CTA's shared memory: the codec's tables, two slots of a unit's weight and those of its
-// activation, and one half's sums of the tile where the halves take a superblock each.
+// activation, one half's sums of the tile where the halves take a superblock each, and a 16-bit
+// tile's largest scales.
 [[nodiscard]] constexpr int ring_shared_bytes(const RingCodec& codec, const RingTile& tile,
                                               int arch = kRingBuildArch) noexcept {
     return codec.table_bytes +
            tile.superblocks * (2 * tile.rows * codec.row_bytes +
                                ring_slots(tile, arch) * ring_activation_bytes(codec, tile)) +
-           (tile.superblocks - 1) * 4 * tile.rows * tile.columns;
+           (tile.superblocks - 1) * 4 * tile.rows * tile.columns + ring_most_bytes(tile);
 }
 
 // The int8 unit of a pair of superblocks. From 24 columns one CTA fits an SM, and it takes eight
