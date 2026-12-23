@@ -93,7 +93,9 @@ struct KindInfo {
     std::string name;
     std::vector<std::string> architectures;
     std::string recipe;
-    std::string quant;               // q8 | q4 | nvfp4; "" as the recipe leaves it
+    // q8 | q4 | nvfp4; "" as the recipe leaves it. "quant_by_arch" ({"75": "q4"}) names another for
+    // the builds of an architecture whose cards run that one faster.
+    std::string quant;
     std::uint64_t proposal_rows = 0; // 0: the full head
     std::string ranking;             // the shortlist ranking proposal_rows reads
 };

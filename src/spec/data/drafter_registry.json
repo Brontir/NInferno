@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 407,
-  "published": "2026-12-20",
+  "version": 408,
+  "published": "2026-12-23",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -21,6 +21,10 @@
       ],
       "recipe": "gemma4_assistant_published",
       "quant": "nvfp4",
+      "quant_by_arch": {
+        "70": "q8",
+        "75": "q4"
+      },
       "proposal_rows": 98304,
       "ranking": "gemma4_ranking2.i64"
     },
@@ -493,7 +497,7 @@
             "tok_s": 694.0183935579626,
             "tokens_per_round": 3.5729166666666665
           },
-          "revision": "3ae589115816"
+          "revision": "8fdbf290f063"
         },
         {
           "applies_to": [],
@@ -1149,7 +1153,7 @@
               "tokens_per_round": 5.365284974093265
             }
           },
-          "revision": "39161b76caf9"
+          "revision": "4133a5f6e512"
         }
       ],
       "evidence": "2026-09-23: drafter output checked against an FP32 reference; the profiles below are measured on the built-in corpus"
@@ -1577,7 +1581,7 @@
               "tokens_per_round": 7.243055555555555
             }
           },
-          "revision": "3d5c8f00c6ad"
+          "revision": "7acfcf96e22a"
         },
         {
           "applies_to": [],
@@ -2146,7 +2150,7 @@
               "tokens_per_round": 7.106529209621993
             }
           },
-          "revision": "69a3ab56a35d"
+          "revision": "03e3851cd58e"
         }
       ],
       "evidence": "2026-09-23: the profiles below are measured on the built-in corpus"

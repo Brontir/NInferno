@@ -1794,11 +1794,16 @@ int test_resolve() {
 int test_kind_rule() {
     int failures = 0;
     const auto& registry = Registry::builtin();
+    // Faster than Q8 where the BF16 MMA is native; Turing runs Q4 faster than either, Volta Q8.
+    const char* const assistant = NINFERNO_BUILD_ARCH >= 80   ? "nvfp4"
+                                  : NINFERNO_BUILD_ARCH >= 75 ? "q4"
+                                                              : "q8";
     for (const char* repo : {"google/gemma-4-12B-it", "google/gemma-4-26B-A4B-it", "google/gemma-4-31B-it"}) {
         const auto* entry = registry.by_repo(repo);
         const bool ok     = entry != nullptr && !entry->drafters.empty() &&
                         entry->drafters[0].kind == "gemma4_assistant" &&
-                        entry->drafters[0].quant == "nvfp4" && entry->drafters[0].proposal_rows == 98304 &&
+                        entry->drafters[0].quant == assistant &&
+                        entry->drafters[0].proposal_rows == 98304 &&
                         entry->drafters[0].ranking == "gemma4_ranking2.i64";
         failures += check(ok, std::string("the Gemma 4 assistant of ") + repo + " takes its kind's rule");
     }
