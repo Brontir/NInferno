@@ -113,6 +113,11 @@ ninferno_add_op_test(ninferno_causal_merge_order_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_causal_merge_order.cu"
   LIBRARIES ninferno_ops)
 
+# The forms of Gemma 4's decode combine against the kernel they replaced, bit for bit.
+ninferno_add_op_test(ninferno_gemma4_combine_forms_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gemma4_combine_forms.cu"
+  LIBRARIES ninferno_ops)
+
 # E4M3 pair widening (the bit form below sm_89, the hardware's from it) for every finite pair.
 ninferno_add_op_test(ninferno_fp8_e4m3_widen_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_fp8_e4m3.cu"
