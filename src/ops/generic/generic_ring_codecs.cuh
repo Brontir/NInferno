@@ -419,6 +419,63 @@ struct Iq4Xs : NoTable {
     }
 };
 
+// Q8_0 (q8_g32): a 32-value block is its 32 int8 codes (codes) and an FP16 d (scales, two bytes a
+// block). A superblock's 256 bytes of codes are two planes of eight chunks: a block is two chunks
+// of one of them, which an ldmatrix hands the lanes as the MMA takes them. There is nothing to
+// decode.
+struct Q8 : NoTable {
+    static constexpr int kGroup = 32, kPair = 1;
+    static constexpr bool kMin = false;
+    static constexpr int kRow  = 256 + 16;
+
+    // Rows q (0) and q + 8 (1): the d of the row's eight blocks.
+    struct St {
+        uint4 d[2];
+    };
+
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        const auto blocks         = static_cast<std::size_t>(a.k / 256);
+        const std::uint8_t* block = a.codes + static_cast<std::size_t>(s) * 256;
+        stage_plane<8>(copies, a, block, blocks * 256, row0, to, tid, rows);
+        stage_plane<8>(copies, a, block + 128, blocks * 256, row0, to + rows * 128, tid, rows);
+        stage_plane<1>(copies, a, a.scales + static_cast<std::size_t>(s) * 16, blocks * 16, row0,
+                       to + rows * 256, tid, rows);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args&, int /*row0*/, int /*s*/, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+        const unsigned d = at + rows * 256 + (l.warp * 16 + l.q) * 16;
+        x.d[0]           = shared_load<uint4>(d);
+        x.d[1]           = shared_load<uint4>(d + 128);
+    }
+
+    // Blocks 2j and 2j + 1: chunks 4 (j % 2) .. + 3 of plane j / 2.
+    __device__ __forceinline__ static void pair(unsigned at, int rows, const Lane& l, int j, St& x,
+                                                unsigned (&codes)[2][4], float (&scales)[2][2][2]) {
+        const unsigned plane = at + (j >> 1) * rows * 128;
+        const uint4 first    = load_chunks<8>(plane, l, 4 * (j & 1));
+        const uint4 second   = load_chunks<8>(plane, l, 4 * (j & 1) + 2);
+        codes[0][0]          = first.x;
+        codes[0][1]          = first.y;
+        codes[0][2]          = first.z;
+        codes[0][3]          = first.w;
+        codes[1][0]          = second.x;
+        codes[1][1]          = second.y;
+        codes[1][2]          = second.z;
+        codes[1][3]          = second.w;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint4& d   = x.d[i];
+            const unsigned w = j < 2 ? (j == 0 ? d.x : d.y) : (j == 2 ? d.z : d.w);
+            scales[0][0][i]  = half_value(w & 0xffffU);
+            scales[1][0][i]  = half_value(w >> 16);
+        }
+    }
+};
+
 // The signs of four values of an i-quant, a bit a value: the four low bits of `signs` as the low
 // bits of four bytes.
 __device__ __forceinline__ unsigned sign_bytes(unsigned signs) {

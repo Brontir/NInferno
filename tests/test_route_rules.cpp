@@ -827,7 +827,7 @@ const std::vector<NotRule>& not_rules() {
         {"generic_fp8_block.h", "kFp8BlockRows", 1,
          "the FP8 tile's weight rows, one 128-row scale block (a layout fact)"},
         {"generic_ring.cuh", "kHalfRows", 1, "a kernel's tile rows (a tile shape, counted)"},
-        {"generic_ring_codecs.cuh", "kMin", 5, "a codec flag (the format carries a min)"},
+        {"generic_ring_codecs.cuh", "kMin", 6, "a codec flag (the format carries a min)"},
         {"generic_ring_shape.h", "kRingBlockBytes", 1,
          "the shared memory a board gives a block (a device limit)"},
         {"generic_i8.cu", "kRingBytes", 1, "a kernel's load ring size (counted)"},

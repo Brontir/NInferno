@@ -211,7 +211,8 @@
     X(GgmlQ6K, ring::Q6K, 212, false, 0)                                                           \
     X(GgmlIq4Xs, ring::Iq4Xs, 136, false, 0)                                                       \
     X(GgmlIq3Xxs, ring::Iq3Xxs, 100, false, 1152)                                                  \
-    X(GgmlIq3S, ring::Iq3S, 120, false, 2048)
+    X(GgmlIq3S, ring::Iq3S, 120, false, 2048)                                                      \
+    X(Q8, ring::Q8, 272, false, 0)
 
 namespace ninferno::ops::detail::generic {
 
