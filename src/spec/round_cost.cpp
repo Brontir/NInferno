@@ -88,7 +88,7 @@ double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32
     }
     const double experts = 2.0 * double(rows) * double(streams) * p.expert_params * active;
     if (verify != nullptr && verify->covers(rows * streams)) {
-        return bytes + verify_dense_cost(p, rows, streams, kappa, *verify) + kappa * experts;
+        return bytes + verify_dense_cost(p, rows * streams, kappa, *verify) + kappa * experts;
     }
     const double dense = 2.0 * double(verify_tile_rows(rows * streams)) * p.params;
     return bytes + kappa * (dense + experts);
@@ -366,17 +366,16 @@ std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
     return kVerifyTokenTile * ((rows + kVerifyTokenTile - 1) / kVerifyTokenTile);
 }
 
-double verify_dense_cost(const PassFacts& p, std::int32_t rows, std::int32_t streams, double kappa,
+double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                          const VerifyLinears& verify) noexcept {
     const double row    = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
     const double anchor = verify.seconds[kPricedVerifyRows - 1];
     const double slope =
         verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
-    const double outside = std::max(0.0, row - slope);
-    const double further = double(streams) - double(kPricedVerifyRows) / double(rows);
+    const double outside = kRowRestShare * std::max(0.0, row - slope);
     return row * double(kPricedVerifyRows) +
-           verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows * streams - 1] - anchor) +
-           outside * further;
+           verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
+           outside * double(rows - kPricedVerifyRows);
 }
 
 namespace {

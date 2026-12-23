@@ -337,12 +337,12 @@ int main() {
                    "without mma.sync tiles a DFlash pass past its block is not priced");
             // #1526: past 8 rows a verify's dense operations by the route analyzer's linears on the
             // card (VerifyLinears, verify_dense_cost): the small-T price of 8 rows, the linears'
-            // step from 8 rows, and for each stream past those of 8 rows the small-T row price less
-            // the linears' own slope. Inside a flat band of the curve (9-16, 17-32) a further
-            // stream costs that rest alone, and a further row of the same streams next to nothing.
+            // step from 8 rows, and a further row at kRowRestShare of the small-T row price less
+            // the linears' own slope. A band of the curve flat (9-16, 17-32) costs that rest alone
+            // a row.
             {
                 const double row     = k4070 * 2.0 * facts.target.params;
-                const double outside = row / 2; // the curve's own slope takes the other half
+                const double outside = sp::kRowRestShare * row / 2; // the slope takes the half
                 sp::VerifyLinears v;
                 v.dram_bytes_per_s = 504e9;
                 v.seconds.assign(sp::kVerifyColumnRows, 0.0);
@@ -352,23 +352,18 @@ int main() {
                                                 : t <= 32 ? 3.5e-3
                                                           : 6e-3);
                 }
-                const auto dense = [&](std::int32_t rows, std::int32_t streams) {
-                    return sp::verify_dense_cost(facts.target, rows, streams, k4070, v);
+                const auto dense = [&](std::int32_t r) {
+                    return sp::verify_dense_cost(facts.target, r, k4070, v);
                 };
                 expect(v.covers(9) && v.covers(64) && !v.covers(65) &&
                            !sp::VerifyLinears{}.covers(9),
                        "the curve covers 1..64 rows once its 1 and 8 are priced");
-                expect(near(dense(4, 8) - dense(4, 5), outside * 3, 1e-9 * dense(4, 8)),
-                       "inside a flat band a further stream costs the work outside the linears");
-                expect(near(dense(5, 6) - dense(4, 6), outside * (8.0 / 4 - 8.0 / 5),
-                            1e-9 * dense(5, 6)),
-                       "and a further row of the same streams next to nothing");
-                expect(
-                    near(dense(3, 3),
-                         row * 8 + 504e9 * (v.seconds[8] - v.seconds[7]) + outside * (3 - 8.0 / 3),
-                         1e-9 * dense(3, 3)),
-                    "at 9 rows of three streams: 8 rows' small-T price, the linears' step, the "
-                    "rest of a third of a stream");
+                expect(near(dense(24) - dense(17), outside * 7, 1e-9 * dense(24)) &&
+                           near(dense(32) - dense(24), outside * 8, 1e-9 * dense(32)),
+                       "inside a flat band a row costs the work outside the linears alone");
+                expect(near(dense(9), row * 8 + 504e9 * (v.seconds[8] - v.seconds[7]) + outside,
+                            1e-9 * dense(9)),
+                       "at 9 rows: 8 rows' small-T price, the linears' step, one row's rest");
                 const auto with = [&](std::int32_t streams, const char* label) {
                     return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0,
                                                 {}, streams, true, {}, &v);
