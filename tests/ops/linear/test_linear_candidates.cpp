@@ -176,13 +176,13 @@ void claims(const std::string& directory) {
     check(claim(24) == LinearClaim::Owned, "a shape's own kernel holds its call without a duel");
     const generic::Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2048, 4096,
                              generic::Epilogue::Store};
-    const auto menu = generic::duel_menu_query(native, p, 24, 1, false, 0).routes;
+    const auto menu = generic::duel_menu_query(native, p, 16, 1, false, 0).routes;
     if (!menu.empty()) {
-        generic::keep_duel_result({p, 24, true}, {menu.back(), {}});
-        check(claim(24) == LinearClaim::Duel && claim(4) == LinearClaim::Owned,
+        generic::keep_duel_result({p, 16, true}, {menu.back(), {}});
+        check(claim(16) == LinearClaim::Duel && claim(4) == LinearClaim::Owned,
               "a route that beat it takes that width alone");
         ops::set_route_pins({.decode = ninferno::DecodeRoute::A16});
-        check(claim(24) == LinearClaim::Owned, "a decode pin keeps the shape's own kernel");
+        check(claim(16) == LinearClaim::Owned, "a decode pin keeps the shape's own kernel");
         ops::set_route_pins({});
     } else {
         std::cerr << "no ranked menu on this build: the duel's claim is not checked\n";
