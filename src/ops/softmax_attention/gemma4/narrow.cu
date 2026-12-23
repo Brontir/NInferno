@@ -21,10 +21,9 @@ namespace {
 constexpr bool kBuilt = NINFERNO_HAS_CP_ASYNC != 0;
 
 // Up to so many keys, the least envelope of a decode graph, a call of one batch row stays with the
-// prefill kernel where the second kernel here cannot start under the first: two launches cost more
-// than that kernel's one CTA a KV head takes for them. ms a round of Gemma 4 12B, one request in
-// short chats, by the prefill kernel / by the two / by this rule: RTX 3060 29.78 / 30.17 / 29.81,
-// RTX 4070 Ti 20.52 / 20.61 / 20.50.
+// prefill kernel: two launches cost more than its one CTA a KV head takes for them. ms a round of
+// Gemma 4 12B, one request in short chats, by the prefill kernel / by the two / by this rule: RTX
+// 3060 29.79 / 30.18 / 29.81, RTX 4070 Ti 20.52 / 20.63 / 20.49, RTX 5090 7.15 / 7.20 / 7.14.
 constexpr std::int32_t kFewKeys = 128;
 
 // What a launch of `batch` batch rows has of everything.
@@ -134,7 +133,7 @@ bool gemma4_narrow_launch(const Gemma4AttentionLaunch& launch, std::int32_t batc
                           std::int32_t visible_keys, WorkspaceArena& workspace,
                           cudaStream_t stream) {
     if constexpr (kBuilt) {
-        if (batch == 1 && visible_keys <= kFewKeys && !device_class().features.pdl) return false;
+        if (batch == 1 && visible_keys <= kFewKeys) return false;
         const Gemma4AttentionArgs args = gemma4_attention_args(launch);
         const ArenaPage& page          = workspace.page();
         // The signals are the arena page's where it has as many, else set in the workspace before
