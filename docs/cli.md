@@ -11,7 +11,7 @@ Before you start:
 
 1. Build NInferno ([project README](../README.md)).
 2. Convert a model from its original Hugging Face checkpoint. Use
-   `ninferno-serve --prepare-only <org/name>` ([serving guide](serving.md)) or `ninferno-convert`
+   `ninferno-serve <org/name> --prepare-only` ([serving guide](serving.md)) or `ninferno-convert`
    ([weight conversion](weight-conversion.md)). NInferno publishes no prebuilt model files.
 
 The examples use Qwen3.8-27B NVFP4 with FP8 KV storage.
