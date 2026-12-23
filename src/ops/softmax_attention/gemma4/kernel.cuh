@@ -1281,14 +1281,14 @@ inline constexpr int kGemma4CombineMostSplits =
 // are one value for the whole warp: lane i loads those of the warp's split i, and leaves its weight
 // to the others. The arithmetic is the chains' (kGemma4CombineChains), whatever the form.
 template <class Geo, int Bc, int Warps, int Batch, int Registers>
-__global__ __maxnreg__(Registers) void
-gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
+__global__
+__maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
-    constexpr int D       = Geo::D;
-    constexpr int Chains  = kGemma4CombineChains / Warps; // a warp's
-    const float NegInf    = -CUDART_INF_F;
+    constexpr int D      = Geo::D;
+    constexpr int Chains = kGemma4CombineChains / Warps; // a warp's
+    const float NegInf   = -CUDART_INF_F;
     static_assert(Chains * Warps == kGemma4CombineChains && Batch <= 32);
 
     __shared__ float max_s[Warps];
@@ -1328,7 +1328,7 @@ gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
     pdl::wait_for_dependencies();
 
     // This warp's first Batch splits: every load in flight together.
-    const std::int64_t warp_row = first_row + warp * split_stride; // of split i: + i * warp_step
+    const std::int64_t warp_row  = first_row + warp * split_stride; // of split i: + i * warp_step
     const std::int64_t warp_step = Warps * split_stride;
     const auto live              = [&](int i) { return warp + i * Warps < active; };
     // Whether the warp is done before its split i. A test keeps the loads on its two sides from
