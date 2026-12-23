@@ -328,6 +328,14 @@ inline constexpr int kRingMostShares = 15;
     return kRingBuildArch < 89 ? ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) : 0;
 }
 
+// Whether a CTA copies its activation past L1: from sm_89 on where an SM has room for no other,
+// which would copy the same bytes. A round of 36 to 48 tokens takes 3.5 to 5.3 % less for it on an
+// RTX 4070 Ti SUPER (Qwen3.8 27B UD-IQ3_XXS), 0.4 to 1.5 on an RTX 5070 Ti (Gemma 4 12B Q4_K_M);
+// one of 18 and 24 on an RTX 3060 0.6 % more.
+[[nodiscard]] constexpr bool ring_past_l1(const RingCodec& codec, const RingTile& tile) noexcept {
+    return kRingBuildArch >= 89 && ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;
+}
+
 // The instructions a tile's warps run a byte of its weight.
 [[nodiscard]] constexpr double ring_instructions_a_byte(const RingCodec& codec,
                                                         const RingWork& work,
