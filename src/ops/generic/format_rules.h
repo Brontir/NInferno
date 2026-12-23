@@ -85,7 +85,6 @@ enum class Rule : std::uint8_t {
     VecCapAda,             // vec_rule_max_tokens: the vector kernel's caps on Ada
     MmqVerifyTuringLow,    // mmq_verify_rule: the formats Turing keeps on mmq below
                            // kMmqVerifyMinTokens
-    RingSplitRowsGa10x,    // heuristic_ring: the formats whose ring tile splits its rows on GA10x
     RingVerify,            // ring_verify_min_tokens: the ring tile's first width of the band it
                            // takes whole (a width a row)
 };
@@ -105,7 +104,6 @@ inline constexpr std::array kAllRules = {Rule::LightStep,
                                          Rule::VecCapGa10x,
                                          Rule::VecCapAda,
                                          Rule::MmqVerifyTuringLow,
-                                         Rule::RingSplitRowsGa10x,
                                          Rule::RingVerify};
 
 constexpr std::string_view rule_name(Rule rule) {
@@ -140,8 +138,6 @@ constexpr std::string_view rule_name(Rule rule) {
         return "vec_cap_ada";
     case Rule::MmqVerifyTuringLow:
         return "mmq_verify_turing_low";
-    case Rule::RingSplitRowsGa10x:
-        return "ring_split_rows_ga10x";
     case Rule::RingVerify:
         return "ring_verify";
     }
@@ -371,16 +367,6 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "Q2_K follows the other K-quants, whose super-block decoder it shares: not timed on its own. "
      "Not in the rule: IQ4_XS (RTX 5070 Ti +4.45 %, RTX 5090 -3.27 %, RTX 3060 -11.3 %), "
      "the formats R8 verifies, IQ1 and the legacy formats (not measured)"},
-
-    // --- ring_split_rows_ga10x: the ring tile's schedule past 16 columns on GA10x ---
-    {Rule::RingSplitRowsGa10x, Basis::Measured, FormatSet{Q::GGML_Q4_K, Q::GGML_Q6_K}, 0,
-     "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090", Evidence::TwoCards,
-     "the ring kernel's lab harness over the calls of the model rounds, T = 32", "2026-12-22",
-     "stands until the relative fit holds the ring's schedules and ranks them. A pair's time over "
-     "split rows', the mean of the calls: RTX 3060 Q4_K 1.10, Q6_K 1.22, Q5_K 1.03, IQ4_XS 0.98; "
-     "RTX 3090 1.00, 1.10, 0.87, 0.88; RTX 5090 1.00, 0.99, 1.04, 1.05; on the RTX 4090 and 4070 "
-     "Ti the pair is 6-12 % ahead for every format. No one fact of a board orders these: the "
-     "format decides with the card"},
 
     // --- ring_verify: the first width the ring tile takes whole (ring_verify_min_tokens) ---
     {Rule::RingVerify, Basis::Measured,

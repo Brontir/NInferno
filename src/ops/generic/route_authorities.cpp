@@ -188,10 +188,11 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
 std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
-    const auto schedule = ring_verify_schedule(weight, problem.policy, ask.tokens);
+    const auto schedule = ring_verify_schedule(problem, ask.tokens);
     if (!schedule) return std::nullopt;
-    return by_rule(Route{Family::RingMma, static_cast<std::uint8_t>(*schedule)},
-                   "ring-verify-rule");
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
+    if (!route_admits(ring, weight, problem.policy)) return std::nullopt;
+    return by_rule(ring, "ring-verify-rule");
 }
 
 constexpr NamedAuthority kSelectAuthorities[] = {

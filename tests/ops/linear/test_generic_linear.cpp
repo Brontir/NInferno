@@ -281,8 +281,12 @@ std::vector<std::uint16_t> download_bf16(const void* p, std::size_t count) {
 
 // The W4A8 route's activation quantization (generic_w4a8.cu), in the same FP32 operations: per
 // token and 32 values, s = amax/127 and q = rint(x * (127/amax)) clamped to [-127, 127]; x_q = q*s.
-// The I8 route's (generic_i8.cu) is the same per 64 values.
-void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32) {
+// The I8 route's (generic_i8.cu) is the same per 64 values. The ring's (`fused`) rounds the exact
+// product once, to the nearest integer (generic_ring_quantize.cuh code_bits), not the FP32 product:
+// of these activations, multiples of 1/256, one code in 300 differs, and in the A16 sections' x, of
+// period 256 along K, the same one of every superblock, 0.5 % of an output of weights off zero.
+void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32, bool fused = false) {
+    constexpr float kRound = 12582912.0F; // 1.5 x 2^23
     const auto g = static_cast<std::size_t>(group);
     for (std::size_t base = 0; base + g <= x.size(); base += g) {
         if ((base % static_cast<std::size_t>(k)) + g > static_cast<std::size_t>(k)) continue;
@@ -291,8 +295,9 @@ void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32) {
         const float inv   = amax > 0.0F ? 127.0F / amax : 0.0F;
         const float scale = amax / 127.0F;
         for (std::size_t i = 0; i < g; ++i) {
-            const float q = std::min(127.0F, std::max(-127.0F, std::nearbyint(x[base + i] * inv)));
-            x[base + i]   = q * scale;
+            const float rounded = fused ? std::fma(x[base + i], inv, kRound) - kRound
+                                        : std::nearbyint(x[base + i] * inv);
+            x[base + i]         = std::min(127.0F, std::max(-127.0F, rounded)) * scale;
         }
     }
 }
@@ -586,7 +591,8 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         quantize_a8(xq, k);
     }
     if (compute == ActivationCompute::A8 && !mmq_route) {
-        quantize_a8(xa, k, taken.family == generic::Family::I8Mma ? 64 : 32);
+        quantize_a8(xa, k, taken.family == generic::Family::I8Mma ? 64 : 32,
+                    taken.family == generic::Family::RingMma);
     }
     std::vector<double> dots(source_rows.size() * static_cast<std::size_t>(t));
     cpu_linear_gemm_fp64(w.data(), xa.data(), dots.data(),

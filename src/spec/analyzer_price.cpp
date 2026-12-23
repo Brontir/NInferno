@@ -33,12 +33,14 @@ std::optional<QType> qtype_of(std::string_view format) {
 
 // The ring tile's route where the dispatch gives it an int8 verify ahead of any ranking: its own
 // rule (ring_verify_schedule), asked of the card's board.
-std::optional<std::string> ring_route(const CardRates& card, QType qtype, std::int32_t tokens) {
+std::optional<std::string> ring_route(const CardRates& card,
+                                      const ops::detail::generic::Problem& problem,
+                                      std::int32_t tokens) {
     namespace generic = ops::detail::generic;
     const ScopedDeviceClass board(
         synthetic_device_class(0, card.compute_capability / 10, card.compute_capability % 10,
                                card.sms, static_cast<std::size_t>(card.l2_bytes), 0));
-    const auto schedule = generic::ring_verify_schedule(qtype, ops::LinearPolicy::AllowA8, tokens);
+    const auto schedule = generic::ring_verify_schedule(problem, tokens);
     if (!schedule) { return std::nullopt; }
     return generic::route_name(
         generic::Route{generic::Family::RingMma, static_cast<std::uint8_t>(*schedule)});
@@ -59,7 +61,9 @@ void register_analyzer_linear_price() {
         const ra::Call call{*q, ops::detail::generic::Epilogue::Store, std::int32_t(n),
                             std::int32_t(k), tokens};
         try {
-            if (const auto ring = ring_route(card, *q, tokens)) {
+            const ops::detail::generic::Problem problem{*q, ops::LinearPolicy::AllowA8, call.n,
+                                                        call.k, call.epilogue};
+            if (const auto ring = ring_route(card, problem, tokens)) {
                 if (const auto ns = ra::price_ns(*board, call, *ring)) { return *ns; }
             }
             const auto ranked = ra::rank(*board, call);

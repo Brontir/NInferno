@@ -157,7 +157,7 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
         if (!takes(schedule)) continue;
         // Each width: the CTAs, and with them the parts, need not grow with the call.
         for (std::int32_t t = from; t <= std::min(max_tokens, ring_pass_tokens(schedule)); ++t) {
-            if (!ring_dispatched(schedule, p.qtype, p.policy, t)) continue;
+            if (!ring_dispatched(schedule, p, t)) continue;
             most = std::max(most, ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k,
                                                        p.n, p.epilogue, t));
         }

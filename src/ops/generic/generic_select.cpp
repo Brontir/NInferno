@@ -345,35 +345,35 @@ std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qty
     return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
 }
 
-std::optional<int> ring_verify_schedule(QType qtype, LinearPolicy policy, std::int32_t tokens) {
-    const int schedule = allows_a8(policy) ? heuristic_ring(qtype, tokens) : kRingExact;
-    const auto from    = ring_verify_min_tokens(device_class(), qtype);
+std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+    const int schedule = allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+    const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
     return schedule;
 }
 
-std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
-    if (ring_refusal(allows_a8(policy) ? kRingA8 : kRingExact, w, policy) !=
-        ScheduleRefusal::None) {
-        return std::nullopt;
-    }
-    return ring_verify_schedule(w.qtype, policy, tokens);
-}
-
-bool ring_dispatched(int schedule, QType qtype, LinearPolicy policy, std::int32_t tokens) {
+bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return false;
-    if (const auto whole = ring_verify_schedule(qtype, policy, tokens)) return schedule == *whole;
+    if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
     return tokens >= kRingMinTokens && tokens <= kRingDirectColumns &&
-           ring_schedule_runs(schedule, qtype, tokens);
+           ring_schedule_runs(schedule, p.qtype, tokens);
 }
 
-int heuristic_ring(QType qtype, std::int32_t tokens) {
+// Split rows copy half the activation into the tile's shared memory and read a weight row 256
+// values at a time, not 512. The copies grow with the columns past the 16 at which both read alike,
+// and a tile of 128 rows cut over several CTAs adds its sums up through memory: split rows want
+// tiles enough for every SM. Medians of split rows against pairs, Q4_K, IQ4_XS, IQ3_S and IQ3_XXS
+// on five matrices at 20 to 40 tokens, by (columns / 8 - 2) x tiles / SMs: RTX 3090 and 3060 below
+// 1 +8 to +18 %, 1 to 2 +1 to +3 %, 2 to 3 -5 %, past 3 -8 to -10 % (IQ3_XXS level).
+int heuristic_ring(const Problem& p, std::int32_t tokens) {
     const auto& d = device_class();
-    return ga10x_cc(d.major, d.minor) && ring_schedule_runs(kRingSplit, qtype, tokens) &&
-                   format_rules::holds(format_rules::Rule::RingSplitRowsGa10x, qtype)
-               ? kRingSplit
-               : kRingA8;
+    if (!ga10x_cc(d.major, d.minor) || !ring_schedule_runs(kRingSplit, p.qtype, tokens)) {
+        return kRingA8;
+    }
+    const std::int64_t tiles = (call_weight_rows(p) + kRingSplitRows - 1) / kRingSplitRows;
+    const std::int64_t past  = ring_columns(kRingSplit, tokens) / 8 - 2;
+    return past * tiles >= std::int64_t{2} * d.sms ? kRingSplit : kRingA8;
 }
 
 namespace {
