@@ -6,12 +6,14 @@
 // and write none past a batch row's stored count; and a verify row padded at the end of the
 // context reads nothing past it.
 
+#include "core/decode_graph.h"
 #include "core/device.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -21,6 +23,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -499,6 +502,145 @@ int run_stored(std::uint32_t seed) {
     return failures;
 }
 
+// gemma4_kv_move over layers of every storage at once (ring images and a page pool, BF16 and
+// one-byte rows with their scales, more layers than one launch takes): the planes afterwards are
+// the planes before with exactly the rows of from[b] copied to to[b], and nothing for the batch row
+// whose from is -1. Run twice from one graph, the second time with other rows.
+int run_move(std::uint32_t seed) {
+    struct Layer {
+        int D, Hkv;
+        bool paged, bytes;
+        std::vector<std::uint8_t> planes[2];
+        std::vector<float> scales[2];
+        std::vector<GuardedDeviceBuffer> buffers; // k, v, then their scales
+    };
+
+    std::mt19937 rng(seed);
+    constexpr int kBatch = 3, kImages = 4, kRing = 70, kPages = 13, kPagesPerRow = 3;
+    std::vector<int> physical(kPages);
+    std::iota(physical.begin(), physical.end(), 0);
+    std::shuffle(physical.begin(), physical.end(), rng);
+    const std::vector<int> tables(physical.begin(), physical.begin() + kPagesPerRow * kImages);
+    const std::vector<int> bindings = {2, 0, 3};
+    auto dtables = upload(tables), drows = upload(bindings);
+    std::vector<Layer> layers;
+    for (int i = 0; i < 70; ++i) {
+        constexpr int kWidths[] = {256, 512, 128, 64};
+        layers.push_back({kWidths[i % 4], 1 + i % 3 * 3, i % 5 == 1, i % 2 == 1, {}, {}, {}});
+    }
+    std::vector<ops::Gemma4KvLayer> bound;
+    for (Layer& layer : layers) {
+        const int rows           = layer.paged ? kPage * kPages : kRing * kImages;
+        const std::size_t scales = static_cast<std::size_t>(rows) * layer.Hkv;
+        const std::size_t bytes  = scales * layer.D * (layer.bytes ? 1 : 2);
+        for (int plane = 0; plane < 2; ++plane) {
+            layer.planes[plane].resize(bytes);
+            for (auto& x : layer.planes[plane]) { x = static_cast<std::uint8_t>(rng()); }
+            layer.scales[plane].resize(layer.bytes ? scales : 0);
+            for (float& x : layer.scales[plane]) { x = static_cast<float>(rng() % 100000); }
+            layer.buffers.push_back(upload(layer.planes[plane]));
+        }
+        for (int plane = 0; layer.bytes && plane < 2; ++plane) {
+            layer.buffers.push_back(upload(layer.scales[plane]));
+        }
+        const DType dtype = layer.bytes ? ops::kGemma4RowDtype : DType::BF16;
+        const auto plane  = [&](int i) {
+            return layer.paged
+                        ? Tensor(layer.buffers[i].data(), dtype, {layer.D, kPage, kPages, layer.Hkv})
+                        : Tensor(layer.buffers[i].data(), dtype,
+                                 {layer.D, kRing, layer.Hkv, kImages});
+        };
+        const auto scale = [&](int i) {
+            if (!layer.bytes) { return Tensor{}; }
+            return layer.paged
+                       ? Tensor(layer.buffers[i].data(), DType::FP32, {kPage, kPages, layer.Hkv})
+                       : Tensor(layer.buffers[i].data(), DType::FP32, {kRing, layer.Hkv, kImages});
+        };
+        bound.push_back({.k            = plane(0),
+                         .v            = plane(1),
+                         .window       = layer.paged ? 0 : 60,
+                         .block_tables = layer.paged ? Tensor(dtables.data(), DType::I32,
+                                                              {kPagesPerRow, kImages})
+                                                     : Tensor{},
+                         .rows         = Tensor(drows.data(), DType::I32, {kBatch}),
+                         .k_scale      = scale(2),
+                         .v_scale      = scale(3)});
+    }
+    GuardedDeviceBuffer dfrom(kBatch * 4), dto(kBatch * 4);
+    DeviceContext context;
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(context.stream, [&] {
+        ops::gemma4_kv_move(bound, Tensor(dfrom.data(), DType::I32, {kBatch}),
+                            Tensor(dto.data(), DType::I32, {kBatch}), context.stream);
+    });
+    graph.instantiate(definition);
+    int failures = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        // Across a page's edge and a ring's wrap, a row that moves nothing, a neighbour.
+        const std::vector<int> from =
+            pass == 0 ? std::vector<int>{139, -1, 66} : std::vector<int>{-1, 72, 130};
+        const std::vector<int> to =
+            pass == 0 ? std::vector<int>{127, -1, 63} : std::vector<int>{-1, 69, 129};
+        dfrom.copy_from_host(from.data(), dfrom.bytes());
+        dto.copy_from_host(to.data(), dto.bytes());
+        graph.launch(context.stream);
+        context.synchronize();
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            Layer& layer = layers[i];
+            for (int b = 0; b < kBatch; ++b) {
+                if (from[b] < 0) { continue; }
+                const auto row_of = [&](int position, int head) { // of a plane
+                    if (layer.paged) {
+                        const int page = tables[bindings[b] * kPagesPerRow + position / kPage];
+                        return static_cast<std::size_t>(head) * kPages * kPage + page * kPage +
+                               position % kPage;
+                    }
+                    return (static_cast<std::size_t>(bindings[b]) * layer.Hkv + head) * kRing +
+                           position % kRing;
+                };
+                const std::size_t row_bytes =
+                    static_cast<std::size_t>(layer.D) * (layer.bytes ? 1 : 2);
+                for (int head = 0; head < layer.Hkv; ++head) {
+                    const std::size_t source = row_of(from[b], head), target = row_of(to[b], head);
+                    for (int plane = 0; plane < 2; ++plane) {
+                        std::copy_n(layer.planes[plane].begin() + source * row_bytes, row_bytes,
+                                    layer.planes[plane].begin() + target * row_bytes);
+                        if (layer.bytes) {
+                            layer.scales[plane][target] = layer.scales[plane][source];
+                        }
+                    }
+                }
+            }
+            const std::string label =
+                "move pass " + std::to_string(pass) + " layer " + std::to_string(i);
+            for (int plane = 0; plane < 2; ++plane) {
+                if (download<std::uint8_t>(layer.buffers[plane], layer.planes[plane].size()) !=
+                    layer.planes[plane]) {
+                    std::cerr << label << ": plane " << plane << " differs\n";
+                    ++failures;
+                }
+                if (layer.bytes &&
+                    download<float>(layer.buffers[2 + plane], layer.scales[plane].size()) !=
+                        layer.scales[plane]) {
+                    std::cerr << label << ": scales " << plane << " differ\n";
+                    ++failures;
+                }
+            }
+            for (GuardedDeviceBuffer& buffer : layer.buffers) {
+                failures += buffer.verify_guards(label);
+            }
+        }
+    }
+    try {
+        ops::gemma4_kv_move(bound, Tensor(dfrom.data(), DType::I32, {kBatch - 1}),
+                            Tensor(dto.data(), DType::I32, {kBatch - 1}), nullptr);
+        std::cerr << "move: accepted fewer positions than batch rows\n";
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    return failures;
+}
+
 // A verify call at the end of the context (Gemma 4 26B MTP read a garbage page there): a row with
 // fewer drafts than the call's width repeats its last real position, the binding's last slot. The
 // table row after the sequence's holds page numbers far outside the pool, so a read past the
@@ -648,6 +790,7 @@ int main() {
         failures += run_batch_workspace();
         failures += run_prepare(seed++);
         failures += run_stored(seed++);
+        failures += run_move(seed++);
         // MTP verify widths at the end of the context: depth 4 with one draft, depth 1 with none.
         for (const Geometry& g : kGeometries) {
             if (g.window != 0) { continue; } // a sliding layer's ring has no table to run off

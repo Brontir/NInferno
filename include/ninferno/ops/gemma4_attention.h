@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -126,6 +127,23 @@ enum class Gemma4AttentionMask : std::uint8_t {
  */
 void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
                       const Gemma4KvLayer& cache, cudaStream_t stream);
+
+/**
+ * Op: move one position's keys and values of every batch row, in every layer given.
+ *
+ *   For each layer, each batch row b with from[b] >= 0, every d < D and h < Hkv:
+ *     k[d, slot(to[b]), h] = k[d, slot(from[b]), h], v alike, and the two rows' scales,
+ *   slot(p) being the row's storage of position p (Gemma4KvLayer).
+ *
+ * An accepted side draft's keys and values go this way from past the chain to the draft's own
+ * place (gemma4_attention's `places`). layers: bindings as gemma4_kv_append takes them, of one
+ * batch size B and distinct planes (`stored` is ignored). from, to: contiguous device I32 [B],
+ * read on the device only; from[b] = -1 moves nothing of row b, any other from[b] and to[b] are two
+ * positions its storage holds. A bit-exact copy; every other byte is unchanged. No workspace.
+ * Stream-ordered and capture-safe: one launch for up to 62 layers, whatever the rows move.
+ */
+void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, const Tensor& to,
+                    cudaStream_t stream);
 
 /**
  * Op: Gemma 4 grouped-query Softmax Attention over one layer's slot storage, causal or block-wide.

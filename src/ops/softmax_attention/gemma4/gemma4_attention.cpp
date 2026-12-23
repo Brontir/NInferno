@@ -13,8 +13,10 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace ninferno::ops {
 namespace {
@@ -231,6 +233,30 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
     require_positions(positions, tokens, binding.batch, op);
     if (tokens > binding.address.capacity) { fail(op, "T exceeds the cache capacity"); }
     detail::gemma4_kv_append_launch(k, v, positions, cache, binding, stream);
+}
+
+void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, const Tensor& to,
+                    cudaStream_t stream) {
+    constexpr const char* op = "gemma4_kv_move";
+    std::vector<detail::Gemma4KvMove> moves;
+    moves.reserve(layers.size());
+    for (const Gemma4KvLayer& layer : layers) {
+        const std::int32_t head_dim = layer.k.ne[0];
+        const std::int32_t kv_heads =
+            layer.block_tables.data != nullptr ? layer.k.ne[3] : layer.k.ne[2];
+        if (!head_width(head_dim) || kv_heads < 1) { fail(op, "unsupported KV geometry"); }
+        moves.push_back(
+            {&layer, detail::gemma4_kv_binding(layer, head_dim, kv_heads, op), kv_heads});
+        for (const Tensor* rows : {&from, &to}) {
+            if (rows->dtype != DType::I32 || rows->ne[0] != moves.back().binding.batch ||
+                rows->ne[1] != 1 || rows->ne[2] != 1 || rows->ne[3] != 1 ||
+                !rows->is_contiguous() || rows->data == nullptr) {
+                fail(op, "from and to must be contiguous I32 [B], a position per batch row");
+            }
+        }
+    }
+    if (moves.empty()) { fail(op, "no layers"); }
+    detail::gemma4_kv_move_launch(moves, from, to, stream);
 }
 
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,

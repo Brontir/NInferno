@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace ninferno::ops::detail {
@@ -105,5 +106,15 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
 void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& positions,
                              const Gemma4KvLayer& cache, const Gemma4KvBinding& binding,
                              cudaStream_t stream);
+
+// One layer of gemma4_kv_move with its validated binding.
+struct Gemma4KvMove {
+    const Gemma4KvLayer* cache = nullptr;
+    Gemma4KvBinding binding;
+    std::int32_t kv_heads = 0;
+};
+
+void gemma4_kv_move_launch(std::span<const Gemma4KvMove> layers, const Tensor& from,
+                           const Tensor& to, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail
