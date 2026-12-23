@@ -402,7 +402,7 @@ class RelativeSelector(unittest.TestCase):
                 # The ring tile is raced for the next fit and ranked by none. It needs a workspace,
                 # and only the schedule of its rule is in the menu.
                 rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
-                if q["tokens"] < 5 or "workspace_bytes" in q:
+                if q["tokens"] < 2 or "workspace_bytes" in q:
                     self.assertEqual(rings, [])
                 else:
                     self.assertIn(rings, (["ring"], ["ring.rows"]))
