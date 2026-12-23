@@ -48,7 +48,10 @@ void register_analyzer_linear_price(bool ring) {
         try {
             const ops::detail::generic::Problem problem{*q, ops::LinearPolicy::AllowA8, call.n,
                                                         call.k, call.epilogue};
-            if (const auto tile = ring ? ring_route(card, problem, tokens) : std::nullopt) {
+            // To kPricedVerifyRows the price is the facts', whose rounds ran before the tile: the
+            // curve anchors there (verify_dense_cost) at the routes of those rounds.
+            const bool past = ring && tokens > kPricedVerifyRows;
+            if (const auto tile = past ? ring_route(card, problem, tokens) : std::nullopt) {
                 if (const auto ns = ra::price_ns(*board, call, *tile)) { return *ns; }
             }
             const auto ranked = ra::rank(*board, call);

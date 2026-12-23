@@ -230,26 +230,6 @@ inline constexpr int kRingSplitMostRowBytes = 144;
     return work.decode + tile.columns / 8 * each;
 }
 
-// What the tile's own quantization of its activation adds to them (ring_direct).
-inline constexpr int kRingQuantizeInstructions = 255;
-
-// The share of a unit's read the tile's instructions may take before its own quantization shows in
-// the call. Medians of five matrices at eight tokens, the tile alone against the launch before it:
-// RTX 3060 at 0.84 (IQ4_NL) 0 % and at 0.99 (IQ4_XS) +10 %, RTX 3090 at 0.79 -3 % and at 0.92
-// +2 %; Q3_K, IQ3_S and IQ3_XXS, past 1 on both, +13 to +23 %.
-inline constexpr double kRingDirectShare = 0.9;
-
-// Whether the weight's read hides the tile's own quantization: the instructions of a unit's warps,
-// one a clock on each of an SM's four partitions, against the clocks its weight takes at `bytes`,
-// an SM's share of the board's memory a clock.
-[[nodiscard]] constexpr bool ring_hides_quantizer(const RingCodec& codec, const RingWork& work,
-                                                  const RingTile& tile, double bytes) noexcept {
-    const double run = (ring_warp_instructions(work, tile) + kRingQuantizeInstructions) *
-                       (tile.threads() / 32) / 4.0;
-    const double read = tile.rows * tile.superblocks * codec.row_bytes / bytes;
-    return run <= kRingDirectShare * read;
-}
-
 // The columns `tokens` tokens of a pass take: whole eights.
 [[nodiscard]] constexpr int ring_columns(int schedule, int tokens) noexcept {
     return (tokens * ring_planes_of(schedule) + 7) / 8 * 8;
@@ -437,6 +417,29 @@ inline constexpr double kRingHeavyInstructions = 0.3;
     const int fed = ring_fed_warps(codec, work, tile, board.bytes_a_clock) * 32 / tile.threads();
     running       = fed < running ? fed : running;
     return running > 1 ? running : 1;
+}
+
+// What the tile's own quantization of its activation adds to a warp's instructions (ring_direct).
+inline constexpr int kRingQuantizeInstructions = 255;
+
+// The share of a unit's read the tile's instructions may take before its own quantization shows in
+// the call, where an SM runs sixteen warps of the tile; where it runs fewer (ring_running_ctas), as
+// many sixteenths of it. DIRECT_TABLE
+inline constexpr double kRingDirectShare = 0.9;
+
+// Whether the weight's read hides the tile's own quantization: the instructions of a unit's warps,
+// one a clock on each of an SM's four partitions, against the clocks its weight takes at an SM's
+// share of the board's memory. A board that does not say its facts lets the tile quantize.
+[[nodiscard]] constexpr bool ring_hides_quantizer(const RingCodec& codec, const RingWork& work,
+                                                  const RingTile& tile,
+                                                  const RingBoard& board) noexcept {
+    if (board.bytes_a_clock <= 0.0) return true;
+    const int warps = tile.threads() / 32;
+    const double run =
+        (ring_warp_instructions(work, tile) + kRingQuantizeInstructions) * warps / 4.0;
+    const double read    = tile.rows * tile.superblocks * codec.row_bytes / board.bytes_a_clock;
+    const double running = ring_running_ctas(codec, work, tile, board) * warps;
+    return run <= kRingDirectShare * running / 16.0 * read;
 }
 
 // The boards of the tables, each by its facts: Q3_K (630 instructions on a unit's codes, groups of

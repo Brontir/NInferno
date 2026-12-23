@@ -118,8 +118,8 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
     out.block_bytes = ring_block_bytes(out.codec, ring_work(codec), out.tile, board, out.grid.ctas);
     // A 16-bit tile's form is its architecture's (RingExactForm).
     out.direct = ring_direct(out.tile) &&
-                 (out.tile.planes == 2 || board.bytes_a_clock <= 0 ||
-                  ring_hides_quantizer(out.codec, ring_work(codec), out.tile, board.bytes_a_clock));
+                 (out.tile.planes == 2 ||
+                  ring_hides_quantizer(out.codec, ring_work(codec), out.tile, board));
     return out;
 }
 
