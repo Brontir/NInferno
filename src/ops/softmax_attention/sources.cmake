@@ -27,6 +27,13 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/volta_decode.cu"
 )
 
+if(NINFERNO_BUILD_ARCH GREATER_EQUAL 89)
+  # The decode tiles that run beside the weight walk (gemma4/thin_decode.h, kGemma4ThinDecode).
+  ninferno_target_sources(ninferno_ops PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/gemma4/thin_decode.cu"
+  )
+endif()
+
 if(NINFERNO_WITH_NVFP4)
   ninferno_target_sources(ninferno_nvfp4_non_rdc PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
