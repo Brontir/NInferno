@@ -658,7 +658,21 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const auto start    = Clock::now();
     ops::clear_route_pin_ledger(); // this model's calls only (ops/route_pins.h)
     std::optional<ops::detail::generic::ShortlistCoverage> coverage;
-    if (options.maintainer.route_policy == RoutePolicy::Shortlist) coverage.emplace();
+    if (options.maintainer.route_policy == RoutePolicy::Shortlist) {
+        coverage.emplace();
+        // A table that names its model serves that model alone (ops/generic/shortlist.h): its
+        // picks were qualified on that model's answers. Refused before any weight is loaded.
+        if (const auto bound = ops::detail::generic::shortlist_model(); !bound.empty()) {
+            const auto served = artifact::source_identity(options.artifact_path).value_or("none");
+            if (served != bound) {
+                throw std::invalid_argument(
+                    "--route-policy shortlist: the table was prepared for the model with source "
+                    "identity " +
+                    bound + ". This artifact has " + served +
+                    ". Prepare a table for this model or serve with --route-policy evidence");
+            }
+        }
+    }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
     if (!loaded.execution || !loaded.make_frontend) {
@@ -1803,7 +1817,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         summary.route_pins.emplace_back(
             "--route-policy shortlist: " + std::to_string(coverage->applied()) + " of " +
             std::to_string(coverage->total()) +
-            " table rows applied during startup (including graph capture), evidence elsewhere");
+            " table rows applied during startup (including graph capture), evidence elsewhere. "
+            "Table bound to " +
+            ops::detail::generic::shortlist_binding());
     } else if (options.maintainer.route_policy == RoutePolicy::Relative) {
         const auto status = ops::detail::generic::relative_fit_status();
         if (status == "active") {

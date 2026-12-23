@@ -14,7 +14,17 @@ namespace ninferno::ops::detail::generic {
 // The Engine installs the lab's immutable table under its process options lease, before warmup.
 // Pass the bound physical device when installing for an Engine. Lab callers may load without
 // a device and rely on the per-call admission checks. No file I/O on the decision path.
+//
+// A ninferno-shortlist/2 table also names the dense kernel build that timed it
+// (relative_kernel_digest) and may name the model it was prepared for. A table of another
+// build is refused here. A ninferno-shortlist/1 table states neither and is bound to its
+// board alone.
 void load_shortlist(const std::filesystem::path& dir, const DeviceClass* device = nullptr);
+// The source identity (artifact/source_identity.h) of the only model the installed table may
+// serve. Empty when no table is installed or the table names no model.
+[[nodiscard]] std::string shortlist_model();
+// What the installed table is bound to, for the startup line.
+[[nodiscard]] std::string shortlist_binding();
 // Check the already installed bytes when another Engine shares the process options.
 void validate_shortlist_device(const DeviceClass& device);
 void clear_shortlist() noexcept;

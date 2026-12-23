@@ -510,6 +510,8 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         }
     }
     if (row.value("shortlist_candidates", false)) {
+        // What a table timed from this menu is bound to (shortlist.h). Empty without a snapshot.
+        out["kernel_sha256"] = g::relative_kernel_digest();
         auto& menu = out["shortlist_candidates"] = Json::array();
         for (const auto& route :
              g::shortlist_candidates_query(d, problem, c.tokens, query.workspace_free, query.lanes,

@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -54,8 +55,19 @@ class Driver(unittest.TestCase):
     def test_unknown_pci_on_host(self):
         if not self.host or self.arch not in CHIP:
             self.skipTest("requires --host and a supported --arch")
+        build = {}
         unknown = prepare.candidates(self.host, replay(self.arch, {}), KEYS)
-        replayed = prepare.candidates(self.host, replay(self.arch, DRIVER), KEYS)
+        replayed = prepare.candidates(self.host, replay(self.arch, DRIVER), KEYS, build=build)
+        if build["relative_fit"] != {"active"}:
+            # A stale fit ranks nothing on any board. The driver replay must still open
+            # the native measurement menu, which needs the same board facts.
+            self.assertEqual(build["relative_fit"], {"stale"})
+            self.assertEqual(replayed, {key: [] for key in KEYS})
+            unknown = prepare.candidates(self.host, replay(self.arch, {}), KEYS, unscored=True)
+            replayed = prepare.candidates(self.host, replay(self.arch, DRIVER), KEYS,
+                                          unscored=True)
+            print("Relative model stale. Checked the driver replay on the native menu.",
+                  file=sys.stderr)
         for key in KEYS:
             self.assertEqual(unknown[key], [])
             self.assertIn("ggml_vec", replayed[key])
