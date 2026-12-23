@@ -11,6 +11,7 @@
 #include "core/mmq_columns.h"
 #include "core/sm_rate_facts.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
@@ -1091,6 +1092,76 @@ std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, E
            c.l0 + (rounds - 1) * rnd(slots) + rnd(last);
 }
 
+// ---- the ring tile (generic_ring.cuh) ----
+
+// The schedule of a ring route's name, nullopt for another family's.
+std::optional<int> ring_schedule_of(std::string_view route) {
+    const auto r = detail::generic::parse_route(route);
+    return r && r->family == detail::generic::Family::RingMma ? std::optional<int>(r->schedule)
+                                                              : std::nullopt;
+}
+
+// One pass of the tile over the weight, `T` tokens, as its launch cuts it (ring_grid): its CTAs
+// stay to the end, each with one share of the units, so a call has no rounds. It takes the tile's
+// launch, the quantizer's before it where the tile does not quantize its activation itself, a DRAM
+// latency and the share: a CTA reads a unit while it multiplies the one before, so the first
+// unit's read and the last one's product stand alone and the rest take hypot(the SM side: the
+// units' instructions, one a clock on each of an SM's four partitions, and the partitions' MMAs;
+// the weight's bytes at the die's read ceiling).
+double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
+                       int T, double bytes, int schedule) {
+    namespace g              = detail::generic;
+    const g::RingCodec shape = g::ring_codec(codec);
+    const g::RingWork work   = g::ring_work(codec);
+    const g::RingTile tile   = g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T));
+    const g::RingGrid grid   = g::ring_grid(shape, tile, static_cast<int>(rows), k,
+                                            static_cast<int>(c.sms), static_cast<int>(c.smem_sm));
+    const double eights      = tile.columns / 8.0;
+    const double products    = g::ring_products(work);
+    const double mma         = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
+                                 shape.mins / 8.0 * c.hmma);
+    const double share       = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
+    const double warps       = std::ceil(grid.ctas / c.sms) * (tile.threads() / 32.0);
+    const bool direct = g::ring_direct(tile) && g::ring_hides_quantizer(shape, work, tile, c.bpc);
+    const double instructions =
+        g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
+    const double sm   = share * warps / kPartitions * (instructions + mma) / c.clk;
+    const double read = bytes / (c.bus * c.ceil);
+    const int parts   = grid.ctas * tile.columns * tile.rows / 4;
+    const double quantizer =
+        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + second_kernel(c);
+    const double launch = launch_ns(c, s, grid.ctas);
+    if (g_terms != nullptr) {
+        note("ctas", grid.ctas);
+        note("launch (tile)", launch);
+        note("launch (quantizer)", quantizer);
+        note("DRAM latency L0", c.l0);
+        note_round("share", share, sm / share, read / share, std::hypot(sm, read) / share);
+    }
+    return launch + quantizer + c.l0 + (sm + read + (share - 1) * std::hypot(sm, read)) / share;
+}
+
+// A call of any width: the passes of the schedule's widest tile, then the rest.
+std::optional<double> price_ring(const Card& c, const Settings& s, const Call& call, double bits,
+                                 int schedule) {
+    namespace g      = detail::generic;
+    const auto codec = codec_of(call.qtype);
+    if (!codec || !g::ring_supports(call.qtype) || !c.imma_n || !c.imma_w || c.cc < 80 ||
+        call.k % g::kRingStageK != 0 || call.k < 2 * g::kRingStageK) {
+        return std::nullopt;
+    }
+    const bool gated   = call.epilogue == Epilogue::SwiGlu;
+    const double rows  = gated ? std::ceil(call.n / 8.0) * 16.0 : call.n;
+    const double bytes = call.n * (gated ? 2.0 : 1.0) * call.k * bits / 8.0;
+    const int tokens = std::max(call.tokens, 1), most = g::ring_pass_tokens(schedule);
+    double ns = 0;
+    for (int from = 0; from < tokens; from += most) {
+        ns += price_ring_pass(c, s, *codec, rows, call.k, std::min(tokens - from, most), bytes,
+                              schedule);
+    }
+    return ns;
+}
+
 // ---- Volta's substitutes (generic_routes.cpp volta_hmma_takes / volta_gemv_takes) ----
 enum class VoltaKind { None, Hmma, Gemv };
 
@@ -1356,6 +1427,9 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         if (r && !has_loop(*r)) r.reset();
         if (!r) return std::nullopt;
         return price_mmq(c, s, *r, n, k, T, bits, sets, ep, j);
+    }
+    if (const auto schedule = ring_schedule_of(route)) {
+        return price_ring(c, s, call, bits, *schedule);
     }
     if (route == "ggml_vec.mma") {
         if (c.nr_bank == 0) return std::nullopt;

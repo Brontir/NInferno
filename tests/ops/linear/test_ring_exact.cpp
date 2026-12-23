@@ -150,19 +150,18 @@ void check_quantizers(std::mt19937& rng) {
         // Compares a column's superblock: its codes, and its group sums once of(group, sum) has
         // them in the parts the tile reads.
         const auto compare = [&](int column, int stage, const std::array<int, kStage>& want,
-                                 int terms, const auto& of) {
+                                 const auto& of) {
             const std::uint8_t* from =
                 &got.codes[static_cast<std::size_t>(column) * k + stage * kStage];
             for (int i = 0; i < kStage; ++i) {
                 off_codes += from[place(i, pair, order)] != static_cast<std::uint8_t>(want[i]);
             }
-            const std::size_t at =
-                (static_cast<std::size_t>(stage) * columns + column) * terms * mins;
+            const std::size_t at = (static_cast<std::size_t>(stage) * columns + column) * 2 * mins;
             for (int g = 0; g < mins; ++g) {
                 int sum = 0;
                 for (int i = 0; i < kStage / mins; ++i) sum += want[g * kStage / mins + i];
                 const std::array<float, 2> parts_of = of(g, sum);
-                for (int i = 0; i < terms; ++i) {
+                for (int i = 0; i < 2; ++i) {
                     off_sums += got.sums[at + i * mins + g] != f32_to_bf16(parts_of[i]);
                 }
             }
@@ -187,7 +186,7 @@ void check_quantizers(std::mt19937& rng) {
                         const auto& codes_of = plane == 0 ? wide.high : wide.low;
                         std::copy_n(codes_of.begin() + static_cast<std::ptrdiff_t>(from), kStage,
                                     want.begin());
-                        compare(2 * t + plane, s, want, 2, [](int, int sum) {
+                        compare(2 * t + plane, s, want, [](int, int sum) {
                             const int rest = ((sum + 32) & 63) - 32;
                             return std::array<float, 2>{static_cast<float>(sum - rest),
                                                         static_cast<float>(rest)};
@@ -219,9 +218,10 @@ void check_quantizers(std::mt19937& rng) {
                     off_scales +=
                         got.scales[static_cast<std::size_t>(s * 8 + b) * columns + t] != scales[b];
                 }
-                compare(t, s, want, 1, [&](int group, int sum) {
-                    return std::array<float, 2>{
-                        scales[mins == 16 ? group / 2 : group] * static_cast<float>(sum), 0.0F};
+                compare(t, s, want, [&](int group, int sum) {
+                    const float value =
+                        scales[mins == 16 ? group / 2 : group] * static_cast<float>(sum);
+                    return std::array<float, 2>{value, value - bf16_to_f32(f32_to_bf16(value))};
                 });
             }
         }

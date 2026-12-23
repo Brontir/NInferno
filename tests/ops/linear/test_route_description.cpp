@@ -145,7 +145,9 @@ int main() {
                     check(q && *q == d->resolved.asked, at + ": the route asked is route_query's");
                     const generic::Route ran = d->resolved.executed;
                     if (ran.family == generic::Family::RingMma) {
-                        // The ring tile's planes and parts, by the call's rows and tokens.
+                        // The ring tile's planes and parts, by the call's rows and tokens and the
+                        // described board's SMs.
+                        const ScopedDeviceClass board(device);
                         check(d->workspace_bytes ==
                                   generic::ring_workspace_bytes(ran.schedule, generic::codec_of(w),
                                                                 k, n, epilogue, t),

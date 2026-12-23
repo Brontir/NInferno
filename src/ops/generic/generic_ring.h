@@ -39,10 +39,18 @@ struct RingLaunch {
     RingCodec codec;
     RingTile tile;
     RingGrid grid;
+    // Whether the tile quantizes its activation itself, a launch fewer: where it can (ring_direct)
+    // and the board's memory leaves the tile the time (ring_hides_quantizer).
+    bool direct = false;
 };
 
 [[nodiscard]] RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k,
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
+
+// What the format's codec costs the tile's warps, for a price of the call (route_analyzer.cpp).
+[[nodiscard]] RingWork ring_work(WeightCodec codec);
+// The codec's shape in shared memory; both throw std::invalid_argument for one the ring lacks.
+[[nodiscard]] RingCodec ring_codec(WeightCodec codec);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
 // allocates them, each 256-aligned; no group sums for a codec without mins. A tile that quantizes
@@ -56,9 +64,9 @@ struct RingPlanes {
 [[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
                                                std::int32_t rows, Epilogue epilogue,
                                                std::int32_t tokens);
-// The most a call of [min_tokens, max_tokens] takes on any schedule at the tile's own widths, under
-// the invariant profile on the 16-bit one at every width; 0 where the tile takes none of them
-// (`weight` null: the format, policy and K decide).
+// The most a call of [min_tokens, max_tokens] takes on the schedules the dispatch can give it at
+// its width (ring_dispatched); 0 where the tile takes none of them (`weight` null: the format,
+// policy and K decide).
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 

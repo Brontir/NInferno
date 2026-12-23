@@ -278,15 +278,19 @@ CardRates card_rates(int compute_capability, int sms, int sm_clock_khz, double d
 }
 
 CardRates card_rates(const GpuKey& gpu) {
-    return card_rates(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz, gpu.dram_gbps,
-                      gpu.mma_slow);
+    CardRates out =
+        card_rates(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz, gpu.dram_gbps, gpu.mma_slow);
+    out.l2_bytes = gpu.l2_bytes;
+    return out;
 }
 
 CardRates card_rates_of_board(std::uint32_t pci_device_id) {
     const GpuFactsRow* row = pci_device_id != 0 ? find_gpu_facts(pci_device_id) : nullptr;
     if (row == nullptr) { return {}; }
-    return rates(row->major, row->minor, row->sms, row->boost_mhz * 1e6,
-                 row->bus_bits / 8.0 * row->gbps * 1e9, row->mma_slow);
+    CardRates out = rates(row->major, row->minor, row->sms, row->boost_mhz * 1e6,
+                          row->bus_bits / 8.0 * row->gbps * 1e9, row->mma_slow);
+    out.l2_bytes  = row->l2_mib * 1024 * 1024;
+    return out;
 }
 
 namespace {

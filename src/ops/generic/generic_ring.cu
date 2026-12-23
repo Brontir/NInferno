@@ -40,7 +40,7 @@ void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmA
         const RingLaunch launch =
             ring_launch(schedule, codec, args.k, args.rows, epilogue, pass.tokens);
         switch (codec) {
-#define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES)                              \
+#define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE)               \
     case WeightCodec::CODEC:                                                                       \
         launch_ring_codec<WeightCodec::CODEC>(epilogue, pass, launch, workspace, stream);          \
         break;

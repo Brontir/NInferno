@@ -374,13 +374,22 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
     } catch (const std::exception& error) { describe_threw(where, a.route, false, error); }
 }
 
+// The kinds an answer's evidence reached: its own, and the one the route policy demoted for it (a
+// table's borrowed entry answers no call under the evidence policy, it is named there).
+void reach_kinds(const generic::Evidence& e) {
+    g_reached_kinds.insert(generic::evidence_kind_name(e.kind));
+    if (!e.demoted_source.empty()) {
+        g_reached_kinds.insert(generic::evidence_kind_name(e.demoted_kind));
+    }
+}
+
 void check_evidence(const generic::RouteAnswer& a, const std::set<std::string_view>& names,
                     const std::string& where, bool invariant) {
     using K                    = generic::Evidence::Kind;
     using R                    = generic::Evidence::Ranker;
     const generic::Evidence& e = a.evidence;
     g_reached_sources.insert(std::string(e.source));
-    g_reached_kinds.insert(generic::evidence_kind_name(e.kind));
+    reach_kinds(e);
     if (names.count(e.source) == 0)
         fail(where + ": unlisted source '" + std::string(e.source) + "'");
     if (invariant && e.source != "invariant-profile") {
@@ -493,7 +502,7 @@ std::string known_source(const KnownCase& c) {
         const generic::RouteAnswer answer = generic::select_answer(problem, w, c.tokens, c.prefill);
         const generic::Evidence& e        = answer.evidence;
         g_reached_sources.insert(std::string(e.source));
-        g_reached_kinds.insert(generic::evidence_kind_name(e.kind));
+        reach_kinds(e);
         // The same call, every authority asked on its own (the pin, the probe and the profile are
         // in force here, which the board grids never set but for the invariant profile).
         check_direct(generic::resolve_ask(c.tokens, c.prefill), problem, w, listed_sources(),

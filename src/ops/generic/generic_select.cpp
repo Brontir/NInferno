@@ -345,15 +345,27 @@ std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qty
     return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
 }
 
-std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
-    const bool int8 = allows_a8(policy);
-    if (ring_refusal(int8 ? kRingA8 : kRingExact, w, policy) != ScheduleRefusal::None) {
-        return std::nullopt;
-    }
-    const int schedule = int8 ? heuristic_ring(w.qtype, tokens) : kRingExact;
-    const auto from    = ring_verify_min_tokens(device_class(), w.qtype);
+std::optional<int> ring_verify_schedule(QType qtype, LinearPolicy policy, std::int32_t tokens) {
+    const int schedule = allows_a8(policy) ? heuristic_ring(qtype, tokens) : kRingExact;
+    const auto from    = ring_verify_min_tokens(device_class(), qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
     return schedule;
+}
+
+std::optional<int> ring_verify_schedule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
+    if (ring_refusal(allows_a8(policy) ? kRingA8 : kRingExact, w, policy) !=
+        ScheduleRefusal::None) {
+        return std::nullopt;
+    }
+    return ring_verify_schedule(w.qtype, policy, tokens);
+}
+
+bool ring_dispatched(int schedule, QType qtype, LinearPolicy policy, std::int32_t tokens) {
+    if (invariant_routes_active()) return schedule == kRingExact;
+    if (prefill_routes_active()) return false;
+    if (const auto whole = ring_verify_schedule(qtype, policy, tokens)) return schedule == *whole;
+    return tokens >= kRingMinTokens && tokens <= kRingDirectColumns &&
+           ring_schedule_runs(schedule, qtype, tokens);
 }
 
 int heuristic_ring(QType qtype, std::int32_t tokens) {

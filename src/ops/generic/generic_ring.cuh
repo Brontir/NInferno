@@ -501,7 +501,7 @@ struct OwnBlock {
         group_sums(q.halves, block, C::kMins, [&](int group, int sum) {
             auto* of =
                 reinterpret_cast<std::uint16_t*>(to + M::kGroupSumsAt) + column * 2 * C::kMins;
-            const SumParts parts = sum_parts(q.scale * static_cast<float>(sum));
+            const SumParts parts = sum_parts(q.scale, sum);
             of[group]            = parts.first;
             of[C::kMins + group] = parts.rest;
         });
