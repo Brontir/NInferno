@@ -4772,3 +4772,92 @@ The sign changes with the board and the format: no rule takes these widths, and 
 - The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
+
+## 127. Side drafts: a round's free columns hold the drafter's next choices (23.12, rounds recorded on three models, servers on six boards)
+
+**Question.** On the ring tile a verify of sixteen columns takes the linears 2 to 6 % longer than one of six. A deeper chain does
+not use the room: at five drafts Gemma 4 12B breaks its chain in 79 % of its rounds, and what stands after the break is lost. What
+should the free columns verify?
+
+**Measured first.** Where the chain breaks, the target's token is the drafter's second choice for that place in 33 to 40 % of the
+cases, its third in 13 to 17 %, its fourth in 7 %. The share of the breaks that the likeliest such choices hold, in %, by their
+number:
+
+| Model and drafts a round (its breaks) | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Gemma 4 12B Q4_K_M, assistant, 5 (0.79) | 19.8 | 32.8 | 40.0 | 46.6 | 52.4 | 55.5 | 57.0 | 59.3 | 61.4 | 63.0 |
+| Qwen3.8 27B UD-Q4_K_S, MTP head, 5 (0.86) | 19.9 | 30.6 | 37.3 | 42.4 | 46.2 | 49.7 | 52.5 | 54.7 | 56.6 | 58.0 |
+| the same, 3 (0.68) | 24.1 | 36.5 | 44.1 | 49.1 | 53.6 | 56.8 | 59.5 | 62.1 | 64.1 | 65.5 |
+| Qwen4-35B-A3B, MTP head, 3 (0.75) | 18.7 | 28.2 | 34.5 | 38.9 | 42.8 | 45.1 | 47.4 | 49.9 | 51.4 | 52.7 |
+
+**Decision.**
+
+- An MTP round of Gemma 4 verifies side drafts beside its chain ([the round](gemma4-model.md#side-drafts)).
+- `--side-drafts auto` takes, for every depth and number of rows, the count whose rounds take the least time over the sections the
+  pair was measured on (`spec::priced_side_drafts`): the tokens of a section's round and its breaks from the profile, the first row
+  above, the round from its price.
+- A further column costs what the linears take more on the routes the dispatch gives both widths, as launches of a graph, and the
+  share of a row's rest of DECISIONS 126 (`spec::verify_columns_cost`).
+- A mixture of experts takes none: a further column decodes experts of its own, and the facts price their bytes and not that work.
+
+**Measured.** Gemma 4 12B Q4_K_M, five drafts, greedy, 20 requests a stream of 128 tokens: tok/s and ms a round by the number of
+side drafts, the arms in the order given and back.
+
+| Board | Streams | none | 2 | 5 | 10 |
+|---|---:|---:|---:|---:|---:|
+| RTX 5090 | 1 | 428.9, 6.74 | **468.1**, 6.79 | 455.1, 7.16 | 462.2, 7.25 |
+| RTX 5090 | 2 | 655.8, 7.69 | 701.6, 7.73 | **714.0**, 8.07 | 684.2, 8.63 |
+| RTX 4090 | 1 | 258.1, 11.00 | 277.2, 11.05 | 282.2, 11.43 | **287.5**, 11.52 |
+| RTX 4070 Ti SUPER | 1 | 178.2, 15.76 | 191.0, 15.91 | 196.5, 16.34 | **202.7**, 16.37 |
+| RTX 4070 Ti SUPER | 2 | 292.9, 17.67 | 307.3, 18.03 | 311.6, 18.83 | **313.3**, 19.09 |
+| RTX 5070 Ti | 1 | 238.6, 11.98 | 257.4, 12.04 | 255.2, 12.62 | **260.3**, 12.77 |
+| RTX 5070 Ti | 2 | 371.1, 13.72 | 399.6, 13.87 | **408.9**, 14.29 | 398.4, 15.07 |
+| RTX 5070 Ti | 4 | 616.2, 16.52 | **632.3**, 17.36 | 591.1, 19.66 | 537.5, 22.43 |
+| RTX 3090 | 1 | 217.1, 13.02 | 231.2, 13.18 | 231.2, 13.78 | **235.4**, 14.02 |
+| RTX 2080 Ti | 1 | 128.2, 22.04 | **133.2**, 22.73 | 106.5, 30.95 | 105.7, 31.66 |
+| RTX 2080 Ti | 2 | 159.8, 33.13 | **171.1**, 33.96 | 146.6, 41.06 | 145.6, 42.50 |
+| RTX 2080 Ti | 4 | 226.2, 46.10 | **236.1**, 47.86 | 191.1, 63.02 | 186.4, 67.60 |
+
+The price said +0.4, +3.7 and +4.7 % for one stream on the RTX 4090, and the rounds took +0.4, +3.9 and +4.7. Of the twelve
+cells `auto` loses 0.7 % to the fastest count on the mean. The most is 2.3 %, at two streams on the RTX 5070 Ti: five side
+drafts are priced at +7.9 % there and took +4.2, so it stops at two.
+
+What a side draft is worth on a server: 200 chats of 192 tokens each on an RTX 2080 Ti, an RTX 4070 Ti SUPER and a Quadro GV100, by
+the server's own counters. The likeliest 2, 3, 5 and 10 mend 31, 38, 48 and 60 % of the breaks, and a mended round brings 1.07 tokens,
+not one: the next round starts past the place the drafter got wrong. Together that is 0.32, 0.42, 0.51 and 0.66 tokens for a round
+that breaks, the first row of the table above within 0.03.
+
+Default starts with `--side-drafts auto` against `off`, chats of 256 tokens, the arms in the order off, auto, auto, off: tok/s gained in %,
+by the number of requests at once.
+
+| Board | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | +10.2 | +6.2 | +2.2 | +1.0 |
+| RTX 4090 | +13.0 | +12.8 | +6.0 | +0.2 |
+| RTX 4070 Ti SUPER | +11.8 | +8.3 | +3.7 | +0.1 |
+| RTX 5070 Ti | +8.6 | +8.3 | +1.9 | +0.2 |
+| RTX 3090 | +8.2 | +3.8 | +0.6 | 0.0 |
+| RTX 2080 Ti | +5.8 | +5.2 | +3.4 | +0.2 |
+
+At eight no start has side drafts: that column is the scatter. On the RTX 5090 two equal starts lie up to 3.5 % apart at four and eight, so
+its +2.2 there is not a gain shown.
+
+Gemma 4 26B-A4B UD-Q4_K_XL, tok/s. Priced by the bytes of its experts it took one side draft, and default starts lost by it. An RTX
+3090 starts with three drafts for one request and went from 314 to 276: a verify of five rows instead of four moves the layers to
+other kernels (R8 to the register MMA, 63 to 89 us a layer, and the experts' plan to a launch of its own, 13 us), 1.7 ms of an 8.6 ms
+round priced at +4.7 %. An RTX 5090 starts with five: 595 against 592, and 865 against 862 for two requests, its round 7 % longer where
+the price said 3.4. At five drafts on the RTX 3090 one side draft gained 1.4 and 0.7 % and two 2.6 and 1.4, so there is little to win
+until a column's experts have a price.
+
+**Rejected.**
+
+- A deeper chain in the same columns. Replayed on 3,636 recorded rounds the best fixed chain is six drafts, and six with five side
+  drafts yield 9.1 % more.
+- A count that fills a tile of eight columns: the price finds it where it pays.
+- One round for all sections. Most of the time and of the breaks are the hard text's (prose 2.4 tokens a round and 0.92 breaks, code
+  5.1 and 0.29), so the pooled round says two side drafts save 5.3 %, the sections 8.3 %, and chats took 8.6 to 9.7 %.
+- The probabilities as the drafter gives them. A draft it gives 0.85 holds in 48 % of the rounds that reach it. Weighing each draft
+  before a place with the cube of its probability mends one to two and a half more breaks in a hundred.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol. The remedy
+is the round's price, not a count in a table.
