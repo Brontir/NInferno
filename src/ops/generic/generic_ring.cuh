@@ -350,7 +350,8 @@ struct FloatSums {
 // them and without).
 //
 // What it holds, of n = K / 256 superblocks:
-//   c     is at most 2^31 places, where the conversion saturates: weights of 4 in the mean.
+//   c     is below 2^31 places: weights of 4 in the mean. An output with a c past that is a NaN,
+//         and so may be the token's other output of the lane.
 //   S     is below 2^32 / n (value_limit). A token with a value past that, an infinity or a NaN has
 //         NaNs for outputs.
 //   sum   is below n 2^31 S < 2^63 then, whatever the weights, the values and the order.
@@ -367,6 +368,12 @@ struct ExactSums {
     long long sum[kTiles][2] = {};
     // Negative once a superblock of the token had no scale: its outputs are NaNs.
     int spoiled[kTiles] = {};
+    // The largest |c| of the token in this tile.
+    float largest[kTiles] = {};
+
+    __device__ __forceinline__ bool good(int n) const {
+        return spoiled[n] >= 0 && largest[n] < 0x1p31F;
+    }
 
     __device__ __forceinline__ void add_superblock(const Stage& at, const Lane& l,
                                                    typename C::St& state) {
@@ -434,6 +441,7 @@ struct ExactSums {
                     static_assert(C::kMins == 0);
                     c = dots[n][i] / kDotPlace;
                 }
+                largest[n] = larger_magnitude(largest[n], c);
                 sum[n][i] += static_cast<long long>(__float2int_rn(c)) * scale;
             }
         }
@@ -443,7 +451,10 @@ struct ExactSums {
 
     __device__ __forceinline__ void clear() {
 #pragma unroll
-        for (int n = 0; n < kTiles; ++n) sum[n][0] = sum[n][1] = 0;
+        for (int n = 0; n < kTiles; ++n) {
+            sum[n][0] = sum[n][1] = 0;
+            largest[n]            = 0.0F;
+        }
     }
 
     static constexpr long long kReach = 1LL << 51; // 2^21
@@ -508,7 +519,7 @@ struct ExactSums {
     // Fifteen add up to 2^8 times theirs, with their number in the last four bits and that of the
     // ones without a sum in the four before.
     __device__ __forceinline__ long long packed(int n, int i) const {
-        return spoiled[n] >= 0 && holds(sum[n][i]) ? sum[n][i] * 256 + 1 : 17;
+        return good(n) && holds(sum[n][i]) ? sum[n][i] * 256 + 1 : 17;
     }
 
     __device__ __forceinline__ void add_packed(int n, int i, long long v) {
@@ -516,12 +527,12 @@ struct ExactSums {
     }
 
     // The two sums of n for the other half of a pair, and its own added to them. No half's sum
-    // reaches 2^62: the first is -2^63 for a spoiled token.
+    // reaches 2^62: the first is -2^63 where they are not good().
     __device__ __forceinline__ uint4 words(int n) const {
         const auto low  = [](long long v) { return static_cast<unsigned>(v); };
         const auto high = [](long long v) { return static_cast<unsigned>(v >> 32); };
-        return make_uint4(low(sum[n][0]), spoiled[n] < 0 ? 0x80000000U : high(sum[n][0]),
-                          low(sum[n][1]), high(sum[n][1]));
+        return make_uint4(low(sum[n][0]), good(n) ? high(sum[n][0]) : 0x80000000U, low(sum[n][1]),
+                          high(sum[n][1]));
     }
 
     __device__ __forceinline__ void add_words(int n, uint4 w) {
@@ -530,7 +541,7 @@ struct ExactSums {
         };
         sum[n][0] += whole(w.x, w.y);
         sum[n][1] += whole(w.z, w.w);
-        if (w.y == 0x80000000U) spoiled[n] = INT_MIN;
+        if (w.y == 0x80000000U) largest[n] = 0x1p31F;
     }
 
     __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
@@ -543,7 +554,7 @@ struct ExactSums {
         const int high         = static_cast<int>(sum[i][half] >> 32) - (low >> 31);
         const float v =
             fmaf(static_cast<float>(high), 0x1p32F * kPlace, static_cast<float>(low) * kPlace);
-        return spoiled[i] >= 0 && holds(sum[i][half]) ? v : __uint_as_float(0x7fffffffU);
+        return good(i) && holds(sum[i][half]) ? v : __uint_as_float(0x7fffffffU);
     }
 };
 

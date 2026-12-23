@@ -37,6 +37,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -375,10 +376,9 @@ qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
     return w;
 }
 
-// A weight whose codes, scales and d are at their largest together: |W| just below 4, which the
-// sums have to hold. The bytes of the codes and of the high plane that give the largest are looked
-// for.
-qw::PackedWeight loudest(QType qtype, int n, int k) {
+// A weight whose codes, scales and d are at their largest together: |W| is `mean`. The bytes of the
+// codes and of the high plane that give the largest are looked for.
+qw::PackedWeight loudest(QType qtype, int n, int k, double mean) {
     qw::PackedWeight best;
     double most       = 0.0;
     const auto filled = [&](int codes, int high, float d) {
@@ -429,7 +429,7 @@ qw::PackedWeight loudest(QType qtype, int n, int k) {
             best_high  = high;
         }
     }
-    return filled(best_codes, best_high, static_cast<float>(3.99 * kStage / most));
+    return filled(best_codes, best_high, static_cast<float>(mean * kStage / most));
 }
 
 // The reference against the product in FP64, of the first tokens that are no special ones: the
@@ -470,10 +470,9 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
     check_reference(s, x);
-    // What an int32 and an int64 hold, whatever the order.
-    if (s.values.most_dot >= 0x1p25 || s.values.most_sum >= 0x1p63) {
-        fail(s.label + ": the reference's sums reach " + std::to_string(s.values.most_dot) +
-             " and " + std::to_string(s.values.most_sum));
+    // What an int64 holds, whatever the order.
+    if (s.values.most_sum >= 0x1p63) {
+        fail(s.label + ": the reference's sums reach " + std::to_string(s.values.most_sum));
     }
     largest_sum             = std::max(largest_sum, s.values.most_sum);
     constexpr int kWidths[] = {1, 8, 5, 32, 2, 17, 6, 56, 4, 12, 33, 7, 16, 3, 24, 9, 64, 28};
@@ -596,11 +595,14 @@ int main() {
         }
         // The largest sums: every value the same but for its sign, which is one over all of K, over
         // whole superblocks or a value's own. An output just below the 2^21 it may reach, and the
-        // largest values there are, whose sum is as near 2^63 as any and an output of it a NaN.
+        // largest values there are, whose sum is as near 2^63 as any and an output of it a NaN. The
+        // weights of 4 in the mean, and once of 8: with one sign a superblock is past its places.
         constexpr int kLoud = 33, kLoudK = 17 * kStage;
-        const qw::PackedWeight loud = loudest(q, 48, kLoudK);
-        const std::uint32_t limit   = qw::detail::float_bits(ring_exact::value_limit(kLoudK)) - 1U;
-        for (const float v : {0x1.F8p20F / (4 * kLoudK), qw::detail::bits_float(limit)}) {
+        const std::uint32_t limit = qw::detail::float_bits(ring_exact::value_limit(kLoudK)) - 1U;
+        const std::pair<double, float> sizes[] = {
+            {3.99, 0x1.F8p20F / (4 * kLoudK)}, {3.99, qw::detail::bits_float(limit)}, {8.0, 1.0F}};
+        for (const auto [mean, v] : sizes) {
+            const qw::PackedWeight loud = loudest(q, 48, kLoudK, mean);
             const auto size =
                 static_cast<std::uint16_t>(qw::detail::float_bits(v) >> 16); // toward zero
             Bits x(static_cast<std::size_t>(kLoud) * kLoudK, size);
@@ -610,7 +612,8 @@ int main() {
                     x[i] |= 0x8000U;
                 }
             }
-            check_weight(name + " at its largest", loud, x, kLoud, turn++, false, rng);
+            check_weight(name + (mean < 4.0 ? " at its largest" : " past it"), loud, x, kLoud,
+                         turn++, false, rng);
         }
         std::cout << name << ": " << (failures == 0 ? "the reference's bytes" : "FAILED") << '\n';
     }
