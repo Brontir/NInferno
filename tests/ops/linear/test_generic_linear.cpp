@@ -1487,10 +1487,17 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
         for (auto& v : residual) v = f32_to_bf16(u(rng));
     }
+    const auto planned =
+        generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
+    const int units = planned.grid.tiles * planned.grid.steps;
+    // The sums of the most CTAs, and a workspace with room for them.
+    const std::size_t parts =
+        static_cast<std::size_t>(units) * planned.tile.rows * planned.tile.columns * sizeof(float);
+    const std::size_t scratch =
+        parts + generic::ring_workspace_bytes(ring.schedule, generic::codec_of(weight), k, out_rows,
+                                              epilogue, t);
     // The outputs [rows, T] of the call whose rows go to `segments` tensors, one after another;
     // none when it does not end while others hold the board (`crowded`).
-    const std::size_t scratch = generic::ring_workspace_bytes(
-        ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
     const auto run = [&](const std::vector<std::int32_t>& segments, bool crowded = false,
                          DeviceArena* own = nullptr) {
         Tensor tx(x.p, DType::BF16, {k, t});
@@ -1551,15 +1558,9 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         }
         return out;
     };
-    const auto planned =
-        generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
-    const int units    = planned.grid.tiles * planned.grid.steps;
-    int failures       = 0;
-    std::optional<DeviceArena> signalled; // the signals of the most CTAs
-    if (generic::ring_direct(planned.tile)) {
-        signalled.emplace(scratch, static_cast<std::size_t>(units) * planned.tile.rows *
-                                       planned.tile.columns * sizeof(float));
-    }
+    int failures = 0;
+    std::optional<DeviceArena> signalled;
+    if (generic::ring_direct(planned.tile)) signalled.emplace(scratch, parts);
     std::vector<std::uint16_t> whole;
     for (const int ctas : {1, 2, 3, planned.grid.tiles + 1, units - 1, units}) {
         DeviceClass board = current_device_class();
