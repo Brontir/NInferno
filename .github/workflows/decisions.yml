@@ -38,8 +38,11 @@ jobs:
       fail-fast: false
       matrix:
         # 120a: the full set (NVFP4); 89: the base set; 75: the sm75 set; 70: the sm70 set
-        # (CUTLASS fetched at configure).
-        arch: ["120a", "89", "75", "70"]
+        # (CUTLASS fetched at configure). 86 reads the base set too, and a decision that follows the
+        # build and not the board passes in the one that wrote the files: it holds the atlas to it,
+        # every board of the table in 5 minutes where the goldens take 11 to 20. (On sm_80, sm_90
+        # and sm_100 the atlas prints its moves and does not fail: another block shared memory.)
+        arch: ["120a", "89", "86", "75", "70"]
     steps:
       - uses: actions/checkout@v4
       - name: Replay the independent field measurements on CPU
@@ -103,4 +106,6 @@ jobs:
           [ "$found" = "$expected" ] && [ "$host" = "$expected" ] || {
             echo "expected the forty decision/audit tests, all labeled host; registered:"; echo "$found"
             echo "labeled host:"; echo "$host"; exit 1; }
-          ctest --preset decisions --no-tests=error
+          only=()
+          [ "${{ matrix.arch }}" = 86 ] && only=(-R '^ninferno_decision_properties_host_test$')
+          ctest --preset decisions --no-tests=error "${only[@]}"
