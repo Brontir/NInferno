@@ -394,10 +394,12 @@ ninferno_add_op_test(ninferno_dense_tune_test
   LIBRARIES ninferno_linear_test_support ninferno::json)
 
 # The duel of the relative ranking's first routes (--start-timing): the captured calls recorded with
-# their weights, the menu timed, the winner served, the file read back by the next start.
+# their weights, the menu timed, the winner served, the file read back by the next start. Alone on
+# the board: a duel beside other work is no duel, and the test says so.
 ninferno_add_op_test(ninferno_route_duel_device_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_route_duel_device.cpp"
   LIBRARIES ninferno_linear_test_support)
+set_tests_properties(ninferno_route_duel_device_test PROPERTIES RUN_SERIAL TRUE)
 
 # The SwiGLU / GeGLU of a gate and an up weight of one or two formats (segmented_swiglu).
 ninferno_add_op_test(ninferno_segmented_swiglu_test
