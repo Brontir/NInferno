@@ -5,17 +5,22 @@
 #include "ninferno/ops/weight_input.h"
 
 #include "ops/op_tester.h"
+#include "ops/linear/sm_hold.h"
+#include "ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h"
 #include "ops/generic/segmented_gating.h"
 #include "ops/quantized_weight.h"
 #include "core/decode_graph.h"
+#include "core/device_class.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -25,6 +30,12 @@
 using namespace ninferno;
 using namespace ninferno::test;
 namespace generic = ninferno::ops::detail::generic;
+
+// The threads the SIMT form's launch takes (ops/generic/segmented_gating.cu), which no header
+// declares: the choice between the forms has its own copy of the rule (gdn_simt_threads).
+namespace ninferno::ops::detail::generic {
+int gdn_norm_gating_simt_threads(std::int32_t d) noexcept;
+}
 
 namespace {
 
@@ -656,14 +667,43 @@ int run_published_control_case(const Geometry& geometry, PublishedFormat format,
     return failures;
 }
 
+// The form of a call follows from the board alone. Qwen3.8-27B's control (48 heads of 5120):
+constexpr bool splits_at(int sms, int cc, int tokens, bool tensor_mma = true) {
+    return ops::detail::gdn_control_splits(5120, 48, tokens, 512, sms, cc, tensor_mma);
+}
+
+static_assert(!splits_at(170, 120, 10) && splits_at(170, 120, 11));         // RTX 5090
+static_assert(!splits_at(70, 120, 4) && splits_at(70, 120, 5));             // RTX 5070 Ti
+static_assert(!splits_at(128, 89, 5) && splits_at(128, 89, 6));             // RTX 4090
+static_assert(!splits_at(82, 86, 3) && splits_at(82, 86, 4));               // RTX 3090
+static_assert(!splits_at(80, 70, 6, false) && splits_at(80, 70, 7, false)); // Quadro GV100
+
+int verify_simt_threads() {
+    int failures = 0;
+    for (const int d : {896, 1024, 1025, 2048, 2049, 4096, 5120}) {
+        const int launched = ops::detail::generic::gdn_norm_gating_simt_threads(d);
+        if (launched == ops::detail::gdn_simt_threads(d)) continue;
+        std::cerr << "FAIL: the SIMT form of D " << d << " runs on " << launched << " threads\n";
+        ++failures;
+    }
+    return failures;
+}
+
+// A launch of one fused form: split in K, or the SIMT form as a board of `sms` SMs takes it (0: as
+// the device does). The fewer the SMs the more tokens a CTA, up to 16.
+struct FusedForm {
+    bool split = false;
+    int sms    = 0;
+};
+
 // BF16 or Q8_G32_FP16 (a GGUF model's Q8_0) a/b at an unregistered geometry (the Qwen3.5
 // 0.8B..9B sizes): the segmented generic path. At decode and verify widths (T <=
-// kSegmentedFusedControlMaxTokens) it runs the fused norm and control kernel, wider calls the
-// composed form; both against the FP64 oracle over the decoded weights. In the fused widths a
-// token's h, g and beta must not depend on the other columns of its call (a verify pass and the
-// decode step of the same token agree). `one_parent` binds a and b as consecutive rows of one
+// segmented_fused_control_max_tokens()) it runs the fused norm and control kernel in the form the
+// board gives the call (gdn_norm_gating_splits), wider calls the composed form; every form against
+// the FP64 oracle over the decoded weights. In each fused form a token's h, g and beta must not
+// depend on the other columns of its call. `one_parent` binds a and b as consecutive rows of one
 // [2H, D] parent, otherwise as two parents. Q8 a/b take AllowA8 as a GGUF model's do: the fused
-// kernel reads them at 16-bit activations, the composed form's routes may quantize h to int8.
+// kernels read them at 16-bit activations, the composed form's routes may quantize h to int8.
 int run_segmented_control_case(const Geometry& geometry, QType format, bool one_parent,
                                std::uint32_t seed, cudaStream_t stream) {
     constexpr float kEps         = 1.0e-6F;
@@ -761,9 +801,30 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
         std::vector<float> g, beta;
     };
 
-    int failures   = 0;
-    const auto run = [&](std::int32_t tokens, bool composed = false) {
-        const std::string label        = base_label + " T=" + std::to_string(tokens);
+    // Where the rows of a and b lie: the fused kernels' own arguments.
+    const auto* b_codes = q8 && one_parent ? first_data + rows_elements : second_data;
+    const auto* b_scales =
+        !q8          ? nullptr
+        : one_parent ? first_data + scale_offsets[0] + rows_elements / 32 * sizeof(std::uint16_t)
+                     : second_data + scale_offsets[1];
+    const generic::GdnControlRows a_rows{first_data, q8 ? first_data + scale_offsets[0] : nullptr};
+    const generic::GdnControlRows b_rows{b_codes, b_scales};
+
+    // The fused forms' own arena, with its page: every call finds the ticket as the last left it.
+    DeviceArena paged(generic::gdn_norm_gating_split_k_workspace_bytes(
+        geometry.hidden, geometry.heads, ops::kSegmentedFusedControlMaxTokens));
+
+    int failures = 0;
+    // One call of the Op, or with `form` one launch of that fused form; `crowded`: while other
+    // kernels hold every SM but one, so the CTAs come a few at a time.
+    const auto run = [&](std::int32_t tokens, bool composed = false,
+                         const FusedForm* form = nullptr, bool crowded = false) {
+        const std::string label =
+            base_label + " T=" + std::to_string(tokens) +
+            (form == nullptr ? ""
+             : form->split   ? " K split"
+                             : " SIMT on " + std::to_string(form->sms) + " SMs") +
+            (crowded ? ", one SM" : "");
         const std::size_t h_elements   = std::size_t(geometry.hidden) * tokens;
         const std::size_t ctl_elements = std::size_t(geometry.heads) * tokens;
         GuardedDeviceBuffer device_h(h_elements * 2), device_g(ctl_elements * 4),
@@ -780,8 +841,28 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
             ops::segmented_gdn_norm_gating_workspace_capacity_bytes(*segmented, tokens, tokens));
         GuardedDeviceBuffer scratch(capacity);
         WorkspaceArena workspace(DeviceSpan{scratch.data(), capacity});
-        ops::segmented_gdn_norm_gating_proj(tx, tn, kEps, *segmented, ta, td, workspace, th, tg, tb,
-                                            stream);
+        if (form == nullptr) {
+            ops::segmented_gdn_norm_gating_proj(tx, tn, kEps, *segmented, ta, td, workspace, th, tg,
+                                                tb, stream);
+        } else if (form->split) {
+            // A partial dot read before its split has left it is a NaN.
+            cuda_check(cudaMemsetAsync(paged.base(), 0xff, paged.capacity(), stream),
+                       "clear the partial dots");
+            std::optional<SmHold> others;
+            if (crowded) others.emplace(1);
+            generic::launch_gdn_norm_gating_split_k(tx, tn, kEps, a_rows, b_rows, ta, td, paged, th,
+                                                    tg, tb, stream);
+            if (crowded && !SmHold::ends(stream, std::chrono::seconds(5))) {
+                std::cerr << label << ": waits for a CTA that has no place\n";
+                ++failures;
+            }
+        } else {
+            DeviceClass board = device_class();
+            if (form->sms > 0) board.sms = form->sms;
+            const ScopedDeviceClass substitute(board);
+            generic::launch_gdn_norm_gating_simt(tx, tn, kEps, a_rows, b_rows, ta, td, th, tg, tb,
+                                                 stream);
+        }
         cuda_synchronize(stream);
         std::vector<double> rh, rg, rb;
         const std::vector<float> xt(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(h_elements));
@@ -805,52 +886,80 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
         failures += scratch.verify_guards((label + " scratch").c_str());
         return out;
     };
-    const Outputs widest = run(ops::kSegmentedFusedControlMaxTokens);
-    {
-        // The fused kernel ran: its direct launch on these a/b rows gives the call's bytes.
-        constexpr std::int32_t tokens = 8;
-        const auto* b_codes = q8 && one_parent ? first_data + rows_elements : second_data;
-        const auto* b_scales =
-            !q8 ? nullptr
-            : one_parent
-                ? first_data + scale_offsets[0] + rows_elements / 32 * sizeof(std::uint16_t)
-                : second_data + scale_offsets[1];
-        const generic::GdnControlRows a_rows{first_data,
-                                             q8 ? first_data + scale_offsets[0] : nullptr};
-        const generic::GdnControlRows b_rows{b_codes, b_scales};
-        const std::size_t h_elements = std::size_t(geometry.hidden) * tokens;
-        const std::size_t c_elements = std::size_t(geometry.heads) * tokens;
-        DeviceBuffer dh(h_elements * 2), dg(c_elements * 4), dbeta(c_elements * 4);
-        Tensor tx(device_x.p, DType::BF16, {geometry.hidden, tokens});
-        Tensor th(dh.p, DType::BF16, {geometry.hidden, tokens}),
-            tg(dg.p, DType::FP32, {geometry.heads, tokens}),
-            tb(dbeta.p, DType::FP32, {geometry.heads, tokens});
-        generic::launch_gdn_norm_gating_simt(tx, tn, kEps, a_rows, b_rows, ta, td, th, tg, tb,
-                                             stream);
-        cuda_synchronize(stream);
-        const Outputs call = run(tokens);
-        if (from_device<std::uint16_t>(dh, h_elements) != call.h ||
-            from_device<float>(dg, c_elements) != call.g ||
-            from_device<float>(dbeta, c_elements) != call.beta) {
-            std::cerr << base_label << " T=8: the call did not run the fused kernel\n";
+    const auto same = [&](const Outputs& narrow, const Outputs& wide, std::int32_t tokens) {
+        const auto prefix = [&](const auto& v, std::int32_t rows) {
+            return std::vector(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(rows) * tokens);
+        };
+        return prefix(narrow.h, geometry.hidden) == prefix(wide.h, geometry.hidden) &&
+               prefix(narrow.g, geometry.heads) == prefix(wide.g, geometry.heads) &&
+               prefix(narrow.beta, geometry.heads) == prefix(wide.beta, geometry.heads);
+    };
+    // Every fused form, whichever the board's calls take: against the oracle, and a token's bytes
+    // the same at every width of the call. The SIMT form's do not follow its token tile either.
+    std::map<std::string, Outputs> widest;
+    for (const FusedForm& form :
+         {FusedForm{false, 0}, FusedForm{false, 40}, FusedForm{false, 4}, FusedForm{true, 0}}) {
+        const char* kind = form.split ? "split" : "simt";
+        for (const std::int32_t tokens :
+             {ops::kSegmentedFusedControlMaxTokens, 24, 16, 13, 8, 5, 3, 2, 1}) {
+            if (form.split &&
+                !ops::detail::gdn_split::takes(geometry.hidden, geometry.heads, tokens))
+                continue;
+            const Outputs got = run(tokens, false, &form);
+            const auto wide   = widest.try_emplace(kind, got).first;
+            if (!same(got, wide->second, tokens)) {
+                std::cerr << base_label << ' ' << kind << " T=" << tokens
+                          << ": a token's bytes follow the shape of its call\n";
+                ++failures;
+            }
+        }
+    }
+    if (const auto split = widest.find("split"); split != widest.end()) {
+        if (split->second.h != widest.at("simt").h) {
+            std::cerr << base_label << ": the fused forms' h differ\n";
+            ++failures;
+        }
+        const FusedForm form{true, 0};
+        for (const std::int32_t tokens : {ops::kSegmentedFusedControlMaxTokens, 8, 1}) {
+            if (!same(run(tokens, false, &form, true), split->second, tokens)) {
+                std::cerr << base_label << " split T=" << tokens
+                          << ": a token's bytes follow the room on the board\n";
+                ++failures;
+            }
+        }
+        if (from_device<int>(paged.ticket_page() + arena_tickets::kGdnControl, 1)[0] != 0) {
+            std::cerr << base_label << ": the ticket is not back at zero\n";
             ++failures;
         }
     }
-    for (const std::int32_t tokens : {1, 2, 3, 5, 8, 13}) {
-        const Outputs narrow = run(tokens);
-        const auto prefix    = [&](const auto& v, std::int32_t rows) {
-            return std::vector(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(rows) * tokens);
-        };
-        if (narrow.h != prefix(widest.h, geometry.hidden) ||
-            narrow.g != prefix(widest.g, geometry.heads) ||
-            narrow.beta != prefix(widest.beta, geometry.heads)) {
-            std::cerr << base_label << " T=" << tokens
-                      << ": a token's bytes follow the width of its call\n";
+    // The Op runs the form the board gives the call.
+    for (const std::int32_t tokens : {1, 4, 8, 17, ops::kSegmentedFusedControlMaxTokens}) {
+        const bool splits =
+            generic::gdn_norm_gating_splits(geometry.hidden, geometry.heads, tokens);
+        if (!same(run(tokens), widest.at(splits ? "split" : "simt"), tokens)) {
+            std::cerr << base_label << " T=" << tokens << ": the call did not run its fused form\n";
             ++failures;
         }
     }
     for (const std::int32_t tokens : {ops::kSegmentedFusedControlMaxTokens + 1, kMaxT})
         (void)run(tokens);
+    {
+        // Under the prefill route profile the fused kernel ends at its narrower bound: every longer
+        // chunk runs the composed form, which rounds a and b to BF16 (other g bytes).
+        const ops::ScopedPrefillRoutes prefill(true);
+        constexpr std::int32_t bound = ops::kSegmentedFusedControlPrefillMaxTokens;
+        const auto fused             = [&](std::int32_t tokens, bool composed) {
+            const Outputs got = run(tokens, composed);
+            return std::ranges::any_of(widest, [&](const auto& form) {
+                return std::equal(got.g.begin(), got.g.end(), form.second.g.begin());
+            });
+        };
+        if (!fused(bound, false) || fused(bound + 1, true)) {
+            std::cerr << base_label << ": the prefill profile's fused width is not " << bound
+                      << '\n';
+            ++failures;
+        }
+    }
     {
         // The invariant route profile keeps the composed form at every width.
         const ops::ScopedInvariantRoutes invariant;
@@ -908,7 +1017,7 @@ int main() {
     DeviceContext device;
     const DeviceExecutionView execution{nullptr, device.multiprocessor_count()};
     const DeviceExecutionView norm_execution{device.stream, device.multiprocessor_count()};
-    int failures = 0;
+    int failures = verify_simt_threads();
     failures += verify_workspace_capacity_contract(kQwen27, {1, 8, 1024, 2048, 4096, 4097});
     failures += verify_workspace_capacity_contract(kQwen35, {1, 127, 1024, 2048, 4096, 4097});
 

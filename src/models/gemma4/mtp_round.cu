@@ -126,12 +126,20 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     const std::int32_t batch = tokens.ne[0];
     auto scope               = work_.scope();
     // Each column's input is [target embedding of its token; its hidden state].
-    Tensor input    = work_.alloc(DType::BF16, {2 * b, batch});
-    Tensor embedded = work_.alloc(DType::BF16, {b, batch});
-    target_.embed(tokens, embedded, s);
+    Tensor input          = work_.alloc(DType::BF16, {2 * b, batch});
     const std::size_t row = bf16_bytes(b);
-    CUDA_CHECK(cudaMemcpy2DAsync(input.data, 2 * row, embedded.data, row, row, batch,
-                                 cudaMemcpyDeviceToDevice, s));
+    if (batch == 1) {
+        // One column: its embedding is the input's first half, so it is written where it is
+        // read. The copy was a node of the step's graph with nothing running around it (two
+        // copies: 2.4 us of a step).
+        Tensor embedded(input.data, DType::BF16, {b, 1});
+        target_.embed(tokens, embedded, s);
+    } else {
+        Tensor embedded = work_.alloc(DType::BF16, {b, batch});
+        target_.embed(tokens, embedded, s);
+        CUDA_CHECK(cudaMemcpy2DAsync(input.data, 2 * row, embedded.data, row, row, batch,
+                                     cudaMemcpyDeviceToDevice, s));
+    }
     CUDA_CHECK(cudaMemcpy2DAsync(static_cast<char*>(input.data) + row, 2 * row, hidden_in.data, row,
                                  row, batch, cudaMemcpyDeviceToDevice, s));
     Tensor x  = work_.alloc(DType::BF16, {h, batch});

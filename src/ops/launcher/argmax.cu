@@ -67,9 +67,9 @@ void argmax_tiled_atomic_launch(const Tensor& logits, Tensor& out, std::int32_t 
     for_each_token_slice(t_count, 1, [&](int token_offset, int token_count) {
         const Tensor logits_slice = logits.slice(1, token_offset, token_count);
         Tensor out_slice          = out.slice(0, token_offset, token_count);
-        CUDA_CHECK(cudaMemsetAsync(out_slice.data, 0,
-                                   static_cast<std::size_t>(token_count) * sizeof(std::int32_t),
-                                   stream));
+        // No node clears the cells: the kernel takes what a cell holds for a row or for none
+        // (ops/kernel/argmax.cuh), and a memset of four bytes ahead of it was 2.9 us of a draft
+        // step's graph with nothing running.
         const dim3 grid(static_cast<unsigned int>(tiled_blocks),
                         static_cast<unsigned int>(token_count));
         argmax_tiled_atomic_kernel<<<grid, block, 0, stream>>>(
