@@ -688,6 +688,24 @@ a 64-token cutoff in both measured-table runs on one RTX 3090. On another RTX 30
 the accuracy change went the other way in both repeats. Even a repeat-stable disagreement
 on one device does not establish a general quality effect. Keep exact mode for invariants.
 
+### Models that do not fit the card (expert offload)
+
+Under `--expert-offload auto` a MoE model keeps its routed experts in host memory and the most used of them
+in a GPU cache. The ranking picks the dense projections of such a round. The grouped expert calls keep their
+own selectors, and the copies of the missed experts over PCIe are outside any route policy, so the gain is
+diluted. Two models were served on an RTX 4070 Ti SUPER (16 GB) with the engine of
+[#1643](https://github.com/Brontir/NInferno/pull/1643): `--max-concurrency 4 --max-context 8192`, default
+speculation, 80 prompts with 128 tokens generated for each, greedy, fresh servers in the order evidence,
+relative, relative, evidence. The last column is the change of milliseconds a token against
+`--route-policy evidence` on the same prompts, with its 95 % interval.
+
+| Model | Experts in VRAM | Streams | Evidence, tok/s | Relative, tok/s | Milliseconds a token |
+|---|---:|---:|---:|---:|---:|
+| Qwen4-35B-A3B UD-Q4_K_M | 5,121 of 10,496 | 1 | 95.3, 95.3 | 98.5, 98.5 | -2.6 % (-3.6 to -1.4) |
+| the same, no speculation from 2 streams | | 4 | 141.3, 142.0 | 147.5, 147.6 | -4.2 % (-4.9 to -3.6) |
+| Gemma 4 26B-A4B UD-Q4_K_XL | 2,944 of 3,840 | 1 | 169.6, 169.5 | 172.3, 172.4 | -1.8 % (-3.1 to -0.4) |
+| the same | | 4 | 290.5, 289.6 | 290.2, 290.2 | +0.3 % (-0.6 to +1.2), not resolved |
+
 ## Checking the time of the route that runs
 
 The ranking and the execution answer different questions. A policy can exclude the cheapest

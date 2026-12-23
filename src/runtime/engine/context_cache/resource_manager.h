@@ -627,7 +627,7 @@ public:
     [[nodiscard]] ActiveCaptureReserveResult
     reserve_active_capture(Program& program, LaneId lane, CaptureOffer&& offer,
                            std::uint32_t blocked_runnable_requests,
-                           CancellationFlagView cancellation) {
+                           std::uint32_t waiting_admissions, CancellationFlagView cancellation) {
         require_lane(lane, LogicalLaneState::Active);
         last_capture_targets_          = 0;
         const bool manager_transaction = !std::holds_alternative<std::monostate>(transaction_);
@@ -643,8 +643,8 @@ public:
         }
         rebuild_prefix_index();
 
-        CaptureAssessment private_baseline =
-            program.inspect_capture(offer, nullptr, nullptr, std::nullopt, false);
+        CaptureAssessment private_baseline = program.inspect_capture(
+            offer, nullptr, nullptr, std::nullopt, false, waiting_admissions);
         std::optional<CheckpointRef> private_replacement;
         if (!private_baseline.private_replacement_candidates.empty()) {
             private_replacement =
@@ -654,12 +654,12 @@ public:
                                       return std::tuple{lhs.kind, lhs.frontier, lhs.ordinal} <
                                              std::tuple{rhs.kind, rhs.frontier, rhs.ordinal};
                                   });
-            private_baseline =
-                program.inspect_capture(offer, nullptr, nullptr, private_replacement, false);
+            private_baseline = program.inspect_capture(offer, nullptr, nullptr, private_replacement,
+                                                       false, waiting_admissions);
         }
 
-        CaptureAssessment candidate =
-            program.inspect_capture(offer, nullptr, nullptr, private_replacement, true);
+        CaptureAssessment candidate = program.inspect_capture(
+            offer, nullptr, nullptr, private_replacement, true, waiting_admissions);
         const SharedPrefixHandle* exact_shared = nullptr;
         if (candidate.publishes_shared) {
             for (const PrefixIndexEntry& index : prefix_index_) {
@@ -684,7 +684,8 @@ public:
                 .publishes_private = true,
             });
             const ContextTransactionReserveStatus reserved = program.reserve_active_capture(
-                std::move(offer), exact_shared, nullptr, private_replacement, false, cancellation);
+                std::move(offer), exact_shared, nullptr, private_replacement, false,
+                waiting_admissions, cancellation);
             if (reserved == ContextTransactionReserveStatus::Aborted) {
                 transaction_.template emplace<std::monostate>();
                 return ActiveCaptureReserveResult::Skipped;
@@ -943,8 +944,9 @@ public:
                         (!pressure_evidence && !shared_entry_unproven(slot))) {
                         continue;
                     }
-                    CaptureAssessment assessment = program.inspect_capture(
-                        offer, nullptr, &*entry.handle, private_replacement, true);
+                    CaptureAssessment assessment =
+                        program.inspect_capture(offer, nullptr, &*entry.handle, private_replacement,
+                                                true, waiting_admissions);
                     if (!assessment.publishes_shared) { continue; }
                     scenarios.push_back(CaptureScenario{
                         .assessment           = std::move(assessment),
@@ -1021,7 +1023,8 @@ public:
                 .publishes_private = true,
             });
             const ContextTransactionReserveStatus reserved = program.reserve_active_capture(
-                std::move(offer), nullptr, nullptr, private_replacement, false, cancellation);
+                std::move(offer), nullptr, nullptr, private_replacement, false, waiting_admissions,
+                cancellation);
             if (reserved == ContextTransactionReserveStatus::Aborted) {
                 transaction_.template emplace<std::monostate>();
                 return ActiveCaptureReserveResult::Skipped;
@@ -1130,7 +1133,8 @@ public:
         const ContextTransactionReserveStatus reserved =
             program.reserve_active_capture_with_pressure(
                 std::move(offer), nullptr, selected->scenario.replacement, private_replacement,
-                publishes_shared, std::move(*selected->plan.pressure), cancellation);
+                publishes_shared, waiting_admissions, std::move(*selected->plan.pressure),
+                cancellation);
         if (reserved == ContextTransactionReserveStatus::Aborted) {
             rollback_logical_active_capture(open);
             transaction_.template emplace<std::monostate>();
@@ -1149,9 +1153,8 @@ public:
     // shared_eviction_key. Owners that hold none of the short pool's pages are skipped, and a
     // shared prefix a retained private entry aliases frees none (the Program counts exclusive
     // pages), so it goes only after that entry. Known gaps, left to follow-ups: admission can
-    // demote a shared prefix to Host (DemoteSharedToHost) where this releases it outright, and two
-    // idle owners that alias each other with no exclusive pages are not released. Returns the
-    // owners released.
+    // demote a shared prefix's pages to Host where this releases it outright, and two idle owners
+    // that alias each other with no exclusive pages are not released. Returns the owners released.
     std::uint32_t reclaim_device_kv_for_lease(Program& program, std::uint32_t full_main,
                                               std::uint32_t full_backend,
                                               std::uint32_t minimum_main,
@@ -3278,9 +3281,7 @@ private:
                 const SharedPrefixSummary& final = *result.shared_source->final_summary;
                 SharedPrefixSummary expected     = source.summary;
                 expected.active_references       = expected_references;
-                // Source reuse may restore a replica, but it cannot rewrite the checkpoint
-                // identity or its recovery contract.
-                expected.checkpoint.state_residency = final.checkpoint.state_residency;
+                // Source reuse cannot rewrite the checkpoint identity or its recovery contract.
                 if (!valid_shared_prefix_summary(final) || final != expected) {
                     throw std::logic_error("materialization shared source summary is invalid");
                 }

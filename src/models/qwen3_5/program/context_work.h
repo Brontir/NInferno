@@ -46,10 +46,6 @@ kv_transfer_requirement(runtime::ContextResourceClass resource,
                         runtime::ContextTransferDirection direction, const HostKVPageLayout& layout,
                         std::uint32_t pages, std::uint32_t contiguous_runs = 1);
 
-bool pressure_state_drops_host(qwen3_5::detail::PressureStateDecision change) noexcept;
-
-bool pressure_state_demotes(qwen3_5::detail::PressureStateDecision change) noexcept;
-
 std::optional<StateImageHandle> pressure_state_source(qwen3_5::detail::PressureStateDecision change,
                                                       const SequenceState* sequence,
                                                       const SharedPrefixState* shared);

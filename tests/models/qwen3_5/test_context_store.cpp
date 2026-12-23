@@ -162,6 +162,40 @@ void test_state_store(ninferno::DeviceContext& device) {
     expect(images.release(*host_source) && images.release(*moved_device) &&
                images.release(*fork_one) && images.release(*fork_two) && host.occupied() == 0,
            "State Host/Device replica ownership closes without leaked slots");
+
+    // A request that finds no free Device image takes the one of the checkpoint used longest ago.
+    const auto first  = images.reserve_reset(device.stream);
+    const auto second = images.reserve_reset(device.stream);
+    const auto third  = images.reserve_reset(device.stream);
+    const auto reader = images.reserve_destination();
+    expect(first && second && third && reader && images.device_free() == 0, "a full Device pool");
+    device.synchronize();
+    expect(images.movable_checkpoints().empty(), "a running sequence keeps its own image");
+    for (const auto& state : {first, second, third}) { images.freeze(*state); }
+    (void)images.begin_fork(*first, *reader);
+    expect(images.movable_checkpoints() == std::vector{*second, *third},
+           "a checkpoint an open fork reads stays on the Device");
+    images.commit_fork(*first, *reader);
+    images.use(*first); // a request resumed from it
+    // The end of a chat turn: the session's checkpoint and a shared prefix in one image.
+    images.retain_checkpoint_reference(*second);
+    images.retain_checkpoint_reference(*second);
+    expect(images.movable_checkpoints() == std::vector{*second, *third, *first},
+           "the checkpoint used longest ago moves first, whoever references it");
+    auto moved = images.begin_device_to_host(*second, device.transfer_stream);
+    expect(moved.has_value() && images.movable_checkpoints() == std::vector{*third, *first} &&
+               !images.drop_device_replica(*second),
+           "a checkpoint being copied keeps its Device image");
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    images.publish_transfer(std::move(*moved), false);
+    expect(images.residency(*second) == store::StateReplicaResidency::HostOnly &&
+               images.checkpoint_references(*second) == 2 && images.device_free() == 1,
+           "a moved checkpoint lives on Host for all its owners and its Device image is free");
+    images.release_checkpoint_reference(*second);
+    images.release_checkpoint_reference(*second);
+    expect(images.release(*first) && images.release(*second) && images.release(*third) &&
+               images.release(*reader) && images.device_occupied() == 0 && host.occupied() == 0,
+           "a moved checkpoint closes without leaked slots");
 }
 
 void test_kv_store(ninferno::DeviceContext& device) {
@@ -656,7 +690,9 @@ void test_kv_store(ninferno::DeviceContext& device) {
 void test_capture_placement() {
     struct Row {
         std::uint32_t free_images;
+        std::uint32_t movable;
         std::uint32_t idle_lanes;
+        std::uint32_t waiting;
         bool host_tier;
         bool recycles;
         bool device;
@@ -664,27 +700,144 @@ void test_capture_placement() {
     };
 
     constexpr std::array rows{
-        Row{4, 3, true, false, true, "an image beyond the idle lanes keeps the Device fork"},
-        Row{10, 7, true, false, true, "one request of eight lanes, three cached images: Device"},
-        Row{3, 3, true, false, false,
-            "idle lanes keep their images: a burst's late request "
-            "is admitted without waiting for a finish (#1633)"},
-        Row{1, 3, true, false, false, "fewer free images than idle lanes"},
-        Row{7, 7, true, false, false, "0 cached images: one per lane, the fork goes to Host"},
-        Row{1, 0, true, false, true, "every lane busy: the cached image takes the fork"},
-        Row{0, 0, true, false, false, "full pool snapshots to Host"},
-        Row{0, 3, false, false, true, "no Host tier: the fork is the only placement"},
-        Row{0, 3, true, true, true, "recycled Device checkpoint stays on Device"},
+        Row{1, 0, 3, 0, true, false, true, "light load keeps the Device fork"},
+        Row{3, 0, 3, 0, true, false, true, "idle lanes alone reserve nothing"},
+        Row{3, 0, 3, 3, true, false, false, "first wave: three waiting take the three free images"},
+        Row{2, 0, 3, 3, true, false, false, "fewer free images than waiting requests"},
+        Row{4, 0, 3, 3, true, false, true, "an image beyond the waiting requests"},
+        Row{2, 0, 1, 3, true, false, true, "waiting beyond idle lanes take only the idle lanes"},
+        Row{1, 0, 1, 1, true, false, false, "one waiting request takes the last image"},
+        Row{0, 0, 0, 0, true, false, false, "every image runs a request: to Host"},
+        Row{0, 1, 0, 0, true, false, true, "an older checkpoint gives its image"},
+        Row{0, 3, 3, 3, true, false, false, "the waiting requests move every older checkpoint"},
+        Row{1, 3, 3, 3, true, false, true, "a free image besides those they move"},
+        Row{0, 0, 3, 3, false, false, true, "no Host tier: the fork is the only placement"},
+        Row{0, 0, 3, 3, true, true, true, "recycled Device checkpoint stays on Device"},
     };
     for (const Row& row : rows) {
-        expect(store::capture_prefers_device(row.free_images, row.idle_lanes, row.host_tier,
+        expect(store::capture_prefers_device(row.free_images, row.movable, row.idle_lanes,
+                                             row.waiting, row.host_tier,
                                              row.recycles) == row.device,
                row.what);
+    }
+
+    // Running requests keep checkpoints for as long as there is place: whatever they keep, every
+    // idle lane finds an image, on the Device or by a move to Host.
+    for (std::uint32_t lanes = 1; lanes <= 8; ++lanes) {
+        for (const std::uint32_t cached : {0U, 1U, 8U}) {
+            for (const std::uint32_t host : {1U, 8U, 16U}) {
+                std::uint32_t kept = 0;
+                while (store::checkpoint_has_place(kept, cached, host)) { ++kept; }
+                bool room = kept != 0;
+                for (std::uint32_t running = 1; running <= lanes; ++running) {
+                    room = room && lanes + cached + host - running - kept >= lanes - running;
+                }
+                expect(room, "running requests' checkpoints leave an image for every idle lane");
+            }
+        }
+    }
+}
+
+// A server with a Host tier played on the pool's rule alone: which requests find an image, which
+// checkpoints stay on the Device, and how many are copied out.
+struct ImagePool {
+    std::uint32_t lanes;
+    std::uint32_t running = 0;
+    std::vector<int> checkpoints{}; // on the Device, the one used longest ago first
+    int copied_out = 0;
+
+    [[nodiscard]] std::uint32_t free_images() const {
+        return lanes - running - static_cast<std::uint32_t>(checkpoints.size());
+    }
+
+    bool erase(int id) { return std::erase(checkpoints, id) != 0; }
+
+    // An image for a request, or for the sequence that goes on after a capture.
+    bool take_image() {
+        const auto movable        = static_cast<std::uint32_t>(checkpoints.size());
+        const std::uint32_t moves = store::checkpoints_to_move(1, free_images(), movable);
+        checkpoints.erase(checkpoints.begin(), checkpoints.begin() + moves);
+        copied_out += static_cast<int>(moves);
+        return free_images() != 0;
+    }
+
+    // False: the request waits for a running one to finish.
+    bool admit() {
+        if (!take_image()) { return false; }
+        ++running;
+        return true;
+    }
+
+    // Whether the checkpoint stays on the Device.
+    bool capture(int id, std::uint32_t waiting) {
+        const auto movable = static_cast<std::uint32_t>(checkpoints.size());
+        if (!store::capture_prefers_device(free_images(), movable, lanes - running, waiting,
+                                           /*host_tier=*/true, /*recycles=*/false)) {
+            ++copied_out;
+            return false;
+        }
+        const bool image = take_image();
+        checkpoints.push_back(id);
+        return image;
+    }
+
+    // The sequence's own image becomes its last checkpoint.
+    void finish(int id) {
+        --running;
+        checkpoints.push_back(id);
+    }
+};
+
+void test_image_pool() {
+    {
+        // A conversation alone on the server: each turn resumes from the last prompt's end, and
+        // keeps an anchor before its message (the last two are kept), its prompt's end and its own
+        // end. Older conversations left the pool full.
+        ImagePool server{.lanes = 4};
+        for (int old = 1; old <= 4; ++old) { server.checkpoints.push_back(-old); }
+        const auto name = [](int turn, int kind) { return 3 * turn + kind; };
+        bool kept       = true;
+        for (int turn = 1; turn <= 10; ++turn) {
+            (void)server.erase(name(turn - 1, 2)); // its image is the request's
+            (void)server.admit();
+            if (turn != 1) {
+                kept = kept && server.erase(name(turn - 1, 1));
+                server.checkpoints.push_back(name(turn - 1, 1)); // used now
+                (void)server.capture(name(turn, 0), 0);
+                (void)server.erase(name(turn - 2, 0));
+            }
+            (void)server.capture(name(turn, 1), 0);
+            server.finish(name(turn, 2));
+        }
+        expect(kept, "a conversation alone on the server resumes every turn on the Device: the "
+                     "older ones make room (#1639)");
+    }
+    {
+        // Each request arrives while all the earlier ones run.
+        ImagePool server{.lanes = 8};
+        bool admitted = true;
+        for (int request = 0; request < 8; ++request) {
+            admitted = server.admit() && admitted;
+            (void)server.capture(request, 0);
+        }
+        expect(admitted && server.running == server.lanes,
+               "a late request takes a checkpoint's image and waits for no finish (#1633)");
+    }
+    {
+        ImagePool server{.lanes = 8};
+        bool admitted = true;
+        for (int request = 0; request < 8; ++request) {
+            admitted = server.admit() && admitted;
+            expect(!server.capture(request, static_cast<std::uint32_t>(7 - request)),
+                   "a burst's checkpoints go to Host at once: the next request takes the image");
+        }
+        expect(admitted, "a burst fills every lane");
     }
 }
 
 int main() {
     test_capture_placement();
+    test_image_pool();
     int count                   = 0;
     const cudaError_t count_err = cudaGetDeviceCount(&count);
     if (cuda_unavailable(count_err) || count == 0) {
