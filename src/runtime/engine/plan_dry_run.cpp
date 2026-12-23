@@ -456,12 +456,15 @@ const PlanPrefillRouteQuery& plan_prefill_route_query() { return prefill_route_q
 std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRung& rung,
                                       const EngineOptions& options, std::uint32_t concurrency,
                                       const models::qwen3_5::detail::SequencePlanImpl* plan,
-                                      std::string* basis, std::vector<WorkspaceRegion>* regions) {
+                                      std::string* basis, std::vector<WorkspaceRegion>* regions,
+                                      std::uint64_t* signals) {
     if (regions != nullptr) { regions->clear(); }
+    if (signals != nullptr) { *signals = 0; }
     std::string why;
     std::uint64_t added = 0; // the family's own terms beside the formula (PlanWorkspaceAnswer)
     if (const PlanWorkspaceQuery& query = workspace_query(); query) {
         PlanWorkspaceAnswer answer = query(model, rung, options, concurrency, plan);
+        if (signals != nullptr) { *signals = answer.signals; }
         if (answer.bytes) {
             if (basis != nullptr) { *basis = answer.why.empty() ? "start" : "start: " + answer.why; }
             if (regions != nullptr) { *regions = std::move(answer.regions); }
@@ -536,8 +539,10 @@ PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
     out.fixed            = layout.bytes - held;
     out.graphs           = plan->graph_allowance_bytes;
     // The workspace's round logits over the resolved window's columns, as the start's are.
-    out.workspace        = plan_workspace_estimate(model, rung, planned, concurrency, plan.get(),
-                                                   &out.workspace_basis, &out.workspace_regions);
+    std::uint64_t signals = 0;
+    out.workspace         = plan_workspace_estimate(model, rung, planned, concurrency, plan.get(),
+                                                    &out.workspace_basis, &out.workspace_regions, &signals);
+    out.fixed += signals;
     out.host_state_image = images.host.image_bytes;
     return out;
 }
