@@ -627,14 +627,14 @@
                     "function": "segmented_gdn_norm_gating_proj"
                 },
                 "rule_today":
-                    "A call of at most kSegmentedFusedControlMaxTokens (16, include/ninferno/ops/segmented_projection.h) columns whose a and b are each one row block of one format (BF16 or Q8_G32_FP16 row-split) runs as one kernel (generic::launch_gdn_norm_gating_simt); otherwise rmsnorm + generic projection + gating. Never under the invariant profile. The fused form computes a and b from the unrounded normalized input in FP32, so it is OwnOrder.",
+                    "A call of at most segmented_fused_control_max_tokens() columns (32; 16 under the prefill route profile; include/ninferno/ops/segmented_projection.h) whose a and b are each one row block of one format (BF16 or Q8_G32_FP16 row-split) runs as one kernel, split in K where gdn_control_splits says so on the board (generic::launch_gdn_norm_gating_split_k), else in the SIMT form (launch_gdn_norm_gating_simt); otherwise rmsnorm + generic projection + gating. Never under the invariant profile. The fused form computes a and b from the unrounded normalized input in FP32, so it is OwnOrder.",
                 "alternatives": [
-                    "gdn_norm_gating SIMT kernel",
+                    "gdn_norm_gating kernel, SIMT or split in K",
                     "rmsnorm + projection + gating"
                 ],
                 "priced": {
                     "status": "literal",
-                    "by": "token bound 16 is a rule (the decode/verify widths) and a format predicate; the fused kernel's gain was timed in commit a1c5371f5 (#167): Qwen3.5-9B Q4_K_M plain decode at T = 1, nsys node trace, median of 255 steps, predicted against measured per GDN layer, RTX 4090 (+3.6 %), RTX 4070 Ti (+1.8 %), RTX 4060 Ti (+1.0 %)",
+                    "by": "the token bound is a rule (the decode/verify widths) and a format predicate; the form is a rule of the board's SMs (gdn_control_splits), 0.03 us a call slower than the best form in the mean of 385 timed calls on seven boards with tensor cores (sm_75 to sm_120a); the fused kernel's gain was timed in commit a1c5371f5 (#167): Qwen3.5-9B Q4_K_M plain decode at T = 1, nsys node trace, median of 255 steps, predicted against measured per GDN layer, RTX 4090 (+3.6 %), RTX 4070 Ti (+1.8 %), RTX 4060 Ti (+1.0 %)",
                     "unpriced": "whole site"
                 },
                 "byte_promise": "OwnOrder",

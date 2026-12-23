@@ -106,13 +106,20 @@ void segmented_gdn_input_proj_conv_record(const Tensor& x,
 //   h = x * rsqrt(mean(x^2) + eps) * (1 + norm_weight)   (BF16 output)
 //   a, b = projections of h;  g = -exp(A_log) * softplus(a + dt_bias);  beta = sigmoid(b)
 // Composed (the norm, the generic projection, the gates), a and b are rounded to BF16 before the
-// gate, as in gdn_gating. A call of at most kSegmentedFusedControlMaxTokens columns whose a and b
-// are each one row block of one format, BF16 or Q8_G32_FP16 row-split with unpadded K (a GGUF
-// model's Q8_0, then read at 16-bit activations), runs instead as one kernel, the 27B's fused
-// kernel (gdn_norm_gating_proj) at one CTA width chosen from the hidden size alone: a and b come
-// from the unrounded normalized input in FP32, and a token's bytes do not depend on the other
-// columns of the call. Never under the invariant route profile.
-inline constexpr std::int32_t kSegmentedFusedControlMaxTokens = 16;
+// gate, as in gdn_gating. A call of at most segmented_fused_control_max_tokens() columns whose a
+// and b are each one row block of one format, BF16 or Q8_G32_FP16 row-split with unpadded K (a
+// GGUF model's Q8_0, then read at 16-bit activations), runs instead as one kernel: the 27B's fused
+// kernel (gdn_norm_gating_proj) or one whose grid splits K, as the call's width and the board's SMs
+// decide (gdn_control_splits, ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h). Both take a
+// and b from the unrounded normalized input, in FP32. A token's g and beta follow the form in their
+// last bits, and never the other columns of the call; its h is the same in both.
+//
+// The widest such call: every verify of eight rows and three drafts (32 columns). Under the prefill
+// route profile 16, so that every longer chunk computes a token's g and beta alike, and none (0)
+// under the invariant profile, as for the 27B (fused_simt27_max_cols).
+inline constexpr std::int32_t kSegmentedFusedControlMaxTokens        = 32;
+inline constexpr std::int32_t kSegmentedFusedControlPrefillMaxTokens = 16;
+[[nodiscard]] std::int32_t segmented_fused_control_max_tokens() noexcept;
 [[nodiscard]] std::size_t segmented_gdn_norm_gating_workspace_capacity_bytes(
     const SegmentedProjectionWeights& weights, std::int32_t min_tokens, std::int32_t max_tokens);
 
