@@ -314,7 +314,11 @@ void save_duel_results() {
     if (s.file.empty()) throw std::runtime_error("no cache directory (HOME unset)");
     Json document{{"schema", kSchema}, {kSection, Json::object()}};
     for (const auto& [name, result] : s.results) document[kSection][name] = to_json(result);
-    save_cache_file(s.file, document, kSchema, kSection);
+    // Retune: a call its seconds did not reach keeps no winner of an earlier start either.
+    const auto board = s.boards.find(device_class().device);
+    const std::string forgotten =
+        s.mode == TuneMode::Retune && board != s.boards.end() ? board->second + '|' : "";
+    save_cache_file(s.file, document, kSchema, kSection, forgotten);
 }
 
 std::string route_duel_source(std::span<const SeenProblem> calls) {

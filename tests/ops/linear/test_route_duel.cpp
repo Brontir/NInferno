@@ -223,6 +223,13 @@ void check_file(const std::filesystem::path& directory) {
     next_start(directory / "route_duel.json", "1.0"); // a file in the directory's place
     keep_duel_result({p, 1}, {route, {}});
     check(!why_not_saved().empty() && duel_result({p, 1}), "a file that cannot be written says so");
+#ifndef _WIN32
+    // Nor does one that cannot be looked for end the start.
+    std::filesystem::create_directory_symlink("loop", directory / "loop");
+    next_start(directory / "loop", "1.0");
+    keep_duel_result({p, 1}, {route, {}});
+    check(!why_not_saved().empty() && duel_result({p, 1}), "a cache directory that loops");
+#endif
     set_route_duel(TuneMode::Off, {}, "");
     check(!duel_result({p, 1}), "nothing answers while the duel is off");
 }
@@ -275,6 +282,11 @@ void check_calls(const std::filesystem::path& directory) {
     check(route_duel_source(model) == source, "another model's winners are not this one's source");
     set_route_duel(TuneMode::Retune, directory, "1.0");
     check(!duel_result({p, 4}), "retune reads no winner");
+    keep_duel_result({p, 3}, {winner, {}});
+    save_duel_results();
+    next_start(directory, "1.0");
+    check(duel_result({p, 3}) && !duel_result({p, 4}),
+          "nor does the next start find one that retune did not time");
 
     // Past 8 tokens a winner answers for its whole tile, but only where the width's own menu has
     // it.

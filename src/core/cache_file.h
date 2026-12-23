@@ -44,9 +44,10 @@ inline void write_file_atomic(const std::filesystem::path& path, std::string_vie
 // for a missing, unreadable or foreign file, which the caller treats as a cache miss.
 inline std::optional<nlohmann::json> read_cache_file(const std::filesystem::path& path,
                                                      std::string_view schema, const char* section) {
-    if (path.empty() || !std::filesystem::exists(path)) { return std::nullopt; }
+    if (path.empty()) { return std::nullopt; }
     try {
         std::ifstream in(path);
+        if (!in) { return std::nullopt; }
         nlohmann::json document;
         in >> document;
         if (document.value("schema", std::string{}) == schema && document.contains(section) &&
@@ -80,13 +81,16 @@ private:
 };
 
 // Writes `cache` to `path` after taking in the `section` entries another process wrote since this
-// one read the file (this process's own entries keep precedence).
+// one read the file (this process's own entries keep precedence). Those whose names start with
+// `forgotten`, if given, are left out.
 inline void save_cache_file(const std::filesystem::path& path, nlohmann::json& cache,
-                            std::string_view schema, const char* section) {
+                            std::string_view schema, const char* section,
+                            std::string_view forgotten = {}) {
     create_parent_directories(path);
     const CacheFileLock lock(path);
     if (const std::optional<nlohmann::json> disk = read_cache_file(path, schema, section)) {
         for (const auto& [key, value] : (*disk)[section].items()) {
+            if (!forgotten.empty() && key.starts_with(forgotten)) { continue; }
             if (!cache[section].contains(key)) { cache[section][key] = value; }
         }
     }
