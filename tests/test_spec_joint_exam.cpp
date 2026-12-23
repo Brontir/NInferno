@@ -87,6 +87,12 @@ constexpr const char* kStep17 =
     "20 on the RTX 4070 Ti, 5.3 % slower; on the RTX 5070 Ti 2.4 %; C6: depth 4 at 30 rows on the "
     "RTX 4090, 1.6-2.8 %): the analyzer's prices past 16 rows (#1474, #1537)";
 
+// The sweeps before the attention of a round's streams became one launch (#1642) and before the
+// ring tile, whose rows cost more than kRowRestShare has them cost since: they want sweeping again.
+constexpr const char* kOlderRows =
+    "the sweep's engine ran each stream's attention by itself (before #1642) and no ring tile: a "
+    "further row cost it more than in the rounds of 2026-12-23 the price is by (kRowRestShare)";
+
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
     // oracle's rows force the depth these cells miss.
@@ -123,11 +129,9 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M dflash f1q9d * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M dflash pr1471d * R1/RC past 8 rows", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l4070 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l4070s Q4_K_M dflash f1q9 * R1/RC past 8 rows", kStep2},
     {"l4070s Q4_K_M dflash pr1471d * R1/RC past 8 rows", kStep2},
-    {"l4070s Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l4090 Q4_K_M dflash pr1471d * R1/RC past 8 rows", kStep2},
     {"l5070 Q4_K_M dflash pr1471d * R1/RC past 8 rows", kStep2},
     {"l5070 Q4_K_M mtp f1q9mtp * R1/RC past 8 rows", kStep2},
@@ -137,17 +141,10 @@ constexpr Known kKnown[] = {
     {"l5090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C1 pick", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C6 pick", kStep2},
-    {"l3060 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l3060 Q4_K_M mtp pr1471 C8 table", kStep2},
-    {"l3090 Q4_K_M dflash f1q9d C2 pick", kStep2},
-    {"l3090 Q4_K_M dflash f1q9d C2 table", kStep2},
-    {"l3090 Q4_K_M dflash pr1471d C2 pick", kStep2},
-    {"l3090 Q4_K_M dflash pr1471d C2 table", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 table", kStep2},
-    {"l4070 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 pick", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 table", kStep2},
@@ -161,14 +158,8 @@ constexpr Known kKnown[] = {
     {"l4090 Q4_K_M dflash pr1471d C6 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 table", kStep2},
-    {"l5090 Q4_K_M dflash pr1471d C2 pick", kStep2},
-    {"l5090 Q4_K_M dflash pr1471d C2 table", kStep2},
     // #1526: past 8 rows at the analyzer's linears, the price ranks mtp:3 first at 6 streams on the
     // RTX 3060 (2.1 % under the sweep's fastest, mtp:4), but the table runs mtp:2 there.
-    {"l3060 Q4_K_M mtp pr1471 C6 table",
-     "the load table runs mtp:2 at 6 streams where the price ranks mtp:3 first and the sweep's "
-     "mtp:4 is 9.3 % faster: the bound serves the sections' least gain (leximin), which the "
-     "17-row step on GA106 pulls to depth 2 for one section (#1526)"},
     // 10.12: the night's served oracles (gemma-4 12B, DFlash windows, the one-stream pick).
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
@@ -184,10 +175,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l3060 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
@@ -200,10 +187,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C2 *",
      "the mode the sweep's server served (an older build's DFlash default) against MTP forced "
      "faster under load: the resolver's mode (#1523, E2), not the price's depth"},
@@ -214,10 +197,6 @@ constexpr Known kKnown[] = {
      "the mode the sweep's server served (an older build's DFlash default) against MTP forced "
      "faster under load: the resolver's mode (#1523, E2), not the price's depth"},
     {"l3090 unsloth/gemma-4-12b-it-GGUF Q4_K_M C5 *",
-     "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
-     "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
-     "#1537's per-chip step at 9-32 verify rows"},
-    {"l3090 unsloth/gemma-4-12b-it-GGUF Q4_K_M C6 *",
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
@@ -253,10 +232,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l5070 unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C8 *",
-     "gemma-4 26B-A4B on GB203 (10.12 oracle kg26_l5070): the price runs depth 2 at C8, the "
-     "assistant's forced depth 3 is 5.0 % ahead (AD103's same cell is met: the law runs depth 3 "
-     "there); #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C1*",
      "Qwen3.8-27B on GA102 (10.12 oracle kdr_l3090): z-lab's DFlash2 at one stream ahead of the "
      "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's "
@@ -282,15 +257,7 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l4070s unsloth/gemma-4-12b-it-GGUF Q4_K_M C5 *",
-     "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
-     "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
-     "#1537's per-chip step at 9-32 verify rows"},
     {"l4090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C4 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
@@ -305,31 +272,11 @@ constexpr Known kKnown[] = {
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *",
      "GB203 / GB202 at C6: the price runs depth 4 where the forced depth 3 runs faster (k1526b "
      "oracle): #1537's GB20x step at 9-32 verify rows"},
-    {"l5090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l5090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
      "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C5 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C4 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C5 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
@@ -338,6 +285,13 @@ constexpr Known kKnown[] = {
      "Ti, where master ran 3 and mtp:3 is the fastest; measured -6.2 % (A/B i4070, 225.9 "
      "against 240.7 tok/s). Two streams at depth 5 are 12 verify rows: AD104's A(12) - A(8) is "
      "priced at 0.8-0.95 of the route-tune step (#1537)"},
+    // 23.12: a further row at half the rest of the small-T row price (kRowRestShare).
+    {"l5090 Q4_K_M mtp pr1471 C4 table", kOlderRows},
+    {"l5090 Q4_K_M mtp f1q9mtp C4 table", kOlderRows},
+    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kOlderRows},
+    {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kOlderRows},
+    {"l4070s unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kOlderRows},
+    {"l4090 unsloth/gemma-4-12b-it-GGUF Q4_K_M C2 *", kOlderRows},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells

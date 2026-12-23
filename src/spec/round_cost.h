@@ -335,11 +335,12 @@ struct VerifyLinears {
 
 // The part of the rest of the small-T row price, what the linears' own slope does not hold, that a
 // row past kPricedVerifyRows takes: the attention, the recurrent layers, the norms and the sampling
-// of a row. The whole rest is the fit's of rounds of one stream, before the attention of a round's
-// streams became one launch (#1642). By twenty rounds of 12 to 32 rows (wall, nsys, 2026-12-23:
+// of a row. The whole rest is the fit's, of rounds of one stream before the attention of a round's
+// streams became one launch (#1642). By twenty-two rounds of 12 to 32 rows (wall, nsys, 2026-12-23:
 // Gemma 4 12B Q4_K_M on the RTX 3060, 3090, 4070 Ti, 4090 and 5090, Qwen3.8 27B UD-Q4_K_S on the
-// RTX 3090 and 5090, two to eight streams at depths 3 and 5) the price is 9.2 % off with the whole,
-// 6.7 with half of it (level from 0.35 to 0.55), 8.3 with none.
+// RTX 3090 and 5090, two to eight streams at depths 3 and 5) the price is 10.2 % off with the
+// whole, 6.1 with half of it (5.6 to 6.3 from 0.25 to 0.55) and 6.5 with none; before the ring
+// tile's price it was 18.8.
 inline constexpr double kRowRestShare = 0.5;
 
 // The dense operations of a joint verify of `rows` rows past kPricedVerifyRows on `verify`'s card,
