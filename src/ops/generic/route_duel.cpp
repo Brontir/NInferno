@@ -148,6 +148,13 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
+    // The ranking has no inputs of the ring tile: under the widths it takes whole nothing but a
+    // duel can give it a call.
+    const Route ring{Family::RingMma,
+                     static_cast<std::uint8_t>(ring_call_schedule(problem, ask.tokens))};
+    if (route_admits(ring, weight, problem.policy) &&
+        candidate_speed_width(ring, problem, weight, ask.tokens))
+        add(ring);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
     return menu;
 }

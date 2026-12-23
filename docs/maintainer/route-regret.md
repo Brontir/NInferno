@@ -197,7 +197,8 @@ The duels are held before the served graphs are captured:
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
-  matrix kernel here too.
+  matrix kernel here too. The ring tile, which the ranking has no inputs for, is timed at five
+  to eight tokens, under the widths it takes by rule.
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in

@@ -156,6 +156,9 @@ bool vec_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens,
                      int lanes);
+// The ring schedule of a call: the int8 one (heuristic_ring) where the policy has int8
+// activations, else the 16-bit one.
+int ring_call_schedule(const Problem& problem, std::int32_t tokens);
 // The ring tile's schedule for a verify it takes whole, a call of ring_verify_min_tokens to a pass
 // of it: the int8 one (heuristic_ring) where the policy has int8 activations, the 16-bit one under
 // an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick

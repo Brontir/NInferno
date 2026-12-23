@@ -4,6 +4,7 @@
 // the fit has none, or is stale, that half is skipped.
 #include "core/device_class.h"
 #include "core/weight_view.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_query.h"
@@ -285,6 +286,32 @@ void check_calls(const std::filesystem::path& directory) {
           "a board the fit is not carried to duels the walk's route against the ranking's first");
 }
 
+// The ring tile, which the ranking has no inputs for: a duel alone can give it a call of its first
+// widths, and the rule gives it the wider ones without one.
+void check_ring(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 5120, 17408, Epilogue::Store};
+    const auto menu = [&](int tokens) {
+        return duel_menu_query(board, p, tokens, 1, false, 0).routes;
+    };
+    const Route ring{Family::RingMma, kRingA8};
+    if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
+    const auto held = [&](int tokens) {
+        const auto routes = menu(tokens);
+        return std::ranges::find(routes, ring) != routes.end();
+    };
+    check(!held(4) && held(5) && held(8) && menu(6).front() != ring,
+          "the ring tile is timed at the widths it runs and does not take whole");
+    check(menu(12).empty(), "and nothing is where it does");
+    set_route_duel(TuneMode::On, directory, "ring");
+    keep_duel_result({p, 6}, {ring, {}});
+    const auto answer = route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
+    check(answer->route == ring && answer->evidence.source == "duel", "its win gives it the call");
+    set_route_duel(TuneMode::Off, {}, "");
+}
+
 // A call an op has a kernel of its own for: the routes have to beat that kernel, and only a route
 // that did takes the call from it.
 void check_own(const std::filesystem::path& directory) {
@@ -339,6 +366,8 @@ int main(int argc, char** argv) {
     check_order();
     check_width();
     check_calls(directory);
+    std::filesystem::remove_all(directory);
+    check_ring(directory);
     std::filesystem::remove_all(directory);
     check_own(directory);
     std::filesystem::remove_all(directory);
