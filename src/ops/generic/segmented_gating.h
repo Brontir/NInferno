@@ -22,13 +22,12 @@ struct GdnControlRows {
 // The gates from the [a; b] plane of a composed control projection.
 void launch_gdn_gating_runtime(const Tensor& ab, const Tensor& A_log, const Tensor& dt_bias,
                                Tensor& g, Tensor& beta, cudaStream_t stream);
-// The norm, both control projections and the gates in one launch (a and b of one format): a CTA a
-// head and token tile, of this many threads.
+// The norm, both control projections and the gates in one launch (a and b of one format), a CTA a
+// head and token tile.
 void launch_gdn_norm_gating_simt(const Tensor& x, const Tensor& norm_weight, float eps,
                                  const GdnControlRows& a, const GdnControlRows& b,
                                  const Tensor& A_log, const Tensor& dt_bias, Tensor& h, Tensor& g,
                                  Tensor& beta, cudaStream_t stream);
-[[nodiscard]] int gdn_norm_gating_simt_threads(std::int32_t d) noexcept;
 // The same launch split in K, its partial dots in the workspace, and whether the call takes that
 // form on the current device (gdn_control_splits).
 void launch_gdn_norm_gating_split_k(const Tensor& x, const Tensor& norm_weight, float eps,
