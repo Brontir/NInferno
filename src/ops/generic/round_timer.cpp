@@ -17,7 +17,9 @@ namespace {
 // takes.
 constexpr int kLaunches             = 8;
 constexpr int kLaunchesOfSmall      = 24;
-constexpr std::uint64_t kSmallBytes = 8U << 20;
+constexpr int kLaunchesOfLarge      = 2; // a model's head: one weight, and no other layer's
+constexpr std::size_t kSmallBytes   = std::size_t{8} << 20;
+constexpr std::size_t kLargeBytes   = std::size_t{256} << 20;
 constexpr int kRowsAtOnce           = 64; // the rows of one time() call
 constexpr std::size_t kScratchAlign = 256;
 // A board that has rested this long has lowered its clocks, and takes about so long to raise them.
@@ -31,10 +33,6 @@ constexpr double kProjectionUs       = 8;
 
 bool behind_a_norm(const TimedCall& c) {
     return c.problem.epilogue != Epilogue::AddResidual && c.x_values <= kWidestHidden;
-}
-
-int launches_of(const TimedCall& c) {
-    return c.weights.front().payload_bytes < kSmallBytes ? kLaunchesOfSmall : kLaunches;
 }
 
 // The addresses the launches need so that none finds its weight in the L2, beside the filler that
@@ -83,6 +81,12 @@ Weight at_copy(Weight w, const void* copy) {
 
 } // namespace
 
+int round_launches(std::size_t weight_bytes) {
+    return weight_bytes < kSmallBytes    ? kLaunchesOfSmall
+           : weight_bytes >= kLargeBytes ? kLaunchesOfLarge
+                                         : kLaunches;
+}
+
 RoundTimer::RoundTimer(cudaStream_t stream) : stream_(stream), timer_(stream, 0, kRowsAtOnce) {}
 
 void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
@@ -96,7 +100,8 @@ void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
 }
 
 RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
-    : timer_(timer), call_(c.call), launches_(launches_of(c)), weights_(c.weights) {
+    : timer_(timer), call_(c.call), launches_(round_launches(c.weights.front().payload_bytes)),
+      weights_(c.weights) {
     const std::size_t l2_bytes = device_class().l2_bytes;
     if (const auto bytes = scratch_bytes(c, l2_bytes);
         !timer.scratch_ || bytes > timer.scratch_->capacity()) {

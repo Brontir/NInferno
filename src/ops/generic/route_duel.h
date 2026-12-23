@@ -34,10 +34,12 @@ namespace ninferno::ops::detail::generic {
 
 // What a duel of one call times. `routes[0]` is the route the call takes without a duel, which a
 // winner has to beat; then the ranking's first ones and the evidence walk's. `gap`: the score of
-// the ranking's second route over its first. Fewer than two routes: nothing to time.
+// the ranking's second route over its first; `lag`: that of `routes[0]` over it, where the walk's
+// route serves. Fewer than two routes: nothing to time.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap = 0;
+    float lag = 0;
 };
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
@@ -64,6 +66,7 @@ struct DuelBid {
     double round_us  = 0; // what the call takes of the model's rounds: its launches x its time
     double timing_us = 0; // what its duel takes
     float gap        = 0; // DuelMenu::gap
+    float lag        = 0; // DuelMenu::lag
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a

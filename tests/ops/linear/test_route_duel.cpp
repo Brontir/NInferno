@@ -74,6 +74,10 @@ void check_order() {
     // The last two would save 3.7 us and 3.0 us together: too little of rounds of 2700 us.
     check(duel_order(bids, 2700) == Routes{1, 0}, "what saves next to nothing is not timed");
     check(duel_order({}, 0).empty(), "no call, no duel");
+    const std::array walked{DuelBid{.round_us = 100, .timing_us = 100, .gap = 0},
+                            DuelBid{.round_us = 100, .timing_us = 100, .gap = 3, .lag = 2}};
+    check(duel_order(walked, 1000) == Routes{1, 0},
+          "a call whose route the ranking puts far back comes before two close scores");
 }
 
 void check_width() {

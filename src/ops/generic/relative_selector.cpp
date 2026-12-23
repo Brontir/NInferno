@@ -313,15 +313,11 @@ std::vector<RelativeCandidate> relative_candidates(const Ask& ask, const Problem
 }
 
 std::vector<RelativeCandidate> relative_shortlist(const Ask& ask, const Problem& problem,
-                                                  const Weight& weight, std::size_t most,
-                                                  float span) {
+                                                  const Weight& weight) {
     const auto* device = scorable(ask, problem, weight).device;
     if (!device) return {};
-    auto list       = ranked(*device, ask, problem, weight);
-    list            = list.first(std::min(most, list.size()));
-    const auto last = std::ranges::find_if(
-        list, [&](const RelativeCandidate& c) { return c.score - list.front().score > span; });
-    return {list.begin(), last};
+    const auto list = ranked(*device, ask, problem, weight);
+    return {list.begin(), list.end()};
 }
 
 std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {

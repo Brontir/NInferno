@@ -35,9 +35,12 @@ constexpr std::size_t kTurns = 3;
 // kernel differ by less; a smaller gain is not worth other bytes.
 constexpr double kLead = 0.01;
 // The share of a call's time a duel saves: this much where the ranking's first two scores are
-// equal, and less by this rate over their gap.
+// equal, and less by this rate over their gap; and this much a point of score the route it takes
+// without one lies behind the first.
 constexpr double kGain     = 0.037;
 constexpr double kGainRate = 0.8;
+constexpr double kLagGain  = 0.04;
+constexpr double kMostGain = 0.5;
 // Calls whose duels would save less than this share of the rounds together keep their routes.
 constexpr double kWorth = 0.0025;
 
@@ -98,7 +101,7 @@ std::optional<DuelResult> from_json(const Json& entry) {
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
-    const auto ranked = relative_shortlist(ask, problem, weight, kRanked, kSpan);
+    auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
     if (ranked.size() > 1) menu.gap = ranked[1].score - ranked[0].score;
     const Route walk = evidence_route(ask, problem, weight);
@@ -106,6 +109,12 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
         if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
     };
     add(relative_route(ask, problem, weight).value_or(walk));
+    const float first = ranked.front().score;
+    if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
+        taken != ranked.end())
+        menu.lag = taken->score - first;
+    ranked.resize(std::min(ranked.size(), kRanked));
+    std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > kSpan; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
@@ -154,7 +163,8 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        return bids[i].round_us * kGain * std::exp(-kGainRate * bids[i].gap);
+        const double share = kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };
     std::ranges::stable_sort(order,

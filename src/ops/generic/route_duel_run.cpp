@@ -89,14 +89,16 @@ double call_us(const Problem& p, const DeviceClass& device) {
 DuelBid bid_of(const Group& g, const DeviceClass& device) {
     // What a route costs beside its launches: its kernel's first load, its graph (RTX 3060, 3090).
     constexpr double kRouteUs = 1000;
-    constexpr double launches = 2.0 * kLayers; // one turn of every route and two of about half
-    const double us           = call_us(g.call->problem, device);
+    // One turn of every route and two of about half.
+    const double launches = 2.0 * round_launches(g.call->weights.front().payload_bytes);
+    const double us       = call_us(g.call->problem, device);
     const double evict_us =
         static_cast<double>(device.l2_bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0) + 10;
     return {.round_us = g.launches * us,
             .timing_us =
                 static_cast<double>(g.menu.routes.size()) * (launches * (us + evict_us) + kRouteUs),
-            .gap = g.menu.gap};
+            .gap = g.menu.gap,
+            .lag = g.menu.lag};
 }
 
 DuelResult hold(const Group& g, RoundTimer& timer) {

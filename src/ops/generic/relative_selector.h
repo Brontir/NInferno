@@ -64,13 +64,10 @@ struct RelativeCandidate {
 [[nodiscard]] std::vector<RelativeCandidate>
 relative_candidates(const Ask& ask, const Problem& problem, const Weight& weight);
 
-// The same order as a shortlist for a timing (route_duel.h): the first candidate and those that
-// score within `span` of it, at most `most`. It also orders the calls of a board no race holds,
+// The same order for a timing (route_duel.h). It also orders the calls of a board no race holds,
 // which relative_candidates leaves out: there a timing, and not the order, picks the route.
-[[nodiscard]] std::vector<RelativeCandidate> relative_shortlist(const Ask& ask,
-                                                                const Problem& problem,
-                                                                const Weight& weight,
-                                                                std::size_t most, float span);
+[[nodiscard]] std::vector<RelativeCandidate>
+relative_shortlist(const Ask& ask, const Problem& problem, const Weight& weight);
 
 // Whether a round of several sequences keeps the evidence walk's ggml matrix kernel, whatever a
 // score or a timing of the call alone says for `other`.

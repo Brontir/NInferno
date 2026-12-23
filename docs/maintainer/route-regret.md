@@ -169,6 +169,65 @@ A missing analytical price remains distinguishable from a zero cost. The score i
 layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
 and clears the cache on a device change.
 
+### The duel
+
+The ranking leaves the slow kernels out well and orders its first few less well: they lie a
+few percent apart. `--route-duel on`, off by default, has a start time those few against each
+other on its own board and its own weights. On the recorded rounds of four models, ranked on
+eight boards by fits that never saw the board, the first route lost 1.65 % of a round's dense
+time to the best one at one stream and 0.67 % at eight (the only Turing board, which such a
+fit knows nothing of: 4.93 % at one). With the duels it is 0.35 % and 0.17 % (Turing 0.43 %).
+
+A start under `--route-policy relative` captures its rounds once into graphs that never run
+and records the dense calls they launch, with the weights of the first layers that make them.
+The duels are held before the served graphs are captured:
+
+- *What is timed.* For a call, the route it takes without a duel, the ranking's first six
+  within three points of score, and the evidence walk's. Up to eight tokens every width is a
+  call of its own; past eight a width stands for its tile of eight, and its upper edge is
+  timed. A round of several sequences keeps the walk's ggml matrix kernel here too.
+- *Which calls.* The time a duel is expected to save, a share of the call's time in the rounds
+  that falls with the score gap between the ranking's first two, over what the duel costs. The
+  best ratio goes first, and the list ends where all that are left together would save less
+  than 0.25 % of the rounds. For the four models that is 70 to 90 calls and one to two
+  seconds. Three seconds are the bound.
+- *How.* A route is launched eight times in a row, on another layer's weights each time (a
+  model's head twice, on its only weights), [as a round launches
+  it](#a-launch-as-a-round-runs-it). The first turn times every route, two
+  more those within 5 % of the best, every other turn in the opposite order.
+- *Who wins.* The fastest by the median, if it gains at least 1 % on the route the call takes
+  without a duel. The call then answers with the authority `duel`.
+
+The winners are kept in `route_duel.json` of the tuners' cache directory under the board, the
+display driver and the build's projection kernels. A later start takes them from there and
+times nothing, so its routes are the first start's; a call the list or the bound left out
+stays with the ranking in later starts too. `--route-duel retune` times all of them again.
+The decision fingerprint names the winners (`sources.route_duel`).
+
+A duel also orders the calls of a board the fit is not carried to, which the ranking alone
+leaves to the walk: there the timing decides and not the score. It holds none under a route
+pin's family or in an `--activations exact` start, and prefill is not dueled.
+
+#### A launch as a round runs it
+
+A kernel timed in a row of its own launches finds its code in the caches. In a round it does
+not: more bytes than the L2 holds pass between two launches of one kernel, and its
+instructions come from video memory each time. The large kernels pay most. The races for
+the fit (`route_race.py --round`) and the duels therefore time a launch behind
+
+1. a read of as many other bytes as the L2 holds, and four kernels of 33 KB of code nobody
+   else runs;
+2. the kernel that writes its activations in a round. That is the layer's norm before a
+   Store or SwiGLU projection, and a long projection before a residual one.
+
+The row is timed once more without the launch, in the same turn, and the difference is the
+launch's time: what the launch hides under the kernel before it is not counted, what it
+waits for is. The second point matters where a launch may start under the one before it
+(sm_90 and up). With a kernel that only wrote the activations in its place, thirty calls on
+an RTX 5090 put another route first than a round of their neighbours in seven cases, and
+that route lost 1.0 % of their time. Behind the norm or the long projection it was three
+cases and 0.14 %. On an RTX 4070 Ti either writer agreed with the round to 0.01 %.
+
 ### Using a measured shortlist in the engine
 
 Use the [calibration tool](../../tools/bench/shortlist/README.md) to prepare a separate route
@@ -268,7 +327,9 @@ python3 tools/bench/route_race.py --fit-races --input calls.jsonl --output fit-r
 ```
 
 This races the full native fit menu to 128 tokens. It times a graph over rotated weights or
-a single L2-flushed call when one weight already fills the rotation budget. It rejects warm
+a single L2-flushed call when one weight already fills the rotation budget. With `--round` it
+times each launch [as a round runs it](#a-launch-as-a-round-runs-it) instead, up to 128
+tokens too; the protocol is in every row, and an archive holds one of them. It rejects warm
 timings and changes of protocol between passes. Every route is timed in a forward and a
 reverse pass, a route whose passes disagree by more than 5 % once more, and one that still
 disagrees is listed as `unstable` in its row: it was raced, and the fitter leaves its time

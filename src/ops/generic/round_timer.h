@@ -42,6 +42,10 @@ struct TimedCall {
     std::vector<Weight> weights; // of one shape, a layer's each; a launch reads them in turn
 };
 
+// The launches of a row, by the weight each of them reads: enough of them for the timer's grain,
+// and few of the large ones, which take a millisecond and more.
+[[nodiscard]] int round_launches(std::size_t weight_bytes);
+
 class RoundTimer {
 public:
     explicit RoundTimer(cudaStream_t stream);
