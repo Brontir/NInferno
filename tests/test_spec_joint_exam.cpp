@@ -95,7 +95,8 @@ constexpr const char* kQ8Curve =
 constexpr const char* kExactRounds =
     "a round of BF16 activations is anchored at 8 rows on the facts' int8 rounds, and the 16-bit "
     "tile's own law ranks two depths the other way: 3 to 4 % apart at 12 to 24 rows on the RTX "
-    "5070 Ti and 5090; at 24 and 32 on GA10x, where the instructions of 64 columns outlast the "
+    "4090, 5070 Ti and 5090; at 24 and 32 on GA10x, where the instructions of 64 columns outlast "
+    "the "
     "read (RTX 3060 +27 % a round, priced +13)";
 
 constexpr Known kKnown[] = {
@@ -322,6 +323,8 @@ constexpr Known kKnown[] = {
     {"l4070s unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *", kQ8Curve},
     {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
     {"l3060 Q4_K_M exact start rounds C8", kExactRounds},
+    {"l4090 Q4_K_M exact start rounds C3", kExactRounds},
+    {"l4090 Q4_K_M exact start rounds C4", kExactRounds},
     {"l5070 Q4_K_M exact start rounds C3", kExactRounds},
     {"l5070 Q4_K_M exact start rounds C4", kExactRounds},
     {"l5090 Q4_K_M exact start rounds C3", kExactRounds},

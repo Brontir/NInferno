@@ -2136,6 +2136,6 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     (`price_ring_pass`) at the activations each matrix keeps, and a fifth of the small-T row
     price's rest a row (`kRowRestShare`).
   - Against the rounds a start times itself (Gemma 4 12B on eight cards and Qwen3.8 27B on one, two
-    to eight streams at depths 2 to 5, int8 and BF16 activations, 325 of them past eight rows) its
+    to eight streams at depths 2 to 5, int8 and BF16 activations, 338 of them past eight rows) its
     error falls from 24 to 10 % on the mean. The depth it ranks first is 0.3 % slower than the
-    fastest on the mean and 7.9 at worst, the former price's 1.8 and 17.
+    fastest on the mean and 7.9 at worst, the former price's 1.7 and 17.

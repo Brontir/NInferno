@@ -324,9 +324,9 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // streams became one launch (#1642). The kernels of a row by nsys take 0.2 to 0.3 of it in Gemma 4
 // 12B (five cards) and 0.3 to 0.6 in Qwen3.8 27B, whose recurrent layers are among them. Over the
 // rounds a start times itself (two to eight streams at depths 2 to 5, Gemma on eight cards and Qwen
-// on the RTX 5090, int8 and BF16 activations, 325 of them past 8 rows, 2026-12-23) the price is
-// 7.7 % off with none of it, 10.0 with a fifth, 10.8 with a quarter and 15.0 with half, and the
-// depth it ranks first is slower than the fastest by 0.29, 0.30, 0.40 and 0.50 % on the mean: of
+// on the RTX 5090, int8 and BF16 activations, 338 of them past 8 rows, 2026-12-23) the price is
+// 7.8 % off with none of it, 10.0 with a fifth, 10.8 with a quarter and 14.8 with half, and the
+// depth it ranks first is slower than the fastest by 0.34, 0.33, 0.38 and 0.48 % on the mean: of
 // the shares that rank best, the one the kernels' times allow.
 inline constexpr double kRowRestShare = 0.2;
 
