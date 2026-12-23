@@ -1114,8 +1114,9 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const g::RingCodec shape = g::ring_codec(codec);
     const g::RingWork work   = g::ring_work(codec);
     const g::RingTile tile   = g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T));
-    const g::RingGrid grid   = g::ring_grid(shape, tile, static_cast<int>(rows), k,
-                                            static_cast<int>(c.sms), static_cast<int>(c.smem_sm));
+    const g::RingGrid grid =
+        g::ring_grid(shape, tile, static_cast<int>(rows), k,
+                     g::RingBoard{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc});
     const double eights      = tile.columns / 8.0;
     const double products    = g::ring_products(work);
     const double mma         = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +

@@ -12,6 +12,7 @@
 #include "core/device.h"
 #include "core/device_class.h"
 #include "core/format_facts.h"
+#include "core/kernel_occupancy.h"
 #include "core/weight.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
@@ -1583,14 +1584,41 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
     std::optional<DeviceArena> signalled;
     if (generic::ring_direct(planned.tile)) signalled.emplace(scratch, parts);
     std::vector<std::uint16_t> whole;
+
+    // The boards: SMs of one CTA each, then one and two SMs of this board as it is, a slice of it
+    // (its DRAM in the measure of its SMs), which run the CTAs the law runs on it at once
+    // (ring_running_ctas), each asking for the shared memory that leaves room for those alone.
+    struct Board {
+        int sms;
+        bool slice;
+    };
+
+    std::vector<Board> boards;
     for (const int ctas : {1, 2, 3, planned.grid.tiles + 1, units - 1, units}) {
+        boards.push_back({ctas, false});
+    }
+    boards.push_back({1, true});
+    boards.push_back({2, true});
+    for (const Board& of : boards) {
         DeviceClass board = current_device_class();
-        board.sms         = ctas;
-        board.smem_per_sm =
-            static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
-            1024;
-        // Without the memory's facts a tile that can quantizes its activation itself.
-        board.facts = {};
+        if (of.slice) {
+            board.facts.memory_share *= static_cast<double>(of.sms) / board.sms;
+        } else {
+            board.smem_per_sm =
+                static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
+                1024;
+            // Without the memory's facts a tile that can quantizes its activation itself.
+            board.facts = {};
+        }
+        board.sms = of.sms;
+        const int ctas =
+            std::min(units, of.sms * generic::ring_running_ctas(planned.codec, planned.tile,
+                                                                generic::ring_board(board)));
+        if (!of.slice && ctas != std::min(units, of.sms)) {
+            std::cerr << f.name << " " << generic::route_name(ring) << ": " << ctas << " CTAs on "
+                      << of.sms << " SMs of one each\n";
+            ++failures;
+        }
         const ScopedDeviceClass substitute(board);
         const std::string label = std::string(f.name) + " " + generic::route_name(ring) + " " +
                                   op_name(op) + " [" + std::to_string(out_rows) + "," +
@@ -1600,6 +1628,25 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         if (!launched || launched->grid_x != static_cast<unsigned>(ctas)) {
             std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U) << "\n";
             ++failures;
+        }
+        // An SM of the board as it is holds the CTAs the law runs on it, no more and no fewer, by
+        // the kernel as it is built: its registers and threads and the block's bytes, counted as
+        // the driver counts them (kernel_occupancy.h).
+        if (of.slice && launched) {
+            const int running =
+                generic::ring_running_ctas(planned.codec, planned.tile, generic::ring_board(board));
+            const int held =
+                resident_ctas_per_sm(board, {.registers             = launched->registers,
+                                             .static_shared_bytes   = launched->static_smem,
+                                             .threads               = launched->threads,
+                                             .dynamic_shared_bytes  = launched->dynamic_smem,
+                                             .dynamic_shared_opt_in = true});
+            if (held != running) {
+                std::cerr << label << ": an SM holds " << held << " CTAs of " << launched->registers
+                          << " registers and " << launched->dynamic_smem << " bytes, the law runs "
+                          << running << "\n";
+                ++failures;
+            }
         }
         const auto got = run({out_rows});
         if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
@@ -1617,7 +1664,7 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             std::cerr << label << ": quantizing its own activation gives other bytes\n";
             ++failures;
         }
-        if (ctas == 1) whole = got;
+        if (ctas == 1 && !of.slice) whole = got;
         float largest = 0.0F;
         for (const std::uint16_t v : whole) largest = std::max(largest, std::fabs(bf16_to_f32(v)));
         std::size_t off = 0;

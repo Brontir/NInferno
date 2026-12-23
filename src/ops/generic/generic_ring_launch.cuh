@@ -120,7 +120,11 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
                  cudaStream_t stream) {
     const auto kernel =
         ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, ring::CallArgs<Gated>>;
-    const auto shared = static_cast<std::size_t>(ring_shared_bytes(ring::shared_of<C>(), l.tile));
+    // What the launch's geometry asks for (ring_block_bytes): the tile's bytes at least.
+    const auto shared = static_cast<std::size_t>(l.block_bytes);
+    if (l.block_bytes < ring_shared_bytes(ring::shared_of<C>(), l.tile)) {
+        throw std::logic_error("generic ring: a block smaller than its tile");
+    }
     const dim3 grid(static_cast<unsigned>(l.grid.ctas));
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
@@ -128,8 +132,10 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
         describe_kernel(*described, attributes, grid, l.tile.threads(), shared, false);
         return;
     }
+    // To a block's most, not to this launch's bytes: those are the board's (ring_block_bytes), and
+    // a selector's substitute of the device asks for other ones of the same kernel.
     static ::ninferno::PerDevice<bool> raised;
-    ::ninferno::allow_dynamic_smem(raised, kernel, shared);
+    ::ninferno::allow_dynamic_smem(raised, kernel, kRingBlockBytes);
     CUDA_CHECK(pdl::launch_dependent({grid, dim3(l.tile.threads()), shared, stream}, kernel, a, x,
                                      l.grid));
 }

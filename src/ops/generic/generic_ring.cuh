@@ -7,7 +7,8 @@
 // kernel runs no shorter (lab, RTX 3060 at eight tokens: 166.6 against 166.0 us). So the tile reads
 // the weight once, in whole DRAM sectors, and keeps every SM reading to the end.
 //   - The work is a row of units, a tile of weight rows by a pair of superblocks of K or by one,
-//     and share i of g is units [i U / g, (i + 1) U / g) (ring_grid): a CTA each, all resident.
+//     and share i of g is units [i U / g, (i + 1) U / g) (ring_grid): a CTA each, as many an SM
+//     as its share of the DRAM feeds (ring_running_ctas), all resident.
 //   - A CTA's warps are two halves (RingTile). The two of a pair of superblocks add up in shared
 //     memory at a tile's end.
 //   - Shared memory is a ring of two slots. cp.async fills one with the raw weight blocks and the
@@ -519,9 +520,18 @@ struct OwnBlock {
 // graph or a second ring on a parallel branch could stop both). This counts on CTAs starting in the
 // order of their index, which CUDA does not promise, and on nothing past it. check_ring_cuts
 // (test_generic_linear.cpp) runs every cut with all SMs but one held by other kernels.
+//
+// The launch bound names the CTAs an SM of the build's architecture holds (ring_held_ctas): the
+// compiler keeps the registers that fit them, so the law that counts an SM's CTAs asks no kernel
+// for its registers (sm_89, Q3_K: the tile of eight columns that quantizes its own activation took
+// 133 and 145 registers a thread, three CTAs an SM where four were counted; 122 and 126 now).
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
-__global__ __launch_bounds__(2 * Rows * Superblocks) void ring_kernel(Args a, Activation x,
-                                                                      RingGrid grid) {
+__global__
+__launch_bounds__(2 * Rows * Superblocks,
+                  ring_held_ctas(shared_of<C>(), RingTile{Columns, Rows, Superblocks, Planes},
+                                 ring_sm_bytes(kRingBuildArch))) void ring_kernel(Args a,
+                                                                                  Activation x,
+                                                                                  RingGrid grid) {
     using M                     = TileMemory<C, Columns, Rows, Superblocks, Planes>;
     using Sums                  = std::conditional_t<Planes == 1, FloatSums<C, M>, ExactSums<C, M>>;
     constexpr bool kPair        = Superblocks == 2;
