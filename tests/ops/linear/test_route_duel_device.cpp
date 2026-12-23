@@ -9,6 +9,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/per_device.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
