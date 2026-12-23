@@ -262,7 +262,7 @@ def main():
     compare_routes(q)
     full, zero, absent, other, swiglu, again = run([
         q, dict(q, workspace_bytes=0), dict(q, workspace_bytes=None),
-        dict(q, format="u4_g128_zp_fp16"), dict(q, epilogue="swiglu", parent_rows=12288), q])
+        dict(q, format="u4_g64_zp_fp16"), dict(q, epilogue="swiglu", parent_rows=12288), q])
     assert full == again and full["route_policy"] == "evidence"
     assert full["executed"] != full["rank_first"] and full["source"] == "selector"
     assert full["workspace_required"] > 0 and full["product"]["warp_instructions"] > 0
