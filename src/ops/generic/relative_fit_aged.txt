@@ -9,7 +9,3 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
-75 a983dd23507b9ded5e54027d5a0315379cc18c5e155ce2c3538b68042bd09a20 the ring tile came in beside the raced kernels, which are as they were; the fit does not rank it (#1643)
-86 ef25193d412696e8c22d2c673f359964dc4de2f32ebb22ff91576927e242f5e3 the ring tile came in beside the raced kernels, which are as they were; the fit does not rank it (#1643)
-89 0fe33bd01f564c98345249819ae9fa0b84018f2f7aaaba1a986dee4a9379099b the ring tile came in beside the raced kernels, which are as they were; the fit does not rank it (#1643)
-120 59217ccd979807f9f9251fadbc5e12d83abe8855ef440a9da7ca29aece67c92a the ring tile came in beside the raced kernels, which are as they were; the fit does not rank it (#1643)

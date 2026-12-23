@@ -185,7 +185,10 @@ std::optional<PricedQ8Tile> priced_q8_tile(const Weight& w, std::int32_t tokens)
     try {
         device = &device_class();
     } catch (const std::runtime_error&) { return std::nullopt; }
-    if (linear_decision(w, LinearPolicy::A16Only, tokens).claim != LinearClaim::Owned) {
+    // The decision leaves a description without planes (pair_row_weight) to the shape's own
+    // kernels, where the generic path takes the format's every call too.
+    if (generic::owned_bf16_emulated(w.qtype) ||
+        linear_decision(w, LinearPolicy::A16Only, tokens).claim != LinearClaim::Owned) {
         return std::nullopt;
     }
     const auto tile = q8_launch_tile(select_q8_a16_launch(w.n, w.k, tokens));

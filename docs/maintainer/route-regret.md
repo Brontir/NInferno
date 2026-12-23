@@ -145,8 +145,11 @@ feature values presented to the trees: it is what the trees belong to. A fit is 
 when the feature identity matches the build, so a change of the inputs needs a refit on the
 stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
-snapshot's aggregate source tag are outside the identity. Platform-specific snapshots can
-produce different identities for the same architecture.
+snapshot's aggregate source tag are outside the identity. So are the ring tile's sources
+(`generic_ring*`): no input describes the tile, so no race of a fit times it. The winners of
+[the duel](#the-duel), which does time it, are kept under this identity and one of the tile's
+sources together. Platform-specific snapshots can produce different identities for the same
+architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
 A build whose feature identity differs from the fit's reports `stale`. An architecture
@@ -517,7 +520,8 @@ the ring tile takes 2,675 of the 4,000. On the other 1,325 the stored fit serves
 replay's five boards. On the three it never raced it loses 1.47% (RTX 3080, Evidence 8.51%), 2.78%
 (RTX 3070, 4.91%) and 1.03% (RTX 4060 Ti, 2.78%). The fit of DECISIONS 122 lost 1.32%, 2.60% and
 0.95% there. Its races were rows of one kernel's launches like the replay's, and the stored fit's
-are [launches as a round runs them](#a-launch-as-a-round-runs-it).
+are [launches as a round runs them](#a-launch-as-a-round-runs-it): the replay is a check, and
+nothing to tune a fit to.
 
 The stored order predates the cluster features. Preserve it as a control.
 The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.
@@ -683,6 +687,24 @@ On Qwen4 35B at concurrency four, ARC item `Mercury_7221620` changed from correc
 a 64-token cutoff in both measured-table runs on one RTX 3090. On another RTX 3090
 the accuracy change went the other way in both repeats. Even a repeat-stable disagreement
 on one device does not establish a general quality effect. Keep exact mode for invariants.
+
+### Models that do not fit the card (expert offload)
+
+Under `--expert-offload auto` a MoE model keeps its routed experts in host memory and the most used of them
+in a GPU cache. The ranking picks the dense projections of such a round. The grouped expert calls keep their
+own selectors, and the copies of the missed experts over PCIe are outside any route policy, so the gain is
+diluted. Two models were served on an RTX 4070 Ti SUPER (16 GB) with the engine of
+[#1643](https://github.com/Brontir/NInferno/pull/1643): `--max-concurrency 4 --max-context 8192`, default
+speculation, 80 prompts with 128 tokens generated for each, greedy, fresh servers in the order evidence,
+relative, relative, evidence. The last column is the change of milliseconds a token against
+`--route-policy evidence` on the same prompts, with its 95 % interval.
+
+| Model | Experts in VRAM | Streams | Evidence, tok/s | Relative, tok/s | Milliseconds a token |
+|---|---:|---:|---:|---:|---:|
+| Qwen4-35B-A3B UD-Q4_K_M | 5,121 of 10,496 | 1 | 95.3, 95.3 | 98.5, 98.5 | -2.6 % (-3.6 to -1.4) |
+| the same, no speculation from 2 streams | | 4 | 141.3, 142.0 | 147.5, 147.6 | -4.2 % (-4.9 to -3.6) |
+| Gemma 4 26B-A4B UD-Q4_K_XL | 2,944 of 3,840 | 1 | 169.6, 169.5 | 172.3, 172.4 | -1.8 % (-3.1 to -0.4) |
+| the same | | 4 | 290.5, 289.6 | 290.2, 290.2 | +0.3 % (-0.6 to +1.2), not resolved |
 
 ## Checking the time of the route that runs
 

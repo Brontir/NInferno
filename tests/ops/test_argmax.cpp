@@ -71,7 +71,30 @@ std::vector<std::uint16_t> make_logits(std::int32_t physical_rows, std::int32_t 
     return logits;
 }
 
-int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens) {
+// What the output cells hold before a launch that does not clear them: ids that are no row of the
+// head (below zero, the first row past the valid ones, where make_logits puts a logit above every
+// valid one, the last physical row, the largest int) and rows of it (the first, the last, the
+// winner itself, the row after it).
+std::vector<std::int32_t> stale_cells(const std::vector<std::int32_t>& expected,
+                                      std::int32_t physical_rows, std::int32_t valid_rows) {
+    std::vector<std::int32_t> cells(expected.size());
+    for (std::size_t t = 0; t < cells.size(); ++t) {
+        const std::int32_t pick[] = {-1,
+                                     valid_rows,
+                                     physical_rows - 1,
+                                     INT32_MAX,
+                                     INT32_MIN,
+                                     0,
+                                     valid_rows - 1,
+                                     expected[t],
+                                     (expected[t] + 1) % valid_rows};
+        cells[t]                  = pick[t % (sizeof(pick) / sizeof(pick[0]))];
+    }
+    return cells;
+}
+
+int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens,
+             bool stale = false) {
     auto logits   = make_logits(physical_rows, tokens, valid_rows);
     auto expected = argmax_oracle(logits, physical_rows, tokens, valid_rows);
 
@@ -79,6 +102,10 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
     GuardedDeviceBuffer device_output(static_cast<std::size_t>(tokens) * sizeof(std::int32_t));
     device_logits.copy_from_host(logits.data(), logits.size() * sizeof(std::uint16_t));
     device_output.fill(0xcd);
+    if (stale) {
+        const auto cells = stale_cells(expected, physical_rows, valid_rows);
+        device_output.copy_from_host(cells.data(), cells.size() * sizeof(std::int32_t));
+    }
 
     Tensor logits_tensor(device_logits.data(), DType::BF16, {physical_rows, tokens});
     Tensor output_tensor(device_output.data(), DType::I32, {tokens});
@@ -113,7 +140,7 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
     const auto logits_after = from_device<std::uint16_t>(device_logits.data(), logits.size());
     const std::string label = "argmax rows=" + std::to_string(physical_rows) +
                               " valid=" + std::to_string(valid_rows) +
-                              " T=" + std::to_string(tokens);
+                              " T=" + std::to_string(tokens) + (stale ? " stale cells" : "");
 
     int failures = 0;
     failures += verify_exact(label.c_str(), actual, expected);
@@ -125,7 +152,8 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
 
 // Rows of NaN logits (a numerically failed forward) select id 0 on every route, NaN ranking as
 // -inf; a row with one finite logit among NaNs selects it.
-int nan_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens) {
+int nan_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens,
+             bool stale = false) {
     std::vector<std::uint16_t> logits(static_cast<std::size_t>(physical_rows) * tokens, 0x7fc0u);
     std::vector<std::int32_t> expected(static_cast<std::size_t>(tokens), 0);
     if (tokens > 1) {
@@ -136,12 +164,16 @@ int nan_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
     GuardedDeviceBuffer device_output(static_cast<std::size_t>(tokens) * sizeof(std::int32_t));
     device_logits.copy_from_host(logits.data(), logits.size() * sizeof(std::uint16_t));
     device_output.fill(0xcd);
+    if (stale) {
+        const auto cells = stale_cells(expected, physical_rows, valid_rows);
+        device_output.copy_from_host(cells.data(), cells.size() * sizeof(std::int32_t));
+    }
     Tensor logits_tensor(device_logits.data(), DType::BF16, {physical_rows, tokens});
     Tensor output_tensor(device_output.data(), DType::I32, {tokens});
     ops::argmax(logits_tensor, output_tensor, valid_rows, nullptr);
     cuda_synchronize();
-    const std::string label =
-        "argmax NaN rows=" + std::to_string(physical_rows) + " T=" + std::to_string(tokens);
+    const std::string label = "argmax NaN rows=" + std::to_string(physical_rows) +
+                              " T=" + std::to_string(tokens) + (stale ? " stale cells" : "");
     int failures = verify_exact(
         label.c_str(),
         from_device<std::int32_t>(device_output.data(), static_cast<std::size_t>(tokens)),
@@ -178,6 +210,17 @@ int main() {
     failures += nan_case(248320, 248077, 2);
     failures += nan_case(248320, 248077, 64);
     failures += nan_case(200, 200, 3);
+    // The tiled route leaves its cells as it finds them before the launch: an id that is no row
+    // of the head, or a row of it, the winner's own among them, changes no answer.
+    failures += run_case(248320, 248077, 1, true);
+    failures += run_case(248320, 248077, 9, true);
+    failures += run_case(248320, 248077, 64, true);
+    failures += run_case(131072, 131072, 15, true);
+    failures += run_case(202048, 202048, 9, true);
+    failures += run_case(98560, 98304, 1, true);
+    failures += run_case(98560, 98304, 4, true);
+    failures += nan_case(248320, 248077, 2, true);
+    failures += nan_case(248320, 248077, 64, true);
     std::cout << (failures ? "FAIL" : "OK") << " argmax\n";
     return failures ? 1 : 0;
 }

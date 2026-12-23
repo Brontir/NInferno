@@ -196,6 +196,11 @@ NOT_DECIDING = {
     "src/artifact/schema.cpp", "src/artifact/schema.h",  # file layout, not format facts
     "src/core/ascii.h", "src/ops/common/math.cuh", "src/ops/common/math.h", "src/ops/common/warp.cuh",
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_simt.cuh", "src/ops/gdn_input_proj/gdn_conv.cuh",
+    # the GDN control's kernel split in K: gdn_control_splits chooses between it and the SIMT form, no
+    # linear route
+    "src/ops/common/rowsplit_mma.cuh", "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu",
+    "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cuh",
+    "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
     "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp

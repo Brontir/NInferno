@@ -959,7 +959,8 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
     failures +=
         verify_preserved("snapshot base slot" + suffix, device_snapshot_base, snapshot_base_value);
     failures += parent.verify_preserved("snapshot parent weight" + suffix);
-    if (workspace.used() != 0 || workspace.peak_used() != workspace_bytes) {
+    if (workspace.used() != 0 ||
+        !workspace_query_holds(workspace.peak_used(), workspace_bytes, false)) {
         std::cerr << "snapshot" << suffix << ": workspace query/execution high-water mismatch\n";
         ++failures;
     }
@@ -968,8 +969,9 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
 
 int run_q8() {
     constexpr std::int32_t kHidden = 2048;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 727U));
+    quantized_weight::PackedWeight packed =
+        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 727U);
+    DevicePackedWeight parent(packed);
     int failures = 0;
     // Representative registered T values around every current execution boundary.
     for (const std::int32_t tokens : {1, 2, 17}) {
@@ -981,11 +983,13 @@ int run_q8() {
     }
     {
         // --activations exact materializes the projection at every width (the workspace query
-        // reserves it from T = 1).
+        // reserves it from T = 1). Its sums hold a quarter of the fixture's weight.
         const ops::ScopedInvariantRoutes invariant(true);
+        quantized_weight::scale_values(packed, 0.25F);
+        DevicePackedWeight quarter(packed);
         for (const std::int32_t tokens : {1, 2, 17}) {
             const std::int32_t initial_slot = tokens == 2 ? 0 : tokens + 1;
-            failures += run_q8_case(parent, tokens, initial_slot);
+            failures += run_q8_case(quarter, tokens, initial_slot);
         }
     }
     constexpr std::int32_t kValueRows = 4096;

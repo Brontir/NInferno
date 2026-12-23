@@ -7,6 +7,7 @@
 #include "core/arena.h"
 #include "core/cuda_stream.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_compiled.h"
 #include "ops/generic/generic_ring_shape.h"
 
 #include <cstddef>
@@ -20,12 +21,13 @@ namespace ninferno::ops::detail::generic {
 // weight, ring_pass_tokens; a launch takes any width, a pass at a time.
 inline constexpr std::int32_t kRingMinTokens = 2;
 
-// Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
+// Whether a weight format has a ring codec (NINFERNO_RING_CODECS, generic_ring_compiled.h).
 [[nodiscard]] bool ring_supports(QType qtype);
 
-// Whether the schedule runs a kernel of its own for a call of `tokens` tokens, by its first pass:
-// kRingSplit does at some widths (ring_split_compiled), the others at every one.
-[[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens);
+// Whether the schedule runs a kernel of its own for a call of `tokens` tokens in a build of `arch`,
+// by its first pass: kRingSplit does at some widths (ring_split_compiled), the others at every one.
+[[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens,
+                                      int arch = kRingBuildArch);
 
 // The width from which the tile takes a verify of the format whole on `board`, ahead of what ranks
 // a call's routes (ring_verify_schedule); below it the tile is one candidate of the ranking. The

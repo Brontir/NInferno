@@ -19,17 +19,19 @@ namespace ninferno {
 // replays in the arena's stream order. Two layers share a slot: each leaves it at zero.
 inline constexpr std::size_t kArenaTicketInts = 1056;
 
-// The slots of the page: the generic MoE route ticket, the sparse MoE's D1 and S1 tickets, the
-// units of Gemma 4's narrow attention (ops/softmax_attention/gemma4/narrow.cuh), from kQwen4Hc the
-// Qwen4 hyper-connection mix's row-group tickets (16 of them, ops/qwen4_hc), and from kMoeCombine
-// the fused combine's run tickets (ops/moe kCombineTickets of them).
+// The slots of the page: the generic MoE route ticket, the sparse MoE's D1 and S1 tickets, the GDN
+// control's (its kernel split in K), the units of Gemma 4's narrow attention
+// (ops/softmax_attention/gemma4/narrow.cuh), from kQwen4Hc the Qwen4 hyper-connection mix's
+// row-group tickets (16 of them, ops/qwen4_hc), and from kMoeCombine the fused combine's run
+// tickets (ops/moe kCombineTickets of them).
 namespace arena_tickets {
-inline constexpr int kMoeRoute   = 0;
-inline constexpr int kSparseD1   = 1;
-inline constexpr int kSparseS1   = 2;
-inline constexpr int kGemma4Weigh = 3;
-inline constexpr int kQwen4Hc    = 8;
-inline constexpr int kMoeCombine = 32;
+inline constexpr int kMoeRoute    = 0;
+inline constexpr int kSparseD1    = 1;
+inline constexpr int kSparseS1    = 2;
+inline constexpr int kGdnControl  = 3;
+inline constexpr int kGemma4Weigh = 4;
+inline constexpr int kQwen4Hc     = 8;
+inline constexpr int kMoeCombine  = 32;
 } // namespace arena_tickets
 
 // What an owning DeviceArena keeps beside its scoped region, for the ops that run on it in its

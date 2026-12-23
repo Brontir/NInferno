@@ -383,7 +383,8 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
 // runs.
 int heuristic_ring(const Problem& p, std::int32_t tokens) {
     const auto& d = device_class();
-    if (!ga10x_cc(d.major, d.minor) || !ring_schedule_runs(kRingSplit, p.qtype, tokens) ||
+    if (!ga10x_cc(d.major, d.minor) ||
+        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability()) ||
         ring_codec(*format_facts(p.qtype).codec).row_bytes > kRingSplitMostRowBytes) {
         return kRingA8;
     }

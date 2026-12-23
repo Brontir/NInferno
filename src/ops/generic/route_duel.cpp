@@ -106,7 +106,7 @@ std::string board_name(const DeviceClass& d, std::string_view driver) {
     char pci[16];
     std::snprintf(pci, sizeof(pci), "0x%04x", static_cast<unsigned>(d.pci_device_id));
     return std::string(pci) + ':' + std::to_string(d.sms) + "sm|" + std::string(driver) + '|' +
-           std::string(relative_kernel_digest());
+           std::string(duel_kernel_digest());
 }
 
 std::string winner_name(const DuelResult& r) {
@@ -132,6 +132,13 @@ std::optional<DuelResult> from_json(const Json& entry) {
 double fastest(const std::vector<double>& rows) { return *std::ranges::min_element(rows); }
 
 } // namespace
+
+std::string_view duel_kernel_digest() {
+    static const std::string identity =
+        sha256_hex(std::string("duel-kernels/1\n") + std::string(relative_kernel_digest()) + '\n' +
+                   NINFERNO_RING_SHA256);
+    return identity;
+}
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;

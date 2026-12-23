@@ -59,7 +59,10 @@ archives under `races/` now, 1,120 of their held queries among them, so their ro
 nothing the fit has not seen. The RTX 3080 (`0x2206`), RTX 3070 (`0x2484`) and RTX 4060 Ti
 (`0x2805`) are in no archive of the fit: `fit_relative_selector.py --test holdout.jsonl.gz`
 scores exactly the boards no `--races` archive holds, and those three are the external
-examination of a fit. Changing fit inputs requires independent evaluation:
+examination of a fit. Its times are rows of one kernel's launches, a kernel racing itself, and
+not what a round takes: the fit to `rounds/` scores a little worse there than the fit to such
+rows did (1.5, 2.8 and 1.0 % on average against 1.3, 2.6 and 1.0 %). Do not tune a fit to it.
+Changing fit inputs requires independent evaluation:
 `fit_relative_selector.py --validate` scores every race with a fit that never saw its board,
 its projection shape, or its served model (`census.jsonl` names the models of a shape; a
 model leaves the fit with every race of its geometries). Keep the final sweep out of the

@@ -97,7 +97,6 @@ struct CheckpointSummary {
     runtime::CheckpointRef ref;
     runtime::CheckpointScope scope = runtime::CheckpointScope::Private;
     PrefixShortlistKey shortlist_key;
-    runtime::ReplicaResidency state_residency = runtime::ReplicaResidency::DeviceOnly;
     TargetKVRequirement required_kv;
     runtime::PrefillWork rebuild_work;
 
@@ -964,7 +963,7 @@ public:
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                     const SharedPrefixHandle* replacement,
                     std::optional<runtime::CheckpointRef> private_replacement,
-                    bool permit_shared_publication) const;
+                    bool permit_shared_publication, std::uint32_t waiting_admissions) const;
     [[nodiscard]] std::vector<runtime::CheckpointRecoveryAlternativeWork>
     checkpoint_recovery_work(const ContinuationHandle& owner,
                              runtime::CheckpointRef checkpoint) const;
@@ -984,13 +983,14 @@ public:
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
                            const SharedPrefixHandle* replacement,
                            std::optional<runtime::CheckpointRef> private_replacement,
-                           bool permit_shared_publication,
+                           bool permit_shared_publication, std::uint32_t waiting_admissions,
                            runtime::CancellationFlagView cancellation);
     [[nodiscard]] runtime::ContextTransactionReserveStatus reserve_active_capture_with_pressure(
         CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
         const SharedPrefixHandle* replacement,
         std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-        CapturePressurePlan&& pressure, runtime::CancellationFlagView cancellation);
+        std::uint32_t waiting_admissions, CapturePressurePlan&& pressure,
+        runtime::CancellationFlagView cancellation);
     // masks: constrained-decoding source row-aligned with sequences, or null when no row is
     // constrained (the unconstrained route is then unchanged).
     [[nodiscard]] PendingBatch decode(std::span<const SequenceHandle> sequences,
