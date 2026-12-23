@@ -551,18 +551,20 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     // expected A16 of, x is quantized all the same. That is ggml's kernels (the R8 and W4A8 rules
     // they model) and any int8 route of the engine's predicting authorities: the analyzer, which
     // answers any A16 shape at T 1-8 off the held boards and T 9-16 on kVerifyChips
-    // (route_analyzer.h device_routes, #1227), and the release's ranking, which answers every
-    // format and width its races hold (relative_selector.h). Elsewhere an A16 section
+    // (route_analyzer.h device_routes, #1227), the release's ranking, which answers every
+    // format and width its races hold (relative_selector.h), and the ring tile's rule, which takes
+    // a verify whole (ring_verify_schedule). Elsewhere an A16 section
     // that lands on an int8 route stays a failure: the tables and rules it models changed.
     // Where the dispatch weighs an A16 tile faster than the int8 ones the section expected
     // (AllowA8 permits int8, it does not require it), x stays BF16.
-    const bool a8_route = mmq_route || taken.family == generic::Family::W4a8Mma ||
-                          taken.family == generic::Family::R8Mma ||
-                          taken.family == generic::Family::I8Mma ||
-                          taken.family == generic::Family::RingMma;
+    const bool a8_route =
+        mmq_route || taken.family == generic::Family::W4a8Mma ||
+        taken.family == generic::Family::R8Mma || taken.family == generic::Family::I8Mma ||
+        (taken.family == generic::Family::RingMma && taken.schedule != generic::kRingExact);
     const bool predicted =
         route == nullptr &&
-        (!ops::route_analyzer::device_routes(problem, t).empty() ||
+        (taken.family == generic::Family::RingMma ||
+         !ops::route_analyzer::device_routes(problem, t).empty() ||
          generic::select_answer(problem, weight, t, ops::prefill_routes_active()).evidence.source ==
              "relative");
     if (route == nullptr && compute == ActivationCompute::A16 &&

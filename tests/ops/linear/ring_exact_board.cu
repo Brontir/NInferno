@@ -53,7 +53,8 @@ Planes quantized(int planes, const std::vector<std::uint16_t>& x, int ldx, int k
     const DeviceBuffer in    = upload(x);
     DeviceBuffer codes(stages * generic::kRingStageK);
     DeviceBuffer scales(stages * static_cast<std::size_t>(generic::ring_scale_bytes(planes)));
-    DeviceBuffer sums(stages * planes * static_cast<std::size_t>(mins > 0 ? mins : 1) * 2);
+    DeviceBuffer sums(stages * static_cast<std::size_t>(generic::ring_sum_bytes({.mins = mins})) +
+                      sizeof(std::uint16_t));
     DeviceBuffer left(static_cast<std::size_t>(parts + 1) * sizeof(uint4));
     for (DeviceBuffer* b : {&codes, &scales, &sums, &left}) b->fill(0x55);
     const generic::ring::Activation out{.codes  = static_cast<std::uint8_t*>(codes.p),
