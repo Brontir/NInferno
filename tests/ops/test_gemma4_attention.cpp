@@ -410,7 +410,11 @@ struct Device {
           out(static_cast<std::size_t>(T) * Hq * D * 2), sinks(static_cast<std::size_t>(Hq) * 4),
           has_sinks(!shape.sinks.empty()),
           workspace(std::max<std::size_t>(
-              1, ops::gemma4_attention_workspace_bytes(D, Hq, Hkv, shape.envelope))),
+                        1, ops::gemma4_attention_workspace_bytes(D, Hq, Hkv, shape.envelope)),
+                    // Every other call sets the signals of the invariant profile itself.
+                    shape.spec.seed % 2 == 0
+                        ? ops::gemma4_attention_signal_bytes(D, Hq, Hkv, shape.envelope, window)
+                        : 0),
           envelope(shape.envelope), mask(shape.spec.mask) {}
 
     void upload(const Storage& s) {
@@ -662,6 +666,17 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
     const auto parts    = from_device<std::uint16_t>(dev.out.data(), dev.out.bytes() / 2);
     std::int64_t differ = 0;
     for (std::size_t i = 0; i < parts.size(); ++i) { differ += parts[i] != whole[i] ? 1 : 0; }
+    // A narrow call leaves the arena's page as it found it (core/arena.h ArenaPage).
+    const ArenaPage& page = dev.workspace.page();
+    if (page.signal_bytes > 0) {
+        const auto signals = from_device<std::uint32_t>(page.signals, page.signal_bytes / 4);
+        const auto tickets = from_device<std::int32_t>(page.tickets, kArenaTicketInts);
+        if (std::any_of(signals.begin(), signals.end(), [](std::uint32_t v) { return v != ~0U; }) ||
+            std::any_of(tickets.begin(), tickets.end(), [](std::int32_t v) { return v != 0; })) {
+            std::printf("  %-50s the arena's page is not set back  FAIL\n", describe(data).c_str());
+            return 1;
+        }
+    }
     std::string cut_list;
     for (const int cut : cuts) { cut_list += (cut_list.empty() ? "" : ",") + std::to_string(cut); }
     std::printf("  %-50s cut at %-12s %lld of %zu values differ (must be 0)\n",
@@ -980,7 +995,8 @@ int main() {
             const ops::ScopedPrefillRoutes prefill(true);
             const ops::ScopedInvariantRoutes invariant(true);
             for (const Geometry* geometry :
-                 {&kFull26, &kSliding26, &kDraftFull26, &kOssFull, &kOssSliding, &kGroup3D128}) {
+                 {&kFull26, &kSliding26, &kFull12, &kFull31, &kSliding31, &kDraftFull26, &kOssFull,
+                  &kOssSliding, &kGroup3D128}) {
                 failures += run_split_invariance({geometry, 300, 2561, 0, 0, 0, 0.125F, -1, seed++},
                                                  {1, 2, 18, 30, 31, 250, 299});
                 failures += run_split_invariance({geometry, 40, 0, 0, 0, 0, 0.125F, -1, seed++},
@@ -1026,7 +1042,8 @@ int main() {
         {
             const ops::ScopedInvariantRoutes invariant(true);
             for (const Geometry* geometry :
-                 {&kFull26, &kSliding26, &kDraftFull26, &kOssFull, &kOssSliding, &kGroup3D128}) {
+                 {&kFull26, &kSliding26, &kFull12, &kFull31, &kSliding31, &kDraftFull26, &kOssFull,
+                  &kOssSliding, &kGroup3D128}) {
                 for (const int tokens : {8, 16}) {
                     std::vector<int> steps;
                     for (int t = 1; t < tokens; ++t) { steps.push_back(t); }

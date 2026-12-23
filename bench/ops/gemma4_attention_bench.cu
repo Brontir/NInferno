@@ -19,6 +19,7 @@
 // the full layer, `--mask block` (or both) times the bidirectional Block mask.
 
 #include "ninferno/ops/gemma4_attention.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/launch.h"
@@ -95,20 +96,22 @@ struct Options {
     int warmup   = 3;
     int rounds   = 15;
     bool fp8     = false; // FP8_E4M3FN planes with a scale per row (Gemma4KvLayer's FP8 storage)
+    bool exact   = false; // the invariant route profile (--activations exact)
 };
 
 bool g_fp8 = false;
 
 [[noreturn]] void usage(const char* message) {
-    std::fprintf(stderr,
-                 "error: %s\nusage: ninferno_gemma4_attention_bench [--mode decode|prefill|all] "
-                 "[--geometry 26B-sliding|26B-full|31B-sliding|31B-full|12B-full|26B-draft-sliding|"
-                 "26B-draft-full|31B-draft-sliding|31B-draft-full|oss-sliding|oss-full] [--mask "
-                 "causal|block|both] "
-                 "[--decode-tokens 1,4] [--contexts 1024,...] [--prefill-tokens 512,...] "
-                 "[--bases 0,3000] [--slices auto|narrow|wide] [--kv bf16|fp8] [--envelope N] "
-                 "[--warmup N] [--rounds N]\n",
-                 message);
+    std::fprintf(
+        stderr,
+        "error: %s\nusage: ninferno_gemma4_attention_bench [--mode decode|prefill|all] "
+        "[--geometry 26B-sliding|26B-full|31B-sliding|31B-full|12B-full|26B-draft-sliding|"
+        "26B-draft-full|31B-draft-sliding|31B-draft-full|oss-sliding|oss-full] [--mask "
+        "causal|block|both] "
+        "[--decode-tokens 1,4] [--contexts 1024,...] [--prefill-tokens 512,...] "
+        "[--bases 0,3000] [--slices auto|narrow|wide] [--kv bf16|fp8] [--exact] [--envelope N] "
+        "[--warmup N] [--rounds N]\n",
+        message);
     std::exit(2);
 }
 
@@ -191,6 +194,8 @@ Options parse(int argc, char** argv) {
             const std::string_view kv(next());
             if (kv != "bf16" && kv != "fp8") { usage("--kv"); }
             options.fp8 = kv == "fp8";
+        } else if (arg == "--exact") {
+            options.exact = true;
         } else if (arg == "--envelope") {
             options.envelope = parse_list(next(), 1, 1 << 20).front();
         } else if (arg == "--warmup") {
@@ -285,7 +290,9 @@ public:
           positions_(static_cast<std::size_t>(tokens) * sizeof(std::int32_t)),
           out_(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * 2),
           workspace_(std::max<std::size_t>(1, ops::gemma4_attention_workspace_bytes(
-                                                  g.head_dim, g.q_heads, g.kv_heads, envelope_))) {
+                                                  g.head_dim, g.q_heads, g.kv_heads, envelope_)),
+                     ops::gemma4_attention_signal_bytes(g.head_dim, g.q_heads, g.kv_heads,
+                                                        envelope_, g.window)) {
         std::vector<std::int32_t> host(static_cast<std::size_t>(tokens));
         for (int t = 0; t < tokens; ++t) { host[static_cast<std::size_t>(t)] = base + t; }
         positions_.copy_from_host(host.data(), positions_.bytes);
@@ -332,7 +339,7 @@ private:
     int count_;
     ops::Gemma4AttentionEnvelope envelope_;
     DeviceBuffer q_, k_, v_, k_scale_, v_scale_, positions_, out_;
-    WorkspaceArena workspace_;
+    DeviceArena workspace_;
 };
 
 struct Timing {
@@ -450,6 +457,7 @@ int main(int argc, char** argv) {
         }
         const Options options = parse(argc, argv);
         g_fp8                 = options.fp8;
+        const ops::ScopedInvariantRoutes profile(options.exact);
         cudaStream_t stream   = nullptr;
         CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         if (options.decode) { run_decode(options, stream); }

@@ -616,6 +616,11 @@ int main() {
             for (const int tokens : {1, 16, 17, 100}) {
                 failures += run_attention(g, tokens, {700, 64, 1500 + tokens % 7}, seed++);
             }
+            // The invariant profile's narrow calls: the rows of one launch, off the page grid too.
+            const ops::ScopedInvariantRoutes invariant(true);
+            for (const int tokens : {1, 6, 16}) {
+                failures += run_attention(g, tokens, {700, 61, 1500 + tokens % 7}, seed++);
+            }
         }
         failures += run_batch_workspace();
         failures += run_prepare(seed++);

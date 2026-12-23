@@ -347,9 +347,11 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         own.speculative_backend     = in.speculative_backend;
         plan                        = &own;
     }
-    std::string sized = "no speculative round";
+    std::string sized   = "no speculative round";
+    std::int32_t tokens = 1; // of a row in a round
     if (plan != nullptr && plan->speculative_backend == SpeculativeBackend::Mtp &&
         plan->draft_window != 0) {
+        tokens = static_cast<std::int32_t>(plan->draft_window) + 1;
         sized = "the MTP round at window " + std::to_string(plan->draft_window) + ", " +
                 std::to_string(detail::speculative_round_batches(*plan)) + " row(s)" +
                 (plan == &own ? " (the start's launch windows)" : "");
@@ -371,7 +373,9 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
                                    *round);
         }
     }
-    return {general, sized};
+    PlanWorkspaceAnswer answer{general, sized};
+    answer.signals = gemma4::target_signal_bytes(c, context, tokens, batch);
+    return answer;
 }
 
 // A Qwen 3.5 artifact's start described once for a directory and the load options (a plan asks
@@ -934,7 +938,7 @@ void register_plan_workspace_queries() {
                                 const EngineOptions& options, std::uint32_t concurrency,
                                 const detail::SequencePlanImpl* plan) -> PlanWorkspaceAnswer {
         PlanWorkspaceAnswer answer = family_workspace(model, rung, options, concurrency, plan);
-        answer.signals             = ops::linear_signal_bytes();
+        answer.signals             = std::max(answer.signals, ops::linear_signal_bytes());
         return answer;
     });
     // An artifact's public tokens, from its tokenizer resources, as its family's start reads them:

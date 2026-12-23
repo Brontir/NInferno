@@ -4,6 +4,7 @@
 #include "models/gemma4/mtp_round.h"
 #include "models/gemma4/target.h"
 #include "models/gemma4/vision.h"
+#include "models/gemma4/workspace.h"
 #include "models/qwen3_5/program/vision_prefill.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/graph_execution.h"
@@ -361,6 +362,9 @@ public:
             out.causal_score = qwen3_5::detail::causal_score_workspace_bytes(
                 traits_.output_rows, model_.weights().output_head);
         }
+        out.signals = gemma4::target_signal_bytes(
+            c_, context, drafter_ != nullptr ? static_cast<std::int32_t>(plan.draft_window) + 1 : 1,
+            batch);
         out.general_capacity = std::max({out.text_prefill, out.ordinary_round, out.mtp_prefill,
                                          out.mtp_round, out.causal_score});
         out.capacity         = out.general_capacity;
