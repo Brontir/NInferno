@@ -959,7 +959,8 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
     failures +=
         verify_preserved("snapshot base slot" + suffix, device_snapshot_base, snapshot_base_value);
     failures += parent.verify_preserved("snapshot parent weight" + suffix);
-    if (workspace.used() != 0 || workspace.peak_used() != workspace_bytes) {
+    if (workspace.used() != 0 ||
+        !workspace_query_holds(workspace.peak_used(), workspace_bytes, false)) {
         std::cerr << "snapshot" << suffix << ": workspace query/execution high-water mismatch\n";
         ++failures;
     }

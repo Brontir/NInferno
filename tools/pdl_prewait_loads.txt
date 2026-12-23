@@ -126,6 +126,11 @@ gated_norm_warp_kernel<.*> 24,36
 # the host-formed inverse frequencies ('?'); the q/k/v sources are read after the wait.
 gemma4_qkv_prepare_kernel< 64,?
 
+# Gemma 4 decode combine: a programmatic dependent of the attention grid. It works out the live
+# splits before the wait from positions (40) at the batch row's offset (tokens, 80): the call's
+# input, which that grid has read itself. The partials, its output, are read after the wait.
+gemma4_attention_combine_kernel< 40,80
+
 # Gemma 4 residual norm (vector schedule) joined to the output projection: before the wait it
 # loads only the norm weights - a_weight (16), b_weight (32), post_weight (40), out_weight1 (48),
 # out_weight2 (64), out_weight3 (80); '?' is the same weight address selected by the null tests.

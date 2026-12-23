@@ -35,8 +35,10 @@ inline bool query_covers_duel(const ops::detail::generic::Problem& problem, std:
     return ops::detail::generic::registered_workspace_bytes(problem, columns, columns) > 0;
 }
 
+// Under the invariant route profile (--activations exact) a query covers every narrower call as
+// well: the last pass of a wide one may be of any width.
 inline bool workspace_query_holds(std::size_t peak, std::size_t query, bool covers_more) {
-    return covers_more ? peak <= query : peak == query;
+    return covers_more || ops::invariant_routes_active() ? peak <= query : peak == query;
 }
 
 } // namespace ninferno::test
