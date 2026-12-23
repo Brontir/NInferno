@@ -15,8 +15,17 @@
 namespace ninferno::ops::detail {
 namespace {
 
-// The kernels wait on one another's memory and stage with cp.async: sm_80 on.
+// The kernels take BF16 MMAs, stage with cp.async and wait on one another's memory: sm_80 on. False
+// in the device pass of an older build alone: its host pass does not know what is compiled, so
+// gemma4_narrow_takes asks the device's features.
 constexpr bool kBuilt = NINFERNO_HAS_CP_ASYNC != 0;
+
+// Up to so many keys, the least envelope of a decode graph, a call of one batch row stays with the
+// prefill kernel where the second kernel here cannot start under the first: two launches cost more
+// than that kernel's one CTA a KV head takes for them. ms a round of Gemma 4 12B, one request in
+// short chats, by the prefill kernel / by the two / by this rule: RTX 3060 29.78 / 30.17 / 29.81,
+// RTX 4070 Ti 20.52 / 20.61 / 20.50.
+constexpr std::int32_t kFewKeys = 128;
 
 // What a launch of `batch` batch rows has of everything.
 struct NarrowShape {
@@ -101,9 +110,9 @@ void launch_pair(const Gemma4AttentionArgs& args, const Gemma4NarrowMemory& mem,
 bool gemma4_narrow_takes(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
                          std::int32_t tokens, bool block, bool sinks) {
     const std::int32_t group = q_heads / kv_heads;
-    return kBuilt && (head_dim == 256 || head_dim == 512) && (group & (group - 1)) == 0 &&
-           group <= 16 && (kv_heads & (kv_heads - 1)) == 0 && tokens <= kGemma4DecodeMaxTokens &&
-           !block && !sinks;
+    return device_class().features.mma_bf16_native && (head_dim == 256 || head_dim == 512) &&
+           (group & (group - 1)) == 0 && group <= 16 && (kv_heads & (kv_heads - 1)) == 0 &&
+           tokens <= kGemma4DecodeMaxTokens && !block && !sinks;
 }
 
 std::size_t gemma4_narrow_bytes(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
@@ -125,6 +134,7 @@ bool gemma4_narrow_launch(const Gemma4AttentionLaunch& launch, std::int32_t batc
                           std::int32_t visible_keys, WorkspaceArena& workspace,
                           cudaStream_t stream) {
     if constexpr (kBuilt) {
+        if (batch == 1 && visible_keys <= kFewKeys && !device_class().features.pdl) return false;
         const Gemma4AttentionArgs args = gemma4_attention_args(launch);
         const ArenaPage& page          = workspace.page();
         // The signals are the arena page's where it has as many, else set in the workspace before
