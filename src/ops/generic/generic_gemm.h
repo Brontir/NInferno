@@ -464,8 +464,6 @@ inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;
 // regardless). Never under the invariant route profile (--activations exact).
 [[nodiscard]] LinearPolicy prefill_a8_policy(QType qtype, LinearPolicy policy);
 [[nodiscard]] bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens);
-[[nodiscard]] bool q8_prefill_a8_fused(const Weight& weight, LinearPolicy policy,
-                                       std::int32_t tokens);
 
 // Throws std::invalid_argument naming `op` when the weight is a ggml_frag_v1 routed-expert bank
 // (core/ggml_frag.h): only the grouped MoE kernel reads that layout, never a projection path
@@ -1447,6 +1445,11 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
          bool* released = nullptr);
 
 // Convenience entry points used by the op wrappers' fallbacks.
+// The call of one weight on a whole x: into `out`, onto the residual, or gated by its first half.
+[[nodiscard]] Call store_call(const Tensor& x, const Weight& w, Tensor& out);
+[[nodiscard]] Call add_call(const Tensor& x, const Weight& w, Tensor& residual);
+[[nodiscard]] Call swiglu_call(const Tensor& x, const Weight& gate_up, Tensor& out);
+
 void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
             WorkspaceArena* workspace, cudaStream_t stream);
 // linear with Call::release_next; returns run()'s `released`.

@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/common/native_nvfp4.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -163,27 +164,27 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& q, Te
     require_matrix(k, kKvRows, cols, "k");
     require_matrix(v, kKvRows, cols, "v");
     require_q8_rowsplit(weight, kRows, kHidden, "query/key/gate/value weight");
-    // owned_decode_r8: at decode the generic R8 writes the four parts (the parent's
-    // row order: q, k, gate, v) in one call. So does the invariant route profile at every width
-    // (the Q8 kernels split K by width; gdn_input_proj).
-    if (invariant_routes_active() || detail::generic::owned_decode_r8(weight, policy, cols) ||
-        detail::generic::q8_prefill_a8(weight, policy, cols) ||
-        detail::generic::volta_generic_owns(weight, policy, cols)) {
-        detail::generic::Call call;
-        call.x                    = &x;
-        call.weight               = &weight;
-        call.rows                 = kRows;
-        Tensor* outs[]            = {&q, &k, &gate, &v};
-        const std::int32_t rows[] = {kQRows, kKvRows, kQRows, kKvRows};
-        for (int s = 0; s < 4; ++s) {
-            call.out[s]          = outs[s];
-            call.segment_rows[s] = rows[s];
-        }
-        call.segments = 4;
-        detail::generic::run(call, policy, workspace, stream);
-        return;
+    // The generic path writes the four parts (the parent's row order: q, k, gate, v) in one call.
+    // The invariant profile has it at every width: the Q8 kernels split K by width
+    // (gdn_input_proj).
+    detail::generic::Call call;
+    call.x                    = &x;
+    call.weight               = &weight;
+    call.rows                 = kRows;
+    Tensor* outs[]            = {&q, &k, &gate, &v};
+    const std::int32_t rows[] = {kQRows, kKvRows, kQRows, kKvRows};
+    for (int s = 0; s < 4; ++s) {
+        call.out[s]          = outs[s];
+        call.segment_rows[s] = rows[s];
     }
-    detail::q8_attn_input_dispatch(x, weight, q, gate, k, v, stream);
+    call.segments = 4;
+    detail::generic::run_registered(
+        call, policy, workspace,
+        [](const detail::generic::Call& c, cudaStream_t s) {
+            detail::q8_attn_input_dispatch(*c.x, *c.weight, *c.out[0], *c.out[2], *c.out[1],
+                                           *c.out[3], s);
+        },
+        stream);
 }
 
 // Int8 prefill activations (prefill_a8_policy, generic_gemm.h): inside a prefill a call of 17 columns or more of the
@@ -318,14 +319,9 @@ std::size_t attn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::in
                 {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
                 nullptr, min_tokens, max_tokens);
         }
-        // A decode call may take the generic R8 (owned_decode_r8).
-        if (allows_a8(policy) &&
-            min_tokens <= detail::generic::kR8DecodeTokens) {
-            return detail::generic::workspace_capacity_bytes(
-                {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
-                nullptr, min_tokens, detail::generic::kR8DecodeTokens);
-        }
-        return 0;
+        return detail::generic::registered_workspace_bytes(
+            {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
+            min_tokens, max_tokens);
     case QType::Q4_G64_FP16:
     case QType::Q5_G64_FP16:
     case QType::Q6_G64_FP16:

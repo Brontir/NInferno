@@ -173,6 +173,106 @@ A missing analytical price remains distinguishable from a zero cost. The score i
 layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
 and clears the cache on a device change.
 
+### The duel
+
+The ranking leaves the slow kernels out well and orders its first few less well: they lie a
+few percent apart. So a start times those few against each other on its own board and its own
+weights, once (`--route-duel`). The recorded rounds of four models say what that is worth: they
+were ranked on eight boards by fits that never saw the board, and the duels played with its
+races. The table gives the loss of a round's dense time to the best routes at one and at eight
+streams, the mean of the models, and the time the duels take.
+
+| Boards | Served without a duel | Loss | With duels | Seconds |
+| --- | --- | ---: | ---: | ---: |
+| seven, the fit carried to them | the ranking | 2.1 %, 1.1 % | 0.34 %, 0.18 % | 0.8 |
+| the same, were the fit not carried | the evidence walk | 5.3 %, 4.7 % | 0.29 %, 0.18 % | 2.0 |
+| RTX 2080 Ti, no other Turing board raced | the evidence walk | 4.4 %, 5.0 % | 0.22 %, 0.22 % | 2.3 |
+
+A start under `--route-policy relative` captures its rounds once into graphs that never run
+and records the dense calls they launch, with the weights of the first layers that make them.
+The duels are held before the served graphs are captured:
+
+- *What is timed.* For a call, the route it takes without a duel, the ranking's first six
+  within three points of score, and the evidence walk's. A board the fit is not carried to
+  takes the first eight within six: the ranking knows its kernels from other boards only. Up
+  to eight tokens every width is a call of its own; past eight a width stands for its tile of
+  eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
+  matrix kernel here too. The ring tile, which the ranking has no inputs for, is timed at five
+  to eight tokens, under the widths it takes by rule.
+- *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
+  those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
+  the route that beats it gets the call (`registered_decision` in
+  `src/ops/generic/registered_claim.h`, which every such op asks). On a board without a BF16
+  MMA (Turing) there is nothing to time: past one token these kernels take 2 to 5 times the
+  best route's time there, and the generic path has their decode and verify calls outright.
+- *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
+  of the call's time in the rounds that falls with the score gap between the ranking's first
+  two, and rises with how far behind the first the walk's route scores where that one serves.
+  The best ratio goes first, and the list ends where all that are left together would save
+  less than 0.25 % of the rounds. For the four models that is 50 to 90 calls. Three seconds
+  are the bound.
+- *How.* A row is four launches of a route, on another layer's weights each time (twelve of a
+  weight under 8 MiB, one of a model's head), [as a round launches
+  it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
+  5 % of the best and the route the call takes without a duel, every other turn in the opposite
+  order.
+- *Who wins.* The route of the fastest row, if it gains at least 1 % on the one the call takes
+  without a duel. The call then answers with the authority `duel`.
+
+The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
+display driver and the build's projection kernels, for every model the board runs. A later
+start takes them from there and times only what is still worth it: nothing, unless the three
+seconds ended before the list did. `--route-duel retune` times all of them again. The decision
+fingerprint names the winners of the model's calls (`sources.route_duel`).
+
+The start's log has a line on it: `route duel: 90 calls timed in 1.7 s, 13 took another route`.
+What can go wrong leaves the calls with the routes they had, and never stops a start:
+
+- *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows
+  are short. In races on an RTX 4070 Ti SUPER beside desktop frames of 0.4 and 1.7 ms or
+  another program's bursts of 24 ms, 5 to 15 % of the rows were lengthened and the winners lost
+  0.3 % at most to the best routes. Beside a program that never rested it was 26 %, and one
+  winner in ten was slower than the route it replaced. A start that finds more than a fifth of
+  its rows more than 3 % over the fastest of their kind therefore keeps no winner and writes
+  none. The next start times them again.
+- *Too little memory.* The duels run while the memory of the sequences is still free. A call
+  whose rows need more than that is left out and counted in the line. The code of the routes
+  that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's
+  warm-up allowance.
+- *Starts at once* time nothing wrong, by the first point, and add to the file one after
+  another, so that none loses what the other found. Where the file cannot be written the
+  winners serve this start alone, and the line says why.
+
+A start whose context, KV capacity, prefill chunk and device states are all given runs no warm-up
+and holds no duels. It takes the winners the file has.
+
+On a board the fit is not carried to the ranking alone leaves a call to the walk. With the
+duels its order only names the routes to time, and the timing decides. They are the cure for
+an architecture of one raced board, whose other boards the fit knows nothing certain of. No
+duel is held for a call a route pin decides or in an `--activations exact` start, and prefill
+is not dueled.
+
+#### A launch as a round runs it
+
+A kernel timed in a row of its own launches finds its code in the caches. In a round it does
+not: more bytes than the L2 holds pass between two launches of one kernel, and its
+instructions come from video memory each time. The large kernels pay most. The races for
+the fit (`route_race.py --round`, eight launches a row and the median of three) and the duels
+therefore time a launch behind
+
+1. a read of as many other bytes as the L2 holds, and four kernels of 33 KB of code nobody
+   else runs;
+2. the kernel that writes its activations in a round. That is the layer's norm before a
+   Store or SwiGLU projection, and a long projection before a residual one.
+
+The row is timed once more without the launch, in the same turn, and the difference is the
+launch's time: what the launch hides under the kernel before it is not counted, what it
+waits for is. The second point matters where a launch may start under the one before it
+(sm_90 and up). With a kernel that only wrote the activations in its place, thirty calls on
+an RTX 5090 put another route first than a round of their neighbours in seven cases, and
+that route lost 1.0 % of their time. Behind the norm or the long projection it was three
+cases and 0.14 %. On an RTX 4070 Ti either writer agreed with the round to 0.01 %.
+
 ### Using a measured shortlist in the engine
 
 Use the [calibration tool](../../tools/bench/shortlist/README.md) to prepare a separate route
@@ -299,7 +399,9 @@ widths the fit is carried to, or keeps the evidence walk.
 summation contract keeps from the ranking has no menu, and is counted instead of raced.
 
 A fit race times the full native menu to 128 tokens. It times a graph over rotated weights or
-a single L2-flushed call when one weight already fills the rotation budget. It rejects warm
+a single L2-flushed call when one weight already fills the rotation budget. With `--round` it
+times each launch [as a round runs it](#a-launch-as-a-round-runs-it) instead, up to 128
+tokens too; the protocol is in every row, and an archive holds one of them. It rejects warm
 timings and changes of protocol between passes. Every route is timed in a forward and a
 reverse pass, a route whose passes disagree by more than 5 % once more, and one that still
 disagrees is listed as `unstable` in its row: it was raced, and the fitter leaves its time

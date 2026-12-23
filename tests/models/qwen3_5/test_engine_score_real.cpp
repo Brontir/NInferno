@@ -1,4 +1,5 @@
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,7 +15,7 @@ int main() {
         return 77;
     }
 
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path = artifact;
     options.purpose       = ninferno::EnginePurpose::CausalScoring;
     options.max_context   = 2048;

@@ -203,7 +203,8 @@ add_test(NAME ninferno_route_analyzer_host_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)
-foreach(test IN ITEMS analysis_device resolved_cost execution_analysis tile_work residency_cost)
+foreach(test IN ITEMS analysis_device resolved_cost execution_analysis tile_work residency_cost
+                       route_duel)
   ninferno_add_test(ninferno_${test}_test LABELS host
     SOURCES "${PROJECT_SOURCE_DIR}/tests/ops/linear/test_${test}.cpp"
     LIBRARIES ninferno_decisions)
@@ -213,6 +214,7 @@ cmake_language(DEFER CALL ninferno_assert_host_only ninferno_resolved_cost_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_execution_analysis_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_tile_work_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_residency_cost_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_duel_test)
 add_test(NAME ninferno_execution_tool_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)

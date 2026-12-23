@@ -8,6 +8,7 @@
 // tokens, their aggregate rate and the speculative counters. The first repetition's generated ids
 // go to <out-prefix>.gen<i>, one id per line. A warm-up batch runs first and is not reported.
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <chrono>
 #include <cstdint>
@@ -42,7 +43,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        ninferno::EngineOptions options;
+        ninferno::EngineOptions options = ninferno::test::engine_options();
         options.artifact_path   = artifact;
         options.purpose         = ninferno::EnginePurpose::Generation;
         options.max_concurrency = concurrency;

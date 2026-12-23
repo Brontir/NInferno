@@ -6,6 +6,7 @@
 
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/route_pins.h"
 #include "ops/linear/fp8/fp8_format.h"
 #include "ops/linear/nvfp4/nvfp4_format.h"
@@ -132,7 +133,10 @@ std::size_t linear_swiglu_workspace_capacity_bytes(QType qtype, std::int32_t gat
                 max_tokens >= 128 && detail::q4a8_swiglu_pays()
             ? detail::q4a8_swiglu_workspace_capacity_bytes(std::max(min_tokens, 128), max_tokens)
             : 0;
-    return std::max({a8, own, fork_a8});
+    const std::size_t verify = detail::generic::registered_workspace_bytes(
+        {qtype, policy, gate_up_rows / 2, input_rows, detail::generic::Epilogue::SwiGlu},
+        min_tokens, max_tokens);
+    return std::max({a8, own, fork_a8, verify});
 }
 
 std::size_t linear_swiglu_workspace_capacity_bytes(QType qtype, std::int32_t gate_up_rows,
@@ -174,25 +178,23 @@ void linear_swiglu(const Tensor& x, const Weight& gate_up_weight, Tensor& out, L
     if (x.dtype != DType::BF16 || out.dtype != DType::BF16) {
         throw std::invalid_argument("linear_swiglu: x/out must be BF16");
     }
-    const std::int32_t t         = x.ne[1];
-    const LinearPolicy a8_policy = detail::generic::prefill_a8_policy(gate_up_weight.qtype, policy);
-    const bool prefill_a8 = detail::generic::q8_prefill_a8_fused(gate_up_weight, a8_policy, t);
-    if (dedicated_q4a8_swiglu(prefill_a8) && detail::q4a8_swiglu_supported(gate_up_weight, t) &&
-        x.dtype == DType::BF16 && x.is_contiguous() && aligned_to(x.data, 16) &&
-        out.is_contiguous()) {
+    using detail::generic::RegisteredClaim;
+    const std::int32_t t = x.ne[1];
+    // A registered shape stored with padded K is not the plan's problem.
+    const auto decision = detail::generic::registered_decision(
+        gate_up_weight, policy, t, detail::generic::Epilogue::SwiGlu,
+        shape_plan_runs(gate_up_weight.qtype, gate_up_weight.n, gate_up_weight.k, policy) &&
+            (gate_up_weight.layout != QuantLayout::RowSplit ||
+             gate_up_weight.padded_shape[1] == gate_up_weight.k));
+    if (dedicated_q4a8_swiglu(detail::generic::q8_prefill_a8(gate_up_weight, decision.policy, t)) &&
+        detail::q4a8_swiglu_supported(gate_up_weight, t) && x.dtype == DType::BF16 &&
+        x.is_contiguous() && aligned_to(x.data, 16) && out.is_contiguous()) {
         detail::q4a8_swiglu_launch(x, gate_up_weight, out, ws, stream);
         return;
     }
-    // An NVFP4 prefill call the generic W4A8 takes (owned_prefill_w4a8) leaves the plan, which has
-    // no 8-bit form.
-    const bool w4a8 = detail::generic::owned_prefill_w4a8(gate_up_weight, policy, t);
-    const bool registered =
-        shape_plan_runs(gate_up_weight.qtype, gate_up_weight.n, gate_up_weight.k, policy) &&
-        (gate_up_weight.layout != QuantLayout::RowSplit ||
-         gate_up_weight.padded_shape[1] == gate_up_weight.k) &&
-        !prefill_a8 && !w4a8 && !detail::generic::volta_generic_owns(gate_up_weight, policy, t);
+    const bool registered = decision.claim == RegisteredClaim::Owned;
     if (!registered && detail::generic::supports(gate_up_weight)) {
-        if (w4a8) {
+        if (decision.claim == RegisteredClaim::OwnedPrefillW4a8) {
             detail::generic::record_projection_route("linear_swiglu", "w4a8", t, gate_up_weight.n,
                                                      gate_up_weight.k);
         }
@@ -200,8 +202,7 @@ void linear_swiglu(const Tensor& x, const Weight& gate_up_weight, Tensor& out, L
             out.ne[1] != t) {
             throw std::invalid_argument("linear_swiglu: invalid tensor shape");
         }
-        detail::generic::linear_swiglu(x, gate_up_weight, out, prefill_a8 ? a8_policy : policy, &ws,
-                                       stream);
+        detail::generic::linear_swiglu(x, gate_up_weight, out, decision.policy, &ws, stream);
         return;
     }
     if (!registered && invariant_routes_active()) {
@@ -267,7 +268,12 @@ void linear_swiglu(const Tensor& x, const Weight& gate_up_weight, Tensor& out, L
     }
 
     if (q8_weight) {
-        detail::q8_linear_swiglu_dispatch(x, gate_up_weight, out, stream);
+        detail::generic::run_own(
+            detail::generic::swiglu_call(x, gate_up_weight, out), policy,
+            [](const detail::generic::Call& c, cudaStream_t s) {
+                detail::q8_linear_swiglu_dispatch(*c.x, *c.weight, *c.out[0], s);
+            },
+            stream);
     } else {
         detail::q4_linear_swiglu_dispatch(x, gate_up_weight, out, ws, stream);
     }

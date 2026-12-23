@@ -1,0 +1,286 @@
+// A start's duels on a device (ops/generic/route_duel_run.h): the calls a graph captures are
+// recorded with their layers' weights and an eager or prefill call is not; a duel times the menu
+// and keeps one of it; the selection then answers with the winner; a second start reads the file,
+// times nothing and selects alike. A call past the seconds or the memory, and every call of a start
+// that shares the board with other work, keeps its route, and the next start times it. A call its
+// shape's own kernel runs is timed on that kernel too, and goes where the winner says.
+#include "ops/linear/linear_test_common.h"
+
+#include "core/arena.h"
+#include "core/device.h"
+#include "core/device_class.h"
+#include "core/per_device.h"
+#include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/route_table.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
+#include "ops/generic/route_duel.h"
+#include "ops/generic/route_duel_run.h"
+#include "ops/generic/route_query.h"
+#include "ops/linear/linear_registry.h"
+#include "support/temp_dir.h"
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace ninferno;
+using namespace ninferno::test;
+using namespace ninferno::test::linear;
+namespace generic = ninferno::ops::detail::generic;
+using namespace generic;
+
+constexpr std::int32_t kRows = 1024, kValues = 5120, kTokens = 4;
+constexpr DuelLimits kEnough{.seconds = 10, .bytes = std::size_t{1} << 30};
+
+int failures = 0;
+
+void check(bool ok, std::string_view what) {
+    if (ok) return;
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+}
+
+struct Layer {
+    quantized_weight::PackedWeight host;
+    DeviceBuffer payload;
+    Weight weight;
+
+    Layer(QType qtype, std::int32_t rows, std::int32_t values, std::uint32_t seed)
+        : host(quantized_weight::make_patterned_weight(qtype, rows, values, seed)),
+          payload(host.payload.size()) {
+        payload.copy_from_host(host.payload.data(), payload.bytes);
+        weight = host.device_weight(payload.p);
+    }
+};
+
+std::vector<Layer> three_layers(QType qtype, std::int32_t rows, std::int32_t values) {
+    std::vector<Layer> layers;
+    for (std::uint32_t seed = 1; seed <= 3; ++seed) layers.emplace_back(qtype, rows, values, seed);
+    return layers;
+}
+
+// Captures `launch` of each layer into a graph that never runs.
+template <class Launch>
+void capture(const std::vector<Layer>& layers, cudaStream_t stream, Launch&& launch) {
+    cudaGraph_t graph = nullptr;
+    cuda_check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "begin capture");
+    for (const Layer& layer : layers) launch(layer.weight);
+    cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
+    cuda_check(cudaGraphDestroy(graph), "destroy");
+}
+
+// Another program's work on the board while it lives: a millisecond of copies in video memory,
+// then as long a pause.
+class OtherWork {
+public:
+    explicit OtherWork(int device) : thread_([this, device] { run(device); }) {
+        while (!started_) std::this_thread::yield();
+    }
+
+    ~OtherWork() {
+        stop_ = true;
+        thread_.join();
+    }
+
+private:
+    void run(int device) {
+        constexpr std::size_t kBytes = std::size_t{32} << 20;
+        cuda_check(cudaSetDevice(device), "device");
+        cudaStream_t stream = nullptr;
+        cuda_check(cudaStreamCreate(&stream), "stream");
+        DeviceBuffer from(kBytes), to(kBytes);
+        while (!stop_) {
+            const auto start = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1)) {
+                cuda_check(cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, stream),
+                           "copy");
+                cuda_check(cudaStreamSynchronize(stream), "copy");
+            }
+            started_ = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        cuda_check(cudaStreamDestroy(stream), "destroy stream");
+    }
+
+    std::atomic<bool> started_{false}, stop_{false};
+    std::thread thread_;
+};
+
+// The call of a registered Q8_G32 shape, which the own kernel of the shape runs without a duel.
+void check_own(cudaStream_t stream) {
+    constexpr std::int32_t rows = 2048, values = 4096, tokens = 24;
+    const Problem problem{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, rows, values,
+                          Epilogue::Store};
+    const auto layers = three_layers(problem.qtype, rows, values);
+    DeviceBuffer x_values(static_cast<std::size_t>(values) * tokens * 2);
+    DeviceBuffer out_values(static_cast<std::size_t>(rows) * tokens * 2);
+    x_values.fill(0);
+    Tensor x(x_values.p, DType::BF16, {values, tokens});
+    Tensor out(out_values.p, DType::BF16, {rows, tokens});
+    const auto claim = [&] {
+        return ops::detail::linear_decision(layers.front().weight, problem.policy, tokens).claim;
+    };
+    const auto recorded = [&] {
+        DenseCallRecorder recorder;
+        capture(layers, stream, [&](const Weight& w) { ops::linear(x, w, out, stream); });
+        return std::vector<RecordedCall>(recorder.calls().begin(), recorder.calls().end());
+    };
+
+    const TempDir directory("ninferno-route-duel-own");
+    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    auto calls = recorded();
+    if (owned_bf16_emulated(problem.qtype)) {
+        check(calls.size() == 1 && !calls[0].own && claim() == RegisteredClaim::Bf16Emulated,
+              "without a BF16 MMA the generic path has the call of a registered shape");
+        return;
+    }
+    check(calls.size() == 1 && calls[0].own && calls[0].launches == 3,
+          "the call of a shape's own kernel is recorded with it");
+    auto report       = hold_duels(calls, kEnough, stream);
+    const auto result = duel_result({problem, tokens, true});
+    check(report.held == 1 && report.failed == 0 && result && result->times_us.size() > 1 &&
+              result->times_us.front().first == kOwnKernel,
+          "its duel times that kernel beside the routes");
+    if (!result) return;
+    for (const auto& [name, us] : result->times_us) std::cout << name << ' ' << us << " us\n";
+    const bool moved = result->route.has_value();
+    check(claim() == (moved ? RegisteredClaim::Duel : RegisteredClaim::Owned),
+          "the call goes where the winner says");
+
+    set_route_duel(TuneMode::On, directory.path(), "1.0"); // the next start
+    calls  = recorded();
+    report = hold_duels(calls, kEnough, stream);
+    check(calls.size() == 1 && static_cast<bool>(calls[0].own) != moved && report.known == 1 &&
+              report.known_changed == moved && report.held == 0,
+          "and the next start launches it there, says so and times nothing");
+    set_route_duel(TuneMode::Off, {}, "");
+}
+
+} // namespace
+
+int main() {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    const auto& device = device_class();
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const Problem problem{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, kRows, kValues,
+                          Epilogue::Store};
+    if (duel_menu_query(device, problem, kTokens, 1, false, 0).routes.size() < 2) {
+        std::cout << "the ranking scores nothing on this board: no duel to test\n";
+        return 77;
+    }
+    const auto selected = [&] {
+        return *route_answer_query(device, problem.qtype, problem.policy, problem.epilogue,
+                                   problem.n, problem.k, kTokens);
+    };
+
+    cudaStream_t stream = nullptr;
+    cuda_check(cudaStreamCreate(&stream), "stream");
+    const auto layers = three_layers(problem.qtype, kRows, kValues);
+    DeviceBuffer x_values(static_cast<std::size_t>(kValues) * kTokens * 2);
+    DeviceBuffer out_values(static_cast<std::size_t>(kRows) * kTokens * 2);
+    x_values.fill(0);
+    Tensor x(x_values.p, DType::BF16, {kValues, kTokens});
+    Tensor out(out_values.p, DType::BF16, {kRows, kTokens});
+    DeviceArena workspace(std::max<std::size_t>(
+        workspace_capacity_bytes(problem, &layers.front().weight, kTokens, kTokens), 256));
+
+    const auto captured = [&] {
+        capture(layers, stream, [&](const Weight& w) {
+            workspace.reset();
+            generic::linear(x, w, out, problem.policy, &workspace, stream);
+        });
+    };
+
+    const TempDir directory("ninferno-route-duel");
+    std::vector<RecordedCall> calls;
+    {
+        DenseCallRecorder recorder;
+        generic::linear(x, layers.front().weight, out, problem.policy, &workspace, stream);
+        {
+            const ops::ScopedPrefillRoutes prefill(true);
+            captured();
+        }
+        check(recorder.calls().empty(), "an eager or prefill call is no round's");
+        captured();
+        calls.assign(recorder.calls().begin(), recorder.calls().end());
+    }
+    check(calls.size() == 1 && calls[0].tokens == kTokens && calls[0].launches == 3 &&
+              calls[0].weights.size() == 3,
+          "the captured call is recorded once, with its launches and its layers' weights");
+
+    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    const auto without = selected();
+    const auto kept    = [&] {
+        return !duel_result({problem, kTokens}) && selected().route == without.route;
+    };
+
+    auto report = hold_duels(calls, {.seconds = 0, .bytes = kEnough.bytes}, stream);
+    check(report.left == 1 && report.held == 0 && kept(),
+          "a call past the seconds keeps its route");
+    report = hold_duels(calls, {.seconds = kEnough.seconds, .bytes = 0}, stream);
+    check(report.no_room == 1 && report.held == 0 && kept(),
+          "a call whose rows find no memory keeps its route");
+    {
+        const OtherWork work(current_device_ordinal_or_none());
+        report = hold_duels(calls, kEnough, stream);
+    }
+    check(report.busy && kept(), "a start beside other work keeps every route");
+    if (failures != 0) {
+        std::cerr << report.lengthened << " of " << report.rows << " rows lengthened\n";
+        if (const auto times = duel_result({problem, kTokens})) {
+            for (const auto& [name, us] : times->times_us)
+                std::cerr << name << ' ' << us << " us\n";
+        }
+    }
+    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    check(kept(), "and writes none");
+
+    report = hold_duels(calls, kEnough, stream);
+    check(report.held == 1 && report.failed == 0 && !report.busy &&
+              report.known + report.left + report.no_room == 0,
+          "the call is dueled");
+    const auto result = duel_result({problem, kTokens});
+    const auto menu   = duel_menu_query(device, problem, kTokens, 1, false, 0).routes;
+    check(result && std::ranges::find(menu, *result->route) != menu.end() &&
+              menu[0] == without.route,
+          "a route of the menu wins, the call's own route first in it");
+    check(result &&
+              std::ranges::all_of(result->times_us,
+                                  [](const auto& t) { return t.second > 0 && t.second < 1000; }),
+          "every route of the menu has a launch's time");
+    const auto winner = selected();
+    check(result && winner.route == result->route && winner.evidence.source == "duel",
+          "the selection answers with the winner");
+
+    set_route_duel(TuneMode::On, directory.path(), "1.0"); // the next start
+    check(selected().route == winner.route, "the file gives the next start the same route");
+    report = hold_duels(calls, kEnough, stream);
+    check(report.known == 1 && report.held == 0, "the next start times nothing");
+
+    set_route_duel(TuneMode::On, directory.path(), "2.0");
+    check(kept(), "another driver's winners are none of this one's");
+    set_route_duel(TuneMode::On, directory.path() / "route_duel.json", "2.0"); // no directory
+    report               = hold_duels(calls, kEnough, stream);
+    const auto unwritten = duel_result({problem, kTokens});
+    check(report.held == 1 && !report.unwritten.empty() && unwritten &&
+              selected().route == unwritten->route,
+          "where the file cannot be written the winner serves this start");
+
+    set_route_duel(TuneMode::Off, {}, "");
+    check_own(stream);
+    cuda_check(cudaStreamDestroy(stream), "destroy stream");
+    if (failures == 0) std::cout << "route duel on a device: ok\n";
+    return failures == 0 ? 0 : 1;
+}

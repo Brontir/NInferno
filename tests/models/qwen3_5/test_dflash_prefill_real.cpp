@@ -3,6 +3,7 @@
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/program_impl.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <array>
@@ -121,7 +122,7 @@ void run(const char* artifact, SpeculativeBackend backend) {
     const auto window   = *model->config().draft->sliding_window;
     const auto capacity = ((window + 255) / 128) * 128;
     const auto pages    = capacity / kPagedKVPageSize;
-    EngineOptions options;
+    EngineOptions options = ninferno::test::engine_options();
     options.max_context                      = capacity;
     options.prefill_chunk                    = capacity;
     options.kv_capacity                      = KvCapacityPolicy::explicit_capacity(2 * capacity);

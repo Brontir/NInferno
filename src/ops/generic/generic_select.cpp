@@ -345,11 +345,22 @@ std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qty
     return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
 }
 
+int ring_call_schedule(const Problem& p, std::int32_t tokens) {
+    return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+}
+
 std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
-    const int schedule = allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+    const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
     return schedule;
+}
+
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    const auto schedule = ring_verify_schedule(p, tokens);
+    if (!schedule) return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
+    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
 }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {

@@ -15,6 +15,7 @@
 // assistant; without both the test skips.
 
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <cuda_runtime.h>
 
@@ -64,7 +65,7 @@ const std::vector<ninferno::TokenId> kPrompt = {
 
 ninferno::EngineOptions options_for(const char* artifact, const char* drafter,
                                   std::optional<std::uint32_t> chunk) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path   = artifact;
     options.max_context     = kContext;
     options.max_concurrency = kConcurrency;
