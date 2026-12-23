@@ -1,0 +1,72 @@
+#pragma once
+
+// The int8 ring tile of the speculative-verify widths (Family::RingMma, generic_ring.cuh): which
+// calls take it, the workspace a call reads, and its launch. ring_refusal, its admission of a
+// weight, is declared with the other families' (generic_gemm.h).
+
+#include "core/arena.h"
+#include "core/cuda_stream.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ninferno::ops::detail::generic {
+
+// The narrowest call the tile is a candidate for, past the four tokens R8 and the vector kernel
+// verify. The widest is one pass over the weight, ring_pass_tokens; a launch takes any width, a
+// pass at a time.
+inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
+// The width from which the tile takes every int8 verify of its formats (ring_verify_rule), 9 by the
+// timings of its calls. Past the widest tile, so for none, until its model runs are read.
+inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;
+
+// Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
+[[nodiscard]] bool ring_supports(QType qtype);
+
+// Whether the schedule runs a kernel of its own for a call of `tokens` tokens, by its first pass:
+// kRingSplit does at some widths (ring_split_compiled), the others at every one.
+[[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens);
+
+// The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
+// SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two
+// factors of an output.
+struct RingLaunch {
+    RingCodec codec;
+    RingTile tile;
+    RingGrid grid;
+};
+
+[[nodiscard]] RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k,
+                                     std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
+
+// The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
+// allocates them, each 256-aligned; no group sums for a codec without mins. A tile that quantizes
+// its activation itself takes none, its parts being the arena's signals.
+struct RingPlanes {
+    std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
+};
+
+[[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k);
+// Their bytes for a call of any width.
+[[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
+                                               std::int32_t rows, Epilogue epilogue,
+                                               std::int32_t tokens);
+// The most a call of [min_tokens, max_tokens] takes on any schedule at the tile's own widths; 0
+// where the tile takes none of them (`weight` null: the format, policy and K decide).
+[[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
+                                              std::int32_t min_tokens, std::int32_t max_tokens);
+
+// The signals (ArenaPage) with which every tile that can (ring_direct) quantizes its activation
+// itself on the current device, in bytes; 0 where the device does not run the family.
+// A launch whose arena has fewer runs the quantizer first: the same bytes, a launch more.
+[[nodiscard]] std::size_t ring_signal_bytes();
+
+// Runs the tile on the activation, quantized into `workspace` by a launch before it or by the tile.
+// Under a kernel describe (kernel_describe_target) it describes the first pass's tile and reads no
+// workspace.
+void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
+                 WorkspaceArena* workspace, cudaStream_t stream);
+
+} // namespace ninferno::ops::detail::generic

@@ -186,6 +186,36 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "tokens; Muse Q4_K_M -7..14 %, 4080 SUPER ISTA -12 % at 8; 5080 IQ3_S even; below the band it "
      "loses to R8 (5090 C1 -11 %); the band ends where the W4A8 tiles' 17 tokens begin",
      ""},
+    {"kRingMinTokens", Basis::Structural, "generic_ring.h",
+     "inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;", 5, "see kMmqMinTokens",
+     "see kMmqMinTokens",
+     "defined from the matrix kernel's lower edge: past the four tokens the one-warp-a-row kernels "
+     "verify. An edge of the candidate list (candidate_speed_width), not a choice: the tile was "
+     "timed from six tokens on",
+     ""},
+    {"kRingVerifyMinTokens", Basis::Structural, "generic_ring.h",
+     "inline constexpr std::int32_t kRingVerifyMinTokens = kRingMaxColumns + 1;", 65, kUnknown,
+     kUnknown,
+     "off: past the widest tile, so ring_verify_rule holds for no call. 9 by the call timings (one "
+     "kernel for every call of 9 to 40 tokens within 0.1 % of the best pick, RTX 3060, 4070 Ti "
+     "SUPER, 4090, 5070 Ti); set once the tile's model runs are read",
+     ""},
+    {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
+     "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
+     "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
+     "call reads the weight once per 64 columns, the prefill tiles' ground",
+     ""},
+    {"kRingDirectColumns", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingDirectColumns = 8;", 8,
+     "ga106:28sm, ga102:82sm, ad104:60sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4070, RTX 5090",
+     "ring_direct's comment: the ring tile quantizes its own activation at one 32-value block a "
+     "thread, 8 tokens; at 16 the call is up to 39 % longer than with the launch before it (RTX "
+     "3060, Q4_K 17408x5120). The kernel's lab harness, 2026-12-23. No choice of a route: a form "
+     "of the launch, with the same bytes",
+     ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",
      "see kMmqMaxTokens",

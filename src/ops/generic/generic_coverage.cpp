@@ -10,6 +10,7 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_table.h"
@@ -83,6 +84,17 @@ FamilyCoverage other_family_coverage(Family family, const Weight& w, LinearPolic
             const ScheduleRefusal why = fp8_block_refusal(i, w, policy);
             c.schedules.push_back({i, why});
             c.compiled += w.qtype == QType::FP8_E4M3FN_B128_F32;
+            c.legal += why == ScheduleRefusal::None;
+        }
+        return c;
+    case Family::RingMma:
+        c.declared = ring_schedule_count();
+        for (int i = 0; i < c.declared; ++i) {
+            const ScheduleRefusal why = ring_refusal(i, w, policy);
+            c.schedules.push_back({i, why});
+            // Compiled out below sm_80 (as the manifest says).
+            c.compiled += ring_supports(w.qtype) &&
+                          (NINFERNO_BUILD_ARCH == 0 || NINFERNO_BUILD_ARCH >= 80);
             c.legal += why == ScheduleRefusal::None;
         }
         return c;
@@ -245,6 +257,13 @@ BuildManifest build_manifest() {
     add(Family::Fp8BlockMma, fp8_block_schedule_count(), [&](int, ManifestSchedule& s) {
         s.compiled     = m.arch == 0 || m.arch >= 89;
         s.only_formats = {QType::FP8_E4M3FN_B128_F32};
+    });
+    // generic_ring.cu: the int8 m16n8k32 and cp.async, sm_80 on; below, no kernels.
+    add(Family::RingMma, ring_schedule_count(), [&](int, ManifestSchedule& s) {
+        s.compiled = m.arch == 0 || m.arch >= 80;
+        for (const auto& [qtype, codec] : formats) {
+            if (compiled(Variant::Ring, codec)) s.only_formats.push_back(qtype);
+        }
     });
     // generic_i8.cu compiles its kernels from sm_80 on (NINFERNO_I8_KERNELS); below, empty bodies.
     add(Family::I8Mma, i8_schedule_count(), [&](int i, ManifestSchedule& s) {

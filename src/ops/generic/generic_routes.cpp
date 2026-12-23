@@ -17,6 +17,7 @@
 #include "ops/generic/format_rules.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/generic_i8_schedules.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_schedule_tables.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/generic_select_internal.h"
@@ -222,6 +223,10 @@ std::string route_name(Route route) {
     }
     case Family::Fp8BlockMma:
         return "fp8b.128x128";
+    case Family::RingMma:
+        return route.schedule == kRingSplit   ? "ring.rows"
+               : route.schedule == kRingExact ? "ring.exact"
+                                              : "ring";
     }
     return "unknown";
 }
@@ -252,6 +257,8 @@ std::string_view family_name(Family family) noexcept {
         return "i8";
     case Family::Fp8BlockMma:
         return "fp8b";
+    case Family::RingMma:
+        return "ring";
     }
     return "unknown";
 }
@@ -262,6 +269,9 @@ std::optional<Route> parse_route(std::string_view name) {
     if (name == "ggml_vec") return Route{Family::GgmlVec, 0};
     if (name == "ggml_vec.mma") return Route{Family::GgmlVec, 1};
     if (name == "fp8b.128x128") return Route{Family::Fp8BlockMma, 0};
+    if (name == "ring") return Route{Family::RingMma, kRingA8};
+    if (name == "ring.rows") return Route{Family::RingMma, kRingSplit};
+    if (name == "ring.exact") return Route{Family::RingMma, kRingExact};
     for (int i = 0; i < rmma_schedule_count(); ++i) {
         const Route r{Family::RegisterMma, static_cast<std::uint8_t>(i)};
         if (route_name(r) == name) return r;
@@ -431,6 +441,7 @@ std::optional<PreparedRule> prepared_rule(const ResolvedRoute& route, const Weig
     case Family::I8Mma:
         return PreparedRule{R::I8Blocks64};
     case Family::Fp8BlockMma: // quantized at its launch
+    case Family::RingMma:
         return std::nullopt;
     case Family::GgmlMmq:
         return PreparedRule{R::GgmlQ8_1Mmq, 0, static_cast<std::int32_t>(weight.qtype)};

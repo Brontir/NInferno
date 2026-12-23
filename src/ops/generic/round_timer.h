@@ -51,7 +51,8 @@ struct TimedCall {
 
 class RoundTimer {
 public:
-    explicit RoundTimer(cudaStream_t stream);
+    // `signal_bytes`: the signals of the workspace its launches get (ArenaPage), as a model's.
+    RoundTimer(cudaStream_t stream, std::size_t signal_bytes);
 
 private:
     friend class RoundRace;
@@ -60,6 +61,7 @@ private:
     void raise_clocks(DecodeGraphExecutable& row);
 
     cudaStream_t stream_;
+    std::size_t signal_bytes_;
     TuneTimer timer_;
     std::optional<DeviceArena> scratch_;           // grows to the largest call timed
     std::chrono::steady_clock::time_point busy_{}; // when the last timed row ended

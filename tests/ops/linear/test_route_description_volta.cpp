@@ -185,7 +185,7 @@ int main() {
             const auto tile    = generic::route_tile(ran, generic::Epilogue::Store, tokens);
             const auto traffic = generic::route_traffic(ran, w, p, tokens);
             check(none->workspace_bytes ==
-                          generic::executed_workspace_bytes(ran, false, k, n,
+                          generic::executed_workspace_bytes(ran, false, qtype, k, n,
                                                             generic::Epilogue::Store, tokens) &&
                       none->tile.has_value() == tile.has_value() &&
                       (!tile || (none->tile->out_rows == tile->out_rows &&

@@ -69,6 +69,13 @@ enum class DrafterOp { Linear, LinearAdd, LinearSwiGlu, Generic };
                                                  DrafterOp op);
 
 /**
+ * The signal bytes (DeviceArena's signal_bytes, ArenaPage::signals) with which the workspace arena
+ * of the projections saves their launches on the current device; 0 where no call reads them. A call
+ * runs without them too, and gives the same bytes.
+ */
+[[nodiscard]] std::size_t linear_signal_bytes();
+
+/**
  * Returns the caller-owned transient capacity required by Linear for every T in the inclusive
  * `[min_tokens,max_tokens]` interval. Invalid registered profiles, policies, or intervals throw;
  * a legal route that requires no transient storage returns zero.

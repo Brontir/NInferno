@@ -13,6 +13,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
@@ -759,8 +760,8 @@ std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const
          R8CallRefusal::None);
     take(Family::TiledMma, tiled_coverage(w), R8CallRefusal::None);
     take(Family::StagedMma, staged_coverage(w), R8CallRefusal::None);
-    for (const Family f :
-         {Family::W4a4Mma, Family::Nvfp4TiledMma, Family::GgmlMmq, Family::GgmlVec}) {
+    for (const Family f : {Family::W4a4Mma, Family::Nvfp4TiledMma, Family::GgmlMmq, Family::GgmlVec,
+                           Family::RingMma}) {
         take(f, other_family_coverage(f, w, problem.policy), R8CallRefusal::None);
     }
     return out;
@@ -954,13 +955,7 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         const auto rows_at = [&](int row) { return ggml_rows_at(args, w.qtype, bpr, row); };
         // A prefill call kMmqPrefillSlice tokens at a time through the one activation and plane.
         for (int t0 = 0; t0 < args.tokens; t0 += slice) {
-            const auto first = static_cast<std::size_t>(t0);
-            GemmArgs part    = args;
-            part.tokens      = std::min(slice, args.tokens - t0);
-            part.x           = static_cast<const __nv_bfloat16*>(args.x) + first * args.ldx;
-            for (int seg = 0; seg < args.segments; ++seg) {
-                part.out[seg] = static_cast<__nv_bfloat16*>(args.out[seg]) + first * args.ld[seg];
-            }
+            const GemmArgs part = token_slice(args, t0, std::min(slice, args.tokens - t0));
             ggml_mmq::quantize_activation(type, static_cast<const __nv_bfloat16*>(part.x),
                                           args.ldx, w.k, part.tokens, activation, stream);
             ggml_mmq::product(type, rows_at(call.row_begin), bpr, call.rows, w.k, activation,
@@ -1165,6 +1160,9 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
             throw std::invalid_argument("generic FP8 block requires caller workspace");
         }
         launch_fp8_block_a8(call.epilogue, args, workspace, stream);
+        return;
+    case Family::RingMma:
+        launch_ring(route.schedule, codec, call.epilogue, args, workspace, stream);
         return;
     case Family::I8Mma: {
         if (workspace == nullptr) {

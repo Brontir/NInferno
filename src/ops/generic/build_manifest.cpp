@@ -35,6 +35,8 @@ const char* family_key(Family family) {
     case Family::I8Mma: return "i8";
     case Family::Fp8BlockMma:
         return "fp8b";
+    case Family::RingMma:
+        return "ring";
     }
     return "unknown";
 }

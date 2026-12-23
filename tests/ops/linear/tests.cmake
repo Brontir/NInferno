@@ -110,6 +110,14 @@ set_tests_properties(ninferno_route_table_moe_pick_precedence_test PROPERTIES LA
 # against an FP64 reference GEMM, plus the token invariance of the prefill-admissible routes.
 ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_generic_linear.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/sm_hold.cu"
+  LIBRARIES ninferno_linear_test_support)
+
+# The 16-bit ring schedule byte for byte against its arithmetic on the host: every codec, widths of
+# 1 to 64 tokens, epilogues and cuts over CTAs.
+ninferno_add_op_test(ninferno_linear_ring_exact_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ring_exact.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/ring_exact_board.cu"
   LIBRARIES ninferno_linear_test_support)
 
 # A generic launch's overlap with its neighbours (#309): join, release and prefetch with the

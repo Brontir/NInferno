@@ -4,6 +4,7 @@
 #include "core/device_class.h"
 #include "core/sha256.h"
 #include "core/sys.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_table.h"
@@ -120,6 +121,8 @@ double fastest(const std::vector<double>& rows) { return *std::ranges::min_eleme
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
+    // The ring tile takes its widths whole, before the ranking.
+    if (ring_verify_rule(weight, problem.policy, ask.tokens)) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
     if (ranked.size() > 1) menu.gap = ranked[1].score - ranked[0].score;

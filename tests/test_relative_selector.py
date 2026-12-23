@@ -381,7 +381,14 @@ class RelativeSelector(unittest.TestCase):
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                self.assertCountEqual(reply["fit_candidates"], reply["shortlist"])
+                # The ring tile's schedules are raced for the next fit and ranked by none; they need
+                # a workspace, and split rows more than 16 tokens.
+                planes = "workspace_bytes" not in q
+                self.assertEqual("ring" in reply["fit_candidates"], planes and q["tokens"] > 4)
+                self.assertEqual("ring.rows" in reply["fit_candidates"],
+                                 planes and q["tokens"] > 16)
+                self.assertCountEqual([r for r in reply["fit_candidates"]
+                                       if r not in ("ring", "ring.rows")], reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
 
     def test_features_are_independent_ordered_and_nullable(self):

@@ -27,6 +27,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_i8_schedules.h"
 #include "ops/generic/generic_schedule_tables.h"
@@ -337,6 +338,19 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens) {
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
+}
+
+bool ring_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
+    return tokens >= kRingVerifyMinTokens && tokens <= ring_pass_tokens(kRingA8) &&
+           ring_refusal(kRingA8, w, policy) == ScheduleRefusal::None;
+}
+
+int heuristic_ring(QType qtype, std::int32_t tokens) {
+    const auto& d = device_class();
+    return ga10x_cc(d.major, d.minor) && ring_schedule_runs(kRingSplit, qtype, tokens) &&
+                   format_rules::holds(format_rules::Rule::RingSplitRowsGa10x, qtype)
+               ? kRingSplit
+               : kRingA8;
 }
 
 namespace {
@@ -1692,7 +1706,8 @@ DeviceFeatures route_requires(Route route) {
         f.mma_bf16        = route.schedule == 1;
         f.mma_bf16_native = route.schedule == 1;
         return f;
-    case Family::I8Mma: // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
+    case Family::I8Mma:   // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
+    case Family::RingMma: // the same with s8 x s8, and the BF16 MMA of the mins
         f.mma_bf16        = true;
         f.mma_bf16_native = true;
         return f;
@@ -2011,6 +2026,9 @@ bool route_admits(Route route, const Weight& w, LinearPolicy policy) {
     if (route.family == Family::Fp8BlockMma) {
         return fp8_block_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
+    if (route.family == Family::RingMma) {
+        return ring_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
+    }
     if (route.family == Family::W4a4Mma) {
         return w4a4_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
@@ -2056,6 +2074,7 @@ bool route_is_token_invariant(Route route) {
     case Family::Scalar:
         return true;      // one lane order per element, independent of T
     case Family::GgmlMmq: // stream-k splits K by the call's tile count
+    case Family::RingMma: // ring_grid cuts K by the call's width
         return false;
     case Family::GgmlVec: // a lane's slices and one butterfly per token, whatever T
         return true;

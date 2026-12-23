@@ -87,7 +87,8 @@ int round_launches(std::size_t weight_bytes) {
                                          : kLaunches;
 }
 
-RoundTimer::RoundTimer(cudaStream_t stream) : stream_(stream), timer_(stream, 0, kRowsAtOnce) {}
+RoundTimer::RoundTimer(cudaStream_t stream, std::size_t signal_bytes)
+    : stream_(stream), signal_bytes_(signal_bytes), timer_(stream, 0, kRowsAtOnce) {}
 
 void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
     using Clock      = std::chrono::steady_clock;
@@ -110,7 +111,7 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches)
     if (const auto bytes = scratch_bytes(c, launches, l2_bytes);
         !timer.scratch_ || bytes > timer.scratch_->capacity()) {
         timer.scratch_.reset(); // first: a board may have room for one of them only
-        timer.scratch_.emplace(bytes);
+        timer.scratch_.emplace(bytes, timer.signal_bytes_);
     }
     DeviceArena& scratch = *timer.scratch_;
     scratch.reset();

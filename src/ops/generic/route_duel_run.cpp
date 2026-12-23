@@ -2,6 +2,7 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_query.h"
@@ -214,7 +215,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     report.left      = static_cast<int>(groups.size() - order.size());
     if (order.empty()) return report;
 
-    RoundTimer timer(stream);
+    RoundTimer timer(stream, linear_signal_bytes());
     Rows rows;
     std::vector<std::pair<const Group*, DuelResult>> results;
     for (const std::size_t i : order) {

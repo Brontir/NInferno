@@ -183,6 +183,10 @@ enum class Family : std::uint8_t {
     // generic_fp8_block.cu: FP8 E4M3 weights with 128 x 128 block scales times E4M3 activations
     // scaled per token and 128 values, on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
     Fp8BlockMma,
+    // generic_ring.cuh: block-quantized weights with int8 (AllowA8) or 16-bit activations at 5 to
+    // 64 tokens, both in a ring of shared-memory slots over K, the weight's raw blocks decoded in
+    // registers.
+    RingMma,
 };
 
 struct Route {
@@ -210,6 +214,8 @@ bool operator==(Route a, Route b);
         return kI8MmaFacts;
     case Family::Fp8BlockMma:
         return kFp8BlockMmaFacts;
+    case Family::RingMma:
+        return kRingMmaFacts;
     default:
         return {};
     }
@@ -670,6 +676,12 @@ struct R8Coverage {
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
                                                 LinearPolicy policy);
+// The int8 ring tile (RingMma; its schedules, kRingA8, kRingSplit and kRingExact, are
+// generic_ring_shape.h's, its CTAs the board's, ring_grid): a format with a ring codec
+// (NINFERNO_RING_CODECS), a policy that allows A8 unless the schedule computes in A16 (kRingExact),
+// the int8 MMA, its planes on 16 bytes, K two whole 256-value superblocks or more.
+[[nodiscard]] int ring_schedule_count() noexcept;
+[[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal
 // (compiled: every schedule for Q4 / Q5 / Q6 G64), and the family's pick, the tile with the
 // fewest weighted waves of those that fit the build (i8_route takes it where the weight is
@@ -1042,7 +1054,7 @@ struct BuildManifest {
 // kVecMaxColumns tokens, R8 the pre-quantized planes only where `r8_prequantized` (else it
 // quantizes inside the CTA and takes none), every other family route_workspace_bytes. `rows` is
 // the call's output rows (SwiGLU: the gate's).
-[[nodiscard]] std::size_t executed_workspace_bytes(Route route, bool r8_prequantized,
+[[nodiscard]] std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qtype,
                                                    std::int32_t k, std::int32_t rows,
                                                    Epilogue epilogue, std::int32_t tokens);
 

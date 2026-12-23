@@ -156,6 +156,13 @@ bool vec_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens,
                      int lanes);
+// The int8 ring tile for the verify band, whole: the calls of kRingVerifyMinTokens tokens to a pass
+// of it whose weight it reads. No ranking there: one kernel for every call is
+// within 0.1 % of the best pick among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti).
+bool ring_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
+// Its int8 schedule for a call no fit ranks: kRingSplit where it has kernels of its own and
+// format_rules.h names the format (ring_split_rows_ga10x), else kRingA8.
+int heuristic_ring(QType qtype, std::int32_t tokens);
 // Whether a tiled-codec call outside the prefill profile takes the tiled route: from
 // kTiledSpeedMinTokens on a native BF16 MMA where its 128x128 tiles fill the SMs (kSpeedFill).
 bool tiled_speed_pays(std::int32_t n, std::int32_t tokens);

@@ -239,8 +239,8 @@ std::vector<Candidate> checked_candidates(
         // without changing its schedule name. Its score then describes another launch.
         if (run.r8_prequantized != r8_prequantized_takes(r, p.qtype, p.k, tokens, capacity))
             return true;
-        return executed_workspace_bytes(r, run.r8_prequantized, p.k, p.n, p.epilogue, tokens) >
-               workspace_free.value_or(0);
+        return executed_workspace_bytes(r, run.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
+                                        tokens) > workspace_free.value_or(0);
     });
     return candidates;
 }
@@ -336,8 +336,8 @@ RouteDescription describe_resolved(const DescribedWeight& described, const Probl
     const Route ran = resolved.executed;
     RouteDescription out;
     out.resolved        = resolved;
-    out.workspace_bytes = executed_workspace_bytes(ran, resolved.r8_prequantized, problem.k,
-                                                   problem.n, problem.epilogue, tokens);
+    out.workspace_bytes = executed_workspace_bytes(ran, resolved.r8_prequantized, problem.qtype,
+                                                   problem.k, problem.n, problem.epilogue, tokens);
     if (chunk_workspace) out.workspace_bytes = *chunk_workspace;
     // The register MMA's group-sums plane, where the call reads it (#619).
     if (resolved.group_sums) {

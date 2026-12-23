@@ -1,0 +1,2 @@
+# Waits file for tests/ops/wait_audit_sabotage.cu: both kernels poll with a strong 16-byte load.
+ops/wait_audit_sabotage.cu wait_audit_(one_look|loop) LDG(?=\S*\.128)(?=\S*\.STRONG) each sm_70

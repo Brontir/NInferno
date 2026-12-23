@@ -4,6 +4,7 @@
 #include "ninferno/types.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_authorities.h"
@@ -23,9 +24,9 @@ namespace ninferno::ops::detail::generic {
 
 // route-tune measures some schedules outside their dispatch bands. In particular W4A8
 // gets a full arena in a sweep even at widths where the engine reserves no such planes.
-bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int tokens) {
+bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int tokens) {
     if (tokens < 1) return false;
-    switch (family) {
+    switch (route.family) {
     case Family::RegisterMma:
         return true;
     case Family::R8Mma:
@@ -39,6 +40,9 @@ bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int
         return tokens <= kMmqMaxTokens
                    ? mmq_call(w, p.policy, p.n, tokens)
                    : p.n % ggml_mmq::kRowMultiple == 0 && mmq_admits(w, p.policy);
+    case Family::RingMma:
+        return tokens >= kRingMinTokens && tokens <= ring_pass_tokens(route.schedule) &&
+               ring_schedule_runs(route.schedule, w.qtype, tokens);
     case Family::W4a8Mma:
     case Family::W4a4Mma:
     case Family::StagedMma:
@@ -72,10 +76,10 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
                                  rmma_schedule_info(i).warps_k != k_warps))
                 continue;
             if (!route_admits(r, w, p.policy)) continue;
-            if (!candidate_speed_width(family, p, w, tokens)) return;
+            if (!candidate_speed_width(r, p, w, tokens)) continue;
             const auto resolved = resolve_route(r, w, call);
             if (resolved.reason != Demotion::None || !(resolved.executed == r)) continue;
-            if (executed_workspace_bytes(r, resolved.r8_prequantized, p.k, p.n, p.epilogue,
+            if (executed_workspace_bytes(r, resolved.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
                                          tokens) > capacity)
                 continue;
             visit(r);
@@ -93,6 +97,7 @@ void admitted(const Problem& p, const Weight& w, int tokens, int k_warps, Visit 
     consider(Family::I8Mma, i8_schedule_count());
     consider(Family::GgmlVec, ggml_vec_schedule_count());
     consider(Family::GgmlMmq, 1);
+    consider(Family::RingMma, ring_schedule_count());
 }
 
 std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, const Weight& w,
@@ -298,8 +303,10 @@ std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, con
     const auto* device = describable(ask, p, w).device;
     if (!device) return {};
     std::vector<Route> routes;
+    // The ring is raced for the next fit: the stored one has no inputs for it, so none ranks it.
     admitted(p, w, ask.tokens, nvfp4_wide_k_warps(ask, p, w).value_or(0), [&](Route r) {
-        if (relative_inputs(*device, p, ask.tokens, r)) routes.push_back(r);
+        if (r.family == Family::RingMma || relative_inputs(*device, p, ask.tokens, r))
+            routes.push_back(r);
     });
     return routes;
 }
