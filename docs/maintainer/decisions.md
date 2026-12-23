@@ -4572,11 +4572,18 @@ host):
 - The route is chosen once a matrix: the ring at every width where it reads the weight (every GGUF K-quant and IQ
   format, Q4_0 and Q8_0; K a multiple of 256, from 512), else the former kernels at every width.
 
-**Bounds.** Let n = K / 256. A token with an |x| of 8e6 / n or more, an infinity or a NaN gives NaNs, so n S <= 8e6 *
-2^24 / 32639 + n = 4.112e9 (n to 256). The conversion of c saturates at 2^31. So |sum| <= 8.83e18 < 2^63 = 9.22e18 for
-any weights, activations and order; the test drives it to 0.948 of 2^63. An output of 2^21 or more is a NaN. Where only
-a part of K reaches 2^21, a call gives the exact output or a NaN, by its cut, and never another number. On the matrices
-below |x| reaches 3.7e3 and the sum 2^39.
+**Bounds.** A NaN, never another number, is
+- an output of a token with an |x| of 4e6 or more (S is an int32), an infinity or a NaN;
+- one with a c of 2^31 or more, weights of 4 in the mean over a superblock;
+- one whose largest |c| times the token's largest S times K / 256 is 2^62 or more: the int64 holds any sum below that,
+  whatever the order. By 4e6 and a K of 25600 it takes weights of 0.04 in the mean, all of the activations' signs;
+- one of 2^21 or more.
+
+A lane checks two rows at once, and a call may cut K: where one row is past a bound the other may be a NaN too, and
+where only a part of K is, a call gives the exact output or a NaN. On the matrices below |x| reaches 3.7e3 and the sum
+2^39. The projections that read the residual stream itself (`ple_gate` of Gemma 4 E2B and E4B, `feature_projection` of
+a DFlash drafter) see its largest values, 1e5 to 8e5 for the Gemma 3 models
+([2503.22329](https://arxiv.org/abs/2503.22329), figure 10).
 
 **Accuracy.** Error of an output relative to the outputs' RMS, against the FP64 product, before BF16; activations of a
 run:
@@ -4741,13 +4748,16 @@ The sign changes with the board and the format: no rule takes these widths, and 
 | the tile, `--activations fast` | 830.3 | 26.35 | 0.3853 |
 | the tile, `--activations exact` | 535.5 | 41.60 | 0.3852 |
 
-**Measured, the price.** Against the rounds a start times itself (`tests/fixtures/spec_load/start_rounds.json`: Gemma 4 12B on eight cards and Qwen3.8 27B on the RTX 5090, two to eight streams, depths 2 to 5, both modes, 126 cells). A cell's loss is the throughput its first depth forgoes against the fastest:
+**Measured, the price.** Against the rounds a start times itself (`tests/fixtures/spec_load/start_rounds.json`: Gemma 4 12B on eight cards and Qwen3.8 27B on the RTX 3090, 4090 and 5090, two to eight streams, depths 2 to 5, both modes, 140 cells). A cell's loss is the throughput its first depth forgoes against the fastest:
 
 | | mean loss | worst | cells over 3 % |
 |---|---:|---:|---:|
-| the former price | 1.67 % | 17.0 % | 30 |
-| this one | 0.33 % | 7.9 % | 7 |
+| the former price | 1.81 % | 14.5 % | 33 |
+| this one | 0.23 % | 4.4 % | 5 |
 
-The seven are all of the exact mode. The tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (DECISIONS 124 has the times), more than two depths lie apart there.
+- The five are all of the exact mode, whose price is off in two places. The tile's law of 16-bit activations is up to 21 % off at 48 columns (a round's matrices at 24 tokens: Gemma's on the RTX 5070 Ti +15 %, Qwen's +21, on the RTX 4070 Ti -10 and -11). What those activations add beside the tile is not priced: the norms of Qwen's recurrent layers leave their fused kernel, and the two 48-row projections of each run alone, 96 calls of 8.8 us in a round of 18 rows on the RTX 5090. The round takes 1.4 ms more than under int8, by the price 0.2.
+- On the 28 cells timed after the price was set (Qwen3.8 27B on the RTX 3090, 4090, 4060 Ti and 4070 Ti SUPER, int8) the mean loss is 0.39 % and the worst 4.3 %: UD-IQ3_XXS on the RTX 4070 Ti SUPER at two streams, whose round at depth 5 is priced 8 % low, at depth 3 2 %.
+- A draft pass reads the output head at the rows of the artifact's proposal head, and so do these prices (Qwen's is 90,112 rows, 36 % of the head; the RTX 4090's artifact has none). With the whole head a draft step of Qwen on the RTX 3090 is priced at 1.6 times its time.
+- The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.

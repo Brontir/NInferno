@@ -136,13 +136,32 @@ TimedCall timed_call(const Group& g) {
     return call;
 }
 
+// A group's duel: the routes the call's layout takes and the rows that timed them.
+struct Held {
+    const Group* group;
+    std::vector<std::optional<Route>> routes; // none: the shape's own kernel
+    int launches;                             // a row's
+    Duel duel;
+
+    [[nodiscard]] int lengthened() const { return duel.sound() ? duel.lengthened() : duel.rows(); }
+
+    [[nodiscard]] DuelResult result() const {
+        DuelResult result{routes[duel.winner()], {}};
+        for (std::size_t r = 0; duel.rows() > 0 && r < routes.size(); ++r) {
+            result.times_us.emplace_back(routes[r] ? route_name(*routes[r])
+                                                   : std::string(kOwnKernel),
+                                         duel.row_us(r) / launches);
+        }
+        return result;
+    }
+};
+
 // nullopt where the call's own layout does not take the route it has without a duel: its launch
-// then leaves the ranking (select_launch_answer), and so its duel. Nor is a duel held whose times
-// mean nothing (Duel::sound).
-std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, DuelReport& report) {
+// then leaves the ranking (select_launch_answer), and so its duel.
+std::optional<Held> hold(const Group& g, RoundTimer& timer) {
     const int launches = duel_launches(*g.call);
     RoundRace race(timer, timed_call(g), launches);
-    std::vector<std::optional<Route>> routes; // none: the shape's own kernel
+    std::vector<std::optional<Route>> routes;
     if (g.own()) {
         race.add_own();
         routes.emplace_back();
@@ -154,20 +173,12 @@ std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, DuelReport& re
             return std::nullopt;
         }
     }
-    if (routes.size() == 1) return DuelResult{routes[0], {}}; // the layout takes no other
     Duel duel(routes.size());
-    for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
-        duel.add(turn, race.time(turn));
+    if (routes.size() > 1) { // else the layout takes no other
+        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn())
+            duel.add(turn, race.time(turn));
     }
-    report.rows += duel.rows();
-    report.lengthened += duel.sound() ? duel.lengthened() : duel.rows();
-    if (!duel.sound()) return std::nullopt;
-    DuelResult result{routes[duel.winner()], {}};
-    for (std::size_t r = 0; r < routes.size(); ++r) {
-        result.times_us.emplace_back(routes[r] ? route_name(*routes[r]) : std::string(kOwnKernel),
-                                     duel.row_us(r) / launches);
-    }
-    return result;
+    return Held{&g, std::move(routes), launches, std::move(duel)};
 }
 
 } // namespace
@@ -247,16 +258,24 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     if (order.empty()) return report;
 
     RoundTimer timer(stream, linear_signal_bytes());
-    std::vector<std::pair<const Group*, DuelResult>> results;
+    std::vector<Held> duels;
     const auto held = [&](const Group& g) {
-        std::optional<DuelResult> result;
+        std::optional<Held> duel;
         try {
-            result = hold(g, timer, report);
-            if (!result) ++report.left;
+            duel = hold(g, timer);
+            if (!duel) ++report.left;
         } catch (const std::exception& error) {
             if (report.failed++ == 0) report.error = error.what();
         }
-        return result;
+        return duel;
+    };
+    const auto busy = [&] {
+        report.rows = report.lengthened = 0;
+        for (const Held& h : duels) {
+            report.rows += h.duel.rows();
+            report.lengthened += h.lengthened();
+        }
+        return board_busy(report.rows, report.lengthened);
     };
     for (const std::size_t i : order) {
         const Group& g = groups[i];
@@ -268,25 +287,29 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
             ++report.no_room;
             continue;
         }
-        if (auto result = held(g)) results.emplace_back(&g, std::move(*result));
-        report.busy = std::ssize(results) >= kTelling && board_busy(report.rows, report.lengthened);
+        if (auto duel = held(g)) duels.push_back(std::move(*duel));
+        report.busy = std::ssize(duels) >= kTelling && busy();
     }
-    // Other work with a period of its own can run in step with one call's rows and lengthen as much
-    // in every turn, which nothing shows. A start with few calls times them again and again.
-    for (auto duels = std::ssize(results);
-         !results.empty() && duels < kTelling && seconds() < limits.seconds;) {
-        duels += std::ssize(results);
-        std::erase_if(results, [&](auto& call) {
-            auto again = held(*call.first);
-            if (again) call.second = std::move(*again);
+    // A start with few calls times them again and again, for the rows to tell. Work with a period
+    // of its own can run in step with one call's rows: it lengthens a route's as much in every turn
+    // of a duel, and only the rows of the call's other duels show it.
+    for (auto held_so_far = std::ssize(duels);
+         !duels.empty() && held_so_far < kTelling && seconds() < limits.seconds;) {
+        held_so_far += std::ssize(duels);
+        std::erase_if(duels, [&](Held& h) {
+            const auto again = held(*h.group);
+            if (again) h.duel.add(again->duel);
             return !again;
         });
     }
-    report.held = static_cast<int>(results.size());
-    for (const auto& [g, result] : results) report.changed += g->moved_by(result);
-    report.busy = board_busy(report.rows, report.lengthened);
-    if (!report.busy && !results.empty()) {
-        for (auto& [g, result] : results) keep_duel_result(g->key(), std::move(result));
+    report.busy = busy();
+    // Nor does a duel count whose times mean nothing.
+    report.left +=
+        static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.duel.sound(); }));
+    report.held = static_cast<int>(duels.size());
+    for (const Held& h : duels) report.changed += h.group->moved_by(h.result());
+    if (!report.busy && !duels.empty()) {
+        for (const Held& h : duels) keep_duel_result(h.group->key(), h.result());
         try {
             save_duel_results();
         } catch (const std::exception& error) { report.unwritten = error.what(); }

@@ -59,8 +59,8 @@ int g_described = 0, g_describe_threw = 0, g_describe_attempts = 0;
 // whether or not an earlier authority would have answered first in the walk.
 std::set<std::string> g_direct_sources;
 int g_direct_answers = 0;
-// Described calls without workspace whose asked route is not the selection's (the A16 heuristic's
-// instead): the evidence must be that heuristic's.
+// Described calls without workspace whose asked route is not the selection's (its A16 stand-in's
+// instead): the evidence must be that stand-in's.
 int g_substituted = 0;
 
 void fail(const std::string& what) {
@@ -326,9 +326,10 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
         const std::string tail = " " + generic::evidence_text(a.evidence);
         if (!text.ends_with(tail)) fail(where + ": describe_text does not end with " + tail);
     } catch (const std::exception& error) { describe_threw(where, a.route, true, error); }
-    // Without workspace a W4A4, W4A8 or I8 selection runs the A16 heuristic's route instead
-    // (workspace_free_route): the description names that route, and the evidence is the evidence
-    // of the walk that gave it, never the selection's of another route.
+    // Without workspace a W4A4, W4A8, I8 or ring selection runs an A16 route instead
+    // (workspace_free_route): the heuristic's, under the invariant profile the one of its own
+    // order of additions. The description names that route, and the evidence is the evidence of the
+    // walk that gave it, never the selection's of another route.
     ++g_describe_attempts;
     try {
         const auto d =
@@ -341,23 +342,25 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
         }
         const generic::Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k,
                                    problem.epilogue};
-        const generic::RouteAnswer heuristic =
-            generic::heuristic_answer(generic::ask_below_profiles(t, prefill), a16, w);
+        const generic::RouteAnswer stand_in =
+            ops::invariant_routes_active()
+                ? generic::invariant_a16_answer(a16, w, t)
+                : generic::heuristic_answer(generic::ask_below_profiles(t, prefill), a16, w);
         // The route the run path takes for this call (the description's asked route is that).
         const generic::Route run_route =
             generic::workspace_free_route(a.route, problem, w, t, prefill, false);
         const bool kept = run_route == a.route;
         if (!kept) ++g_substituted;
-        const generic::RouteAnswer& owner = kept ? a : heuristic;
+        const generic::RouteAnswer& owner = kept ? a : stand_in;
         if (!(d->resolved.asked == run_route)) {
             fail(where + ": without workspace the description asks for " +
                  generic::route_name(d->resolved.asked) + ", the run path takes " +
                  generic::route_name(run_route));
-        } else if (!kept && !(run_route == heuristic.route)) {
+        } else if (!kept && !(run_route == stand_in.route)) {
             fail(where + ": without workspace the run path takes " +
                  generic::route_name(run_route) + ", neither the selection's " +
-                 generic::route_name(a.route) + " nor the A16 heuristic's " +
-                 generic::route_name(heuristic.route));
+                 generic::route_name(a.route) + " nor its A16 stand-in " +
+                 generic::route_name(stand_in.route));
         } else if (!same_evidence(*d->evidence, owner.evidence)) {
             fail(where + ": without workspace the call asks for " +
                  generic::route_name(d->resolved.asked) + " with the evidence of " +

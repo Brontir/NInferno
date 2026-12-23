@@ -51,24 +51,13 @@ std::string board_label(const Board& b) {
 // The invariant profile: one kernel's sums per problem at every width, no int8 activations whatever
 // the policy allows. The ring's 16-bit schedule wherever it reads the weight: it adds a token up in
 // integers (generic_ring.cuh ExactSums), so its bytes are the same at every width, a pass at a
-// time, and on every board. Else the register MMA in one summation order, and the scalar route (one
-// lane order per element) for what that cannot read.
+// time, and on every board. Else invariant_a16_answer().
 std::optional<RouteAnswer> invariant_profile(const Ask& ask, const Problem& problem,
                                              const Weight& weight) {
     if (ask.profile != Profile::Invariant) return std::nullopt;
     const Route ring{Family::RingMma, kRingExact};
     if (route_admits(ring, weight, problem.policy)) return by_rule(ring, "invariant-profile");
-    const Route r{Family::RegisterMma,
-                  static_cast<std::uint8_t>(invariant_rmma(problem.k, ask.tokens))};
-    if (!route_admits(r, weight, problem.policy)) {
-        return by_rule(Route{Family::Scalar, 0}, "invariant-profile");
-    }
-    // NVFP4 wide calls: the tiled kernel sums in the register MMA's order (the same bytes).
-    if (const auto t = nvfp4_tiled_route(problem, weight, rmma_schedule_info(r.schedule).warps_k,
-                                         ask.tokens)) {
-        return by_rule(*t, "invariant-profile");
-    }
-    return by_rule(r, "invariant-profile");
+    return invariant_a16_answer(problem, weight, ask.tokens);
 }
 
 // A route probe forcing one activation route for every width (route_probe.h).
@@ -664,6 +653,21 @@ std::span<const NamedAuthority> select_authorities() noexcept { return kSelectAu
 std::span<const NamedAuthority> auto_authorities() noexcept { return kAutoAuthorities; }
 
 std::span<const NamedAuthority> rule_authorities() noexcept { return kRuleAuthorities; }
+
+RouteAnswer invariant_a16_answer(const Problem& problem, const Weight& weight,
+                                 std::int32_t tokens) {
+    const Route r{Family::RegisterMma,
+                  static_cast<std::uint8_t>(invariant_rmma(problem.k, tokens))};
+    if (!route_admits(r, weight, problem.policy)) {
+        return by_rule(Route{Family::Scalar, 0}, "invariant-profile");
+    }
+    // NVFP4 wide calls: the tiled kernel sums in the register MMA's order (the same bytes).
+    if (const auto t =
+            nvfp4_tiled_route(problem, weight, rmma_schedule_info(r.schedule).warps_k, tokens)) {
+        return by_rule(*t, "invariant-profile");
+    }
+    return by_rule(r, "invariant-profile");
+}
 
 RouteAnswer heuristic_answer(const Ask& ask, const Problem& problem, const Weight& weight) {
     for (const NamedAuthority& a : kRuleAuthorities) {

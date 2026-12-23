@@ -202,6 +202,8 @@ struct FloatSums {
     // As `multiply` has them.
     float sum[kTiles][4] = {};
 
+    __device__ __forceinline__ explicit FloatSums(int /*superblocks*/) {}
+
     // The unit of a group's codes in row i.
     __device__ __forceinline__ static float unit_of(const typename C::St& state, int i,
                                                     typename C::Scale scale) {
@@ -349,14 +351,15 @@ struct FloatSums {
 // the codes' (39 matrices of Qwen 27B and Gemma 12B with a run's activations, off by 6.4e-5 with
 // them and without).
 //
-// What it holds, of n = K / 256 superblocks:
-//   c     is at most 2^31 places, where the conversion saturates: weights of 4 in the mean.
-//   S     is below 2^32 / n (value_limit). A token with a value past that, an infinity or a NaN has
-//         NaNs for outputs.
-//   sum   is below n 2^31 S < 2^63 then, whatever the weights, the values and the order.
+// What it holds:
+//   c     is below 2^31 places: weights of 4 in the mean.
+//   S     is below 2^31 places: values of kValueLimit. A token with one past that, an infinity or a
+//         NaN has NaNs for outputs.
+//   sum   is below 2^62, as the largest |c| times the largest S times the superblocks is (good).
 //   parts of a tile cut over CTAs add up in 56 bits (packed), a part below 2^51 places. An output
-//         of 2^21 or more is a NaN, and one whose partial sums reach that may be: never another
-//         number.
+//         of 2^21 or more is a NaN.
+// An output past any of these is a NaN, never another number. One beside it in the lane, or whose
+// partial sums alone are past them, may be.
 template <class C, class M>
 struct ExactSums {
     static constexpr int kTiles      = M::kTile.columns / 8;
@@ -365,8 +368,19 @@ struct ExactSums {
 
     // Rows q and q + 8 at token 4n + c.
     long long sum[kTiles][2] = {};
-    // Negative once a superblock of the token had no scale: its outputs are NaNs.
-    int spoiled[kTiles] = {};
+    // The largest |c| of a token's superblocks and their largest S; one without a scale has the
+    // largest number there is for it.
+    float most_dot[kTiles]      = {};
+    unsigned most_scale[kTiles] = {};
+    float most; // of the two's product
+
+    __device__ __forceinline__ explicit ExactSums(int superblocks)
+        : most(0x1p62F / static_cast<float>(superblocks)) {}
+
+    __device__ __forceinline__ bool good(int n) const {
+        return static_cast<int>(most_scale[n]) >= 0 && most_dot[n] < 0x1p31F &&
+               most_dot[n] * static_cast<float>(most_scale[n]) < most;
+    }
 
     __device__ __forceinline__ void add_superblock(const Stage& at, const Lane& l,
                                                    typename C::St& state) {
@@ -407,8 +421,8 @@ struct ExactSums {
 #pragma unroll
         for (int n = 0; n < kTiles; ++n) {
             const int scale = shared_load<int>(at.activation + M::kScalesAt + 4 * (n * 4 + l.c));
-            spoiled[n] |= scale;
-            float least[4] = {}; // the mins' products
+            most_scale[n]   = max(most_scale[n], static_cast<unsigned>(scale));
+            float least[4]  = {}; // the mins' products
             const unsigned b =
                 at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 4 * C::kMins + 4 * l.c;
 #pragma unroll
@@ -434,6 +448,7 @@ struct ExactSums {
                     static_assert(C::kMins == 0);
                     c = dots[n][i] / kDotPlace;
                 }
+                most_dot[n] = larger_magnitude(most_dot[n], c);
                 sum[n][i] += static_cast<long long>(__float2int_rn(c)) * scale;
             }
         }
@@ -443,7 +458,11 @@ struct ExactSums {
 
     __device__ __forceinline__ void clear() {
 #pragma unroll
-        for (int n = 0; n < kTiles; ++n) sum[n][0] = sum[n][1] = 0;
+        for (int n = 0; n < kTiles; ++n) {
+            sum[n][0] = sum[n][1] = 0;
+            most_dot[n]           = 0.0F;
+            most_scale[n]         = 0;
+        }
     }
 
     static constexpr long long kReach = 1LL << 51; // 2^21
@@ -508,7 +527,7 @@ struct ExactSums {
     // Fifteen add up to 2^8 times theirs, with their number in the last four bits and that of the
     // ones without a sum in the four before.
     __device__ __forceinline__ long long packed(int n, int i) const {
-        return spoiled[n] >= 0 && holds(sum[n][i]) ? sum[n][i] * 256 + 1 : 17;
+        return good(n) && holds(sum[n][i]) ? sum[n][i] * 256 + 1 : 17;
     }
 
     __device__ __forceinline__ void add_packed(int n, int i, long long v) {
@@ -516,12 +535,12 @@ struct ExactSums {
     }
 
     // The two sums of n for the other half of a pair, and its own added to them. No half's sum
-    // reaches 2^62: the first is -2^63 for a spoiled token.
+    // reaches 2^62: the first is -2^63 where they are not good().
     __device__ __forceinline__ uint4 words(int n) const {
         const auto low  = [](long long v) { return static_cast<unsigned>(v); };
         const auto high = [](long long v) { return static_cast<unsigned>(v >> 32); };
-        return make_uint4(low(sum[n][0]), spoiled[n] < 0 ? 0x80000000U : high(sum[n][0]),
-                          low(sum[n][1]), high(sum[n][1]));
+        return make_uint4(low(sum[n][0]), good(n) ? high(sum[n][0]) : 0x80000000U, low(sum[n][1]),
+                          high(sum[n][1]));
     }
 
     __device__ __forceinline__ void add_words(int n, uint4 w) {
@@ -530,7 +549,7 @@ struct ExactSums {
         };
         sum[n][0] += whole(w.x, w.y);
         sum[n][1] += whole(w.z, w.w);
-        if (w.y == 0x80000000U) spoiled[n] = INT_MIN;
+        if (w.y == 0x80000000U) most_dot[n] = 0x1p31F;
     }
 
     __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
@@ -543,7 +562,7 @@ struct ExactSums {
         const int high         = static_cast<int>(sum[i][half] >> 32) - (low >> 31);
         const float v =
             fmaf(static_cast<float>(high), 0x1p32F * kPlace, static_cast<float>(low) * kPlace);
-        return spoiled[i] >= 0 && holds(sum[i][half]) ? v : __uint_as_float(0x7fffffffU);
+        return good(i) && holds(sum[i][half]) ? v : __uint_as_float(0x7fffffffU);
     }
 };
 
@@ -581,21 +600,19 @@ struct OwnBlock {
         }
     }
 
-    // `limit`: value_limit, of 16 bits.
-    __device__ __forceinline__ void quantize(int thread, float limit) {
+    __device__ __forceinline__ void quantize(int thread) {
         if (stage < 0) return;
         std::uint8_t* to = ring_smem + stage;
         stage            = -1;
 #pragma unroll
         for (int p = 0; p < kMine; ++p) {
             if (!takes(thread, p)) return;
-            quantize_piece(to, (thread + p * Threads) / kPieces, thread % kPieces, x[p], limit);
+            quantize_piece(to, (thread + p * Threads) / kPieces, thread % kPieces, x[p]);
         }
     }
 
     __device__ __forceinline__ static void quantize_piece(std::uint8_t* to, int token, int piece,
-                                                          const uint4 (&from)[kValues / 8],
-                                                          float limit) {
+                                                          const uint4 (&from)[kValues / 8]) {
         auto* sums = reinterpret_cast<std::uint16_t*>(to + M::kGroupSumsAt);
         if constexpr (kPlanes == 1) {
             const QuantizedBlock q = quantize_block(from);
@@ -609,7 +626,7 @@ struct OwnBlock {
                 of[C::kMins + group] = parts.rest;
             });
         } else {
-            const auto q = quantize_wide_block<kValues>(from, limit);
+            const auto q = quantize_wide_block<kValues>(from);
 #pragma unroll
             for (int plane = 0; plane < 2; ++plane) {
                 const int column = 2 * token + plane;
@@ -729,7 +746,6 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         }
     };
     OwnBlock<C, M, Direct ? kActivationBy : Columns / Planes * 8> own;
-    const float limit = Planes == 2 ? value_limit(a.k) : 0.0F;
 
     // Or what a thread copies of a stage, 16 bytes each: of the columns' 16 chunks, the stage's
     // scales and its group sums every kActivationBy-th. The columns past the last token's repeat
@@ -777,7 +793,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         }
     };
 
-    Sums sums;
+    Sums sums(superblocks);
     const auto shared_sums = [&](int n) {
         return reinterpret_cast<uint4*>(ring_smem + M::kSumsAt) + (l.warp * kTiles + n) * 32 +
                l.lane;
@@ -813,7 +829,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     wait_for_producer();
     load_activation(step, 0);
     copies.commit();
-    if constexpr (Direct) own.quantize(thread % kActivationBy, limit);
+    if constexpr (Direct) own.quantize(thread % kActivationBy);
 
     int closing = -1; // the tile to close
     for (int unit = first;; ++unit) {
@@ -849,7 +865,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         }
         if constexpr (Direct) {
             if (M::kSlots == 1 && own.stage >= 0) sync_stage();
-            own.quantize(thread % kActivationBy, limit);
+            own.quantize(thread % kActivationBy);
         }
         if (closes) {
             sums.finish();

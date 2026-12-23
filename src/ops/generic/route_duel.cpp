@@ -206,10 +206,15 @@ void Duel::add(std::span<const std::size_t> routes, std::span<const double> us) 
     for (std::size_t i = 0; i < routes.size(); ++i) rows_[routes[i]].push_back(us[i + 1]);
 }
 
+void Duel::add(const Duel& other) {
+    for (std::size_t r = 0; r < rows_.size(); ++r)
+        rows_[r].insert(rows_[r].end(), other.rows_[r].begin(), other.rows_[r].end());
+}
+
 std::size_t Duel::winner() const {
     if (turns() == 0) return 0; // one route is no duel
     std::size_t best = 0;
-    for (const std::size_t r : close()) {
+    for (std::size_t r = 1; r + 1 < rows_.size(); ++r) {
         if (row_us(r) < row_us(best)) best = r;
     }
     return row_us(best) <= row_us(0) * (1 - kLead) ? best : 0;
@@ -235,6 +240,7 @@ int Duel::lengthened() const {
 }
 
 bool Duel::sound() const {
+    if (turns() == 0) return true;
     for (std::size_t r = 0; r + 1 < rows_.size(); ++r) {
         if (row_us(r) <= 0) return false;
     }
@@ -314,7 +320,11 @@ void save_duel_results() {
     if (s.file.empty()) throw std::runtime_error("no cache directory (HOME unset)");
     Json document{{"schema", kSchema}, {kSection, Json::object()}};
     for (const auto& [name, result] : s.results) document[kSection][name] = to_json(result);
-    save_cache_file(s.file, document, kSchema, kSection);
+    // Retune: a call its seconds did not reach keeps no winner of an earlier start either.
+    const auto board = s.boards.find(device_class().device);
+    const std::string forgotten =
+        s.mode == TuneMode::Retune && board != s.boards.end() ? board->second + '|' : "";
+    save_cache_file(s.file, document, kSchema, kSection, forgotten);
 }
 
 std::string route_duel_source(std::span<const SeenProblem> calls) {

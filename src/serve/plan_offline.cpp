@@ -1017,7 +1017,8 @@ largest_fitting_hub_quant(const ServeOptions& options,
         // An idle card of this GPU's class: the same card type gets the same quantization.
         device = product::plan_device_of_cuda(options.device, false);
         gpu    = spec::gpu_identity(options.device).key;
-        gpu->streams = options.max_concurrency;
+        gpu->streams     = options.max_concurrency;
+        gpu->activations = options.activations;
     } catch (const std::exception& e) { no_gpu = e.what(); }
 
     ModelRead model;

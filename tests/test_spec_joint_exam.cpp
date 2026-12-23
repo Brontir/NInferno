@@ -92,10 +92,15 @@ constexpr const char* kQ8Curve =
     "price (format_of_facts), and the depth it picks is 3 to 6 % slower than the sweep's fastest: "
     "#1537's per-chip step at 9-32 verify rows";
 
+constexpr const char* kExactNorms =
+    "BF16 activations add 1.4 ms to the RTX 5090's round of 18 rows of Qwen3.8 27B, the price 0.2: "
+    "by nsys half of it is the tile's, half the recurrent layers' norms, whose two 48-row "
+    "projections run apart from them (96 calls of 8.8 us)";
+
 constexpr const char* kExactRounds =
-    "the tile's law of 16-bit activations is 5 to 15 % off at 24 to 64 columns (a round's matrices "
-    "over the int8 tile's at 24 tokens: RTX 5070 Ti +8 %, priced +17; RTX 4090 +9, priced 0; at 32 "
-    "tokens RTX 3060 +38, priced +25), and the two depths lie 3 to 8 % apart";
+    "the tile's law of 16-bit activations is up to 15 % off at 48 columns (a round's matrices of "
+    "Gemma 4 12B at 24 tokens: RTX 5070 Ti +15 %, RTX 5090 +7, RTX 4090 -8), and the two depths "
+    "lie 4 % apart";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
@@ -322,10 +327,9 @@ constexpr Known kKnown[] = {
     {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
     {"l4090 Q4_K_M exact start rounds C3", kExactRounds},
     {"l4090 Q4_K_M exact start rounds C4", kExactRounds},
-    {"l5070 Q4_K_M exact start rounds C3", kExactRounds},
     {"l5070 Q4_K_M exact start rounds C4", kExactRounds},
-    {"l5090 Q4_K_M exact start rounds C3", kExactRounds},
     {"l5090 Q4_K_M exact start rounds C4", kExactRounds},
+    {"l5090 UD-Q4_K_S exact start rounds C3", kExactNorms},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
@@ -450,22 +454,28 @@ int judge_start_rounds(const sp::Registry& registry) {
         gpu.activations = activations == "exact" ? ninferno::ActivationMode::Exact
                                                  : ninferno::ActivationMode::Fast;
         const auto card = sp::card_rates(gpu);
+        // The proposal head of the artifact timed, where it had one: its drafts read those rows.
+        sp::SelectOptions options;
+        if (row.contains("proposal_rows")) {
+            row.at("proposal_rows").get_to(options.proposal_rows.emplace().rows);
+        }
         const auto choice =
             sp::pair_choice(registry.pairs(), model.at("weights").get<std::string>(),
                             model.at("engine").get<std::string>(),
                             model.at("kinds").get<std::vector<std::string>>(),
-                            sp::label_bits(quant), sp::gpu_generation(gpu), {}, {},
+                            sp::label_bits(quant), sp::gpu_generation(gpu), options, {},
                             ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
         expect(choice.has_value() && choice->facts.has_value(), name + ": the registry prices it");
         if (!choice || !choice->facts) { continue; }
         sp::Profile profile = choice->profile;
-        sp::price_load(profile, *choice->facts, card, nullptr);
+        sp::price_load(profile, *choice->facts, card,
+                       options.proposal_rows ? &*options.proposal_rows : nullptr);
         double error = 0;
         int timed    = 0;
         for (int streams = 2; streams <= sp::kPricedStreams; ++streams) {
             const double plain =
-                sp::plain_step_cost(*choice->facts, card.kappa(), 1, card.generation) /
-                card.dram_bytes_per_s * 1e3;
+                sp::plain_step_cost(*choice->facts, card.kappa(), 1, card.generation) *
+                profile.plain_step_scale.at(streams) / card.dram_bytes_per_s * 1e3;
             std::map<std::string, double> rate; // by the times: tokens a round over the round
             std::string pick;
             double pick_price = 0;

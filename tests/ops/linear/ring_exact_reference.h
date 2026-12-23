@@ -15,9 +15,12 @@
 //   value  the int64 sum of rint(c) * S over the superblocks, 2^32 u + v with v an int32, as
 //          fma(u, 4, 2^-30 v); of 2^51 and more a NaN
 //
-// A token with a value of 8e6 / (K / 256) or more, an infinity or a NaN has NaNs for values. No
-// order of additions is in it: the sums are of integers. Where the superblocks' parts have 2^51 or
-// more between them, their signs aside, a call may give a NaN too, by its cut (`loose`).
+// NaNs are the values of a token with an |x| of kValueLimit or more, an infinity or a NaN, a value
+// with a |c| of 2^31 and one whose parts rint(c) * S have 2^62 or more between them, their signs
+// aside. No order of additions is in it: the sums are of integers. A call may give a NaN too
+// (`loose`): where the parts have 2^51 or more between them, by its cut; and in any row of a token
+// that has a |c| of 2^31 in one, or in one a largest |c| that times the largest S is past 2^62 for
+// all the superblocks. A CTA goes by these, for two rows at once.
 
 #include "ops/quantized_weight.h"
 
@@ -178,8 +181,7 @@ struct Activation {
     std::vector<std::int32_t> scales;
 };
 
-// What the values of a token have to be below.
-inline float value_limit(std::int32_t k) { return 8.0e6F / static_cast<float>(k / kStage); }
+inline constexpr float kValueLimit = 4.0e6F;
 
 inline Activation quantize(const std::vector<std::uint16_t>& x, std::int32_t k,
                            std::int32_t tokens) {
@@ -188,7 +190,6 @@ inline Activation quantize(const std::vector<std::uint16_t>& x, std::int32_t k,
     a.high.resize(x.size());
     a.low.resize(x.size());
     a.scales.resize(x.size() / kStage);
-    const float limit = value_limit(k);
     for (std::size_t s = 0; s < a.scales.size(); ++s) {
         const std::size_t from = s * kStage;
         std::uint32_t m        = 0;
@@ -196,7 +197,7 @@ inline Activation quantize(const std::vector<std::uint16_t>& x, std::int32_t k,
             m = std::max(m, static_cast<std::uint32_t>(x[from + i] & 0x7fffU) << 16);
         }
         const float largest = qw::detail::bits_float(m);
-        const bool holds    = largest < limit;
+        const bool holds    = largest < kValueLimit;
         const std::int32_t scale =
             holds ? static_cast<std::int32_t>(largest * (0x1p24F / 32639.0F)) + 1
                   : std::numeric_limits<std::int32_t>::min();
@@ -212,38 +213,34 @@ inline Activation quantize(const std::vector<std::uint16_t>& x, std::int32_t k,
     return a;
 }
 
-// The values [tokens, rows] before the epilogue, which of them are loose, the largest |c| and the
-// largest sum of |rint(c) * S| over an output's superblocks.
+// The values [tokens, rows] before the epilogue, and which of them are loose.
 struct Values {
     std::vector<float> at;
     std::vector<bool> loose;
-    double most_dot = 0.0, most_sum = 0.0;
 };
 
 inline Values values(const qw::PackedWeight& w, const Activation& x) {
     const std::int32_t rows = w.weight.n, stages = x.k / kStage;
+    const auto tokens = static_cast<std::size_t>(x.tokens);
     Values out;
-    out.at.resize(static_cast<std::size_t>(x.tokens) * rows);
+    out.at.resize(tokens * rows);
     out.loose.resize(out.at.size());
-    std::vector<std::int64_t> sums(static_cast<std::size_t>(x.tokens));
-    std::vector<double> sizes(static_cast<std::size_t>(x.tokens));
-    std::vector<bool> spoiled(static_cast<std::size_t>(x.tokens));
+    std::vector<std::uint64_t> sums(tokens); // modulo 2^64: the sums where `sizes` are below 2^62
+    std::vector<double> sizes(tokens);
+    std::vector<float> most_dot(tokens), most_scale(tokens);
+    std::vector<bool> spoiled(tokens), past(tokens);
     for (std::size_t s = 0; s < x.scales.size(); ++s) {
-        if (x.scales[s] < 0) spoiled[s / stages] = true;
+        const std::size_t t = s / stages;
+        if (x.scales[s] < 0) spoiled[t] = true;
+        most_scale[t] = std::max(most_scale[t], static_cast<float>(x.scales[s]));
     }
     const auto joined = [](int high, int low) {
         return std::fma(static_cast<float>(high), 256.0F, static_cast<float>(low));
     };
-    // To the nearest even; a value no int32 holds to the nearest one that does, as the board's cvt.
-    const auto whole = [](float v) -> std::int64_t {
-        if (std::isnan(v)) return 0;
-        if (v >= 0x1p31F) return std::numeric_limits<std::int32_t>::max();
-        if (v < -0x1p31F) return std::numeric_limits<std::int32_t>::min();
-        return static_cast<std::int64_t>(std::nearbyint(v));
-    };
     for (std::int32_t r = 0; r < rows; ++r) {
         std::fill(sums.begin(), sums.end(), 0);
         std::fill(sizes.begin(), sizes.end(), 0.0);
+        std::fill(most_dot.begin(), most_dot.end(), 0.0F);
         for (std::int32_t s = 0; s < stages; ++s) {
             const Superblock b = superblock(w, r, s);
             for (std::int32_t t = 0; t < x.tokens; ++t) {
@@ -274,24 +271,32 @@ inline Values values(const qw::PackedWeight& w, const Activation& x) {
                 c = b.block_d ? 64.0F * c
                               : std::fma(64.0F * b.d[0], joined(h, l),
                                          -64.0F * b.dmin * joined(min_h, min_l));
-                const std::int64_t part =
-                    whole(c) * x.scales[static_cast<std::size_t>(t) * stages + s];
-                sums[t] += part;
+                most_dot[t] = std::max(most_dot[t], std::fabs(c));
+                if (most_dot[t] >= 0x1p31F) continue; // a NaN already
+                const std::int64_t part = static_cast<std::int64_t>(std::nearbyint(c)) *
+                                          x.scales[static_cast<std::size_t>(t) * stages + s];
+                sums[t] += static_cast<std::uint64_t>(part);
                 sizes[t] += std::fabs(static_cast<double>(part));
-                out.most_dot = std::max(out.most_dot, static_cast<double>(std::fabs(c)) / 64.0);
             }
         }
         for (std::int32_t t = 0; t < x.tokens; ++t) {
-            const auto low  = static_cast<std::int32_t>(static_cast<std::uint64_t>(sums[t]));
-            const auto high = static_cast<std::int32_t>((sums[t] - low) / (std::int64_t{1} << 32));
+            const auto sum       = static_cast<std::int64_t>(sums[t]);
             const std::size_t at = static_cast<std::size_t>(t) * rows + r;
-            const bool holds     = !spoiled[t] && std::fabs(static_cast<double>(sums[t])) < 0x1p51;
+            const bool holds     = !spoiled[t] && most_dot[t] < 0x1p31F && sizes[t] < 0x1p62 &&
+                               std::fabs(static_cast<double>(sum)) < 0x1p51;
+            const auto low  = static_cast<std::int32_t>(sums[t]);
+            const auto high = static_cast<std::int32_t>(holds ? (sum - low) >> 32 : 0);
             out.at[at] =
                 holds ? std::fma(static_cast<float>(high), 4.0F, static_cast<float>(low) * 0x1p-30F)
                       : std::numeric_limits<float>::quiet_NaN();
             out.loose[at] = sizes[t] >= 0x1p51;
-            out.most_sum  = std::max(out.most_sum, sizes[t]);
+            // By half of the 2^62: a CTA's product is a rounded one.
+            past[t] = past[t] || most_dot[t] >= 0x1p31F ||
+                      static_cast<double>(most_dot[t]) * most_scale[t] * stages >= 0x1p61;
         }
+    }
+    for (std::size_t i = 0; i < out.loose.size(); ++i) {
+        if (past[i / rows]) out.loose[i] = true;
     }
     return out;
 }

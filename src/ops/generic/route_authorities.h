@@ -299,6 +299,15 @@ struct NamedAuthority {
                                                std::int32_t tokens, bool prefill,
                                                std::optional<std::size_t> workspace_free);
 [[nodiscard]] RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& weight);
+// workspace_free_route (generic_gemm.h) with the evidence of the walk that gave the route it hands
+// on: the selection's own where the call keeps its route.
+[[nodiscard]] RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& problem,
+                                                const Weight& weight, std::int32_t tokens,
+                                                bool prefill, bool workspace);
+// The invariant profile's route of a call its ring does not take: the register MMA in one summation
+// order at every width, the scalar route (one lane order an element) for what that cannot read.
+[[nodiscard]] RouteAnswer invariant_a16_answer(const Problem& problem, const Weight& weight,
+                                               std::int32_t tokens);
 [[nodiscard]] RouteAnswer heuristic_answer(const Ask& ask, const Problem& problem,
                                            const Weight& weight);
 // Whether auto_answer answers a call of `tokens` before the dense tuner's entry could (#1018): the

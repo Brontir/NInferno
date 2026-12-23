@@ -560,7 +560,8 @@ def page_index(groups, rows, gpus, models):
     for preset, title, text in (
             (EXACT, "NInferno's exact preset",
              "`--activations exact` with a BF16 KV cache (the UI's *exact* precision): every quantized linear keeps "
-             "BF16 activations, so an answer does not depend on the load."),
+             "16-bit activations, so an answer does not depend on the load. These rows are of builds that kept "
+             "them in BF16 everywhere, before [the ring kernel](../../cli.md#activation-precision)."),
             ("ninferno-int8", "NInferno's int8 activations",
              "`--activations int8` (Qwen families): int8 activations also on the sites the artifact kept BF16. On "
              "GGUF K-quants the default (`fast`) already takes int8 activations on its wide calls, so the two "

@@ -3,11 +3,13 @@
 #include "ops/generic/format_traits.h"
 
 #include "core/layout.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/generic/route_authorities.h"
 
 #include <algorithm>
 #include <exception>
@@ -250,18 +252,31 @@ std::string_view demotion_name(Demotion demotion) noexcept {
     return "none";
 }
 
+RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& problem,
+                                  const Weight& weight, std::int32_t tokens, bool prefill,
+                                  bool workspace) {
+    if (workspace) return selected;
+    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
+    const Family family = selected.route.family;
+    // The FP8 block tile's stand-in is the walk's A16 answer (tables and tuned bands included), as
+    // for its layout and short-workspace demotions (resolve_route's fp8_a16).
+    if (family == Family::Fp8BlockMma) {
+        return auto_answer(ask_below_profiles(tokens, prefill), a16, weight);
+    }
+    if (family != Family::W4a4Mma && family != Family::W4a8Mma && family != Family::I8Mma &&
+        family != Family::RingMma) {
+        return selected;
+    }
+    return invariant_routes_active()
+               ? invariant_a16_answer(a16, weight, tokens)
+               : heuristic_answer(ask_below_profiles(tokens, prefill), a16, weight);
+}
+
 Route workspace_free_route(Route selected, const Problem& problem, const Weight& weight,
                            std::int32_t tokens, bool prefill, bool workspace) {
     if (workspace) return selected;
-    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
-    // The FP8 block tile's stand-in is the walk's A16 answer (tables and tuned bands included), as
-    // for its layout and short-workspace demotions (resolve_route's fp8_a16).
-    if (selected.family == Family::Fp8BlockMma) return auto_route(a16, weight, tokens, prefill);
-    if (selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
-        selected.family == Family::I8Mma || selected.family == Family::RingMma) {
-        return heuristic_route(a16, weight, tokens, prefill);
-    }
-    return selected;
+    return workspace_free_answer(RouteAnswer{selected, {}}, problem, weight, tokens, prefill, false)
+        .route;
 }
 
 bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_t tokens,
@@ -275,8 +290,10 @@ bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_
 // scalar kernel only where that cannot read x or the weight.
 Route a16_route(const Weight& w, const CallLayout& call) {
     const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
-    Route r{Family::RegisterMma,
-            static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
+    Route r = invariant_routes_active()
+                  ? invariant_a16_answer(problem, w, call.tokens).route
+                  : Route{Family::RegisterMma,
+                          static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
     if (!call.x_aligned16 || (w.k % k_multiple(codec_of(w))) != 0 ||
         !route_admits(r, w, LinearPolicy::A16Only)) {
         r = Route{Family::Scalar, 0};
