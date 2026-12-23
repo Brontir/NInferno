@@ -1,15 +1,24 @@
-// The duel without a device (ops/generic/route_duel.h): who is timed again, who wins, what the
-// budget is spent on first, and which calls take a kept winner. The calls are ranked on a board of
-// the build's architecture; where the fit has none, or is stale, that half is skipped.
+// The duel without a device (ops/generic/route_duel.h): who is timed again, who wins, what other
+// work on the board does to it, what the budget is spent on first, which calls take a kept winner,
+// and the file two starts share. The calls are ranked on a board of the build's architecture; where
+// the fit has none, or is stale, that half is skipped.
 #include "core/device_class.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_query.h"
 
+#ifndef _WIN32
+#    include <sys/wait.h>
+#    include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -27,41 +36,56 @@ void check(bool ok, std::string_view what) {
     ++failures;
 }
 
-// Hands `us` back turn after turn, as steady kernels would, and counts the timings.
-std::size_t steady(const std::vector<double>& us, std::size_t& timings) {
+constexpr double kFiller = 1000; // a row's filler, which the routes' times come on top of
+
+// Plays the duel of routes whose rows take `us` beside the filler; every `every`-th row (0: none)
+// is `late` longer, as one is that shares the board. Returns the duel when it is over.
+Duel play(const std::vector<double>& us, int every = 0, double late = 0, int offset = 0) {
     Duel duel(us.size());
-    timings = 0;
+    int row          = offset;
+    const auto timed = [&](double t) { return t + (every > 0 && ++row % every == 0 ? late : 0); };
     for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
-        for (const auto r : turn) duel.add(r, us[r]);
-        timings += turn.size();
+        std::vector<double> rows{timed(kFiller)};
+        for (const auto r : turn) rows.push_back(timed(kFiller + us[r]));
+        duel.add(turn, rows);
     }
-    return duel.winner();
+    return duel;
 }
 
 void check_duel() {
-    std::size_t timings = 0;
-    check(steady({100, 90, 91, 120}, timings) == 1, "the fastest route wins");
-    check(timings == 4 + 2 + 2, "routes over 5 % behind are timed once, the others three times");
-    check(steady({100, 99.5, 130}, timings) == 0, "a gain under 1 % keeps the route of the call");
-    check(steady({200, 100, 130}, timings) == 1 && timings == 3, "one route left ends the duel");
-    check(steady({100}, timings) == 0 && timings == 1, "one route is no duel");
+    const Duel quiet = play({100, 90, 91, 120});
+    check(quiet.winner() == 1 && quiet.row_us(1) == 90, "the fastest route wins");
+    check(
+        quiet.rows() == 2 * 5 + 2 * 4 && quiet.lengthened() == 0,
+        "a route over 5 % behind is timed twice, but the call's own and the close ones four times");
+    check(play({100, 99.5, 130}).winner() == 0, "a gain under 1 % keeps the route of the call");
+    const Duel alone = play({100, 130, 140});
+    check(alone.winner() == 0 && alone.rows() == 2 * 4, "one route left ends the duel");
+    check(play({100}).winner() == 0, "one route is no duel");
 
-    Duel noisy(2);
-    check(noisy.turn() == Routes{0, 1}, "the first turn times every route");
-    noisy.add(0, 100), noisy.add(1, 104);
-    check(noisy.turn() == Routes{1, 0}, "a route 4 % behind stays in, and the turn runs back");
-    noisy.add(0, 101), noisy.add(1, 90);
-    noisy.add(0, 180), noisy.add(1, 91);
-    check(noisy.turn().empty() && noisy.median_us(0) == 101 && noisy.median_us(1) == 91 &&
-              noisy.winner() == 1,
-          "the median of three samples decides, whatever one of them read");
+    Duel turns(2);
+    check(turns.turn() == Routes{0, 1}, "the first turn times every route");
+    turns.add(Routes{0, 1}, std::array{kFiller, kFiller + 100, kFiller + 104});
+    check(turns.turn() == Routes{1, 0}, "and the second too, the other way round");
+}
 
-    // The first sample of route 1 was an outlier on the fast side: route 0 was dropped on it.
-    Duel dropped(3);
-    dropped.add(0, 100), dropped.add(1, 80), dropped.add(2, 82);
-    check(dropped.turn() == Routes{2, 1}, "the call's own route can be dropped");
-    dropped.add(1, 99), dropped.add(2, 82), dropped.add(1, 99), dropped.add(2, 82);
-    check(dropped.winner() == 2, "a route that was dropped does not win");
+// What other work on the board does to a duel: it lengthens some rows, of the filler too.
+void check_busy() {
+    const std::vector<double> us{100, 90, 96, 93, 120};
+    int rows = 0, lengthened = 0;
+    for (int offset = 0; offset < 40; ++offset) {
+        const Duel desktop = play(us, 9, 400, offset); // a frame falls on a row in nine
+        check(desktop.winner() == 1, "a lengthened row in nine leaves the winner as it is");
+        rows += desktop.rows(), lengthened += desktop.lengthened();
+    }
+    check(lengthened > 0 && !board_busy(rows, lengthened), "a desktop's frames are no busy board");
+    rows = lengthened = 0;
+    for (int offset = 0; offset < 40; ++offset) {
+        const Duel shared = play(us, 3, 400, offset);
+        rows += shared.rows(), lengthened += shared.lengthened();
+    }
+    check(board_busy(rows, lengthened), "a program that takes a row in three is one");
+    check(!board_busy(0, 0), "no row, no busy board");
 }
 
 void check_order() {
@@ -86,18 +110,97 @@ void check_width() {
           "past 8 tokens the upper edge of the tile");
 }
 
-void check_calls(const std::filesystem::path& directory) {
+BoardClassSpec raced_board() {
     BoardClassSpec spec;
     spec.major         = NINFERNO_BUILD_ARCH / 10;
     spec.minor         = NINFERNO_BUILD_ARCH % 10;
     spec.pci_device_id = spec.major == 8    ? (spec.minor == 6 ? 0x2204 : 0x2684)
                          : spec.major == 12 ? 0x2B85
                                             : 0x1E07;
-    spec.sms         = spec.major == 8 ? (spec.minor == 6 ? 82 : 128) : spec.major == 12 ? 170 : 68;
+    spec.sms = spec.major == 8 ? (spec.minor == 6 ? 82 : 128) : spec.major == 12 ? 170 : 68;
+    return spec;
+}
+
+// The next start of the program: it has only the file.
+void next_start(const std::filesystem::path& directory, std::string_view driver) {
+    set_route_duel(TuneMode::Off, {}, "");
+    set_route_duel(TuneMode::On, directory, driver);
+}
+
+std::string why_not_saved() {
+    try {
+        save_duel_results();
+    } catch (const std::exception& error) { return error.what(); }
+    return {};
+}
+
+void check_file(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 1024, 5120, Epilogue::Store};
+    const Route route{Family::RegisterMma, 0};
+
+    next_start(directory, "1.0");
+    keep_duel_result(p, 1, {route, {{route, 10.5}}});
+    save_duel_results();
+    next_start(directory, "2.0");
+    check(!duel_result(p, 1), "another driver's timings do not answer");
+    keep_duel_result(p, 2, {route, {}});
+    save_duel_results();
+    next_start(directory, "1.0");
+    check(duel_result(p, 1) && duel_result(p, 1)->times_us.size() == 1 && !duel_result(p, 2),
+          "but they stay in the file for their own");
+
+#ifndef _WIN32
+    // Starts at once share the file: what each adds, one entry after another, is there in the end.
+    constexpr int kStarts = 6, kEntries = 12;
+    std::vector<pid_t> starts;
+    for (int i = 0; i < kStarts; ++i) {
+        const pid_t child = ::fork();
+        if (child == 0) {
+            next_start(directory, "3.0");
+            for (int e = 0; e < kEntries; ++e) {
+                keep_duel_result(p, 1 + i * kEntries + e, {route, {}});
+                save_duel_results();
+            }
+            ::_exit(0);
+        }
+        starts.push_back(child);
+    }
+    bool saved = true;
+    for (const pid_t child : starts) {
+        int status = 0;
+        saved      = ::waitpid(child, &status, 0) == child && status == 0 && saved;
+    }
+    next_start(directory, "3.0");
+    int found = 0;
+    for (int w = 1; w <= kStarts * kEntries; ++w) found += duel_result(p, w).has_value();
+    check(saved && found == kStarts * kEntries, "starts at once lose none of each other's winners");
+#endif
+
+    std::ofstream(directory / "route_duel.json") << "{ not a duel's file";
+    next_start(directory, "1.0");
+    check(!duel_result(p, 1), "a broken file holds no winner");
+    keep_duel_result(p, 1, {route, {}});
+    save_duel_results();
+    next_start(directory, "1.0");
+    check(duel_result(p, 1).has_value(), "and the next start writes a whole one");
+
+    // Where the file cannot be written the winners serve the process that timed them.
+    next_start(directory / "route_duel.json", "1.0"); // a file in the directory's place
+    keep_duel_result(p, 1, {route, {}});
+    check(!why_not_saved().empty() && duel_result(p, 1), "a file that cannot be written says so");
+    set_route_duel(TuneMode::Off, {}, "");
+    check(!duel_result(p, 1), "nothing answers while the duel is off");
+}
+
+void check_calls(const std::filesystem::path& directory) {
+    auto spec        = raced_board();
     const auto board = board_class(spec);
     const ScopedDeviceClass scoped(board);
     const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
     const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 17408, 5120, Epilogue::SwiGlu};
+    const std::array model{SeenProblem{p}};
     const auto route = [&](int tokens) {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, tokens);
     };
@@ -116,26 +219,26 @@ void check_calls(const std::filesystem::path& directory) {
     keep_duel_result(p, 4, {winner, {}});
     check(route(4).route == without.route, "no winner answers while the duel is off");
     set_route_duel(TuneMode::On, directory, "1.0");
-    check(route(4).route == without.route && route_duel_source() == "none", "no file, no winner");
+    check(route(4).route == without.route && route_duel_source(model) == "none",
+          "no file, no winner");
     keep_duel_result(p, 4, {winner, {{winner, 10.5}, {without.route, 11.5}}});
     const auto won = route(4);
     check(won.route == winner && won.evidence.source == "duel" &&
               won.evidence.kind == Evidence::Kind::Measured,
           "a winner is what the call takes, as a measurement of this board");
     check(route(5).evidence.source != "duel", "a width to 8 tokens does not answer for another");
-    keep_duel_result(p, 3, {std::nullopt, {}});
-    check(route(3).evidence.source != "duel" && duel_result(p, 3).has_value(),
-          "a call the budget left out keeps its route and is known");
-    const auto source = route_duel_source();
+    const auto source = route_duel_source(model);
     save_duel_results();
 
-    set_route_duel(TuneMode::On, directory, "1.0");
+    next_start(directory, "1.0");
     const auto read = duel_result(p, 4);
-    check(route(4).route == winner && route_duel_source() == source && read &&
-              read->times_us.size() == 2 && duel_result(p, 3).has_value(),
-          "a second start reads the same winners");
-    set_route_duel(TuneMode::On, directory, "2.0");
-    check(route(4).route == without.route, "another driver's timings do not answer");
+    check(route(4).route == winner && route_duel_source(model) == source && read &&
+              read->times_us.size() == 2,
+          "a second start reads the same winner");
+    Problem foreign = p;
+    foreign.n       = 1024;
+    keep_duel_result(foreign, 4, {winner, {}});
+    check(route_duel_source(model) == source, "another model's winners are not this one's source");
     set_route_duel(TuneMode::Retune, directory, "1.0");
     check(!duel_result(p, 4), "retune reads no winner");
 
@@ -175,9 +278,12 @@ int main(int argc, char** argv) {
     const std::filesystem::path directory = argc > 1 ? argv[1] : "route_duel_test";
     std::filesystem::remove_all(directory);
     check_duel();
+    check_busy();
     check_order();
     check_width();
     check_calls(directory);
+    std::filesystem::remove_all(directory);
+    check_file(directory);
     std::filesystem::remove_all(directory);
     if (failures == 0) std::cout << "route duel: ok\n";
     return failures == 0 ? 0 : 1;

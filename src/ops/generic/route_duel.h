@@ -1,10 +1,10 @@
 #pragma once
 
-// The duel (--route-duel, off by default): the few routes the relative ranking puts first for a
-// call of the loaded model, timed against each other on this board and on the model's own
-// weights, and the winner kept in a file for the starts after it. The ranking orders the routes
-// of boards and shapes no race has seen; what it gets wrong there is mostly the order of its
-// first few, which lie a few percent apart (docs/maintainer/route-regret.md, "The duel").
+// The duel (--route-duel): the few routes the relative ranking puts first for a call of the
+// loaded model, timed against each other on this board and on the model's own weights, and the
+// winner kept in a file for the starts after it. The ranking orders the routes of boards and
+// shapes no race has seen; what it gets wrong there is mostly the order of its first few, which
+// lie a few percent apart (docs/maintainer/route-regret.md, "The duel").
 //
 // Everything about a duel but the timing is here, and nothing here reads a clock: which width
 // stands for a call, which routes are timed and in what order, who won, and the file.
@@ -44,22 +44,38 @@ struct DuelMenu {
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
 
-// One call's duel, without a clock: the caller times the routes turn() names, once each and in
-// that order, and hands the times back. A route far behind after the first turn is timed no more.
+// One call's duel, without a clock: the caller times a row of launches of each route turn()
+// names, in that order, beside a row of the filler that stands between them, and hands the times
+// back. Whatever else the board does meanwhile, a desktop's frames or another program's kernels,
+// only lengthens a row, so a route's time is that of its fastest row. A route far behind after two
+// turns is timed no more, but for the first, which the others have to beat.
 class Duel {
 public:
-    explicit Duel(std::size_t routes) : samples_(routes) {}
+    explicit Duel(std::size_t routes) : rows_(routes + 1) {}
 
     [[nodiscard]] std::vector<std::size_t> turn() const; // empty: the duel is over
 
-    void add(std::size_t route, double us) { samples_[route].push_back(us); }
+    // The times of a turn's rows: the filler's, then the routes' in the order turn() gave.
+    void add(std::span<const std::size_t> routes, std::span<const double> us);
 
     [[nodiscard]] std::size_t winner() const;
-    [[nodiscard]] double median_us(std::size_t route) const; // of the samples so far
+    [[nodiscard]] double row_us(std::size_t route) const; // without the filler
+
+    // The rows so far, and those of them that other work on the board lengthened.
+    [[nodiscard]] int rows() const;
+    [[nodiscard]] int lengthened() const;
 
 private:
-    std::vector<std::vector<double>> samples_;
+    [[nodiscard]] std::size_t turns() const { return rows_.back().size(); }
+
+    [[nodiscard]] std::vector<std::size_t> close() const; // still timed
+
+    std::vector<std::vector<double>> rows_; // a route's, and the filler's last
 };
+
+// Whether other work took so much of the board during `rows` timed rows, of which it lengthened
+// `lengthened`, that the winners are not to be trusted.
+[[nodiscard]] bool board_busy(int rows, int lengthened);
 
 // What a duel is worth to the start's budget, before any timing.
 struct DuelBid {
@@ -74,22 +90,25 @@ struct DuelBid {
 // whose dense calls take `rounds_us` together.
 [[nodiscard]] std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us);
 
-// What a duel left of one call at one width.
+// A duel of one call at one width: its winner and what a launch of each route took.
 struct DuelResult {
-    std::optional<Route> route; // nullopt: the start's budget ended before the call's turn
+    Route route;
     std::vector<std::pair<Route, double>> times_us;
 };
 
 // Turns the duel on for the calling thread's device: `directory` holds the file ("": NInferno's
 // cache directory) and `driver` names the display driver. A result belongs to the board, its
-// driver and the build's projection kernels; TuneMode::On reads those of the file, Retune none.
+// driver and the build's projection kernels; TuneMode::On adds those of the file to what the
+// process has, Retune forgets both, Off all.
 void set_route_duel(TuneMode mode, const std::filesystem::path& directory, std::string_view driver);
-[[nodiscard]] TuneMode route_duel_mode();
 [[nodiscard]] std::optional<DuelResult> duel_result(const Problem& problem, std::int32_t width);
 void keep_duel_result(const Problem& problem, std::int32_t width, DuelResult result);
-void save_duel_results(); // throws where the file cannot be written
-// The kept results as the decision fingerprint names them: "none", or their count and sha256.
-[[nodiscard]] std::string route_duel_source();
+// Adds what the process has to the file, beside what other processes left there. Throws where it
+// cannot be written.
+void save_duel_results();
+// The winners of a model's calls as the decision fingerprint names them: "none", or their count
+// and sha256. The file holds those of every model the board has run.
+[[nodiscard]] std::string route_duel_source(std::span<const SeenProblem> calls);
 
 // The winner a call takes: nullopt where no duel was held, where the winner is not one of the
 // routes this very width would have been dueled on, and where a round keeps the walk's matrix

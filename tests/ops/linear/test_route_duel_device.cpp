@@ -1,7 +1,8 @@
 // A start's duels on a device (ops/generic/route_duel_run.h): the calls a graph captures are
 // recorded with their layers' weights and an eager or prefill call is not; a duel times the menu
 // and keeps one of it; the selection then answers with the winner; a second start reads the file,
-// times nothing and selects alike; a call the budget leaves out keeps its route in later starts.
+// times nothing and selects alike. A call past the seconds or the memory, and every call of a start
+// that shares the board with other work, keeps its route, and the next start times it.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
@@ -18,9 +19,12 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -66,6 +70,43 @@ void capture(const std::vector<Layer>& layers, Tensor& x, Tensor& out, Workspace
     cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
     cuda_check(cudaGraphDestroy(graph), "destroy");
 }
+
+// Another program's work on the board while it lives: a millisecond of copies in video memory,
+// then as long a pause.
+class OtherWork {
+public:
+    explicit OtherWork(int device) : thread_([this, device] { run(device); }) {
+        while (!started_) std::this_thread::yield();
+    }
+
+    ~OtherWork() {
+        stop_ = true;
+        thread_.join();
+    }
+
+private:
+    void run(int device) {
+        constexpr std::size_t kBytes = std::size_t{32} << 20;
+        cuda_check(cudaSetDevice(device), "device");
+        cudaStream_t stream = nullptr;
+        cuda_check(cudaStreamCreate(&stream), "stream");
+        DeviceBuffer from(kBytes), to(kBytes);
+        while (!stop_) {
+            const auto start = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1)) {
+                cuda_check(cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, stream),
+                           "copy");
+                cuda_check(cudaStreamSynchronize(stream), "copy");
+            }
+            started_ = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        cuda_check(cudaStreamDestroy(stream), "destroy stream");
+    }
+
+    std::atomic<bool> started_{false}, stop_{false};
+    std::thread thread_;
+};
 
 } // namespace
 
@@ -114,14 +155,34 @@ int main() {
               calls[0].weights.size() == 3,
           "the captured call is recorded once, with its launches and its layers' weights");
 
+    const DuelLimits enough{.seconds = 10, .bytes = std::size_t{1} << 30};
     set_route_duel(TuneMode::On, directory.path(), "1.0");
     const auto without = selected();
-    auto report        = hold_duels(calls, 10, stream);
-    check(report.held == 1 && report.failed == 0 && report.known + report.left == 0,
+    const auto kept    = [&] {
+        return !duel_result(problem, kTokens) && selected().route == without.route;
+    };
+
+    auto report = hold_duels(calls, {.seconds = 0, .bytes = enough.bytes}, stream);
+    check(report.left == 1 && report.held == 0 && kept(),
+          "a call past the seconds keeps its route");
+    report = hold_duels(calls, {.seconds = enough.seconds, .bytes = 0}, stream);
+    check(report.no_room == 1 && report.held == 0 && kept(),
+          "a call whose rows find no memory keeps its route");
+    {
+        const OtherWork work(current_device_ordinal_or_none());
+        report = hold_duels(calls, enough, stream);
+    }
+    check(report.busy && kept(), "a start beside other work keeps every route");
+    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    check(kept(), "and writes none");
+
+    report = hold_duels(calls, enough, stream);
+    check(report.held == 1 && report.failed == 0 && !report.busy &&
+              report.known + report.left + report.no_room == 0,
           "the call is dueled");
     const auto result = duel_result(problem, kTokens);
     const auto menu   = duel_menu_query(device, problem, kTokens, 1, false, 0).routes;
-    check(result && result->route && std::ranges::find(menu, *result->route) != menu.end() &&
+    check(result && std::ranges::find(menu, result->route) != menu.end() &&
               menu[0] == without.route,
           "a route of the menu wins, the call's own route first in it");
     check(result &&
@@ -134,16 +195,17 @@ int main() {
 
     set_route_duel(TuneMode::On, directory.path(), "1.0"); // the next start
     check(selected().route == winner.route, "the file gives the next start the same route");
-    report = hold_duels(calls, 10, stream);
+    report = hold_duels(calls, enough, stream);
     check(report.known == 1 && report.held == 0, "the next start times nothing");
 
-    set_route_duel(TuneMode::On, directory.path(), "2.0"); // another driver, and no time at all
-    report = hold_duels(calls, 0, stream);
-    check(report.left == 1 && report.held == 0 && selected().route == without.route,
-          "a call past the budget keeps its route");
     set_route_duel(TuneMode::On, directory.path(), "2.0");
-    report = hold_duels(calls, 10, stream);
-    check(report.known == 1 && report.held == 0, "in later starts too");
+    check(kept(), "another driver's winners are none of this one's");
+    set_route_duel(TuneMode::On, directory.path() / "route_duel.json", "2.0"); // no directory
+    report               = hold_duels(calls, enough, stream);
+    const auto unwritten = duel_result(problem, kTokens);
+    check(report.held == 1 && !report.unwritten.empty() && unwritten &&
+              selected().route == unwritten->route,
+          "where the file cannot be written the winner serves this start");
 
     set_route_duel(TuneMode::Off, {}, "");
     cuda_check(cudaStreamDestroy(stream), "destroy stream");

@@ -688,7 +688,8 @@ int route_tune_main(int argc, char** argv) {
                     timed.call.segment_rows[0] = p.n;
                     timed.out_values[0]        = p.n;
                     timed.weights              = {w.weight};
-                    generic::RoundRace race(*round_timer, timed);
+                    const int launches = generic::round_launches(w.weight.payload_bytes);
+                    generic::RoundRace race(*round_timer, timed, launches);
                     const auto space = generic::workspace_capacity_bytes(gp, &w.weight, t, t);
                     for (const auto r : menu) {
                         if (!measurable(r, gp, w.weight, t, space) || !race.add(r))
@@ -700,16 +701,16 @@ int route_tune_main(int argc, char** argv) {
                     std::iota(order.begin(), order.end(), std::size_t{0});
                     std::vector<std::vector<double>> us(menu.size());
                     for (int turn = 0; turn < samples; ++turn) {
-                        const auto times = race.time(order);
+                        const auto rows = race.time(order); // the filler's first
                         for (std::size_t i = 0; i < order.size(); ++i)
-                            us[order[i]].push_back(times[i]);
+                            us[order[i]].push_back((rows[i + 1] - rows[0]) / launches);
                         std::reverse(order.begin(), order.end());
                     }
                     for (std::size_t i = 0; i < menu.size(); ++i) {
                         auto& turns = us[i];
                         std::sort(turns.begin(), turns.end());
                         write_row(menu[i], t, turns[turns.size() / 2], "round",
-                                  static_cast<std::size_t>(race.launches()), space);
+                                  static_cast<std::size_t>(launches), space);
                         routes_csv << ',' << turns.back() / turns.front() - 1 << '\n';
                     }
                 }

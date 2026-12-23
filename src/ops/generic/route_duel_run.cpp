@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -16,8 +18,10 @@
 namespace ninferno::ops::detail::generic {
 namespace {
 
-// The layers whose weights a recorded call keeps: the launches of a timed row.
+// The layers whose weights a recorded call keeps: the launches of a race's row.
 constexpr std::size_t kLayers = 8;
+// The duels after which a busy board ends a start's timing: fewer may be chance.
+constexpr int kTelling = 16;
 
 thread_local DenseCallRecorder* recorder = nullptr;
 
@@ -85,12 +89,18 @@ double call_us(const Problem& p, const DeviceClass& device) {
            2;
 }
 
+// The launches of a duel's row: half of a race's, in twice the turns. The shorter a row, the
+// likelier it ends before other work on the board begins.
+int duel_launches(const TimedCall& c) {
+    return std::max(1, round_launches(c.weights.front().payload_bytes) / 2);
+}
+
 // What a duel is worth to the budget and what it takes of it.
 DuelBid bid_of(const Group& g, const DeviceClass& device) {
     // What a route costs beside its launches: its kernel's first load, its graph (RTX 3060, 3090).
     constexpr double kRouteUs = 1000;
-    // One turn of every route and two of about half.
-    const double launches = 2.0 * round_launches(g.call->weights.front().payload_bytes);
+    // Two turns of every route and two of about half.
+    const double launches = 3.0 * duel_launches(*g.call);
     const double us       = call_us(g.call->problem, device);
     const double evict_us =
         static_cast<double>(device.l2_bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0) + 10;
@@ -101,28 +111,42 @@ DuelBid bid_of(const Group& g, const DeviceClass& device) {
             .lag = g.menu.lag};
 }
 
-DuelResult hold(const Group& g, RoundTimer& timer) {
+// The group's call as its duel times it.
+TimedCall timed_call(const Group& g) {
     TimedCall call = *g.call;
     call.tokens    = g.width;
-    RoundRace race(timer, call);
+    return call;
+}
+
+// How many rows a start's duels have timed, and how many of them other work lengthened.
+struct Rows {
+    int timed      = 0;
+    int lengthened = 0;
+};
+
+// nullopt where the call's own layout does not take the route it has without a duel: its launch
+// then leaves the ranking (select_launch_answer), and so its duel.
+std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, Rows& rows) {
+    const int launches = duel_launches(*g.call);
+    RoundRace race(timer, timed_call(g), launches);
     std::vector<Route> routes;
     for (const Route route : g.menu.routes) {
         if (race.add(route)) {
             routes.push_back(route);
         } else if (routes.empty()) {
-            // The call's own layout does not take the first of the menu: the launch then leaves
-            // the ranking (select_launch_answer), and so its duel.
-            return {};
+            return std::nullopt;
         }
     }
+    if (routes.size() == 1) return DuelResult{routes[0], {}}; // the layout takes no other
     Duel duel(routes.size());
     for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
-        const auto us = race.time(turn);
-        for (std::size_t i = 0; i < turn.size(); ++i) duel.add(turn[i], us[i]);
+        duel.add(turn, race.time(turn));
     }
-    DuelResult result{.route = routes[duel.winner()], .times_us = {}};
+    rows.timed += duel.rows();
+    rows.lengthened += duel.lengthened();
+    DuelResult result{routes[duel.winner()], {}};
     for (std::size_t r = 0; r < routes.size(); ++r) {
-        result.times_us.emplace_back(routes[r], duel.median_us(r));
+        result.times_us.emplace_back(routes[r], duel.row_us(r) / launches);
     }
     return result;
 }
@@ -163,52 +187,96 @@ void record_dense_call(const Problem& problem, const Call& call, cudaStream_t st
     if (!seen && it->weights.size() < kLayers) it->weights.push_back(*call.weight);
 }
 
-DuelReport hold_duels(std::span<const RecordedCall> calls, double budget_seconds,
+DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
                       cudaStream_t stream) {
     using Clock        = std::chrono::steady_clock;
     const auto started = Clock::now();
+    DuelReport report;
     const auto seconds = [&] {
         return std::chrono::duration<double>(Clock::now() - started).count();
     };
-    DuelReport report;
     std::vector<Group> groups;
     std::vector<DuelBid> bids;
     double rounds_us = 0;
     for (Group& g : groups_of(calls)) {
         rounds_us += g.launches * call_us(g.call->problem, device_class());
-        if (duel_result(g.call->problem, g.width)) {
-            ++report.known;
-            continue;
-        }
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        if (g.menu.routes.size() < 2) continue;
-        bids.push_back(bid_of(g, device_class()));
-        groups.push_back(std::move(g));
+        if (const auto known = duel_result(g.call->problem, g.width)) {
+            ++report.known;
+            report.known_changed += !g.menu.routes.empty() && !(known->route == g.menu.routes[0]);
+        } else if (g.menu.routes.size() > 1) {
+            bids.push_back(bid_of(g, device_class()));
+            groups.push_back(std::move(g));
+        }
     }
-    if (groups.empty()) return report;
+    const auto order = duel_order(bids, rounds_us);
+    report.left      = static_cast<int>(groups.size() - order.size());
+    if (order.empty()) return report;
 
     RoundTimer timer(stream);
-    std::vector<DuelResult> results(groups.size()); // of a call without a duel: no route
-    for (const std::size_t i : duel_order(bids, rounds_us)) {
-        if (seconds() >= budget_seconds) break;
+    Rows rows;
+    std::vector<std::pair<const Group*, DuelResult>> results;
+    for (const std::size_t i : order) {
         const Group& g = groups[i];
+        if (report.busy || seconds() >= limits.seconds) {
+            ++report.left;
+            continue;
+        }
+        if (round_race_bytes(timed_call(g), duel_launches(*g.call)) > limits.bytes) {
+            ++report.no_room;
+            continue;
+        }
         try {
-            results[i] = hold(g, timer);
+            auto result = hold(g, timer, rows);
+            if (!result) {
+                ++report.left;
+                continue;
+            }
             ++report.held;
-            const Route without = g.menu.routes.front();
-            if (!(results[i].route.value_or(without) == without)) ++report.changed;
+            report.changed += !(result->route == g.menu.routes[0]);
+            results.emplace_back(&g, std::move(*result));
         } catch (const std::exception& error) {
             if (report.failed++ == 0) report.error = error.what();
         }
+        report.busy = report.held >= kTelling && board_busy(rows.timed, rows.lengthened);
     }
-    report.left = static_cast<int>(groups.size()) - report.held - report.failed;
-    for (std::size_t i = 0; i < groups.size(); ++i) {
-        keep_duel_result(groups[i].call->problem, groups[i].width, std::move(results[i]));
+    report.busy = board_busy(rows.timed, rows.lengthened);
+    if (!report.busy && !results.empty()) {
+        for (auto& [g, result] : results) {
+            keep_duel_result(g->call->problem, g->width, std::move(result));
+        }
+        try {
+            save_duel_results();
+        } catch (const std::exception& error) { report.unwritten = error.what(); }
     }
-    save_duel_results();
     report.seconds = seconds();
     return report;
+}
+
+std::string DuelReport::text() const {
+    const auto calls = [](int n) { return std::to_string(n) + (n == 1 ? " call" : " calls"); };
+    char took[32];
+    std::snprintf(took, sizeof(took), "%.1f s", seconds);
+    std::string line = "route duel: ";
+    if (busy) {
+        line += "the GPU was busy with other work, and " + std::string(took) +
+                " of timing decided nothing; every route stays, and the next start times again";
+        return line;
+    }
+    if (held > 0) {
+        line += calls(held) + " timed in " + took + ", " + std::to_string(changed) +
+                " took another route";
+    }
+    if (known > 0) {
+        line += (held > 0 ? "; " : "") + calls(known) + " timed by an earlier start, " +
+                std::to_string(known_changed) + " on another route";
+    }
+    if (held + known == 0) line += "no call timed";
+    if (no_room > 0) line += "; no free memory to time " + calls(no_room);
+    if (failed > 0) line += "; " + calls(failed) + " failed (" + error + ")";
+    if (!unwritten.empty()) line += "; not kept for the next start: " + unwritten;
+    return line;
 }
 
 } // namespace ninferno::ops::detail::generic

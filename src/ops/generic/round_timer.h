@@ -42,9 +42,12 @@ struct TimedCall {
     std::vector<Weight> weights; // of one shape, a layer's each; a launch reads them in turn
 };
 
-// The launches of a row, by the weight each of them reads: enough of them for the timer's grain,
-// and few of the large ones, which take a millisecond and more.
+// The launches of a race's row, by the weight each of them reads: enough of them for the timer's
+// grain, and few of the large ones, which take a millisecond and more.
 [[nodiscard]] int round_launches(std::size_t weight_bytes);
+
+// The device memory a race of the call takes, the timer's own included.
+[[nodiscard]] std::size_t round_race_bytes(const TimedCall& call, int launches);
 
 class RoundTimer {
 public:
@@ -62,19 +65,17 @@ private:
     std::chrono::steady_clock::time_point busy_{}; // when the last timed row ended
 };
 
-// The routes of one call on a timer; one race a timer at a time.
+// The routes of one call on a timer, `launches` of them a row; one race a timer at a time.
 class RoundRace {
 public:
-    RoundRace(RoundTimer& timer, const TimedCall& call);
+    RoundRace(RoundTimer& timer, const TimedCall& call, int launches);
 
     // Readies a route: false where the call's own layout does not take it and another would run.
     [[nodiscard]] bool add(Route route);
 
-    // Times each of the routes named, by the order they were added in, once: microseconds a launch,
-    // less what the same row takes without the call.
+    // Times a row of the filler alone, then one of each of the routes named, by the order they were
+    // added in: microseconds a row, the filler's first.
     [[nodiscard]] std::vector<double> time(std::span<const std::size_t> routes);
-
-    [[nodiscard]] int launches() const noexcept { return launches_; } // in a row
 
 private:
     // A row's graph. The definition lives as long as the graph instantiated from it.

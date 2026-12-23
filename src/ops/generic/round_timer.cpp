@@ -12,9 +12,9 @@
 namespace ninferno::ops::detail::generic {
 namespace {
 
-// The launches of a row. An event's time stamp ticks every 1.024 us on the consumer boards: over
-// eight launches an eighth of a microsecond, too coarse for the few microseconds a small weight
-// takes.
+// The launches of a race's row. An event's time stamp ticks every 1.024 us on the consumer boards:
+// over eight launches an eighth of a microsecond, too coarse for the few microseconds a small
+// weight takes.
 constexpr int kLaunches             = 8;
 constexpr int kLaunchesOfSmall      = 24;
 constexpr int kLaunchesOfLarge      = 2; // a model's head: one weight, and no other layer's
@@ -37,11 +37,11 @@ bool behind_a_norm(const TimedCall& c) {
 
 // The addresses the launches need so that none finds its weight in the L2, beside the filler that
 // reads one L2 between two of them: the layers' own, and copies where they are too few.
-int copies_needed(const TimedCall& c, std::size_t l2_bytes) {
+int copies_needed(const TimedCall& c, int launches, std::size_t l2_bytes) {
     const auto& w = c.weights.front();
     if (w.payload == nullptr || w.payload_bytes == 0) return 0;
     const auto apart = (2 * l2_bytes + w.payload_bytes - 1) / w.payload_bytes;
-    const int need   = static_cast<int>(std::min<std::size_t>(apart, kLaunches));
+    const int need = static_cast<int>(std::min<std::size_t>(apart, std::min(launches, kLaunches)));
     return std::max(0, need - static_cast<int>(c.weights.size()));
 }
 
@@ -54,12 +54,12 @@ std::size_t workspace_bytes(const TimedCall& c) {
         workspace_capacity_bytes(c.problem, &c.weights.front(), c.tokens, c.tokens), 1);
 }
 
-std::size_t scratch_bytes(const TimedCall& c, std::size_t l2_bytes) {
+std::size_t scratch_bytes(const TimedCall& c, int launches, std::size_t l2_bytes) {
     std::size_t values = static_cast<std::size_t>(c.x_values);
     for (int s = 0; s < c.call.segments; ++s) values += static_cast<std::size_t>(c.out_values[s]);
     if (behind_a_norm(c)) values += static_cast<std::size_t>(c.x_values) * 2; // and its gain
     return values * static_cast<std::size_t>(c.tokens) * 2 +
-           static_cast<std::size_t>(copies_needed(c, l2_bytes)) *
+           static_cast<std::size_t>(copies_needed(c, launches, l2_bytes)) *
                aligned(c.weights.front().payload_bytes) +
            aligned(workspace_bytes(c)) +
            static_cast<std::size_t>(c.call.segments + 4) * kScratchAlign;
@@ -99,11 +99,15 @@ void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
     }
 }
 
-RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
-    : timer_(timer), call_(c.call), launches_(round_launches(c.weights.front().payload_bytes)),
-      weights_(c.weights) {
+std::size_t round_race_bytes(const TimedCall& call, int launches) {
     const std::size_t l2_bytes = device_class().l2_bytes;
-    if (const auto bytes = scratch_bytes(c, l2_bytes);
+    return scratch_bytes(call, launches, l2_bytes) + 2 * l2_bytes; // and the timer's flush
+}
+
+RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches)
+    : timer_(timer), call_(c.call), launches_(launches), weights_(c.weights) {
+    const std::size_t l2_bytes = device_class().l2_bytes;
+    if (const auto bytes = scratch_bytes(c, launches, l2_bytes);
         !timer.scratch_ || bytes > timer.scratch_->capacity()) {
         timer.scratch_.reset(); // first: a board may have room for one of them only
         timer.scratch_.emplace(bytes);
@@ -124,7 +128,7 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c)
         call_.out[s] = &out_[s];
         CUDA_CHECK(cudaMemsetAsync(out_[s].data, 0, out_[s].bytes(), timer.stream_));
     }
-    for (int i = copies_needed(c, l2_bytes); i > 0; --i) {
+    for (int i = copies_needed(c, launches, l2_bytes); i > 0; --i) {
         const Weight& w       = c.weights[static_cast<std::size_t>(i) % c.weights.size()];
         const DeviceSpan copy = scratch.alloc_bytes(w.payload_bytes, kScratchAlign);
         CUDA_CHECK(cudaMemcpyAsync(copy.data, w.payload, w.payload_bytes, cudaMemcpyDeviceToDevice,
@@ -174,12 +178,9 @@ std::vector<double> RoundRace::time(std::span<const std::size_t> routes) {
     std::vector<DecodeGraphExecutable*> rows{&filler_->graph};
     for (const std::size_t r : routes) rows.push_back(&rows_.at(r).graph);
     timer_.raise_clocks(*rows.back());
-    auto us             = timer_.timer_.each_us(rows.size(),
-                                                [&](std::size_t i, cudaStream_t s) { rows[i]->launch(s); });
-    timer_.busy_        = std::chrono::steady_clock::now();
-    const double filler = us.front();
-    us.erase(us.begin());
-    for (double& t : us) t = (t - filler) / launches_;
+    auto us      = timer_.timer_.each_us(rows.size(),
+                                         [&](std::size_t i, cudaStream_t s) { rows[i]->launch(s); });
+    timer_.busy_ = std::chrono::steady_clock::now();
     return us;
 }
 

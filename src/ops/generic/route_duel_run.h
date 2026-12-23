@@ -9,6 +9,7 @@
 
 #include <cuda_runtime.h>
 
+#include <cstddef>
 #include <span>
 #include <string>
 #include <vector>
@@ -39,20 +40,33 @@ private:
 // The dispatcher's hook (generic::run): nothing on a thread without a recorder.
 void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
 
-struct DuelReport {
-    int held    = 0;   // duels this start timed
-    int changed = 0;   // of them won by another route than the one the call took
-    int left    = 0;   // calls not worth one, or past the budget: they keep their route later too
-    int known   = 0;   // calls an earlier start settled
-    int failed  = 0;   // duels that threw: their calls keep their route too
-    std::string error; // what the first of them threw
-    double seconds = 0;
+// What a start's duels may take.
+struct DuelLimits {
+    double seconds    = 0;
+    std::size_t bytes = 0; // of device memory, at once
 };
 
-// Holds the duels of `calls` that are worth one (duel_order) on the current device, for
-// `budget_seconds` at most, and keeps and writes the results. The calling thread's route policy,
-// device and `stream` are the engine's; nothing else may use the device meanwhile.
-DuelReport hold_duels(std::span<const RecordedCall> calls, double budget_seconds,
+struct DuelReport {
+    int held          = 0; // duels this start timed
+    int changed       = 0; // of them won by another route than the one the call took
+    int known         = 0; // calls an earlier start timed
+    int known_changed = 0; // of them, those on another route than they would take
+    int left          = 0; // calls not worth a duel, or past the seconds
+    int no_room       = 0; // calls worth one whose rows need more than the bytes
+    int failed        = 0; // duels that threw
+    std::string error;     // what the first of them threw
+    bool busy = false;     // other work had the board (board_busy): no winner is kept
+    std::string unwritten; // why the winners serve this start alone, where the file took none
+    double seconds = 0;
+
+    [[nodiscard]] std::string text() const; // a line of the start's log
+};
+
+// Holds the duels of `calls` that are worth one (duel_order) on the current device, within
+// `limits`, and keeps and writes the winners; a call without one keeps its route, and the next
+// start considers it again. The calling thread's route policy, device and `stream` are the
+// engine's.
+DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
                       cudaStream_t stream);
 
 } // namespace ninferno::ops::detail::generic
