@@ -118,11 +118,40 @@ inline Superblock superblock(const qw::PackedWeight& w, std::int32_t row, std::i
             both(b.scales, j, 2 * ((high[at * 4 + j / 2] >> (4 * (j % 2))) & 15) + 1);
         }
         break;
+    case QType::GGML_IQ2_XXS: // d (ls + 1/2) / 4, ls above a block's signs
+        b.d.fill(0.125F * half(scale_at + at * 2));
+        for (int j = 0; j < 8; ++j) both(b.scales, j, 2 * (raw[at * 64 + 8 * j + 7] >> 4) + 1);
+        break;
+    case QType::GGML_IQ2_XS:
+    case QType::GGML_IQ2_S:
+        b.d.fill(0.125F * half(scale_at + at * 2));
+        for (int g = 0; g < 16; ++g) {
+            b.scales[g] = 2 * ((high[at * 8 + g / 2] >> (4 * (g % 2))) & 15) + 1;
+        }
+        break;
+    case QType::GGML_IQ1_S: // d (2 ls + 1) (grid +- 1/8): the codes are 8 grid +- 1
+        b.d.fill(0.125F * half(scale_at + at * 2));
+        for (int j = 0; j < 8; ++j)
+            both(b.scales, j, 2 * ((high[at * 16 + 2 * j + 1] >> 4) & 7) + 1);
+        break;
+    case QType::GGML_IQ1_M: { // d a nibble a word, over four scales of three bits
+        int words[4], bits = 0;
+        for (int i = 0; i < 4; ++i) {
+            words[i] = qw::detail::load_u16_le(w.payload, scale_at + at * 8 + 2 * i);
+            bits |= (words[i] >> 12) << (4 * i);
+        }
+        b.d.fill(0.125F * qw::detail::f16_to_f32(static_cast<std::uint16_t>(bits)));
+        for (int g = 0; g < 16; ++g) b.scales[g] = 2 * ((words[g / 4] >> (3 * (g % 4))) & 7) + 1;
+        break;
+    }
     case QType::Q8_G32_FP16:
     case QType::GGML_IQ4_NL:
+    case QType::GGML_Q4_0: // the codes 16 (q - 8), of a sixteenth of d
         b.block_d = true;
         b.scales.fill(1);
-        for (int j = 0; j < 8; ++j) b.d[j] = half(scale_at + (at * 8 + j) * 2);
+        for (int j = 0; j < 8; ++j) {
+            b.d[j] = (q == QType::GGML_Q4_0 ? 0.0625F : 1.0F) * half(scale_at + (at * 8 + j) * 2);
+        }
         break;
     default:
         throw std::invalid_argument("exact ring reference: a format without a ring codec");

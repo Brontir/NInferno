@@ -32,10 +32,10 @@ namespace ninferno::ops::detail::generic::ring {
 //           operand.
 //   scales  FP32. int8: [K / 32, columns]. 16 bits: [K / 256, columns / 2], a token's amax / 32639
 //           of the superblock; a NaN where it holds an infinity or a NaN.
-//   sums    BF16, of the codec's groups with a min (kMins a superblock, 8 or 16); null for none.
-//           int8: [K / 256, columns, mins], the scale times the sum of the codes. 16 bits:
-//           [K / 256, columns, 2, mins], the sum of the codes in two parts, multiples of 64 and
-//           then what is left, both exact.
+//   sums    BF16 [K / 256, columns, 2, mins], of the codec's groups with a min (kMins a
+//           superblock, 8 or 16), each in two parts; null for none. int8: the scale times the sum
+//           of the codes as a BF16, then what that rounding left (sum_parts). 16 bits: the sum of
+//           the codes in multiples of 64, then what is left, both exact.
 //   parts   [ctas, rows / 16, columns / 8, 32] four words: what a CTA leaves of the tile its share
 //           begins in.
 struct Activation {
@@ -99,6 +99,20 @@ __device__ __forceinline__ std::uint16_t bf16_bits(float v) {
 
 __device__ __forceinline__ std::uint16_t bf16_bits(int v) {
     return static_cast<std::uint16_t>(__float_as_uint(static_cast<float>(v)) >> 16);
+}
+
+// v in two BF16: v rounded, then what the rounding left, itself rounded. Sixteen bits of v, where
+// one BF16 keeps eight: the min term of a K-quant is two to three times its output (a group's min
+// is its smallest weight, half the group's range), so one BF16 a sum costs 0.3 % of the output and
+// two 0.0005 %.
+struct SumParts {
+    std::uint16_t first, rest;
+};
+
+__device__ __forceinline__ SumParts sum_parts(float v) {
+    const __nv_bfloat16 first = __float2bfloat16_rn(v);
+    return {*reinterpret_cast<const std::uint16_t*>(&first),
+            bf16_bits(v - __bfloat162float(first))};
 }
 
 // The 32 BF16 values of block b of a token, in FP32.
@@ -209,8 +223,10 @@ __global__ __launch_bounds__(Threads) void ring_quantize_kernel(const __nv_bfloa
     }
     out.scales[static_cast<std::size_t>(b) * columns + token] = q.scale;
     group_sums(q.halves, block, layout.mins, [&](int group, int sum) {
-        out.sums[(static_cast<std::size_t>(stage) * columns + token) * layout.mins + group] =
-            bf16_bits(q.scale * static_cast<float>(sum));
+        auto* of = out.sums + (static_cast<std::size_t>(stage) * columns + token) * 2 * layout.mins;
+        const SumParts parts    = sum_parts(q.scale * static_cast<float>(sum));
+        of[group]               = parts.first;
+        of[layout.mins + group] = parts.rest;
     });
 }
 

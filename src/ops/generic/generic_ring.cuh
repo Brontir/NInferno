@@ -129,7 +129,7 @@ struct TileMemory {
     static constexpr int kGroupSumsAt = kScalesAt + Columns * ring_scale_bytes(Planes);
     // The 16-byte copies of a stage's scales and of its group sums.
     static constexpr int kScaleCopies = Columns * ring_scale_bytes(Planes) / 16;
-    static constexpr int kSumCopies   = Columns * ring_sum_bytes(kCodec, Planes) / 16;
+    static constexpr int kSumCopies   = Columns * ring_sum_bytes(kCodec) / 16;
 
     // A column's chunk of codes there: odd columns' swapped by four, two bank groups of the LDS.
     __device__ __forceinline__ static int chunk_at(int column, int chunk) {
@@ -187,9 +187,6 @@ struct FloatSums {
 
     // As `multiply` has them.
     float sum[kTiles][4] = {};
-    // Of eight mins a superblock, the min product's operands of the half's last even superblock.
-    unsigned mins[4] = {}, held[kTiles] = {};
-    bool odd = false;
 
     // The unit of a group's codes in row i.
     __device__ __forceinline__ static float unit_of(const typename C::St& state, int i,
@@ -224,52 +221,33 @@ struct FloatSums {
                     }
                 }
             });
-        // An MMA takes sixteen groups: a superblock's, or two superblocks' eight.
-        if constexpr (C::kMins == 16) {
-            const unsigned own[4] = {C::min2(state, 0, l.c), C::min2(state, 1, l.c),
-                                     C::min2(state, 0, l.c + 4), C::min2(state, 1, l.c + 4)};
+        // The mins times the activation's group sums, a BF16 matrix product, then -dmin. Neither
+        // operand may be rounded to a BF16's eight bits: a K-quant's min term is two to three
+        // times its output. So the mins are the integers, and a sum comes in two BF16 (sum_parts):
+        // an MMA takes eight groups' sums in both parts, or one part of sixteen groups'.
+        if constexpr (C::kMins != 0) {
+            constexpr int kNext    = C::kMins == 16 ? 4 : 0;
+            const unsigned mins[4] = {C::whole_min2(state, 0, l.c), C::whole_min2(state, 1, l.c),
+                                      C::whole_min2(state, 0, l.c + kNext),
+                                      C::whole_min2(state, 1, l.c + kNext)};
 #pragma unroll
             for (int n = 0; n < kTiles; ++n) {
-                const unsigned b = group_sums_at(at, l, n);
-                mma_bf16_k16(sum[n], own, shared_load<unsigned>(b), shared_load<unsigned>(b + 16));
-            }
-        } else if constexpr (C::kMins == 8) {
-            const unsigned m0 = C::min2(state, 0, l.c), m1 = C::min2(state, 1, l.c);
-            if (!odd) {
-                mins[0] = m0;
-                mins[1] = m1;
-            } else {
-                mins[2] = m0;
-                mins[3] = m1;
-            }
+                const unsigned b =
+                    at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 4 * C::kMins + 4 * l.c;
+                float least[4] = {};
 #pragma unroll
-            for (int n = 0; n < kTiles; ++n) {
-                const unsigned b = shared_load<unsigned>(group_sums_at(at, l, n));
-                if (odd) {
-                    mma_bf16_k16(sum[n], mins, held[n], b);
-                } else {
-                    held[n] = b;
+                for (int i = 0; i < C::kMins / 8; ++i) {
+                    mma_bf16_k16(least, mins, shared_load<unsigned>(b + 32 * i),
+                                 shared_load<unsigned>(b + 32 * i + 16));
                 }
-            }
-            odd = !odd;
-        }
-    }
-
-    __device__ __forceinline__ static unsigned group_sums_at(const Stage& at, const Lane& l,
-                                                             int n) {
-        return at.activation + M::kGroupSumsAt + (n * 8 + l.q) * 2 * C::kMins + 4 * l.c;
-    }
-
-    // The mins of a half's superblock without a second, at a tile's end.
-    __device__ __forceinline__ void finish() {
-        if constexpr (C::kMins == 8) {
-            if (!odd) return;
-            mins[2] = mins[3] = 0;
 #pragma unroll
-            for (int n = 0; n < kTiles; ++n) mma_bf16_k16(sum[n], mins, held[n], 0U);
-            odd = false;
+                for (int i = 0; i < 4; ++i)
+                    sum[n][i] = fmaf(state.dmin[i >> 1], least[i], sum[n][i]);
+            }
         }
     }
+
+    __device__ __forceinline__ void finish() {}
 
     __device__ __forceinline__ void clear() {
 #pragma unroll
@@ -521,8 +499,11 @@ struct OwnBlock {
         *reinterpret_cast<float*>(to + M::kScalesAt + 4 * (block * M::kTile.columns + column)) =
             q.scale;
         group_sums(q.halves, block, C::kMins, [&](int group, int sum) {
-            reinterpret_cast<std::uint16_t*>(to + M::kGroupSumsAt)[column * C::kMins + group] =
-                bf16_bits(q.scale * static_cast<float>(sum));
+            auto* of =
+                reinterpret_cast<std::uint16_t*>(to + M::kGroupSumsAt) + column * 2 * C::kMins;
+            const SumParts parts = sum_parts(q.scale * static_cast<float>(sum));
+            of[group]            = parts.first;
+            of[C::kMins + group] = parts.rest;
         });
         stage = -1;
     }
