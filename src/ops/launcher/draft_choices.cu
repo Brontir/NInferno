@@ -1,0 +1,232 @@
+// Implements: include/ninferno/ops/draft_choices.h
+// One block per tile of a column's rows. A row is one 32-bit key, its BF16 value's rank above its
+// place in the tile, so every comparison is an unsigned maximum and equal values fall to the lower
+// row. Each thread sorts its sixteen keys and keeps eight, pairs of sorted lists merge over the
+// lanes and then the warps, and the tile's best and its sum of exponentials go to its record. The
+// block that arrives last at a column merges the records the same way, one list a thread.
+#include "ops/launcher/draft_choices.h"
+
+#include "ninferno/ops/draft_choices.h"
+#include "ops/common/math.h"
+#include "core/device.h" // CUDA_CHECK
+
+#include <cuda_bf16.h>
+#include <math_constants.h>
+
+#include <cstdint>
+
+namespace ninferno::ops::detail {
+namespace {
+
+constexpr int kBlock         = 256;
+constexpr int kWarps         = kBlock / 32;
+constexpr int kRowsPerThread = kDraftChoiceTile / kBlock;
+constexpr int kBest          = kDraftChoices;
+static_assert(kBest == 8 && kRowsPerThread == 2 * kBest && kDraftChoiceMaxTiles <= kBlock);
+
+struct TileRecord {
+    std::uint32_t keys[kBest]; // descending; 0 past the tile's rows
+    float sum;                 // of exp(value - the first key's value)
+    std::uint32_t unused[3];
+};
+
+static_assert(sizeof(TileRecord) == kDraftChoiceRecordBytes);
+
+// A key: the value's rank (NaN as -inf, -0 as +0) over 0xffff - place. Never 0, the empty key.
+__device__ __forceinline__ std::uint32_t key_of(std::uint32_t bits, std::uint32_t place) {
+    if ((bits & 0x7fffu) > 0x7f80u) { bits = 0xff80u; }
+    if (bits == 0x8000u) { bits = 0; }
+    const std::uint32_t rank = (bits & 0x8000u) != 0 ? ~bits & 0xffffu : bits | 0x8000u;
+    return rank << 16 | (0xffffu - place);
+}
+
+__device__ __forceinline__ float value_of(std::uint32_t key) {
+    const std::uint32_t rank = key >> 16;
+    return __uint_as_float(((rank & 0x8000u) != 0 ? rank & 0x7fffu : ~rank & 0xffffu) << 16);
+}
+
+__device__ __forceinline__ int place_of(std::uint32_t key) {
+    return static_cast<int>(0xffffu - (key & 0xffffu));
+}
+
+using Keys = std::uint32_t[kBest]; // a list in registers: every index below is a constant
+
+__device__ __forceinline__ void order(std::uint32_t& a, std::uint32_t& b) {
+    const std::uint32_t larger = max(a, b);
+    b                          = min(a, b);
+    a                          = larger;
+}
+
+// Batcher's odd-even merge sort of eight, descending.
+__device__ __forceinline__ void sort(Keys& k) {
+    order(k[0], k[1]), order(k[2], k[3]), order(k[4], k[5]), order(k[6], k[7]);
+    order(k[0], k[2]), order(k[1], k[3]), order(k[4], k[6]), order(k[5], k[7]);
+    order(k[1], k[2]), order(k[5], k[6]);
+    order(k[0], k[4]), order(k[1], k[5]), order(k[2], k[6]), order(k[3], k[7]);
+    order(k[2], k[4]), order(k[3], k[5]);
+    order(k[1], k[2]), order(k[3], k[4]), order(k[5], k[6]);
+}
+
+// a: the eight best of two descending lists, descending (the upper half of a bitonic merge).
+__device__ __forceinline__ void merge(Keys& a, const Keys& b) {
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) { a[i] = max(a[i], b[kBest - 1 - i]); }
+    order(a[0], a[4]), order(a[1], a[5]), order(a[2], a[6]), order(a[3], a[7]);
+    order(a[0], a[2]), order(a[1], a[3]), order(a[4], a[6]), order(a[5], a[7]);
+    order(a[0], a[1]), order(a[2], a[3]), order(a[4], a[5]), order(a[6], a[7]);
+}
+
+// Lane 0's list becomes the best of the first 2 * Offset lanes' lists.
+template <int Offset>
+__device__ __forceinline__ void merge_lanes(Keys& k) {
+    Keys other;
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) { other[i] = __shfl_down_sync(0xffffffffu, k[i], Offset); }
+    merge(k, other);
+    if constexpr (Offset > 1) { merge_lanes<Offset / 2>(k); }
+}
+
+// Thread 0's list becomes the best of the block's lists. All threads call.
+__device__ __forceinline__ void merge_block(Keys& k, Keys* warp_lists) {
+    merge_lanes<16>(k);
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    if (lane == 0) {
+#pragma unroll
+        for (int i = 0; i < kBest; ++i) { warp_lists[warp][i] = k[i]; }
+    }
+    __syncthreads();
+    if (warp != 0) { return; }
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) { k[i] = lane < kWarps ? warp_lists[lane][i] : 0U; }
+    merge_lanes<kWarps / 2>(k);
+}
+
+// Thread 0: the sum over the block, in a fixed order. All threads call.
+__device__ __forceinline__ float sum_block(float value, float* warp_sums) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+#pragma unroll
+    for (int offset = 16; offset > 0; offset /= 2) {
+        value += __shfl_down_sync(0xffffffffu, value, offset);
+    }
+    if (lane == 0) { warp_sums[warp] = value; }
+    __syncthreads();
+    if (threadIdx.x != 0) { return 0.0F; }
+    float sum = 0.0F;
+#pragma unroll
+    for (int i = 0; i < kWarps; ++i) { sum += warp_sums[i]; }
+    return sum;
+}
+
+__global__ __launch_bounds__(kBlock) void draft_choices_kernel(
+    const __nv_bfloat16* logits, std::int32_t rows, std::int32_t tiles, const std::int32_t* id_map,
+    std::int32_t* next, std::int32_t* tokens, float* probabilities, std::int32_t* arrived,
+    TileRecord* records) {
+    __shared__ Keys lists[kWarps];
+    __shared__ float sums[kWarps];
+    __shared__ Keys winners;
+    __shared__ float shared_value;
+    __shared__ int last;
+    const int tid = threadIdx.x, tile = blockIdx.x, column = blockIdx.y;
+    const int first = tid * kRowsPerThread; // the thread's rows in the tile
+    const int held  = rows - (tile * kDraftChoiceTile + first);
+    const __nv_bfloat16* const x =
+        logits + static_cast<std::int64_t>(column) * rows + tile * kDraftChoiceTile + first;
+    records += static_cast<std::int64_t>(column) * tiles;
+
+    std::uint32_t bits[kRowsPerThread];
+    if (held >= kRowsPerThread && rows % 8 == 0) { // columns start on 16 bytes
+        const uint4 a                                 = reinterpret_cast<const uint4*>(x)[0];
+        const uint4 b                                 = reinterpret_cast<const uint4*>(x)[1];
+        const std::uint32_t words[kRowsPerThread / 2] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+#pragma unroll
+        for (int i = 0; i < kRowsPerThread; ++i) {
+            bits[i] = words[i / 2] >> (16 * (i & 1)) & 0xffffu;
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < kRowsPerThread; ++i) {
+            bits[i] = i < held ? __bfloat16_as_ushort(x[i]) : 0xff80u; // -inf: adds nothing
+        }
+    }
+    Keys best, rest;
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) {
+        best[i] = i < held ? key_of(bits[i], first + i) : 0U;
+        rest[i] = i + kBest < held ? key_of(bits[i + kBest], first + i + kBest) : 0U;
+    }
+    sort(best);
+    sort(rest);
+    merge(best, rest);
+    merge_block(best, lists);
+    if (tid == 0) { shared_value = value_of(best[0]); }
+    __syncthreads();
+    float sum = 0.0F;
+#pragma unroll
+    for (int i = 0; i < kRowsPerThread; ++i) {
+        const float value = __uint_as_float(bits[i] << 16);
+        if (value > -CUDART_INF_F) { sum += expf(value - shared_value); } // no NaN, no -inf
+    }
+    sum = sum_block(sum, sums);
+    if (tid == 0) {
+        TileRecord& record = records[tile];
+#pragma unroll
+        for (int i = 0; i < kBest; ++i) { record.keys[i] = best[i]; }
+        record.sum = sum;
+        __threadfence(); // the record, before the arrival that lets another block read it
+        last = atomicAdd(arrived + column, 1) + 1 == tiles;
+        __threadfence(); // the arrivals, before the records they announce
+    }
+    __syncthreads();
+    if (last == 0) { return; }
+
+    // The column's last block: a thread holds a tile's list, its keys' places now the tile and the
+    // rank in it, so that equal values still fall to the lower row.
+    Keys tile_keys;
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) {
+        tile_keys[i] = tid < tiles ? records[tid].keys[i] : 0U;
+        best[i]      = tile_keys[i] == 0 ? 0U
+                                         : (tile_keys[i] & 0xffff0000u) |
+                                          (0xffffu - static_cast<std::uint32_t>(tid * kBest + i));
+    }
+    const float tile_sum = tid < tiles ? records[tid].sum : 0.0F;
+    merge_block(best, lists);
+    if (tid == 0) {
+#pragma unroll
+        for (int i = 0; i < kBest; ++i) { winners[i] = best[i]; }
+        arrived[column] = 0;
+    }
+    __syncthreads();
+    const float peak = value_of(winners[0]);
+    sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
+    if (tid == 0) { shared_value = sum; }
+    __syncthreads();
+#pragma unroll
+    for (int rank = 0; rank < kBest; ++rank) {
+        const int place = place_of(winners[rank]);
+        if (place / kBest != tid) { continue; }
+        const int row                 = tid * kDraftChoiceTile + place_of(tile_keys[place % kBest]);
+        const int token               = id_map != nullptr ? id_map[row] : row;
+        tokens[column * kBest + rank] = token;
+        probabilities[column * kBest + rank] = expf(value_of(winners[rank]) - peak) / shared_value;
+        if (rank == 0) { next[column] = token; }
+    }
+}
+
+} // namespace
+
+void draft_choices_launch(const Tensor& logits, const std::int32_t* id_map, Tensor& next,
+                          Tensor& tokens, Tensor& probabilities, Tensor& arrived, void* records,
+                          cudaStream_t stream) {
+    const std::int32_t rows  = logits.ne[0];
+    const std::int32_t tiles = div_up(rows, kDraftChoiceTile);
+    const dim3 grid(static_cast<unsigned int>(tiles), static_cast<unsigned int>(logits.ne[1]));
+    draft_choices_kernel<<<grid, kBlock, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(logits.data), rows, tiles, id_map,
+        static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(tokens.data),
+        static_cast<float*>(probabilities.data), static_cast<std::int32_t*>(arrived.data),
+        static_cast<TileRecord*>(records));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace ninferno::ops::detail

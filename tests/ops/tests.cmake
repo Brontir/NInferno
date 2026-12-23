@@ -21,6 +21,7 @@ set(ninferno_op_tests
   embedding
   argmax
   logits_top16
+  draft_choices
   finite_check
   gdn_gating
   gdn_gating_proj
