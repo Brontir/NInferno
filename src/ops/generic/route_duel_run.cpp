@@ -174,6 +174,9 @@ std::optional<Held> hold(const Group& g, RoundTimer& timer) {
         }
     }
     Duel duel(routes.size());
+    for (std::size_t r = 0; duels_for_companion() && r < routes.size(); ++r) {
+        if (routes[r] && helped_by_companion(*routes[r])) duel.beside_companion(r, launches);
+    }
     if (routes.size() > 1) { // else the layout takes no other
         for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn())
             duel.add(turn, race.time(turn));

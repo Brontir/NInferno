@@ -290,6 +290,10 @@ struct RingGrid {
     int tiles = 0;
     int steps = 0;
     int ctas  = 0;
+    // Where share i leaves how far it is, for who reads the weights ahead of the graph
+    // (core/weight_walk.h WalkMarks): word i gets call << 16 | units begun. Null: nobody does.
+    int* marks = nullptr;
+    int call   = 0;
 };
 
 // The shares a tile's exact sums come from at most: their number has four bits of the sum

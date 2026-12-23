@@ -332,10 +332,10 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
                                   draft_width, acceptance_floor, step_down, load, context_limit,
                                   watchdog_window, watchdog_min_rounds, shared_trip_floor,
                                   ngram_draft_tokens, ngram_min_match, kv_lease_window,
-                                  decode_pacing, features, use_cuda_graph, causal_scoring, device,
-                                  multiprocessor_count, context_cache, persistent, workspace,
-                                  graph_allowance_bytes, launch_window_graph_bytes,
-                                  device_reservation_bytes] = plan;
+                                  decode_pacing, features, use_cuda_graph, weight_walk,
+                                  causal_scoring, device, multiprocessor_count, context_cache,
+                                  persistent, workspace, graph_allowance_bytes,
+                                  launch_window_graph_bytes, device_reservation_bytes] = plan;
     return {.capacity                = capacity,
             .max_concurrency         = max_concurrency,
             .prefill_chunk           = prefill_chunk,

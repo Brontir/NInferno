@@ -476,6 +476,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.moe_path"]      = moe_path_name(m.moe_path);
     // The selector's precedence over evidence (#614 F1): taint whenever not legacy.
     out["maintainer.route_policy"] = route_policy_name(m.route_policy);
+    out["maintainer.weight_walk"]  = weight_walk_name(m.weight_walk);
     // The file-resident layers' test pin (#1574): taint whenever given.
     out["maintainer.expert_file_layers"] =
         m.expert_file_layers ? number(*m.expert_file_layers) : std::string("auto");

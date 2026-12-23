@@ -471,6 +471,10 @@ struct MaintainerOptions {
     // board below the cost model; Legacy keeps them, for an A/B. Shortlist reads exact,
     // premeasured picks under the selected route directory.
     RoutePolicy route_policy = kReleaseRoutePolicy;
+    // --weight-walk auto|on|off: the companion that reads weights ahead of a decode graph
+    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the duel of
+    // --start-timing counts it, so the kernels it picks can differ with it and without it.
+    WeightWalkMode weight_walk = WeightWalkMode::Auto;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;

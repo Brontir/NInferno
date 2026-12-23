@@ -327,6 +327,7 @@ int main() {
                                         "--debug-poison",       "nan",
                                         "--debug-poison-skip",  "kv,state",
                                         "--artifact-io",        "direct",
+                                        "--weight-walk",        "off",
                                         "--drafter-registry",   "reg.json"});
         failures += check(lab.pacing.steps == 8 && lab.pacing.wait == ninferno::DecodeWait::Block &&
                               lab.pacing.cuda_sync == ninferno::CudaSyncSchedule::Yield,
@@ -339,6 +340,7 @@ int main() {
                               m.debug_poison == std::uint8_t{0xFF} &&
                               m.debug_poison_skip == std::vector<std::string>{"kv", "state"} &&
                               m.artifact_io == ninferno::ArtifactIo::Direct &&
+                              m.weight_walk == ninferno::WeightWalkMode::Off &&
                               lab.drafter_registry == "reg.json",
                           "the maintainer flags are not read");
         for (const char* bad :

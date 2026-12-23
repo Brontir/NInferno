@@ -4772,3 +4772,45 @@ The sign changes with the board and the format: no rule takes these widths, and 
 - The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
+
+## 127. A companion kernel reads the next weights into the L2 while a round's light kernels run (23.12, A/B on seven boards)
+
+**Question.** At one sequence the DRAM is busy for about 60 % of a round (Gemma 4 12B Q4_K_M: 4.0 of 7.1 ms on an RTX 5090, 6.8 of
+11.4 on an RTX 4090), and the int8 ring tile already reads as fast as the DRAM goes. What can the DRAM do in the rest?
+
+**Decision.** Beside each replay of a decode graph runs a companion (`core/weight_walk.h`), a kernel on a stream of its own. The
+ring's CTAs leave a mark for every unit of work they begin, and the companion reads the units they will come to, of each CTA in
+turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
+- **Boards:** an L2 of 32 MiB or more on compute capability 8.9 and up. On an RTX 3090 (6 MiB) one call's weight does not fit, and
+  the lab's round grew.
+- **Shape:** one CTA an SM on 9/16 of the SMs, four warps each, one per register partition.
+- **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it.
+- **A call it cannot follow** (another kernel's) leaves no marks. Its weight counts as still to come until the next call of the
+  tile begins, so the companion reads past a small one and stays quiet over a large one.
+- **A call that leaves it no place** on its SMs, by the call's registers and shared memory, ends it. That is most often the head,
+  a graph's last call: on an RTX 4070 Ti SUPER its 16-bit tiles of 40 and 48 columns.
+- **The duel of a start** ([the duel](route-regret.md#the-duel)) counts what the companion gives the tile and a duel does not see.
+- `--weight-walk on` skips the trial, `off` runs none.
+
+**What it needs, each found by a run that failed without it.**
+- Few registers. At 151 a thread only two of the ring's three CTAs fitted beside it on an SM, and an RTX 4070 Ti SUPER gained 0.3 %
+  of a round; at 128 or fewer it gains 5 %.
+- One CTA an SM, by its own count (`take_place`). The hardware put several on one SM beside a fold kernel, and Qwen3.8-27B took 28 %
+  longer a round on an RTX 4090.
+- To begin with its graph, by an event. Launched behind the graph it found the SMs taken.
+- The whole of an SM's split as shared memory. A kernel starts on an SM another one holds only if its CTAs there fit the split
+  already set. With the driver's own split no kernel with shared memory started beside the companion.
+- Real loads. An SM drops up to a third of `prefetch.global.L2` instructions that follow one another closely.
+
+**Exam.** Gemma 4 12B Q4_K_M with its drafter, a server of eight lanes, milliseconds a round without the companion / with the trial
+at 1, 2, 4 and 8 sequences. Servers in the order off, auto, auto, off, 20 requests of 128 tokens a sequence; zero is 0.5 % or less:
+
+WALK_TABLE
+
+A long conversation keeps the gain. Six prompts of 12 000 to 14 000 tokens after short ones, on which the trial had fallen, one
+sequence: 7.23 / 6.94 ms on an RTX 5090, 11.57 / 10.92 on an RTX 4090, 12.45 / 12.28 on an RTX 5070 Ti, 16.55 / 15.81 on an RTX 4070
+Ti SUPER, each within 0.6 % of a round of its gain on the short ones.
+
+**What it costs.** An RTX 5090 is at its 575 W limit with it at one sequence and runs 4 % lower clocks; the gain above is after that.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--weight-walk off`, twice.

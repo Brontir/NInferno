@@ -165,6 +165,11 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
 
 void ProgramImpl::prepare_graphs() {
     if (!use_cuda_graph) { return; }
+    if (auto shape = weight_walk_rule(device.device_class());
+        shape && weight_walk_mode != WeightWalkMode::Off) {
+        if (weight_walk_mode == WeightWalkMode::On) { shape->trial = 0; }
+        weight_walk = std::make_unique<WeightWalk>(*shape);
+    }
     nvtx::ScopedRange prepare_range(nvtx::Name::CudaGraphPrepare, nvtx::Category::Graph);
 
     std::array<StateImageHandle, kMaximumConcurrency> capture_states{};
@@ -353,11 +358,20 @@ void ProgramImpl::prepare_graphs() {
         }
     };
     const auto execution_core = [&](const GdnReplayRecords* records) {
-        return execution::ExecutionCore{device,           model,         work,
-                                        *state_images,    records,       io,
-                                        prefill_hidden,   prefill_chunk, capacity,
-                                        proposal_head,    draft_width,   &speculation_load,
-                                        qwen4_state.get()};
+        return execution::ExecutionCore{device,
+                                        model,
+                                        work,
+                                        *state_images,
+                                        records,
+                                        io,
+                                        prefill_hidden,
+                                        prefill_chunk,
+                                        capacity,
+                                        proposal_head,
+                                        draft_width,
+                                        &speculation_load,
+                                        qwen4_state.get(),
+                                        weight_walk.get()};
     };
     const auto representative_for = [&](std::uint32_t drafts) {
         return [&, drafts](std::uint32_t frontier, std::uint32_t batch_size) {
@@ -407,9 +421,9 @@ void ProgramImpl::prepare_graphs() {
     // One set of speculative graphs per launch window, each over its narrowed frame and records,
     // for the speculative batches the window runs under the load bounds (LaunchWindow::batches).
     for (LaunchWindow& window : launch_windows) {
-        const std::uint32_t k                         = window.drafts;
-        const std::uint32_t first_batch               = window.min_batch;
-        const std::uint32_t last_batch                = speculative_batch_limit;
+        const std::uint32_t k           = window.drafts;
+        const std::uint32_t first_batch = window.min_batch;
+        const std::uint32_t last_batch  = speculative_batch_limit;
         if (window.batches == 0) { continue; } // no batch runs it
         const execution::ExecutionCore window_core =
             execution_core(window.records ? &*window.records : nullptr);

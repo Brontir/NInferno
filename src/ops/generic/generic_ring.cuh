@@ -900,6 +900,12 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         const int next_tile = tile_ends ? tile + 1 : tile, next_step = tile_ends ? 0 : step + 1;
         copies.wait();
         __syncthreads(); // both halves of a pair: a row's 512 values leave DRAM together
+        if (grid.marks != nullptr && thread == 0) {
+            const int begun =
+                unit < end ? unit - first : 0xffff; // past the last: the share is read
+            asm volatile("st.relaxed.gpu.global.u32 [%0], %1;\n" ::"l"(grid.marks + mine),
+                         "r"(grid.call << 16 | begun));
+        }
         if (unit + 1 < end) {
             load_weight(next_tile, next_step, slot ^ 1);
             load_activation(next_step, slot ^ 1);

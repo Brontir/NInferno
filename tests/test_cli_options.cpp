@@ -175,7 +175,9 @@ int main() {
                                               "--decode-route",
                                               "r8",
                                               "--moe-path",
-                                              "fused"});
+                                              "fused",
+                                              "--weight-walk",
+                                              "off"});
     failures += check(lab.pacing.steps == 4 && lab.pacing.wait == ninferno::DecodeWait::Block &&
                           lab.pacing.cuda_sync == ninferno::CudaSyncSchedule::Blocking,
                       "decode pacing options were not parsed");
@@ -188,7 +190,8 @@ int main() {
                   lab.drafter_registry == "registry.json" &&
                   lab.maintainer.prefill_route == ninferno::PrefillRoute::W4a8 &&
                   lab.maintainer.decode_route == ninferno::DecodeRoute::R8 &&
-                  lab.maintainer.moe_path == ninferno::MoePath::Fused,
+                  lab.maintainer.moe_path == ninferno::MoePath::Fused &&
+                  lab.maintainer.weight_walk == ninferno::WeightWalkMode::Off,
               "maintainer options were not parsed");
     failures += check(
         parse({"ninferno-cli", "model.ninferno", "--prompt", "hello", "--decode-steps", "auto"})
@@ -203,6 +206,7 @@ int main() {
                                                 {"--prefill-route", "fp8"},
                                                 {"--decode-route", "rmma"},
                                                 {"--moe-path", "sparse"},
+                                                {"--weight-walk", "always"},
                                                 {"--route-policy", "auto"}}) {
         std::vector<std::string> arguments{"ninferno-cli", "model.ninferno", "--prompt", "hello"};
         arguments.insert(arguments.end(), bad.begin(), bad.end());
@@ -212,7 +216,7 @@ int main() {
     for (const char* flag :
          {"--decode-steps", "--decode-wait", "--cuda-sync", "--route-table", "--route-dir",
           "--debug-prefill-cuts", "--debug-poison", "--drafter-registry", "--prefill-route",
-          "--decode-route", "--moe-path", "--route-policy"}) {
+          "--decode-route", "--moe-path", "--route-policy", "--weight-walk"}) {
         failures += check(help.find(flag) != std::string::npos,
                           (std::string("CLI help omits ") + flag).c_str());
     }

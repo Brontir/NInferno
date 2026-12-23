@@ -85,6 +85,7 @@ add_library(ninferno_core STATIC
   paged_kv_cache.cpp
   linear_attention_state.cpp
   decode_graph.cpp
+  weight_walk.cu
   debug_poison.cpp
   debug_fault.cu
 )

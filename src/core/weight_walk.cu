@@ -1,0 +1,540 @@
+// The companion of a decode graph (weight_walk.h).
+
+#include "core/weight_walk.h"
+
+#include "core/device.h"
+#include "core/device_class.h"
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <stdexcept>
+#include <utility>
+
+namespace ninferno {
+
+namespace {
+
+// The device's words: a mark a share, the graphs that have ended, the graph before which no
+// companion waits, one that only keeps the reads alive, and the last companion on each SM.
+constexpr int kEndsWord = kWalkMostShares, kQuietWord = kEndsWord + 1, kSinkWord = kEndsWord + 2,
+              kSmWords = 1024, kMostSms = 512;
+constexpr int kWords     = kSmWords + kMostSms;
+constexpr int kShareDone = 0xffff;
+// The longest a companion stays, 70 to 100 ms. One that is still there most likely waits for a
+// graph that waits for it: something runs the kernels one after another (CUDA_LAUNCH_BLOCKING, a
+// profiler, a driver with one hardware queue), or a kernel of the graph finds no SM to start on. Or
+// the graph is late, as at its first launch. So it gives up, and none comes before twice as many
+// graphs.
+constexpr long long kMostCycles = 200'000'000;
+// The words a lane reads of a piece: of four rows a sector of every four, up to twenty a row. A
+// format of several planes has eight sectors of the first, and the others' words take the places of
+// the third and the fourth.
+constexpr int kRowsOfLane = 4, kWordsOfRow = 5, kLoads = kRowsOfLane * kWordsOfRow;
+constexpr std::size_t kMostCalls = 0x7ffe; // a mark holds the call's number in fifteen bits
+
+// A call as the companion reads it from the device.
+struct Followed {
+    WalkCall call;
+    float before = 0; // the bytes the graph has read when the call begins
+    float after  = 0; // and when it ends
+    float unit   = 0; // and what one more unit of every share adds
+
+    friend constexpr bool operator==(const Followed&, const Followed&) = default;
+};
+
+__device__ __forceinline__ int mark_at(const int* p) {
+    int v;
+    asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];\n" : "=r"(v) : "l"(p));
+    return v;
+}
+
+// A node behind the last call a graph's companion follows: the companion ends, and the next one's
+// marks are clean.
+__global__ void weight_walk_end_kernel(std::int32_t* words) {
+    if (threadIdx.x < static_cast<unsigned>(kWalkMostShares)) words[threadIdx.x] = -1;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        __threadfence();
+        words[kEndsWord] += 1;
+    }
+}
+
+// Each warp follows a group of shares: unit d of every one in turn, 32 rows of it at a time, a word
+// of every DRAM sector of those rows. One such piece is on its way at a time. More of them bring
+// more, and slow the light kernels beside it by more than they save.
+//
+// Real loads, not prefetch.global.L2: an SM drops up to a third of the prefetches that follow one
+// another closely.
+//
+// It has to be thin: a dense tile of three CTAs to an SM leaves one warp of the companion 128
+// registers a thread (Totals::registers). Beside a companion of 151 two of the three fitted, the
+// tile's other CTAs ran in a second wave, and an RTX 4070 Ti SUPER gained 0.3 % of a round, not 6.
+struct Follower {
+    const Followed* calls;
+    int count;
+    std::int32_t* words;
+    int graph;
+    float ahead;
+    unsigned sink             = 0;
+    unsigned long long pieces = 0;
+
+    __device__ __forceinline__ void run(int follower, int followers);
+};
+
+__device__ __forceinline__ void Follower::run(int follower, int followers) {
+    const int lane        = threadIdx.x & 31;
+    const long long start = clock64();
+    const auto given_up   = [&] {
+        if (clock64() - start <= kMostCycles) return false;
+        words[kQuietWord] = 2 * graph + 16;
+        return true;
+    };
+    const auto ended = [&] { return mark_at(words + kEndsWord) > graph || given_up(); };
+    if (mark_at(words + kQuietWord) > graph) return;
+    while (mark_at(words + kEndsWord) < graph) { // the graph before this one still runs
+        if (given_up()) return;
+    }
+    if (ended()) return;
+
+    unsigned held[kLoads] = {};
+    int looks             = 0;
+    for (int i = 0; i < count; ++i) {
+        // In registers what every piece needs, the rest from the L1: a copy of the whole call would
+        // take 28 of them.
+        const Followed& next      = calls[i];
+        const WalkCall& a         = next.call;
+        const std::uint8_t* codes = a.planes[0].data;
+        const int row_bytes = a.planes[0].row_bytes, first_row = a.first_row, last_row = a.rows - 1;
+        const int gated = a.gated, up_offset = a.up_offset;
+        const int units = a.tiles * a.steps;
+        const int from  = follower * a.shares / followers;
+        const int group = min((follower + 1) * a.shares / followers - from, 32);
+        if (group <= 0) continue;
+        const auto share = [&](int s) { // as the CTAs cut the row
+            return static_cast<int>(static_cast<unsigned>(s) * static_cast<unsigned>(units) /
+                                    static_cast<unsigned>(a.shares));
+        };
+        bool begun = false;
+        for (int d = 0; d < (units + a.shares - 1) / a.shares && !begun; ++d) {
+            // Go on while the call has not begun and the L2 still holds what was brought.
+            for (int look = 0;; ++look) {
+                if ((look > 0 || (++looks & 15) == 0) && ended()) return;
+                const int mark = mark_at(words + from + min(lane, group - 1));
+                const int call = mark >> 16, unit = mark & 0xffff;
+                bool early = false;
+                if (mark < 0 || call < i) {
+                    float at = 0;
+                    if (mark >= 0) {
+                        const auto& on = calls[call];
+                        at             = unit == kShareDone ? on.after : on.before + unit * on.unit;
+                    }
+                    early = next.before + d * next.unit - at > ahead;
+                }
+                begun = __any_sync(0xffffffffU, mark >= 0 && call >= i);
+                if (begun || !__any_sync(0xffffffffU, early)) break;
+            }
+            for (int s = 0; s < group && !begun; ++s) {
+                const int u = share(from + s) + d;
+                if (u >= share(from + s + 1)) continue;
+                const int tile = u / a.steps, step = u - tile * a.steps;
+                const int first = step * a.step_blocks, last = min(first + a.step_blocks, a.blocks);
+                const int block   = a.planes[0].block_bytes;
+                const int begin   = first * block / 32 * 32;
+                const int end     = last == a.blocks ? row_bytes : last * block / 32 * 32;
+                const int sectors = min((end - begin + 31) / 32, 4 * kWordsOfRow);
+                const int second  = (last - first) * a.planes[1].block_bytes; // bytes of a row
+                const int third   = (last - first) * a.planes[2].block_bytes;
+                for (int base = tile * a.tile_rows; base < (tile + 1) * a.tile_rows; base += 32) {
+                    // The parent row behind row r of the piece. A gated tile's rows are eight of
+                    // the gate, then the same eight of up.
+                    const auto parent = [&](int r) {
+                        const int eight = r >> 3, row = (base >> gated) + ((eight >> gated) << 3);
+                        return first_row + min(row + (r & 7), last_row) +
+                               (eight & gated) * up_offset;
+                    };
+                    // The piece before has come once its words are used. By volatile instructions:
+                    // the compiler would use them right after their loads, and wait there.
+#pragma unroll
+                    for (int j = 0; j < kLoads; ++j) {
+                        asm volatile("xor.b32 %0, %0, %1;\n" : "+r"(sink) : "r"(held[j]));
+                    }
+                    // Four lanes a row and four sectors side by side a load: one address for all
+                    // the words of a row's plane.
+#pragma unroll
+                    for (int g = 0; g < kRowsOfLane; ++g) {
+                        const std::size_t row = parent(8 * g + lane / 4);
+                        const int side        = lane % 4;
+                        const auto* word      = codes + row * row_bytes + begin + 32 * side;
+#pragma unroll
+                        for (int j = 0; j < kWordsOfRow; ++j) {
+                            if (4 * j + side < sectors) {
+                                asm volatile("ld.global.cg.u32 %0, [%1];\n"
+                                             : "=r"(held[g * kWordsOfRow + j])
+                                             : "l"(word + 128 * j));
+                            }
+                        }
+                        if (32 * side < second) {
+                            const WalkCall::Plane& plane = a.planes[1];
+                            word = plane.data + row * plane.row_bytes + first * plane.block_bytes +
+                                   32 * side;
+                            asm volatile("ld.global.cg.u32 %0, [%1];\n"
+                                         : "=r"(held[g * kWordsOfRow + 2])
+                                         : "l"(word));
+                        }
+                        // The scales, two bytes each, start at any even byte: their first word and
+                        // their last, which may lie in the next sector.
+                        if (side < 2 && third != 0) {
+                            const WalkCall::Plane& plane = a.planes[2];
+                            word = plane.data + row * plane.row_bytes + first * plane.block_bytes +
+                                   side * (third - 2);
+                            asm volatile(
+                                "ld.global.cg.u32 %0, [%1];\n"
+                                : "=r"(held[g * kWordsOfRow + 3])
+                                : "l"(reinterpret_cast<std::uintptr_t>(word) & ~std::uintptr_t{3}));
+                        }
+                    }
+                    ++pieces;
+                }
+            }
+        }
+        while (begun && mark_at(words + from) < (i << 16 | kShareDone)) {
+            if (ended()) return;
+        }
+    }
+}
+
+// What the companions share besides the words.
+struct Counters {
+    unsigned long long pieces; // read by all of them
+    unsigned long long places; // graph << 32 | the CTAs that have taken their place beside it
+};
+
+// The place of this CTA among the graph's companions, `places` or more for one too many: another of
+// them has this SM already, or there are enough. Where the kernel starts beside others the hardware
+// may put several of its CTAs on one SM. There they would stay for the whole graph, with too few
+// registers left for the CTAs of its dense calls, and Qwen3.8-27B took 28 % longer a round on an
+// RTX 4090.
+__device__ __forceinline__ int take_place(std::int32_t* words, Counters* counters, int graph,
+                                          int places) {
+    unsigned sm = 0;
+    asm volatile("mov.u32 %0, %%smid;\n" : "=r"(sm));
+    if (atomicExch(words + kSmWords + sm % kMostSms, graph) == graph) return places;
+    const unsigned long long first = static_cast<unsigned long long>(graph) << 32;
+    atomicMax(&counters->places, first);
+    return static_cast<int>(atomicAdd(&counters->places, 1ULL) - first);
+}
+
+__global__ void weight_walk_kernel(const Followed* calls, int count, std::int32_t* words, int graph,
+                                   int blocks, float ahead, Counters* counters) {
+    __shared__ int place;
+    if (threadIdx.x == 0) place = take_place(words, counters, graph, blocks);
+    __syncthreads();
+    if (place >= blocks) return;
+    const int warps = blockDim.x / 32;
+    Follower f{calls, count, words, graph, ahead};
+    f.run(place * warps + threadIdx.x / 32, blocks * warps);
+    if (f.sink == 0x12345678U) words[kSinkWord] = 1;
+    if (threadIdx.x % 32 == 0) atomicAdd(&counters->pieces, f.pieces);
+}
+
+} // namespace
+
+std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexcept {
+    constexpr double kLeastL2MiB = 32;
+    if (board.compute_capability() < 89 || board.facts.l2_mib < kLeastL2MiB) return std::nullopt;
+    // Four warps, one for each register file of an SM. The best counts of blocks were 0.50 of the
+    // SMs (RTX 5090, 5070 Ti), 0.57 (4070 Ti) and 0.62 (4090, 4070 Ti SUPER), and 9/16 costs at
+    // most 0.3 % of a round against each: more of them leave the light kernels that fill an SM too
+    // few free ones, fewer read less. Half or twice the window changes a round by 1 % at most.
+    return WeightWalkShape{.blocks = std::max(board.sms * 9 / 16, 1),
+                           .warps  = 4,
+                           .ahead_bytes =
+                               static_cast<std::int64_t>(board.facts.l2_mib * 1024 * 1024 * 0.4),
+                           .trial = 96};
+}
+
+struct WeightWalk::Impl {
+    WeightWalkShape shape;
+    cudaStream_t stream    = nullptr; // the companions'
+    cudaEvent_t turn       = nullptr; // the graph's, on its own stream
+    std::int32_t* words    = nullptr; // on the device
+    Counters* counters     = nullptr; // on the device
+    int sms                = 0;       // the board's
+    std::uint64_t replays  = 0; // of the graphs with a plan, which count their ends (kEndsWord)
+    std::uint64_t launches = 0; // of a companion beside one
+
+    cudaStream_t captured = nullptr; // between begin and close
+    bool ended            = false;   // the companion, at this point of the capture
+    std::vector<Followed> calls;     // of the capture
+    float bytes = 0;                 // they read
+    std::vector<std::weak_ptr<const Plan>> plans;
+
+    // The companion's end in the capture, once: none without a call it follows.
+    void end() {
+        if (std::exchange(ended, true) || calls.empty()) return;
+        weight_walk_end_kernel<<<1, 1024, 0, captured>>>(words);
+        CUDA_CHECK(cudaGetLastError());
+    }
+
+    static thread_local Impl* following;
+};
+
+thread_local WeightWalk::Impl* WeightWalk::Impl::following = nullptr;
+
+// Whether the companion shortens a graph's replays, by their own times on the device. The outputs
+// are the same bytes with it and without it, so a trial costs no more than the difference. Its
+// quarters run with it, without it twice, and with it: a quarter is long enough for a board at its
+// power limit to settle at the clocks each way leaves it, and the order cancels a slow drift.
+class WalkTrial {
+public:
+    explicit WalkTrial(int replays) : replays_(replays) {
+        if (replays_ > 0) {
+            CUDA_CHECK(cudaEventCreate(&from_));
+            CUDA_CHECK(cudaEventCreate(&to_));
+        }
+    }
+
+    ~WalkTrial() {
+        if (from_ != nullptr) (void)cudaEventDestroy(from_);
+        if (to_ != nullptr) (void)cudaEventDestroy(to_);
+    }
+
+    WalkTrial(const WalkTrial&)            = delete;
+    WalkTrial& operator=(const WalkTrial&) = delete;
+
+    // Before a replay on `stream`: whether it runs with the companion.
+    bool begin(cudaStream_t stream) {
+        if (replays_ <= 0) return true;
+        if (timed_) take();
+        const int replay = next_;
+        next_            = (next_ + 1) % kWalkTrialEvery;
+        if (replay == replays_) decide();
+        timed_ = replay < replays_;
+        with_  = timed_ ? replay * 4 / replays_ % 3 == 0 : verdict_.stays;
+        if (timed_) CUDA_CHECK(cudaEventRecord(from_, stream));
+        return with_;
+    }
+
+    // After it.
+    void end(cudaStream_t stream) {
+        if (timed_) CUDA_CHECK(cudaEventRecord(to_, stream));
+    }
+
+    [[nodiscard]] std::optional<WeightWalk::Verdict> verdict() const {
+        return tried_ ? std::optional(verdict_) : std::nullopt;
+    }
+
+private:
+    // The replay before: a round's tokens are read before the next round, so it has ended. One
+    // that has not is left out.
+    void take() {
+        const cudaError_t ended = cudaEventQuery(to_);
+        if (ended == cudaErrorNotReady) {
+            (void)cudaGetLastError();
+            return;
+        }
+        CUDA_CHECK(ended);
+        float ms = 0;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, from_, to_));
+        (with_ ? with_ms_ : without_ms_).push_back(ms);
+    }
+
+    void decide() {
+        // Less than this is not worth its power, nor above the noise of the medians.
+        constexpr double kLeastGain = 0.005;
+        const auto median           = [](std::vector<float>& ms) {
+            const auto middle = ms.begin() + static_cast<std::ptrdiff_t>(ms.size() / 2);
+            std::nth_element(ms.begin(), middle, ms.end());
+            return static_cast<double>(*middle);
+        };
+        if (!with_ms_.empty() && !without_ms_.empty()) {
+            verdict_.with_ms    = median(with_ms_);
+            verdict_.without_ms = median(without_ms_);
+            verdict_.stays      = verdict_.with_ms < verdict_.without_ms * (1 - kLeastGain);
+            tried_              = true;
+        }
+        with_ms_.clear();
+        without_ms_.clear();
+    }
+
+    const int replays_;
+    int next_   = 0; // the replay to come, of kWalkTrialEvery
+    bool timed_ = false, with_ = true, tried_ = false;
+    cudaEvent_t from_ = nullptr, to_ = nullptr;
+    std::vector<float> with_ms_, without_ms_;
+    WeightWalk::Verdict verdict_;
+};
+
+class WeightWalk::Plan {
+public:
+    Plan(const std::vector<Followed>& followed, std::uint32_t graph_kernels,
+         cudaStream_t companions, int trial_replays)
+        : calls(followed), kernels(graph_kernels), stream(companions), trial(trial_replays) {
+        const std::size_t bytes = calls.size() * sizeof(Followed);
+        CUDA_CHECK(cudaMalloc(&table, bytes));
+        const cudaError_t copied =
+            cudaMemcpyAsync(table, calls.data(), bytes, cudaMemcpyHostToDevice, stream);
+        if (copied != cudaSuccess) {
+            (void)cudaFree(table);
+            CUDA_CHECK(copied);
+        }
+    }
+
+    ~Plan() {
+        (void)cudaStreamSynchronize(stream); // a companion may still read the table
+        (void)cudaFree(table);
+    }
+
+    Plan(const Plan&)            = delete;
+    Plan& operator=(const Plan&) = delete;
+
+    const std::vector<Followed> calls;
+    const std::uint32_t kernels; // of the graph
+    const cudaStream_t stream;   // the companions'
+    void* table = nullptr;       // the calls on the device
+    mutable WalkTrial trial;
+};
+
+WeightWalk::WeightWalk(const WeightWalkShape& shape) : impl_(std::make_unique<Impl>()) {
+    if (shape.blocks <= 0 || shape.warps <= 0) {
+        throw std::invalid_argument("a weight walk needs blocks and warps");
+    }
+    impl_->shape = shape;
+    int device   = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&impl_->sms, cudaDevAttrMultiProcessorCount, device));
+    // Kernels of the driver's own split of an SM's memory between L1 and shared stand beside one
+    // that asks for all of it as shared, whatever they need themselves. Beside one of the driver's
+    // split no kernel with shared memory starts on its SM.
+    CUDA_CHECK(cudaFuncSetAttribute(weight_walk_kernel,
+                                    cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+    CUDA_CHECK(cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaEventCreateWithFlags(&impl_->turn, cudaEventDisableTiming));
+    std::vector<std::int32_t> words(kWords, -1);
+    words[kEndsWord]                 = 0;
+    constexpr std::size_t kWordBytes = kWords * sizeof(std::int32_t);
+    CUDA_CHECK(cudaMalloc(&impl_->words, kWordBytes + sizeof(Counters)));
+    impl_->counters = reinterpret_cast<Counters*>(impl_->words + kWords);
+    CUDA_CHECK(cudaMemcpyAsync(impl_->words, words.data(), kWordBytes, cudaMemcpyHostToDevice,
+                               impl_->stream));
+    CUDA_CHECK(cudaMemsetAsync(impl_->counters, 0, sizeof(Counters), impl_->stream));
+    CUDA_CHECK(cudaStreamSynchronize(impl_->stream)); // the graphs write the words on their stream
+}
+
+WeightWalk::~WeightWalk() {
+    if (Impl::following == impl_.get()) Impl::following = nullptr;
+    if (impl_->stream != nullptr) {
+        (void)cudaStreamSynchronize(impl_->stream); // a companion reads the weights
+        (void)cudaStreamDestroy(impl_->stream);
+    }
+    if (impl_->turn != nullptr) (void)cudaEventDestroy(impl_->turn);
+    (void)cudaFree(impl_->words);
+}
+
+void WeightWalk::begin(cudaStream_t stream) {
+    impl_->captured = stream;
+    impl_->calls.clear();
+    impl_->bytes    = 0;
+    impl_->ended    = false;
+    Impl::following = impl_.get();
+}
+
+void WeightWalk::close() {
+    Impl::following = nullptr;
+    impl_->end();
+}
+
+std::shared_ptr<const WeightWalk::Plan> WeightWalk::plan(std::uint32_t kernels) {
+    std::shared_ptr<const Plan> plan;
+    std::erase_if(impl_->plans, [](const auto& held) { return held.expired(); });
+    for (const auto& held : impl_->plans) {
+        const auto made = held.lock();
+        if (made->kernels == kernels && made->calls == impl_->calls) plan = made;
+    }
+    if (plan == nullptr && !impl_->calls.empty()) {
+        plan =
+            std::make_shared<const Plan>(impl_->calls, kernels, impl_->stream, impl_->shape.trial);
+        impl_->plans.push_back(plan);
+    }
+    abandon();
+    return plan;
+}
+
+void WeightWalk::abandon() noexcept {
+    if (Impl::following == impl_.get()) Impl::following = nullptr;
+    impl_->captured = nullptr;
+    impl_->calls.clear();
+}
+
+bool WeightWalk::follows(cudaStream_t stream) noexcept {
+    return Impl::following != nullptr && stream == Impl::following->captured;
+}
+
+WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room) {
+    if (!follows(stream)) return {};
+    Impl* const walk = Impl::following;
+    if (!room) walk->end();
+    if (walk->ended) return {};
+    const std::int64_t units = std::int64_t{call.tiles} * call.steps;
+    const int block =
+        call.planes[0].block_bytes + call.planes[1].block_bytes + call.planes[2].block_bytes;
+    const float unit_bytes = static_cast<float>(call.tile_rows) * call.step_blocks * block;
+    const float before     = walk->bytes;
+    walk->bytes += unit_bytes * static_cast<float>(units);
+    if (call.shares > kWalkMostShares || units / call.shares >= kWalkMostUnits ||
+        walk->calls.size() >= kMostCalls) {
+        return {};
+    }
+    walk->calls.push_back({call, before, walk->bytes, unit_bytes * call.shares});
+    return {walk->words, static_cast<std::int32_t>(walk->calls.size()) - 1};
+}
+
+void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
+    if (follows(stream)) { Impl::following->bytes += static_cast<float>(bytes); }
+}
+
+void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
+    const auto graph = static_cast<int>(impl_->replays++);
+    if (!plan.trial.begin(stream)) return;
+    ++impl_->launches;
+    // Not beside what was launched there before the graph, a prompt's chunk: its kernels need whole
+    // SMs too.
+    CUDA_CHECK(cudaEventRecord(impl_->turn, stream));
+    CUDA_CHECK(cudaStreamWaitEvent(impl_->stream, impl_->turn));
+    // A CTA for every SM: those one too many leave at once (take_place).
+    const auto grid = static_cast<unsigned>(std::max(impl_->shape.blocks, impl_->sms));
+    weight_walk_kernel<<<grid, static_cast<unsigned>(32 * impl_->shape.warps), 0, impl_->stream>>>(
+        static_cast<const Followed*>(plan.table), static_cast<int>(plan.calls.size()), impl_->words,
+        graph, impl_->shape.blocks, static_cast<float>(impl_->shape.ahead_bytes), impl_->counters);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void WeightWalk::launched(const Plan& plan, cudaStream_t stream) { plan.trial.end(stream); }
+
+std::vector<WeightWalk::Verdict> WeightWalk::verdicts() const {
+    std::vector<Verdict> out;
+    for (const auto& held : impl_->plans) {
+        const auto plan = held.lock();
+        if (plan == nullptr) continue;
+        if (auto verdict = plan->trial.verdict()) {
+            verdict->calls = plan->calls.size();
+            out.push_back(*verdict);
+        }
+    }
+    return out;
+}
+
+WeightWalk::Totals WeightWalk::totals() const {
+    Counters counters{};
+    CUDA_CHECK(cudaMemcpyAsync(&counters, impl_->counters, sizeof(counters), cudaMemcpyDeviceToHost,
+                               impl_->stream));
+    CUDA_CHECK(cudaStreamSynchronize(impl_->stream));
+    cudaFuncAttributes kernel{};
+    CUDA_CHECK(cudaFuncGetAttributes(&kernel, weight_walk_kernel));
+    return {impl_->launches, counters.pieces, static_cast<int>(counters.places & 0xffffffffU),
+            kernel.numRegs};
+}
+
+} // namespace ninferno

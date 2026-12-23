@@ -47,6 +47,10 @@ private:
     kernel_facts::R8KernelKey* previous_;
 };
 
+// Tells the companion of the graph captured on `stream` (core/weight_walk.h) of a dense call it
+// does not follow: of a kernel that leaves no marks.
+void passes_companion(const Problem& problem, cudaStream_t stream);
+
 // The call's `count` tokens from `first` on: its activation and outputs (BF16) moved there.
 [[nodiscard]] inline GemmArgs token_slice(GemmArgs args, int first, int count) {
     const auto skip = static_cast<std::ptrdiff_t>(first);

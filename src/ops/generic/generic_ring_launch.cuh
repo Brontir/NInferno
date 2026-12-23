@@ -7,8 +7,10 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/kernel_occupancy.h"
 #include "core/pdl.cuh"
 #include "core/per_device.h"
+#include "core/weight_walk.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_gemm_internal.h"
@@ -115,6 +117,44 @@ void launch_ring_quantizer(const GemmArgs& args, const RingLaunch& launch,
 
 namespace {
 
+// The call as a companion of its graph reads the weight ahead of it (core/weight_walk.h).
+template <bool Gated>
+WalkCall walk_call(const ring::CallArgs<Gated>& a, const RingLaunch& l) {
+    const std::int32_t blocks = a.k / kRingStageK;
+    WalkCall call{.blocks      = blocks,
+                  .rows        = a.rows,
+                  .first_row   = a.row_begin,
+                  .up_offset   = a.up_offset,
+                  .gated       = Gated ? 1 : 0,
+                  .tile_rows   = l.tile.rows,
+                  .step_blocks = l.tile.superblocks,
+                  .tiles       = l.grid.tiles,
+                  .steps       = l.grid.steps,
+                  .shares      = l.grid.ctas};
+    const std::uint8_t* const planes[] = {a.codes, a.high, a.scales};
+    for (int p = 0; p < 3; ++p) {
+        const std::int32_t bytes = l.plane_bytes[p];
+        if (bytes != 0) { call.planes[p] = {planes[p], blocks * bytes, bytes}; }
+    }
+    return call;
+}
+
+// Whether the CTAs an SM holds of a launch leave the companion of its graph a CTA's registers and
+// shared memory (kRingCompanionRegisters, kRingCompanionBytes). The 16-bit tiles of 48 and 64
+// columns leave no registers.
+inline bool ring_leaves_companion(const cudaFuncAttributes& kernel, const RingLaunch& l,
+                                  std::size_t shared) {
+    const DeviceClass& board = device_class();
+    const int threads        = l.tile.threads();
+    const int most           = resident_ctas_per_sm(
+        board, {kernel.numRegs, kernel.sharedSizeBytes, threads, shared, true});
+    const int held = std::min(most, (l.grid.ctas + board.sms - 1) / board.sms);
+    return held * threads * ((kernel.numRegs + 7) / 8 * 8) + kRingCompanionRegisters <=
+               board.registers_per_sm &&
+           held * (kernel.sharedSizeBytes + shared + 1024) + kRingCompanionBytes <=
+               board.smem_per_sm;
+}
+
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, bool Gated>
 void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
@@ -136,8 +176,18 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
     // a selector's substitute of the device asks for other ones of the same kernel.
     static ::ninferno::PerDevice<bool> raised;
     ::ninferno::allow_dynamic_smem(raised, kernel, kRingBlockBytes);
-    CUDA_CHECK(pdl::launch_dependent({grid, dim3(l.tile.threads()), shared, stream}, kernel, a, x,
-                                     l.grid));
+    bool room = true;
+    if (WeightWalk::follows(stream)) {
+        cudaFuncAttributes attributes{};
+        CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
+        room = ring_leaves_companion(attributes, l, shared);
+    }
+    const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room);
+    RingGrid work         = l.grid;
+    work.marks            = marks.words;
+    work.call             = marks.call;
+    CUDA_CHECK(
+        pdl::launch_dependent({grid, dim3(l.tile.threads()), shared, stream}, kernel, a, x, work));
 }
 
 // The kernel of the launch's tile, where that is the schedule's of `Columns` columns for a K of K:

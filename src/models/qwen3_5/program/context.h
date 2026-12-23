@@ -54,6 +54,8 @@ struct ExecutionCore {
     const std::vector<SpeculationLoad>* speculation_load;
     // The program's Qwen4 state (null for other models): each TextContext it makes binds it.
     Qwen4RuntimeState* qwen4_state = nullptr;
+    // Who reads the weights ahead of the graphs captured with this core (null: nobody).
+    WeightWalk* weight_walk = nullptr;
 };
 
 // The width a DFlash round of `rows` rows drafts at (detail::dflash_draft_width).

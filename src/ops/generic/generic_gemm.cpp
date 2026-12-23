@@ -8,6 +8,7 @@
 #include "core/decode_graph.h"
 #include "core/device_class.h"
 #include "core/tensor.h"
+#include "core/weight_walk.h"
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
@@ -18,6 +19,7 @@
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_duel_run.h"
+#include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/shortlist.h"
 #include "ops/route_pins.h"
@@ -1199,6 +1201,11 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
     run_resolved(route, ordered, workspace, stream, released, nullptr);
 }
 
+void passes_companion(const Problem& p, cudaStream_t stream) {
+    if (!WeightWalk::follows(stream)) return;
+    WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k));
+}
+
 void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
@@ -1214,6 +1221,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;
     run_resolved(route, call, workspace, stream, released, &executed);
+    if (executed.family != Family::RingMma) passes_companion(problem, stream);
     if (answer.evidence.policy == RoutePolicy::Shortlist)
         ShortlistCoverage::record(problem, layout.tokens, answer, executed);
     if (const char* path = projection_record_path(); path && *path) {
