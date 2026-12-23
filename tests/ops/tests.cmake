@@ -389,6 +389,11 @@ ninferno_add_op_test(ninferno_gdn_replay_fold_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_replay_fold.cpp"
   LIBRARIES ninferno_ops)
 
+# Columns beside a chain in the GDN layers of a verify: a side column's bytes are its text's.
+ninferno_add_op_test(ninferno_gdn_side_columns_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_side_columns.cpp"
+  LIBRARIES ninferno_ops)
+
 include("${CMAKE_CURRENT_LIST_DIR}/linear/tests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/linear_add/tests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/linear_pair/tests.cmake")

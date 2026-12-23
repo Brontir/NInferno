@@ -90,6 +90,18 @@ void gated_delta_net_batch_update(const Tensor& q, const Tensor& k, const Tensor
                                   cudaStream_t stream, bool state_loads_early = true);
 
 /**
+ * Columns beside a row's chain: the side drafts of a speculative verify. Of a row's
+ * valid_columns[b] columns the first chain_columns[b] are one text; every column after them holds
+ * another token for a place of that text. `places`, I32 [T,B], gives each column's place, from any
+ * origin; a side column's parent is the chain's column one place before it. A side column starts
+ * from what its parent leaves behind, and nothing starts from a side column.
+ */
+struct GdnSideColumns {
+    Tensor places;
+    Tensor chain_columns; // I32 [B], each in [1, valid_columns[b]]
+};
+
+/**
  * Op: gated_delta_net_replay_record
  *
  * Evaluates B independent normalized Gated DeltaNet recurrences from absolute state-pool slots
@@ -105,12 +117,16 @@ void gated_delta_net_batch_update(const Tensor& q, const Tensor& k, const Tensor
  * pairwise non-overlapping. Valid outputs must be bit-identical to the normalized recurrent
  * execution from the same FP32 initial state and represented inputs; no independent FP64
  * comparison is needed to establish this record/snapshot equivalence.
+ *
+ * With `sides`, which needs valid_columns, a side column's transition starts from the state after
+ * its parent and its output is the one it would have as the chain's next column, bit for bit; the
+ * chain's outputs are those of a call without the side columns.
  */
 void gated_delta_net_replay_record(const Tensor& q, const Tensor& k, const Tensor& v,
                                    const Tensor& g, const Tensor& beta, float scale,
                                    const Tensor& ssm_states, const Tensor& valid_columns,
                                    const Tensor& initial_state_slots, Tensor& key_record,
                                    Tensor& value_record, Tensor& gate_record, Tensor& out,
-                                   cudaStream_t stream);
+                                   cudaStream_t stream, const GdnSideColumns* sides = nullptr);
 
 } // namespace ninferno::ops
