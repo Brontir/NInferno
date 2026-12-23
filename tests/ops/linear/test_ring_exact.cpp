@@ -18,6 +18,7 @@
 #include "core/device.h"
 #include "core/device_class.h"
 #include "core/tensor.h"
+#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
