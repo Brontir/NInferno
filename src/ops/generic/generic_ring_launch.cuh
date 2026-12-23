@@ -146,6 +146,8 @@ void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, con
     if constexpr (Schedule == kRingSplit ? ring_split_compiled(codec, Columns)
                                          : Columns >= ring_columns(Schedule, 1)) {
         constexpr RingTile tile = ring_schedule_tile(codec, Schedule, Columns);
+        static_assert(ring_shared_bytes(codec, tile) <= kRingBlockBytes,
+                      "the tile's two stages do not fit a block");
         if (!(l.tile == tile)) return;
         if constexpr (ring_direct(tile)) {
             if (x.codes == nullptr) {

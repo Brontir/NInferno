@@ -103,12 +103,22 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
     return kRingBuildArch < 89 && columns > 16 && ring_pair_fits(codec, columns);
 }
 
+// The unit of one superblock with its rows split: 128 of them, or 64 where a block does not hold
+// two stages of 128 of the codec's rows with their activation (Q8_0, 272 bytes a row, from 56
+// columns).
+[[nodiscard]] constexpr RingTile ring_split_tile(const RingCodec& codec, int columns,
+                                                 int planes) noexcept {
+    const RingTile whole{columns, 128, 1, planes};
+    return ring_shared_bytes(codec, whole) <= kRingBlockBytes ? whole
+                                                              : RingTile{columns, 64, 1, planes};
+}
+
 // The tile of a schedule at `columns` columns, a multiple of eight.
 [[nodiscard]] constexpr RingTile ring_schedule_tile(const RingCodec& codec, int schedule,
                                                     int columns) noexcept {
     const bool split = !ring_pair_fits(codec, columns) ||
                        (schedule == kRingSplit && ring_split_compiled(codec, columns));
-    return split ? RingTile{columns, 128, 1, ring_planes_of(schedule)}
+    return split ? ring_split_tile(codec, columns, ring_planes_of(schedule))
                  : ring_pair_tile(columns, ring_planes_of(schedule));
 }
 
