@@ -6,6 +6,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "ops/common/dflash_rope.cuh"
+#include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
@@ -58,9 +59,10 @@ struct QkvParams {
 
 constexpr int kQkvThreads = 256;
 
-// One block per token. Lane l of a warp holds the E = D/32 contiguous features [l*E, (l+1)*E) of
-// one head row, so the RoPE partner of a feature in lane l < 16 sits at the same register index
-// in lane l + 16: the rotation needs one xor-16 shuffle per register and no shared staging.
+// gridDim.y blocks share a token's rows (qkv_blocks_a_token). Lane l of a warp holds the E = D/32
+// contiguous features [l*E, (l+1)*E) of one head row, so the RoPE partner of a feature in lane
+// l < 16 sits at the same register index in lane l + 16: the rotation needs one xor-16 shuffle per
+// register and no shared staging.
 // E contiguous BF16 features per lane: 16-byte vectors when E is a multiple of 8, one 8-byte
 // vector at E = 4 (D = 128).
 template <int E>
@@ -787,11 +789,8 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         }
     }
     p.v_norm       = c.v_norm;
-    // A decode or verify call has a handful of tokens: one block per token would leave the whole
-    // row loop on one SM, so the rows are spread over blocks. A prefill chunk already fills the
-    // card, and extra blocks would only repeat the angle table.
-    const int rows   = q_heads + 2 * kv_heads;
-    const int groups = tokens >= 32 ? 1 : (rows + kQkvThreads / 32 - 1) / (kQkvThreads / 32);
+    const int groups = detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, kQkvThreads / 32,
+                                                  device_class().sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
     const bool dependent = c.join_previous && device_class().features.pdl;
     const auto launch    = [&](void (*kernel)(QkvParams)) {

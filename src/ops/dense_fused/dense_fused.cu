@@ -3,8 +3,10 @@
 #include "ninferno/ops/dense_fused.h"
 
 #include "core/device.h" // CUDA_CHECK
+#include "core/device_class.h"
 #include "core/pdl.cuh"
 #include "ops/common/dflash_rope.cuh"
+#include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
@@ -132,10 +134,10 @@ __device__ __forceinline__ RowRef row_ref(int r, int q_heads, int kv_heads) {
     return {2, r - q_heads - kv_heads};
 }
 
-// One block per token (a small T splits a token's rows over gridDim.y blocks, except under a
-// projection-wide norm, whose statistic needs every row of the token in one block). Lane l of a
-// warp holds the E = D/32 contiguous features [l*E, (l+1)*E) of one row; the rotation reads the
-// partner feature from the warp's staged row, so any rotary width works.
+// gridDim.y blocks share a token's rows (qkv_blocks_a_token; one under a projection-wide norm,
+// whose statistic needs every row of the token in one block). Lane l of a warp holds the E = D/32
+// contiguous features [l*E, (l+1)*E) of one row; the rotation reads the partner feature from the
+// warp's staged row, so any rotary width works.
 template <int D>
 __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParams p) {
     constexpr int E = D / 32;
@@ -607,12 +609,11 @@ void dense_qkv_prepare(const DenseQkvPrepare& a, cudaStream_t stream) {
     p.query_period = a.query_period;
     p.q_heads      = q_heads;
     p.kv_heads     = kv_heads;
-    // A decode or verify call has a handful of tokens: its rows are spread over blocks, unless a
-    // projection-wide norm needs the whole token in one block.
-    const int rows   = q_heads + 2 * kv_heads;
-    const int groups = tokens >= 32 || a.qk_norm == QkNorm::Projection
+    // A projection-wide norm needs the whole token in one block.
+    const int groups = a.qk_norm == QkNorm::Projection
                            ? 1
-                           : (rows + kQkvWarps - 1) / kQkvWarps;
+                           : detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, kQkvWarps,
+                                                        device_class().sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
     const auto launch = [&](auto kernel) {
         if (a.join_previous) {
