@@ -176,6 +176,11 @@ struct Call {
                                              std::string_view route, const Settings& s = {},
                                              bool finite_launch = false);
 
+// The CTAs of a register-MMA route's launch an SM holds at once: what its registers and its shared
+// memory leave room for. nullopt for another family, or where the kernel has no facts row.
+[[nodiscard]] std::optional<double> resident_ctas(const Card& card, const Call& call,
+                                                  std::string_view route);
+
 // One named part of a price (ns, or a count where the name says so: "ctas", "rounds", "waves").
 struct Term {
     std::string name;

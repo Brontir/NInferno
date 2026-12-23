@@ -176,7 +176,7 @@ ra::ExecutionQuery projection(const Json& row) {
     const auto fmt = row.at("format").get<std::string>();
     auto type      = ra::format_of_name(fmt);
     if (!type) type = find_format(fmt);
-    // The route spelling of a format the cost law has no row for (u4zp, fp8b128): the name
+    // The route spelling of a format the cost law has no row for (fp8b128): the name
     // the route tables, the tuner and the fit's scope use.
     if (!type) type = find_route(fmt);
     if (!type) throw std::invalid_argument("unknown format");
@@ -538,11 +538,16 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         out["fit_feature_sha256"] = g::relative_feature_digest();
         out["fit_arch"]           = NINFERNO_BUILD_ARCH;
         auto& menu = out["fit_candidates"] = Json::array();
+        // The ones among them the inputs do not describe: raced for a later fit, and no part of
+        // this one's ranking, so a race without them is whole.
+        auto& bare = out["fit_undescribed"] = Json::array();
         if (a.execution) {
             for (const auto& route :
                  g::relative_fit_candidates_query(d, problem, c.tokens, query.workspace_free,
-                                                  query.lanes, query.prefill, query.parent_rows))
+                                                  query.lanes, query.prefill, query.parent_rows)) {
                 menu.push_back(g::route_name(route));
+                if (!g::relative_inputs(d, problem, c.tokens, route)) bare.push_back(menu.back());
+            }
         }
     }
     if (row.value("shortlist_candidates", false)) {

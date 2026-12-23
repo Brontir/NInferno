@@ -4553,3 +4553,47 @@ the round's kernels as the cause. The remedy is a race the fit lacks and a refit
 The server at 1 and 8 streams records the same 3,572 launches before and after. Milliseconds a round in the order before, after, after, before: 9.370, 9.367, 9.401, 9.377 at one stream and 28.576, 28.321, 28.686, 28.395 at eight.
 
 **What would reverse it.** Nothing reverses handing the policy on. If int8 costs a round accuracy or time, the shape's table or the recorded policy is the place to say so.
+
+## 125. The ranking is fitted to calls timed as a round runs them, and a start duels its first few (#1610, 22-23.12, races on eight boards, recorded rounds of four models, boards held out one at a time)
+
+**Question.** The ranking of DECISIONS 122 was fitted to rows of one kernel's launches: its code and constants stay in the
+caches, while a round runs a kernel once and then thirty others. A board outside the fit lost up to 7.8 % of a round's
+dense time. The NVFP4 checkpoints people download were not ranked at all.
+
+**Decision.**
+- *The races are timed as a round runs a call* ([protocol](route-regret.md#a-launch-as-a-round-runs-it)): behind as many
+  other bytes as the L2 holds, other kernels' code, and the kernel that writes the call's activations. The archives of
+  `rounds/` replace the earlier times of the calls they hold.
+- *The shapes of the published checkpoints are raced*: NVFP4, FP8, AWQ and GPTQ, MXFP4 and Q4_G64 had made-up shapes
+  alone. A call whose checkpoint admits 4-bit activations (`AllowA4`) is ranked as one of 8-bit activations where no
+  4-bit kernel can take it. The evidence walk served all of those.
+- *Two inputs count the pieces of weight the CTAs read at once*: for a bank of the video memory, and by the CTAs an SM
+  holds. The four inputs that named the board (its SMs, bandwidth, clock and L2) are out.
+- *A start times what the ranking leaves close* ([the duel](route-regret.md#the-duel)), on its own board and weights,
+  once: `--start-timing`, on by default, three seconds at most.
+
+**Exam.** The loss of a round's dense time to the best routes, in %: four models at one and eight streams, without the
+calls a rule gives to the ring tile. The mean of seven boards from the RTX 3060 to the 5090 (the worst board):
+
+| Kernels from | Board in the fit | Board held out of it | RTX 2080 Ti, in | RTX 2080 Ti, out |
+|---|---:|---:|---:|---:|
+| the evidence walk | 5.48 (9.41) | 5.48 (9.41) | 5.21 | 5.21 |
+| the fit of DECISIONS 122 | 0.47 (1.01) | 3.38 (7.83) | 0.43 | 4.34 |
+| this fit | 0.31 (0.78) | 2.20 (7.90) | 0.11 | 4.53 |
+| this fit and the duels of a start | 0.20 (0.42) | 1.17 (2.85) | 0.06 | 1.09 |
+
+The published NVFP4 checkpoints of Gemma 4 12B and Qwen3.8-27B, calls of 6 to 16 tokens: the walk lost 14 to 35 % on an
+RTX 4090 and up to 15 % on an RTX 5090, this fit 0.9 and 0.6 % at most. On another set of timings of the two models, rows
+of one kernel's launches that no fit saw, the RTX 4090 loses 1.2 % at most, and the RTX 5090 0.3 % on Gemma and 3.7 % on
+Qwen, all of it in a shape timed there as a store (5120 x 17408), which the model runs as an add.
+Over all formats a held-out board loses 1.9 % of the summed time of its races (the worst 2.3 %), and lost 2.5 % (3.6 %).
+On the three boards of the stored replay, whose times are rows of one kernel, the fit is 0.1 to 0.2 points behind the one
+before it.
+
+**What was tried and left out.**
+- A price that charges the code outside the K loop less past a CTA's first round. It is nearer to 40,928 launches, and a
+  held-out board lost 1.41 % with the duels either way.
+- The fit without the calls the ring tile's rule takes: 2.59 % on a held-out board against 2.47 %.
+
+**What would reverse it.** First starts that take more than three seconds longer, or a served cell that loses 1 % or more
+to `--start-timing off`, twice, in the paired protocol.
