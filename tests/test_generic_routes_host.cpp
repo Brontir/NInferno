@@ -4,6 +4,7 @@
 // committed kernel-facts snapshot is readable. CPU, no toolkit.
 
 #include "core/machine_facts.h"
+#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
@@ -82,6 +83,53 @@ void ring_ctas_by_memory() {
               " boards, the RTX PRO 4000 Blackwell SFF Edition among them");
 }
 
+// The shared memory a ring CTA asks for (ring_block_bytes), of every format and width on every
+// board of the facts table and at every count of CTAs an SM is to have: where it is more than the
+// tile's own, those CTAs leave the weight walk's companion its bytes (kRingCompanionBytes), one CTA
+// an SM too, and one CTA more finds no room, but where a block's most is less than half an SM.
+void ring_ctas_leave_the_companion_room() {
+    int padded = 0, alone = 0;
+    for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
+        const auto card = ninferno::ops::route_analyzer::card_of(row);
+        if (!card) continue;
+        const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
+                                   card->bpc, card->banks};
+        for (const gen::RingCompiledCodec& c : gen::compiled_lists::kRing) {
+            const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
+            const gen::RingWork work{c.group, c.decode};
+            for (const int schedule : {gen::kRingA8, gen::kRingSplit, gen::kRingExact}) {
+                for (int columns = 8; columns <= gen::kRingMaxColumns; columns += 8) {
+                    const gen::RingTile tile =
+                        gen::ring_schedule_tile(codec, schedule, columns, 5120);
+                    const int own     = gen::ring_shared_bytes(codec, tile);
+                    const int running = gen::ring_running_ctas(codec, work, tile, board);
+                    for (int each = 1; each <= running; ++each) {
+                        const int bytes =
+                            gen::ring_block_bytes(codec, work, tile, board, each * board.sms);
+                        if (bytes == own) continue;
+                        ++padded;
+                        alone += each == 1;
+                        const int left = board.shared_per_sm - each * (bytes + 1024);
+                        const int room = gen::ring_room(board.shared_per_sm, bytes);
+                        check(bytes > own && left >= gen::kRingCompanionBytes &&
+                                  (room == each || bytes == gen::kRingBlockBytes),
+                              std::string(row.name) + ", codec " +
+                                  std::to_string(static_cast<int>(c.codec)) + ", schedule " +
+                                  std::to_string(schedule) + ", " + std::to_string(columns) +
+                                  " columns: " + std::to_string(each) + " CTAs of " +
+                                  std::to_string(bytes) + " bytes (the tile's " +
+                                  std::to_string(own) + ") leave " + std::to_string(left) +
+                                  ", room for " + std::to_string(room));
+                    }
+                }
+            }
+        }
+    }
+    check(padded > 1000 && alone > 100 && alone < padded,
+          "ring CTAs padded " + std::to_string(padded) + " times, one an SM " +
+              std::to_string(alone) + " times");
+}
+
 } // namespace
 
 int main() {
@@ -151,6 +199,7 @@ int main() {
     }
 
     ring_ctas_by_memory();
+    ring_ctas_leave_the_companion_room();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

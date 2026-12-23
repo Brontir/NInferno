@@ -521,7 +521,8 @@ struct PlanRungBytes {
     std::vector<WorkspaceRegion> workspace_regions;
     std::uint64_t graphs    = 0; // the CUDA graph allowance
     // The rest of the persistent layout: page tables, replay records, the drafter's features, the
-    // Program's round and sampling buffers, alignment (the approximate estimate: a declared share).
+    // Program's round and sampling buffers, alignment (the approximate estimate: a declared share),
+    // and the workspace's page of signals (PlanWorkspaceAnswer::signals).
     std::uint64_t fixed = 0;
     // One StateImage as the Host tier pins it (not in total(): the pin's page tables are).
     std::uint64_t host_state_image = 0;
@@ -554,11 +555,12 @@ struct PlanRungBytes {
 // BF16 rows a prefill token and three of the widest feed-forward it runs, and FP32 logits of every
 // decode column.
 // `plan`: the sequence plan the rung lays out (plan_rung_bytes'; nullptr on the approximate path).
-// `basis` (when given): PlanRungBytes::workspace_basis.
+// `basis` (when given): PlanRungBytes::workspace_basis. `signals`: PlanWorkspaceAnswer::signals.
 [[nodiscard]] std::uint64_t plan_workspace_estimate(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
     std::uint32_t concurrency, const models::qwen3_5::detail::SequencePlanImpl* plan = nullptr,
-    std::string* basis = nullptr, std::vector<WorkspaceRegion>* regions = nullptr);
+    std::string* basis = nullptr, std::vector<WorkspaceRegion>* regions = nullptr,
+    std::uint64_t* signals = nullptr);
 
 // A family's workspace from its facts (#302): the arena a start would size for the rung's context,
 // chunk and `concurrency` under `options`, or no bytes where the facts do not carry what it needs,
@@ -575,6 +577,9 @@ struct PlanWorkspaceAnswer {
     std::string why;
     std::vector<WorkspaceRegion> regions; // the prefill arena's, where the planner records them
     std::uint64_t added = 0;
+    // What the start allocates beside the arena, whether the query sizes that or not: the arena's
+    // page of signals (core/arena.h ArenaPage::signals, ops::linear_signal_bytes).
+    std::uint64_t signals = 0;
 };
 using PlanWorkspaceQuery = std::function<PlanWorkspaceAnswer(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,

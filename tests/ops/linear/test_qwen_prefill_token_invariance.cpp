@@ -387,6 +387,9 @@ int check_gdn_input(Inputs& inputs, WeightGenerator generator, std::int32_t pare
     const std::int32_t z_rows = parent_rows - qkv_rows;
     DeviceBuffer qkv(static_cast<std::size_t>(qkv_rows) * kWidest * 2);
     DeviceBuffer z(static_cast<std::size_t>(z_rows) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity = ops::gdn_input_proj_workspace_capacity_bytes(
         w.weight.qtype, parent_rows, hidden, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -400,8 +403,6 @@ int check_gdn_input(Inputs& inputs, WeightGenerator generator, std::int32_t pare
               },
               {{&qkv, static_cast<std::size_t>(qkv_rows) * 2},
                {&z, static_cast<std::size_t>(z_rows) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
@@ -414,6 +415,9 @@ int check_attn_input(Inputs& inputs, WeightGenerator generator, std::int32_t par
     DeviceBuffer gate(static_cast<std::size_t>(q_rows) * kWidest * 2);
     DeviceBuffer k(static_cast<std::size_t>(kv_rows) * kWidest * 2);
     DeviceBuffer v(static_cast<std::size_t>(kv_rows) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity = ops::attn_input_proj_workspace_capacity_bytes(
         w.weight.qtype, parent_rows, hidden, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -431,8 +435,6 @@ int check_attn_input(Inputs& inputs, WeightGenerator generator, std::int32_t par
                {&gate, static_cast<std::size_t>(q_rows) * 2},
                {&k, static_cast<std::size_t>(kv_rows) * 2},
                {&v, static_cast<std::size_t>(kv_rows) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
@@ -504,6 +506,9 @@ int check_linear_add(Inputs& inputs, WeightGenerator generator, std::int32_t n, 
     const auto residual_host = random_bf16(static_cast<std::size_t>(n) * kWidest, 42U, 1.0F);
     const DeviceBuffer residual = upload(residual_host);
     DeviceBuffer out(static_cast<std::size_t>(n) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity =
         ops::linear_add_workspace_capacity_bytes(w.weight.qtype, n, k, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -521,8 +526,6 @@ int check_linear_add(Inputs& inputs, WeightGenerator generator, std::int32_t n, 
                   ops::linear_add(tx, w.weight, tr, policy, workspace, stream());
               },
               {{&out, static_cast<std::size_t>(n) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
@@ -531,6 +534,9 @@ int check_linear_swiglu(Inputs& inputs, WeightGenerator generator, std::int32_t 
     if (!generator_runs(generator, policy, name)) return 0;
     PackedDeviceWeight w(generator, n, k, 51U);
     DeviceBuffer out(static_cast<std::size_t>(n / 2) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity =
         ops::linear_swiglu_workspace_capacity_bytes(w.weight.qtype, n, k, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -542,8 +548,6 @@ int check_linear_swiglu(Inputs& inputs, WeightGenerator generator, std::int32_t 
                   ops::linear_swiglu(tx, w.weight, to, policy, workspace, stream());
               },
               {{&out, static_cast<std::size_t>(n / 2) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
