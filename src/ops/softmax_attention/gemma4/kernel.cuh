@@ -1237,13 +1237,14 @@ inline constexpr int kGemma4CombineChains = 8;
 // the 192 CTAs of a D = 256 layer at six tokens ran in two waves on the RTX 5090's 170 SMs, in
 // three on the RTX 5070 Ti's 70, and twice as long beside another kernel.
 //
-// At 96 to 104 registers an SM holds four or five CTAs of four warps, and four beside a kernel that
+// At 88 to 104 registers an SM holds four or five CTAs of four warps, and four beside a kernel that
 // has a warp of up to 96 registers in each quarter of the SM. Fewer registers would shut the grid
 // out there. An SM that runs another kernel takes a CTA only if the shared memory of as many CTAs
 // as the registers allow on an SM, each with the 1 KB the device keeps of it, fits the SM's present
 // split between shared memory and L1: 32 KB beside a kernel that uses none. Five CTAs of these fit,
 // six (warps of nine splits in 80 registers) do not: 192 CTAs beside such a kernel on 5/8 of an RTX
-// 5070 Ti's SMs took 3.80 us, all of them on the other 27 SMs, against 2.52; alone both 2.50.
+// 5070 Ti's SMs took 3.80 us, all of them on the other 27 SMs, against 2.52; alone both 2.50. On
+// GPUs before RTX 50 a kernel that does not fit waits until the other one has left the device.
 //
 // The last form covers the counts the decode plan makes on RTX 50 and RTX PRO 6000 cards (at most
 // one D = 512 CTA per SM, so at most the SM count); more splits take extra round trips.
@@ -1256,7 +1257,7 @@ struct Gemma4CombineForm {
 };
 
 inline constexpr Gemma4CombineForm kGemma4CombineForms[] = {
-    {4, 12, 104}, {4, 16, 104}, {8, 16, 104}, {8, 24, 128}};
+    {4, 12, 88}, {4, 16, 104}, {8, 16, 104}, {8, 24, 128}};
 inline constexpr int kGemma4CombineFormCount = 4;
 inline constexpr int kGemma4CombineMostSplits =
     kGemma4CombineForms[kGemma4CombineFormCount - 1].splits();
