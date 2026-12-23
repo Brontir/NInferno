@@ -4533,3 +4533,23 @@ scores its verify arm on the decode kernels now, and its two cells are rewritten
 
 **What would reverse it.** A served cell that loses 1 % or more against `--route-policy evidence` in the paired protocol, twice, with
 the round's kernels as the cause. The remedy is a race the fit lacks and a refit, not a table row.
+
+## 123. A projection runs under the precision its artifact records, in every form of its op (23.12, launch records, KLD and an A/B on an RTX 3090)
+
+**Question.** An artifact records, for every input of a matrix, the activation precision its projection may use. The Q8 GDN input projection has four forms: alone, with the convolution's snapshot, with its record, and either of them for several sequences at once. The forms that project apart from the convolution called the projection by an overload that names no policy. That overload meant 16-bit activations. What the artifact allowed was dropped there, and nothing failed.
+
+**Rule.** Every op between the model and the kernels hands the recorded policy on. No overload of a projection has a precision of its own, and a workspace query reserves what the routes of the policy take. `tools/audit/projection_policy_lint.py` reads every projection call in `src/` and fails on one that leaves its weight's policy out or names a constant. A call that has to compute in one precision stands in its list with the reason (29 calls).
+
+**What changes in a served round.** Nothing today. From two tokens on, the Q8 shape table answers a decode or verify round, and its kernels compute 16-bit activations under either policy. Int8 belongs to a prefill, and a prefill reaches the projection through the form that always had the policy. The dropped policy was waiting for the first round or table that would read it.
+
+**Measured.** RTX 3090, Qwen4-35B-A3B UD-Q4_K_M, whose GDN input projection is Q8_0 of 12288 x 2048. KLD against exact activations in nats a token, top-1 agreement in brackets, over the 32,004 positions of the accuracy gate's slice:
+
+| | Before | After | Launches that differ |
+|---|---:|---:|---:|
+| Prefill, INT8 KV and f16 state (the gate's) | 0.016224 (94.816 %) | 0.016224 (94.816 %) | 0 of 44 |
+| Prefill, INT8 KV and f32 state | 0.016396 (95.022 %) | 0.016396 (95.022 %) | 0 of 44 |
+| 8 tokens a call | 0.011279 (95.722 %) | 0.011279 (95.722 %) | 0 of 134 |
+
+The server at 1 and 8 streams records the same 3,572 launches before and after. Milliseconds a round in the order before, after, after, before: 9.370, 9.367, 9.401, 9.377 at one stream and 28.576, 28.321, 28.686, 28.395 at eight.
+
+**What would reverse it.** Nothing reverses handing the policy on. If int8 costs a round accuracy or time, the shape's table or the recorded policy is the place to say so.

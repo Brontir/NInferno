@@ -34,12 +34,13 @@ int verify_output_range(std::string_view label, const GuardedBf16Tensor& output,
                         std::int32_t full_rows, std::int32_t output_row_offset,
                         std::int32_t output_rows, const quantized_weight::PackedWeight& weight,
                         std::int32_t weight_row_offset, const std::vector<float>& activation,
-                        std::int32_t hidden, std::int32_t tokens) {
+                        std::int32_t hidden, std::int32_t tokens,
+                        const ReductionCriterion& criterion = kGdnInputProjA16Tolerance) {
     const std::vector<double> actual =
         gather_rows(output.values(), full_rows, output_row_offset, output_rows, tokens);
     const std::vector<double> expected =
         projection_oracle(weight, weight_row_offset, output_rows, activation, hidden, tokens);
-    return compare(label, actual, expected, kGdnInputProjA16Tolerance);
+    return compare(label, actual, expected, criterion);
 }
 
 int run_q4_q5_case(DevicePackedWeight& query_key, DevicePackedWeight& value_z_weight,
@@ -199,7 +200,9 @@ int run_q4_q5() {
     return failures;
 }
 
-int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens) {
+// AllowA8 runs inside a prefill, where the generic path's int8 tiers take a call from 17 tokens.
+int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPolicy policy) {
+    const ops::ScopedPrefillRoutes profile(policy == ops::LinearPolicy::AllowA8);
     constexpr std::int32_t kHidden      = 2048;
     constexpr std::int32_t kQkvRows     = 8192;
     constexpr std::int32_t kZRows       = 4096;
@@ -211,18 +214,25 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens) {
     Tensor x(device_activation.p, DType::BF16, {kHidden, tokens});
     Tensor qkv_output = qkv.tensor();
     Tensor z_output   = z.tensor();
-    ops::gdn_input_proj(x, parent.view(), qkv_output, z_output, nullptr);
+    WorkspaceArena workspace(
+        std::max<std::size_t>(ops::gdn_input_proj_workspace_capacity_bytes(
+                                  QType::Q8_G32_FP16, 12288, kHidden, policy, tokens, tokens),
+                              256));
+    ops::gdn_input_proj(x, parent.view(), qkv_output, z_output, policy, workspace, nullptr);
     cuda_synchronize();
 
-    const std::string suffix = " Q8 A16 T=" + std::to_string(tokens);
+    const bool a8                       = policy == ops::LinearPolicy::AllowA8 && tokens >= 17;
+    const ReductionCriterion& criterion = a8 ? kGdnInputProjA8Tolerance : kGdnInputProjA16Tolerance;
+    const std::string suffix =
+        std::string(a8 ? " Q8 A8 T=" : " Q8 A16 T=") + std::to_string(tokens);
     int failures             = qkv.verify_guards("gdn qkv" + suffix);
     failures += z.verify_guards("gdn z" + suffix);
     failures += qkv.verify_fully_written("gdn qkv" + suffix);
     failures += z.verify_fully_written("gdn z" + suffix);
     failures += verify_output_range("gdn qkv" + suffix, qkv, kQkvRows, 0, kQkvRows, parent.host, 0,
-                                    activation, kHidden, tokens);
+                                    activation, kHidden, tokens, criterion);
     failures += verify_output_range("gdn z" + suffix, z, kZRows, 0, kZRows, parent.host, kQkvRows,
-                                    activation, kHidden, tokens);
+                                    activation, kHidden, tokens, criterion);
     failures += verify_preserved("gdn x" + suffix, device_activation, activation_bits);
     failures += parent.verify_preserved("gdn parent weight" + suffix);
     return failures;
@@ -233,7 +243,12 @@ int run_q8() {
     DevicePackedWeight parent(
         quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 503U));
     int failures = 0;
-    for (const std::int32_t tokens : {1, 2, 97}) { failures += run_q8_case(parent, tokens); }
+    for (const std::int32_t tokens : {1, 2, 97}) {
+        failures += run_q8_case(parent, tokens, ops::LinearPolicy::A16Only);
+    }
+    for (const std::int32_t tokens : {16, 17, 97}) {
+        failures += run_q8_case(parent, tokens, ops::LinearPolicy::AllowA8);
+    }
     return failures;
 }
 
@@ -356,7 +371,7 @@ int run_nvfp4() {
 }
 
 int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPolicy policy,
-                 bool convenience = false, bool replay = false) {
+                 bool replay = false) {
     constexpr std::int32_t kHidden  = 5120;
     constexpr std::int32_t kQkvRows = 10240;
     constexpr std::int32_t kZRows   = 6144;
@@ -376,11 +391,8 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPol
     WorkspaceArena workspace(DeviceSpan{scratch.data(), std::max<std::size_t>(capacity, 256)});
     DeviceContext context;
     const auto launch = [&] {
-        if (convenience)
-            ops::gdn_input_proj(x, parent.view(), qkv_output, z_output, context.stream);
-        else
-            ops::gdn_input_proj(x, parent.view(), qkv_output, z_output, policy, workspace,
-                                context.stream);
+        ops::gdn_input_proj(x, parent.view(), qkv_output, z_output, policy, workspace,
+                            context.stream);
     };
     DecodeGraphDefinition definition;
     DecodeGraphExecutable graph;
@@ -478,7 +490,7 @@ int run_fp8() {
         ++failures;
     }
 
-    failures += run_fp8_case(parent, 1, ops::LinearPolicy::A16Only, true);
+    failures += run_fp8_case(parent, 1, ops::LinearPolicy::A16Only);
     failures += run_fp8_case(parent, 2, ops::LinearPolicy::A16Only);
     for (const std::int32_t tokens :
          {1,   2,   4,   8,   16,  17,  18,  32,  33,  48,  64,  65,  127,  128, 129,
@@ -487,7 +499,7 @@ int run_fp8() {
             parent, tokens, tokens == 17 ? ops::LinearPolicy::AllowA4 : ops::LinearPolicy::AllowA8);
     }
     for (int tokens : {4, 17, 128, 385, 512, 1025})
-        failures += run_fp8_case(parent, tokens, ops::LinearPolicy::AllowA8, false, true);
+        failures += run_fp8_case(parent, tokens, ops::LinearPolicy::AllowA8, true);
     return failures;
 }
 

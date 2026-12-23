@@ -69,9 +69,11 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
  *   [2048,2048,6144,6144].
  *
  * The first three ranges are written contiguously to qkv and the final range is written to z.
- * Q8 uses A16 under every policy. NVFP4 uses A16 under A16Only. Under AllowA8 (A8 without A4)
- * a call of 17 tokens or more inside a prefill (ops::prefill_routes_active) computes both parts on
- * the generic path's int8 W4A8 (activations quantized per 32 values); every other AllowA8 call
+ * Q8 uses A16 under A16Only. Under AllowA8 a call of one token may take the generic path's R8 and
+ * one of 17 tokens or more inside a prefill (ops::prefill_routes_active) its int8 tiers; every
+ * other call keeps the shape's A16 kernels. NVFP4 uses A16 under A16Only. Under AllowA8 (A8 without
+ * A4) a call of 17 tokens or more inside a prefill (ops::prefill_routes_active) computes both parts
+ * on the generic path's int8 W4A8 (activations quantized per 32 values); every other AllowA8 call
  * (decode, speculative verify of any width) keeps the A16 routes. AllowA4 permits private
  * activation quantization at every positive T. FP8 accepts all policies; AllowA8/AllowA4
  * selects A16 through T=7 and private activation quantization followed by A8 Tensor Core
@@ -81,9 +83,9 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
  * selected criterion. x, both persistent weight planes, qkv, z, and the live workspace must be
  * mutually non-overlapping.
  *
- * The policy-bearing form uses caller-owned call-scoped transient storage sized by
- * gdn_input_proj_workspace_capacity_bytes(). A16 requires zero bytes. The convenience overload
- * selects A16Only and requires no transient workspace.
+ * `policy` is what the artifact records for the weight's input (WeightUsePolicy): no overload
+ * leaves it out. The caller owns the call-scoped transient storage, sized by
+ * gdn_input_proj_workspace_capacity_bytes(); A16 requires zero bytes.
  */
 [[nodiscard]] std::size_t
 gdn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::int32_t parent_rows,
@@ -94,15 +96,9 @@ void gdn_input_proj(const Tensor& x, const Weight& query_key_value_z_weight, Ten
                     LinearPolicy policy, WorkspaceArena& workspace, cudaStream_t stream);
 
 /**
- * Applies the A16-only single-parent GDN projection without transient workspace.
- */
-void gdn_input_proj(const Tensor& x, const Weight& query_key_value_z_weight, Tensor& qkv, Tensor& z,
-                    cudaStream_t stream);
-
-/**
- * Returns the transient capacity required by the registered two-parent Q4/Q5 or single-parent Q8
- * snapshot profile. `batch_size` is exact and the query covers every W in the inclusive width
- * interval. B=1 preserves the format-specific fused/composed resolver. B=2..8 uses aggregate
+ * Returns the transient capacity required by the registered two-parent Q4/Q5 snapshot profile.
+ * `batch_size` is exact and the query covers every W in the inclusive width interval. B=1
+ * preserves the format-specific fused/composed resolver. B=2..8 uses aggregate
  * projection plus one BF16 [C,B*W] projected plane. The query throws for an unregistered row
  * profile or unsupported B/W domain.
  */
@@ -111,10 +107,11 @@ void gdn_input_proj(const Tensor& x, const Weight& query_key_value_z_weight, Ten
     std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width);
 
 /**
- * Returns the transient capacity for a registered [16384,5120] NVFP4 or row-scaled FP8 snapshot
- * profile. `batch_size` is exact and the query covers every W in the inclusive width interval.
- * B=1 preserves the format-specific fused/materialized resolver; B=2..8 covers its aggregate
- * projection mechanism plus any projected BF16 plane selected by the complete-Op plan.
+ * Returns the transient capacity for a registered single-parent snapshot profile: Q8 [12288,2048],
+ * NVFP4 or row-scaled FP8 [16384,5120]. `batch_size` is exact and the query covers every W in the
+ * inclusive width interval. B=1 preserves the format-specific fused/materialized resolver; B=2..8
+ * covers its aggregate projection mechanism plus any projected BF16 plane selected by the
+ * complete-Op plan.
  */
 [[nodiscard]] std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
     QType parent_qtype, std::int32_t parent_rows, std::int32_t input_rows, LinearPolicy policy,
@@ -165,13 +162,15 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& qk_weight,
 /**
  * Single-parent form of gdn_input_proj_conv_snapshot. Registered parents are Q8_G32_FP16 RowSplit
  * [12288,2048], NVFP4 BlockScaleK16M128x4 [16384,5120], and FP8_E4M3FN_ROW_BF16 RowScale
- * [16384,5120], all in q/k/value/z row order. All policies permit Q8 A16. NVFP4 uses A16
- * under A16Only, and under AllowA8 except a prefill call of 17 tokens or more, whose projection
- * runs on the generic int8 W4A8 (gdn_input_proj); AllowA4 may use A4. FP8 may use A8 under
- * AllowA8/AllowA4. B=1 accepts every positive W for FP8; the batched domain is B=2..8 and W=1..16.
- * Tensor operands, the complete FP8 parent, and live workspace must be mutually non-overlapping,
- * except that the read-only initial_state_slots and snapshot_base_slots selectors may alias each
- * other; same-row state-slot overlap remains governed by the snapshot state contract.
+ * [16384,5120], all in q/k/value/z row order. Q8 projects as gdn_input_proj does under the same
+ * policy where the projection runs apart from the convolution (B=2..8, and B=1 from W=17), and in
+ * A16 inside the fused kernels of the other widths. NVFP4 uses A16 under A16Only, and under AllowA8
+ * except a prefill call of 17 tokens or more, whose projection runs on the generic int8 W4A8
+ * (gdn_input_proj); AllowA4 may use A4. FP8 may use A8 under AllowA8/AllowA4. B=1 accepts every
+ * positive W for FP8; the batched domain is B=2..8 and W=1..16. Tensor operands, the complete FP8
+ * parent, and live workspace must be mutually non-overlapping, except that the read-only
+ * initial_state_slots and snapshot_base_slots selectors may alias each other; same-row state-slot
+ * overlap remains governed by the snapshot state contract.
  */
 void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value_z_weight,
                                   const Tensor& conv_weight, Tensor& conv_states,
@@ -181,33 +180,21 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value
                                   cudaStream_t stream);
 
 /**
- * Applies the A16-only single-parent form. FP8 accepts every positive W for dense B=1; the batched
- * domain is B=2..8 and W=1..16.
- */
-void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value_z_weight,
-                                  const Tensor& conv_weight, Tensor& conv_states,
-                                  const Tensor& valid_columns, const Tensor& initial_state_slots,
-                                  const Tensor& snapshot_base_slots, Tensor& query, Tensor& key,
-                                  Tensor& value, Tensor& z, WorkspaceArena& ws,
-                                  cudaStream_t stream);
-
-/**
- * Returns the transient capacity for the registered Q4/Q5 or Q8 record-producing profile.
- * `batch_size` is exact, and the inclusive T interval must lie within ReplaySSM's B=1..8,
- * T=2..16 execution domain. These profiles require no transient storage because materialized
- * projection writes directly to caller-owned conv_record.
+ * Returns the transient capacity for the registered Q4/Q5 record-producing profile. `batch_size`
+ * is exact, and the inclusive T interval must lie within ReplaySSM's B=1..8, T=2..16 execution
+ * domain. The profile requires no transient storage because materialized projection writes
+ * directly to caller-owned conv_record.
  */
 [[nodiscard]] std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
     std::int32_t query_rows, std::int32_t key_rows, std::int32_t value_rows,
     std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width);
 
 /**
- * Returns the transient capacity for a registered [16384,5120] NVFP4 or row-scaled FP8
- * record-producing profile. Fused and materialized A16 routes require no storage. AllowA4/AllowA8
- * returns only the activation-quantization workspace selected by this complete-Op route (NVFP4
- * AllowA8: the int8 W4A8 planes of a call of 17 tokens or more, reserved whether or not the call
- * runs inside a prefill);
- * conv_record is caller-owned.
+ * Returns the transient capacity for a registered single-parent record-producing profile: Q8
+ * [12288,2048], NVFP4 or row-scaled FP8 [16384,5120]. Fused and materialized A16 routes require no
+ * storage. AllowA4/AllowA8 returns only the activation-quantization workspace selected by this
+ * complete-Op route (NVFP4 AllowA8: the int8 W4A8 planes of a call of 17 tokens or more, reserved
+ * whether or not the call runs inside a prefill); conv_record is caller-owned.
  */
 [[nodiscard]] std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
     QType parent_qtype, std::int32_t parent_rows, std::int32_t input_rows, LinearPolicy policy,
@@ -241,8 +228,9 @@ void gdn_input_proj_conv_record(const Tensor& x, const Weight& qk_weight,
 
 /**
  * Single-parent record-producing form. Registered parents are Q8_G32_FP16 [12288,2048], NVFP4
- * [16384,5120], and FP8_E4M3FN_ROW_BF16 [16384,5120]. All policies permit Q8 A16; NVFP4
- * uses A16 under A16Only, and under AllowA8 except a prefill call of 17 tokens or more (the
+ * [16384,5120], and FP8_E4M3FN_ROW_BF16 [16384,5120]. Q8 projects as gdn_input_proj does under
+ * the same policy at B=2..8, and in A16 inside the fused kernel at B=1; NVFP4 uses A16 under
+ * A16Only, and under AllowA8 except a prefill call of 17 tokens or more (the
  * generic int8 W4A8, as gdn_input_proj), and may use A4 under AllowA4. FP8 may use A8 under
  * AllowA8/AllowA4. Record and snapshot share arithmetic route selection. Every tensor operand, the
  * complete FP8 parent, and live workspace must be mutually non-overlapping.
@@ -253,12 +241,5 @@ void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z
                                 Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
                                 Tensor& z, LinearPolicy policy, WorkspaceArena& workspace,
                                 cudaStream_t stream);
-
-/** Applies the A16-only single-parent record-producing form. */
-void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z_weight,
-                                const Tensor& conv_weight, const Tensor& conv_states,
-                                const Tensor& valid_columns, const Tensor& initial_state_slots,
-                                Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                                Tensor& z, WorkspaceArena& workspace, cudaStream_t stream);
 
 } // namespace ninferno::ops
