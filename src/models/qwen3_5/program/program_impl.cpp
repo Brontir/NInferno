@@ -855,8 +855,12 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
             if (!window_runs_batch(window.batches, batch)) { continue; }
             first = first == 0 ? batch : first;
             last  = batch;
+            if (window.sides != 0) {
+                out.side_drafts.push_back(
+                    {.draft_tokens = window_chain(window), .rows = batch, .columns = window.sides});
+            }
         }
-        out.speculative_graph_windows.push_back({.draft_tokens    = window.drafts,
+        out.speculative_graph_windows.push_back({.draft_tokens    = window_chain(window),
                                                  .first_batch     = first,
                                                  .last_batch      = last,
                                                  .allowance_bytes = window.graph_bytes});

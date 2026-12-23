@@ -610,6 +610,28 @@ EngineOptions normalized_for_plan(EngineOptions options, const PlanModelFacts& m
     return options;
 }
 
+// The side drafts a start with `options` gives the rows of its launches, by depth and rows.
+std::vector<SideDrafts> planned_side_drafts(const PlanModelFacts& model,
+                                            const EngineOptions& options) {
+    namespace detail = models::qwen3_5::detail;
+    const SpeculativeOptions speculative =
+        detail::resolve_windows(options, detail::family_copy_rounds(model.state.family),
+                                detail::family_side_drafts(model.state.family));
+    const auto shapes  = detail::launch_window_shapes(speculative, options.max_concurrency);
+    const auto batches = detail::launch_window_batches(
+        shapes, speculative.load, options.max_concurrency, options.max_concurrency);
+    std::vector<SideDrafts> out;
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+        for (std::uint32_t rows = 1; rows <= options.max_concurrency; ++rows) {
+            if (shapes[i].sides == 0 || !detail::window_runs_batch(batches[i], rows)) { continue; }
+            out.push_back({.draft_tokens = detail::window_chain(shapes[i]),
+                           .rows         = rows,
+                           .columns      = shapes[i].sides});
+        }
+    }
+    return out;
+}
+
 // The class dry_run_plan sizes `device`'s rungs under (#829): a board known by its facts alone, its
 // plan_device_class; a CUDA device other than this thread's current one, its own
 // (plan_device_of_cuda reads a busy card without making it current, and the queries read the
@@ -672,6 +694,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     options       = normalized_for_plan(std::move(options), model, device.compute_capability);
     out.kv_cache  = options.kv_cache;
     out.recurrent = options.recurrent_state;
+    out.side_drafts = planned_side_drafts(model, options);
 
     // The bytes' basis: the family planner's byte functions when the facts name the state whole
     // (and, for a DFlash plan, its drafter's).

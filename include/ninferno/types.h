@@ -1846,6 +1846,10 @@ struct MemorySummary {
         std::size_t allowance_bytes   = 0;
     };
     std::vector<SpeculativeGraphWindow> speculative_graph_windows;
+    // The side drafts a launch of those windows gives each of its rows
+    // (SpeculativeOptions::side_drafts), by draft depth and rows. None where the model's round
+    // verifies no columns beside its chain.
+    std::vector<SideDrafts> side_drafts;
     std::size_t kv_payload_bytes                  = 0;
     // Cached Device StateImages of the context cache beyond the active ones; automatic when the
     // count was not configured (then chosen from [1, default] by the free memory).

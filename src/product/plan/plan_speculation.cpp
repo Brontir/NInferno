@@ -523,6 +523,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     const spec::Profile& profile = subject->resolved->profile;
                     r.round_cost                 = spec::profile_round_costs(profile);
                     r.joint_scale                = profile.joint_scale;
+                    r.side_price                 = profile.side_price;
                     // The gain facts_load takes for each label: the overall choice's own at its
                     // depth (Choice::speedup), measured_gain over every section below it.
                     for (const auto& [label, by_streams] : profile.joint_scale) {
@@ -749,6 +750,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
             }
         }
         r.depth_at_concurrency = depth_at(r.engine, concurrency);
+        r.side_drafts          = out.plan.side_drafts;
     }
     return out;
 }
@@ -773,13 +775,19 @@ Json to_json(const SpeculationReport& r) {
                              {"served", s.served},
                              {"note", s.note}});
     }
-    // By configuration label, R_1 / R_C keyed by the stream count (a JSON object's keys are text).
-    Json joint_scale = Json::object();
-    for (const auto& [label, by_streams] : r.joint_scale) {
-        Json streams = Json::object();
-        for (const auto& [count, scale] : by_streams) { streams[std::to_string(count)] = scale; }
-        joint_scale[label] = std::move(streams);
-    }
+    // By configuration label and stream count (a JSON object's keys are text): R_1 / R_C, and what
+    // side drafts do to the round.
+    const auto by_label = [](const auto& prices) {
+        Json out = Json::object();
+        for (const auto& [label, by_streams] : prices) {
+            Json streams = Json::object();
+            for (const auto& [count, price] : by_streams) {
+                streams[std::to_string(count)] = price;
+            }
+            out[label] = std::move(streams);
+        }
+        return out;
+    };
     const bool drafts = r.engine.backend != SpeculativeBackend::None;
     return {{"ask", r.ask},
             {"served", r.label},
@@ -795,12 +803,14 @@ Json to_json(const SpeculationReport& r) {
             {"load_label", spec::load_label(r.load)},
             {"load_basis", r.load_basis.empty() ? std::string("none") : r.load_basis},
             {"depth_at_concurrency", r.depth_at_concurrency},
+            {"side_drafts", side_drafts_label(r.side_drafts)},
+            {"side_price", by_label(r.side_price)},
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
             {"round_cost", r.round_cost},
             // Only where the bounds come from this price (load_basis "facts"); else a scale priced
             // on the lab board's rates would sit beside a table it did not produce.
-            {"joint_scale", r.load_basis == "facts" ? joint_scale : Json::object()},
+            {"joint_scale", r.load_basis == "facts" ? by_label(r.joint_scale) : Json::object()},
             {"gains", r.load_basis == "facts" ? Json(r.gains) : Json::object()},
             {"load_rule", r.load_basis == "facts" ? Json(r.load_rule) : Json(nullptr)},
             {"section_gains", r.load_basis == "facts" ? Json(r.section_gains) : Json::object()},

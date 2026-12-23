@@ -85,16 +85,11 @@ inline void validate_draft_width(const SpeculativeOptions& options, bool from_pr
     return count;
 }
 
-// SpeculativeOptions' side drafts as text: "off", "N a row", or the products' choice as
-// "depth x rows: columns" ("5x1:10,5x2:2"), "none" where it is none.
-[[nodiscard]] inline std::string side_drafts_label(const SpeculativeOptions& options) {
-    if (options.side_draft_tokens == 0) { return "off"; }
-    if (options.side_draft_tokens != SpeculativeOptions::kSideDraftsAuto) {
-        return std::to_string(options.side_draft_tokens) + " a row";
-    }
+// The side drafts a server's launches run (MemorySummary::side_drafts) as "depth x rows: columns"
+// ("5x1:10,5x2:4"), "none" without any.
+[[nodiscard]] inline std::string side_drafts_label(const std::vector<SideDrafts>& side_drafts) {
     std::string out;
-    for (const SideDrafts& entry : options.side_drafts) {
-        if (entry.columns == 0) { continue; }
+    for (const SideDrafts& entry : side_drafts) {
         if (!out.empty()) { out += ','; }
         out += std::to_string(entry.draft_tokens) + 'x' + std::to_string(entry.rows) + ':' +
                std::to_string(entry.columns);

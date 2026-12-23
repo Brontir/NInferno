@@ -738,6 +738,8 @@ struct DryRunPlan {
     std::uint32_t expert_bank_layers        = 0; // the routed layers counted (MTP's included)
     std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks
     std::uint64_t expert_fetch_bounce_bytes = 0;
+    // The side drafts the served start's launches would run (MemorySummary::side_drafts).
+    std::vector<SideDrafts> side_drafts;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";

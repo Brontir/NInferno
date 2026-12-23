@@ -322,6 +322,8 @@ int plan_reaches_its_section() {
         {"kv_cache", [](MemorySummary& m) { m.kv_cache = ninferno::KvCacheStorage::Nvfp4Group16; }},
         {"speculative_windows",
          [](MemorySummary& m) { m.speculative_graph_windows = {{.draft_tokens = 3}}; }},
+        {"side_drafts",
+         [](MemorySummary& m) { m.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}}; }},
         // The plan ladder's rung and its sizes are the plan: the free memory picks a declared
         // rung, and the fingerprint records which (docs/maintainer/deterministic-decisions.md).
         {"rung", [](MemorySummary& m) { m.plan.rung = 3; }},

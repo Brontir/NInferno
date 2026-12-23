@@ -642,6 +642,16 @@ int main() {
             parse({"ninferno-serve", "model.ninferno", "--spec", "auto", "--draft-width", "block"})
                     .speculative.draft_width == ninferno::DFlashDraftWidth::Block,
         "--draft-width was not parsed (default: the engine's choice)");
+    const auto side_drafts = [](const std::string& value) {
+        return parse({"ninferno-serve", "model.ninferno", "--side-drafts", value})
+            .speculative.side_draft_tokens;
+    };
+    using ninferno::SpeculativeOptions;
+    failures +=
+        check(profiled.speculative.side_draft_tokens == SpeculativeOptions::kSideDraftsAuto &&
+                  side_drafts("auto") == SpeculativeOptions::kSideDraftsAuto &&
+                  side_drafts("off") == 0 && side_drafts("0") == 0 && side_drafts("14") == 14,
+              "--side-drafts was not parsed (default: by the round's price)");
     for (const std::vector<std::string>& bad :
          {std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "auto",
                                    "--draft-tokens", "3"},
@@ -661,6 +671,9 @@ int main() {
                                    "sometimes"},
           std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "auto",
                                    "--drafter", "d.ninferno"},
+          std::vector<std::string>{"ninferno-serve", "model.ninferno", "--side-drafts", "15"},
+          std::vector<std::string>{"ninferno-serve", "model.ninferno", "--side-drafts", "2x"},
+          std::vector<std::string>{"ninferno-serve", "model.ninferno", "--side-drafts", "-1"},
           std::vector<std::string>{"ninferno-serve", "model.ninferno", "--ngram-min-match", "0"}}) {
         bool rejected = false;
         try {

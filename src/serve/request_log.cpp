@@ -553,7 +553,7 @@ std::string format_server_start_json(
              {"speculative_draft_window", engine_options.speculative.draft_tokens},
              {"speculative_request_depths", engine_options.speculative.request_draft_tokens},
              {"speculative_load", product::speculation_load_label(engine_options.speculative.load)},
-             {"speculative_side_drafts", product::side_drafts_label(engine_options.speculative)},
+             {"speculative_side_drafts", product::side_drafts_label(memory.side_drafts)},
              {"proposal_head", proposal_head_name(engine_options.speculative.proposal_head)},
              {"context_cost", Json{{"transfer_source", ninferno::context_cost_preset_source_name(
                                                            context_cost.transfer_source)},
