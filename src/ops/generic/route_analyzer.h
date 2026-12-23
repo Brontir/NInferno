@@ -91,6 +91,7 @@ struct Card {
     std::string arch; // the kernel-facts snapshot ("86", "120a")
     double sms = 0, clk = 0, bus = 0,
            bpc  = 0; // SMs, SM clocks a ns, DRAM bytes a ns, bytes an SM clock
+    int banks   = 0; // the banks of its DRAM (generic_ring_shape.h ring_dram_banks; 0: not known)
     int regs_sm = 0, thr_sm = 0, blk_sm = 0;
     double l1 = 0, smem_sm = 0, smem_res = 0; // bytes
     // isa / rate / launch facts

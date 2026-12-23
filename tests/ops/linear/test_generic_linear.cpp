@@ -1611,9 +1611,10 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             board.facts = {};
         }
         board.sms = of.sms;
-        const int ctas =
-            std::min(units, of.sms * generic::ring_running_ctas(planned.codec, planned.tile,
-                                                                generic::ring_board(board)));
+        const generic::RingWork work   = generic::ring_work(generic::codec_of(weight));
+        const generic::RingBoard taken = generic::ring_board(board);
+        const int running = generic::ring_running_ctas(planned.codec, work, planned.tile, taken);
+        const int ctas    = std::min(units, of.sms * running);
         if (!of.slice && ctas != std::min(units, of.sms)) {
             std::cerr << f.name << " " << generic::route_name(ring) << ": " << ctas << " CTAs on "
                       << of.sms << " SMs of one each\n";
@@ -1633,8 +1634,6 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         // the kernel as it is built: its registers and threads and the block's bytes, counted as
         // the driver counts them (kernel_occupancy.h).
         if (of.slice && launched) {
-            const int running =
-                generic::ring_running_ctas(planned.codec, planned.tile, generic::ring_board(board));
             const int held =
                 resident_ctas_per_sm(board, {.registers             = launched->registers,
                                              .static_shared_bytes   = launched->static_smem,
@@ -1645,6 +1644,18 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
                 std::cerr << label << ": an SM holds " << held << " CTAs of " << launched->registers
                           << " registers and " << launched->dynamic_smem << " bytes, the law runs "
                           << running << "\n";
+                ++failures;
+            }
+            // Twelve warps and more on a board that runs fewer CTAs than its SMs hold leave the
+            // registers of a kernel beside the tile (kRingCompanionRegisters): the driver gives a
+            // thread its registers in whole eights.
+            const int registers = running * launched->threads * ((launched->registers + 7) / 8 * 8);
+            if (taken.bytes_a_clock > 0.0 && taken.bytes_a_clock <= generic::kRingRichBytes &&
+                running * launched->threads >= 12 * 32 &&
+                registers > board.registers_per_sm - generic::kRingCompanionRegisters) {
+                std::cerr << label << ": " << running << " CTAs of " << launched->registers
+                          << " registers leave a kernel beside them "
+                          << board.registers_per_sm - registers << " of an SM's\n";
                 ++failures;
             }
         }
