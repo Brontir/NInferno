@@ -123,9 +123,10 @@ DuelBid bid_of(const Group& g, const DeviceClass& device) {
     return {.round_us  = g.launches * us,
             .timing_us = static_cast<double>(g.menu.routes.size() + g.own()) *
                          (launches * (us + evict_us) + kRouteUs),
-            .gap = g.menu.gap,
-            .lag = g.menu.lag,
-            .own = g.own()};
+            .gap      = g.menu.gap,
+            .lag      = g.menu.lag,
+            .unranked = g.menu.unranked,
+            .own      = g.own()};
 }
 
 // The group's call as its duel times it.
@@ -159,7 +160,7 @@ std::optional<DuelResult> hold(const Group& g, RoundTimer& timer, DuelReport& re
         duel.add(turn, race.time(turn));
     }
     report.rows += duel.rows();
-    report.lengthened += duel.lengthened();
+    report.lengthened += duel.sound() ? duel.lengthened() : duel.rows();
     if (!duel.sound()) return std::nullopt;
     DuelResult result{routes[duel.winner()], {}};
     for (std::size_t r = 0; r < routes.size(); ++r) {

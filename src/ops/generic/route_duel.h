@@ -1,6 +1,6 @@
 #pragma once
 
-// The duel (--route-duel): the few routes the relative ranking puts first for a call of the
+// The duel (--start-timing): the few routes the relative ranking puts first for a call of the
 // loaded model, timed against each other on this board and on the model's own weights, and the
 // winner kept in a file for the starts after it. The ranking orders the routes of boards and
 // shapes no race has seen; what it gets wrong there is mostly the order of its first few, which
@@ -38,13 +38,14 @@ inline constexpr std::string_view kOwnKernel = "own";
 // The routes a duel of one call times: first the one the generic path takes without a duel, then
 // the ranking's first ones, the evidence walk's, and the ring tile where it can run the call.
 // `gap`: the score of the ranking's second route over its first; `lag`: that of `routes[0]` over
-// it, where the walk's route serves. The winner has to beat `routes[0]`, or the own kernel of the
-// weight's shape where that one runs the call (DuelCall::own). Without another kernel to beat it
-// there is nothing to time.
+// it, where the walk's route serves; `unranked`: the ring tile is among them with no rule behind
+// it. The winner has to beat `routes[0]`, or the own kernel of the weight's shape where that one
+// runs the call (DuelCall::own). Without another kernel to beat it there is nothing to time.
 struct DuelMenu {
     std::vector<Route> routes;
-    float gap = 0;
-    float lag = 0;
+    float gap     = 0;
+    float lag     = 0;
+    bool unranked = false;
 };
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
@@ -91,7 +92,8 @@ struct DuelBid {
     double timing_us = 0;     // what its duel takes
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
-    bool own         = false; // DuelCall::own: no score says where the call's own kernel lies
+    bool unranked    = false; // DuelMenu::unranked: no score says where the ring tile lies
+    bool own         = false; // DuelCall::own: nor where the call's own kernel does
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
