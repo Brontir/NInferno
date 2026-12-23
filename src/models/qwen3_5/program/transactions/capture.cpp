@@ -34,7 +34,8 @@ CaptureAssessment
 ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                              const SharedPrefixHandle* replacement,
                              std::optional<runtime::CheckpointRef> private_replacement,
-                             bool permit_shared_publication) const {
+                             bool permit_shared_publication,
+                             std::uint32_t waiting_admissions) const {
     if (!valid_capture_offer(offer)) { throw std::logic_error("capture offer is stale"); }
     if (exact_shared != nullptr && replacement != nullptr) {
         throw std::invalid_argument("capture cannot deduplicate and replace simultaneously");
@@ -129,53 +130,43 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         }
     }
 
-    detail::PhysicalResources replaced_private;
+    detail::CaptureReplacements& replacements = assessment.implementation->replacements;
     if (publish_private) {
-        struct DroppedReference {
-            StateImageHandle state;
-            std::uint32_t count = 0;
+        replacements.states = {
+            group.rewrite ? sequence.rewrite_state : std::nullopt,
+            selected_anchor_replacement != nullptr
+                ? std::optional<StateImageHandle>(selected_anchor_replacement->state)
+                : std::nullopt,
         };
-
-        std::array<DroppedReference, 2> drops{};
-        std::size_t drop_count = 0;
-        const auto add_drop    = [&](StateImageHandle state) {
-            for (std::size_t index = 0; index < drop_count; ++index) {
-                if (drops[index].state == state) {
-                    ++drops[index].count;
-                    return;
-                }
-            }
-            drops[drop_count++] = DroppedReference{.state = state, .count = 1};
-        };
-        if (group.rewrite && sequence.rewrite_state) { add_drop(*sequence.rewrite_state); }
-        if (selected_anchor_replacement != nullptr) {
-            add_drop(selected_anchor_replacement->state);
+    }
+    if (publish_shared && replacement != nullptr) {
+        replacements.states[2] = shared_prefix_states[ContractAccess::index(*replacement)].state;
+    }
+    if (host_state_images != nullptr &&
+        !checkpoint_has_place(kept_checkpoints(sequence, replacements),
+                              state_store->device_capacity() - max_concurrency,
+                              host_state_images->capacity())) {
+        assessment.publishes_private = assessment.publishes_shared = false;
+        return assessment;
+    }
+    // The images the private publication frees. The shared prefix this capture replaces is released
+    // first (its preparation): a dropped checkpoint it also references is the sequence's alone by
+    // then.
+    detail::PhysicalResources replaced_private;
+    for (std::size_t index = 0; index < 2; ++index) {
+        const std::optional<StateImageHandle>& state = replacements.states[index];
+        if (!state || (index == 1 && state == replacements.states[0]) ||
+            !state_store->valid(*state) || !replaced_by_capture(replacements, *state)) {
+            continue;
         }
-        // The shared prefix this capture replaces is released first (its preparation): a dropped
-        // checkpoint it also references is the sequence's alone by the time the private
-        // publication drops it, and frees then.
-        const std::optional<StateImageHandle> replaced_shared_state =
-            publish_shared && replacement != nullptr
-                ? std::optional<StateImageHandle>(
-                      shared_prefix_states[ContractAccess::index(*replacement)].state)
-                : std::nullopt;
-        for (std::size_t index = 0; index < drop_count; ++index) {
-            const DroppedReference& drop = drops[index];
-            if (!state_store->valid(drop.state)) { continue; }
-            std::uint32_t references = state_store->checkpoint_references(drop.state);
-            if (replaced_shared_state && *replaced_shared_state == drop.state && references != 0) {
-                --references;
-            }
-            if (references != drop.count) { continue; }
-            const StateReplicaResidency residency = state_store->residency(drop.state);
-            if (residency == StateReplicaResidency::DeviceOnly ||
-                residency == StateReplicaResidency::Both) {
-                ++replaced_private.device.state_slots;
-            }
-            if (residency == StateReplicaResidency::HostOnly ||
-                residency == StateReplicaResidency::Both) {
-                ++replaced_private.host.state_slots;
-            }
+        const StateReplicaResidency residency = state_store->residency(*state);
+        if (residency == StateReplicaResidency::DeviceOnly ||
+            residency == StateReplicaResidency::Both) {
+            ++replaced_private.device.state_slots;
+        }
+        if (residency == StateReplicaResidency::HostOnly ||
+            residency == StateReplicaResidency::Both) {
+            ++replaced_private.host.state_slots;
         }
     }
     detail::PhysicalResources replaced_shared;
@@ -196,20 +187,16 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     for (std::uint32_t other = 0; other < max_concurrency; ++other) {
         if (requests[other].lifecycle == Lifecycle::Empty) { ++idle_lanes; }
     }
-    // With a Host tier a capture forks on Device only while the free images outnumber the idle
-    // lanes, and snapshots to Host otherwise: a Device checkpoint of an active lineage is not
-    // reclaimable by admission pressure, so it must not take the image of a lane a request can
-    // still be admitted to (capture_prefers_device).
-    if (capture_prefers_device(free_device_images, idle_lanes, host_state_images != nullptr,
-                               assessment.recycles_private_state)) {
+    const auto movable = static_cast<std::uint32_t>(movable_checkpoints(replacements).size());
+    if (capture_prefers_device(free_device_images, movable, idle_lanes, waiting_admissions,
+                               host_state_images != nullptr, assessment.recycles_private_state)) {
         assessment.state_placement = qwen3_5::CaptureStatePlacement::DeviceFork;
         added.device.state_slots   = 1;
     } else {
         // Snapshot the frozen logical checkpoint to Host, then transfer ownership of its
         // unchanged Device replica to the continuing active identity. This preserves both
         // logical checkpoints without assigning fixed slot roles, and needs no second Device
-        // image: the path taken when the C+H pool is full or its free images are reserved for
-        // waiting admissions.
+        // image.
         assessment.state_placement = qwen3_5::CaptureStatePlacement::HostSnapshot;
         added.host.state_slots     = 1;
     }
@@ -235,38 +222,46 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         }
         ++assessment.implementation->demand.reservation_credit.device.state_slots;
     }
-    assessment.implementation->demand.physical_peak_additional =
+    detail::CheckpointMovePlan& moves = assessment.implementation->checkpoint_moves;
+    moves.movable                     = movable;
+    moves.peak_before =
         positive_resource_difference(assessment.implementation->demand.reservation_added,
                                      assessment.implementation->demand.reservation_credit);
+    plan_checkpoint_moves(assessment.implementation->demand, moves);
     assessment.implementation->active_entitlement_delta.removed =
         checked_resource_sum(active_removed, replaced_private);
     if (publish_private && !publish_shared) {
         assessment.implementation->active_entitlement_delta.added = added;
     }
-    assessment.transfer_requirements.reserve(3);
+    std::vector<runtime::ContextTransferRequirement>& transfers =
+        assessment.implementation->transfers;
+    transfers.reserve(3);
     if (assessment.state_placement == qwen3_5::CaptureStatePlacement::HostSnapshot) {
-        assessment.transfer_requirements.push_back(state_transfer_requirement(
+        transfers.push_back(state_transfer_requirement(
             state_images->host_layout(), runtime::ContextTransferDirection::DeviceToHost));
     } else if (is_masked_draft_backend(speculative_backend) &&
                state_images->dflash_local() != nullptr) {
         // A drafter without sliding layers (gpt-oss's) keeps no lane-local rings to copy.
-        assessment.transfer_requirements.push_back(state_transfer_requirement(
+        transfers.push_back(state_transfer_requirement(
             state_images->host_layout(), runtime::ContextTransferDirection::DeviceToDevice, true));
     }
     if (added.device.main_kv_pages != 0) {
-        assessment.transfer_requirements.push_back(kv_transfer_requirement(
+        transfers.push_back(kv_transfer_requirement(
             runtime::ContextResourceClass::MainKV,
             runtime::ContextTransferDirection::DeviceToDevice,
             plan_host_kv_page_layout(text_kv_pages->physical_pool().geometry()),
             added.device.main_kv_pages));
     }
     if (added.device.backend_kv_pages != 0) {
-        assessment.transfer_requirements.push_back(kv_transfer_requirement(
+        transfers.push_back(kv_transfer_requirement(
             runtime::ContextResourceClass::BackendKV,
             runtime::ContextTransferDirection::DeviceToDevice,
             plan_host_kv_page_layout(backend_kv_pages->physical_pool().geometry()),
             added.device.backend_kv_pages));
     }
+    assessment.transfer_requirements = transfers;
+    assessment.transfer_requirements.insert(assessment.transfer_requirements.end(),
+                                            moves.transfers.begin(), moves.transfers.end());
     assessment.needs_transfer = !assessment.transfer_requirements.empty();
     assessment.physically_feasible =
         physical_peak_fits(assessment.implementation->demand.physical_peak_additional);
@@ -319,8 +314,9 @@ ProgramImpl::make_capture_physical_candidate(const CaptureAssessment& assessment
     details->planning_revision                = resource_revision_;
     details->summary.prompt_tokens            = assessment.frontier;
     details->demand                           = assessment.implementation->demand;
-    details->transfer_requirements            = assessment.transfer_requirements;
+    details->transfer_requirements            = assessment.implementation->transfers;
     details->needs_transfer                   = assessment.needs_transfer;
+    details->checkpoint_moves                 = assessment.implementation->checkpoint_moves;
     details->identity_pressure_deficit        = materialization_deficit(*details);
     details->identity_assessment.machine_work = materialization_machine_work(*details, {}, {});
     details->identity_assessment.physical_status =
@@ -353,34 +349,35 @@ void ProgramImpl::skip_capture(CaptureOffer&& offer) {
     }
 }
 
-runtime::ContextTransactionReserveStatus
-ProgramImpl::reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
-                                    const SharedPrefixHandle* replacement,
-                                    std::optional<runtime::CheckpointRef> private_replacement,
-                                    bool permit_shared_publication,
-                                    runtime::CancellationFlagView cancellation) {
+runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture(
+    CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
+    const SharedPrefixHandle* replacement,
+    std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
+    std::uint32_t waiting_admissions, runtime::CancellationFlagView cancellation) {
     return reserve_active_capture_impl(std::move(offer), exact_shared, replacement,
-                                       private_replacement, permit_shared_publication, std::nullopt,
-                                       cancellation);
+                                       private_replacement, permit_shared_publication,
+                                       waiting_admissions, std::nullopt, cancellation);
 }
 
 runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_with_pressure(
     CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
     const SharedPrefixHandle* replacement,
     std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-    CapturePressureCandidate&& pressure, runtime::CancellationFlagView cancellation) {
+    std::uint32_t waiting_admissions, CapturePressureCandidate&& pressure,
+    runtime::CancellationFlagView cancellation) {
     std::optional<CapturePressureCandidate> owned;
     owned.emplace(std::move(pressure));
     return reserve_active_capture_impl(std::move(offer), exact_shared, replacement,
                                        private_replacement, permit_shared_publication,
-                                       std::move(owned), cancellation);
+                                       waiting_admissions, std::move(owned), cancellation);
 }
 
 runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_impl(
     CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
     const SharedPrefixHandle* replacement,
     std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-    std::optional<CapturePressureCandidate> pressure, runtime::CancellationFlagView cancellation) {
+    std::uint32_t waiting_admissions, std::optional<CapturePressureCandidate> pressure,
+    runtime::CancellationFlagView cancellation) {
     if (has_context_transaction() || has_unsettled_state_fork() || !valid_capture_offer(offer)) {
         throw std::logic_error("capture transaction is not reservable");
     }
@@ -388,8 +385,9 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
     }
-    const CaptureAssessment assessment = inspect_capture(
-        offer, exact_shared, replacement, private_replacement, permit_shared_publication);
+    const CaptureAssessment assessment =
+        inspect_capture(offer, exact_shared, replacement, private_replacement,
+                        permit_shared_publication, waiting_admissions);
     if (!assessment.publishes_private && !assessment.publishes_shared) {
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
@@ -458,7 +456,12 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         assessment.implementation->capacity_preparation_removed;
     transaction.recycles_private_state = assessment.recycles_private_state;
     transaction.state_placement        = assessment.state_placement;
-    transaction.transfer_requirements  = assessment.transfer_requirements;
+    transaction.transfer_requirements  = assessment.implementation->transfers;
+    transaction.replacements           = assessment.implementation->replacements;
+    transaction.planned_checkpoint_moves =
+        (pressure_details != nullptr ? pressure_details->checkpoint_moves
+                                     : assessment.implementation->checkpoint_moves)
+            .planned();
     if (pressure_details != nullptr) {
         if (pressure_details->pressure_options.size() !=
                 pressure_details->pressure_owner_ids.size() ||
@@ -516,7 +519,7 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         transaction.active_summary.long_anchors.reserve(sequence.long_anchors.capacity());
     }
     transaction.transfer_observations.reserve(
-        3U * (transaction.pressure.size() + transaction.shared_pressure.size()) + 3U);
+        3U * (transaction.pressure.size() + transaction.shared_pressure.size()) + 4U);
     ContractAccess::consume(offer);
 
     try {
@@ -546,7 +549,7 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
             }
         }
 
-        transaction.transfer_enqueue_pending = assessment.needs_transfer;
+        transaction.transfer_enqueue_pending = !transaction.transfer_requirements.empty();
         advance_resource_revision();
         context_transaction_.emplace<ActiveCaptureTransaction>(std::move(transaction));
         return runtime::ContextTransactionReserveStatus::Reserved;
@@ -808,6 +811,7 @@ void ProgramImpl::enqueue_active_capture_transfers(ActiveCaptureTransaction& tra
 }
 
 void ProgramImpl::abort_active_capture(ActiveCaptureTransaction& transaction) noexcept {
+    abort_checkpoint_moves(transaction.checkpoint_moves);
     if (transaction.lane < max_concurrency &&
         active_continuations[transaction.lane] < continuation_capacity) {
         // Pages the released owners shared with this sequence are not shared again: they are its
@@ -1078,7 +1082,8 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
         return out;
     };
     const auto has_pressure = [&]() {
-        return !transaction.pressure.empty() || !transaction.shared_pressure.empty();
+        return !transaction.pressure.empty() || !transaction.shared_pressure.empty() ||
+               transaction.planned_checkpoint_moves != 0;
     };
     const auto for_each_pending_pressure = [&](auto&& callback) {
         for (MaterializationTransaction::PressureWork& work : transaction.shared_pressure) {
@@ -1193,13 +1198,17 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
 
     if (has_pressure() && pressure_transition.phase == PressureTransitionPhase::CopyPreparation) {
         constexpr std::array resources{
-            runtime::ContextResourceClass::State,
             runtime::ContextResourceClass::MainKV,
             runtime::ContextResourceClass::BackendKV,
         };
         context_source_ready_.record(device.stream);
         context_source_ready_.wait(device.transfer_stream);
+        bool copies_submitted = false;
         try {
+            copies_submitted =
+                begin_checkpoint_moves(movable_checkpoints(transaction.replacements),
+                                       transaction.planned_checkpoint_moves,
+                                       transaction.checkpoint_moves, pressure_transition) != 0;
             for (const runtime::ContextResourceClass resource : resources) {
                 bool has_copy = false;
                 for_each_pending_pressure([&](const auto& work) {
@@ -1245,22 +1254,15 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
                             pages > std::numeric_limits<std::uint32_t>::max()
                                 ? std::numeric_limits<std::uint32_t>::max()
                                 : static_cast<std::uint32_t>(pages);
-                        if (resource == runtime::ContextResourceClass::State) {
-                            pressure_transition.state_images =
-                                requirement.units > std::numeric_limits<std::uint64_t>::max() -
-                                                        pressure_transition.state_images
-                                    ? std::numeric_limits<std::uint64_t>::max()
-                                    : pressure_transition.state_images + requirement.units;
-                        }
                     }
                 });
             }
         } catch (...) {
             (void)cudaStreamSynchronize(device.transfer_stream);
             for_each_pending_pressure([&](auto& work) { abort_pressure_work(work); });
+            abort_checkpoint_moves(transaction.checkpoint_moves);
             throw;
         }
-        bool copies_submitted = false;
         for_each_pending_pressure(
             [&](const auto& work) { copies_submitted = copies_submitted || work.submitted; });
         pressure_transition.phase = copies_submitted ? PressureTransitionPhase::CopiesInFlight
@@ -1278,6 +1280,7 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
         pressure_transition.phase = PressureTransitionPhase::CopyPublication;
     }
     if (has_pressure() && pressure_transition.phase == PressureTransitionPhase::CopyPublication) {
+        publish_checkpoint_moves(transaction.checkpoint_moves);
         for (std::size_t position = 0; position < transaction.shared_pressure.size(); ++position) {
             auto& work = transaction.shared_pressure[position];
             if (!work.completed) {

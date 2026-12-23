@@ -2805,10 +2805,12 @@ SPEC:
 ### Checkpoints and resource pressure
 
 Each reusable checkpoint contains KV and complete continuation state. At admission, capture, and
-finish boundaries, resource pressure may keep it on Device, move its StateImage and/or KV replicas to
-pinned Host memory, or evict it. The planner compares incoming-request work with the later recovery
-cost imposed on retained checkpoints. Active requests retain their state and completion reservations,
-and placement choices preserve model semantics. The full policy and invariants are defined in
+finish boundaries, resource pressure may keep its KV on Device, move it to pinned Host memory, or
+evict the checkpoint. The planner compares incoming-request work with the later recovery cost imposed
+on retained checkpoints. The continuation states kept on Device are the ones used last: a request
+that needs a place takes that of the state used longest ago, which moves to Host. Active requests
+retain their state and completion reservations, and placement choices preserve model semantics. The
+full policy and invariants are defined in
 [Resource scheduling and context cache](../maintainer/resource-scheduling-and-context-cache.md).
 
 ### Prefix reuse
