@@ -18,13 +18,21 @@ control and grouping labels. No file contains model weights or customer prompts.
 | races/89-ad102-2684.jsonl.gz | 14,977 | `44ecd057e35d0aec6d71cb6ee5c1b671efe10733c8b7eaa2aa563de75619e25c` |
 | races/89-ad103-2705.jsonl.gz | 16,673 | `b7e0cfc03822278104c4a8806a134245826c208f518bcf750a99ff90bce31e24` |
 | races/89-ad104-2782.jsonl.gz | 14,977 | `c248fae2bc8723ec82c84e225c0ccb0b85f895e1632e87e35151906d63f801ba` |
+| rounds/120-gb202-2b85.jsonl.gz | 22,112 | `92450e6dac786a86f93ec5bed7234dcf7e4592aa15d01f99d087b5c8466d08d9` |
+| rounds/120-gb203-2c05.jsonl.gz | 22,042 | `ccfc1afccfa225fabf9532cd426c96dcd85ab813b8e5095e7a2e2eefbf6550ef` |
+| rounds/75-tu102-1e07.jsonl.gz | 22,142 | `acd3fc5c0ea6ea4edcf56508f0ebac100376b912ee84f91e63f443e35d5b8523` |
+| rounds/86-ga102-2204.jsonl.gz | 21,907 | `e3eb0a611c57f4ae2db5d1c4ba24691abefb3484716cb17200cf068bf437c1bc` |
+| rounds/86-ga106-2504.jsonl.gz | 21,892 | `6cabf6f32f86d1ca1aa1de407efc2ac10ceab1680766acdd94063e6d81624392` |
+| rounds/89-ad102-2684.jsonl.gz | 22,087 | `03ebf473034bc55bbb7ddc053dd3342e6d5abd6ee7c24cefa3730f0d0df54939` |
+| rounds/89-ad103-2705.jsonl.gz | 22,042 | `adaefb3191eecaaecb4a4a236e6faa4ee10f27d564f1554cea9a1082f3186ad6` |
+| rounds/89-ad104-2782.jsonl.gz | 22,042 | `9a6d384d79c7ca3642f884579a875e48025db224bd47b6dfd0b12cc991ca519e` |
 
 `train.jsonl.gz` is the frozen archive of the first fit: six development GPUs, seven weight
 formats, widths 1 to 32. It predates per-row identities and is known by its bytes.
 
 `races/` holds one archive a board, named by build architecture, chip and PCI device id, the
 way [`relative_board.py`](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker)
-packs it, of the calls of [`census.jsonl`](census.jsonl): 1,088 projection shapes, 131 of them
+packs it, of the calls of [`census.jsonl`](census.jsonl): 1,132 projection shapes, 151 of them
 recorded from served models and raced at every width a round takes. A row carries its
 `query`, the median `times_us` of every admitted route, the routes whose repeated passes
 disagreed (`unstable`), the protocol, sample and call counts, the chip with its SM count as
@@ -33,6 +41,9 @@ raced once: a board's archive holds none of the frozen archive's queries. The ra
 timed when the kernel identity covered the sources of the first fit's families only. The
 rows state the identity of the same checkout over the full list of
 [`relative_fit_inputs.txt`](../../../../src/ops/generic/relative_fit_inputs.txt), which names the same kernels.
+
+`rounds/` holds the calls timed [as a round runs them](rounds/README.md). The fit takes these times
+instead of those above.
 
 Run the tools from the repository root. The reference fit used CPython 3.14.4, NumPy 2.5.5
 and LightGBM 4.7.0 with native Linux feature exporters of each architecture. A fit records

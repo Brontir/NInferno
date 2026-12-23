@@ -13,7 +13,7 @@ namespace ninferno::ops::detail::generic {
 // The inputs describe any call the build's kernels and the board's facts can describe. They
 // carry no list of architectures, formats or widths: what the stored trees may score is the
 // fit's own scope below, so new races extend the ranker without a change here.
-using RelativeInputs = std::array<float, 65>;
+using RelativeInputs = std::array<float, 63>;
 // What the inputs read of the board itself, the same for every call and candidate:
 // multiprocessors, DRAM GB/s, reference clock GHz, L2 bytes a multiprocessor, and whether the
 // BF16 MMA is emulated and slow. Two boards equal in these are one board to the trees,

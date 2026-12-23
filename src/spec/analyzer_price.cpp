@@ -1,7 +1,11 @@
 #include "spec/analyzer_price.h"
 
 #include "core/device_class.h"
+#include "models/common/weight_use.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ninferno/types.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
 #include "spec/round_cost.h"
@@ -10,54 +14,84 @@
 #include <exception>
 #include <limits>
 #include <optional>
-#include <string>
-#include <string_view>
+#include <utility>
 
 namespace ninferno::spec {
 namespace {
 
-// The ring tile's route where the dispatch gives it an int8 verify ahead of any ranking: its own
-// rule (ring_verify_schedule), asked of the card's board.
-std::optional<std::string> ring_route(const CardRates& card,
-                                      const ops::detail::generic::Problem& problem,
-                                      std::int32_t tokens) {
-    namespace generic = ops::detail::generic;
+namespace generic = ops::detail::generic;
+namespace ra      = ops::route_analyzer;
+
+// The route the dispatch fixes for a call ahead of any ranking, asked of its own rules on the
+// card's board: the ring tile's where it takes the call (ring_dispatched), else under the exact
+// profile the register MMA's one schedule.
+std::optional<generic::Route> fixed_route(const CardRates& card, const generic::Problem& problem,
+                                          std::int32_t tokens) {
     const ScopedDeviceClass board(
         synthetic_device_class(0, card.compute_capability / 10, card.compute_capability % 10,
                                card.sms, static_cast<std::size_t>(card.l2_bytes), 0));
-    const auto schedule = generic::ring_verify_schedule(problem, tokens);
-    if (!schedule) { return std::nullopt; }
-    return generic::route_name(
-        generic::Route{generic::Family::RingMma, static_cast<std::uint8_t>(*schedule)});
+    const bool exact = card.activations == ActivationMode::Exact;
+    const ops::ScopedInvariantRoutes profile(exact);
+    for (int schedule = 0; schedule < generic::kRingSchedules; ++schedule) {
+        if (generic::ring_supports(problem.qtype) &&
+            generic::ring_dispatched(schedule, problem, tokens)) {
+            return generic::Route{generic::Family::RingMma, static_cast<std::uint8_t>(schedule)};
+        }
+    }
+    if (!exact) { return std::nullopt; }
+    return generic::Route{generic::Family::RegisterMma,
+                          static_cast<std::uint8_t>(generic::invariant_rmma(problem.k, tokens))};
+}
+
+// The cheapest route ranked for a call that `policy` admits: without eight-bit activations the
+// register MMA's alone.
+double cheapest_ns(const ra::Card& board, const ra::Call& call, ops::LinearPolicy policy) {
+    for (const ra::Priced& p : ra::rank(board, call)) {
+        const auto route = generic::parse_route(p.route);
+        if (ops::allows_a8(policy) || (route && route->family == generic::Family::RegisterMma)) {
+            return p.ns;
+        }
+    }
+    return 0.0;
 }
 
 } // namespace
 
 void register_analyzer_linear_price(bool ring) {
-    set_linear_price([ring](const CardRates& card, std::string_view format, std::int64_t n,
-                            std::int64_t k, std::int32_t tokens) -> double {
-        namespace ra        = ops::route_analyzer;
-        const auto q        = format_of_facts(format);
+    LinearPriceNs price = [ring](const CardRates& card, const LinearGroup& group,
+                                 std::int32_t tokens) -> double {
+        const auto q        = format_of_facts(group.format);
         constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
-        if (!q || n < 1 || k < 1 || n > most || k > most || tokens < 1) { return 0.0; }
+        if (!q || group.n < 1 || group.k < 1 || group.n > most || group.k > most || tokens < 1) {
+            return 0.0;
+        }
         const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
                                        card.dram_bytes_per_s * 1e-9);
         if (!board) { return 0.0; }
-        const ra::Call call{*q, ops::detail::generic::Epilogue::Store, std::int32_t(n),
-                            std::int32_t(k), tokens};
+        const ra::Call call{*q, generic::Epilogue::Store, std::int32_t(group.n),
+                            std::int32_t(group.k), tokens};
+        // The price of an engine before the tile stays as its sweeps were judged: eight bits for
+        // every linear, a head's second read held by the whole rest of a row.
+        const auto recorded =
+            ring && group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
         try {
-            const ops::detail::generic::Problem problem{*q, ops::LinearPolicy::AllowA8, call.n,
-                                                        call.k, call.epilogue};
-            // To kPricedVerifyRows the price is the facts', whose rounds ran before the tile: the
-            // curve anchors there (verify_dense_cost) at the routes of those rounds.
-            const bool past = ring && tokens > kPricedVerifyRows;
-            if (const auto tile = past ? ring_route(card, problem, tokens) : std::nullopt) {
-                if (const auto ns = ra::price_ns(*board, call, *tile)) { return *ns; }
+            // To kPricedVerifyRows the price is the facts', whose rounds ran before the tile and at
+            // the recorded activations: the curve anchors there (verify_dense_cost) at the routes
+            // of those rounds.
+            if (!ring || tokens <= kPricedVerifyRows) {
+                return cheapest_ns(*board, call, recorded);
             }
-            const auto ranked = ra::rank(*board, call);
-            return ranked.empty() ? 0.0 : ranked.front().ns;
+            const auto policy = models::effective_policy(recorded, card.activations);
+            const generic::Problem problem{*q, policy, call.n, call.k, call.epilogue};
+            if (const auto route = fixed_route(card, problem, tokens)) {
+                if (const auto ns = ra::price_ns(*board, call, generic::route_name(*route))) {
+                    return *ns;
+                }
+            }
+            return cheapest_ns(*board, call, policy);
         } catch (const std::exception&) { return 0.0; }
-    });
+    };
+    set_linear_price(std::move(price), ring ? kRowRestShare : 1.0);
 }
 
 } // namespace ninferno::spec

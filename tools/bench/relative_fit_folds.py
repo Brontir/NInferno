@@ -18,16 +18,19 @@ def band(tokens):
     return f"{low}+"
 
 
+def shape_of(query):
+    """A race's projection without its width and its board."""
+    return json.dumps([query["format"], query.get("epilogue"), query["n"], query["k"]])
+
+
 def fold_of(query, by):
     """The held-out unit of a race: its board, or one of SHAPE_FOLDS groups of shapes.
 
-    A shape is the projection without its width and its board, so every width of a
-    projection on every board leaves the fit together.
+    Every width of a projection on every board leaves the fit together.
     """
     if by == "board":
         return query["pci_id"]
-    shape = json.dumps([query["format"], query.get("epilogue"), query["n"], query["k"]])
-    return int(hashlib.sha256(shape.encode()).hexdigest(), 16) % SHAPE_FOLDS
+    return int(hashlib.sha256(shape_of(query).encode()).hexdigest(), 16) % SHAPE_FOLDS
 
 
 def model_fold(query, shapes):
@@ -43,6 +46,34 @@ def model_fold(query, shapes):
     if shape in shapes:
         return "test"
     return "out" if (query["n"], query["k"]) in {(s[3], s[4]) for s in shapes} else "fit"
+
+
+def as_in_a_round(race, timed):
+    """A race with its routes' times as a round runs them (route_race.py --round).
+
+    race, timed: the rows of one call in the two archives, of one board and its kernels. The
+    second times only the routes that may be a round's fastest: the first few of the race
+    and the first of every other family. Those take its times. A route it leaves out keeps
+    the race's, moved by what the timed ones of its family moved, or of every family where
+    it timed none: a launch that finds nothing in the caches takes longer by about as many
+    microseconds whatever its schedule. A route whose passes disagreed in one archive takes
+    the other's time. One that disagreed in both stays out of the fit.
+    """
+    old, new = race["times_us"], timed["times_us"]
+    shaken = set(race.get("unstable", ()))
+    steady = {route: us for route, us in new.items() if route not in timed.get("unstable", ())}
+    moved = collections.defaultdict(list)
+    for route, us in steady.items():
+        if route in old and route not in shaken:
+            moved[route.split(".")[0]].append(us - old[route])
+    every = [us for family in moved.values() for us in family]
+    times = {}
+    for route, us in old.items():
+        family = moved.get(route.split(".")[0]) or every or [0.0]
+        # A short call can lose more to a family's median than it takes.
+        times[route] = steady.get(route, max(us / 2, us + statistics.median(family)))
+    times.update(steady)
+    return dict(race, times_us=times, unstable=sorted(shaken - set(steady)))
 
 
 def regret_table(picks):
@@ -80,23 +111,34 @@ CARRY_NOISE = 0.1
 
 
 def carry_votes(picks):
-    """Rows (arch, board, low, high, races, relative %, evidence %) of held-out boards.
+    """Rows (arch, board, low, high, races, relative %, evidence %, error %) of held-out boards.
 
-    picks: (arch, board, tokens, best, relative, evidence or None) of races scored with
-    their board out of the fit: the times of the best route, of the served pick and of the
-    evidence walk's route. A row sums one board's races of a width band, and only those that
-    timed the evidence route: both regrets are of the same races. `high` is None past BANDS.
+    picks: (arch, board, tokens, shape, best, relative, evidence or None) of races scored
+    with their board out of the fit: the times of the best route, of the served pick and of
+    the evidence walk's route. A row sums one board's races of a width band, and only those
+    that timed the evidence route: both regrets are of the same races. `high` is None past
+    BANDS. `error` is two standard errors of the difference of the two regrets, taken over
+    the shapes: the widths of a shape keep its route order, and a few shapes hold most of a
+    band's time, so the count of races says nothing of how sure a row is.
     """
     lows = dict(zip((*BANDS, None), (1, *(b + 1 for b in BANDS))))
-    cells = collections.defaultdict(lambda: [0, 0.0, 0.0, 0.0])
-    for arch, board, tokens, best, relative, evidence in picks:
+    cells = collections.defaultdict(
+        lambda: collections.defaultdict(lambda: [0, 0.0, 0.0, 0.0]))
+    for arch, board, tokens, shape, best, relative, evidence in picks:
         if evidence is not None:
             high = next((b for b in BANDS if tokens <= b), None)
-            cell = cells[arch, board, lows[high], high]
+            cell = cells[arch, board, lows[high], high][shape]
             for i, value in enumerate((1, best, relative, evidence)):
                 cell[i] += value
-    return [(*key, c[0], 100 * (c[2] / c[1] - 1), 100 * (c[3] / c[1] - 1))
-            for key, c in sorted(cells.items(), key=lambda kv: (kv[0][0], kv[0][2], kv[0][1]))]
+    rows = []
+    for key, shapes in sorted(cells.items(), key=lambda kv: (kv[0][0], kv[0][2], kv[0][1])):
+        races, best, relative, evidence = map(sum, zip(*shapes.values()))
+        gap, n = (relative - evidence) / best, len(shapes)
+        spread = sum((s[2] - s[3] - gap * s[1]) ** 2 for s in shapes.values())
+        error = 200 * math.sqrt(spread * n / (n - 1)) / best if n > 1 else math.inf
+        rows.append((*key, races, 100 * (relative / best - 1), 100 * (evidence / best - 1),
+                     error))
+    return rows
 
 
 def carried_bands(votes, floor=CARRY_RACES, noise=CARRY_NOISE):
@@ -114,7 +156,7 @@ def carried_bands(votes, floor=CARRY_RACES, noise=CARRY_NOISE):
     for arch, board, *_ in votes:
         boards[arch].add(board)
     bands = collections.defaultdict(list)
-    for arch, _, low, high, races, relative, evidence in votes:
+    for arch, _, low, high, races, relative, evidence, *_ in votes:
         if races >= floor and len(boards[arch]) > 1:
             bands[arch, low, high].append(relative + noise <= evidence)
     return sorted((key for key, passed in bands.items() if all(passed)),
@@ -133,6 +175,20 @@ def race_weight(layers):
     1.5 % (1.8 % unweighted). Over all races alike a held-out shape lost 1.6 % (1.4 % at 4).
     """
     return 2 + math.log2(layers) if layers else 1
+
+
+def time_weight(best_us):
+    """How many times a race counts in the fit, by the time of its best route in microseconds.
+
+    Regret is summed time, and the fit counts races: a hundredth of the races of eight boards
+    holds a third of their summed time (the vocabulary projections at wide rounds), and at
+    equal weights the trees spent themselves on the calls of microseconds. A board held out
+    of the fit then lost at 9 to 16 tokens more than the evidence walk on one shape alone:
+    the 248320-row projection of 5120 values, 50 of 2438 races and 6.3 of an RTX 4090's
+    8.9 % there. A weight by the time itself gives the fit to that hundredth, so it is the
+    square root, 1 at 50 us, within 0.5 and 8.
+    """
+    return min(max(math.sqrt(best_us / 50), .5), 8)
 
 
 def served_pick(scores, families, walk, margin):

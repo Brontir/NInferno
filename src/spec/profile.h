@@ -21,6 +21,7 @@
 // Every choice carries its watchdog floor: the tokens per round at which its rounds cost as
 // much as plain decode of what they emit (seconds per round / plain seconds per token).
 
+#include "ninferno/types.h"
 #include "spec/config.h"
 #include "spec/engine_support.h"
 #include "spec/proposal_rows.h"
@@ -404,6 +405,9 @@ struct GpuKey {
     // drafters, and under load the pair's load-bounded drafter measured faster (RTX 3090, Qwen3.8
     // 27B UD-Q4_K_XL: DFlash2 +5 % at one stream, -7 % at two, -13 % at eight).
     std::uint32_t streams = 0;
+    // The activations the start's linears keep (--activations): the price of its joint verify is of
+    // the routes they take (spec::verify_linears).
+    ActivationMode activations = kDefaultActivationMode;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

@@ -14,10 +14,11 @@
 
 namespace ninferno::ops::detail::generic {
 
-// The narrowest call the tile is a candidate for, past the four tokens R8 and the vector kernel
-// verify. The widest is one pass over the weight, ring_pass_tokens; a launch takes any width, a
-// pass at a time.
-inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;
+// The narrowest call the tile is a candidate for. Below the rule's first width
+// (ring_verify_min_tokens) a duel of the board alone gives it one: there it leads the vector kernel
+// and R8 on some formats and boards and trails them on others. The widest is one pass over the
+// weight, ring_pass_tokens; a launch takes any width, a pass at a time.
+inline constexpr std::int32_t kRingMinTokens = 2;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, compiled_codecs.h).
 [[nodiscard]] bool ring_supports(QType qtype);

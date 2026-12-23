@@ -325,7 +325,6 @@ class RelativeSelector(unittest.TestCase):
             self.assertEqual(self.query([projection(self.pci, **options)])[0]["executed"],
                              "ggml_mmq", options)
         cases = [(dict(prefill=True), "profile"), (dict(tokens=held[0] + 1), "width"),
-                 (dict(policy="a4"), "call"),
                  *((f, "format") for f, tokens in zip(formats, held[1:]) if not tokens),
                  *((options, "lanes") for options in kept[:1])]
         self.assertGreater(held[0], 0)
@@ -346,6 +345,17 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("route_policy"), "relative")
                 self.assertEqual(release.pop("route_policy"), "evidence")
                 self.assertEqual(release, relative)
+        # Under AllowA4, as the NVFP4 artifacts record it, a call is what AllowA8 makes of it but
+        # where a kernel of 4-bit activations can take it: SM120, from 17 tokens.
+        for tokens in (1, 6, 16, 17):
+            a4, a8 = self.query([projection(self.pci, relative=True, format="nvfp4", policy=policy,
+                                            tokens=tokens) for policy in ("a4", "a8")])
+            with self.subTest(policy="a4", tokens=tokens):
+                if self.fitted == 120 and tokens > 16:
+                    self.assertEqual((a4["relative_abstain"], a4["shortlist"]), ("call", []))
+                else:
+                    for key in ("relative_abstain", "shortlist", "relative_scores", "executed"):
+                        self.assertEqual(a4[key], a8[key])
         single, concurrent = self.query([
             projection(self.pci, relative=True, format="iq4xs", tokens=12, lanes=1),
             projection(self.pci, relative=True, tokens=4, lanes=4)])
@@ -359,18 +369,20 @@ class RelativeSelector(unittest.TestCase):
         result, = self.query([query])
         vectors = result["relative_inputs"]
         base = vectors[0]
-        self.assertEqual(base[50], 1)
-        self.assertEqual(base[53], 0)
+        # Their places in relative_score.cpp's inputs.
+        depth, waves, cluster, cluster_waves, shared = 25, 28, 46, 47, 49
+        self.assertEqual(base[cluster], 1)
+        self.assertEqual(base[shared], 0)
         for width, name, vector in zip((2, 8), names[1:], vectors[1:]):
             if name not in result["shortlist_candidates"]:
                 self.assertNotIn(name, result["shortlist"])
                 continue
             self.assertIn(name, result["shortlist"])
-            self.assertEqual(vector[50], width)
-            self.assertEqual(vector[29] * width, base[29])
-            self.assertAlmostEqual(vector[32], base[32] * width)
-            self.assertEqual(vector[51], base[51])
-            self.assertGreater(vector[53], 0)
+            self.assertEqual(vector[cluster], width)
+            self.assertEqual(vector[depth] * width, base[depth])
+            self.assertAlmostEqual(vector[waves], base[waves] * width)
+            self.assertEqual(vector[cluster_waves], base[cluster_waves])
+            self.assertGreater(vector[shared], 0)
 
     def test_workspace_filters_without_rescoring(self):
         for tokens in (4, 24):
@@ -399,13 +411,14 @@ class RelativeSelector(unittest.TestCase):
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                # The ring tile is raced for the next fit and ranked by none. It needs a workspace,
-                # and only the schedule of its rule is in the menu.
+                # The ring tile is raced for the next fit and ranked by none. It needs a workspace
+                # and an sm_80 board, and only the schedule of its rule is in the menu.
                 rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
-                if q["tokens"] < 5 or "workspace_bytes" in q:
+                if q["tokens"] < 2 or "workspace_bytes" in q or reply["fit_arch"] < 80:
                     self.assertEqual(rings, [])
                 else:
                     self.assertIn(rings, (["ring"], ["ring.rows"]))
+                self.assertCountEqual(reply["fit_undescribed"], rings)
                 self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],
                                       reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
@@ -432,7 +445,7 @@ class RelativeSelector(unittest.TestCase):
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 65)
+            self.assertEqual(len(vector), 63)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
         # A format is described whether or not the fit holds it, so its races can be collected.

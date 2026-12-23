@@ -1484,6 +1484,9 @@ class Sections(unittest.TestCase):
 
     def test_gemma4_keys(self):
         self.assertEqual(kernel_facts.gemma4_key(self.GEMMA4_NAME), self.GEMMA4_KEY)
+        # The kernel of thin_decode.cu has the key of the instance it is launched for.
+        self.assertEqual(kernel_facts.gemma4_key(self.GEMMA4_NAME.replace(
+            "gemma4_attention_kernel", "gemma4_attention_thin_kernel")), self.GEMMA4_KEY)
         volta = ("void ninferno::ops::detail::(anonymous namespace)::gemma4_volta_decode_tiled_kernel"
                  "<(int)128, (int)16>(ninferno::ops::Gemma4AttentionArgs, int)")
         self.assertEqual(kernel_facts.gemma4_key(volta), ("volta_tiled", 128, 0, 0, 16, 0, 0, 0, 0))

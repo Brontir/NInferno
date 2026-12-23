@@ -235,8 +235,8 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.maintainer.dense_tune = ninferno::TuneMode::Retune; }},
         {"maintainer.moe_tune",
          [](EngineOptions& o) { o.maintainer.moe_tune = ninferno::TuneMode::On; }},
-        {"maintainer.route_duel",
-         [](EngineOptions& o) { o.maintainer.route_duel = ninferno::TuneMode::Off; }},
+        {"maintainer.start_timing",
+         [](EngineOptions& o) { o.maintainer.start_timing = ninferno::TuneMode::Off; }},
         // maintainer.tune_cache reaches it only while a tuner is on (maintainer_options()).
         {"maintainer.debug_prefill_cuts",
          [](EngineOptions& o) { o.maintainer.debug_prefill_cuts = {700}; }},

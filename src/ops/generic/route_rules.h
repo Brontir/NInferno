@@ -186,20 +186,27 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "tokens; Muse Q4_K_M -7..14 %, 4080 SUPER ISTA -12 % at 8; 5080 IQ3_S even; below the band it "
      "loses to R8 (5090 C1 -11 %); the band ends where the W4A8 tiles' 17 tokens begin",
      ""},
-    {"kRingMinTokens", Basis::Structural, "generic_ring.h",
-     "inline constexpr std::int32_t kRingMinTokens = kMmqMinTokens;", 5, "see kMmqMinTokens",
-     "see kMmqMinTokens",
-     "defined from the matrix kernel's lower edge: past the four tokens the one-warp-a-row kernels "
-     "verify. An edge of the candidate list (candidate_speed_width), not a choice: the tile was "
-     "timed from six tokens on",
+    {"kRingMinTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingMinTokens = 2;", 2, "gb202:170sm, gb203:70sm",
+     "RTX 5090, RTX 5070 Ti",
+     "26 matrix shapes of Gemma 4 12B Q4_K_M and Qwen3.8 27B UD-Q4_K_S at 2 to 4 tokens against "
+     "the "
+     "selector's route, the mean on the RTX 5090 and the 5070 Ti: Q4_K 3 and 4 % ahead (at most "
+     "14), Q3_K 7 and 2 ahead, IQ4_XS 2 behind and level, Q5_K 5 behind and 3 ahead, IQ3_S 6 "
+     "behind "
+     "on both, Q6_K of 2048 rows 4 to 23 behind. An edge of the candidate list "
+     "(candidate_speed_width), not a choice: a duel decides there. One token is not timed",
      ""},
     {"kRingContestedTokens", Basis::Measured, "generic_ring.h",
-     "inline constexpr std::int32_t kRingContestedTokens = 8;", 8, "gb203:70sm, ga102:82sm",
-     "RTX 5070 Ti, RTX 3090",
-     "duel_menu's comment: to eight tokens, one tile of eight columns, a kernel of a row a warp can "
-     "lead the ring tile (a matrix of 1024 rows on the RTX 5070 Ti, Q3_K on the RTX 3090), and a "
-     "start's duel stands over the tile's rule; past them no route did in the races of the eight "
-     "fitted boards, and the rule stands alone",
+     "inline constexpr std::int32_t kRingContestedTokens = 8;", 8,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     "the sweeps of ring_verify (format_rules.h): at 5 to 8 tokens another route still leads the "
+     "tile on single matrices, up to 20 % at 1024 rows on the RTX 5070 Ti and the 3090, and Q3_K "
+     "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
+     "to 11. No choice of a route: the widths a duel is held at under the rule",
      ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",

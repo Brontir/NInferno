@@ -579,6 +579,15 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
          "every kernel within 2 %: eta_dram 0.946 (the census's t0 is kLaunchNode's record)",
          "the three cards are the fit; no generation without a row is priced by it",
          "spec/round_cost.h at LaunchTime")},
+    {kRoundCost, "kRowRestShare",
+     Holdout::none(
+         "the loss of the depth the price ranks first over 119 cells a start times (Gemma 4 12B "
+         "Q4_K_M on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, "
+         "Qwen3.8 27B UD-Q4_K_S on the RTX 5090; two to eight streams, depths 2 to 5, int8 and "
+         "BF16 activations)",
+         "0.30 % on the mean, 7.9 % at worst (RTX 3060 at eight streams of BF16 activations); of "
+         "int8 activations alone 0.09 and 2.2 (RTX 5070 Ti at three)",
+         "spec/round_cost.h at kRowRestShare")},
     {kMoeShare, "kMoeRoutedShare",
      Holdout::none(
          "the drafter registry's speculation floors (decisions.md 53: the round cost's B(r)): rows "

@@ -4,6 +4,7 @@
 // the fit has none, or is stale, that half is skipped.
 #include "core/device_class.h"
 #include "core/weight_view.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
@@ -70,7 +71,7 @@ void check_duel() {
     Duel turns(2);
     check(turns.turn() == Routes{0, 1}, "the first turn times every route");
     turns.add(Routes{0, 1}, std::array{kFiller, kFiller + 100, kFiller + 104});
-    check(turns.turn() == Routes{1, 0}, "and the second too, the other way round");
+    check(turns.turn() == Routes{1, 0}, "and the second too, another one first");
 }
 
 // What other work on the board does to a duel: it lengthens some rows, of the filler too.
@@ -90,6 +91,16 @@ void check_busy() {
     }
     check(board_busy(rows, lengthened), "a program that takes a row in three is one");
     check(!board_busy(0, 0), "no row, no busy board");
+
+    Duel stepped(3); // work that falls into step with the turns: on the same place of every one
+    for (auto turn = stepped.turn(); !turn.empty(); turn = stepped.turn()) {
+        std::vector<double> times{kFiller};
+        for (std::size_t i = 0; i < turn.size(); ++i)
+            times.push_back(kFiller + 100 - static_cast<double>(turn[i]) + (i == 1 ? 400 : 0));
+        stepped.add(turn, times);
+    }
+    check(stepped.winner() == 2 && board_busy(stepped.rows(), stepped.lengthened()),
+          "work in step with the turns hits every route's rows by turns");
 
     Duel drowned(2);
     for (int turn = 0; turn < 2; ++turn) {
@@ -115,6 +126,10 @@ void check_order() {
                             DuelBid{.round_us = 100, .timing_us = 100, .gap = 3, .lag = 2}};
     check(duel_order(walked, 1000) == Routes{1, 0},
           "a call whose route the ranking puts far back comes before two close scores");
+    const std::array sure{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
+                          DuelBid{.round_us = 100, .timing_us = 100, .gap = 6, .unranked = true}};
+    check(duel_order(sure, 200) == Routes{1},
+          "a clear lead is not timed again, unless the ring tile stands beside it unranked");
 }
 
 void check_width() {
@@ -272,15 +287,18 @@ void check_calls(const std::filesystem::path& directory) {
     set_route_duel(TuneMode::Off, {}, "");
 
     // A board no race holds, at a width the fit is not carried to: without a duel the walk serves,
-    // the menu starts with its route, and the ranking still fills it.
+    // the menu starts with its route, and the ranking still fills it. In a format whose wide calls
+    // no rule gives to the ring tile: those have no menu (check_ring).
     spec.sms -= 8;
     const auto unseen = board_class(spec);
     const ScopedDeviceClass other(unseen);
     int t = 1;
     while (t <= 32 && relative_fit_carries(t)) ++t;
     if (t > 32 || relative_fit_holds(unseen)) return; // carried everywhere: no such call
-    const auto longer = duel_menu_query(unseen, p, t, 1, false, 0);
-    const auto walked = *route_answer_query(unseen, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+    Problem q         = p;
+    q.qtype           = QType::GGML_Q2_K;
+    const auto longer = duel_menu_query(unseen, q, t, 1, false, 0);
+    const auto walked = *route_answer_query(unseen, q.qtype, q.policy, q.epilogue, q.n, q.k, t);
     check(walked.evidence.source != "relative" && longer.routes.size() > 2 &&
               longer.routes.front() == walked.route && longer.lag >= 0,
           "a board the fit is not carried to duels the walk's route against the ranking's first");
@@ -302,8 +320,14 @@ void check_ring(const std::filesystem::path& directory) {
         const auto routes = menu(tokens);
         return std::ranges::find(routes, ring) != routes.end();
     };
-    check(!held(4) && held(5) && held(8) && menu(12).empty(),
+    check(!held(kRingMinTokens - 1) && held(kRingMinTokens) && held(8) && menu(12).empty(),
           "the ring tile is timed to eight tokens, and nothing is past them");
+    Problem loose = p; // a format its rule does not name
+    loose.qtype   = QType::GGML_Q2_K;
+    const auto by = duel_menu_query(board, loose, 6, 1, false, 0);
+    check(by.unranked == (std::ranges::find(by.routes, ring) != by.routes.end()) &&
+              !duel_menu_query(board, p, 6, 1, false, 0).unranked,
+          "no rule and no score is behind it there, and the menu says so");
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };

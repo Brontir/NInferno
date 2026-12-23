@@ -372,19 +372,22 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
     {Rule::RingVerify, Basis::Measured,
      FormatSet{Q::GGML_Q4_K, Q::GGML_Q5_K, Q::GGML_Q6_K, Q::GGML_Q3_K, Q::GGML_IQ4_XS,
                Q::GGML_IQ4_NL, Q::GGML_IQ3_S, Q::GGML_IQ3_XXS},
-     5, "ga106:28sm, ga102:82sm, ad102:128sm, gb202:170sm, gb203:70sm",
-     "RTX 3060, RTX 3090, RTX 4090, RTX 5090, RTX 5070 Ti", Evidence::TwoCards,
+     5,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     Evidence::TwoCards,
      "route_tune graphs of every int8 route and of the engine's own pick, seven matrices of "
      "1024x3840 to 17408x5120, T 5 / 6 / 8; five of them at T 12 / 16 / 24 / 32",
      "2026-12-23",
-     "the summed time of the matrices, the ring tile's against the pick's at T 5 / 6 / 8: Q4_K "
-     "RTX 3060 -2 / -2 / -3 %, RTX 3090 -2 / -2 / -3, RTX 4090 -6 / -5 / -8, RTX 5090 -7 / -9 / "
-     "-9, RTX 5070 Ti -7 / -6 / -7; IQ4_XS -18 / -18 / -18, -8 / -8 / -9, -3 / -4 / -3, -4 / -10 "
-     "/ -12, -2 / -4 / -5; IQ3_S -27 to -31, -20 to -25, -8 to -12, -16 to -19, -12 to -18; Q3_K "
-     "-2 to -10, +2 / +1 / -3, -2 to -6, -13 to -16, -14 to -16; Q5_K and Q6_K from level to -8. "
-     "Matrices of 1024 rows lose up to 20 % on the RTX 5070 Ti and the 3090. At T 12-16 against "
-     "the best other route 25-41 % less on the RTX 3060, 10-36 on the 4070 Ti, at T 24-32 25-50 "
-     "and 2-47. Below five tokens a row a warp (R8, the vector kernel) is the ranking's ground"},
+     "the summed time of the matrices, the ring tile's against the pick's (the table by board and "
+     "format: docs/maintainer/kernel-proposals.md, AM): level or less in every format, 1 to 9 % in "
+     "Q4_K, 1 to 18 in IQ4_XS, 3 to 31 in IQ3_S, to 16 in Q3_K, but Q3_K on the RTX 3090, 4060 Ti "
+     "and 4070 Ti up to 3 % over it and Q6_K on the RTX 3060 and 5070 Ti 1 %. Matrices of 1024 "
+     "rows lose up to 20 % on the RTX 5070 Ti and the 3090. At T 12-16 against the best other "
+     "route 25-41 % less on the RTX 3060, 10-36 on the 4070 Ti, at T 24-32 25-50 and 2-47. Below "
+     "five tokens a row a warp (R8, the vector kernel) is the ranking's ground"},
 
     // --- the thresholds ---
     {Rule::R8VerifyQ40MinValues, Basis::PlacedBetweenMeasured, FormatSet{Q::GGML_Q4_0},

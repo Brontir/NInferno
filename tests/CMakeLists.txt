@@ -284,6 +284,13 @@ add_test(NAME ninferno_board_literal_lint_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_board_literal_lint.py)
 set_tests_properties(ninferno_board_literal_lint_test PROPERTIES LABELS host)
 
+# tools/audit/projection_policy_lint.py: every projection call in src/ hands on the activation
+# precision the artifact records for its weight, or stands in the script's list with a reason. No
+# GPU.
+add_test(NAME ninferno_projection_policy_lint_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_projection_policy_lint.py)
+set_tests_properties(ninferno_projection_policy_lint_test PROPERTIES LABELS host)
+
 # tools/audit/golden_diff.py: the compact summary of a selector golden change (#620), no GPU.
 add_test(NAME ninferno_golden_diff_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_golden_diff.py)

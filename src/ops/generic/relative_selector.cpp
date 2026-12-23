@@ -125,6 +125,16 @@ struct Eligibility {
     RelativeAbstain reason    = RelativeAbstain::None;
 };
 
+// Whether a kernel of 4-bit activations can take the call. No race holds one. A call without it
+// is under AllowA4 what it is under AllowA8, as every call on a build without those kernels.
+bool a4_candidate(const Problem& p, const Weight& w, int tokens) {
+    for (int i = 0; i < w4a4_schedule_count(); ++i) {
+        const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(i)};
+        if (route_admits(r, w, p.policy) && candidate_speed_width(r, p, w, tokens)) return true;
+    }
+    return false;
+}
+
 // What the inputs and the admission can describe at all, whatever the stored fit holds. The
 // races of a new fit are collected through this half alone (relative_fit_candidates).
 Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
@@ -133,8 +143,7 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
     if (ask.profile != Profile::Speed) return {nullptr, Profile};
     if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
-        ask.lanes > static_cast<int>(kMaximumConcurrency) ||
-        (p.policy != LinearPolicy::AllowA8 && p.policy != LinearPolicy::A16Only) ||
+        ask.lanes > static_cast<int>(kMaximumConcurrency) || a4_candidate(p, w, ask.tokens) ||
         (p.epilogue != Epilogue::Store && p.epilogue != Epilogue::AddResidual &&
          p.epilogue != Epilogue::SwiGlu) ||
         p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || w.qtype != p.qtype || w.k != p.k ||

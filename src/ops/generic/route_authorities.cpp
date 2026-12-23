@@ -167,7 +167,7 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
             return measured_here(*r, "shortlist");
     }
     if (ask.policy == RoutePolicy::Relative) {
-        // The ranking's first routes timed on this board (--route-duel) before their order.
+        // The ranking's first routes timed on this board (--start-timing) before their order.
         if (const auto r = dueled_route(ask, problem, weight)) return measured_here(*r, "duel");
         if (const auto r = relative_route(ask, problem, weight)) {
             return RouteAnswer{

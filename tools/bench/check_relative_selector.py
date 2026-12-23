@@ -4,7 +4,9 @@
 The input contains the actual evidence selection and the frozen native ranking
 per call. Optional --host ARCH=PATH scores the current native builds instead: the route
 each serves under the relative policy, then the rest of its ranking.
-A missing measured candidate, duplicate case or incomplete sweep is an error.
+A missing measured candidate, duplicate case or incomplete sweep is an error. A case where a
+present build serves a kernel the sweeps never timed (the ring tile, which came after them)
+is left out and counted (`untimed`).
 """
 import argparse
 from collections import defaultdict
@@ -64,7 +66,7 @@ def native(host, rows):
 def replay(path, hosts):
     groups, batches = defaultdict(list), defaultdict(list)
     seen = set()
-    changed = 0
+    changed = untimed = 0
     with gzip.open(path, "rt", encoding="utf-8") as file:
         for line in file:
             case = json.loads(line)
@@ -80,13 +82,16 @@ def replay(path, hosts):
             batch = cases[start:start + 128]
             orders = native(hosts[arch], batch) if hosts else (r["order"] for r in batch)
             for case, order in zip(batch, orders, strict=True):
+                if hosts and order[0] not in case["times_us"]:
+                    untimed += 1
+                    continue
                 changed += order != case["order"]
                 row = evaluate(case, order)
                 novel = case["group"] in ("extra", "large")
                 for group in ("all", "unseen_shapes" if novel else "model_shapes", case["board"]):
                     groups[group].append(row)
     policies = ("evidence", "relative", "race", "top6_bound")
-    return dict(changed_lists=changed, groups={
+    return dict(changed_lists=changed, untimed=untimed, groups={
         group: {name: summary(rows, name) for name in policies} for group, rows in groups.items()})
 
 

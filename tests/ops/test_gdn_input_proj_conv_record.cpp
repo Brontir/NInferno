@@ -320,35 +320,45 @@ int run_q8() {
 
     int failures   = 0;
     const auto run = [&](std::int32_t width, std::int32_t batch, std::vector<std::int32_t> valid,
-                         std::uint32_t seed) {
+                         std::uint32_t seed,
+                         ops::LinearPolicy policy = ops::LinearPolicy::A16Only) {
         const std::size_t snapshot_bytes =
             ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
-                kQueryRows, kKeyRows, kValueRows, batch, width, width);
+                QType::Q8_G32_FP16, 12288, kHidden, policy, batch, width, width);
         const std::size_t record_bytes = ops::gdn_input_proj_conv_record_workspace_capacity_bytes(
-            kQueryRows, kKeyRows, kValueRows, batch, width, width);
+            QType::Q8_G32_FP16, 12288, kHidden, policy, batch, width, width);
         return run_case(
-            std::string(ops::invariant_routes_active() ? "Q8 exact B=" : "Q8 B=") +
+            std::string(ops::invariant_routes_active()         ? "Q8 exact B="
+                        : policy == ops::LinearPolicy::AllowA8 ? "Q8 AllowA8 B="
+                                                               : "Q8 B=") +
                 std::to_string(batch) + " T=" + std::to_string(width),
-            kHidden, kValueRows,
-            kZRows, width, batch, std::move(valid), snapshot_bytes, record_bytes,
+            kHidden, kValueRows, kZRows, width, batch, std::move(valid), snapshot_bytes,
+            record_bytes,
             [&](const Tensor& x, const Tensor& conv, Tensor& state, const Tensor& valid_columns,
                 const Tensor& initial, const Tensor& snapshot_base, Tensor& q, Tensor& k, Tensor& v,
                 Tensor& z, WorkspaceArena& workspace, cudaStream_t stream) {
                 ops::gdn_input_proj_conv_snapshot(x, parent.view(), conv, state, valid_columns,
-                                                  initial, snapshot_base, q, k, v, z, workspace,
-                                                  stream);
+                                                  initial, snapshot_base, q, k, v, z, policy,
+                                                  workspace, stream);
             },
             [&](const Tensor& x, const Tensor& conv, const Tensor& state,
                 const Tensor& valid_columns, const Tensor& initial, Tensor& record, Tensor& q,
                 Tensor& k, Tensor& v, Tensor& z, WorkspaceArena& workspace, cudaStream_t stream) {
                 ops::gdn_input_proj_conv_record(x, parent.view(), conv, state, valid_columns,
-                                                initial, record, q, k, v, z, workspace, stream);
+                                                initial, record, q, k, v, z, policy, workspace,
+                                                stream);
             },
             seed);
     };
     failures += run(2, 1, {1}, 1511U);
     failures += run(16, 1, {}, 1521U);
     failures += run(16, 8, {16, 13, 9, 7, 5, 3, 2, 1}, 1531U);
+    {
+        // The projection both forms compose takes the policy: int8 here, for the prefill profile.
+        const ops::ScopedPrefillRoutes prefill(true);
+        failures += run(16, 1, {}, 1535U, ops::LinearPolicy::AllowA8);
+        failures += run(16, 8, {16, 13, 9, 7, 5, 3, 2, 1}, 1537U, ops::LinearPolicy::AllowA8);
+    }
     {
         // --activations exact: the projection is materialized through the generic path at every
         // width, a single row's record included.

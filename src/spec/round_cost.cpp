@@ -35,6 +35,7 @@ Json pass_json(const PassFacts& p) {
         for (const auto& g : p.linears) {
             groups.push_back(Json{{"format", g.format}, {"n", g.n}, {"k", g.k}, {"count", g.count},
                                   {"head", g.head}, {"expert", g.expert}});
+            if (g.a16 != g.head) { groups.back()["a16"] = g.a16; }
         }
         out["linears"] = std::move(groups);
     }
@@ -64,6 +65,7 @@ PassFacts parse_pass(const Json& doc) {
             l.count  = g.at("count").get<std::int32_t>();
             l.head   = g.value("head", false);
             l.expert = g.value("expert", false);
+            l.a16    = g.value("a16", l.head);
             if (l.format.empty() || l.n < 1 || l.k < 1 || l.count < 1) {
                 throw std::runtime_error("round facts: a linear's format, rows, columns or count are malformed");
             }
@@ -284,7 +286,8 @@ CardRates card_rates(int compute_capability, int sms, int sm_clock_khz, double d
 CardRates card_rates(const GpuKey& gpu) {
     CardRates out =
         card_rates(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz, gpu.dram_gbps, gpu.mma_slow);
-    out.l2_bytes = gpu.l2_bytes;
+    out.l2_bytes    = gpu.l2_bytes;
+    out.activations = gpu.activations;
     return out;
 }
 
@@ -372,7 +375,7 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
     const double anchor = verify.seconds[kPricedVerifyRows - 1];
     const double slope =
         verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
-    const double outside = kRowRestShare * std::max(0.0, row - slope);
+    const double outside = verify.rest_share * std::max(0.0, row - slope);
     return row * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
            outside * double(rows - kPricedVerifyRows);
@@ -380,8 +383,13 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
 
 namespace {
 
-LinearPriceNs& linear_price() {
-    static LinearPriceNs price;
+struct LinearPrice {
+    LinearPriceNs ns;
+    double rest_share = kRowRestShare;
+};
+
+LinearPrice& linear_price() {
+    static LinearPrice price;
     return price;
 }
 
@@ -398,15 +406,15 @@ VerifyCurves& verify_curves() {
 
 } // namespace
 
-void set_linear_price(LinearPriceNs price) {
-    linear_price() = std::move(price);
+void set_linear_price(LinearPriceNs price, double rest_share) {
+    linear_price() = {std::move(price), rest_share};
     const std::lock_guard<std::mutex> lock(verify_curves().mutex);
     verify_curves().by_key.clear();
 }
 
 std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                     const CardRates& card) {
-    const LinearPriceNs& price = linear_price();
+    const LinearPriceNs& price = linear_price().ns;
     if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
         card.dram_bytes_per_s <= 0) {
         return nullptr;
@@ -414,12 +422,13 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     std::vector<const LinearGroup*> dense;
     std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
                       ":" + std::to_string(card.clock_hz) + ":" +
-                      std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes);
+                      std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
+                      ":" + std::to_string(int(card.activations));
     for (const LinearGroup& g : target.linears) {
         if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
         dense.push_back(&g);
         key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
-               std::to_string(g.count);
+               std::to_string(g.count) + (g.a16 ? ":a16" : "");
     }
     if (dense.empty()) { return nullptr; }
     VerifyCurves& curves = verify_curves();
@@ -431,11 +440,12 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     }
     auto out              = std::make_shared<VerifyLinears>();
     out->dram_bytes_per_s = card.dram_bytes_per_s;
+    out->rest_share       = linear_price().rest_share;
     out->seconds.assign(kVerifyColumnRows, 0.0);
     for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
         double ns = 0;
         for (const LinearGroup* g : dense) {
-            const double call = price(card, g->format, g->n, g->k, t);
+            const double call = price(card, *g, t);
             if (!(call > 0)) {
                 ns = 0;
                 break;

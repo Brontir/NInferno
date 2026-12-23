@@ -205,9 +205,9 @@ struct SnapshotHeader {
 //   "gemma4" the Gemma 4 attention kernels (#830), resources alone (no loop columns): key
 //           "kernel D G slice rows Bc partial fp8 chain", kernel `attention`
 //           (gemma4_attention_kernel<Gemma4Geometry<D, G, slice>, WR = rows, Bc, ...>: "attention
-//           256 8 256 2 64 1 0 0") or `volta` / `volta_tiled` (the Volta decode kernels <D,
-//           MaxRows = rows>, the other fields 0). The decode plan reads the CTAs an SM holds from
-//           them (#830), never the host's kernels.
+//           256 8 256 2 64 1 0 0"; or gemma4_attention_thin_kernel in its place) or `volta` /
+//           `volta_tiled` (the Volta decode kernels <D, MaxRows = rows>, the other fields 0). The
+//           decode plan reads the CTAs an SM holds from them (#830), never the host's kernels.
 //   "r8"    the R8 decode kernels r8_kernel<codec, R8Schedule<warps, rows>, NT, epilogue, kPre>
 //           (#613 PR-10): one iteration of the loop holding the dp4a is a group of 32-value
 //           blocks per lane and row (no MMA: k_iter 0); key "codec warps rows nt epilogue pre"

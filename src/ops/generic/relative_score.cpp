@@ -265,23 +265,37 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     const double reference = price("rmma.m1.n1.w1x4");
     const double cost      = price(route_name(r));
     const double stream    = weight / bw;
+    // The pieces of weight that the CTAs held by all SMs read at once, for each bank of the DRAM.
+    // A bank keeps one row of the memory open, and no other input tells how many ask for one: a
+    // head of 248320 x 5120 values in Q4_G64 takes twice the time on an RTX 4070 Ti SUPER with
+    // seven CTAs an SM (1.8 pieces a bank) as with four, the DRAM 39 % busy for 74 %. CTAs of one
+    // row tile and different tokens read one piece.
+    const double resident = card ? ra::resident_ctas(*card, call, route_name(r)).value_or(0) : 0;
+    const double pieces   = std::min(sm * resident / copies, std::ceil(n / rows) * cluster);
+    const double open     = card && card->banks > 0 ? pieces / card->banks : 0;
     // Rounding at one explicit boundary keeps fitting and native comparisons identical.
+    // The board enters through what it does to the call (waves, tiles, weight over the cache and
+    // over the bus, bus over issue rate), never as its own multiprocessors, bandwidth, clock or
+    // cache: those four name the board, and trees that split on them carried to an unraced
+    // board the order of the raced one nearest in size. With an RTX 4070 Ti held out of the fit
+    // that lost 6.5 % of the time at 9 to 16 tokens, more than the evidence walk; without them
+    // 4.5 %.
     const std::array raw{
-        double(cc), rate, sm, bw, ghz, l2 / sm, weight / l2, weight / bw, tiles, k, t,
-        double(bytes), swiglu, p.epilogue == Epilogue::AddResidual ? 1.0 : 0.0, rmma, r8, vec,
-        mma_vec, mmq, w4, producers, mt, nt, wm, wk, rows, columns, warps, fragments, depth, copies,
-        t / (columns * copies), waves, active, waves / std::ceil(waves),
-        waves / (2 * std::ceil(waves / 2)), waves / (4 * std::ceil(waves / 4)), busy * warps,
-        rate / active, copies * weight / bw, depth * fragments,
-        depth * fragments * std::ceil(waves), fragments * warps, k * bytes / (256 * wk * cluster),
-        tiles * planes, k / (tiles * 256), reference > 0 ? cost / reference : 0, cost / stream,
-        reference / stream, (cost - reference) / (stream + 1000), cluster, waves / cluster,
+        double(cc), rate, weight / l2, weight / bw, tiles, k, t, double(bytes), swiglu,
+        p.epilogue == Epilogue::AddResidual ? 1.0 : 0.0, rmma, r8, vec, mma_vec, mmq, w4, producers,
+        mt, nt, wm, wk, rows, columns, warps, fragments, depth, copies, t / (columns * copies),
+        waves, active, waves / std::ceil(waves), waves / (2 * std::ceil(waves / 2)),
+        waves / (4 * std::ceil(waves / 4)), busy * warps, rate / active, copies * weight / bw,
+        depth * fragments, depth * fragments * std::ceil(waves), fragments * warps,
+        k * bytes / (256 * wk * cluster), tiles * planes, k / (tiles * 256),
+        reference > 0 ? cost / reference : 0, cost / stream, reference / stream,
+        (cost - reference) / (stream + 1000), cluster, waves / cluster,
         std::ceil(grid / cluster) / std::max(1.0, std::floor(sm / cluster)),
         (cluster - 1) * fragments / depth,
         // Appended with the wider scope. A fit reads inputs by index.
         tiled, staged, w4a4, nvfp4_tiled, i8, stages, has_subblock_scales(p.qtype) ? 1.0 : 0.0,
         codebook(p.qtype) ? 1.0 : 0.0, format_facts(p.qtype).int8_input ? 1.0 : 0.0,
-        board->emulated, board->slow};
+        board->emulated, board->slow, open, resident > 0 ? waves / resident : 0};
     RelativeInputs inputs;
     static_assert(raw.size() == inputs.size());
     std::transform(raw.begin(), raw.end(), inputs.begin(), [](double v) { return float(v); });
