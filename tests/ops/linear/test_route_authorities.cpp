@@ -559,9 +559,9 @@ void check_known() {
             "r8.w4r1"},
         {"rtx5090", q4k, big, LinearPolicy::AllowA8, 4, false, 0, "analyzer", "predicted",
             "rmma.m1.n1.w1x8"},
-        // the ring tile from nine tokens, ahead of the analyzer: int8 where the policy has it, else
+        // the ring tile from five tokens, ahead of the analyzer: int8 where the policy has it, else
         // its 16-bit schedule; under the invariant profile that one at every width
-        {"rtx5090", q4k, big, LinearPolicy::AllowA8, 9, false, 0, "ring-verify-rule", "", "ring"},
+        {"rtx5090", q4k, big, LinearPolicy::AllowA8, 5, false, 0, "ring-verify-rule", "", "ring"},
         {"rtx5090", q4k, big, a16, 9, false, 0, "ring-verify-rule", "", "ring.exact"},
         {"rtx5090", q4k, big, a16, 1, false, 1, "invariant-profile", "", "ring.exact"},
         {"rtx5090", q4k, big, a16, 512, true, 1, "invariant-profile", "", "ring.exact"},

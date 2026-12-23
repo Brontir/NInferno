@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# A weight with K of one superblock: the ring tile, which takes a verify of the others from nine
+# A weight with K of one superblock: the ring tile, which takes a verify of the others from five
 # tokens on, does not read it, and the analyzer has no price for the tile.
 PRICED = dict(format="q4k", n=4096, k=256)
 

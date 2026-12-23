@@ -446,7 +446,7 @@ void check_cell(const DeviceClass& d, const Cell& c, const std::string& at,
     } else if (auto_list && generic::policy_demotes(RoutePolicy::Evidence, le.kind)) {
         // Under legacy the entry won; under evidence it yields to the ranker. It would stand only
         // where the ranker has no candidate (the scalar fallback) or at the MMQ boundary
-        // (keeps_mmq_boundary), and no cell of this grid is either: from nine tokens the ring tile
+        // (keeps_mmq_boundary), and no cell of this grid is either: from five tokens the ring tile
         // takes its formats ahead of both lists.
         if (ee.kind == Kind::Borrowed || ee.kind == Kind::Transferred || in_auto_list(ee.source)) {
             fail(at + ": the " + generic::evidence_kind_name(le.kind) + " entry did not yield: '" +
