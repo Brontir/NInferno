@@ -391,9 +391,9 @@ class RelativeSelector(unittest.TestCase):
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
                 # The ring tile's schedules are raced for the next fit and ranked by none; they need
-                # a workspace, and split rows more than 16 tokens.
+                # a workspace, and split rows more than 16 tokens and a build before sm_89.
                 planes = "workspace_bytes" not in q
-                rings = {"ring": 5, "ring.exact": 5, "ring.rows": 17}
+                rings = {"ring": 5, "ring.exact": 5, "ring.rows": 17 if self.fitted < 89 else 65}
                 for name, least in rings.items():
                     self.assertEqual(name in reply["fit_candidates"],
                                      planes and q["tokens"] >= least, name)
