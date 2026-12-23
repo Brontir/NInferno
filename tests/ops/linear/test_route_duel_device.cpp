@@ -10,6 +10,7 @@
 #include "core/device.h"
 #include "core/device_class.h"
 #include "core/per_device.h"
+#include "core/tune_timer.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -44,9 +45,7 @@ using namespace generic;
 
 constexpr std::int32_t kRows = 1024, kValues = 5120, kTokens = 4;
 constexpr DuelLimits kEnough{.seconds = 10, .bytes = std::size_t{1} << 30};
-// Whether a start takes the board for busy (board_busy) is a matter of how other work falls on its
-// rows, so what depends on it is tried in this many starts at most.
-constexpr int kStarts = 3;
+constexpr int kStarts = 3; // of a call that needs the board to itself, at most
 
 int failures = 0;
 
@@ -86,7 +85,8 @@ void capture(const std::vector<Layer>& layers, cudaStream_t stream, Launch&& lau
 }
 
 // Another program's work on the board while it lives: a millisecond of copies in video memory,
-// then as long a pause.
+// then as long a pause, by the board's clock. By the host's it slept too long beside a build on
+// every thread of the machine, and one start in five saw too little of it.
 class OtherWork {
 public:
     explicit OtherWork(int device) : thread_([this, device] { run(device); }) {
@@ -101,19 +101,24 @@ public:
 private:
     void run(int device) {
         constexpr std::size_t kBytes = std::size_t{32} << 20;
+        constexpr double kUs         = 1000;
         cuda_check(cudaSetDevice(device), "device");
         cudaStream_t stream = nullptr;
         cuda_check(cudaStreamCreate(&stream), "stream");
-        DeviceBuffer from(kBytes), to(kBytes);
-        while (!stop_) {
-            const auto start = std::chrono::steady_clock::now();
-            while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1)) {
-                cuda_check(cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, stream),
-                           "copy");
-                cuda_check(cudaStreamSynchronize(stream), "copy");
-            }
-            started_ = true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        {
+            DeviceBuffer from(kBytes), to(kBytes);
+            TuneTimer turns(stream, 0, 16);
+            turns.set_lead_us(kUs);
+            const auto copies = [&](int count) {
+                return turns.median_us([&](cudaStream_t s) {
+                    for (int i = 0; i < count; ++i)
+                        cuda_check(
+                            cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, s),
+                            "copy");
+                });
+            };
+            const int count = std::max(1, static_cast<int>(kUs / copies(1)));
+            for (; !stop_; started_ = true) (void)copies(count);
         }
         cuda_check(cudaStreamDestroy(stream), "destroy stream");
     }
@@ -122,11 +127,17 @@ private:
     std::thread thread_;
 };
 
+// A start of the engine: it has what the earlier ones wrote, not what they kept in memory.
+void start(const std::filesystem::path& directory, std::string_view driver) {
+    set_route_duel(TuneMode::Off, {}, "");
+    set_route_duel(TuneMode::On, directory, driver);
+}
+
 // The duels of a start that has the board to itself. One that does not keeps no winner, and the
 // next one times the calls again: here a second later.
 DuelReport quiet_start(std::span<const RecordedCall> calls, cudaStream_t stream) {
     auto report = hold_duels(calls, kEnough, stream);
-    for (int start = 1; report.busy && start < kStarts; ++start) {
+    for (int more = kStarts - 1; report.busy && more > 0; --more) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         report = hold_duels(calls, kEnough, stream);
     }
@@ -154,7 +165,7 @@ void check_own(cudaStream_t stream) {
     };
 
     const TempDir directory("ninferno-route-duel-own");
-    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    start(directory.path(), "1.0");
     auto calls = recorded();
     if (owned_bf16_emulated(problem.qtype)) {
         check(calls.size() == 1 && !calls[0].own && claim() == RegisteredClaim::Bf16Emulated,
@@ -174,7 +185,7 @@ void check_own(cudaStream_t stream) {
     check(claim() == (moved ? RegisteredClaim::Duel : RegisteredClaim::Owned),
           "the call goes where the winner says");
 
-    set_route_duel(TuneMode::On, directory.path(), "1.0"); // the next start
+    start(directory.path(), "1.0");
     calls  = recorded();
     report = hold_duels(calls, kEnough, stream);
     check(calls.size() == 1 && static_cast<bool>(calls[0].own) != moved && report.known == 1 &&
@@ -236,7 +247,7 @@ int main() {
               calls[0].weights.size() == 3,
           "the captured call is recorded once, with its launches and its layers' weights");
 
-    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    start(directory.path(), "1.0");
     const auto without = selected();
     const auto kept    = [&] {
         return !duel_result({problem, kTokens}) && selected().route == without.route;
@@ -248,11 +259,7 @@ int main() {
     report = hold_duels(calls, {.seconds = kEnough.seconds, .bytes = 0}, stream);
     check(report.no_room == 1 && report.held == 0 && kept(),
           "a call whose rows find no memory keeps its route");
-    // The neighbour pauses by the host's clock. Beside a build on every thread of the machine it
-    // comes back late, and one start in thirty had fewer rows lengthened than it takes for busy.
-    for (int start = 0; start < kStarts && !report.busy; ++start) {
-        std::filesystem::remove(directory.path() / "route_duel.json");
-        set_route_duel(TuneMode::On, directory.path(), "1.0");
+    {
         const OtherWork work(current_device_ordinal_or_none());
         report = hold_duels(calls, kEnough, stream);
     }
@@ -264,7 +271,7 @@ int main() {
                 std::cerr << name << ' ' << us << " us\n";
         }
     }
-    set_route_duel(TuneMode::On, directory.path(), "1.0");
+    start(directory.path(), "1.0");
     check(kept(), "and writes none");
 
     report = quiet_start(calls, stream);
@@ -284,14 +291,14 @@ int main() {
     check(result && winner.route == result->route && winner.evidence.source == "duel",
           "the selection answers with the winner");
 
-    set_route_duel(TuneMode::On, directory.path(), "1.0"); // the next start
+    start(directory.path(), "1.0");
     check(selected().route == winner.route, "the file gives the next start the same route");
     report = hold_duels(calls, kEnough, stream);
     check(report.known == 1 && report.held == 0, "the next start times nothing");
 
-    set_route_duel(TuneMode::On, directory.path(), "2.0");
+    start(directory.path(), "2.0");
     check(kept(), "another driver's winners are none of this one's");
-    set_route_duel(TuneMode::On, directory.path() / "route_duel.json", "2.0"); // no directory
+    start(directory.path() / "route_duel.json", "2.0"); // no directory
     report               = quiet_start(calls, stream);
     const auto unwritten = duel_result({problem, kTokens});
     check(report.held == 1 && !report.unwritten.empty() && unwritten &&
