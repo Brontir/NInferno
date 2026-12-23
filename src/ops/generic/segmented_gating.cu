@@ -50,15 +50,6 @@ void launch_gdn_gating_runtime(const Tensor& ab, const Tensor& A_log, const Tens
     CUDA_CHECK(cudaGetLastError());
 }
 
-int gdn_norm_gating_simt_threads(std::int32_t d) noexcept {
-    // One 16-byte load of each weight row per thread covers the row: the call is a single DRAM
-    // round trip per CTA, wider CTAs only idle.
-    for (const int threads : {128, 256}) {
-        if (threads * 8 >= d) return threads;
-    }
-    return 512;
-}
-
 void launch_gdn_norm_gating_simt(const Tensor& x, const Tensor& norm_weight, float eps,
                                  const GdnControlRows& a, const GdnControlRows& b,
                                  const Tensor& A_log, const Tensor& dt_bias, Tensor& h, Tensor& g,
