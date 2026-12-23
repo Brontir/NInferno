@@ -43,6 +43,8 @@ foreach(op IN LISTS ninferno_op_tests)
     SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_${op}.cpp"
     LIBRARIES ninferno_ops)
 endforeach()
+# The GDN control split in K ends while other kernels hold every SM but one.
+target_sources(ninferno_gdn_gating_proj_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/linear/sm_hold.cu")
 
 # --host-table disk: the engram rows staged from the table's file equal the fused embed over the
 # whole table (models/qwen3_5/execution/qwen4_engram.h).

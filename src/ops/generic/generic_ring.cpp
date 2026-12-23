@@ -9,7 +9,6 @@
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/arch_limits.h"
-#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_select_internal.h"
 
 #include <algorithm>
@@ -72,7 +71,10 @@ RingWork ring_work(WeightCodec codec) {
     return {c.group, c.decode};
 }
 
-bool ring_supports(QType qtype) { return compiled(Variant::Ring, qtype); }
+bool ring_supports(QType qtype) {
+    const auto codec = format_facts(qtype).codec;
+    return codec.has_value() && ring_compiled(*codec);
+}
 
 int ring_schedule_count() noexcept { return kRingSchedules; }
 

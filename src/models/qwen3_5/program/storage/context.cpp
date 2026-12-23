@@ -467,6 +467,124 @@ detail::PhysicalResources ProgramImpl::physical_occupancy() const noexcept {
     return out;
 }
 
+StateImageHandle ProgramImpl::resumed_checkpoint(const ResourceCandidateState& admission) const {
+    if (admission.has_shared_source) {
+        return shared_prefix_states[admission.shared_source_index].state;
+    }
+    if (!admission.has_source) { return {}; }
+    return selected_state(continuation_states[admission.source_index], admission.reuse,
+                          admission.selected_checkpoint);
+}
+
+// Without the checkpoints that go with a consumed source: their images are part of what the
+// admission frees or takes over anyway.
+std::vector<StateImageHandle>
+ProgramImpl::movable_checkpoints(const ResourceCandidateState& admission) const {
+    std::vector<StateImageHandle> states = state_store->movable_checkpoints();
+    if (admission.has_source &&
+        admission.source_mode == runtime::PrivateSourceMode::ConsumeToActive) {
+        const SequenceState& source = continuation_states[admission.source_index];
+        std::erase_if(states, [&](StateImageHandle state) {
+            const std::uint32_t consumed = consumed_state_references(
+                source, state, admission.rewrite_disposition, admission.reuse_base);
+            return (consumed != 0 || state == source.state.read) &&
+                   consumed == state_store->checkpoint_references(state);
+        });
+    }
+    const auto last = std::find(states.begin(), states.end(), resumed_checkpoint(admission));
+    if (last != states.end()) { std::rotate(last, last + 1, states.end()); }
+    return states;
+}
+
+// Whether every reference to `state` goes with the capture.
+bool ProgramImpl::replaced_by_capture(const detail::CaptureReplacements& replacements,
+                                      StateImageHandle state) const {
+    const std::uint32_t references = replacements.references(state);
+    return references != 0 && references == state_store->checkpoint_references(state);
+}
+
+std::vector<StateImageHandle>
+ProgramImpl::movable_checkpoints(const detail::CaptureReplacements& replacements) const {
+    std::vector<StateImageHandle> states = state_store->movable_checkpoints();
+    std::erase_if(states,
+                  [&](StateImageHandle state) { return replaced_by_capture(replacements, state); });
+    return states;
+}
+
+std::uint32_t ProgramImpl::kept_checkpoints(const SequenceState& capturing,
+                                            const detail::CaptureReplacements& replacements) const {
+    std::vector<StateImageHandle> kept;
+    const auto keep = [&](StateImageHandle state) {
+        if (state_store->valid(state) && std::find(kept.begin(), kept.end(), state) == kept.end()) {
+            kept.push_back(state);
+        }
+    };
+    const auto keep_all = [&](const SequenceState& sequence) {
+        const bool replaces = &sequence == &capturing;
+        if (sequence.rewrite_state &&
+            !(replaces && replacements.states[0] == *sequence.rewrite_state)) {
+            keep(*sequence.rewrite_state);
+        }
+        for (const LongAnchorCheckpoint& anchor : sequence.long_anchors) {
+            if (!(replaces && replacements.states[1] == anchor.state)) { keep(anchor.state); }
+        }
+    };
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        const SequenceState& sequence = active_sequence(lane);
+        keep_all(sequence);
+        for (const std::uint32_t shared : sequence.shared_prefix_references) {
+            keep(shared_prefix_states[shared].state);
+        }
+        if (sequence.branched_from) {
+            const SequenceState& source = continuation_states[*sequence.branched_from];
+            keep(source.state.read);
+            keep_all(source);
+        }
+    }
+    return static_cast<std::uint32_t>(kept.size());
+}
+
+// A move takes a Host slot, and pressure may be what frees it. A checkpoint that pressure takes off
+// the Device leaves an image free, and there is one fewer to move.
+std::pair<detail::PhysicalResources, std::uint32_t>
+ProgramImpl::peak_with_moves(const detail::CheckpointMovePlan& plan,
+                             const detail::PhysicalDelta& pressure) const {
+    detail::PhysicalDelta delta = pressure;
+    const auto peak             = [&] {
+        return positive_resource_difference(checked_resource_sum(plan.peak_before, delta.added),
+                                                        delta.removed);
+    };
+    const std::uint32_t moves =
+        state_store
+            ? checkpoints_to_move(peak().device.state_slots, state_store->device_free(),
+                                  plan.movable -
+                                      std::min(plan.movable, pressure.removed.device.state_slots))
+            : 0U;
+    delta.removed.device.state_slots += moves;
+    delta.added.host.state_slots += moves;
+    return {peak(), moves};
+}
+
+void ProgramImpl::plan_checkpoint_moves(detail::PhysicalDemand& demand,
+                                        detail::CheckpointMovePlan& plan,
+                                        const detail::PhysicalDelta& pressure) const {
+    const auto [peak, moves]        = peak_with_moves(plan, pressure);
+    demand.physical_peak_additional = peak;
+    plan.transfers.clear();
+    if (moves == 0) { return; }
+    TransferWork work = state_image_transfer_work(state_images->host_layout());
+    work.payload_bytes *= moves;
+    work.copy_operations *= moves;
+    plan.transfers.push_back({
+        .resource   = runtime::ContextResourceClass::State,
+        .direction  = runtime::ContextTransferDirection::DeviceToHost,
+        .units      = moves,
+        .page_count = 0,
+        .work       = work,
+    });
+}
+
 detail::PhysicalResources
 ProgramImpl::materialization_deficit(const ResourceCandidateState& admission) const {
     // Pressure is relative to this candidate's real peak. Treating every dimension as scarce
@@ -482,11 +600,8 @@ ProgramImpl::guided_materialization_deficit(const ResourceCandidateState& admiss
     // Pressure acts on the candidate's complete peak, not on its already-clamped deficit.  Applying
     // a demotion directly to a zero Host deficit would otherwise manufacture Host pressure even
     // when the arena has ample slack and steer the heuristic toward unnecessary destruction.
-    const detail::PhysicalResources projected_peak = positive_resource_difference(
-        checked_resource_sum(admission.demand.physical_peak_additional, pressure.added),
-        pressure.removed);
-    const detail::PhysicalResources required =
-        checked_resource_sum(physical_occupancy(), projected_peak);
+    const detail::PhysicalResources required = checked_resource_sum(
+        physical_occupancy(), peak_with_moves(admission.checkpoint_moves, pressure).first);
     return positive_resource_difference(required, admission_capacity());
 }
 
@@ -565,31 +680,32 @@ ProgramImpl::selected_state(const SequenceState& sequence, ReusePath reuse,
 }
 
 std::uint32_t
+ProgramImpl::consumed_state_references(const SequenceState& sequence, StateImageHandle state,
+                                       RewriteCheckpointDisposition rewrite_disposition,
+                                       std::uint32_t reuse_base) noexcept {
+    std::uint32_t references = 0;
+    if (rewrite_disposition != RewriteCheckpointDisposition::RetainExisting &&
+        sequence.rewrite_state && *sequence.rewrite_state == state) {
+        ++references;
+    }
+    for (const LongAnchorCheckpoint& anchor : sequence.long_anchors) {
+        if (anchor.frontier > reuse_base && anchor.state == state) { ++references; }
+    }
+    return references;
+}
+
+std::uint32_t
 ProgramImpl::selected_state_consumed_references(const SequenceState& sequence, ReusePath reuse,
                                                 RewriteCheckpointDisposition rewrite_disposition,
                                                 std::optional<runtime::CheckpointRef> checkpoint,
                                                 std::uint32_t reuse_base) const {
-    const StateImageHandle selected   = selected_state(sequence, reuse, checkpoint);
-    std::uint32_t consumed_references = 0;
+    const StateImageHandle selected = selected_state(sequence, reuse, checkpoint);
     if (is_rewrite_checkpoint_restore(reuse) &&
-        rewrite_disposition != RewriteCheckpointDisposition::RetainExisting) {
-        if (!sequence.rewrite_state || *sequence.rewrite_state != selected) {
-            throw std::logic_error("selected rewrite StateImage is unavailable");
-        }
-        consumed_references = 1;
-    } else if (is_endpoint_reuse(reuse) &&
-               rewrite_disposition != RewriteCheckpointDisposition::RetainExisting &&
-               sequence.rewrite_state && *sequence.rewrite_state == selected) {
-        consumed_references = 1;
+        (!sequence.rewrite_state || *sequence.rewrite_state != selected)) {
+        throw std::logic_error("selected rewrite StateImage is unavailable");
     }
-    for (const LongAnchorCheckpoint& anchor : sequence.long_anchors) {
-        if (anchor.frontier > reuse_base && anchor.state == selected) {
-            if (consumed_references == std::numeric_limits<std::uint32_t>::max()) {
-                throw std::overflow_error("consumed StateImage reference inventory overflow");
-            }
-            ++consumed_references;
-        }
-    }
+    const std::uint32_t consumed_references =
+        consumed_state_references(sequence, selected, rewrite_disposition, reuse_base);
     const std::uint32_t references = state_store->checkpoint_references(selected);
     if (consumed_references > references) {
         throw std::logic_error("selected StateImage reference inventory is inconsistent");
@@ -607,12 +723,14 @@ bool ProgramImpl::selected_state_requires_fork(const SequenceState& sequence, Re
                                               reuse_base);
 }
 
-// Every lane admits into a Device state slot of its own (a restore or a prefill). An optional state
-// that an active lane keeps on the Device (a retained rewrite checkpoint, a sparse anchor) is no
-// pressure victim while the lane runs, so it holds its slot against the free lanes. Gemma 4 31B at
-// C=4 on a 16 GB card has as many Device state slots as lanes: its first restore kept the rewrite
-// copy on the Device, and the fourth request waited 2-3 s for a running one to end.
+// Every lane admits into a Device state slot of its own (a restore or a prefill). Without a Host
+// tier to move it to, an optional state that an active lane keeps on the Device (a retained rewrite
+// checkpoint, a sparse anchor) is no pressure victim while the lane runs, so it holds its slot
+// against the free lanes. Gemma 4 31B at C=4 on a 16 GB card has as many Device state slots as
+// lanes: its first restore kept the rewrite copy on the Device, and the fourth request waited 2-3 s
+// for a running one to end.
 bool ProgramImpl::device_slot_spare_for_optional_state() const noexcept {
+    if (host_state_images != nullptr) { return true; }
     std::uint64_t held = static_cast<std::uint64_t>(max_concurrency) + 1U;
     for (const RequestControl& request : requests) {
         if (request.lifecycle != Lifecycle::Empty) {
@@ -775,13 +893,7 @@ ProgramImpl::checkpoint_summary(const SequenceState& sequence, runtime::Checkpoi
     if (!state_store->valid(state)) {
         throw std::logic_error("checkpoint summary has a stale StateImage");
     }
-    const StateReplicaResidency state_location = state_store->residency(state);
-    runtime::ReplicaResidency residency        = runtime::ReplicaResidency::DeviceOnly;
-    if (state_location == StateReplicaResidency::HostOnly) {
-        residency = runtime::ReplicaResidency::HostOnly;
-    } else if (state_location == StateReplicaResidency::Both) {
-        residency = runtime::ReplicaResidency::Both;
-    } else if (state_location != StateReplicaResidency::DeviceOnly) {
+    if (state_store->residency(state) == StateReplicaResidency::None) {
         throw std::logic_error("checkpoint StateImage has no published replica");
     }
     const std::uint32_t backend_frontier = backend_kv_frontier(checkpoint.frontier);
@@ -797,7 +909,6 @@ ProgramImpl::checkpoint_summary(const SequenceState& sequence, runtime::Checkpoi
                 .frontier     = checkpoint.frontier,
                 .identity_tag = identity_tag,
             },
-        .state_residency = residency,
         .required_kv =
             {
                 .main_frontier    = checkpoint.frontier,
@@ -874,13 +985,7 @@ ProgramImpl::shared_prefix_summary(const SharedPrefixState& shared) const {
         !state_store->valid(shared.state)) {
         throw std::logic_error("shared-prefix summary source is incomplete");
     }
-    const StateReplicaResidency state_location = state_store->residency(shared.state);
-    runtime::ReplicaResidency residency        = runtime::ReplicaResidency::DeviceOnly;
-    if (state_location == StateReplicaResidency::HostOnly) {
-        residency = runtime::ReplicaResidency::HostOnly;
-    } else if (state_location == StateReplicaResidency::Both) {
-        residency = runtime::ReplicaResidency::Both;
-    } else if (state_location != StateReplicaResidency::DeviceOnly) {
+    if (state_store->residency(shared.state) == StateReplicaResidency::None) {
         throw std::logic_error("shared-prefix StateImage has no published replica");
     }
     return qwen3_5::SharedPrefixSummary{
@@ -891,9 +996,8 @@ ProgramImpl::shared_prefix_summary(const SharedPrefixState& shared) const {
                         .kind     = runtime::CheckpointKind::SharedStablePrefix,
                         .frontier = shared.frontier,
                     },
-                .scope           = runtime::CheckpointScope::Shared,
-                .shortlist_key   = shared.identity->shortlist_key,
-                .state_residency = residency,
+                .scope         = runtime::CheckpointScope::Shared,
+                .shortlist_key = shared.identity->shortlist_key,
                 .required_kv =
                     {
                         .main_frontier    = shared.frontier,
@@ -1049,6 +1153,7 @@ void ProgramImpl::release_active_shared_references_strict(SequenceState& sequenc
         --shared_prefix_states[index].active_references;
     }
     sequence.shared_prefix_references.clear();
+    sequence.branched_from.reset();
 }
 
 bool ProgramImpl::clear_lane_strict(SequenceState& sequence, RequestControl& request) noexcept {
@@ -1404,6 +1509,7 @@ void ProgramImpl::release_active_shared_references(SequenceState& sequence) noex
         --shared_prefix_states[index].active_references;
     }
     sequence.shared_prefix_references.clear();
+    sequence.branched_from.reset();
 }
 
 qwen3_5::PagedKVCache* ProgramImpl::backend_kv_cache() noexcept {

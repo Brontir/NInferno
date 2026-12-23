@@ -111,6 +111,9 @@ struct FormatRow {
     QType q;
     std::string_view name;
     double bits;
+    // Whether the evidence walk takes the law's order for the format (device_routes). A format
+    // no exam scored is only priced: the relative ranker reads the price as an input.
+    bool ordered = true;
 };
 
 constexpr FormatRow kFormats[] = {
@@ -140,6 +143,8 @@ constexpr FormatRow kFormats[] = {
     {QType::Q4_G64_FP16, "q4", 4.25},
     {QType::Q5_G64_FP16, "q5", 5.25},
     {QType::Q6_G64_FP16, "q6", 6.25},
+    {QType::MXFP4, "mxfp4", 4.25, false},
+    {QType::U4_G128_ZP_FP16, "u4zp", 4.1875, false},
 };
 
 const FormatRow* format_row(QType q) {
@@ -166,10 +171,12 @@ int format_k(QType q) {
 
 std::optional<WeightCodec> codec_of(QType q) { return format_facts(q).codec; }
 
-std::string rmma_decoder(QType q, int k) {
+// MXFP4 decodes with the FP4 converter on sm_120a and with a byte permute elsewhere, under
+// another name in the facts.
+std::string rmma_decoder(const Card& card, QType q, int k) {
     const auto c = codec_of(q);
     if (!c) return {};
-    const auto d = detail::generic::rmma_decoder_of(*c, k);
+    const auto d = detail::generic::rmma_decoder_of(*c, k, card.arch != "120a");
     return d.name ? std::string(d.name) : std::string();
 }
 
@@ -1344,6 +1351,22 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
     return std::make_pair(w, rows);
 }
 
+// The kernel a register-MMA route launches for the call: its instance with the adds or the latency
+// one where the launch takes that.
+std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, const RmmaName& m,
+                                             bool adds) {
+    const std::string dec = rmma_decoder(c, call.qtype, call.k);
+    if (dec.empty()) return std::nullopt;
+    const Epilogue ep = call.epilogue;
+    auto r            = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
+                                 adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
+    if (r && m.N == 1) {
+        const auto lr = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
+        if (latency_launched(c, ep, m.A, m.B, m.M, call.n, *r, lr, m.C)) r = lr;
+    }
+    return r;
+}
+
 std::optional<double> price(const Card& c, const Call& call, std::string_view route,
                             const Settings& s, bool issue = false, bool finite_launch = false) {
     const FormatRow* fr = format_row(call.qtype);
@@ -1363,15 +1386,8 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         }
         // Clusters are sm_90+, and a cN schedule is priced from its cluster facts.
         if (m->C > 1 && (c.cc < 90 || c.cluster(m->C) == nullptr)) return std::nullopt;
-        const std::string dec = rmma_decoder(call.qtype, ik);
-        if (dec.empty()) return std::nullopt;
-        auto r = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, false,
-                          s.allow_rmma_adds && rmma_adds_launched(c, call.qtype, ik, m->N));
+        const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
         if (!r) return std::nullopt;
-        if (m->N == 1) {
-            const auto lr = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, true);
-            if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
-        }
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
                           issue, sets, finite_launch);
     }
@@ -1547,6 +1563,14 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
     return t && std::isfinite(*t) && *t > 0 ? t : std::nullopt;
 }
 
+std::optional<double> resident_ctas(const Card& card, const Call& call, std::string_view route) {
+    const auto m = parse_rmma(route);
+    if (!m) return std::nullopt;
+    const auto r = launched_rmma_row(card, call, *m, true);
+    if (!r) return std::nullopt;
+    return occupancy(card, m->A * m->B, r->registers, static_cast<double>(r->static_shared_bytes));
+}
+
 std::optional<double> explain_ns(const Card& card, const Call& call, std::string_view route,
                                  std::vector<Term>& terms, const Settings& s) {
     terms.clear();
@@ -1569,7 +1593,7 @@ std::vector<std::string> candidates(const Card& card, const Call& call, const Se
     const double T = std::max<double>(call.tokens, 1.0);
     if (T >= 5 && mmq_takes(call)) names.insert("ggml_mmq");
     if (T <= 8) names.insert("ggml_vec");
-    const std::string dec = rmma_decoder(call.qtype, call.k);
+    const std::string dec = rmma_decoder(card, call.qtype, call.k);
     // The register-MMA rows of the snapshot (key: decoder w_m w_k m n cluster epilogue latency
     // sums).
     for (const std::string& key : kf::rmma_row_keys(card.arch)) {
@@ -1606,7 +1630,8 @@ std::vector<std::string> candidates(const Card& card, const Call& call, const Se
 std::vector<detail::generic::Route> device_routes(const detail::generic::Problem& problem,
                                                   std::int32_t tokens) {
     if (tokens < 1 || tokens > kMaxTokens || route_policy() == RoutePolicy::Legacy) return {};
-    if (!format_row(problem.qtype)) return {};
+    const FormatRow* format = format_row(problem.qtype);
+    if (format == nullptr || !format->ordered) return {};
     // The analyzer prices A16 calls (the exam grids'); an A4 call (NVFP4 under --activations a4)
     // keeps its measured A4 bands and the rules.
     if (detail::generic::compute_class(problem.qtype, problem.policy) !=

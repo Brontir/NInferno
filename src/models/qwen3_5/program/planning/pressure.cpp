@@ -356,7 +356,12 @@ ProgramImpl::inspect_admission(const PreparedPromptData& prompt, const RequestBa
         shared_source != nullptr ? ContractAccess::index(*shared_source) : 0;
     plan->impl_->shared_source_generation =
         shared_source != nullptr ? ContractAccess::epoch(*shared_source) : 0;
-    plan->impl_->planning_revision         = resource_revision_;
+    plan->impl_->planning_revision    = resource_revision_;
+    detail::CheckpointMovePlan& moves = plan->impl_->checkpoint_moves;
+    moves.movable     = static_cast<std::uint32_t>(movable_checkpoints(*plan->impl_).size());
+    moves.peak_before = plan->impl_->demand.physical_peak_additional;
+    plan_checkpoint_moves(plan->impl_->demand, moves);
+    plan->impl_->needs_transfer            = plan->impl_->needs_transfer || moves.planned() != 0;
     plan->impl_->identity_pressure_deficit = materialization_deficit(*plan->impl_);
     plan->impl_->identity_assessment.machine_work =
         materialization_machine_work(*plan->impl_, {}, {});
@@ -396,6 +401,7 @@ ProgramImpl::inspect_admission(const PreparedPromptData& prompt, const RequestBa
         mix(transfer.payload_bytes);
         mix(transfer.copy_operations);
     }
+    mix(moves.planned());
     mix(static_cast<std::uint8_t>(plan->impl_->identity_assessment.physical_status));
     plan->impl_->identity_assessment.assessment_digest = digest;
     return plan;
@@ -555,38 +561,15 @@ std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_pre
     mix_existing_kv(option.main_kv_changes, 0x534d41494eULL);
     mix_existing_kv(option.backend_kv_changes, 0x534241434bULL);
 
-    qwen3_5::detail::PressureStateDecision state_change =
-        qwen3_5::detail::PressureStateDecision::None;
-    if (option.state_changes.empty() &&
-        (deficit.device.state_slots != 0 || deficit.host.state_slots != 0) &&
+    if (option.state_changes.empty() && deficit.host.state_slots != 0 &&
         state_store->valid(shared.state) &&
         state_store->role(shared.state) == StateImageRole::CheckpointImmutable &&
-        state_store->source_pins(shared.state) == 0) {
-        const StateReplicaResidency residency = state_store->residency(shared.state);
-        const bool protected_state =
-            protection != nullptr && protection->state && *protection->state == shared.state;
-        if (deficit.host.state_slots != 0 && residency == StateReplicaResidency::Both) {
-            state_change = qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate;
-            ++option.effect.removed.host.state_slots;
-        } else if (!protected_state && state_store->checkpoint_references(shared.state) == 1 &&
-                   deficit.device.state_slots != 0 && residency == StateReplicaResidency::Both) {
-            state_change = qwen3_5::detail::PressureStateDecision::DropSharedDeviceDuplicate;
-        } else if (!protected_state && state_store->checkpoint_references(shared.state) == 1 &&
-                   deficit.device.state_slots != 0 &&
-                   residency == StateReplicaResidency::DeviceOnly && host_state_images != nullptr) {
-            state_change = qwen3_5::detail::PressureStateDecision::DemoteSharedToHost;
-            ++option.effect.added.host.state_slots;
-            append_pressure_transfer(option, state_transfer_requirement(
-                                                 host_state_images->layout(),
-                                                 runtime::ContextTransferDirection::DeviceToHost));
-        }
-        if (state_change != qwen3_5::detail::PressureStateDecision::None) {
-            if (state_change != qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate) {
-                option.effect.removed.device.state_slots = 1;
-            }
-            option.state_changes.push_back(state_change);
-            mix(static_cast<std::uint8_t>(state_change));
-        }
+        state_store->source_pins(shared.state) == 0 &&
+        state_store->residency(shared.state) == StateReplicaResidency::Both) {
+        constexpr auto kDrop = qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate;
+        ++option.effect.removed.host.state_slots;
+        option.state_changes.push_back(kDrop);
+        mix(static_cast<std::uint8_t>(kDrop));
     }
 
     std::size_t host_kv_remaining = deficit.host.kv_bytes;
@@ -656,11 +639,6 @@ std::vector<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_press
     detail::PhysicalResources device_only;
     device_only.device = deficit.device;
     endpoint(device_only);
-    if (deficit.device.state_slots != 0) {
-        detail::PhysicalResources state;
-        state.device.state_slots = 1;
-        endpoint(state);
-    }
     if (deficit.host.state_slots != 0) {
         detail::PhysicalResources state;
         state.host.state_slots = 1;
@@ -755,69 +733,34 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
                                   checkpoint.kind == runtime::CheckpointKind::ResponseReplay)
                                : checkpoint.kind == runtime::CheckpointKind::SessionEndpoint;
             });
-        const qwen3_5::detail::PressureStateDecision endpoint_drop =
-            rewrite ? qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate
-                    : qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate;
-        const qwen3_5::detail::PressureStateDecision endpoint_demote =
-            rewrite ? qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost
-                    : qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost;
-        const qwen3_5::detail::PressureStateDecision endpoint_host_drop =
+        const qwen3_5::detail::PressureStateDecision host_drop =
             rewrite ? qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate
                     : qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate;
         const bool already_changed =
-            std::find(option.state_changes.begin(), option.state_changes.end(), endpoint_drop) !=
-                option.state_changes.end() ||
-            std::find(option.state_changes.begin(), option.state_changes.end(), endpoint_demote) !=
-                option.state_changes.end() ||
-            std::find(option.state_changes.begin(), option.state_changes.end(),
-                      endpoint_host_drop) != option.state_changes.end();
+            std::find(option.state_changes.begin(), option.state_changes.end(), host_drop) !=
+            option.state_changes.end();
         const detail::PhysicalDelta extension_effect{
             .removed = checked_resource_difference(option.effect.removed, initial_effect.removed),
             .added   = checked_resource_difference(option.effect.added, initial_effect.added),
         };
         const detail::PhysicalResources residual = pressure_residual(deficit, extension_effect);
-        if ((residual.device.state_slots == 0 && residual.host.state_slots == 0) ||
-            checkpoint_was_dropped || already_changed || !state_store->valid(state) ||
+        if (residual.host.state_slots == 0 || checkpoint_was_dropped || already_changed ||
+            !state_store->valid(state) ||
             state_store->role(state) != StateImageRole::CheckpointImmutable ||
             state_store->source_pins(state) != 0 ||
+            state_store->residency(state) != StateReplicaResidency::Both ||
             std::find(released_states.begin(), released_states.end(), state) !=
                 released_states.end()) {
-            return false;
+            return;
         }
-        const StateReplicaResidency residency = state_store->residency(state);
-        const bool protected_state =
-            protection != nullptr && protection->state && *protection->state == state;
-        qwen3_5::detail::PressureStateDecision change =
-            qwen3_5::detail::PressureStateDecision::None;
-        if (residual.host.state_slots != 0 && residency == StateReplicaResidency::Both) {
-            change = endpoint_host_drop;
-            ++option.effect.removed.host.state_slots;
-        } else if (!protected_state && state_exclusive_to_sequence(sequence, state) &&
-                   residual.device.state_slots != 0 && residency == StateReplicaResidency::Both) {
-            change = endpoint_drop;
-        } else if (!protected_state && state_exclusive_to_sequence(sequence, state) &&
-                   residual.device.state_slots != 0 &&
-                   residency == StateReplicaResidency::DeviceOnly && host_state_images != nullptr) {
-            change = endpoint_demote;
-            ++option.effect.added.host.state_slots;
-            append_pressure_transfer(option, state_transfer_requirement(
-                                                 host_state_images->layout(),
-                                                 runtime::ContextTransferDirection::DeviceToHost));
-        } else {
-            return false;
-        }
-        const bool drops_host =
-            change == qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate ||
-            change == qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate;
-        if (!drops_host) { ++option.effect.removed.device.state_slots; }
-        option.state_changes.push_back(change);
-        mix(static_cast<std::uint8_t>(change));
-        return true;
+        ++option.effect.removed.host.state_slots;
+        option.state_changes.push_back(host_drop);
+        mix(static_cast<std::uint8_t>(host_drop));
     };
 
     // A typed rewrite is the less destructive state relief while the endpoint remains usable.
-    if (sequence.rewrite_state) { (void)add_state(*sequence.rewrite_state, true); }
-    (void)add_state(sequence.state.read, false);
+    if (sequence.rewrite_state) { add_state(*sequence.rewrite_state, true); }
+    add_state(sequence.state.read, false);
 
     std::size_t host_kv_remaining = deficit.host.kv_bytes;
     const auto add_kv = [&](const KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
@@ -905,15 +848,11 @@ ProgramImpl::inspect_pressure_successors(const SequenceState& sequence,
                                  change) != explicit_target.state_changes.end();
             };
             if (checkpoint.kind == runtime::CheckpointKind::SessionEndpoint) {
-                return has(qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate) ||
-                       has(qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost) ||
-                       has(qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate);
+                return has(qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate);
             }
             if (checkpoint.kind == runtime::CheckpointKind::TurnClosure ||
                 checkpoint.kind == runtime::CheckpointKind::ResponseReplay) {
-                return has(qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate) ||
-                       has(qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost) ||
-                       has(qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate);
+                return has(qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate);
             }
             return false;
         };
@@ -969,11 +908,6 @@ ProgramImpl::inspect_pressure_successors(const SequenceState& sequence,
         }
     };
     endpoint(residual);
-    if (residual.device.state_slots != 0) {
-        detail::PhysicalResources value;
-        value.device.state_slots = residual.device.state_slots;
-        endpoint(value);
-    }
     if (residual.host.state_slots != 0) {
         detail::PhysicalResources value;
         value.host.state_slots = residual.host.state_slots;
@@ -1058,12 +992,8 @@ bool ProgramImpl::pressure_decision_valid(const SequenceState& sequence,
     std::vector<StateImageHandle> targeted_states;
     for (const qwen3_5::detail::PressureStateDecision action : decision.state_changes) {
         const bool endpoint =
-            action == qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate ||
-            action == qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost ||
             action == qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate;
         const bool rewrite =
-            action == qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate ||
-            action == qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost ||
             action == qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate;
         if ((!endpoint && !rewrite) ||
             (endpoint && dropped_kind(runtime::CheckpointKind::SessionEndpoint)) ||
@@ -1073,28 +1003,15 @@ bool ProgramImpl::pressure_decision_valid(const SequenceState& sequence,
         }
         const std::optional<StateImageHandle> state =
             pressure_state_source(action, &sequence, nullptr);
-        const bool drops_host = pressure_state_drops_host(action);
         if (!state || !state_store->valid(*state) ||
             state_store->role(*state) != StateImageRole::CheckpointImmutable ||
             state_store->source_pins(*state) != 0 ||
-            (!drops_host && !state_exclusive_to_sequence(sequence, *state)) ||
-            (!drops_host && protection != nullptr && protection->state &&
-             *protection->state == *state) ||
+            state_store->residency(*state) != StateReplicaResidency::Both ||
             std::find(targeted_states.begin(), targeted_states.end(), *state) !=
                 targeted_states.end()) {
             return false;
         }
         targeted_states.push_back(*state);
-        const StateReplicaResidency residency = state_store->residency(*state);
-        if (drops_host) {
-            if (residency != StateReplicaResidency::Both) { return false; }
-        } else if (pressure_state_demotes(action)) {
-            if (residency != StateReplicaResidency::DeviceOnly || host_state_images == nullptr) {
-                return false;
-            }
-        } else if (residency != StateReplicaResidency::Both) {
-            return false;
-        }
     }
     const auto valid_kv = [&](const KVAddressSpaceStore* addresses, LogicalKVPageStore* pages,
                               std::optional<KVAddressSpaceHandle> address,
@@ -1175,24 +1092,12 @@ bool ProgramImpl::shared_pressure_decision_valid(
         return false;
     }
     if (!decision.state_changes.empty()) {
-        const qwen3_5::detail::PressureStateDecision action = decision.state_changes.front();
         const std::optional<StateImageHandle> state =
-            pressure_state_source(action, nullptr, &shared);
-        const bool drops_host = pressure_state_drops_host(action);
+            pressure_state_source(decision.state_changes.front(), nullptr, &shared);
         if (!state || !state_store->valid(*state) ||
             state_store->role(*state) != StateImageRole::CheckpointImmutable ||
             state_store->source_pins(*state) != 0 ||
-            (!drops_host && state_store->checkpoint_references(*state) != 1) ||
-            (!drops_host && protection != nullptr && protection->state &&
-             *protection->state == *state)) {
-            return false;
-        }
-        const StateReplicaResidency residency = state_store->residency(*state);
-        if ((drops_host && residency != StateReplicaResidency::Both) ||
-            (pressure_state_demotes(action) &&
-             (residency != StateReplicaResidency::DeviceOnly || host_state_images == nullptr)) ||
-            (!pressure_state_drops_host(action) && !pressure_state_demotes(action) &&
-             residency != StateReplicaResidency::Both)) {
+            state_store->residency(*state) != StateReplicaResidency::Both) {
             return false;
         }
     }
@@ -1315,50 +1220,30 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             switch (change) {
             case qwen3_5::detail::PressureStateDecision::None:
                 return false;
-            case qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate:
-            case qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost:
             case qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate:
                 if (sequence == nullptr) { return false; }
                 state = sequence->state.read;
                 break;
-            case qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate:
-            case qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost:
             case qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate:
                 if (sequence == nullptr || !sequence->rewrite_state) { return false; }
                 state = *sequence->rewrite_state;
                 break;
-            case qwen3_5::detail::PressureStateDecision::DropSharedDeviceDuplicate:
-            case qwen3_5::detail::PressureStateDecision::DemoteSharedToHost:
             case qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate:
                 if (shared == nullptr) { return false; }
                 state = shared->state;
                 break;
             }
-            const bool protected_state =
-                protection != nullptr && protection->state && *protection->state == *state;
             const auto existing = std::find_if(
                 pressure_states.begin(), pressure_states.end(),
                 [&](const PressureSelectedState& selected) { return selected.state == *state; });
-            if (!state_store->valid(*state) ||
-                (protected_state && !pressure_state_drops_host(change)) ||
-                existing != pressure_states.end()) {
-                return false;
-            }
+            if (!state_store->valid(*state) || existing != pressure_states.end()) { return false; }
             const StateReplicaResidency residency = state_store->residency(*state);
-            PressureSelectedState selected{
+            pressure_states.push_back(PressureSelectedState{
                 .state  = *state,
                 .device = residency == StateReplicaResidency::DeviceOnly ||
                           residency == StateReplicaResidency::Both,
-                .host = residency == StateReplicaResidency::HostOnly ||
-                        residency == StateReplicaResidency::Both,
-            };
-            if (pressure_state_drops_host(change)) {
-                selected.host = false;
-            } else {
-                selected.device = false;
-                selected.host   = true;
-            }
-            pressure_states.push_back(selected);
+                .host = false,
+            });
         }
 
         const SequenceKVBundle* kv =
@@ -2166,6 +2051,7 @@ bool ProgramImpl::compose_pressure_candidate(
     if (!projection) { return false; }
     const detail::PhysicalResources& removed = projection->unique_object_delta.removed;
     const detail::PhysicalResources& added   = projection->unique_object_delta.added;
+    details.demand.physical_peak_additional  = details.checkpoint_moves.peak_before;
 
     if (projection->source_state_fork_required &&
         details.state_fork_required != *projection->source_state_fork_required) {
@@ -2311,8 +2197,9 @@ bool ProgramImpl::compose_pressure_candidate(
         checked_resource_sum(details.demand.reservation_credit, removed);
     details.demand.reservation_added =
         checked_resource_sum(details.demand.reservation_added, added);
-    details.demand.physical_peak_additional = positive_resource_difference(
-        checked_resource_sum(details.demand.physical_peak_additional, added), removed);
+    details.checkpoint_moves.peak_before = details.demand.physical_peak_additional;
+    plan_checkpoint_moves(details.demand, details.checkpoint_moves,
+                          projection->unique_object_delta);
     details.demand.final_removed =
         checked_resource_sum(checked_resource_sum(details.demand.final_removed, removed),
                              projection->ownership_transfer_delta.removed);
@@ -2325,7 +2212,8 @@ bool ProgramImpl::compose_pressure_candidate(
         projection->active_entitlement_delta.added);
     details.active_optional_resources = checked_resource_sum(
         details.active_optional_resources, projection->source_optional_resources_added);
-    details.needs_transfer = pressure_needs_transfer || !details.transfer_requirements.empty();
+    details.needs_transfer = pressure_needs_transfer || !details.transfer_requirements.empty() ||
+                             details.checkpoint_moves.planned() != 0;
     return true;
 }
 
@@ -2641,6 +2529,18 @@ bool ProgramImpl::persistent_backfill_safe(
         return false;
     }
 
+    // A borrower holds one Device image for good. The checkpoints it keeps in others are no
+    // obstacle to the head, whose admission moves them to Host.
+    const auto held = [&](detail::PhysicalResources resources,
+                          const detail::PhysicalResources& optional) {
+        if (host_state_images != nullptr) {
+            resources = checked_resource_sum(
+                checked_resource_difference(
+                    resources, {.device = {.state_slots = optional.device.state_slots}}),
+                {.host = {.state_slots = optional.device.state_slots}});
+        }
+        return resources;
+    };
     detail::PhysicalResources borrowers;
     std::uint32_t observed_lanes = 0;
     for (const SequenceHandle sequence : persistent_borrowers) {
@@ -2653,9 +2553,11 @@ bool ProgramImpl::persistent_backfill_safe(
             throw std::logic_error("persistent backfill proof contains a duplicate sequence");
         }
         observed_lanes |= bit;
-        borrowers = checked_resource_sum(borrowers, requests[lane].active_resources);
+        borrowers = checked_resource_sum(
+            borrowers, held(requests[lane].active_resources, requests[lane].optional_resources));
     }
-    borrowers = checked_resource_sum(borrowers, candidate.impl_->demand.active_entitlement);
+    borrowers = checked_resource_sum(borrowers, held(candidate.impl_->demand.active_entitlement,
+                                                     candidate.impl_->active_optional_resources));
 
     const detail::PhysicalResources capacity = admission_capacity();
     const auto fits                          = [](detail::PhysicalResources value,

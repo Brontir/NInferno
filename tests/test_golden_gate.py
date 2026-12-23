@@ -229,6 +229,8 @@ NOT_DECIDING = {
     "src/ops/wrapper/linear_swiglu.cpp",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
+    # the round's price: it asks the dispatch's rules which route a call takes, it gives none
+    "src/spec/analyzer_price.cpp",
     # the plan document: it reads machine_facts' rows only to name a listed variant's subsystem in
     # the device block (#903); it decides nothing
     "src/product/plan/plan_quants.cpp",
@@ -714,7 +716,7 @@ HOST_FN_SCOPE = gg.glob_to_regex("src/ops/generic/**/*.cu*")  # .cu and .cuh
 HOST_FN_HEADERS = gg.glob_to_regex("src/ops/generic/**/*.h")
 HOST_FN_DECL = re.compile(r"^[ \t]*(?:\[\[nodiscard\]\]\s*)?(?:inline\s+|constexpr\s+|static\s+)*[\w:<>,*&\s]+?[\s*&]"
                           r"(\w+)\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?;", re.M)
-HOST_FN_DEF = re.compile(r"^(?![ \t#/])(?!static\b|template\b|__)[\w:<>,*&\s]*?[\s*&](\w+)\s*\([^;{]*\)\s*"
+HOST_FN_DEF = re.compile(r"^(?![\s#/])(?!static\b|template\b|__)[\w:<>,*&\s]*?[\s*&](\w+)\s*\([^;{]*\)\s*"
                          r"(?:const\s*)?(?:noexcept\s*)?\{", re.M)
 RUNS_A_ROUTE = "launch_"
 
@@ -754,6 +756,12 @@ class HostFunctions(unittest.TestCase):
                "namespace ninferno {\nbool tiled_fits(int schedule, WeightCodec codec) {\n    return true;\n}\n}\n"}
         self.assertEqual(host_decision_functions(files, new),
                          {"src/ops/generic/generic_new_kernel.cu": ["tiled_fits"]})
+
+    def test_a_member_of_a_device_class_is_not_a_host_function(self):
+        new = {"src/ops/generic/generic_new_kernel.cuh":
+               "struct Sums {\n    long long sum;\n\n    __device__ __forceinline__ static bool "
+               "tiled_fits(int v) {\n        return v > 0;\n    }\n};\n"}
+        self.assertEqual(host_decision_functions(tracked(), new), {})
 
     def test_the_finder_sees_the_functions_of_the_listed_files(self):
         # the same finder, with the manifest ignored, must find each function named in the review of #649

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The instructions a warp of the ring tile runs on its half of a unit, counted in the compiled
 kernels, beside the law that prices them (src/ops/generic/generic_ring_shape.h
-ring_warp_instructions, with the GROUP and DECODE columns of compiled_codecs.h's
+ring_warp_instructions, with the GROUP and DECODE columns of generic_ring_compiled.h's
 NINFERNO_RING_CODECS). For fitting DECODE when a codec's code changes. No GPU.
 
     cuobjdump -sass -arch sm_86 generic_ring_q4k.cu.o > q4k.sass

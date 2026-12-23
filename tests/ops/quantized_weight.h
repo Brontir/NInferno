@@ -1451,6 +1451,19 @@ inline double logical_weight_fp64(const PackedWeight& packed, std::int32_t row,
     return static_cast<double>(signed_code) * exact_stored_fp16_scale;
 }
 
+// The weight times `factor`, in its scales. Of Q8, whose fixture's values run to 20 and more: the
+// invariant profile's sums hold blocks of 256 with a mean of 4 (generic_ring.cuh), a quarter.
+inline void scale_values(PackedWeight& packed, float factor) {
+    if (packed.weight.qtype != QType::Q8_G32_FP16 || packed.payload.empty()) {
+        throw std::invalid_argument("quantized-weight fixture: only Q8 has FP16 scales to change");
+    }
+    for (std::size_t i = 0; i < packed.scale_plane_bytes; i += 2) {
+        const std::size_t at = packed.scale_plane_offset + i;
+        const float d        = detail::f16_to_f32(detail::load_u16_le(packed.payload, at));
+        detail::store_u16_le(packed.payload, at, detail::f32_to_f16(d * factor));
+    }
+}
+
 inline double dot_fp64(const PackedWeight& packed, std::int32_t row, const float* logical_input,
                        std::int32_t k) {
     if (logical_input == nullptr) {

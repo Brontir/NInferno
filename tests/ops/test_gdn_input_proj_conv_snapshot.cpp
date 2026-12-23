@@ -4,6 +4,7 @@
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/prefill_routes.h"
 
+#include "ops/generic/registered_claim.h"
 #include "ops/input_projection_test_common.h"
 #include "ops/workspace_query.h"
 
@@ -967,8 +968,9 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
 
 int run_q8() {
     constexpr std::int32_t kHidden = 2048;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 727U));
+    quantized_weight::PackedWeight packed =
+        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 727U);
+    DevicePackedWeight parent(packed);
     int failures = 0;
     // Representative registered T values around every current execution boundary.
     for (const std::int32_t tokens : {1, 2, 17}) {
@@ -980,11 +982,13 @@ int run_q8() {
     }
     {
         // --activations exact materializes the projection at every width (the workspace query
-        // reserves it from T = 1).
+        // reserves it from T = 1). Its sums hold a quarter of the fixture's weight.
         const ops::ScopedInvariantRoutes invariant(true);
+        quantized_weight::scale_values(packed, 0.25F);
+        DevicePackedWeight quarter(packed);
         for (const std::int32_t tokens : {1, 2, 17}) {
             const std::int32_t initial_slot = tokens == 2 ? 0 : tokens + 1;
-            failures += run_q8_case(parent, tokens, initial_slot);
+            failures += run_q8_case(quarter, tokens, initial_slot);
         }
     }
     constexpr std::int32_t kValueRows = 4096;
@@ -1371,9 +1375,13 @@ int main() {
         return ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
             QType::Q8_G32_FP16, 12288, 2048, policy, 1, min_width, max_width);
     };
+    // To 16 columns the Q8 parent keeps the fused route and takes no scratch, but on a board
+    // without a BF16 MMA (Turing), which materializes the projection at every width.
+    const bool fused_band = !ops::detail::generic::owned_bf16_emulated(QType::Q8_G32_FP16);
     for (auto policy : {ops::LinearPolicy::A16Only, ops::LinearPolicy::AllowA8}) {
+        const std::size_t narrow         = q8_snapshot_capacity(policy, 1, 16);
         const std::size_t right_endpoint = q8_snapshot_capacity(policy, 17, 17);
-        if (q8_snapshot_capacity(policy, 1, 16) != 0 || right_endpoint == 0 ||
+        if ((narrow == 0) != fused_band || right_endpoint <= narrow ||
             q8_snapshot_capacity(policy, 1, 17) != right_endpoint) {
             std::cerr << "Q8 snapshot interval did not preserve its zero/nonzero route boundary\n";
             ++failures;

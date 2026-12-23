@@ -52,6 +52,7 @@ tests/ops/linear/test_linear_gemma4_shapes.cpp|6|staging on the legacy stream th
 tests/ops/linear/test_ggml_vec_twin.cpp|5|uploads, fills and reads on the legacy stream its vec_product launches use (stream nullptr), cudaDeviceSynchronize before reads
 tests/ops/linear/test_linear_gemma4_token_invariance.cpp|1|D2H after cudaDeviceSynchronize
 tests/ops/linear/test_qwen_prefill_token_invariance.cpp|3|the test's launch stream is the legacy stream; cuda_synchronize before reads
+tests/ops/linear/test_ring_exact.cpp|1|D2H of the tile's signals after cudaDeviceSynchronize
 tests/ops/linear/test_segmented_swiglu.cpp|1|poison fill before the launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before reads
 tests/ops/linear_add/linear_add_test_common.cpp|1|D2H after the launch stream or the device is synchronized
 tests/ops/linear_pair/linear_pair_test_common.cpp|1|D2H after cudaDeviceSynchronize

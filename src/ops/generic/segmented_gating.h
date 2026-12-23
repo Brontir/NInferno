@@ -1,9 +1,14 @@
 #pragma once
 
-// The GDN control's gate kernels (segmented_gating.cu), for segmented_gdn_norm_gating_proj.
+// The GDN control's gate kernels (segmented_gating.cu, and the one split in K:
+// ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu), for segmented_gdn_norm_gating_proj.
+#include "core/arena.h"
 #include "core/tensor.h"
 
 #include <cuda_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
 
 namespace ninferno::ops::detail::generic {
 
@@ -17,10 +22,22 @@ struct GdnControlRows {
 // The gates from the [a; b] plane of a composed control projection.
 void launch_gdn_gating_runtime(const Tensor& ab, const Tensor& A_log, const Tensor& dt_bias,
                                Tensor& g, Tensor& beta, cudaStream_t stream);
-// The norm, both control projections and the gates in one launch (a and b of one format).
+// The norm, both control projections and the gates in one launch (a and b of one format): a CTA a
+// head and token tile, of this many threads.
 void launch_gdn_norm_gating_simt(const Tensor& x, const Tensor& norm_weight, float eps,
                                  const GdnControlRows& a, const GdnControlRows& b,
                                  const Tensor& A_log, const Tensor& dt_bias, Tensor& h, Tensor& g,
                                  Tensor& beta, cudaStream_t stream);
+[[nodiscard]] int gdn_norm_gating_simt_threads(std::int32_t d) noexcept;
+// The same launch split in K, its partial dots in the workspace, and whether the call takes that
+// form on the current device (gdn_control_splits).
+void launch_gdn_norm_gating_split_k(const Tensor& x, const Tensor& norm_weight, float eps,
+                                    const GdnControlRows& a, const GdnControlRows& b,
+                                    const Tensor& A_log, const Tensor& dt_bias,
+                                    WorkspaceArena& workspace, Tensor& h, Tensor& g, Tensor& beta,
+                                    cudaStream_t stream);
+[[nodiscard]] std::size_t
+gdn_norm_gating_split_k_workspace_bytes(std::int32_t d, std::int32_t heads, std::int32_t tokens);
+[[nodiscard]] bool gdn_norm_gating_splits(std::int32_t d, std::int32_t heads, std::int32_t tokens);
 
 } // namespace ninferno::ops::detail::generic

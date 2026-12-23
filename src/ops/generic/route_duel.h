@@ -50,6 +50,11 @@ struct DuelMenu {
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
 
+// The identity of the kernels a duel of this build times: the relative fit's
+// (relative_kernel_digest) and the ring tile's, which that one leaves out, since no race of a fit
+// timed the tile. The winners are kept under it.
+[[nodiscard]] std::string_view duel_kernel_digest();
+
 // One call's duel, without a clock: the caller times a row of launches of each route turn()
 // names, in that order, beside a row of the filler that stands between them, and hands the times
 // back. Whatever else the board does meanwhile, a desktop's frames or another program's kernels,

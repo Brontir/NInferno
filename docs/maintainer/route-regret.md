@@ -19,10 +19,12 @@ cells and serves every call inside them, so a new board generation, format or wi
 with its races and a refit. The host tool reports a format's widest raced width as
 `fit_tokens`.
 
-The fit also says which boards it serves. It lists the boards its races timed, each by what
-the trees read of a board (multiprocessors, DRAM bandwidth, reference clock, L2 a
-multiprocessor, and whether the BF16 MMA is emulated or slow; `relative_board`), and ranks
-those at every width of its cells (`fit_board`). Two boards equal in these are one board to
+The fit also says which boards it serves. It lists the boards its races timed, each by the
+facts a candidate's inputs are made of (multiprocessors, DRAM bandwidth, reference clock, L2
+a multiprocessor, and whether the BF16 MMA is emulated or slow; `relative_board`), and ranks
+those at every width of its cells (`fit_board`). The trees read the first four only through
+what they do to a call (waves, tiles, weight over the cache and over the bus), never as the
+board's own numbers, which would name the board. Two boards equal in these are one board to
 the trees whatever their PCI id; a variant of a chip with another memory bus is another
 board. Whether the fit ranks a board without races is measured, not assumed. The fitter
 holds every raced board out in turn and ranks it with the fit of the others. A band of
@@ -35,34 +37,29 @@ architecture's range is ranked from one side only, so the same votes measure the
 below the smallest and above the largest raced board, and no bound on the multiprocessor
 count is added.
 
-With the stored races every band of SM86 and SM120 is carried (a held-out board lost 0.8
-to 5.7 % by band, the evidence walk 2.6 to 12.1 %). On SM89 widths 9 to 16 are not:
-ranked by the other two boards, the RTX 4090 lost 9.0 % there against 7.4 % and the RTX
-4070 Ti 6.4 % against 6.1 %, so another Ada board keeps the evidence walk at those
-widths and is ranked at the others (0.7 to 5.4 % against 1.2 to 25.7 %). Three boards
-the fit never raced agree: the ranking beats the evidence walk in every band on the RTX
-3080 (0.7 % of the summed time against 5.5 %), the RTX 3070 (4.0 % against 7.3 %) and
-the RTX 4060 Ti (1.2 % against 4.2 %; at 9 to 16 tokens, where the engine leaves it to
-the walk, 0.8 % against 1.3 %). Turing has one raced board, the RTX 2080 Ti. Held out,
-nothing of SM75 is left in the fit, so the validation measured no carry within the
-architecture and none is stored: the ranking serves the RTX 2080 Ti alone, and another
-Turing board keeps the evidence walk (`board`) until a second SM75 board is raced.
-Ranked by other architectures alone the RTX 2080 Ti lost more than the evidence walk at
-every width to 16 tokens (6.4 to 11.1 % by band against 3.9 to 6.7 %). A held-out
-board's figure in one band moves by one to three points between fits, so a band near the
-line may change sides with a refit; the fitter prints every vote.
+With the stored races every band of SM86, SM89 and SM120 is carried: a held-out board lost
+0.5 to 3.7 % by band, the evidence walk 1.8 to 30.7 %. Three boards the fit never raced
+agree on the calls of the [replay](#reproducing-the-ranker) that the ranking serves: the RTX
+3080 loses 0.6 % of the summed time against 2.6 %, the RTX 3070 1.3 % against 1.7 % and the
+RTX 4060 Ti 0.4 % either way. Turing has one raced board, the RTX 2080 Ti. Held out, nothing
+of SM75 is left in the fit, so the validation measured no carry within the architecture and
+none is stored: the ranking serves the RTX 2080 Ti alone, and another Turing board keeps the
+evidence walk (`board`) until a second SM75 board is raced. Ranked by other architectures
+alone the RTX 2080 Ti lost more than the evidence walk at 5 to 16 tokens (10.4 and 8.0 %
+against 8.2 and 3.5 %) and no more elsewhere. A held-out board's figure in one band moves by
+one to three points between fits, so a band near the line may change sides with a refit; the
+fitter prints every vote.
 
-The stored fit covers generic speed-profile decode and verification with
-verified reference facts, under the A16 or AllowA8 policy. A16 excludes kernels requiring
-quantized activations. Volta stays outside: without tensor `mma.sync` the launch replaces
-a register-MMA route with the HMMA or GEMV kernel, so a route name does not identify the
-kernel a race would time, and its fixed routes keep the selection.
-The speed profile can change reduction order and generated tokens. The invariant profile,
-prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
-existing path. Grouped experts and attention use their existing selectors.
-Fused gate/up admission and the lab dense tuner's shared cache keep the Evidence
-policy under the ranking and under a shortlist. Isolated Store timings cannot price that
-fused product.
+The stored fit covers generic speed-profile decode and verification with verified reference
+facts, under the A16 or AllowA8 policy, and under AllowA4 where no 4-bit kernel can take the
+call. A16 excludes kernels requiring quantized activations. Volta stays outside: without
+tensor `mma.sync` the launch replaces a register-MMA route with the HMMA or GEMV kernel, so
+a route name does not identify the kernel a race would time, and its fixed routes keep the
+selection. The speed profile can change reduction order and generated tokens. The invariant
+profile, prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain
+their existing path. Grouped experts and attention use their existing selectors. Fused
+gate/up admission and the lab dense tuner's shared cache keep the Evidence policy under the
+ranking and under a shortlist. Isolated Store timings cannot price that fused product.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
@@ -78,12 +75,14 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build,
 `policy`, `profile` (prefill and invariant calls, and an NVFP4 A16 call of 17 tokens or
 more that the prefill profile's route takes: such a call keeps one summation order at every
 width; where the half-L2 rule gives it a register MMA, its menu is the schedules of that
-K split alone, which write the same bytes, and the stored fit holds no such width), `call` (a shape, activation policy or
-layout the ranker does not describe), `pin` (a maintainer's probe; a route pin answers ahead
+K split alone, which write the same bytes), `call` (a
+shape or layout the ranker does not describe, or a call a kernel of 4-bit activations can take:
+NVFP4 under AllowA4 on SM120 from 17 tokens; every other call under AllowA4 is ranked as under
+AllowA8), `pin` (a maintainer's probe; a route pin answers ahead
 of the ranking where its family can take the call and leaves every other call ranked),
 `device`, `facts`, `architecture` (no races for the build's architecture), `stale`,
 `format`, `width` (past the format's widest race: 128 tokens for BF16, Q8_0 and the K and IQ
-formats, 16 for NVFP4, 64 for the rest),
+formats, 64 for the rest),
 `board` (the races do not hold this board, and the held-out boards of its architecture did
 not carry this width),
 `lanes` (a round of several sequences where the walk runs ggml's matrix kernel: the
@@ -146,8 +145,11 @@ feature values presented to the trees: it is what the trees belong to. A fit is 
 when the feature identity matches the build, so a change of the inputs needs a refit on the
 stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
-snapshot's aggregate source tag are outside the identity. Platform-specific snapshots can
-produce different identities for the same architecture.
+snapshot's aggregate source tag are outside the identity. So are the ring tile's sources
+(`generic_ring*`): no input describes the tile, so no race of a fit times it. The winners of
+[the duel](#the-duel), which does time it, are kept under this identity and one of the tile's
+sources together. Platform-specific snapshots can produce different identities for the same
+architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
 A build whose feature identity differs from the fit's reports `stale`. An architecture
@@ -169,6 +171,17 @@ cache pressure, bandwidth per SM clock and cost relative to one reference tile.
 For register MMA a cluster of CTAs shares the output tile. Count the CTAs in
 the launch grid, split the K work per CTA and expose both full-cluster waves
 and a reduction-work proxy. The same scoring path handles one CTA.
+Two inputs count the pieces of weight that the CTAs held by all multiprocessors read at once: how
+many there are for a bank of the video memory, and the grid's waves by the CTAs an SM holds. A bank
+keeps one row of the memory open, and a second piece in it closes the first. Nothing else told the
+trees why a head of 248320 x 5120 in Q4_G64 takes twice as long on an RTX 4070 Ti SUPER with seven
+CTAs an SM as with four. A board held out of the fit loses 1.84 % of a round with them and 2.04 %
+without (mean of seven boards, four models and five seeds). A change of the price input was tried
+beside them and left out. The analyzer charges the code outside the K loop in full for every round
+of CTAs an SM runs, and 40,928 launches on eight boards show about half of it past the first, so a
+short K split among sixteen warps looks 1.5 to 1.8 times too dear. The trees make up for it
+themselves: with the price put right a held-out board lost 2.40 % against 2.47 %, and 1.41 % either
+way with the duels of a start.
 A missing analytical price remains distinguishable from a zero cost. The score is evaluated only after policy, build, width,
 layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
 and clears the cache on a device change.
@@ -177,16 +190,24 @@ and clears the cache on a device change.
 
 The ranking leaves the slow kernels out well and orders its first few less well: they lie a
 few percent apart. So a start times those few against each other on its own board and its own
-weights, once (`--start-timing`). The recorded rounds of four models say what that is worth: they
-were ranked on eight boards by fits that never saw the board, and the duels played with its
-races. The table gives the loss of a round's dense time to the best routes at one and at eight
-streams, the mean of the models, and the time the duels take.
+weights, once (`--start-timing`). The recorded rounds of four models say what that is worth: the
+duels are played with the races of eight boards. The table gives the loss of a round's dense time
+to the best routes in %, the mean of the models at one and at eight streams, for the calls no rule
+gives to the ring tile. An unseen board's own races are out of the fit that ranks it.
 
-| Boards | Served without a duel | Loss | With duels | Seconds |
-| --- | --- | ---: | ---: | ---: |
-| seven, the fit carried to them | the ranking | 2.1 %, 1.1 % | 0.34 %, 0.18 % | 0.8 |
-| the same, were the fit not carried | the evidence walk | 5.3 %, 4.7 % | 0.29 %, 0.18 % | 2.0 |
-| RTX 2080 Ti, no other Turing board raced | the evidence walk | 4.4 %, 5.0 % | 0.22 %, 0.22 % | 2.3 |
+| Kernels from | RTX 3090 | 3060 | 4090 | 4070 Ti S | 4070 Ti | 5090 | 5070 Ti | 2080 Ti |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| the evidence walk | 3.99 | 6.57 | 5.73 | 1.98 | 4.16 | 9.41 | 6.55 | 5.21 |
+| the fit of DECISIONS 122 | 0.38 | 0.12 | 0.37 | 0.13 | 0.27 | 1.01 | 0.98 | 0.43 |
+| the stored fit | 0.28 | 0.14 | 0.18 | 0.13 | 0.10 | 0.57 | 0.78 | 0.11 |
+| the stored fit and duels | 0.18 | 0.11 | 0.12 | 0.07 | 0.13 | 0.42 | 0.40 | 0.06 |
+| unseen: the fit of DECISIONS 122 | 0.92 | 2.63 | 7.83 | 5.60 | 3.11 | 2.02 | 1.58 | 4.34 |
+| unseen: the stored fit | 0.84 | 0.86 | 7.90 | 0.37 | 2.64 | 1.12 | 1.66 | 4.53 |
+| unseen: the stored fit and duels | 0.49 | 0.49 | 2.85 | 0.28 | 2.55 | 0.71 | 0.80 | 1.09 |
+
+First starts with the duels spent 0.4 to 1.1 seconds on 19 to 75 calls: Gemma 4 12B Q4_K_M and
+Qwen3.8-27B UD-IQ3_XXS on an RTX 5070 Ti, Qwen3.8-27B UD-Q4_K_S and Qwen4-35B-A3B UD-Q4_K_M on an
+RTX 3090.
 
 A start under `--route-policy relative` captures its rounds once into graphs that never run
 and records the dense calls they launch, with the weights of the first layers that make them.
@@ -434,16 +455,26 @@ python3 tools/bench/fit_relative_selector.py \
   --host 86=build-86/tests/ninferno_route_analyzer_host \
   --host 89=build-89/tests/ninferno_route_analyzer_host \
   --host 120=build-120a/tests/ninferno_route_analyzer_host \
-  --max-tokens nvfp4=16 --out reproduced.inc
+  $(printf -- '--rounds %s ' tools/bench/data/relative/rounds/*.jsonl.gz) \
+  --out reproduced.inc
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
 
 The scope table of the result is the races' own: a format or width enters the fit by being
-raced, and `--max-tokens` leaves wider races out, of every format or of the one it names.
-The stored fit takes NVFP4 to 16 tokens, and its header says so: a wider NVFP4 A16 call
-keeps one summation order and stays with the walk's route for it. A race of a shape served models run weighs
+raced, and `--max-tokens` leaves wider races out, of every format or of the one it names. A
+format needs races of the shapes its models have, under the policy they record. NVFP4 had
+races of made-up shapes under 16-bit activations alone, no int8 kernel among them. Such a
+fit lost 1 to 12 % by board to the best route on the calls of two to eight tokens of the
+published checkpoints, 46 to 70 % on an RTX 2080 Ti. The stored one loses 0.1 to 1.4 % and
+2 to 8 %.
+A race of a shape served models run weighs
 twice one that only spreads the geometry, and once more for every doubling of its layers, so
-the fixed-size trees keep the order of the calls a server makes most. Before a fit replaces
+the fixed-size trees keep the order of the calls a server makes most. A race also weighs by
+the square root of its best time (1 at 50 us, within 0.5 and 8): regret is summed time, and a
+hundredth of the races holds a third of it. The races of the calls the ring tile takes before
+the ranking count like the others: at a fifth of their weight the other calls lost as much on
+seven boards held out one at a time (1.24 to 1.30 % of the served shapes' time against 1.23 %,
+2.05 to 2.11 % of all against 2.15 %). Before a fit replaces
 the stored one, the same command with `--validate board` or `--validate shape` scores every race with a fit that
 never saw its board, or its projection shape at any width, and writes the summed-time regret
 by architecture and width band beside the regret of the evidence choice on the same races.
@@ -483,9 +514,14 @@ independent medians. The lab replay uses the first two for selection and the thi
 candidate of every held case, calls outside the serving scope of its day included. These figures do
 not measure service throughput.
 
-The stored fit serves a route that loses 1.63% on average, Evidence 7.03%. It holds races of the
-RTX 5090 and the RTX 5070 Ti, two of the replay's five boards. On the three it never raced it loses
-1.12% (RTX 3080, Evidence 6.93%), 2.83% (RTX 3070, 7.10%) and 2.42% (RTX 4060 Ti, 6.30%).
+With `--host` the replay leaves out the calls a build serves by a kernel these sweeps never timed:
+the ring tile takes 2,675 of the 4,000. On the other 1,325 the stored fit serves a route that loses
+1.96% on average, Evidence 6.71%. It holds races of the RTX 5090 and the RTX 5070 Ti, two of the
+replay's five boards. On the three it never raced it loses 1.47% (RTX 3080, Evidence 8.51%), 2.78%
+(RTX 3070, 4.91%) and 1.03% (RTX 4060 Ti, 2.78%). The fit of DECISIONS 122 lost 1.32%, 2.60% and
+0.95% there. Its races were rows of one kernel's launches like the replay's, and the stored fit's
+are [launches as a round runs them](#a-launch-as-a-round-runs-it): the replay is a check, and
+nothing to tune a fit to.
 
 The stored order predates the cluster features. Preserve it as a control.
 The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.
@@ -651,6 +687,24 @@ On Qwen4 35B at concurrency four, ARC item `Mercury_7221620` changed from correc
 a 64-token cutoff in both measured-table runs on one RTX 3090. On another RTX 3090
 the accuracy change went the other way in both repeats. Even a repeat-stable disagreement
 on one device does not establish a general quality effect. Keep exact mode for invariants.
+
+### Models that do not fit the card (expert offload)
+
+Under `--expert-offload auto` a MoE model keeps its routed experts in host memory and the most used of them
+in a GPU cache. The ranking picks the dense projections of such a round. The grouped expert calls keep their
+own selectors, and the copies of the missed experts over PCIe are outside any route policy, so the gain is
+diluted. Two models were served on an RTX 4070 Ti SUPER (16 GB) with the engine of
+[#1643](https://github.com/Brontir/NInferno/pull/1643): `--max-concurrency 4 --max-context 8192`, default
+speculation, 80 prompts with 128 tokens generated for each, greedy, fresh servers in the order evidence,
+relative, relative, evidence. The last column is the change of milliseconds a token against
+`--route-policy evidence` on the same prompts, with its 95 % interval.
+
+| Model | Experts in VRAM | Streams | Evidence, tok/s | Relative, tok/s | Milliseconds a token |
+|---|---:|---:|---:|---:|---:|
+| Qwen4-35B-A3B UD-Q4_K_M | 5,121 of 10,496 | 1 | 95.3, 95.3 | 98.5, 98.5 | -2.6 % (-3.6 to -1.4) |
+| the same, no speculation from 2 streams | | 4 | 141.3, 142.0 | 147.5, 147.6 | -4.2 % (-4.9 to -3.6) |
+| Gemma 4 26B-A4B UD-Q4_K_XL | 2,944 of 3,840 | 1 | 169.6, 169.5 | 172.3, 172.4 | -1.8 % (-3.1 to -0.4) |
+| the same | | 4 | 290.5, 289.6 | 290.2, 290.2 | +0.3 % (-0.6 to +1.2), not resolved |
 
 ## Checking the time of the route that runs
 

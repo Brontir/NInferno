@@ -80,10 +80,10 @@ ProgramImpl::reserve_materialization(AdmissionCandidate&& plan, PreparedPromptDa
     transaction.shared_victim_released.resize(shared_victim_count, false);
     transaction.shared_pressure_results.resize(shared_victim_count);
     transaction.shared_pressure.reserve(shared_victim_count);
-    if (victim_count + shared_victim_count > (std::numeric_limits<std::size_t>::max() - 3U) / 3U) {
+    if (victim_count + shared_victim_count > (std::numeric_limits<std::size_t>::max() - 4U) / 3U) {
         throw std::overflow_error("materialization transfer observation capacity overflow");
     }
-    transaction.transfer_observations.reserve(3U * (victim_count + shared_victim_count) + 3U);
+    transaction.transfer_observations.reserve(3U * (victim_count + shared_victim_count) + 4U);
     const SequenceKVBundle* source_kv =
         source_state != nullptr
             ? (source_state->kv ? &*source_state->kv : nullptr)
@@ -329,6 +329,8 @@ ProgramImpl::reserve_materialization(AdmissionCandidate&& plan, PreparedPromptDa
                                 : 0U,
                             capacity - prompt_tokens > 0 ? capacity - prompt_tokens - 1 : 0U})
                 : 0U;
+        const StateImageHandle resumed = resumed_checkpoint(request_plan);
+        if (state_store->valid(resumed)) { state_store->use(resumed); }
         RequestControl::Prefill prefill{
             .prompt             = std::move(prompt),
             .vision_plan        = std::move(request_plan.vision),
@@ -381,6 +383,7 @@ void ProgramImpl::release_materialization_staging(
     if (lane < max_concurrency && requests[lane].lifecycle == Lifecycle::Empty) {
         requests[lane].prefill.reset();
     }
+    abort_checkpoint_moves(transaction.checkpoint_moves);
     for (std::size_t position = transaction.shared_pressure_cursor;
          position < transaction.shared_pressure.size(); ++position) {
         MaterializationTransaction::PressureWork& work = transaction.shared_pressure[position];
@@ -692,16 +695,10 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
                 }
                 host_state_fork_destination = *destination;
             }
-        } else if (consuming_fork) {
-            if (state_count == 0) {
-                throw std::logic_error("StateImage Fork has no Device reservation");
-            }
-            --state_count;
-            transaction.state_fork_destination = state_store->reserve_destination();
-            if (!transaction.state_fork_destination) { throw std::bad_alloc(); }
-        } else if (source_state != nullptr &&
-                   details.source_mode == runtime::PrivateSourceMode::Retain &&
-                   residency == StateReplicaResidency::Both) {
+        } else if (transaction.source_gives_image ||
+                   (source_state != nullptr &&
+                    details.source_mode == runtime::PrivateSourceMode::Retain &&
+                    residency == StateReplicaResidency::Both)) {
             if (state_count == 0) {
                 throw std::logic_error("Both StateImage split has no active destination");
             }
@@ -709,8 +706,19 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
             std::optional<StateImageHandle> destination =
                 state_store->reserve_logical_destination();
             if (!destination) { throw std::bad_alloc(); }
-            transaction.reserved_states[transaction.reserved_state_count++] = *destination;
-            transaction.split_state_identity                                = true;
+            if (consuming_fork) {
+                transaction.state_fork_destination = *destination;
+            } else {
+                transaction.reserved_states[transaction.reserved_state_count++] = *destination;
+            }
+            transaction.split_state_identity = true;
+        } else if (consuming_fork) {
+            if (state_count == 0) {
+                throw std::logic_error("StateImage Fork has no Device reservation");
+            }
+            --state_count;
+            transaction.state_fork_destination = state_store->reserve_destination();
+            if (!transaction.state_fork_destination) { throw std::bad_alloc(); }
         }
     }
     if (state_count > transaction.reserved_states.size() - transaction.reserved_state_count) {
@@ -1307,12 +1315,9 @@ void ProgramImpl::abort_materialization_transfers(
 }
 
 void ProgramImpl::prepare_pressure_bookkeeping(MaterializationTransaction::PressureWork& work) {
-    work.state_changes.clear();
     work.main_kv_changes.clear();
     work.backend_kv_changes.clear();
     if (work.option.evicts_continuation) { return; }
-
-    work.state_changes.resize(work.option.state_changes.size());
 
     const SequenceState* sequence =
         work.shared_owner ? nullptr : &continuation_states[work.continuation_index];
@@ -1403,19 +1408,12 @@ void ProgramImpl::publish_pressure_host_releases(MaterializationTransaction::Pre
         }
     }
 
-    if (work.state_changes.size() != work.option.state_changes.size()) {
-        throw std::logic_error("pressure State bookkeeping is not action aligned");
-    }
-    for (std::size_t index = 0; index < work.option.state_changes.size(); ++index) {
-        const qwen3_5::detail::PressureStateDecision action = work.option.state_changes[index];
-        auto& change                                        = work.state_changes[index];
-        if (!pressure_state_drops_host(action) || change.host_released) { continue; }
+    for (const qwen3_5::detail::PressureStateDecision action : work.option.state_changes) {
         const std::optional<StateImageHandle> state =
             pressure_state_source(action, sequence, shared);
         if (!state || !state_store->drop_host_replica(*state)) {
             throw std::logic_error("pressure Host State duplicate is no longer releasable");
         }
-        change.host_released    = true;
         work.mutation_published = true;
         ++delta.removed.host.state_slots;
     }
@@ -1503,26 +1501,6 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
         work.shared_owner ? nullptr : &continuation_states[work.continuation_index];
     SharedPrefixState* shared =
         work.shared_owner ? &shared_prefix_states[work.continuation_index] : nullptr;
-    if (work.state_changes.size() != work.option.state_changes.size()) {
-        throw std::logic_error("pressure State bookkeeping is not action aligned");
-    }
-    if (resource == runtime::ContextResourceClass::State) {
-        for (std::size_t index = 0; index < work.option.state_changes.size(); ++index) {
-            const qwen3_5::detail::PressureStateDecision action = work.option.state_changes[index];
-            auto& change                                        = work.state_changes[index];
-            if (!pressure_state_demotes(action)) { continue; }
-            if (change.transfer) {
-                throw std::logic_error("pressure State transfer was prepared more than once");
-            }
-            const std::optional<StateImageHandle> source =
-                pressure_state_source(action, sequence, shared);
-            if (!source) { throw std::logic_error("pressure State transfer has no source"); }
-            std::optional<StateImageTransfer> transfer =
-                state_store->begin_device_to_host(*source, device.transfer_stream);
-            if (!transfer) { throw std::bad_alloc(); }
-            change.transfer.emplace(std::move(*transfer));
-        }
-    }
 
     const auto prepare_kv = [&](KVAddressSpaceStore& addresses, LogicalKVPageStore& pages,
                                 KVAddressSpaceHandle address,
@@ -1605,9 +1583,7 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
                        work.option.backend_kv_changes[index], work.backend_kv_changes[index]);
         }
     }
-    work.submitted = std::any_of(work.state_changes.begin(), work.state_changes.end(),
-                                 [](const auto& change) { return change.transfer.has_value(); }) ||
-                     std::any_of(work.main_kv_changes.begin(), work.main_kv_changes.end(),
+    work.submitted = std::any_of(work.main_kv_changes.begin(), work.main_kv_changes.end(),
                                  [](const auto& change) { return change.backup.has_value(); }) ||
                      std::any_of(work.backend_kv_changes.begin(), work.backend_kv_changes.end(),
                                  [](const auto& change) { return change.backup.has_value(); });
@@ -1616,30 +1592,6 @@ void ProgramImpl::prepare_pressure_work(MaterializationTransaction::PressureWork
 void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork& work) noexcept {
     try {
         if (work.option.evicts_continuation || work.completed) { std::terminate(); }
-        SequenceState* sequence =
-            work.shared_owner ? nullptr : &continuation_states[work.continuation_index];
-        SharedPrefixState* shared =
-            work.shared_owner ? &shared_prefix_states[work.continuation_index] : nullptr;
-        if (work.state_changes.size() != work.option.state_changes.size()) { std::terminate(); }
-        for (std::size_t index = 0; index < work.option.state_changes.size(); ++index) {
-            const qwen3_5::detail::PressureStateDecision action = work.option.state_changes[index];
-            auto& change                                        = work.state_changes[index];
-            const std::optional<StateImageHandle> source =
-                pressure_state_source(action, sequence, shared);
-            if (!source) { std::terminate(); }
-            if (change.transfer) {
-                state_store->publish_transfer(std::move(*change.transfer), false);
-                change.transfer.reset();
-                work.mutation_published = true;
-            } else if (!change.host_released) {
-                if (pressure_state_drops_host(action)
-                        ? !state_store->drop_host_replica(*source)
-                        : !state_store->drop_device_replica(*source)) {
-                    std::terminate();
-                }
-                work.mutation_published = true;
-            }
-        }
 
         const auto publish_kv =
             [&](LogicalKVPageStore& pages, const qwen3_5::detail::PressureKVDecision& action,
@@ -1694,19 +1646,101 @@ void ProgramImpl::publish_pressure_work(MaterializationTransaction::PressureWork
 void ProgramImpl::abort_pressure_work(MaterializationTransaction::PressureWork& work) noexcept {
     try {
         if (work.completed) { return; }
-        for (auto& change : work.state_changes) {
-            if (change.transfer) {
-                state_store->abort_transfer(std::move(*change.transfer));
-                change.transfer.reset();
-            }
-        }
         for (auto& change : work.main_kv_changes) { change.backup.reset(); }
         for (auto& change : work.backend_kv_changes) { change.backup.reset(); }
-        work.state_changes.clear();
         work.main_kv_changes.clear();
         work.backend_kv_changes.clear();
         work.submitted = false;
     } catch (...) { std::terminate(); }
+}
+
+std::uint32_t ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
+                                                  std::uint32_t planned,
+                                                  std::vector<CheckpointMove>& moves,
+                                                  PressureTransition& transition) {
+    if (states.size() < planned) {
+        throw std::logic_error("the plan counted a StateImage as movable that is not");
+    }
+    states.resize(planned);
+    const auto copied = [&](StateImageHandle state) {
+        return state_store->residency(state) == StateReplicaResidency::DeviceOnly;
+    };
+    const auto copies =
+        static_cast<std::uint32_t>(std::count_if(states.begin(), states.end(), copied));
+    constexpr runtime::ContextResourceClass kState = runtime::ContextResourceClass::State;
+    if (copies != 0) {
+        // The capture of a running sequence may still be on the compute stream.
+        context_source_ready_.record(device.stream);
+        context_source_ready_.wait(device.transfer_stream);
+        start_context_transfer_timer(kState);
+    }
+    for (const StateImageHandle state : states) {
+        moves.push_back({.state = state, .transfer = std::nullopt});
+        if (!copied(state)) { continue; }
+        std::optional<StateImageTransfer> transfer =
+            state_store->begin_device_to_host(state, device.transfer_stream);
+        if (!transfer) { throw std::bad_alloc(); }
+        moves.back().transfer.emplace(std::move(*transfer));
+    }
+    if (copies == 0) { return 0; }
+    stop_context_transfer_timer(kState);
+    const std::size_t index  = context_resource_index(kState);
+    const TransferWork image = state_image_transfer_work(state_images->host_layout());
+    transition.timer_mask |= static_cast<std::uint8_t>(1U << index);
+    transition.transfer_work[index] = {.payload_bytes   = image.payload_bytes * copies,
+                                       .copy_operations = image.copy_operations * copies};
+    transition.state_images         = copies;
+    return copies;
+}
+
+void ProgramImpl::recount_moved_checkpoint(const SequenceState& sequence,
+                                           const CheckpointMove& move,
+                                           detail::PhysicalResources& optional,
+                                           detail::PhysicalResources& active) const {
+    if (owned_checkpoint_references(sequence, move.state) == 0 ||
+        !state_exclusive_to_sequence(sequence, move.state)) {
+        return;
+    }
+    const detail::PhysicalResources left{.device = {.state_slots = 1}};
+    const detail::PhysicalResources stored{.host = {.state_slots = move.transfer ? 1U : 0U}};
+    for (detail::PhysicalResources* held : {&optional, &active}) {
+        *held = checked_resource_sum(checked_resource_difference(*held, left), stored);
+    }
+}
+
+void ProgramImpl::publish_checkpoint_moves(std::vector<CheckpointMove>& moves,
+                                           StateImageHandle kept) {
+    for (CheckpointMove& move : moves) {
+        for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+            if (active_continuations[lane] >= continuation_capacity) { continue; }
+            recount_moved_checkpoint(active_sequence(lane), move, requests[lane].optional_resources,
+                                     requests[lane].active_resources);
+        }
+        if (move.transfer) {
+            state_store->publish_transfer(std::move(*move.transfer),
+                                          /*keep_source_replica=*/move.state == kept);
+            move.transfer.reset();
+        } else if (move.state != kept && !state_store->drop_device_replica(move.state)) {
+            throw std::logic_error("moved checkpoint lost its Host replica");
+        }
+    }
+    if (!moves.empty()) {
+        for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+            if (active_continuations[lane] < continuation_capacity) {
+                refresh_state_views(active_sequence(lane));
+            }
+        }
+    }
+    moves.clear();
+}
+
+void ProgramImpl::abort_checkpoint_moves(std::vector<CheckpointMove>& moves) noexcept {
+    if (moves.empty()) { return; }
+    (void)cudaStreamSynchronize(device.transfer_stream); // a copy in flight holds both images
+    for (CheckpointMove& move : moves) {
+        if (move.transfer) { state_store->abort_transfer(std::move(*move.transfer)); }
+    }
+    moves.clear();
 }
 
 ProgramImpl::PhysicalReleaseResult
@@ -1964,11 +1998,18 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
         }
 
         constexpr std::array pressure_resources{
-            runtime::ContextResourceClass::State,
             runtime::ContextResourceClass::MainKV,
             runtime::ContextResourceClass::BackendKV,
         };
+        const ResourceCandidateState& admission = *transaction.plan->impl_;
+        bool copies_submitted                   = false;
         try {
+            if (admission.checkpoint_moves.planned() != 0) {
+                copies_submitted =
+                    begin_checkpoint_moves(movable_checkpoints(admission),
+                                           admission.checkpoint_moves.planned(),
+                                           transaction.checkpoint_moves, pressure_transition) != 0;
+            }
             for (const runtime::ContextResourceClass resource : pressure_resources) {
                 bool has_copy = false;
                 for_each_pending_pressure(
@@ -2028,13 +2069,6 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
                                 pages > std::numeric_limits<std::uint32_t>::max()
                                     ? std::numeric_limits<std::uint32_t>::max()
                                     : static_cast<std::uint32_t>(pages);
-                            if (resource == runtime::ContextResourceClass::State) {
-                                pressure_transition.state_images =
-                                    requirement.units > std::numeric_limits<std::uint64_t>::max() -
-                                                            pressure_transition.state_images
-                                        ? std::numeric_limits<std::uint64_t>::max()
-                                        : pressure_transition.state_images + requirement.units;
-                            }
                         }
                     });
             }
@@ -2042,10 +2076,10 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
             (void)cudaStreamSynchronize(device.transfer_stream);
             for_each_pending_pressure(
                 [&](MaterializationTransaction::PressureWork& work) { abort_pressure_work(work); });
+            abort_checkpoint_moves(transaction.checkpoint_moves);
             throw;
         }
 
-        bool copies_submitted = false;
         for_each_pending_pressure([&](const MaterializationTransaction::PressureWork& work) {
             copies_submitted = copies_submitted || work.submitted;
         });
@@ -2073,6 +2107,25 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
     }
 
     if (pressure_transition.phase == PressureTransitionPhase::CopyPublication) {
+        if (!transaction.checkpoint_moves.empty()) {
+            ResourceCandidateState& admission = *transaction.plan->impl_;
+            const StateImageHandle resumed    = resumed_checkpoint(admission);
+            const SequenceState* consumed =
+                admission.has_source &&
+                        admission.source_mode == runtime::PrivateSourceMode::ConsumeToActive
+                    ? &continuation_states[admission.source_index]
+                    : nullptr;
+            for (const CheckpointMove& move : transaction.checkpoint_moves) {
+                // The request takes the image of the checkpoint it resumes from
+                // (prepare_materialization).
+                transaction.source_gives_image |= move.state == resumed;
+                if (consumed != nullptr) {
+                    recount_moved_checkpoint(*consumed, move, admission.active_optional_resources,
+                                             admission.demand.active_entitlement);
+                }
+            }
+            publish_checkpoint_moves(transaction.checkpoint_moves, resumed);
+        }
         for (std::size_t position = 0; position < transaction.shared_pressure.size(); ++position) {
             MaterializationTransaction::PressureWork& work = transaction.shared_pressure[position];
             if (work.completed) { continue; }

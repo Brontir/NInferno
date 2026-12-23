@@ -134,12 +134,6 @@ enum class CheckpointScope : std::uint8_t {
     Shared,
 };
 
-enum class ReplicaResidency : std::uint8_t {
-    DeviceOnly,
-    HostOnly,
-    Both,
-};
-
 enum class RetentionClass : std::uint8_t {
     SharedStable,
     LiveSession,

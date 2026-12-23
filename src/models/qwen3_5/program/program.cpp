@@ -392,9 +392,9 @@ CaptureAssessment
 Program::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                          const SharedPrefixHandle* replacement,
                          std::optional<runtime::CheckpointRef> private_replacement,
-                         bool permit_shared_publication) const {
+                         bool permit_shared_publication, std::uint32_t waiting_admissions) const {
     return impl_->inspect_capture(offer, exact_shared, replacement, private_replacement,
-                                  permit_shared_publication);
+                                  permit_shared_publication, waiting_admissions);
 }
 
 std::vector<runtime::CheckpointRecoveryAlternativeWork>
@@ -438,24 +438,25 @@ runtime::ContextTransactionReserveStatus
 Program::reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
                                 const SharedPrefixHandle* replacement,
                                 std::optional<runtime::CheckpointRef> private_replacement,
-                                bool permit_shared_publication,
+                                bool permit_shared_publication, std::uint32_t waiting_admissions,
                                 runtime::CancellationFlagView cancellation) {
     return impl_->reserve_active_capture(std::move(offer), exact_shared, replacement,
                                          private_replacement, permit_shared_publication,
-                                         cancellation);
+                                         waiting_admissions, cancellation);
 }
 
 runtime::ContextTransactionReserveStatus Program::reserve_active_capture_with_pressure(
     CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
     const SharedPrefixHandle* replacement,
     std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-    CapturePressurePlan&& pressure, runtime::CancellationFlagView cancellation) {
+    std::uint32_t waiting_admissions, CapturePressurePlan&& pressure,
+    runtime::CancellationFlagView cancellation) {
     if (pressure.revision_.value == 0 || pressure.revision_ != impl_->resource_revision()) {
         return runtime::ContextTransactionReserveStatus::Aborted;
     }
     return impl_->reserve_active_capture_with_pressure(
         std::move(offer), exact_shared, replacement, private_replacement, permit_shared_publication,
-        std::move(pressure.pressure_), cancellation);
+        waiting_admissions, std::move(pressure.pressure_), cancellation);
 }
 
 PendingBatch Program::decode(std::span<const SequenceHandle> sequences,

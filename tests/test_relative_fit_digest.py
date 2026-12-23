@@ -21,14 +21,14 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (RULES, board_lines, fit_menu, fit_scope, kernel_digest,
-                                 limit_lines, measurement_identity, race_limits, scope_lines,
-                                 selected_inputs, within)
+                                 limit_lines, measurement_identity, race_limits, ring_digest,
+                                 scope_lines, selected_inputs, within)
 
 import relative_board
 import relative_census
-from relative_fit_folds import (SHAPE_FOLDS, band, carried_bands, carry_votes, fold_of,
-                                margin_lead, margin_pair, model_fold, race_weight, regret_table,
-                                served_pick)
+from relative_fit_folds import (SHAPE_FOLDS, as_in_a_round, band, carried_bands, carry_votes,
+                                fold_of, margin_lead, margin_pair, model_fold, race_weight,
+                                regret_table, served_pick, time_weight)
 try:  # the fitter needs NumPy and LightGBM, which a build host may lack
     import numpy as np
     import fit_relative_selector as fitter
@@ -212,14 +212,74 @@ class RelativeRaceWeightTest(unittest.TestCase):
         self.assertEqual([race_weight(layers) for layers in (0, 1, 2, 64)], [1, 2, 3, 8])
         self.assertLess(race_weight(48), race_weight(52))
 
+    def test_a_race_weighs_by_the_root_of_its_time_within_bounds(self):
+        self.assertEqual([time_weight(us) for us in (1, 12.5, 50, 200, 3200, 1e6)],
+                         [.5, .5, 1, 2, 8, 8])
+
+
+class RelativeFitRoundsTest(unittest.TestCase):
+    race = dict(arch=86, query=dict(format="q4k", tokens=4), fit_kernel_sha256="d" * 64,
+                times_us={"rmma.a": 10.0, "rmma.b": 12.0, "rmma.c": 30.0, "r8.a": 11.0,
+                          "r8.b": 14.0, "tiled.a": 40.0, "ggml_mmq": 9.0},
+                unstable=["ggml_mmq", "r8.b"])
+
+    def test_a_route_timed_as_in_a_round_takes_that_time_and_its_family_moves_with_it(self):
+        timed = dict(self.race, protocol="round", unstable=[], times_us={
+            "rmma.a": 11.0, "rmma.b": 15.0, "r8.a": 15.0, "ggml_mmq": 16.0})
+        row = as_in_a_round(self.race, timed)
+        self.assertEqual(row["times_us"], {
+            "rmma.a": 11.0, "rmma.b": 15.0, "rmma.c": 32.0,  # its family moved by 1 and 3
+            "r8.a": 15.0, "r8.b": 18.0,                      # by 4
+            "tiled.a": 43.0,                                 # no route of its own: the median
+            "ggml_mmq": 16.0})
+        self.assertEqual(row["unstable"], ["r8.b"])  # what disagreed and was not timed again
+        self.assertEqual(self.race["times_us"]["rmma.c"], 30.0)  # the archive's row is kept
+
+    def test_a_route_unstable_as_in_a_round_keeps_the_race_s_time_moved(self):
+        timed = dict(self.race, protocol="round", unstable=["rmma.b", "ggml_mmq"], times_us={
+            "rmma.a": 12.0, "rmma.b": 99.0, "ggml_mmq": 1.0})
+        row = as_in_a_round(self.race, timed)
+        self.assertEqual(row["times_us"]["rmma.b"], 14.0)
+        self.assertEqual(row["unstable"], ["ggml_mmq", "r8.b"])  # in both: out of the fit
+
+    def test_a_move_never_takes_a_time_to_nothing(self):
+        timed = dict(self.race, protocol="round", times_us={"rmma.c": 10.0})
+        self.assertEqual(as_in_a_round(self.race, timed)["times_us"]["rmma.a"], 5.0)
+
+    @unittest.skipIf(fitter is None, "needs NumPy and LightGBM")
+    def test_a_round_s_times_replace_a_race_of_the_same_kernels_or_are_one_of_their_own(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def archive(name, *rows):
+                path = Path(directory) / name
+                with gzip.open(path, "wt", encoding="utf-8") as file:
+                    file.writelines(json.dumps(row) + "\n" for row in rows)
+                return path
+            races = [archive("races.gz", self.race)]
+            timed = dict(self.race, protocol="round", unstable=[], times_us={"rmma.a": 11.0})
+
+            def rows(*rounds):
+                found = fitter.round_rows([archive("rounds.gz", *rounds)])
+                return [row for batch in fitter.batches(races, {}, found) for row in batch]
+            self.assertEqual(rows(timed)[0]["times_us"]["rmma.c"], 31.0)
+            alone = dict(timed, query=dict(format="q4k", tokens=5))
+            self.assertEqual([(row["query"]["tokens"], len(row["times_us"]), row["identity"])
+                              for row in rows(alone)], [(4, 7, "d" * 64), (5, 1, "d" * 64)])
+            for bad, message in ((dict(timed, protocol="graph"), "otherwise than as in a round"),
+                                 (dict(timed, fit_kernel_sha256="e" * 64), "other kernels")):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    rows(bad)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                rows(timed, timed)
+
 
 class RelativeFitCarryTest(unittest.TestCase):
     @staticmethod
-    def picks(arch, board, tokens, races, relative, evidence, untimed=0):
-        # `races` races of best time 100 whose pick and evidence route lose these percents,
-        # and `untimed` more whose evidence route was not raced.
-        return ([(arch, board, tokens, 100.0, 100.0 + relative, 100.0 + evidence)] * races +
-                [(arch, board, tokens, 100.0, 500.0, None)] * untimed)
+    def picks(arch, board, tokens, races, relative, evidence, untimed=0, shape="s", best=100.0):
+        # `races` races of a shape whose pick and evidence route lose these percents of the
+        # best time, and `untimed` more whose evidence route was not raced.
+        return ([(arch, board, tokens, shape, best, best * (1 + relative / 100),
+                  best * (1 + evidence / 100))] * races +
+                [(arch, board, tokens, shape, best, 5 * best, None)] * untimed)
 
     def test_a_vote_sums_one_boards_band_over_the_races_that_timed_evidence(self):
         votes = carry_votes(self.picks(86, "a", 12, 150, 2.0, 5.0, untimed=40) +
@@ -228,8 +288,25 @@ class RelativeFitCarryTest(unittest.TestCase):
         self.assertEqual([vote[:5] for vote in votes],
                          [(86, "a", 9, 16, 150), (86, "b", 9, 16, 120), (86, "a", 33, None, 100)])
         # The races without an evidence time enter neither regret.
-        self.assertEqual([tuple(round(v, 6) for v in vote[5:]) for vote in votes],
+        self.assertEqual([tuple(round(v, 6) for v in vote[5:7]) for vote in votes],
                          [(2.0, 5.0), (4.0, 3.0), (1.0, 1.0)])
+
+    def test_a_vote_is_as_sure_as_its_shapes_agree_not_as_many_races_as_it_has(self):
+        def error(*shapes):
+            return carry_votes([pick for name, (gap, best, races) in enumerate(shapes)
+                                for pick in self.picks(86, "a", 12, races, 5.0 + gap, 5.0,
+                                                       shape=name, best=best)])[0][7]
+        # One shape says nothing of the next one, however many widths of it were raced.
+        self.assertEqual(error((-2.0, 100.0, 300)), float("inf"))
+        # Shapes that agree leave no error, and more races of the same shapes take none away.
+        self.assertAlmostEqual(error((-2.0, 100.0, 5), (-2.0, 100.0, 5)), 0)
+        apart = error((-4.0, 100.0, 5), (0.0, 100.0, 5))
+        self.assertAlmostEqual(apart, 4.0)
+        self.assertAlmostEqual(error((-4.0, 100.0, 50), (0.0, 100.0, 50)), apart)
+        # A shape that holds the band's time sets its error: the short ones hardly count.
+        many = [(-4.0, 100.0, 5), (0.0, 100.0, 5)] * 20
+        self.assertLess(error(*many), 1)
+        self.assertGreater(error((-9.0, 9000.0, 5), *many), 3)
 
     def test_a_band_is_carried_where_every_held_out_board_beats_evidence_past_the_noise(self):
         votes = [(86, "a", 1, 4, 300, 1.0, 3.0), (86, "b", 1, 4, 300, 2.0, 2.5),
@@ -605,7 +682,8 @@ class RelativeFitDigestTest(unittest.TestCase):
         self.assertIn("\n".join(["", *limit_lines(limits), ""]), header)
         data = ROOT / "tools/bench/data/relative"
         stored = {hashlib.sha256(path.read_bytes()).hexdigest(): path
-                  for path in [data / "train.jsonl.gz", *sorted((data / "races").glob("*.gz"))]}
+                  for path in [data / "train.jsonl.gz", *sorted((data / "races").glob("*.gz")),
+                               *sorted((data / "rounds").glob("*.gz"))]}
         self.assertTrue(named)
         self.assertLessEqual(set(named), set(stored))
         races = []
@@ -650,13 +728,13 @@ class RelativeFitDigestTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measurement"):
             measurement_identity(dict(arch=86))
 
-    def cmake_digest(self, root, *, check=True):
+    def cmake_digest(self, root, *, check=True, function="ninferno_relative_fit_digest"):
         self.assertIsNotNone(CMAKE)
         script = self.temp / "digest.cmake"
         script.write_text(
             "cmake_minimum_required(VERSION 3.28)\n"
             f'include("{MODULE.as_posix()}")\n'
-            'ninferno_relative_fit_digest("${REPO}" digest)\n'
+            f'{function}("${{REPO}}" digest)\n'
             'message("${digest}")\n',
             encoding="utf-8",
         )
@@ -668,6 +746,12 @@ class RelativeFitDigestTest(unittest.TestCase):
     def assert_same_digest(self, root):
         digest = kernel_digest(root)
         self.assertEqual(self.cmake_digest(root).stderr.strip(), digest)
+        return digest
+
+    def assert_same_ring_digest(self, root):
+        digest = ring_digest(root)
+        self.assertEqual(self.cmake_digest(root, function="ninferno_ring_digest").stderr.strip(),
+                         digest)
         return digest
 
     def make_tree(self, name, line_end):
@@ -699,7 +783,27 @@ class RelativeFitDigestTest(unittest.TestCase):
                      f"{GENERIC}/relative_score.cpp", f"{GENERIC}/data/kernel_facts/sm_86.txt"):
             self.assertNotIn(path, paths)
         self.assertEqual(paths, sorted(set(paths)))
+        # The ring tile is timed by the duels of a start, not by the races of a fit.
+        self.assertEqual([path for path in paths if "generic_ring" in path], [])
+        self.assertNotIn("RING", (ROOT / GENERIC / "compiled_codecs.h").read_text(encoding="utf-8"))
         self.assert_same_digest(ROOT)
+
+    def test_the_ring_tile_changes_the_duels_kernels_and_not_the_fit_s(self):
+        root = self.make_tree("ring", b"\n")
+        for name in ("generic_ring.cpp", "generic_ring_q4k.cu", "generic_ring_shape.h"):
+            (root / GENERIC / name).write_bytes(b"the tile\n")
+        fit, ring = self.assert_same_digest(root), self.assert_same_ring_digest(root)
+        self.assert_same_ring_digest(ROOT)
+        for name in ("generic_ring.cpp", "generic_ring_q4k.cu", "generic_ring_shape.h",
+                     "generic_ring_nvfp4.cu"):
+            with self.subTest(name=name):
+                (root / GENERIC / name).write_bytes(b"another tile\n")
+                self.assertEqual(self.assert_same_digest(root), fit)
+                self.assertNotEqual(self.assert_same_ring_digest(root), ring)
+                ring = ring_digest(root)
+        (root / GENERIC / "common/schedule.h").write_bytes(b"constexpr int kRows = 32;\n")
+        self.assertNotEqual(self.assert_same_digest(root), fit)
+        self.assertEqual(self.assert_same_ring_digest(root), ring)
 
     def test_portable_and_tracks_source_changes(self):
         lf = self.make_tree("tree one", b"\n")
