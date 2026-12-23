@@ -1125,20 +1125,21 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double mma         = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
                                  shape.mins / 8.0 * c.hmma);
     const double share       = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
-    const double warps       = std::ceil(grid.ctas / c.sms) * (tile.threads() / 32.0);
+    const g::RingLoad load   = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
     const bool direct = g::ring_direct(tile) &&
                         (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, c.bpc));
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
-    const double sm   = share * warps / kPartitions * (instructions + mma) / c.clk;
+    const double sm =
+        load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / c.clk;
     const double read = bytes / (c.bus * c.ceil);
     const int parts   = grid.ctas * tile.columns * tile.rows / 4;
     const double quantizer =
         direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + second_kernel(c);
     const double launch = launch_ns(c, s, grid.ctas);
-    const double others = std::max(0.0, static_cast<double>(grid.ctas) / grid.tiles - 1.0);
-    const double gather = (tile.planes == 2 ? std::min(others, 1.0) : others) * tile.rows *
-                          tile.columns * 4.0 / (c.l2bpc * c.clk);
+    const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
+                                                 4.0 / (c.l2bpc * c.clk)
+                                           : load.others * g::ring_part_clocks(tile) / c.clk;
     if (g_terms != nullptr) {
         note("ctas", grid.ctas);
         note("launch (tile)", launch);

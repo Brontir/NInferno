@@ -442,29 +442,27 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRt
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx5090) == 1);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 102400}) == 4);
 
-// The shared memory a CTA asks for: its tile's, or, where the SM has room for more CTAs than it is
-// to run, so much that it has room for those alone: whole KiBs, of a block's most at most. The SM's
-// count is then the hardware's own, whatever else waits for a place. A grid of fewer CTAs than the
-// SMs have room for is not spread evenly (RTX 5090, Q3_K 5120x17408 at eight tokens, two CTAs an
-// SM: 34.5 us with room for four, 27.6 with room for two), and of a grid of more the last CTAs of
-// each SM run alone (RTX 3090, the same call, three CTAs an SM with room for two, which 33109
-// bytes each make of its 100 KiB: 71.4 us, for 66.0 with four and room for them).
-[[nodiscard]] constexpr int ring_block_bytes(const RingCodec& codec, const RingWork& work,
-                                             const RingTile& tile,
-                                             const RingBoard& board) noexcept {
-    const int own     = ring_shared_bytes(codec, tile);
-    const int running = ring_running_ctas(codec, work, tile, board);
-    if (ring_room(board.shared_per_sm, own) <= running) return own;
-    const int alone = (board.shared_per_sm / running - 1024) / 1024 * 1024;
+// The shared memory a CTA asks for where an SM of `shared_per_sm` bytes is to run `running` of
+// them: its tile's, or, where the SM has room for more, so much that it has room for those alone:
+// whole KiBs, of a block's most at most. The SM's count is then the hardware's own, whatever else
+// waits for a place. A grid of fewer CTAs than the SMs have room for is not spread evenly (RTX
+// 5090, Q3_K 5120x17408 at eight tokens, two CTAs an SM: 34.5 us with room for four, 27.6 with room
+// for two), and of a grid of more the last CTAs of each SM run alone (RTX 3090, the same call,
+// three CTAs an SM with room for two, which 33109 bytes each make of its 100 KiB: 71.4 us, for 66.0
+// with four and room for them).
+[[nodiscard]] constexpr int ring_block_bytes(const RingCodec& codec, const RingTile& tile,
+                                             int shared_per_sm, int running) noexcept {
+    const int own = ring_shared_bytes(codec, tile);
+    if (ring_room(shared_per_sm, own) <= running) return own;
+    const int alone = (shared_per_sm / running - 1024) / 1024 * 1024;
     return alone < kRingBlockBytes ? alone : kRingBlockBytes;
 }
 
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090) == 50176);
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx3060) == 24576);
+static_assert(ring_block_bytes({112, 0, 0}, {8, 32, 2, 1}, 102400, 2) == 50176);
+static_assert(ring_block_bytes({112, 0, 0}, {8, 32, 2, 1}, 102400, 4) == 24576);
 // An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 81 KiB each for two, 40 for four.
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0}) == 82944);
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0}) ==
-              40960);
+static_assert(ring_block_bytes({112, 0, 0}, {8, 32, 2, 1}, 167936, 2) == 82944);
+static_assert(ring_block_bytes({112, 0, 0}, {8, 32, 2, 1}, 167936, 4) == 40960);
 static_assert(ring_room(167936, 40960) == 4 && ring_room(102400, 50176) == 2 &&
               ring_room(102400, 33109) == 2 && ring_room(102400, 32768) == 3);
 
@@ -474,7 +472,70 @@ static_assert(ring_room(167936, 40960) == 4 && ring_room(102400, 50176) == 2 &&
     return board.sms * ring_running_ctas(codec, work, tile, board);
 }
 
-// `rows`: the weight rows of the call (SwiGLU: gate and up). As many CTAs as the board runs.
+// What `ctas` CTAs of a grid make of a call.
+struct RingLoad {
+    int on_an_sm = 0; // the CTAs of the busiest SM
+    int units    = 0; // the units of its CTAs, one more where a tenth of the CTAs or more have one
+    int others   = 0; // the other CTAs a tile is cut over, the most of any tile
+};
+
+[[nodiscard]] constexpr RingLoad ring_load(const RingGrid& grid, int ctas, int sms) noexcept {
+    const int on_an_sm = (ctas + sms - 1) / sms;
+    // Shares of a whole number a tile end where the tiles do.
+    const int others =
+        ctas % grid.tiles == 0 ? ctas / grid.tiles - 1 : (ctas + grid.tiles - 1) / grid.tiles;
+    return {on_an_sm, (grid.tiles * grid.steps * on_an_sm + ctas * 9 / 10) / ctas, others};
+}
+
+// The clocks the CTA an int8 tile begins in takes for the sums of one other CTA the tile is cut
+// over: a trip to the L2 and FP32 a row and column. It asks for one CTA's at a time from 24 columns
+// on, and below for as many as its registers hold (ring_kernel's kShares).
+[[nodiscard]] constexpr double ring_part_clocks(const RingTile& tile) noexcept {
+    const double part = 600.0 + tile.rows * tile.columns / 10.0;
+    return tile.columns > 16 ? part : part * tile.columns / 64.0;
+}
+
+// The clocks of an int8 call over `ctas` CTAs but for its launches: the busiest SM's instructions,
+// one a clock on each of its four partitions and one every other clock of a warp alone on its own,
+// with the MMAs, sixteen clocks each; the weight's read, which overlaps them but for the ends; and
+// the sums of the CTAs a tile is cut over.
+[[nodiscard]] constexpr double ring_call_clocks(const RingCodec& codec, const RingWork& work,
+                                                const RingTile& tile, const RingGrid& grid,
+                                                const RingBoard& board, int ctas) noexcept {
+    const RingLoad load       = ring_load(grid, ctas, board.sms);
+    const double instructions = ring_warp_instructions(work, tile);
+    const double mma          = 2.0 * tile.columns * ring_products(work);
+    const double fed          = tile.threads() / 128.0 * (instructions + mma);
+    const double alone        = (2.0 * instructions + mma) / load.on_an_sm;
+    const double run          = load.units * (fed > alone ? fed : alone);
+    const double read         = static_cast<double>(grid.tiles * grid.steps) * tile.rows *
+                        tile.superblocks * codec.row_bytes / (board.bytes_a_clock * board.sms);
+    return (run > read ? run + read / 2 : read + run / 2) + load.others * ring_part_clocks(tile);
+}
+
+// The CTAs of an int8 call: as many as the board runs, or a whole number a tile where that takes
+// fewer clocks: the sums a small weight's tiles leave one another outlast what more CTAs save. Us
+// with as many CTAs as the board runs and with this many: RTX 5090, 170 SMs, Q4_K 1024x5120 at 32
+// tokens 7.2 and 6.8, at 48 14.4 and 10.6; RTX 4070 Ti, 60 SMs, 1024x4096 at 24 tokens 10.6
+// and 9.5. Over 236 calls of the RTX 5090 (matrices of 4 to 89 million weights at 6 to 64 tokens,
+// one to eight CTAs a tile) what is picked is 0.8 % slower than the fastest and as many as run 3.0
+// %; over 171 of the RTX 4070 Ti 0.7 and 1.5 %; on the RTX 3060, 28 SMs, as many as run are the
+// fastest.
+[[nodiscard]] constexpr int ring_best_ctas(const RingCodec& codec, const RingWork& work,
+                                           const RingTile& tile, const RingGrid& grid,
+                                           const RingBoard& board) noexcept {
+    int best = grid.ctas;
+    for (int ctas = grid.tiles; ctas < grid.ctas; ctas += grid.tiles) {
+        if (ring_call_clocks(codec, work, tile, grid, board, ctas) <
+            ring_call_clocks(codec, work, tile, grid, board, best)) {
+            best = ctas;
+        }
+    }
+    return best;
+}
+
+// `rows`: the weight rows of the call (SwiGLU: gate and up). As many CTAs as the board runs; of
+// int8 activations, on a board whose facts say its rates, no more than pay (ring_best_ctas).
 [[nodiscard]] constexpr RingGrid ring_grid(const RingCodec& codec, const RingWork& work,
                                            const RingTile& tile, int rows, int k,
                                            const RingBoard& board) noexcept {
@@ -485,6 +546,9 @@ static_assert(ring_room(167936, 40960) == 4 && ring_room(102400, 50176) == 2 &&
         grid.tiles *
         (tile.planes == 2 && grid.steps > kRingMostShares ? kRingMostShares : grid.steps);
     grid.ctas = units < most ? units : most;
+    if (tile.planes == 1 && board.bytes_a_clock > 0.0) {
+        grid.ctas = ring_best_ctas(codec, work, tile, grid, board);
+    }
     return grid;
 }
 
