@@ -1213,6 +1213,8 @@ constexpr NamedMoeAuthority kAuthorities[] = {
 MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32_t tokens,
                   bool prefill, bool with_tuner, bool want_evidence) {
     const Geometry g = validate(weights, config);
+    // A prefill call below the band plans as its first width (prefill_route_tokens).
+    if (prefill && !invariant_routes_active()) { tokens = std::max(tokens, kMoeBandEdgeTokens); }
     const MoeCall call{
         weights, config, tokens, prefill, g, plan_for(weights, g, tokens, prefill), want_evidence};
     for (const NamedMoeAuthority& a : kAuthorities) {

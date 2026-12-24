@@ -15,6 +15,9 @@ struct Bf16KvCausalPlan {
     int batch;
     CausalAttentionExecutionEnvelope envelope;
     int launch_columns; // the columns of one kernel launch (causal_launch_columns)
+    // Under the invariant route profile: the kernel of its narrow calls
+    // (causal_cache/narrow_split.cuh).
+    bool narrow_split = false;
 
     bool grouped() const { return bf16_kv_instance_description(instance).grouped; }
 };

@@ -9,6 +9,7 @@
 #include "models/qwen3_5/program/context.h"
 #include "ninferno/ops/argmax.h"
 #include "ninferno/ops/position.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
 
@@ -91,6 +92,8 @@ void finish_prefill_text(PrefillContext& state, const PrefillTextCall& call,
                                    cudaMemcpyDeviceToDevice, s));
     }
     if (!call.is_last) { return; }
+    // One column whatever the call: a decode step's head, on its kernel.
+    const ops::ScopedPrefillRoutes speed_routes(false);
     auto scope    = core.work.scope();
     Tensor logits = core.io.logits.slice(1, 0, 1);
     head(core.work, last, logits);

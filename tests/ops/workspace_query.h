@@ -3,6 +3,7 @@
 #include "core/weight.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/registered_claim.h"
 #include "ops/linear_swiglu/q4a8/q4a8_linear_swiglu.h"
 
@@ -33,6 +34,13 @@ inline bool qx_query_covers_prefill_a8(QType qtype, std::int32_t columns) {
 // routes a start's duel may give it to.
 inline bool query_covers_duel(const ops::detail::generic::Problem& problem, std::int32_t columns) {
     return ops::detail::generic::registered_workspace_bytes(problem, columns, columns) > 0;
+}
+
+// Nor a call of 17 columns or more of a format the wide tile reads: a query by the format holds
+// its planes and the ring tile's, and a call takes one of the two, or its shape's own kernels.
+inline bool query_covers_prefill_tiles(QType qtype, std::int32_t columns) {
+    return ops::detail::generic::wide_supports(qtype) &&
+           columns >= ops::detail::generic::kPrefillBandMinTokens;
 }
 
 // Under the invariant route profile (--activations exact) a query covers every narrower call as

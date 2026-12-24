@@ -36,10 +36,9 @@ void attn_input_proj(const Tensor& x, const Weight& query_key_weight,
 
 /**
  * The same projection with call-scoped transient storage sized by
- * attn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call of 17
- * columns or more computes both parents on int8 activations (the generic path's W4A8 tiers), as
- * linear does for these formats. Without the option the capacity is zero and the call is the one
- * above.
+ * attn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call
+ * computes both parents on int8 activations (the generic path's W4A8 tiers), as linear does for
+ * these formats. Without the option the capacity is zero and the call is the one above.
  */
 [[nodiscard]] std::size_t attn_input_proj_pair_workspace_capacity_bytes(std::int32_t min_tokens,
                                                                         std::int32_t max_tokens);
@@ -85,9 +84,9 @@ void attn_input_proj(const Tensor& x, const Weight& query_key_weight,
  *
  * `T` is the positive token extent of the Op contract. All three policies permit the BF16
  * and Q8_G32_FP16 A16 implementations. NVFP4 uses A16 under A16Only. Under AllowA8 (A8 without
- * A4) a call of 17 tokens or more inside a prefill (ops::prefill_routes_active) computes the four
- * parts on the generic path's int8 W4A8 (activations quantized per 32 values); every other AllowA8
- * call (decode, speculative verify of any width) keeps the A16 routes. AllowA4 permits the
+ * A4) a call inside a prefill (ops::prefill_routes_active) computes the four parts on the generic
+ * path's int8 W4A8 (activations quantized per 32 values); every other AllowA8 call (decode,
+ * speculative verify of any width) keeps the A16 routes. AllowA4 permits the
  * resolver to select either a qualified A16 route or activation quantization to NVFP4 at every
  * positive T. FP8 accepts all policies at every positive T. AllowA8/AllowA4 permit the resolver to
  * choose a qualified A16 route or private activation quantization followed by A8 Tensor Core

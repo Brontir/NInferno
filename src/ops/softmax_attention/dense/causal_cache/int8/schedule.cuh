@@ -24,6 +24,12 @@ struct Int8KvGroupedMmaSchedule {
         Decode ? launch_threads_beside_companion(kThreads) : kThreads;
     static constexpr bool kDynamicArena = DynamicArena;
     static constexpr int kArenaBytes    = 4 * KeyTile * 256;
+
+    // Two producer warps per row tile split the key tile's QK columns when that still leaves half
+    // of the CTA streaming V; they meet on the row max and sum. Prompts and the invariant route
+    // profile keep one of four row tiles: the sum's order is in their bytes.
+    template <int RowTiles>
+    static constexpr int kQkSplit = Warps >= 4 * RowTiles && (RowTiles <= 3 || Decode) ? 2 : 1;
 };
 
 // One QK warp per row tile; four PV warps split the output D axis.
@@ -56,10 +62,9 @@ struct Int8KvTiledMmaSchedule {
         static_cast<std::size_t>(kSharedBytes) <= kMaxSharedBytesPerBlock;
 };
 
-template <int DChunk>
+// The most columns a CTA merges: causal_merge_shape.h narrows them by the call and the board.
 struct Int8KvMergeSchedule {
-    static_assert(DChunk > 0 && DChunk <= 256);
-    static constexpr int kDChunk  = DChunk;
+    static constexpr int kDChunk  = 256;
     static constexpr int kThreads = 256;
 };
 

@@ -1,0 +1,68 @@
+# The kernels of the sm_86 build that read or write a thread's frame in their hot loop
+# (tools/kernel_facts/frame_reads.py; ninferno_frame_reads_test holds every other kernel of the
+# families in families.txt to none):
+#   family | kernel | the most reads and writes an iteration | why they stay
+# nvcc 13.4.92
+ring | Iq1M 128x1 40 columns 16 bits launch gated | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 128x1 40 columns 16 bits launch plain | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 128x1 40 columns 8 bits launch plain | 8 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 128x1 48 columns 16 bits launch gated | 22 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 128x1 48 columns 16 bits launch plain | 18 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 128x1 48 columns 8 bits launch plain | 7 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 64x1 24 columns 16 bits own gated | 13 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1M 64x1 24 columns 16 bits own plain | 1 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1S 128x1 40 columns 16 bits launch gated | 8 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1S 128x1 40 columns 16 bits launch plain | 8 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1S 128x1 48 columns 16 bits launch gated | 10 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1S 128x1 48 columns 16 bits launch plain | 10 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1S 128x1 80 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
+ring | Iq1S 128x1 88 columns 16 bits launch plain | 24 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Iq1S 64x1 24 columns 16 bits own gated | 7 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq1S 64x1 24 columns 16 bits own plain | 6 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xs 128x1 40 columns 16 bits launch gated | 3 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xs 128x1 40 columns 16 bits launch plain | 8 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xs 128x1 40 columns 8 bits launch plain | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xs 128x1 48 columns 16 bits launch gated | 20 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xs 128x1 48 columns 16 bits launch plain | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xs 64x1 24 columns 16 bits own gated | 1 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 40 columns 16 bits launch gated | 10 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 40 columns 16 bits launch plain | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 48 columns 16 bits launch gated | 10 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 48 columns 16 bits launch plain | 10 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 56 columns 16 bits launch gated | 13 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 56 columns 16 bits launch plain | 13 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq2Xxs 128x1 96 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq3S 128x1 96 columns 16 bits launch gated | 18 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq3S 128x1 96 columns 16 bits launch plain | 15 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq3S 64x1 24 columns 16 bits own gated | 7 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq3S 64x1 24 columns 16 bits own plain | 8 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq3Xxs 128x1 40 columns 16 bits launch gated | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq3Xxs 128x1 40 columns 16 bits launch plain | 5 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Iq3Xxs 128x1 88 columns 16 bits launch gated | 13 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Iq3Xxs 64x1 24 columns 16 bits own gated | 1 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq3Xxs 64x1 24 columns 16 bits own plain | 1 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Iq4Nl 64x1 24 columns 16 bits own gated | 4 | 168 registers, the bound of the 3 CTAs an SM holds (ring_bound_ctas)
+ring | Iq4Xs 128x1 96 columns 16 bits launch gated | 7 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq4Xs 128x1 96 columns 16 bits launch plain | 9 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Q2K 128x1 32 columns 8 bits launch gated | 2 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q2K 128x1 40 columns 16 bits launch plain | 4 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q2K 128x1 40 columns 8 bits launch gated | 3 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q2K 64x1 24 columns 16 bits own gated | 10 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Q2K 64x1 24 columns 16 bits own plain | 10 | 128 registers, the bound of the 4 CTAs an SM holds (ring_bound_ctas)
+ring | Q3K 128x1 32 columns 8 bits launch gated | 2 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q3K 128x1 32 columns 8 bits launch plain | 4 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q3K 128x1 40 columns 16 bits launch gated | 10 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q3K 128x1 40 columns 16 bits launch plain | 4 | 128 registers, the bound of the 2 CTAs an SM holds (ring_bound_ctas)
+ring | Q45K4 128x1 72 columns 16 bits launch plain | 1 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
+ring | Q45K4 128x1 80 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
+ring | Q45K4 128x1 80 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
+ring | Q45K4 128x1 88 columns 16 bits launch gated | 3 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Q45K4 128x1 88 columns 16 bits launch plain | 11 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Q45K4 128x1 96 columns 16 bits launch gated | 20 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Q45K4 128x1 96 columns 16 bits launch plain | 17 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Q45K5 128x1 88 columns 16 bits launch gated | 2 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Q45K5 128x1 88 columns 16 bits launch plain | 6 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Q45K5 128x1 96 columns 16 bits launch gated | 7 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Q45K5 128x1 96 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Q6K 64x1 96 columns 16 bits launch gated | 20 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Q6K 64x1 96 columns 16 bits launch plain | 15 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products

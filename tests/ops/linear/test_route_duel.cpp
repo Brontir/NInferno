@@ -21,7 +21,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -72,36 +74,6 @@ void check_duel() {
     check(turns.turn() == Routes{0, 1}, "the first turn times every route");
     turns.add(Routes{0, 1}, std::array{kFiller, kFiller + 100, kFiller + 104});
     check(turns.turn() == Routes{1, 0}, "and the second too, another one first");
-}
-
-// The ring tile in a round with a companion takes less than its rows here: 5 us a call, a tenth of
-// a short one. What the others lead by has to be more.
-void check_companion() {
-    constexpr int kLaunches = 4;
-    // Two calls a route: the ring tile's, first or second, and another kernel's. The time of a
-    // call.
-    const auto winner = [](double first, double second, std::size_t ring) {
-        Duel duel(2);
-        duel.beside_companion(ring, kLaunches);
-        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
-            std::vector<double> rows{kFiller};
-            for (const auto r : turn)
-                rows.push_back(kFiller + kLaunches * (r == 0 ? first : second));
-            duel.add(turn, rows);
-        }
-        return duel.winner();
-    };
-    check(winner(86, 81.4, 0) == 0 && winner(86, 79, 0) == 1,
-          "a call of 86 us stays with the ring tile up to 5 us behind");
-    check(winner(10, 9.2, 0) == 0 && winner(10, 8.5, 0) == 1, "one of 10 us up to a tenth");
-    check(winner(81.4, 86, 1) == 0 && winner(83, 86, 1) == 1,
-          "and it takes a call from the route that stands first by the same count");
-    const Duel plain = play({86, 81.4});
-    check(plain.winner() == 1, "without a companion the shorter row wins");
-    check(helped_by_companion({Family::RingMma, kRingA8}) &&
-              !helped_by_companion({Family::RingMma, kRingExact}) &&
-              !helped_by_companion({Family::RegisterMma, 0}),
-          "the companion helps the ring tile's int8 calls alone");
 }
 
 // What other work on the board does to a duel: it lengthens some rows, of the filler too.
@@ -393,6 +365,19 @@ void check_ring(const std::filesystem::path& directory) {
     check(by.unranked == (std::ranges::find(by.routes, ring) != by.routes.end()) &&
               !duel_menu_query(board, p, 6, 1, false, 0).unranked,
           "no rule and no score is behind it there, and the menu says so");
+    // A matrix of too little work for the tile's CTAs (ring_verify_pays). To eight tokens its
+    // rule names the tile all the same and a duel has the word; past them the ranking has the
+    // call, and the tile is timed beside it unranked.
+    Problem small  = p;
+    small.n        = 1024;
+    small.k        = 2048;
+    const auto few = duel_menu_query(board, small, 8, 1, false, 0);
+    const auto far = duel_menu_query(board, small, 12, 1, false, 0);
+    check(!few.routes.empty() && few.routes.front() == ring && !few.unranked,
+          "a small matrix keeps the tile to eight tokens");
+    check(!far.routes.empty() && far.routes.front() != ring &&
+              far.unranked == (std::ranges::find(far.routes, ring) != far.routes.end()),
+          "and is ranked past them");
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };
@@ -404,6 +389,117 @@ void check_ring(const std::filesystem::path& directory) {
         check(answer().route == winner && answer().evidence.source == "duel",
               "the winner takes the call, the tile's or from it");
     }
+    set_route_duel(TuneMode::Off, {}, "");
+}
+
+// Beside a companion no duel is held on the ring tile. Where its rule gives it a call it keeps the
+// call, and the rounds take it for all their other calls that can have it, or for none.
+void check_rounds(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const Route ring{Family::RingMma, kRingA8};
+    const auto matrix = [](std::int32_t rows) {
+        return Problem{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, rows, 5120, Epilogue::Store};
+    };
+    const auto menu = [&](int tokens) {
+        return duel_menu_query(board, matrix(17408), tokens, 1, false, 0).routes;
+    };
+    if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
+    const auto on_tile = [&](std::int32_t rows, int tokens) {
+        const Problem p = matrix(rows);
+        const auto answer =
+            *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, tokens);
+        return answer.route == ring && answer.evidence.source == "duel";
+    };
+    const auto round = [&](int sequences, std::initializer_list<std::int32_t> matrices) {
+        TileRound r{.lanes = sequences, .asks = true};
+        for (const auto rows : matrices) r.calls.push_back({{matrix(rows), sequences}, ring});
+        return r;
+    };
+    const auto always = [](const TileRound&) { return true; };
+
+    const auto contests = [&](int tokens) {
+        const auto routes = menu(tokens);
+        return std::ranges::find(routes, ring) != routes.end();
+    };
+    check(contests(4) && contests(8), "without a companion a duel sets the tile against others");
+    next_start(directory, "1.0", true);
+    check(!contests(4) && menu(4).size() > 1 && menu(8).empty(),
+          "beside one none does, and none contests what the tile's rule gives it");
+
+    // One and four sequences are timed: the tile makes the first quicker, the others not enough.
+    // The rounds of two and three have no turn.
+    std::array rounds{round(1, {17408, 1024}), round(4, {17408, 1024}), round(2, {17408}),
+                      round(3, {17408, 2048})};
+    rounds[2].asks = false;
+    int timed      = 0;
+    TileReport report;
+    give_tiles(
+        report, rounds, "m",
+        [&](const TileRound& r) {
+            const bool tile = on_tile(17408, r.lanes);
+            check(tile == on_tile(1024, r.lanes) && tile == (timed++ % 2 == 1),
+                  "a round is timed without the tile, then with it for all its calls");
+            return !tile ? 100.0 : r.lanes == 1 ? 90.0 : 99.8;
+        },
+        [](const TileRound& r) { return r.lanes != 3; });
+    check(timed == 4 && report.rounds == 2 && report.given == 3, "two rounds, both ways");
+    const auto as_judged = [&] {
+        return on_tile(17408, 1) && on_tile(1024, 1) && !on_tile(17408, 4) && !on_tile(1024, 4);
+    };
+    check(as_judged(), "the quicker way stays");
+    check(on_tile(17408, 2) && !on_tile(17408, 3),
+          "a round without a turn takes the word on its matrix at the nearest width");
+    check(!duel_result({matrix(2048), 3}), "of a matrix no round had there is no word");
+    check(duel_result({matrix(1024), 4})->undueled() && !duel_result({matrix(1024), 1})->undueled(),
+          "a duel may still time what the tile did not get");
+    save_duel_results();
+    next_start(directory, "1.0", true);
+    check(as_judged(), "the next start reads the same");
+    const auto lines = round_verdicts("m");
+    check(lines.size() == 2 && round_verdicts("another").empty() &&
+              lines[0] == "a round of 1 x 1 takes 90 us with the companion's tile for 3 calls, "
+                          "100 without" &&
+              lines[1].ends_with("for 3 calls, 100 without: it stays without"),
+          "and can say why");
+
+    // A start records a call its shape's own kernel ran with that kernel, and once the kernel lost
+    // it as one of the generic path. The verdict holds for either, and so does an earlier winner.
+    const auto one_call = [&](std::int32_t rows, bool own) {
+        return std::array{TileRound{.asks = true, .calls = {{{matrix(rows), 1, own}, ring}}}};
+    };
+    const auto took   = [](double us) { return [us](const TileRound&) { return us; }; };
+    const auto halves = [&](const TileRound& r) {
+        return on_tile(r.calls[0].call.problem.n, 1) ? 50.0 : 100.0;
+    };
+    give_tiles(report, one_call(8192, true), "m", halves, always);
+    check(on_tile(8192, 1) && !one_call(8192, false)[0].open(),
+          "the tile takes a call from its shape's own kernel, and the next start knows it");
+    const Route winner = menu(1).back();
+    keep_duel_result({matrix(6144), 1, true}, {winner, {{route_name(winner), 7.5}}});
+    check(one_call(6144, false)[0].open(), "no round has judged what a duel took from it");
+    give_tiles(report, one_call(6144, false), "m", took(100), always);
+    check(!one_call(6144, false)[0].open() && answering_duel({matrix(6144), 1})->route == winner,
+          "where the tile does not help the duel's winner stays");
+
+    // A timing that fails leaves the calls as they were, those a duel had timed too.
+    const std::array failing{round(1, {2048, 4096})};
+    keep_duel_result({matrix(4096), 1}, {std::nullopt, {{std::string(kOwnKernel), 7.5}}});
+    bool threw = false;
+    try {
+        give_tiles(
+            report, failing, "m",
+            [&](const TileRound&) {
+                if (on_tile(2048, 1)) throw std::runtime_error("no memory");
+                return 100.0;
+            },
+            always);
+    } catch (const std::runtime_error&) { threw = true; }
+    const auto timed_before = duel_result({matrix(4096), 1});
+    check(threw && !duel_result({matrix(2048), 1}) && timed_before && !timed_before->round &&
+              timed_before->times_us.size() == 1,
+          "a round that fails changes nothing");
     set_route_duel(TuneMode::Off, {}, "");
 }
 
@@ -457,13 +553,14 @@ int main(int argc, char** argv) {
     const std::filesystem::path directory = argc > 1 ? argv[1] : "route_duel_test";
     std::filesystem::remove_all(directory);
     check_duel();
-    check_companion();
     check_busy();
     check_order();
     check_width();
     check_calls(directory);
     std::filesystem::remove_all(directory);
     check_ring(directory);
+    std::filesystem::remove_all(directory);
+    check_rounds(directory);
     std::filesystem::remove_all(directory);
     check_own(directory);
     std::filesystem::remove_all(directory);

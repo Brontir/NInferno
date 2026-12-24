@@ -77,15 +77,32 @@ struct PrefillContext {
     std::uint32_t text_kv_base;
     const ops::SamplingConfig* sampling;
     Tensor* rewrite_checkpoint_hidden;
-    std::int32_t state_source_slot                             = 0;
-    std::int32_t state_destination_slot                        = 0;
-    std::uint32_t mtp_proposal_extent                          = 0;
-    std::int32_t dflash_kv_table_row                           = 0;
-    qwen3_5::DFlashPrefillIngress* dflash_prefill_host_ingress = nullptr;
+    std::int32_t state_source_slot      = 0;
+    std::int32_t state_destination_slot = 0;
+    std::uint32_t mtp_proposal_extent   = 0;
+    std::int32_t dflash_kv_table_row    = 0;
     // The RoPE position offset a cached multimodal prefix leaves (the sequence's): a text-only
     // suffix or forced tokens continue it in fresh cards, which would otherwise start at 0.
     std::int32_t rope_delta = 0;
+    // Of a joined call (ModelTraits::joined_prefill): the capture frontiers inside it, ascending.
+    // The model leaves the recurrent state at the first of them in the destination slot, those at
+    // the next ones and after the call in the slots of `passed_states` in turn, and appends the
+    // drafter's context up to the first.
+    std::span<const std::uint32_t> passed_frontiers;
+    LinearAttentionStatePool* passed_states = nullptr;
+    // The prompt's execution frontiers, ascending (ModelExecution::joined_call_tokens).
+    std::span<const std::uint32_t> execution_frontiers;
 };
+
+// The columns of a prefill call of `columns` tokens whose rows of a drafter's context the call
+// appends itself: those before the first frontier it passes
+// (ModelExecution::append_prefill_context).
+[[nodiscard]] inline std::int32_t appended_columns(const PrefillContext& state,
+                                                   std::int32_t columns) {
+    return state.passed_frontiers.empty()
+               ? columns
+               : static_cast<std::int32_t>(state.passed_frontiers.front() - state.text_kv_base);
+}
 
 struct OrdinaryBatchContext {
     ExecutionCore execution;
@@ -222,6 +239,8 @@ void dflash_append_context(DFlashAppendContext& state, const Tensor& features,
                            const Tensor& positions, const Tensor& commit_counts,
                            const Tensor& lanes, const Tensor& table_rows,
                            ops::KVCacheAppendPrefixExecutionEnvelope envelope);
+// ModelExecution::append_prefill_context.
+void append_prefill_context(PrefillContext& state, const Tensor& features, const Tensor& positions);
 void dflash_append_context(PrefillContext& state, const Tensor& features, const Tensor& positions,
                            const Tensor& commit_counts, const Tensor& lanes,
                            const Tensor& table_rows,

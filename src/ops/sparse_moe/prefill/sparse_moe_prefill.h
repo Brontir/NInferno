@@ -16,15 +16,14 @@
 namespace ninferno::ops::detail {
 
 // RTX 5090 codec frontiers balance trace-like and independent expert distributions. The public
-// workspace query starts at the earliest codec-specific prefill route.
+// workspace query starts at the earliest codec-specific prefill route. They are the speed
+// profile's: under the prefill route profile every call takes the prefill route, and never its
+// adaptive decode-kernel path. The small-T and the adaptive routes round differently from the
+// grouped route, and a token's prefill bytes must not depend on the size, or the content, of the
+// rest of its call.
 inline constexpr std::int32_t kSparseMoePrefillWorkspaceMin = 20;
 inline constexpr std::int32_t kSparseMoePrefillQ4Q5Min      = 47;
 inline constexpr std::int32_t kSparseMoePrefillQ8Q8Min      = 20;
-// Under the prefill route profile the groupwise profiles enter the prefill route at T=17, the
-// first prefill-sized call, and never take its adaptive decode-kernel path: the small-T and the
-// adaptive routes round differently from the grouped route, and a token's prefill bytes must not
-// depend on the size, or the content, of the rest of its call.
-inline constexpr std::int32_t kSparseMoePrefillProfileMin = 17;
 // Swept cold against this profile's own small-T route over [2,46], each route measured through the
 // operator benchmark at its own schedule. Small-T is ahead through T=8 (79.6 us against 81.9), and
 // from T=9 to T=12 it is at most 4.5 % behind - the price of keeping the activation represented,

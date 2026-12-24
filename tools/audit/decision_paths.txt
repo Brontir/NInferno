@@ -30,6 +30,9 @@ src/ops/generic/generic_ring.cpp
 src/ops/generic/generic_ring.h
 src/ops/generic/generic_ring_compiled.h
 src/ops/generic/generic_ring_shape.h
+src/ops/generic/generic_wide.cpp
+src/ops/generic/generic_wide.h
+src/ops/generic/generic_wide_shape.h
 src/ops/generic/generic_workspace.cpp
 src/ops/generic/r8_decode_table.h
 src/ops/generic/format_traits.h
