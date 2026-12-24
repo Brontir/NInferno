@@ -981,21 +981,22 @@ int main(int argc, char** argv) {
         }
         std::cout << "selection bytes: monotone in max_keys and a bound on every tile\n";
     }
-    // The INT8 attention's scratch: a narrower call, as a prompt's last chunk is, fits a wider
-    // one's.
+#if NINFERNO_BUILD_ARCH >= 80
+    // The row kernel's scratch: a narrower call, as a prompt's last chunk is, fits a wider one's.
     for (const int heads : {16, 24}) {
         std::size_t previous = 0;
         for (std::int32_t width = 1; width <= 4096; width += width < 300 ? 1 : 97) {
             const std::size_t bytes = ops::qwen4_qsa_masked_attention_workspace_bytes(
                 KvCacheStorage::Int8Group64, {1, 40960}, width, 1, heads, execution);
             if (bytes < previous) {
-                std::cerr << "FAIL: the INT8 attention's scratch shrinks at " << width << " rows, "
+                std::cerr << "FAIL: the row kernel's scratch shrinks at " << width << " rows, "
                           << heads << " heads\n";
                 return 1;
             }
             previous = bytes;
         }
     }
+#endif
 
     std::vector<Case> cases;
     std::uint32_t seed = 11;
