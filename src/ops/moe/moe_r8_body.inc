@@ -1,9 +1,10 @@
 // The body of moe_r8_kernel (kRelocated false: the banks as stored) and relocated_moe_r8 (true:
-// expert planes from GemmArgs::expert_codes), included into both: the plain kernel compiles from
-// the same text as before the offload, so its SASS and kernel_facts rows do not move (#1571).
+// expert planes from GemmArgs::expert_codes), included into both (#1571).
 static_assert(St != Stage::Router, "the router runs on the register MMA");
 constexpr int kSets    = St == Stage::GateUp ? 2 : 1;
-constexpr bool kFirst  = St == Stage::GateUp || St == Stage::Up; // slots gather tokens
+// The gate/up stage's slots read the rows of x the router's CTAs quantized (GemmArgs::x_codes); the
+// down stage quantizes its slots' rows of the intermediate itself.
+constexpr bool kPre    = St != Stage::Down;
 constexpr int kRows    = S::kRows;
 constexpr bool kHalves = generic::w4a8_halves<C>();
 constexpr int kSpan    = generic::w4a8_span<C>();
@@ -15,12 +16,11 @@ extern __shared__ __align__(16) unsigned char moe_r8_shared[];
 
 // GemmArgs::pdl: the plan and the activation come from the producer.
 pdl::wait_for_dependencies();
-if (threadIdx.x == 0) pdl::trigger_dependents();
 const int job = static_cast<int>(blockIdx.y);
 if (job >= *a.job_total) return;
 const int expert = a.job_expert[job];
 const int col0   = a.job_begin[job];
-// At most NT slots: the launch takes NT >= T, and a job has at most T.
+// At most NT slots: the launch takes the least NT that holds the plan's jobs.
 assert(a.job_count[job] <= NT);
 const int count = min(NT, a.job_count[job]);
 
@@ -38,10 +38,25 @@ constexpr bool relocated      = kRelocated;
 [[maybe_unused]] const auto w = moe_expert_planes<relocated>(a, expert);
 const std::int64_t row_base =
     relocated ? std::int64_t{0} : static_cast<std::int64_t>(expert) * a.expert_rows;
-auto* x_lo    = reinterpret_cast<uint4*>(moe_r8_shared);
-auto* x_hi    = x_lo + NT * blocks;
-auto* x_scale = reinterpret_cast<float*>(x_hi + NT * blocks);
-auto* x_sum   = x_scale + NT * blocks; // codecs with a min: scale times the codes' sum
+// The job's activation, x_blocks blocks a slot (kPre: the router's rows, K padded to x_ld), its
+// first kNear slots in shared memory and their sums in registers. A gate/up job's slots past them,
+// which few jobs have, are read from the router's rows where they are summed, their sums in local
+// memory: held as the first four are they cost every CTA of the grid registers and shared memory
+// (moe_r8_near_slots).
+constexpr int kNear = moe_r8_near_slots(NT, St);
+constexpr int kFar  = NT - kNear;
+const int x_blocks  = (kPre ? a.x_ld : a.w.k) / 32;
+auto* x_lo          = reinterpret_cast<uint4*>(moe_r8_shared);
+auto* x_hi          = x_lo + kNear * x_blocks;
+auto* x_scale       = reinterpret_cast<float*>(x_hi + kNear * x_blocks);
+auto* x_sum = x_scale + kNear * x_blocks; // codecs with a min: scale times the codes' sum
+// Below sm_80 a codebook codec's grid is staged in shared memory once per CTA, after the
+// activation, as generic R8 stages it (NINFERNO_R8_STAGED_GRID): from the global table a warp's
+// look-ups took a line each of an L1 that answers one line a clock.
+constexpr int kGridWords = NINFERNO_R8_STAGED_GRID ? generic::r8_grid_words<C>() : 0;
+[[maybe_unused]] auto* grid_words =
+    reinterpret_cast<std::uint32_t*>(moe_r8_shared + moe_r8_grid_offset<C>(kNear, x_blocks * 32));
+if constexpr (kGridWords > 0) stage_grid<kGridWords, S::kThreads>(grid_words, C::grid(), tid);
 
 const auto weight_row = [&](int l, int s) -> int {
     return static_cast<int>(row_base + static_cast<std::int64_t>(l) * a.row_step +
@@ -86,174 +101,235 @@ const auto fetch = [&](int group) {
 };
 if (sl < groups) fetch(sl);
 
-// The job's activation columns (GateUp: the slot's token; Down: the slot's intermediate row);
-// slots past the job's count hold zeros.
-// kPre (GemmArgs::x_codes): the router's CTAs quantized x already; a slot reads its token's
-// row of codes.
-const auto* x = static_cast<const __nv_bfloat16*>(a.x);
-int src_token[NT];
-#pragma unroll
-for (int n = 0; n < NT; ++n) src_token[n] = kPre && n < count ? a.packed_token[col0 + n] : 0;
-for (int task = tid; !kPre && task < NT * blocks; task += S::kThreads) {
-    const int n       = task / blocks;
-    const int b       = task - n * blocks;
-    unsigned words[8] = {};
-    float scale       = 0.0F;
-    int qsum          = 0;
-    if (n < count) {
-        int src = col0 + n;
-        if constexpr (kFirst) src = a.packed_token[src];
-        float v[32];
-        generic::w4a8_load_block(x + static_cast<std::int64_t>(src) * a.ldx + b * 32, v);
-        generic::w4a8_quantize_block(v, words, scale, qsum);
+// The near slots' activation (GateUp: the slot's token; Down: the slot's intermediate row); slots
+// past the job's count hold zeros. kPre: a slot's row of codes is copied here once: every row group
+// of the CTA reads it, and through L1, between the weights' lines, most of those reads missed (RTX
+// 2080 Ti, Q6_K at four slots: 77 %).
+if constexpr (kPre) {
+    stage_activation<C::kMin, kNear, S::kThreads>(a, col0, min(count, kNear), x_blocks, tid, x_lo,
+                                                  x_hi, x_scale, x_sum);
+} else {
+    const auto* x = static_cast<const __nv_bfloat16*>(a.x);
+    for (int task = tid; task < NT * x_blocks; task += S::kThreads) {
+        const int n       = task / x_blocks;
+        const int b       = task - n * x_blocks;
+        unsigned words[8] = {};
+        float scale       = 0.0F;
+        int qsum          = 0;
+        if (n < count) {
+            float v[32];
+            generic::w4a8_load_block(x + static_cast<std::int64_t>(col0 + n) * a.ldx + b * 32, v);
+            generic::w4a8_quantize_block(v, words, scale, qsum);
+        }
+        x_lo[task]    = make_uint4(words[0], words[1], words[2], words[3]);
+        x_hi[task]    = make_uint4(words[4], words[5], words[6], words[7]);
+        x_scale[task] = scale;
+        if constexpr (C::kMin) x_sum[task] = scale * static_cast<float>(qsum);
     }
-    x_lo[task]    = make_uint4(words[0], words[1], words[2], words[3]);
-    x_hi[task]    = make_uint4(words[4], words[5], words[6], words[7]);
-    x_scale[task] = scale;
-    if constexpr (C::kMin) x_sum[task] = scale * static_cast<float>(qsum);
 }
-if constexpr (!kPre) __syncthreads();
+__syncthreads();
 
-float acc[kSets][kRows][NT];
+float acc[kSets][kRows][kNear];
 #pragma unroll
 for (int s = 0; s < kSets; ++s)
 #pragma unroll
     for (int r = 0; r < kRows; ++r)
 #pragma unroll
-        for (int n = 0; n < NT; ++n) acc[s][r][n] = 0.0F;
-
-// kPre: block kb of a token's row sits at r8_x_slot(kb, x_ld / 32, lanes, x_group), here with
-// shifts (lanes and x_group are powers of two).
-const int x_blocks = a.x_ld / 32;
-const int lg_lanes = __ffs(lanes) - 1;
-const int lg_group = __ffs(a.x_group) - 1;
-const int x_groups = x_blocks >> lg_group;
-const auto x_slot  = [&](int kb) {
-    const int g     = kb >> lg_group;
-    const int j     = kb - (g << lg_group);
-    const int i     = g >> lg_lanes;
-    const int sl    = g - (i << lg_lanes);
-    const int width = ((i + 1) << lg_lanes) <= x_groups ? lanes : x_groups - (i << lg_lanes);
-    return ((i << lg_group) << lg_lanes) + j * width + sl;
-};
-
-// Block kb of every slot against block sp of load q of each row (kb = group*kGroup + q +
-// kStride*sp): a group's blocks in ascending order, as generic R8 sums them.
-const auto compute_block = [&](const auto& raws, int q, int sp, int kb, int slot) {
-    uint4 xl[NT], xh[NT];
-    float xs[NT], xm[NT];
+        for (int n = 0; n < kNear; ++n) acc[s][r][n] = 0.0F;
+// Indexed by the slot, so ptxas keeps them in local memory.
+[[maybe_unused]] float far_acc[kFar > 0 ? kFar : 1][kSets][kRows];
+if constexpr (kFar > 0) {
+#pragma unroll 1
+    for (int n = kNear; n < count; ++n)
 #pragma unroll
-    for (int n = 0; n < NT; ++n) {
-        // CTA-uniform: a slot past the job's count is never read below (most jobs hold one
-        // token at decode widths), so its activation is not loaded either. With one slot the
-        // count is one (a job holds at least one token): no test at all (RTX 5090 decode C1,
-        // with the test against without: Qwen3.6-35B Q4_K_M 378.9 / 379.3 tok/s, Gemma 4 26B
-        // 350.6 / 351.7; one timer step, C2..C8 the same).
-        if (NT > 1 && n >= count) break;
-        if constexpr (kPre) {
-            const std::int64_t at = static_cast<std::int64_t>(src_token[n]) * x_blocks + slot;
-            const auto* c         = reinterpret_cast<const uint4*>(a.x_codes + at * 32);
-            xl[n]                 = c[0];
-            xh[n]                 = c[1];
-            xs[n]                 = a.x_scales[at];
-            xm[n]                 = C::kMin ? a.x_sums[at] : 0.0F;
-        } else {
-            xl[n] = x_lo[n * blocks + kb];
-            xh[n] = x_hi[n * blocks + kb];
-            xs[n] = x_scale[n * blocks + kb];
-            xm[n] = C::kMin ? x_sum[n * blocks + kb] : 0.0F;
+        for (int s = 0; s < kSets; ++s)
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) far_acc[n - kNear][s][r] = 0.0F;
+}
+
+using Ready = decltype(moe_r8_ready<C>(a.w, ring[0][0][0]));
+// One row's block: its int8 codes, its scale and its min or second half's scale.
+struct Block {
+    uint4 lo, hi;
+    float s0, s1;
+};
+const auto decode_block = [&](const Ready& raw, int sp) {
+    Block b;
+    if constexpr (kGridWords > 0) {
+        C::decode(raw, b.lo, b.hi, b.s0, b.s1, generic::SharedGrid{grid_words});
+    } else if constexpr (kSpan == 1) {
+        C::decode(raw, b.lo, b.hi, b.s0, b.s1);
+    } else {
+        C::decode(raw, sp, b.lo, b.hi, b.s0, b.s1);
+    }
+    return b;
+};
+// One slot's block of the staged activation, and where its two halves' integer sums start.
+struct Column {
+    uint4 lo, hi;
+    float scale, sum;
+    int start_lo, start_hi;
+};
+const auto biased = [&](Column x) {
+    constexpr int kBias = moe_r8_bias<C>();
+    if constexpr (kBias != 0) {
+        const uint4 ones = make_uint4(0x01010101U, 0x01010101U, 0x01010101U, 0x01010101U);
+        x.start_lo       = -kBias * generic::dp4a_words(ones, x.lo, 0);
+        x.start_hi       = -kBias * generic::dp4a_words(ones, x.hi, 0);
+    }
+    return x;
+};
+const auto near_column = [&](int at) {
+    return biased({x_lo[at], x_hi[at], x_scale[at], C::kMin ? x_sum[at] : 0.0F, 0, 0});
+};
+const auto far_column = [&](int n, int slot) {
+    const std::int64_t at =
+        static_cast<std::int64_t>(a.packed_token[col0 + n]) * x_blocks + slot;
+    const auto* codes = reinterpret_cast<const uint4*>(a.x_codes + at * 32);
+    return biased({codes[0], codes[1], a.x_scales[at], C::kMin ? a.x_sums[at] : 0.0F, 0, 0});
+};
+const auto add = [&](float& sum, const Block& b, const Column& x) {
+    if constexpr (kHalves) {
+        const int d0  = generic::dp4a_words(b.lo, x.lo, int_accumulator_zero() + x.start_lo);
+        const int d1  = generic::dp4a_words(b.hi, x.hi, int_accumulator_zero() + x.start_hi);
+        const float w = fmaf(int_accumulator_to_float(d1), b.s1, int_accumulator_to_float(d0) * b.s0);
+        sum           = fmaf(w, x.scale, sum);
+    } else {
+        const int start = int_accumulator_zero() + x.start_lo + x.start_hi;
+        const int d     = generic::dp4a_words(b.hi, x.hi, generic::dp4a_words(b.lo, x.lo, start));
+        sum = fmaf(int_accumulator_to_float(d) * b.s0, x.scale, sum);
+        if constexpr (C::kMin) sum = fmaf(b.s1, x.sum, sum);
+    }
+};
+// Block kb of every slot, at `slot` of its row of the staged activation, against block sp of load
+// q of each row (kb = group*kGroup + q + kStride*sp): a group's blocks in ascending order, as
+// generic R8 sums them. One slot's codes are held beside one row's; several slots take turns
+// beside every row's (four slots' codes at once were 40 registers a thread).
+const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q, int sp,
+                               int slot) {
+    if constexpr (NT == 1) {
+        // A job holds at least one token: no test of the count (RTX 5090 decode C1, with the test
+        // against without: Qwen3.6-35B Q4_K_M 378.9 / 379.3 tok/s, Gemma 4 26B 350.6 / 351.7).
+        const Column x = near_column(slot);
+#pragma unroll
+        for (int s = 0; s < kSets; ++s)
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) {
+                if (local0 + r < a.rows) add(acc[s][r][0], decode_block(raws[s][r][q], sp), x);
+            }
+    } else {
+        // The first slot's codes are read beside the rows' decode, not after it: a codebook's grid
+        // look-ups and the codes are then one round trip to the shared memory, not two.
+        Column x = near_column(slot);
+        Block rows[kSets][kRows];
+#pragma unroll
+        for (int s = 0; s < kSets; ++s)
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) rows[s][r] = decode_block(raws[s][r][q], sp);
+#pragma unroll
+        for (int n = 0; n < kNear; ++n) {
+            // CTA-uniform: a slot past the job's count adds nothing, and its activation is not
+            // read (most jobs hold one token at decode widths).
+            if (n >= count) break;
+            if (n > 0) x = near_column(n * x_blocks + slot);
+#pragma unroll
+            for (int s = 0; s < kSets; ++s)
+#pragma unroll
+                for (int r = 0; r < kRows; ++r) {
+                    if (local0 + r < a.rows) add(acc[s][r][n], rows[s][r], x);
+                }
+        }
+        if constexpr (kFar > 0) {
+#pragma unroll 1
+            for (int n = kNear; n < count; ++n) {
+                x = far_column(n, slot);
+#pragma unroll
+                for (int s = 0; s < kSets; ++s)
+#pragma unroll
+                    for (int r = 0; r < kRows; ++r) {
+                        if (local0 + r < a.rows) add(far_acc[n - kNear][s][r], rows[s][r], x);
+                    }
+            }
         }
     }
+};
+// The blocks of a lane's group. kPre: they sit where the router's r8_x_slot put them, in the wave
+// of `lanes` groups they are loaded with, each block of a group `step` past the one before.
+const auto compute = [&](int group) {
+    int slot = group * kGroup, step = 1;
+    if constexpr (kPre) {
+        const int wave = group & ~(lanes - 1);
+        step           = min(lanes, x_blocks / kGroup - wave);
+        slot           = wave * kGroup + sl;
+    }
+    Ready raws[kSets][kRows][kStride];
 #pragma unroll
     for (int s = 0; s < kSets; ++s)
 #pragma unroll
-        for (int r = 0; r < kRows; ++r) {
-            if (local0 + r >= a.rows) continue;
-            uint4 lo, hi;
-            float s0 = 0.0F, s1 = 0.0F;
-            if constexpr (kSpan == 1) {
-                C::decode(raws[s][r][q], lo, hi, s0, s1);
-            } else {
-                C::decode(raws[s][r][q], sp, lo, hi, s0, s1);
-            }
+        for (int r = 0; r < kRows; ++r)
 #pragma unroll
-            for (int n = 0; n < NT; ++n) {
-                if (NT > 1 && n >= count) break; // CTA-uniform: an empty slot adds nothing
-                if constexpr (kHalves) {
-                    const int d0 = generic::dp4a_words(lo, xl[n], int_accumulator_zero());
-                    const int d1 = generic::dp4a_words(hi, xh[n], int_accumulator_zero());
-                    const float w =
-                        fmaf(int_accumulator_to_float(d1), s1, int_accumulator_to_float(d0) * s0);
-                    acc[s][r][n] = fmaf(w, xs[n], acc[s][r][n]);
-                } else {
-                    const int d = generic::dp4a_words(
-                        hi, xh[n], generic::dp4a_words(lo, xl[n], int_accumulator_zero()));
-                    acc[s][r][n] = fmaf(int_accumulator_to_float(d) * s0, xs[n], acc[s][r][n]);
-                    if constexpr (C::kMin) acc[s][r][n] = fmaf(s1, xm[n], acc[s][r][n]);
-                }
-            }
-        }
-};
-// x_group the kernel's own group (every codec but those whose host group differs): a group's
-// blocks sit at one base, width apart.
-const bool same_group = a.x_group == kGroup;
-int group_slot = 0, group_width = 1;
-const auto compute = [&](int group) {
-    if (kPre && same_group) {
-        const int i = group >> lg_lanes;
-        group_width = ((i + 1) << lg_lanes) <= x_groups ? lanes : x_groups - (i << lg_lanes);
-        group_slot  = ((i << lg_group) << lg_lanes) + (group - (i << lg_lanes));
-    }
+            for (int q = 0; q < kStride; ++q) raws[s][r][q] = moe_r8_ready<C>(a.w, ring[s][r][q]);
 #pragma unroll
     for (int j = 0; j < kGroup; ++j) {
-        const int kb = group * kGroup + j;
-        compute_block(ring, j % kStride, j / kStride, kb,
-                      !kPre        ? kb
-                      : same_group ? group_slot + j * group_width
-                                   : x_slot(kb));
+        compute_block(raws, j % kStride, j / kStride, slot + j * step);
     }
 };
 
-// The first group's loads were issued before the activation quantize above.
-if (sl < groups) compute(sl);
+// The first group's loads were issued before the activation was staged, a later one's go out behind
+// the group before it. The body stands in the kernel once: with the first group's apart, Q3_K at
+// eight slots was 64 KB of code, and an RTX 2080 Ti's warps waited for instructions three times as
+// long as at four slots, the stage 20 to 25 % longer.
 #pragma unroll 1
-for (int g = sl + lanes; g < groups; g += lanes) {
-    fetch(g);
+for (int g = sl; g < groups;) {
     compute(g);
+    g += lanes;
+    if (g >= groups) break;
+    fetch(g);
 }
 
-// Butterfly within each row group: every lane ends with its group's sum (each step adds a pair
-// in either order); the job's empty slots take none.
-#pragma unroll
-for (int s = 0; s < kSets; ++s)
-#pragma unroll
-    for (int r = 0; r < kRows; ++r)
-#pragma unroll
-        for (int n = 0; n < NT; ++n) {
-            if (NT > 1 && n >= count) break; // CTA-uniform
-            for (int m = lanes >> 1; m > 0; m >>= 1)
-                acc[s][r][n] += __shfl_xor_sync(0xffffffffU, acc[s][r][n], m);
-        }
+// The dependents (GemmArgs::pdl) start behind the K loop: started at the head, their CTAs sat
+// resident, waiting, where this grid's later ones could have run.
+if (threadIdx.x == 0) pdl::trigger_dependents();
 
-// The epilogue of moe_gemm_kernel (the R8 codecs carry every scale: no row scale).
+// Slot n's outputs from its lanes' sums: a butterfly within each row group, which leaves every lane
+// its group's sum (each step adds a pair in either order), then the epilogue of moe_gemm_kernel (the
+// R8 codecs carry every scale: no row scale).
+const auto finish = [&](int n, float (&sum)[kSets][kRows]) {
 #pragma unroll
-for (int r = 0; r < kRows; ++r) {
-    const int l = local0 + r;
-    if (l >= a.rows) continue;
+    for (int s = 0; s < kSets; ++s)
 #pragma unroll
-    for (int n = 0; n < NT; ++n) {
-        if (n >= count || sl != ((r * NT + n) & (lanes - 1))) continue;
+        for (int r = 0; r < kRows; ++r)
+            for (int m = lanes >> 1; m > 0; m >>= 1)
+                sum[s][r] += __shfl_xor_sync(0xffffffffU, sum[s][r], m);
+#pragma unroll
+    for (int r = 0; r < kRows; ++r) {
+        const int l = local0 + r;
+        if (l >= a.rows || sl != ((r * NT + n) & (lanes - 1))) continue;
         const int row0 = weight_row(l, 0);
-        float value    = acc[0][r][n] + moe_bias(a, row0);
+        float value    = sum[0][r] + moe_bias(a, row0);
         if constexpr (St == Stage::GateUp) {
             const int row1 = weight_row(l, 1);
-            value          = moe_activation(a, value, acc[kSets - 1][r][n] + moe_bias(a, row1));
+            value          = moe_activation(a, value, sum[kSets - 1][r] + moe_bias(a, row1));
         } else if constexpr (St == Stage::Up) {
             value = moe_up_activation(a, value);
         }
         static_cast<__nv_bfloat16*>(a.out_bf16)[static_cast<std::int64_t>(col0 + n) * a.ldo + l] =
             __float2bfloat16_rn(value);
     }
+};
+#pragma unroll
+for (int n = 0; n < kNear; ++n) {
+    if (NT > 1 && n >= count) break; // CTA-uniform
+    float sum[kSets][kRows];
+#pragma unroll
+    for (int s = 0; s < kSets; ++s)
+#pragma unroll
+        for (int r = 0; r < kRows; ++r) sum[s][r] = acc[s][r][n];
+    finish(n, sum);
+}
+if constexpr (kFar > 0) {
+#pragma unroll 1
+    for (int n = kNear; n < count; ++n) finish(n, far_acc[n - kNear]);
 }
 if constexpr (St == Stage::Down) {
     if (a.combine_tickets != nullptr) {

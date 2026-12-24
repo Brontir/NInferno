@@ -2650,6 +2650,8 @@ lookup keyed by the minor, not only the generation (`reference_of`, `kv_decides`
 
 ## 84. The MoE R8 token limits are declared rules with their cards; Ampere measured, keeps four (#616 step 5, 13.11, measured)
 
+(Superseded by DECISIONS 136: the limits by generation are gone: R8 decodes an expert at every decode width by one rule of the shape.)
+
 **Decision.** The widest R8 call of a MoE expert bank (`r8_token_limit`) is read from records in
 `src/ops/moe/moe_regime_rules.h` instead of a compute-capability literal and two predicates whose
 evidence lived in comments. Each record names what it decides, its predicate (a generation of
@@ -3115,6 +3117,8 @@ the same way: project-owned formats keep no fallback.
 
 ## 94. The MoE expert-call law ships as an estimating tool, not as the expert-plan authority (#619 step 11, 17-18.11, sealed grids on four boards)
 
+(Superseded by DECISIONS 136: the law, its tool and `routes/moe_pick` are gone; the measured calls stay as the price's exam.)
+
 **Question.** Can a grouped MoE layer's expert plan be ranked from facts alone? The plan is a
 gate/up schedule and a down schedule, the 12 x 12 plans of `ninferno_moe_bench --plans sweep`. The
 facts are the kernels' counted SASS (the kernel-facts `moer8` and `moegemm` sections), the
@@ -3316,6 +3320,8 @@ tensor-core boards (RTX 2060 / 2070 / 2080, TITAN RTX, T4). The V100 boards, the
 
 ## 98. GA10x's Q3_K banks take R8 to eight tokens; a measured cell can widen its generation (#860, 20.11, measured)
 
+(Superseded by DECISIONS 136: no token limit by generation or cell is left.)
+
 **Decision.** A `Regime::Cell` of `moe_regime_rules.h` may be Applied: two cards of its generation measured it, and it widens that generation's R8 limit for the banks it names (at most to a bank rule's own limit; a narrowing bank rule still wins). `ga10x_q3k_r8_wide` is the first: Q3_K banks on GA10x take R8 to eight tokens instead of the generation's four. `ga10x_q5k_r8_wide` is recorded beside it.
 
 **Evidence.** `moe_bench` at Qwen3.6-35B's shape (H 2048, F 512, E 256, k 8), the best plan with R8 gate/up and register-MMA down against the register MMA on both stages, T 5..8:
@@ -3388,6 +3394,8 @@ The IQ4_XS row is mmq ahead by 28.4 / 28.9 / 28.3 %.
 **Not taken.** A counted edge: the decode instructions per value of the grid codebooks against IQ4_XS's table lookup (kernel_facts sm_75) would derive the split without a format list. It is the follow-up; this decision is the measured set it must reproduce.
 
 ## 101. GA10x takes R8 to eight tokens for Q5_K and published IQ2_XXS gate/up banks (#1166, 23.11, measured on two cards)
+
+(Superseded by DECISIONS 136: no token limit by generation or cell is left.)
 
 **The question.** On GA10x the MoE stage-1 R8 band stops at four tokens (the generation's rule), so a decode call of five to eight streams switches its gate/up stage to the register MMA. A lab switch (`lab/1166-r8-wide`, `NINFERNO_LAB_R8_TOKENS`) raised every R8 limit to eight. Which banks gain end to end?
 
@@ -5137,6 +5145,154 @@ A negative loss is a table faster than the rounds' own: the rule spreads its cho
 The selector takes a millisecond a question, and a start asks for up to 64 widths of every linear, so each question is asked once. A plan of Gemma 4 12B on the RTX 2080 Ti takes 4.9 s, as before.
 
 **What would reverse it.** A board whose rounds put the former price's depth first by 3 % or more, or a Turing board where the matrix kernel's loads and multiplications overlap.
+
+## 136. A routed expert decodes on R8 at every decode width, on one schedule and from no table; its down stage gives a warp at most six steps of the K loop (24.12, a layer's times on eight boards, a model on two)
+
+**Question.** A mixture of experts reads the weights of the experts its tokens chose and little else, so a decode or verify call is as fast as the kernel that turns those weights into sums. R8 (int8 activations, dot products) was ahead of the register MMA there by 10 to 50 % and yet ran only up to four tokens on Ampere, Turing and Volta and up to eight on Ada and Blackwell, on one of four schedules chosen by a table of boards (`a8_default_route`), beside bands measured on three boards and plans predicted for others (`routes/moe_pick`). A round of four drafts is five tokens a stream.
+
+**Why the limits were there.** Costs of the kernel, none of them R8's.
+
+- *Eight slots a job.* A job is an expert and the tokens that chose it, and at five tokens or more a CTA held eight tokens' activation and sums: 176 registers a thread for a Q4_K gate/up on Ampere against 118 at four, two CTAs an SM instead of four. But at 5 to 8 tokens most experts hold one or two (E 128, k 8: 1.2 on average at eight tokens). Now the first four slots are held as before (`kR8NearSlots`) and the others are read from the router's quantized rows where they are summed, their sums in local memory: the kernel of eight slots has the registers of the kernel of four.
+- *The activation, quantized by every CTA.* The router's CTAs quantize x once a call, into rows the gate/up CTAs copy.
+- *The loop's body twice.* The first group's weights are loaded before the activation is staged, and the code of that group stood in the kernel beside the loop's own. Q3_K at eight slots was 64 KB of code, and on an RTX 2080 Ti its warps waited for instructions three times as long as at four slots, the stage 20 to 25 % longer. The loop now begins with the first group and loads each later one behind the group before it: the stage at eight tokens is 24 % shorter for it.
+- *Decoding while the activation waited.* A shift or a division in a codec's load made every thread wait for its weights before it staged the activation (Q3_K, IQ3_S, NVFP4); it is done now when the block is summed. An E2M1 nibble (MXFP4, NVFP4) becomes its int8 code by byte permutes, five instructions a word in place of twelve.
+- *A CTA fewer an SM.* On Turing ptxas gave Q6_K at eight slots 133 registers, three CTAs an SM, 7 to 20 % of the stage. Below sm_80 the R8 kernels are compiled for at least four CTAs. From sm_80 on they stay within 128 registers by themselves, and on sm_120a such a bound costs registers: ptxas uses what it allows (IQ2_S at eight slots 80 without it, 93 with).
+- *Dependents* (`GemmArgs::pdl`) start behind the K loop. Started at the head, their CTAs sat resident and idle where the grid's later ones could have run.
+
+**What runs now.**
+
+- *Gate/up.* R8 wherever the bank admits it: at every call of up to eight tokens (the widths whose tokens the SIMT router routes, so a verify token's bytes are a decode call's), and past them while an expert has few slots on average, `T x top_k <= N x E` with N 2.5, 1.25 for Q4_0 and 4 for Q4_K, Q5_K and Q5_1. No board is named. Volta, whose register MMA is emulated, takes R8 at every width its tensor cores do not (they start at 17 tokens) and on the down stage.
+- *One schedule*, four warps of a row each. No format ran 3 % faster on one of the other three on two boards (seven formats, T = 1 to 8, RTX 3090, 4060 Ti, 4070 Ti SUPER, 5070 Ti, 5090). A quarter of the kernels to compile.
+- *The down stage* stays on the register MMA: R8 is behind it there on Q6_K by 3 to 48 % and on IQ3_XXS by 0 to 26 %, level on Q4_0, Q4_K and Q8, ahead on Q5_0 by 2 to 10 %. Its four warps split a row by the steps of the K loop, not by K: the fewest warps on a row that leave each at most six steps (`kDownWarpSteps`), so 4 x 1, 2 x 2, 1 x 4 or 1 x 8. A step is 128 values for the ggml formats and MXFP4, 64 for FP8, NVFP4 and the native Q4 to Q6, 32 for Q8 and BF16. Below sm_80, where there is no BF16 MMA, a step of the formats whose weights become floats by an exponent, a zero point or a table counts twice. Volta splits by K as before.
+
+**Slots.** A register-MMA tile multiplies eight columns for one decode of the weights; R8 decodes them cheaper and pays each slot's dot products. So R8's lead shrinks slot by slot, and it ends the sooner the less the register MMA's decode costs: first at Q4_0, a nibble under one scale, last at the formats of a min beside a second plane of codes or of scales. A call at 10 to 62 tokens, E 32 to 256, on an RTX 2080 Ti, 3060, 4060 Ti and 5070 Ti (`tools/fits/moe/expert_slots.py`):
+
+| Formats | N | the rule loses to the better of two, mean | R8 to eight tokens only | R8 to 62 | R8 behind the register MMA, at most |
+|---|---:|---:|---:|---:|---:|
+| 17 formats, 770 cells | 2.5 | 1.9 % | 10.0 % | 3.2 % | 5.0 % |
+| Q4_0, 76 | 1.25 | 0.2 % | 0.6 % | 11.7 % | 0.0 % |
+| Q4_K, Q5_K, Q5_1, 264 | 4 | 0.7 % | 12.4 % | 1.3 % | 3.0 % |
+
+The least mean loss is at 3.5 slots or 4 for most formats, and on each board the other three choose the same. The limits stay below it: at 2.5 no call is more than 5 % behind the kernel it had, at 3.5 some are 11 %.
+
+**Six steps.** What a call loses against the best of the four splits, in %, by the steps of a row: 41 formats and K (512 to 2880), calls of 1 to 32 tokens, on an RTX 2080 Ti, 3060, 3090, 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090 (`tools/fits/moe/down_steps.py` prints the tables from the committed rows). The mean of the calls to eight tokens, then of the wider ones:
+
+| Steps of a row | 4 x 1 | 2 x 2 | 1 x 4 | 1 x 8 |
+|---|---:|---:|---:|---:|
+| 4 | 0.3, 0.0 | 2.2, 3.1 | 4.1, 8.6 | 23.0, 34.4 |
+| 5 to 6 | 1.4, 0.8 | 0.3, 0.8 | 4.0, 6.8 | 10.0, 15.4 |
+| 7 to 8 | 1.6, 1.3 | 0.8, 0.7 | 1.9, 2.6 | 5.9, 8.5 |
+| 9 to 12 | 6.8, 6.9 | 0.7, 0.4 | 1.3, 1.6 | 4.8, 5.5 |
+| 13 to 16 | 11.5, 11.7 | 1.2, 1.0 | 0.7, 1.0 | 3.0, 3.7 |
+| 17 to 24 | 30.7, 32.0 | 6.7, 6.4 | 0.4, 0.6 | 0.9, 1.6 |
+| 25 to 32 | 42.5, 46.1 | 10.2, 10.8 | 0.7, 0.7 | 0.5, 0.5 |
+| 48 | 12.1, 6.8 | 7.2, 5.4 | 7.6, 7.1 | 0.0, 0.0 |
+
+| Limit | to 8 tokens, mean (worst) | wider |
+|---|---:|---:|
+| by K (before) | 3.3 % (23.4) | 4.9 % (24.7) |
+| four or five steps | 0.7 % (11.4) | 0.8 % (10.4) |
+| six or seven | 0.7 % (6.7) | 0.6 % (6.3) |
+| eight to ten | 1.0 % (17.9) | 0.8 % (15.1) |
+| twelve | 2.1 % (23.2) | 1.9 % (21.3) |
+
+- Each board, judged by the limit the other seven choose, loses 0.2 to 1.3 %. All eight choose six.
+- The loss is the same at every width (0.8 % on average at one token, 0.6 at two and more). Few CTAs an SM do not ask for another split: one step finer won 0.8 % at most in any band of CTAs an SM, and lost in most.
+- *Timed to 0.2 us.* A CUDA event sees the end of a call in steps of 1 us on RTX 20 and 30 and of 2 us on RTX 40 and 50, counted from the event before the call, so the median of any number of samples is up to a step too long: 4 % of a call of 50 us. `moe_bench --waits 1` puts a wait of 0 to 15 sixteenths of 2 us in front of each sample and takes the mean. The first limit, eight steps, was fitted to medians. By it a call of five tokens of an NVFP4 layer of Qwen 35B was 5.8 % longer than before on an RTX 5090, by six steps it is as long as before.
+- *Where the splits differ.* A format that decodes slowly (ggml's) gains the most from fewer warps a row, a native one less. On an RTX 4060 Ti, where the memory is the bound, the rule and the split by K are 1.6 % apart.
+- *Where the rule loses.* At K 512 and up to eight tokens 1 x 4 is 1 to 2 % ahead of 4 x 1 on an RTX 4090 and, for Q6_K, on an RTX 5070 Ti and 5090. For the other ggml formats the same split is 5 to 16 % behind on an RTX 3060 and 3090, and past eight tokens it is 2 to 5 % behind for Q6_K too. A limit of bytes beside the steps gains 0.1 % on average.
+- *An RTX 2080 Ti* has no BF16 MMA, and the float formats' decode takes two to six times the instructions of a step (`kernel_facts`, sm_75 against sm_86: FP8 1,631 and 280 per 128 values). Their steps count twice there: 1.2 % lost on average, 2.6 % counted once.
+- *On a Quadro GV100* every step is FP32 FMAs, and 1 x 8 led by 8 % at FP8 and K 1024: Volta keeps the split by K.
+- A limit by bytes alone, 640 of a row a warp, fitted the formats whose step is 128 values and lost 10 to 27 % at Q8 and K 704, the down stage of Gemma 4 26B UD-Q4_K_XL.
+- A register-MMA gate/up (past the slots' limit, and under `--activations exact`) keeps its split by K. By at most eight steps it lost 10 % on average to the best split on an RTX 2080 Ti, by K 2.
+
+**IQ2_S, two causes found by the counters.**
+
+- *Turing: +9 to +35 % behind the register MMA.* Below sm_80 a CTA copies the codebook's 8 KiB grid to its shared memory. The copy tested the grid's end at every load, ptxas put each store behind its own load, and the copy was sixteen round trips one after another, 24 % of the stage's samples. Without the test they are in flight together: IQ2_S is 17 to 46 % ahead at T = 1 to 8 (RTX 2080 Ti).
+- *RTX 5090: 14 to 35 % behind another schedule of the same kernel.* The grid is read through L1 there, its lines are evicted, and 170 SMs fetch them again from the few L2 slices that hold 8 KiB: one slice took 82 % of its peak of tag requests at an average of 24 % (27.5 at most on the other schedule). The three IQ2 grids hold only the levels 8, 25 and 43, so an entry is now a word of eight nibbles, the sign goes into the nibble, and two byte permutes give the eight signed codes: half the bytes, one load an entry. The gate/up of IQ2_S (E 256, H 2048, F 512) at T = 4 and 8: 31.2 and 56.0 us before, 20.5 and 32.8 after.
+
+**Measured, a layer.** The whole call of `moe_bench` (`--a8 1 --graph 1 --waits 1`, L2 flushed), master against this, %; each column is one board, the median of four processes, each the mean of 32 calls (the Quadro GV100: medians of 20 calls):
+
+| Layer | tokens | RTX 2080 Ti | RTX 3060 | RTX 3090 | RTX 4060 Ti | RTX 4090 | RTX 5070 Ti | RTX 5090 | Quadro GV100 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen 35B, Q4_K_M | 1 | -0.9 | +1.3 | -2.1 | -0.1 | -0.9 | -2.8 | -1.1 | -3.5 |
+|  | 4 | +0.0 | -4.7 | -1.2 | +0.0 | +1.7 | +1.8 | +0.9 | -16.5 |
+|  | 5 | -19.4 | -17.5 | -17.4 | +0.2 | +1.0 | +1.2 | +0.5 | -75.0 |
+|  | 8 | -20.8 | -18.6 | -17.9 | -0.4 | +0.7 | -0.1 | +0.3 | -75.2 |
+|  | 16 | -19.0 | -20.6 | -18.9 | -2.2 | -3.7 | -13.5 | -12.3 | -75.4 |
+|  | 32 | -19.5 | -21.1 | -19.9 | -2.9 | -4.3 | -15.1 | -14.5 | -0.1 |
+| Qwen 35B, UD-IQ3_XXS | 1 | -27.9 | -15.0 | -9.0 | -3.0 | -9.7 | -7.4 | -8.3 | -20.9 |
+|  | 4 | -33.7 | -23.8 | -18.9 | -5.9 | -6.7 | -6.4 | -7.1 | -24.5 |
+|  | 5 | -27.6 | -34.5 | -31.0 | -15.1 | -11.4 | -20.4 | -19.0 | -79.9 |
+|  | 8 | -28.3 | -34.5 | -31.1 | -18.8 | -12.6 | -23.3 | -22.5 | -79.0 |
+|  | 16 | -27.4 | -34.3 | -31.9 | -22.6 | -22.4 | -34.0 | -30.4 | -78.9 |
+|  | 32 | -23.8 | -33.2 | -29.7 | -22.5 | -21.7 | -34.0 | -30.7 | -78.1 |
+| Qwen 35B, NVFP4 | 1 | -4.3 | -8.3 | -2.4 | -0.3 | -0.6 | -0.2 | -0.6 | - |
+|  | 4 | -5.0 | -20.1 | -12.6 | +0.3 | +0.2 | -0.1 | +0.3 | - |
+|  | 5 | -46.9 | -15.9 | -10.5 | -0.7 | -3.8 | -0.5 | -0.5 | - |
+|  | 8 | -46.9 | -15.0 | -10.1 | -0.5 | -2.7 | -0.4 | -0.1 | - |
+|  | 16 | -47.1 | -14.7 | -9.5 | -0.5 | -2.1 | -2.0 | -3.1 | - |
+|  | 32 | -46.3 | -13.5 | -8.5 | -0.3 | -1.3 | -3.1 | -5.5 | - |
+| Gemma 4 26B, UD-Q4_K_XL | 1 | -1.4 | -3.0 | -2.0 | -0.4 | -0.4 | -0.3 | -0.0 | -8.2 |
+|  | 4 | -1.6 | -2.9 | -1.7 | -0.0 | -0.1 | -0.2 | +0.2 | -4.4 |
+|  | 5 | -16.5 | -21.4 | -17.7 | -0.1 | -0.2 | -0.9 | +0.2 | -80.8 |
+|  | 8 | -15.8 | -21.9 | -16.7 | -1.1 | -0.7 | -1.3 | -0.0 | -80.5 |
+|  | 16 | -13.8 | -21.7 | -17.0 | -1.2 | -2.6 | -9.1 | -7.9 | -80.0 |
+|  | 32 | -13.0 | -20.8 | -15.6 | -0.4 | -1.5 | -8.1 | -5.0 | -4.4 |
+| Gemma 4 26B, NVFP4 | 1 | -1.8 | -7.6 | -4.4 | +0.4 | -2.1 | -0.1 | -1.4 | - |
+|  | 4 | -5.0 | -18.8 | -11.1 | +0.0 | +2.4 | +1.1 | +0.1 | - |
+|  | 5 | -47.4 | -12.8 | -9.1 | -0.2 | -4.0 | +0.7 | +1.2 | - |
+|  | 8 | -47.0 | -12.6 | -8.7 | -0.2 | -1.7 | -0.3 | -0.2 | - |
+|  | 16 | -46.5 | -11.9 | -8.5 | -0.2 | -0.8 | -1.8 | -3.2 | - |
+|  | 32 | -44.2 | -4.8 | -2.1 | +1.5 | +2.2 | -0.6 | -1.2 | - |
+| gpt-oss 20B | 1 | -1.3 | -4.6 | -2.0 | +0.6 | +1.4 | -2.6 | -0.8 | -8.7 |
+|  | 4 | -1.1 | -8.3 | -4.2 | -0.3 | +0.5 | -0.1 | -1.6 | -12.6 |
+|  | 5 | -38.3 | -20.8 | -15.8 | -0.3 | -1.5 | -2.2 | -0.8 | -63.1 |
+|  | 8 | -37.9 | -21.3 | -15.9 | -0.4 | -0.6 | -2.2 | -1.5 | -60.2 |
+|  | 16 | -33.4 | -18.7 | -14.3 | +0.4 | +0.9 | -0.8 | -0.0 | -54.6 |
+|  | 32 | -0.2 | -2.9 | -0.0 | -0.5 | +0.1 | -0.6 | -0.0 | +0.2 |
+| Nemotron 3 Nano, Q5 | 1 | -4.3 | -4.4 | -3.7 | -0.4 | -1.4 | -2.4 | -0.6 | -5.3 |
+|  | 4 | -0.8 | -7.1 | -2.5 | -0.2 | -0.7 | -3.1 | -0.0 | -4.8 |
+|  | 5 | -12.6 | -14.3 | -7.9 | -1.0 | -1.5 | -12.7 | -6.6 | -71.2 |
+|  | 8 | -12.6 | -14.8 | -7.4 | -1.3 | -1.6 | -13.7 | -8.7 | -70.5 |
+|  | 16 | -13.3 | -14.7 | -8.4 | -1.0 | -1.1 | -8.7 | -5.3 | -68.9 |
+|  | 32 | -10.0 | -12.7 | -6.3 | -0.5 | -1.3 | -7.0 | -3.0 | +0.1 |
+
+**Measured, a model.** Gemma 4 26B A4B UD-Q4_K_XL with its MTP drafter, four drafts a round, 192 tokens a request, servers in the order before, after, after, before:
+
+| Board | requests | tok/s before | after | | ms a round before | after | | drafts accepted before | after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 3090 | 1 | 264 | 297 | +12.8 % | 10.92 | 9.66 | -11.5 % | 49.5 % | 49.4 % |
+|  | 2 | 379 | 422 | +11.3 % | 14.57 | 13.21 | -9.3 % | 49.7 % | 50.4 % |
+|  | 4 | 516 | 575 | +11.6 % | 20.13 | 18.12 | -10.0 % | 46.6 % | 47.6 % |
+|  | 8 | 711 | 756 | +6.4 % | 29.05 | 27.54 | -5.2 % | 45.8 % | 46.2 % |
+| RTX 5090 | 1 | 560 | 557 | -0.6 % | 5.10 | 5.09 | -0.2 % | 49.2 % | 48.7 % |
+|  | 2 | 792 | 823 | +4.0 % | 6.96 | 6.60 | -5.3 % | 49.9 % | 48.7 % |
+|  | 4 | 1161 | 1234 | +6.3 % | 9.03 | 8.46 | -6.2 % | 47.3 % | 47.1 % |
+|  | 8 | 1545 | 1639 | +6.1 % | 13.37 | 12.62 | -5.6 % | 45.5 % | 45.6 % |
+
+At one request on the RTX 5090 nothing changes: R8 ran there to eight tokens already.
+
+**Quality.** The int8 activation now covers more widths and the down stage adds in another order, so the bytes moved. Gemma 4 26B UD-Q4_K_XL on an RTX 3090, 57,224 tokens scored in calls of 5, 8 and 20 against the same server under `--activations exact`:
+
+| Tokens a call | KLD before | KLD after | same first token before | after |
+|---|---:|---:|---:|---:|
+| 5 | 0.00753 | 0.00785 | 98.17 % | 98.16 % |
+| 8 | 0.00700 | 0.00704 | 98.23 % | 98.18 % |
+| 20 | 0.00743 | 0.00678 | 98.23 % | 98.26 % |
+
+The server before differs from itself by as much between the widths.
+
+**What went.** The table of board classes and its schedules, `routes/moe_pick` and the expert-call law that wrote it (DECISIONS 94), the decode bands of five route tables, the token limits by generation, and the kernel-facts sections only that law read (`moer8`, `moegemm`). The measured calls of the bands stay as the price's exam (`tests/ops/moe_decode_times.json`). GB206's table had a row of decode bands for gpt-oss 20B, which hid the prefill row measured on GB203: under `--activations exact` that layer now takes it there (a tile of 32 columns, not 64), as GB202 did.
+
+**Tried and left out.**
+
+- R8 on the down stage by format. At one or two tokens it won 1 to 12 % of a call on seven of nine layers, all but Q5_0's by adding a row's experts itself.
+- That sum in the register MMA's down stage too, in place of the combine kernel: RTX 5070 Ti and 5090 0 to -2 % of a call, RTX 4060 Ti -0.4 to +1.5, RTX 3090 +2 to +4 % on MXFP4.
+- Dense decode with the late start of the dependents: Qwen3.5 9B Q4_K_M on an RTX 5090 -0.4 to +0.1 % at 1 to 4 streams, on an RTX 5070 Ti +0.2 to -1.7 % of a round. Set aside.
+- Eight slots in registers and shared memory at every width (the kernel before), and jobs of four slots at every width: an expert of five to eight tokens then takes two jobs and reads its weights twice.
+
+**What would reverse it.** A model's round 1 % slower than before on a measured board, twice, with an expert stage as its cause; or a down split that beats six steps by 1 % on the cells of `down_steps.py`.
 
 ## 138. A prefill chunk is one call of a sliding layer of Gemma 4, over the ring and its own rows (24.12, byte tests on five architectures, prompts on four boards)
 

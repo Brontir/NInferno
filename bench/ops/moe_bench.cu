@@ -7,9 +7,9 @@
 // Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
-//                         [--plans auto|sweep] [--prefill] [--repeat 20] [--passes 3]
+//                         [--plans auto|sweep|gate-up|down] [--prefill] [--repeat 20] [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
-//                         [--frag 0|1]
+//                         [--frag 0|1] [--waits 0|1]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
 // q2_k iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
@@ -26,13 +26,22 @@
 // --stages 1 (implies --graph 1) also times the call's gate/up and down launches alone, each
 // replayed from the captured call on the job list that call leaves, with L2 flushed before each.
 //
+// --waits 1 times a call finer than its events do. An event sees the end of a call in steps of 1 us
+// (RTX 20 and 30) or 2 us (RTX 40 and 50) from the event before the call, so every sample of one
+// call is the same number of steps, up to a step too long. Here a wait stands before the call, of
+// 0 to 15 sixteenths of 2 us in turn, and a row's microseconds are the mean of its samples
+// (--repeat rounded up to sixteens) less the mean of the waits alone; the mean's standard error
+// stands in place of the minimum.
+//
 // Every row ends with a digest of the plan's output (one eager call): two builds whose digests
 // match computed bit-identical outputs.
 //
 // --plans auto times the route the Op selects (under the prefill profile with --prefill); sweep
 // times every (gate/up schedule, down schedule) pair the compiled list allows, the router on its
-// selected schedule. Output: one CSV row per (T, plan): median and minimum microseconds, and the
-// weight bytes the call streams (selected experts' distinct rows) as a read-bandwidth figure.
+// selected schedule; gate-up and down every schedule of that stage, the other on its selected one
+// (tools/fits/moe reads those rows). Output: one CSV row per (T, plan): median and minimum
+// microseconds, and the weight bytes the call streams (selected experts' distinct rows) as a
+// read-bandwidth figure.
 
 #include "core/device.h"
 #include "core/ggml_frag.h"
@@ -54,10 +63,12 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -212,7 +223,8 @@ StageGraph stage_graph(cudaGraphNode_t node) {
 }
 
 // The gate/up and down launches of a captured call: its kernel nodes are the stream's launches
-// in order, and every call ends with gate/up, down, combine. The grid width checks the pick.
+// in order, and every call ends with gate/up, down and, unless an R8 down stage carries it
+// (GemmArgs::combine_tickets), combine. The grid widths check the pick.
 std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, unsigned down_x) {
     std::size_t n = 0;
     CUDA_CHECK(cudaGraphGetNodes(g, nullptr, &n));
@@ -224,16 +236,16 @@ std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, 
         CUDA_CHECK(cudaGraphNodeGetType(node, &type));
         if (type == cudaGraphNodeTypeKernel) kernels.push_back(node);
     }
-    if (kernels.size() < 4) throw std::runtime_error("stages: too few kernel nodes");
-    const std::array<cudaGraphNode_t, 2> picked{kernels[kernels.size() - 3],
-                                                kernels[kernels.size() - 2]};
-    cudaKernelNodeParams gu{}, dn{};
-    CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[0], &gu));
-    CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[1], &dn));
-    if (gu.gridDim.x != gate_up_x || dn.gridDim.x != down_x) {
-        throw std::runtime_error("stages: the captured nodes are not gate/up and down");
+    for (const std::size_t after : {std::size_t{1}, std::size_t{0}}) {
+        if (kernels.size() < after + 3) continue;
+        const std::size_t down = kernels.size() - 1 - after;
+        const std::array<cudaGraphNode_t, 2> picked{kernels[down - 1], kernels[down]};
+        cudaKernelNodeParams gu{}, dn{};
+        CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[0], &gu));
+        CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[1], &dn));
+        if (gu.gridDim.x == gate_up_x && dn.gridDim.x == down_x) return picked;
     }
-    return picked;
+    throw std::runtime_error("stages: the captured nodes hold no gate/up and down launch");
 }
 
 // FNV-1a over the bytes: equal digests of two builds' outputs mark them bit-identical.
@@ -244,6 +256,14 @@ std::uint64_t digest(const std::vector<std::uint8_t>& bytes) {
 }
 
 } // namespace
+
+// --waits 1: the wait before a timed launch.
+__global__ void wait_clocks(unsigned clocks) {
+    const long long start = clock64();
+    while (clock64() - start < clocks) {}
+}
+
+constexpr int kWaits = 16; // over 2.048 us
 
 int main(int argc, char** argv) {
     try {
@@ -260,6 +280,10 @@ int main(int argc, char** argv) {
             if (k.rfind("--", 0) != 0 || i + 1 >= argc) throw std::invalid_argument("bad argument " + k);
             a[k.substr(2)] = argv[++i];
         }
+        if (const std::string& p = a["plans"];
+            p != "auto" && p != "sweep" && p != "gate-up" && p != "down") {
+            throw std::invalid_argument("bad --plans " + p);
+        }
         const QType q   = parse_format(a["format"]);
         const std::string down_format = a.count("down-format") ? a["down-format"] : a["format"];
         const QType qd  = parse_format(down_format);
@@ -269,7 +293,9 @@ int main(int argc, char** argv) {
         const int K     = std::stoi(a["topk"]);
         const int H     = std::stoi(a["hidden"]);
         const int F     = std::stoi(a["inter"]);
-        const int reps  = std::stoi(a["repeat"]);
+        const bool waits              = a.count("waits") && a["waits"] == "1";
+        const int asked               = std::stoi(a["repeat"]);
+        const int reps                = waits ? (asked + kWaits - 1) / kWaits * kWaits : asked;
         const int passes = std::stoi(a["passes"]);
         const auto tokens = parse_list(a["tokens"]);
         const int t_max = *std::max_element(tokens.begin(), tokens.end());
@@ -309,6 +335,35 @@ int main(int argc, char** argv) {
         cudaEvent_t e0, e1;
         CUDA_CHECK(cudaEventCreate(&e0));
         CUDA_CHECK(cudaEventCreate(&e1));
+        // The microseconds from before a wait (--waits) of sixteenths of 2.048 us to the end of
+        // what `launch` puts behind it.
+        int clock_khz = 0;
+        CUDA_CHECK(cudaDeviceGetAttribute(&clock_khz, cudaDevAttrClockRate, 0));
+        const unsigned wait_step = static_cast<unsigned>(2.048e-3 / kWaits * clock_khz);
+        const auto timed         = [&](int wait, const auto& launch) {
+            CUDA_CHECK(cudaEventRecord(e0, device.stream));
+            if (waits) {
+                wait_clocks<<<1, 1, 0, device.stream>>>(static_cast<unsigned>(wait) * wait_step);
+            }
+            launch();
+            CUDA_CHECK(cudaEventRecord(e1, device.stream));
+            CUDA_CHECK(cudaEventSynchronize(e1));
+            float ms = 0;
+            CUDA_CHECK(cudaEventElapsedTime(&ms, e0, e1));
+            return ms * 1000.0F;
+        };
+        const auto mean = [](const std::vector<float>& s) {
+            return std::accumulate(s.begin(), s.end(), 0.0) / static_cast<double>(s.size());
+        };
+        double waits_us = 0;
+        if (waits) {
+            std::vector<float> alone;
+            for (int n = 0; n < 8 * kWaits; ++n) {
+                flush.evict(device.stream);
+                alone.push_back(timed(n % kWaits, [] {}));
+            }
+            waits_us = mean(alone);
+        }
         const ops::ScopedPrefillRoutes profile(prefill);
 
         const double expert_bytes =
@@ -318,7 +373,7 @@ int main(int argc, char** argv) {
         for (const int t : tokens) {
             std::vector<moe::MoePlan> plans;
             const auto selected = moe::select_plan(w, c, t, prefill);
-            if (a["plans"] == "sweep") {
+            if (a["plans"] != "auto") {
                 // A stage's candidates: every register-MMA schedule, and every R8 schedule where
                 // the layer admits R8 at this T (--a8 1).
                 struct Candidate {
@@ -332,21 +387,23 @@ int main(int argc, char** argv) {
                     }
                     return out;
                 };
-                for (const auto gu : candidates(w.gate_up)) {
-                    for (const auto dn : candidates(w.down)) {
+                const auto gate_ups =
+                    a["plans"] == "down"
+                        ? std::vector<Candidate>{{selected.gate_up_schedule, selected.gate_up_r8}}
+                        : candidates(w.gate_up);
+                const auto downs =
+                    a["plans"] == "gate-up"
+                        ? std::vector<Candidate>{{selected.down_schedule, selected.down_r8}}
+                        : candidates(w.down);
+                for (const auto gu : gate_ups) {
+                    for (const auto dn : downs) {
                         moe::MoePlan p = selected;
                         p.volta_hmma       = false; // the sweep times register-MMA and R8 stages
                         p.gate_up_schedule = gu.schedule;
                         p.down_schedule    = dn.schedule;
                         p.gate_up_r8       = gu.r8;
                         p.down_r8          = dn.r8;
-                        p.job_columns      = 8;
-                        for (const auto s : {gu, dn}) {
-                            if (s.r8 < 0) {
-                                p.job_columns = std::max(
-                                    p.job_columns, moe::schedule_info(s.schedule).tokens_per_cta());
-                            }
-                        }
+                        p.job_columns      = moe::plan_job_columns(p);
                         if (prefill && t >= 17 && !moe::plan_is_token_invariant(p)) continue;
                         if (!moe::plan_compiled(w, p)) continue;
                         plans.push_back(p);
@@ -393,21 +450,18 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            const auto time_once = [&](std::size_t i, int series) {
-                CUDA_CHECK(cudaEventRecord(e0, device.stream));
-                if (series > 0) {
-                    CUDA_CHECK(cudaGraphLaunch(stage_graphs[i][series - 1].exec, device.stream));
-                } else if (graph) {
-                    CUDA_CHECK(cudaGraphLaunch(execs[i], device.stream));
-                } else {
-                    moe::moe_with_plan(tx, w, c, ops::MoeEpilogue::Store, tout, workspace,
-                                       device.stream, plans[i]);
-                }
-                CUDA_CHECK(cudaEventRecord(e1, device.stream));
-                CUDA_CHECK(cudaEventSynchronize(e1));
-                float ms = 0;
-                CUDA_CHECK(cudaEventElapsedTime(&ms, e0, e1));
-                return ms * 1000.0F;
+            const auto time_once = [&](std::size_t i, int series, int wait) {
+                return timed(wait, [&] {
+                    if (series > 0) {
+                        CUDA_CHECK(
+                            cudaGraphLaunch(stage_graphs[i][series - 1].exec, device.stream));
+                    } else if (graph) {
+                        CUDA_CHECK(cudaGraphLaunch(execs[i], device.stream));
+                    } else {
+                        moe::moe_with_plan(tx, w, c, ops::MoeEpilogue::Store, tout, workspace,
+                                           device.stream, plans[i]);
+                    }
+                });
             };
             const int series = stages ? kSeries : 1;
             for (int pass = 0; pass < passes; ++pass) {
@@ -420,7 +474,8 @@ int main(int argc, char** argv) {
                             }
                             flush.evict(device.stream);
                             workspace.reset();
-                            const float us = time_once(i, sr);
+                            const float us =
+                                time_once(i, sr, static_cast<int>(samples[i][sr].size()) % kWaits);
                             if (pass == 0 && r < 2) continue; // warm-up
                             samples[i][sr].push_back(us);
                         }
@@ -435,15 +490,24 @@ int main(int argc, char** argv) {
                 if (execs[i] != nullptr) CUDA_CHECK(cudaGraphExecDestroy(execs[i]));
                 if (captured[i] != nullptr) CUDA_CHECK(cudaGraphDestroy(captured[i]));
             }
-            const auto median = [](std::vector<float>& s) {
-                if (s.empty()) return 0.0;
+            // A series' figure and, beside it, its least sample (--waits: the mean's standard
+            // error).
+            const auto figure = [&](std::vector<float>& s) {
+                if (s.empty()) return std::pair{0.0, 0.0};
+                if (waits) {
+                    const double m = mean(s);
+                    double squares = 0;
+                    for (const float us : s) squares += (us - m) * (us - m);
+                    return std::pair{m - waits_us,
+                                     std::sqrt(squares) / static_cast<double>(s.size())};
+                }
                 std::sort(s.begin(), s.end());
-                return static_cast<double>(s[s.size() / 2]);
+                return std::pair{static_cast<double>(s[s.size() / 2]),
+                                 static_cast<double>(s.front())};
             };
             std::vector<std::uint8_t> host(static_cast<std::size_t>(t) * H * 2);
             for (std::size_t i = 0; i < plans.size(); ++i) {
-                auto& s = samples[i][0];
-                const double med = median(s);
+                const auto [us, beside] = figure(samples[i][0]);
                 // The plan's output of one eager call.
                 workspace.reset();
                 moe::moe_with_plan(tx, w, c, ops::MoeEpilogue::Store, tout, workspace,
@@ -455,9 +519,9 @@ int main(int argc, char** argv) {
                             "%016llx\n",
                             a["format"].c_str(), down_format.c_str(), graph ? 1 : 0, E, K, H, F, t,
                             prefill ? 1 : 0, plans[i].router_schedule,
-                            moe::plan_name(plans[i]).c_str(), plans[i].job_columns, med, s.front(),
-                            touched * expert_bytes / (med * 1e3), median(samples[i][1]),
-                            median(samples[i][2]),
+                            moe::plan_name(plans[i]).c_str(), plans[i].job_columns, us, beside,
+                            touched * expert_bytes / (us * 1e3), figure(samples[i][1]).first,
+                            figure(samples[i][2]).first,
                             static_cast<unsigned long long>(digest(host)));
             }
             std::fflush(stdout);
