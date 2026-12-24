@@ -2129,8 +2129,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   -2.2 %, RTX 4070 Ti -0.3 and +0.6, RTX 4070 Ti SUPER +0.1 and +0.9, RTX 4060 Ti -0.3 and 0. **Not
   taken**: one board of four gains.
 - **Measured, the copies.** At 48 columns a unit of Q4_K reads 144 bytes of a row at a time, and Ada's
-  memory is slower for it: every other unit asks the L2 for the next one's weight with its own
-  (`ring_reads_ahead`). An int8 tile alone on its SM copies its activation past L1, from Ada on
+  memory is slower for it: every other unit of an int8 tile asks the L2 for the next one's weight with
+  its own (`ring_reads_ahead`). Alone on its SM such a tile copies its activation past L1, from Ada on
   (`ring_past_l1`). Rounds of 42 and 48 tokens: RTX 4090 -6 %, RTX 4070 Ti -3, RTX 4070 Ti SUPER -1
   and with IQ3_XXS -4 to -5, RTX 5090 and 5070 Ti -1 to -2. What was tried beside it: DECISIONS 131.
 - **Decision.** Kept.
