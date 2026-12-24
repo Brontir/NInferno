@@ -401,8 +401,8 @@ int main(int argc, char** argv) {
                 gpu    = ninferno::spec::gpu_identity(cli.device).key;
             }
             product::DryRunInputs inputs;
-            gpu.streams                = engine_options.max_concurrency;
-            gpu.activations            = engine_options.activations;
+            gpu.ask_of_start(engine_options.max_concurrency, engine_options.activations,
+                             cli.speculative);
             inputs.device              = device;
             inputs.gpu                 = gpu;
             inputs.options             = engine_options;
@@ -475,13 +475,16 @@ int main(int argc, char** argv) {
         // --spec auto: the profile's choice for the thinking flag (on by default, as the
         // profile's), chosen again for the drafter the configuration choice took
         // (product::subject_of_mode), every fallback of the start's order reading the same subject.
+        ninferno::spec::GpuKey card = ninferno::spec::gpu_identity(cli.device).key;
+        card.ask_of_start(engine_options.max_concurrency, engine_options.activations,
+                          cli.speculative);
         std::optional<ninferno::product::SpeculationSubject> subject;
         std::optional<ninferno::product::ServedSpeculation> profiled;
         if (!cli.spec_explicit) {
             if (chosen_drafter == ninferno::spec::Mode::None) {
                 logger->info("speculation: plain decode, the configuration choice's");
             } else {
-                subject = ninferno::product::speculation_subject(cli.artifact_path, cli.device,
+                subject = ninferno::product::speculation_subject(cli.artifact_path, card,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {
                     subject = ninferno::product::subject_of_mode(std::move(*subject), *chosen_drafter);
@@ -518,8 +521,8 @@ int main(int argc, char** argv) {
         // rounds.
         if (cli.spec_explicit &&
             ninferno::drafts_beside_chains(engine_options.speculative.backend)) {
-            const auto measured = ninferno::product::speculation_subject(
-                cli.artifact_path, cli.device, cli.spec_profile);
+            const auto measured =
+                ninferno::product::speculation_subject(cli.artifact_path, card, cli.spec_profile);
             engine_options.speculative.side_drafts = ninferno::product::priced_side_drafts(
                 engine_options.speculative, ninferno::product::head_priced_profile(measured));
         }

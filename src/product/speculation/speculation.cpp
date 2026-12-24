@@ -247,7 +247,7 @@ std::string analyzer_note(const spec::PassFacts& target, const spec::CardRates& 
 }
 
 // One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
-// (#1315), and whether its Engine family chooses a round's verify columns (`chooses_columns`,
+// (#1315), and whether the start's rounds choose their verify columns (`chooses_columns`,
 // Profile::chooses_columns): a named local tune's own measured table stays; else price_or_measured
 // (the price, the class's measured table where it prices nothing at two streams); with nothing to
 // price with or no known one-request gain, measured_or_unpriced. `whose` names the facts in the
@@ -357,7 +357,7 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     }
     const spec::CardRates card = spec::card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
-    const bool columns = engine_support(artifact).chooses_columns;
+    const bool columns = engine_support(artifact).chooses_columns && !gpu.whole_chains;
     price_one(resolved, facts, why, card, &rows, "the artifact's round facts", columns);
     resolved.facts = facts;
     for (auto& other : resolved.other_kinds) {
@@ -681,7 +681,7 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
     const spec::ProposalRows* rows = resolved.planned_rows ? &*resolved.planned_rows : nullptr;
-    const bool columns             = subject.support.chooses_columns;
+    const bool columns             = subject.support.chooses_columns && !gpu.whole_chains;
     price_one(resolved, resolved.planned_facts, why, card, rows, whose, columns);
     for (auto& other : resolved.other_kinds) {
         price_one(other, other.planned_facts, why, card, rows, whose, columns);

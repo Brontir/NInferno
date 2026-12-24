@@ -1197,8 +1197,7 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         DryRunInputs inputs;
         inputs.device  = plan_device_of_cuda(device, true, runtime::plan_automatic_fit(options));
         inputs.gpu         = spec::gpu_identity(device).key;
-        inputs.gpu.streams = options.max_concurrency;
-        inputs.gpu.activations            = options.activations;
+        inputs.gpu.ask_of_start(options.max_concurrency, options.activations, ask.given);
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);

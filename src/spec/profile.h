@@ -244,8 +244,9 @@ struct Profile {
     // (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
     // The Engine that runs the profile gives a row's verify columns to the likeliest places of its
-    // chain and beside it (EngineSupport::chooses_columns): its rounds bring and cost what
-    // priced_columns says of them. Set by the product with the family; not written to a file.
+    // chain and beside it (EngineSupport::chooses_columns, unless the start says
+    // GpuKey::whole_chains): its rounds bring and cost what priced_columns says of them. Set by the
+    // product with the family; not written to a file.
     bool chooses_columns = false;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
@@ -462,6 +463,17 @@ struct GpuKey {
     // The activations the start's linears keep (--activations): the price of its joint verify is of
     // the routes they take (spec::verify_linears).
     ActivationMode activations = kDefaultActivationMode;
+    // The start's rounds verify whole chains (--side-drafts off, or --activations exact): no gain
+    // of columns given to the likeliest places (Profile::chooses_columns) enters its load table.
+    bool whole_chains = false;
+
+    // The key as a start asks with it: its --max-concurrency, --activations and --side-drafts.
+    void ask_of_start(std::uint32_t max_concurrency, ActivationMode mode,
+                      const SpeculativeOptions& speculative) noexcept {
+        streams      = max_concurrency;
+        activations  = mode;
+        whole_chains = speculative.side_draft_tokens == 0 || mode == ActivationMode::Exact;
+    }
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note
