@@ -635,12 +635,14 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         // executed: KV, recurrent state and drafter context all stand there, and only the
         // execution frontier and rebuild work still stand at the materialization base. Brought
         // to the cursor, the prefix publishes as any endpoint, and a resend (an agent's retry
-        // after an interrupt) continues from it instead of prefilling the prompt again. A
-        // capture offer in flight, or a cursor inside
-        // an image's tokens (whose features a later turn could not resume), keeps the abort path.
+        // after an interrupt) continues from it instead of prefilling the prompt again. So it does
+        // right after a capture, whose fork the next chunk would have settled: the captured image
+        // is the lane's own and stands at the cursor. A capture offer in flight, a fork of an image
+        // the lane borrowed, or a cursor inside an image's tokens (whose features a later turn
+        // could not resume) keeps the abort path.
         if (request.lifecycle == Lifecycle::Prefilling) {
             if (!request.prefill || request.prefill->pending_capture_offer != 0 ||
-                state.state.fork_pending || !state.kv) {
+                (state.state.fork_pending && state.state.borrows_read()) || !state.kv) {
                 return out;
             }
             const RequestControl::Prefill& prefill = *request.prefill;

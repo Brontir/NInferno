@@ -89,6 +89,14 @@ ninferno_add_test(ninferno_generic_routes_host_test LABELS host
   LIBRARIES ninferno_decisions)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_generic_routes_host_test)
 
+# The workspace a token interval reserves is kept per board (generic::workspace_capacity_bytes):
+# all that an answer is read from is changed between two questions of one shape, and each answer is
+# the one laid out anew. CPU.
+ninferno_add_test(ninferno_workspace_capacity_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_workspace_capacity.cpp"
+  LIBRARIES ninferno_decisions)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_workspace_capacity_test)
+
 ninferno_add_test(ninferno_shortlist_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_shortlist.cpp"
   LIBRARIES ninferno_decisions)
