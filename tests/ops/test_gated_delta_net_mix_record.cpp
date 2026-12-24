@@ -2,11 +2,14 @@
 // it recorded: each column's output and records, and the state folded up to it, are bit for bit
 // what the prefill's convolution, recurrence (a token at a time, as under --activations exact) and
 // gated norm give over the column's text alone. For every state type, row lengths, columns beside
-// the chain and head orders, on an arena with a page of tickets and on one without.
+// the chain and head orders, on an arena with a page of tickets and on one without. In a CUDA graph
+// behind the kernel that writes its rows (on RTX 50 it starts beside that one), each replay takes
+// the inputs it finds.
 #include "ninferno/ops/causal_conv1d_silu.h"
 #include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/gated_rmsnorm.h"
 #include "ninferno/ops/gdn_replay.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 
 #include "core/arena.h"
@@ -24,6 +27,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -126,30 +130,18 @@ struct Layer {
     GdnReplayRecords records;
     std::unique_ptr<LinearAttentionStatePool> states;
 
-    Layer(const Case& c_, std::uint32_t seed) : c(c_), places(columns(), -99999999) {
-        for (std::int32_t b = 0; b < c.batch; ++b) {
-            const std::int32_t left = c.width > 16 ? 5 : (3 * b) % c.width;
-            valid.push_back(c.dense ? c.width : c.width - left);
-            chain.push_back(std::max(1, valid[b] - c.beside));
-            slot.push_back(c.batch - 1 - b);
-            for (std::int32_t t = 0; t < valid[b]; ++t) {
-                places[at(b, t)] = 1000 * b + (t < chain[b] ? t : 1 + (7 * t + b) % chain[b]);
-            }
-        }
-        const std::size_t channels = c.channels(), heads = c.value_heads;
-        projected = random_bf16(columns() * channels, seed, -2.0F, 2.0F);
-        z         = random_bf16(columns() * heads * kDim, seed + 1, -3.0F, 3.0F);
-        g         = random_f32(columns() * heads, seed + 2, -1.5F, -0.02F);
-        beta      = random_f32(columns() * heads, seed + 3, 0.02F, 0.98F);
-        weight    = to_device(random_bf16(channels * 4, seed + 4, -1.0F, 1.0F));
-        norm      = to_device(random_bf16(kDim, seed + 5, 0.5F, 1.5F));
-        z_d       = to_device(z);
-        g_d       = to_device(g);
-        beta_d    = to_device(beta);
-        valid_d   = to_device(valid);
-        chain_d   = to_device(chain);
-        places_d  = to_device(places);
-        slot_d    = to_device(slot);
+    Layer(const Case& c_, std::uint32_t seed) : c(c_) {
+        draw(seed, 0);
+        for (std::int32_t b = 0; b < c.batch; ++b) slot.push_back(c.batch - 1 - b);
+        weight   = to_device(random_bf16(std::size_t(c.channels()) * 4, seed + 4, -1.0F, 1.0F));
+        norm     = to_device(random_bf16(kDim, seed + 5, 0.5F, 1.5F));
+        z_d      = to_device(z);
+        g_d      = to_device(g);
+        beta_d   = to_device(beta);
+        valid_d  = to_device(valid);
+        chain_d  = to_device(chain);
+        places_d = to_device(places);
+        slot_d   = to_device(slot);
 
         LayoutBuilder records_plan;
         const auto records_layout =
@@ -180,6 +172,40 @@ struct Layer {
         // Small numbers in every place of any type.
         const Bf16 noise = random_bf16(state_storage.bytes / 2, seed + 6, -0.03F, 0.03F);
         state_storage.copy_from_host(noise.data(), noise.size() * 2);
+    }
+
+    // The inputs of a call; `shift` changes the rows' lengths.
+    void draw(std::uint32_t seed, std::int32_t shift) {
+        valid.clear();
+        chain.clear();
+        places.assign(columns(), -99999999);
+        for (std::int32_t b = 0; b < c.batch; ++b) {
+            const std::int32_t left = c.width > 16 ? 5 + 9 * shift : (3 * b + shift) % c.width;
+            valid.push_back(c.dense ? c.width : c.width - left);
+            chain.push_back(std::max(1, valid[b] - c.beside));
+            for (std::int32_t t = 0; t < valid[b]; ++t) {
+                places[at(b, t)] = 1000 * b + (t < chain[b] ? t : 1 + (7 * t + b) % chain[b]);
+            }
+        }
+        const std::size_t heads = c.value_heads;
+        projected               = random_bf16(columns() * c.channels(), seed, -2.0F, 2.0F);
+        z                       = random_bf16(columns() * heads * kDim, seed + 1, -3.0F, 3.0F);
+        g                       = random_f32(columns() * heads, seed + 2, -1.5F, -0.02F);
+        beta                    = random_f32(columns() * heads, seed + 3, 0.02F, 0.98F);
+    }
+
+    // Other inputs at the addresses of these.
+    void redraw(std::uint32_t seed, std::int32_t shift) {
+        draw(seed, shift);
+        const auto put = [](DeviceBuffer& to, const auto& from) {
+            to.copy_from_host(from.data(), from.size() * sizeof(from[0]));
+        };
+        put(z_d, z);
+        put(g_d, g);
+        put(beta_d, beta);
+        put(valid_d, valid);
+        put(chain_d, chain);
+        put(places_d, places);
     }
 
     [[nodiscard]] std::size_t columns() const {
@@ -389,20 +415,124 @@ void compare(const Case& c, std::uint32_t seed) {
                values = from_device<std::uint16_t>(call.record.value_record.data, vals);
     const auto gates =
         from_device<float>(call.record.gate_record.data, l.columns() * c.value_heads * 2);
+    const Bf16 gate_bits =
+        from_device<std::uint16_t>(call.record.gate_record.data, l.columns() * c.value_heads * 4);
     for (std::int32_t b = 0; b < c.batch; ++b) {
         for (std::int32_t t = 0; t < l.valid[b]; ++t) {
             check_column(l, call, b, t, out, keys, values, gates);
         }
         for (std::int32_t t = l.valid[b]; t < c.width; ++t) {
             const std::string where = c.name() + " row " + std::to_string(b) + " past its columns";
-            const std::size_t size  = static_cast<std::size_t>(c.value_heads) * kDim;
-            check(same_column(out, l.at(b, t), none, l.at(b, t), size), where + ": the output");
-            const auto first = values.begin() + static_cast<std::ptrdiff_t>(l.at(b, t) * size);
-            check(std::all_of(first, first + static_cast<std::ptrdiff_t>(size),
-                              [](std::uint16_t v) { return v == kUnwritten; }),
-                  where + ": the value record is written");
+            const std::size_t here = l.at(b, t), heads = c.value_heads, size = heads * kDim;
+            check(same_column(out, here, none, here, size), where + ": the output");
+            const auto unwritten = [&](const Bf16& record, std::size_t column) {
+                const auto first = record.begin() + static_cast<std::ptrdiff_t>(here * column);
+                return std::all_of(first, first + static_cast<std::ptrdiff_t>(column),
+                                   [](std::uint16_t v) { return v == kUnwritten; });
+            };
+            check(unwritten(values, size), where + ": the value record is written");
+            check(unwritten(keys, static_cast<std::size_t>(c.qk_heads) * kDim),
+                  where + ": the key record is written");
+            check(unwritten(gate_bits, heads * 4), where + ": the gate record is written");
         }
     }
+}
+
+// The projection before a call, on RTX 50 one the call starts beside.
+struct Projection {
+    static constexpr std::int32_t kHidden = 4096;
+
+    std::int32_t channels, columns;
+    DeviceBuffer x, matrix, scratch;
+    Weight weight{};
+
+    explicit Projection(const Case& c)
+        : channels(c.channels()), columns(c.width * c.batch),
+          x(static_cast<std::size_t>(columns) * kHidden * 2),
+          matrix(to_device(
+              random_bf16(static_cast<std::size_t>(channels) * kHidden, 5U, -0.04F, 0.04F))),
+          scratch(std::max<std::size_t>(
+              256, ops::linear_workspace_capacity_bytes(QType::BF16, channels, kHidden, kPolicy,
+                                                        columns, columns))) {
+        weight.qtype  = QType::BF16;
+        weight.layout = QuantLayout::Contiguous;
+        weight.qdata = weight.payload = matrix.p;
+        weight.payload_bytes          = matrix.bytes;
+        weight.ndim                   = 2;
+        weight.n = weight.shape[0] = weight.padded_shape[0] = channels;
+        weight.k = weight.shape[1] = weight.padded_shape[1] = kHidden;
+    }
+
+    void redraw(std::uint32_t seed) {
+        const Bf16 numbers = random_bf16(x.bytes / 2, seed, -1.0F, 1.0F);
+        x.copy_from_host(numbers.data(), x.bytes);
+    }
+
+    // Whether the next kernel on the stream may start beside it.
+    bool write(const Tensor& projected, cudaStream_t stream) {
+        Tensor out(projected.data, DType::BF16, {channels, columns});
+        WorkspaceArena workspace(DeviceSpan{scratch.p, scratch.bytes});
+        return ops::linear_release_next(Tensor(x.p, DType::BF16, {kHidden, columns}), weight, out,
+                                        kPolicy, workspace, stream);
+    }
+
+private:
+    static constexpr ops::LinearPolicy kPolicy = ops::LinearPolicy::A16Only;
+};
+
+// All a call writes for good: its output and, among the layer's records, the rows it was given.
+std::pair<Bf16, Bf16> written_by(const Layer& l, const Call& call) {
+    return {from_device<std::uint16_t>(call.out, call.out.bytes / 2),
+            from_device<std::uint16_t>(l.record_storage, l.record_storage.bytes / 2)};
+}
+
+// The call in a graph behind its projection: a replay gives the bytes of a call that finds the rows
+// written, for the inputs and row lengths at the captured addresses then, and leaves the counters
+// at zero.
+void replay(const Case& c, std::uint32_t seed) {
+    Layer l(c, seed);
+    const ops::GdnSideColumns sides = l.sides();
+    Call call(l, c.beside > 0 ? &sides : nullptr);
+    const Tensor& rows = call.record.projected;
+    Projection projection(c);
+    DeviceArena paged(256);
+    cudaStream_t stream  = nullptr;
+    cudaGraph_t graph    = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    CUDA_CHECK(cudaStreamCreate(&stream));
+    CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+    const bool beside = projection.write(rows, stream);
+    ops::gated_delta_net_mix_record(call.record, paged, stream);
+    CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
+    check(beside || !current_device_class().features.pdl || l.columns() > 32,
+          c.name() + ": the projection lets nothing start beside it");
+    CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
+    const auto forget = [&] { // the rows before the call too
+        call.out.fill(0xff);
+        l.record_storage.fill(0xff);
+        cuda_synchronize();
+    };
+    for (int pass = 1; pass <= 4; ++pass) {
+        const std::string where = c.name() + " replay " + std::to_string(pass);
+        l.redraw(seed + 100U * static_cast<std::uint32_t>(pass), pass);
+        projection.redraw(seed + 100U * static_cast<std::uint32_t>(pass) + 50U);
+        forget();
+        CUDA_CHECK(cudaGraphLaunch(exec, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        const auto replayed = written_by(l, call);
+        const auto counters = from_device<int>(paged.ticket_page(), kArenaTicketInts);
+        check(std::all_of(counters.begin(), counters.end(), [](int n) { return n == 0; }),
+              where + " leaves a counter behind");
+        forget();
+        (void)projection.write(rows, stream);
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        ops::gated_delta_net_mix_record(call.record, paged, stream);
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        check(replayed == written_by(l, call), where + " differs from the call");
+    }
+    CUDA_CHECK(cudaGraphExecDestroy(exec));
+    CUDA_CHECK(cudaGraphDestroy(graph));
+    CUDA_CHECK(cudaStreamDestroy(stream));
 }
 
 void check_refusals() {
@@ -469,6 +599,10 @@ int main() {
         compare({16, 48, width, 1, 16, b16, 0, false}, seed += 10);
         compare({16, 32, width, 1, 0, f16, 3, false}, seed += 10);
     }
+    replay({16, 48, 2, 4, 16, f32, 0, false}, seed += 1000);
+    replay({16, 32, 9, 3, 0, f16, 0, false}, seed += 1000);
+    replay({16, 48, 16, 2, 16, f32, 4, false}, seed += 1000);
+    replay({16, 48, 64, 1, 16, b16, 3, false}, seed += 1000);
     check_refusals();
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gated delta net mix record\n";
     return failures == 0 ? 0 : 1;
