@@ -25,8 +25,8 @@ namespace ninferno::ops {
  *     the last wave under 90 % full it splits K across SMs by the slice's tile count (stream-k).
  * A few keep the kernels of the call's own width, the faster ones, and there a token's last bits
  * follow the width: Qwen's attention where prefill_attention_ignores_width below is false; up to 16
- * tokens the Gated DeltaNet's control (segmented_projection.h) and the router of the fused NVFP4
- * MoE; and those 16-bit kernels of registered shapes that choose their split of K by the width.
+ * tokens the router of the fused NVFP4 MoE; and those 16-bit kernels of registered shapes that
+ * choose their split of K by the width.
  * So a prefill resumed at another point of a prompt can give a token other bytes (#492). Byte
  * invariance at any cut is what the exact profile gives.
  * Outside it (decode, speculative verify, drafters, other models) they keep their speed-tuned
@@ -154,19 +154,24 @@ private:
  * tests, capacity queries) leaves them to decide by width alone. Read when an op resolves its
  * route, so it applies to eager launches and to graph captures, whose profiles already differ by
  * batch size.
+ *
+ * round_tokens(): the tokens of each of them, one in a plain round and those the target verifies
+ * where the model speculates. No op chooses by it. It tells apart the rounds a start records, since
+ * a drafter's block can be wider than the verify. 0 where the scope names none.
  */
 [[nodiscard]] int round_lanes() noexcept;
+[[nodiscard]] int round_tokens() noexcept;
 
 class ScopedRoundLanes {
 public:
-    explicit ScopedRoundLanes(int lanes) noexcept;
+    explicit ScopedRoundLanes(int lanes, int tokens = round_tokens()) noexcept;
     ~ScopedRoundLanes();
 
     ScopedRoundLanes(const ScopedRoundLanes&)            = delete;
     ScopedRoundLanes& operator=(const ScopedRoundLanes&) = delete;
 
 private:
-    int previous_;
+    int previous_lanes_, previous_tokens_;
 };
 
 } // namespace ninferno::ops

@@ -633,7 +633,8 @@ public:
     };
 
     ProgramImpl(const ModelExecution& model, const SequencePlanImpl& plan, DeviceContext& device,
-                const StartupObserver& startup_observer, HostTierPins&& host_pins);
+                const StartupObserver& startup_observer, HostTierPins&& host_pins,
+                const RoundTrial& trial);
     ~ProgramImpl() noexcept;
 
     [[nodiscard]] RequestBasePlan plan_request(const PreparedPromptData& prompt,
@@ -1509,7 +1510,7 @@ private:
     void release_active_sequence_state_strict(SequenceState& sequence) noexcept;
     void release_sequence_state_strict(SequenceState& sequence) noexcept;
     void release_sequence_state(SequenceState& sequence) noexcept;
-    void prepare_graphs();
+    void prepare_graphs(const RoundTrial& trial);
     void install_sampling(SequenceState& sequence, RequestControl& request,
                           const ops::SamplingConfig& config,
                           std::span<const LogitBias> logit_bias,
