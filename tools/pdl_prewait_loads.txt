@@ -161,3 +161,12 @@ generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 # (40: DownParams::n) or placed by its hidden width (40: UpParams::hidden). The residual, block
 # output, injects, gamma and the partial sums are read after it.
 ninferno::ops::(down|up)(_mma)?_kernel<\(ninferno::ops::Fmt\) 0,8,16,24,32,40
+
+# Gemma 4's narrow call of the invariant profile (gemma4/narrow.cuh): the first steps of the values
+# load while the kernel before it still weighs. They are rows of the layer's cache, appended before
+# that kernel, a plain launch, began. Their slots depend on positions (40), tokens (80), window (88),
+# q_heads (104) and the batch row's binding: tables (128), pages_per_row (136), bindings (144),
+# batch_row (160); '?' is a page of the table. The batch row, whose positions are read too, is the
+# grid's by heads_log2 (256, one load with rows_log2: the launch's own numbers). The weights are
+# read, and the ticket and the largest scores set back, after the wait.
+gemma4_stream_kernel< 40,80,88,104,128,136,144,160,256,?

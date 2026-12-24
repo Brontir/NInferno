@@ -4659,11 +4659,11 @@ Against the former exact kernels, three formats and five matrices from 1024x5120
 | RTX 4070 Ti | -6.7 % | -8.6 % | -9.2 % | -40.5 % | -39.1 % | -39.5 % | -38.3 % |
 | RTX 5070 Ti | -9.4 % | -8.1 % | -9.3 % | -54.2 % | -59.6 % | -57.2 % | -55.7 % |
 
-**What the matrices do not show.** In this profile Gemma 4's attention runs the prefill kernel at every width, one CTA a
+**What the matrices do not show.** In this profile Gemma 4's attention ran the prefill kernel at every width, one CTA a
 KV head, so that a token's keys are folded in one order: 65 us a layer on an RTX 5090 at 1,000 to 2,000 keys, against 13
-us for the decode kernel and its combine. A plain step of Gemma 4 12B is 28 % slower than under `fast` there, 18 % on
-the RTX 5070 Ti and 13 % on the RTX 3060. Qwen's attention cuts its keys at absolute places and folds the parts in one
-order, and its plain step costs 8 % (RTX 5070 Ti).
+us for the decode kernel and its combine. A plain step of Gemma 4 12B was 28 % slower than under `fast` there, 18 % on
+the RTX 5070 Ti and 13 % on the RTX 3060. DECISIONS 130 shares a head's keys in the same order. Qwen's attention cuts
+its keys at absolute places and folds the parts in one order, and its plain step costs 8 % (RTX 5070 Ti).
 
 **Tried first.** Two int32 words an output, their unit taken from the token's largest scale. As accurate, and slower:
 the unit needs the whole token before the first product, so a quantizer had to run before every tile and K had a limit.
@@ -4861,6 +4861,81 @@ until a column's experts have a price.
 
 **What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol. The remedy
 is the round's price, not a count in a table.
+
+## 130. The exact profile's decode attention of Gemma 4 shares a head's keys and keeps the order of its additions (24.12, byte tests on five architectures, layers, steps and served rounds on four boards)
+
+**Question.** Under `--activations exact` a decode step of Gemma 4 ran its attention in the prefill kernel, one CTA a KV
+head (DECISIONS 124): on an RTX 5090 about 3.1 of the 7.9 ms of a plain step. Which of its orders do the bytes need?
+
+**Two.** A key tile's weights are taken against the largest score of the tiles before it, and the value sums are FP32
+additions, a tile after another. The scores themselves need none.
+
+**Decision.** A call of 1 to 16 tokens runs two kernels (`gemma4/narrow.cuh`), whose bytes are the prefill kernel's:
+
+- `gemma4_weigh_kernel`: a warp a key tile. CTAs take their units by a ticket and leave one another their tiles' largest
+  scores as signals; with those of the tiles before its own a warp has the base of its weights. A unit waits only for
+  units of smaller tickets, which have begun, so the wait ends whatever else holds the board.
+- `gemma4_stream_kernel`: the value sums stay a chain, one of eight head dims a warp. A key tile is two MMAs of it, and
+  helper warps keep the next tiles' values and weights in shared memory. From sm_90 on it starts under the first kernel
+  and waits before it reads what that one writes.
+- The signals and the ticket are the arena page's (DECISIONS 124); a call leaves them as it found them. Without the room
+  for its weights in the workspace a call runs the prefill kernel. So do boards below sm_80, whose builds have no
+  `cp.async`, and calls of one request in the decode graph of up to 128 keys, where two launches cost more than one CTA
+  a KV head takes.
+- The rows of a call share row tiles from the call's first token on. Only where a sliding window has filled do its key
+  tiles move with the prefill kernel's row blocks, 32 rows on the grid of positions, and a call across two of them takes
+  a row tile more.
+
+**Measured, a layer.** BF16 rows in buffers larger than the L2, us, the prefill kernel and the two:
+
+| Board | Layer, keys | 1 token | 6 tokens | 6 tokens of 4 requests |
+|---|---|---:|---:|---:|
+| RTX 5090 | sliding, 1,000 | 48.3 / 11.9 | 48.5 / 12.6 | 194 / 28.0 |
+| | full, 1,500 | 117 / 11.6 | 118 / 13.1 | 472 / 41.0 |
+| | full, 14,000 | 1074 / 47.6 | 1077 / 85.5 | 4307 / 328 |
+| RTX 4070 Ti SUPER | sliding, 1,000 | 62.2 / 19.0 | 59.4 / 19.0 | 238 / 61.0 |
+| RTX 3060 | sliding, 1,000 | 84.0 / 45.3 | 84.2 / 46.3 | 337 / 152 |
+| | full, 1,500 | 206 / 21.9 | 207 / 87 | 828 / 300 |
+| | full, 14,000 | 1894 / 152 | 1893 / 688 | 7572 / 2720 |
+
+**Measured, a step.** Gemma 4 12B Q4_K_M, RTX 5090, tokens a second over 14,337 positions of its dialogues, the same
+logits before and after:
+
+| Tokens a step | Before | After | `fast` |
+|---|---:|---:|---:|
+| 1 | 125.8 | 180.5 | 188 |
+| 6 | 587 | 842 | 905 |
+| 16 | 1229 | 1536 | 1803 |
+
+**Measured, served.** `ninferno-serve --activations exact` with the model's drafter, answers of 128 tokens, ms a round,
+before and after, two starts of each in turns (with prompts of 2,000 tokens a round also carries the prefill of others):
+
+| Board | Prompts | 1 request | 4 | 8 |
+|---|---|---:|---:|---:|
+| RTX 5090 | short | 7.15 / 7.14 | 10.65 / 9.46 | 13.68 / 11.21 |
+| | 2,000 tokens | 11.82 / 7.45 | 46.9 / 30.3 | 81.6 / 53.2 |
+| RTX 4090 | short | 11.22 / 11.21 | 15.63 / 14.37 | 19.67 / 16.94 |
+| | 2,000 tokens | 16.62 / 11.84 | 54.0 / 35.9 | 98.0 / 62.8 |
+| RTX 4070 Ti | short | 20.52 / 20.50 | 27.80 / 26.78 | |
+| RTX 3060 | short | 29.79 / 29.81 | 44.12 / 43.68 | 49.38 / 48.46 |
+| | 2,000 tokens | 37.21 / 33.00 | 115.6 / 101.0 | 97.0 / 78.7 |
+
+**What was wrong on the way.**
+
+- The forecast for the one CTA was that it waits for keys and values to load. It waits for its own MMAs: with everything
+  in the L2 the layer was under 2 % faster.
+- Rows tiled on the grid of positions, as the prefill kernel tiles them, put a call of six tokens into two row tiles
+  three times out of eight and cost it up to 40 % of the layer. The rows of an MMA do not touch one another, so the grid
+  is needed for the keys alone.
+- Integer divisions (a unit's chunk, head and row tile, a slot of the KV ring) took 2 us of a layer on the RTX 3060, a
+  sixth of it at short contexts. Shifts and one reciprocal took their place.
+- The bench put the two kernels 5 us a layer behind the one at 40 keys on the RTX 3060 and level at 150: half a percent
+  of a chat's first rounds. Served chats lost 1.3 % over whole answers there, 0.5 on the RTX 4070 Ti and 0.7 on the RTX
+  5090. Hence the rule for 128 keys, which gives all three back.
+- The device pass of a build alone knows whether the kernels are compiled: its host pass launched them on Turing and
+  Volta, where they are not. The device's features decide now, and the operation's tests run on both.
+
+**What would reverse it.** FP32 sums that need no order, or a kernel whose one chain outruns a share of the board.
 
 ## 131. A token's rows share the blocks the SMs hold, not one from 32 tokens on; on Ada an int8 ring tile reads its short rows two at a time, and one alone on its SM copies past L1 (24.12, one kernel's times on eight boards, rounds of eight boards)
 

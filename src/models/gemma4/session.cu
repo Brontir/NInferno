@@ -3,6 +3,7 @@
 #include "models/common/token_ids.h"
 #include "models/gemma4/mtp_round.h"
 #include "models/gemma4/target.h"
+#include "models/gemma4/workspace.h"
 #include "models/qwen3_5/execution/prefill_calls.h"
 #include "models/speculation/decoder.h"
 #include "models/speculation/dflash_round.h"
@@ -115,7 +116,9 @@ struct Session::Impl {
 
     Impl(const Model& m, DeviceContext& d, SessionOptions o)
         : model(m), c(m.config()), device(d), options(checked(o)),
-          work(workspace_bytes(m, options), ops::linear_signal_bytes()),
+          work(workspace_bytes(m, options),
+               std::max(ops::linear_signal_bytes(),
+                        target_signal_bytes(c, options.max_context, 16, 1))),
           target(m, d, work, options.max_context, options.prefill_chunk, options.kv_fp8,
                  options.kv_fp8_full),
           driver(speculation::DriverOptions::of(options)) {

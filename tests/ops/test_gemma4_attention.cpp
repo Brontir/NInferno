@@ -441,7 +441,11 @@ struct Device {
           out(static_cast<std::size_t>(T) * Hq * D * 2), sinks(static_cast<std::size_t>(Hq) * 4),
           has_sinks(!shape.sinks.empty()),
           workspace(std::max<std::size_t>(
-              1, ops::gemma4_attention_workspace_bytes(D, Hq, Hkv, shape.envelope))),
+                        1, ops::gemma4_attention_workspace_bytes(D, Hq, Hkv, shape.envelope)),
+                    // Every other call sets the signals of the invariant profile itself.
+                    shape.spec.seed % 2 == 0
+                        ? ops::gemma4_attention_signal_bytes(D, Hq, Hkv, shape.envelope, window)
+                        : 0),
           envelope(shape.envelope), mask(shape.spec.mask) {}
 
     void upload(const Storage& s) {
@@ -659,7 +663,11 @@ int run_control(const char* name, const CallSpec& spec, const Mutation& mutation
 // it arrived in: the same T columns attended in one call and again as consecutive calls cut at
 // `cuts` (append, then attend, per part, over the same planes) must be byte-identical. Cuts off
 // the row-block grid (16 tokens at G=2, 4 at G=8) are the ones that moved a block's key tiles.
-int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
+//
+// With `short_of_room` every third call of the cut has a workspace that holds nothing: it gives the
+// same bytes by the kernel that needs none.
+int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts,
+                         bool short_of_room = false) {
     const Logical data    = make_logical(spec);
     const Storage storage = make_storage(data);
     Device dev(data);
@@ -678,6 +686,7 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
     std::vector<int> bounds = cuts;
     bounds.insert(bounds.begin(), 0);
     bounds.push_back(data.T);
+    WorkspaceArena no_room(1);
     for (std::size_t part = 0; part + 1 < bounds.size(); ++part) {
         const int t0 = bounds[part], count = bounds[part + 1] - bounds[part];
         const auto at = [](void* base, std::size_t elements, std::size_t bytes_each) {
@@ -694,13 +703,25 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
                  {data.D, data.Hq, count});
         ops::gemma4_kv_append(k, v, p, layer, nullptr);
         Tensor sinks(dev.sinks.data(), DType::FP32, {data.Hq});
-        ops::gemma4_attention(q, p, layer, spec.scale, dev.envelope, dev.workspace, o, nullptr,
+        ops::gemma4_attention(q, p, layer, spec.scale, dev.envelope,
+                              short_of_room && part % 3 == 2 ? no_room : dev.workspace, o, nullptr,
                               Mask::Causal, dev.has_sinks ? &sinks : nullptr);
     }
     cuda_synchronize();
     const auto parts    = from_device<std::uint16_t>(dev.out.data(), dev.out.bytes() / 2);
     std::int64_t differ = 0;
     for (std::size_t i = 0; i < parts.size(); ++i) { differ += parts[i] != whole[i] ? 1 : 0; }
+    // A narrow call leaves the arena's page as it found it (core/arena.h ArenaPage).
+    const ArenaPage& page = dev.workspace.page();
+    if (page.signal_bytes > 0) {
+        const auto signals = from_device<std::uint32_t>(page.signals, page.signal_bytes / 4);
+        const auto tickets = from_device<std::int32_t>(page.tickets, kArenaTicketInts);
+        if (std::any_of(signals.begin(), signals.end(), [](std::uint32_t v) { return v != ~0U; }) ||
+            std::any_of(tickets.begin(), tickets.end(), [](std::int32_t v) { return v != 0; })) {
+            std::printf("  %-50s the arena's page is not set back  FAIL\n", describe(data).c_str());
+            return 1;
+        }
+    }
     std::string cut_list;
     for (const int cut : cuts) { cut_list += (cut_list.empty() ? "" : ",") + std::to_string(cut); }
     std::printf("  %-50s cut at %-12s %lld of %zu values differ (must be 0)\n",
@@ -1047,7 +1068,8 @@ int main() {
             const ops::ScopedPrefillRoutes prefill(true);
             const ops::ScopedInvariantRoutes invariant(true);
             for (const Geometry* geometry :
-                 {&kFull26, &kSliding26, &kDraftFull26, &kOssFull, &kOssSliding, &kGroup3D128}) {
+                 {&kFull26, &kSliding26, &kFull12, &kFull31, &kSliding31, &kDraftFull26, &kOssFull,
+                  &kOssSliding, &kGroup3D128}) {
                 failures += run_split_invariance({geometry, 300, 2561, 0, 0, 0, 0.125F, -1, seed++},
                                                  {1, 2, 18, 30, 31, 250, 299});
                 failures += run_split_invariance({geometry, 40, 0, 0, 0, 0, 0.125F, -1, seed++},
@@ -1077,7 +1099,9 @@ int main() {
         for (const Geometry* geometry :
              {&kFull26, &kSliding26, &kDraftFull26, &kOssFull, &kOssSliding, &kGroup3D128}) {
             for (const int tokens : {1, 4, 16}) {
-                for (const int base : {300, 3001}) {
+                // From 60 keys the narrowest envelope holds under 128: one kernel there, two
+                // beyond.
+                for (const int base : {60, 300, 3001}) {
                     failures += run_envelope_invariance(
                         {geometry, tokens, base, 0, 0, 0, 0.125F, -1, seed++}, {0, 7, 900, 6000});
                 }
@@ -1093,13 +1117,14 @@ int main() {
         {
             const ops::ScopedInvariantRoutes invariant(true);
             for (const Geometry* geometry :
-                 {&kFull26, &kSliding26, &kDraftFull26, &kOssFull, &kOssSliding, &kGroup3D128}) {
+                 {&kFull26, &kSliding26, &kFull12, &kFull31, &kSliding31, &kDraftFull26, &kOssFull,
+                  &kOssSliding, &kGroup3D128}) {
                 for (const int tokens : {8, 16}) {
                     std::vector<int> steps;
                     for (int t = 1; t < tokens; ++t) { steps.push_back(t); }
                     CallSpec spec{geometry, tokens, 2961, 0, 0, 0, 0.125F, -1, seed++};
                     spec.sinks = geometry == &kOssFull || geometry == &kOssSliding;
-                    failures += run_split_invariance(spec, steps);
+                    failures += run_split_invariance(spec, steps, tokens == 16);
                 }
             }
         }

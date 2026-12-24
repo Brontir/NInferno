@@ -9,6 +9,7 @@
 #include "ops/common/math.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/softmax_attention/gemma4/kernel.cuh"
+#include "ops/softmax_attention/gemma4/launch_args.cuh"
 #include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
 
@@ -438,46 +439,6 @@ int decode_resident_ctas() {
            device_class().sms;
 }
 
-// The layer's KV heads: a page pool keeps them on its fourth axis.
-std::int32_t kv_heads_of(const Gemma4AttentionLaunch& launch) {
-    return launch.address.tables != nullptr ? launch.cache_k.ne[3] : launch.cache_k.ne[2];
-}
-
-Gemma4AttentionArgs make_args(const Gemma4AttentionLaunch& launch) {
-    return {
-        .q       = static_cast<const __nv_bfloat16*>(launch.q.data),
-        .cache_k = launch.cache_k.data,
-        .cache_v = launch.cache_v.data,
-        .k_scale =
-            launch.k_scale != nullptr ? static_cast<const float*>(launch.k_scale->data) : nullptr,
-        .v_scale =
-            launch.v_scale != nullptr ? static_cast<const float*>(launch.v_scale->data) : nullptr,
-        .positions   = static_cast<const std::int32_t*>(launch.positions.data),
-        .out         = static_cast<__nv_bfloat16*>(launch.out.data),
-        .partial_acc = nullptr,
-        .partial_m   = nullptr,
-        .partial_l   = nullptr,
-        .tokens      = launch.q.ne[2],
-        .capacity    = launch.address.capacity,
-        .window      = launch.window,
-        .block       = launch.block ? 1 : 0,
-        .splits      = 1,
-        .scale_log2  = launch.scale * 1.4426950408889634074f,
-        .q_heads     = launch.q.ne[1],
-        .kv_heads    = kv_heads_of(launch),
-        .kv          = launch.address,
-        .batch_row   = 0,
-        .sinks = launch.sinks != nullptr ? static_cast<const float*>(launch.sinks->data) : nullptr,
-        .chain_ticket = nullptr,
-        .chain_flags  = nullptr,
-        .chain_state  = nullptr,
-        .chain_blocks = 0,
-        .chain_spans  = 0,
-        .places = launch.places != nullptr ? static_cast<const std::int32_t*>(launch.places->data)
-                                           : nullptr,
-    };
-}
-
 // The combine of a call's `splits` splits (gemma4_combine_form), at the split boundaries Bc of the
 // route that wrote the partials.
 struct CombineKernel {
@@ -500,18 +461,6 @@ CombineKernel combine_kernel(int splits) {
             ...);
     }(std::make_integer_sequence<int, kGemma4CombineFormCount>{});
     return picked;
-}
-
-// Batch row b of a batched call: its slice of q, positions and out, and its binding.
-Gemma4AttentionArgs row_args(Gemma4AttentionArgs args, std::int32_t b, std::int32_t head_dim) {
-    const std::int64_t columns = static_cast<std::int64_t>(b) * args.tokens;
-    const std::int64_t q_row   = columns * args.q_heads * head_dim;
-    args.q                     = args.q + q_row;
-    args.out                   = args.out + q_row;
-    args.positions             = args.positions + columns;
-    if (args.places != nullptr) { args.places += columns; }
-    args.batch_row             = b;
-    return args;
 }
 
 } // namespace
@@ -744,7 +693,7 @@ std::size_t gemma4_attention_chain_bound(std::int32_t head_dim, std::int32_t q_h
 
 void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::int32_t batch,
                                      void* chain, std::size_t chain_capacity, cudaStream_t stream) {
-    const Gemma4AttentionArgs args = make_args(launch);
+    const Gemma4AttentionArgs args = gemma4_attention_args(launch);
     const bool fp8                 = args.k_scale != nullptr;
     with_prefill_tile(
         launch.q.ne[0], launch.q.ne[1], args.kv_heads, args.window, args.tokens, fp8,
@@ -764,7 +713,7 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                                     static_cast<unsigned>(args.kv_heads), 1u);
                     for (std::int32_t b = 0; b < batch; ++b) {
                         launch_attention<TileGeo, WR, FullBc, false, Bf16Only>(
-                            row_args(args, b, Geo::D), grid, stream);
+                            gemma4_batch_row_args(args, b, Geo::D), grid, stream);
                     }
                     return;
                 }
@@ -780,7 +729,7 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                 // A persistent grid of the resident CTAs; spans wanted: sixteen units per CTA.
                 const int resident = chain_resident<TileGeo, WR, Bc>();
                 for (std::int32_t b = 0; b < batch; ++b) {
-                    Gemma4AttentionArgs row = row_args(args, b, Geo::D);
+                    Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
                     auto* base              = static_cast<unsigned char*>(chain);
                     row.chain_ticket        = reinterpret_cast<std::int32_t*>(base);
                     row.chain_flags         = row.chain_ticket + 1;
@@ -797,8 +746,8 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
             const dim3 grid(static_cast<unsigned>(blocks), static_cast<unsigned>(args.kv_heads),
                             1u);
             for (std::int32_t b = 0; b < batch; ++b) {
-                launch_attention<TileGeo, WR, Bc, false, Bf16Only>(row_args(args, b, Geo::D), grid,
-                                                                   stream);
+                launch_attention<TileGeo, WR, Bc, false, Bf16Only>(
+                    gemma4_batch_row_args(args, b, Geo::D), grid, stream);
             }
         });
 }
@@ -807,7 +756,7 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
                                     const Gemma4DecodePlan& plan, std::int32_t batch,
                                     std::int32_t rows_per_launch, Tensor& partial_acc,
                                     Tensor& partial_m, Tensor& partial_l, cudaStream_t stream) {
-    Gemma4AttentionArgs args = make_args(launch);
+    Gemma4AttentionArgs args = gemma4_attention_args(launch);
     args.partial_acc         = static_cast<float*>(partial_acc.data);
     args.partial_m           = static_cast<float*>(partial_m.data);
     args.partial_l           = static_cast<float*>(partial_l.data);
@@ -828,7 +777,7 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
             const dim3 combine_grid(static_cast<unsigned>((Geo::D + 127) / 128),
                                     static_cast<unsigned>(args.q_heads),
                                     static_cast<unsigned>(args.tokens) * rows);
-            const Gemma4AttentionArgs row = row_args(args, b, Geo::D);
+            const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
             const bool volta = gemma4_volta_decode_takes(Geo::D, plan.rows);
             if (volta) {
                 gemma4_volta_decode_launch(row, Geo::D, kGemma4VoltaDecodeBc,

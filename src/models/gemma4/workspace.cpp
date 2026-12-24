@@ -82,6 +82,19 @@ std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> li
     return std::max(op, ops::sampling_workspace_capacity_bytes(c.vocab_size, 1, 1));
 }
 
+std::size_t target_signal_bytes(const Config& c, std::int32_t max_context, std::int32_t tokens,
+                                std::int32_t batch) {
+    std::size_t bytes = 0;
+    for (const auto* g : {&c.sliding, &c.full}) {
+        const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context),
+                                                    tokens};
+        bytes = std::max(bytes, ops::gemma4_attention_signal_bytes(
+                                    g->head_dim, c.query_heads, g->kv_heads, envelope,
+                                    g == &c.sliding ? c.sliding_window : 0, batch));
+    }
+    return bytes;
+}
+
 std::size_t drafter_pass_bytes(const DrafterConfig& dc,
                                std::span<const WorkspaceLinear> projections,
                                const WorkspaceLinear& head, std::int32_t max_context,

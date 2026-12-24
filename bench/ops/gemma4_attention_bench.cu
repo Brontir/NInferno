@@ -19,6 +19,7 @@
 // the full layer, `--mask block` (or both) times the bidirectional Block mask.
 
 #include "ninferno/ops/gemma4_attention.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/launch.h"
@@ -92,23 +93,27 @@ struct Options {
     std::vector<int> prefill_tokens{512, 2048, 4096};
     std::vector<int> bases{0, 3000};
     int envelope = 0; // decode envelope max_visible_keys; 0 = the measured context
+    int lanes    = 1; // batch rows of a call, each with a cache of its own
     int warmup   = 3;
     int rounds   = 15;
     bool fp8     = false; // FP8_E4M3FN planes with a scale per row (Gemma4KvLayer's FP8 storage)
+    bool exact   = false; // the invariant route profile (--activations exact)
 };
 
-bool g_fp8 = false;
+bool g_fp8  = false;
+int g_lanes = 1;
 
 [[noreturn]] void usage(const char* message) {
-    std::fprintf(stderr,
-                 "error: %s\nusage: ninferno_gemma4_attention_bench [--mode decode|prefill|all] "
-                 "[--geometry 26B-sliding|26B-full|31B-sliding|31B-full|12B-full|26B-draft-sliding|"
-                 "26B-draft-full|31B-draft-sliding|31B-draft-full|oss-sliding|oss-full] [--mask "
-                 "causal|block|both] "
-                 "[--decode-tokens 1,4] [--contexts 1024,...] [--prefill-tokens 512,...] "
-                 "[--bases 0,3000] [--slices auto|narrow|wide] [--kv bf16|fp8] [--envelope N] "
-                 "[--warmup N] [--rounds N]\n",
-                 message);
+    std::fprintf(
+        stderr,
+        "error: %s\nusage: ninferno_gemma4_attention_bench [--mode decode|prefill|all] "
+        "[--geometry 26B-sliding|26B-full|31B-sliding|31B-full|12B-full|26B-draft-sliding|"
+        "26B-draft-full|31B-draft-sliding|31B-draft-full|oss-sliding|oss-full] [--mask "
+        "causal|block|both] "
+        "[--decode-tokens 1,4] [--contexts 1024,...] [--prefill-tokens 512,...] "
+        "[--bases 0,3000] [--slices auto|narrow|wide] [--kv bf16|fp8] [--exact] [--envelope N] "
+        "[--lanes N] [--warmup N] [--rounds N]\n",
+        message);
     std::exit(2);
 }
 
@@ -191,8 +196,12 @@ Options parse(int argc, char** argv) {
             const std::string_view kv(next());
             if (kv != "bf16" && kv != "fp8") { usage("--kv"); }
             options.fp8 = kv == "fp8";
+        } else if (arg == "--exact") {
+            options.exact = true;
         } else if (arg == "--envelope") {
             options.envelope = parse_list(next(), 1, 1 << 20).front();
+        } else if (arg == "--lanes") {
+            options.lanes = parse_list(next(), 1, 64).front();
         } else if (arg == "--warmup") {
             options.warmup = parse_list(next(), 0, 100000).front();
         } else if (arg == "--rounds") {
@@ -271,50 +280,59 @@ public:
            ops::Gemma4AttentionMask mask = ops::Gemma4AttentionMask::Causal)
         : g_(g), tokens_(tokens), mask_(mask),
           capacity_(g.window > 0 ? g.window + tokens - 1 : static_cast<int>(max_visible)),
-          plane_(static_cast<std::size_t>(g.head_dim) * capacity_ * g.kv_heads),
+          plane_(static_cast<std::size_t>(g.head_dim) * capacity_ * g.kv_heads * g_lanes),
           // Small layers (the drafter at short context) need more than 64 to exceed L2.
           count_(static_cast<int>(
               std::clamp<std::size_t>((kColdBytes + 4 * plane_ - 1) / (4 * plane_), 2, 256))),
           envelope_{max_visible, tokens},
-          q_(random_bf16(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens, 11,
+          q_(random_bf16(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * g_lanes, 11,
                          6.0F / std::sqrt(static_cast<float>(g.head_dim)))),
           k_(g_fp8 ? random_fp8(plane_ * count_, 12) : random_bf16(plane_ * count_, 12, 1.0F)),
           v_(g_fp8 ? random_fp8(plane_ * count_, 13) : random_bf16(plane_ * count_, 13, 1.0F)),
           k_scale_(g_fp8 ? random_scales(plane_ / g.head_dim * count_, 14) : DeviceBuffer(4)),
           v_scale_(g_fp8 ? random_scales(plane_ / g.head_dim * count_, 15) : DeviceBuffer(4)),
-          positions_(static_cast<std::size_t>(tokens) * sizeof(std::int32_t)),
-          out_(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * 2),
-          workspace_(std::max<std::size_t>(1, ops::gemma4_attention_workspace_bytes(
-                                                  g.head_dim, g.q_heads, g.kv_heads, envelope_))) {
-        std::vector<std::int32_t> host(static_cast<std::size_t>(tokens));
-        for (int t = 0; t < tokens; ++t) { host[static_cast<std::size_t>(t)] = base + t; }
+          positions_(static_cast<std::size_t>(tokens) * g_lanes * sizeof(std::int32_t)),
+          rows_(static_cast<std::size_t>(g_lanes) * sizeof(std::int32_t)),
+          out_(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * g_lanes * 2),
+          workspace_(1 + g_lanes * ops::gemma4_attention_workspace_bytes(g.head_dim, g.q_heads,
+                                                                         g.kv_heads, envelope_),
+                     ops::gemma4_attention_signal_bytes(g.head_dim, g.q_heads, g.kv_heads,
+                                                        envelope_, g.window, g_lanes)) {
+        std::vector<std::int32_t> host(static_cast<std::size_t>(tokens) * g_lanes), rows(g_lanes);
+        for (std::size_t i = 0; i < host.size(); ++i) {
+            host[i] = base + static_cast<std::int32_t>(i % static_cast<std::size_t>(tokens));
+        }
+        for (int lane = 0; lane < g_lanes; ++lane) { rows[lane] = lane; }
         positions_.copy_from_host(host.data(), positions_.bytes);
+        rows_.copy_from_host(rows.data(), rows_.bytes);
         CUDA_CHECK(cudaDeviceSynchronize());
     }
 
     // One public call per layer, in order.
     void launch(cudaStream_t stream) {
-        const Tensor q(q_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_});
-        const Tensor positions(positions_.p, DType::I32, {tokens_});
-        Tensor out(out_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_});
+        const Tensor q(q_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
+        const Tensor positions(positions_.p, DType::I32, {tokens_, g_lanes});
+        Tensor out(out_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
+        const DType stored = g_fp8 ? DType::FP8_E4M3FN : DType::BF16;
         for (int layer = 0; layer < count_; ++layer) {
+            const std::size_t at = plane_ * layer * (g_fp8 ? 1 : 2);
+            const auto plane     = [&](const DeviceBuffer& b) {
+                return Tensor(static_cast<std::uint8_t*>(b.p) + at, stored,
+                                  {g_.head_dim, capacity_, g_.kv_heads, g_lanes});
+            };
             ops::Gemma4KvLayer cache;
             cache.window = g_.window;
+            cache.k      = plane(k_);
+            cache.v      = plane(v_);
+            if (g_lanes > 1) cache.rows = Tensor(rows_.p, DType::I32, {g_lanes});
             if (g_fp8) {
-                auto* k = static_cast<std::uint8_t*>(k_.p) + plane_ * layer;
-                auto* v = static_cast<std::uint8_t*>(v_.p) + plane_ * layer;
-                const std::size_t rows = plane_ / static_cast<std::size_t>(g_.head_dim);
-                cache.k = Tensor(k, DType::FP8_E4M3FN, {g_.head_dim, capacity_, g_.kv_heads});
-                cache.v = Tensor(v, DType::FP8_E4M3FN, {g_.head_dim, capacity_, g_.kv_heads});
-                cache.k_scale = Tensor(static_cast<float*>(k_scale_.p) + rows * layer, DType::FP32,
-                                       {capacity_, g_.kv_heads});
-                cache.v_scale = Tensor(static_cast<float*>(v_scale_.p) + rows * layer, DType::FP32,
-                                       {capacity_, g_.kv_heads});
-            } else {
-                auto* k = static_cast<__nv_bfloat16*>(k_.p) + plane_ * layer;
-                auto* v = static_cast<__nv_bfloat16*>(v_.p) + plane_ * layer;
-                cache.k = Tensor(k, DType::BF16, {g_.head_dim, capacity_, g_.kv_heads});
-                cache.v = Tensor(v, DType::BF16, {g_.head_dim, capacity_, g_.kv_heads});
+                const std::size_t row = plane_ / static_cast<std::size_t>(g_.head_dim) * layer;
+                const auto scales     = [&](const DeviceBuffer& b) {
+                    return Tensor(static_cast<float*>(b.p) + row, DType::FP32,
+                                      {capacity_, g_.kv_heads, g_lanes});
+                };
+                cache.k_scale = scales(k_scale_);
+                cache.v_scale = scales(v_scale_);
             }
             ops::gemma4_attention(q, positions, cache, scale_of(g_), envelope_, workspace_, out,
                                   stream, mask_);
@@ -328,11 +346,11 @@ private:
     int tokens_;
     ops::Gemma4AttentionMask mask_;
     int capacity_;
-    std::size_t plane_;
+    std::size_t plane_; // elements of a layer's cache, every lane's
     int count_;
     ops::Gemma4AttentionEnvelope envelope_;
-    DeviceBuffer q_, k_, v_, k_scale_, v_scale_, positions_, out_;
-    WorkspaceArena workspace_;
+    DeviceBuffer q_, k_, v_, k_scale_, v_scale_, positions_, rows_, out_;
+    DeviceArena workspace_;
 };
 
 struct Timing {
@@ -391,22 +409,24 @@ void run_decode(const Options& options, cudaStream_t stream) {
                     const int keys =
                         g.window > 0 ? std::min(context, g.window + tokens - 1) : context;
                     const double bytes =
-                        2.0 * 2.0 * static_cast<double>(g.head_dim) * g.kv_heads * keys;
+                        2.0 * 2.0 * static_cast<double>(g.head_dim) * g.kv_heads * keys * g_lanes;
                     const double gbps = bytes / (timing.us * 1.0e-6) / 1.0e9;
                     double visible    = 0.0;
                     for (int t = 0; t < tokens; ++t) {
                         const int p = block ? context - 1 : base + t;
                         visible += g.window > 0 ? std::min(p + 1, g.window) : p + 1;
                     }
-                    const double tflops =
-                        4.0 * g.head_dim * g.q_heads * visible / (timing.us * 1.0e-6) / 1.0e12;
-                    std::printf("  %-17s %-6s T=%2d ctx=%6d env=%6u keys=%6d layers=%3d  %8.2f us "
+                    const double tflops = 4.0 * g.head_dim * g.q_heads * visible * g_lanes /
+                                          (timing.us * 1.0e-6) / 1.0e12;
+                    std::printf("  %-17s %-6s T=%2d B=%2d ctx=%6d env=%6u keys=%6d layers=%3d  "
+                                "%8.2f us "
                                 " %7.1f GB/s (%5.1f%% of %.0f, %5.1f%% of %.0f read)  %5.1f "
                                 "TFLOP/s  null arm %+5.2f%%\n",
-                                g.name, mask_name(mask), tokens, context, max_visible, keys,
-                                layers.count(), timing.us, gbps, gbps / bench::device_roofs().dram_gbs * 100.0,
-                                bench::device_roofs().dram_gbs, gbps / kReadGBs * 100.0, kReadGBs, tflops,
-                                timing.null_pc);
+                                g.name, mask_name(mask), tokens, g_lanes, context, max_visible,
+                                keys, layers.count(), timing.us, gbps,
+                                gbps / bench::device_roofs().dram_gbs * 100.0,
+                                bench::device_roofs().dram_gbs, gbps / kReadGBs * 100.0, kReadGBs,
+                                tflops, timing.null_pc);
                 }
             }
         }
@@ -450,6 +470,8 @@ int main(int argc, char** argv) {
         }
         const Options options = parse(argc, argv);
         g_fp8                 = options.fp8;
+        g_lanes               = options.lanes;
+        const ops::ScopedInvariantRoutes profile(options.exact);
         cudaStream_t stream   = nullptr;
         CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         if (options.decode) { run_decode(options, stream); }

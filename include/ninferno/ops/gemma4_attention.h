@@ -244,6 +244,18 @@ void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, c
     const WorkspaceArena& arena, std::int32_t batch, std::int32_t head_dim, std::int32_t q_heads,
     std::int32_t kv_heads, Gemma4AttentionEnvelope envelope, std::int32_t window);
 
+/**
+ * The signal bytes (DeviceArena's signal_bytes, ArenaPage::signals) with which decode calls of
+ * `batch` rows under the invariant route profile set none in their workspace: 0 outside it, and
+ * where no kernel of the geometry uses signals. In an arena with fewer the calls give the same
+ * bytes and take two memsets each.
+ */
+[[nodiscard]] std::size_t gemma4_attention_signal_bytes(std::int32_t head_dim, std::int32_t q_heads,
+                                                        std::int32_t kv_heads,
+                                                        Gemma4AttentionEnvelope envelope,
+                                                        std::int32_t window,
+                                                        std::int32_t batch = 1);
+
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream,

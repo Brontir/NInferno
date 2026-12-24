@@ -5,6 +5,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/narrow.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -118,6 +119,16 @@ std::size_t chain_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_
 
 // What the three allocations of the partials may lose to their alignment.
 constexpr std::size_t kPartialAlignment = 3 * 256;
+
+// A narrow call's workspace under the invariant route profile (narrow.h), 0 outside it. The widest
+// has the most.
+std::size_t narrow_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
+                         Gemma4AttentionEnvelope envelope, std::int32_t window) {
+    if (!invariant_routes_active()) return 0;
+    return detail::gemma4_narrow_bytes(
+        head_dim, q_heads, kv_heads, window, static_cast<std::int32_t>(envelope.max_visible_keys),
+        std::min(envelope.max_tokens, detail::kGemma4DecodeMaxTokens));
+}
 
 } // namespace
 
@@ -279,7 +290,8 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
             detail::gemma4_attention_decode_plan(head_dim, q_heads, kv_heads, window, tokens));
         capacity = std::max(capacity, layout.peak_bytes(1));
     }
-    return std::max(capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window));
+    return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window),
+                     narrow_bound(head_dim, q_heads, kv_heads, envelope, window)});
 }
 
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,
@@ -300,7 +312,20 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
         (void)allocate_partials(layout, profile, plan);
         capacity = std::max(capacity, layout.peak_bytes(1));
     }
-    return std::max(capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0));
+    return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0),
+                     narrow_bound(head_dim, q_heads, kv_heads, envelope, 0)});
+}
+
+std::size_t gemma4_attention_signal_bytes(std::int32_t head_dim, std::int32_t q_heads,
+                                          std::int32_t kv_heads, Gemma4AttentionEnvelope envelope,
+                                          std::int32_t window, std::int32_t batch) {
+    constexpr const char* op = "gemma4_attention signals";
+    if (!is_geometry(head_dim, q_heads, kv_heads)) { fail(op, "unsupported geometry"); }
+    require_envelope(envelope, op);
+    if (!invariant_routes_active()) return 0;
+    return detail::gemma4_narrow_signal_bytes(
+        head_dim, q_heads, kv_heads, window, static_cast<std::int32_t>(envelope.max_visible_keys),
+        std::min(envelope.max_tokens, detail::kGemma4DecodeMaxTokens), batch);
 }
 
 std::size_t gemma4_attention_batch_workspace_bytes(const WorkspaceArena& arena, std::int32_t batch,
@@ -392,6 +417,14 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     // column differed from a decode step once the keys passed one split, or on a sliding layer
     // (gpt-oss, 64q/8kv W128, T=8: 2478 of 32768 values).
     if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active()) {
+        // A few tokens of a causal layer: two kernels with the same bytes, over more of the board.
+        if (detail::gemma4_narrow_takes(profile->head_dim, profile->q_heads, profile->kv_heads,
+                                        tokens, launch.block, sinks != nullptr) &&
+            detail::gemma4_narrow_launch(launch, binding.batch,
+                                         static_cast<std::int32_t>(envelope.max_visible_keys),
+                                         workspace, stream)) {
+            return;
+        }
         // A chained call (full causal layers) when its workspace fits what the arena has free:
         // the same bytes either way, so the arena only decides the speed.
         auto scope              = workspace.scope();
