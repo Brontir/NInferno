@@ -573,8 +573,8 @@ target with strictly positive gain exists, the private baseline or Skip is execu
 
 Private checkpoints (TurnClosure, ResponseReplay, long anchor) use the same planner and the same rule:
 if private-only capture is feasible in spare capacity it is published directly; if not feasible (the Device/Host State slots are full of inactive owners),
-it enters the planner as a scenario, where the candidate is the new checkpoint of the active continuation it joins, the weight is that
-continuation's retention weight, and the victims are all legal inactive owners (the request's own lineage is the evidence for a private
+it enters the planner as a scenario, where the candidate is the new checkpoint of the active continuation it joins, counted by the uses
+expected of that continuation, and the victims are all legal inactive owners (the request's own lineage is the evidence for a private
 checkpoint and does not need the pressure evidence that shared requires). Only with a strictly positive gain does it evict/demote; otherwise Skip.
 Without this path, once the catalog fills all State slots, every new request would skip its own checkpoint, while its endpoint would still evict an old owner
 at finish: the old owner would stay forever and the new checkpoint would never be saved (repeated requests and the next conversation turn
@@ -625,6 +625,10 @@ The Program generates semantic successors from the current residual deficit, che
 
 A single owner action temporarily yields no reclaim and cannot be deleted before the joint post-state, because it may form a last-reference release
 together with another action.
+
+A target changes each KV page and each StateImage once. Owners that begin with one system prompt hold the same pages, so the successors
+of an owner leave out what the target's other owners already move or free; a target that changed a page twice would be structurally
+invalid. The drop of a checkpoint beside pages on their way to Host takes the pages it frees out of that move.
 
 ---
 
@@ -697,24 +701,63 @@ explicit shared credit gives the public value:
 PublicValue(S)=EmpiricalValue(S)+SharedCredit(S)
 \]
 
-Private retention means each owner has one more unobserved future reuse. When comparing the baseline \(S_b\) with the target \(S_t\),
-keeping checkpoint identity unchanged, first compute each checkpoint's saving loss, then take the maximum within the owner:
+A private owner is expected to be used again by the next turn of its conversation, which nobody has asked for yet. When comparing the
+baseline \(S_b\) with the target \(S_t\), keeping checkpoint identity unchanged, first compute each checkpoint's saving loss, then take the maximum
+within the owner:
 
 \[
-PrivateLoss_o(S_b,S_t)=w_o\max_{p\in o}
+PrivateLoss_o(S_b,S_t)=u_o\max_{p\in o}
 \max(0,Saving(p,S_b)-Saving(p,S_t))
 \]
 
 `PrivateLoss` of different owners is summed. This way, nested checkpoints of the same continuation are not all treated as future requests,
-nor does a still-usable end checkpoint mask the loss of an earlier TurnClosure or long anchor. The weights are:
+nor does a still-usable end checkpoint mask the loss of an earlier TurnClosure or long anchor.
 
-| Private retention | prior weight |
-|---|---:|
-| Disposable | 1 |
-| RecentPrivate | 4 |
-| LiveSession | 16 |
+The turn that left a checkpoint matches it as well: the end of its own prompt is a place it could have started from. The next turn is
+expected already, so for the last turn of an owner's conversation the owner's own checkpoints (`own_demand`) only stand in for a prefix of
+someone else's that this turn matches: while they are there, a lost system prompt costs this turn nothing; once they are gone, it asks for
+the prompt as any other request does; and their own loss is the private loss alone. Counted twice, a one-time request that had just been
+answered weighed more than several short sessions, for 32 requests.
 
-A shared owner has no fixed retention multiplier. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
+\(u_o\) is the number of uses expected of the conversation among the next 32 requests, as the public value counts the uses of a prefix among the last
+32 (`conversation_pace.h`):
+
+\[
+u_o=\frac{32}{\max(g_o,\ n_o)}
+\]
+
+- \(n_o\) is its silence: the requests admitted since its last turn.
+- \(g_o\) is its usual pause, in requests as well: the mean of its own pauses and of one to begin with. That one is what the server is used
+  to, measured on the conversations that come back (a running mean, a sixteenth of the way to each pause); four times that for an owner
+  without a session key (RecentPrivate). The mean starts at 8, which is soon forgotten: started at 2 or at 32, the streams below change by
+  2 % at most.
+
+A conversation that comes back every other request counts 16 times, one that has been silent for 64 requests half a time. Until it is late
+it counts in full, however long its pauses are. Three owners do not follow their own pace:
+
+- of a Disposable one nothing is expected, whatever it did before: 1/65536 of a use, which tells only between two of them;
+- a session a router keeps (`CacheRetentionHint::Kept`) is never late: until it is released, \(n_o\) does not count;
+- the branch a session has left begins again, as a RecentPrivate owner that never came back.
+
+The numbers 16, 4 and 1 of the three classes were the whole weight before. A conversation then kept its price long after it was over: the
+long ones, the dearest to rebuild, stayed, and one that had spoken a moment ago went, so that a better search computed more in a steady mix
+of sessions, not less. A value that falls from the first request of silence on, as \(1/(1+n/n_0)\), is no way out either: where
+conversations take turns and all but one fit, the one silent for longest is the next to speak.
+
+`ninferno_qwen3_5_pressure_plan_test` serves streams of requests with the planner and counts the prompt tokens that have to be computed. For
+16 streams of 300 requests each: with the search and the weights of before, with the search of 8.7 and those weights, and now:
+
+| | before | the search alone | now |
+|---|---:|---:|---:|
+| a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −17.4 % |
+| six conversations in strict turn where five fit | 4,557,123 | −0.5 % | −0.5 % |
+| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −22.5 % |
+| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.5 % |
+
+A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at −0.01, +0.38
+(±0.15, one standard error), −16.2 and 0.00 %, over its first 64 at −0.19, −0.18 (±0.13), −28.5 and −0.84 %.
+
+Of a shared owner no uses are expected beyond those counted. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
 it is consumed on the first later exact match, or expires after 32 successful materializations.
 Multiple pieces of evidence at the same frontier do not stack credits.
 
@@ -735,9 +778,9 @@ NetGain=PublicValue(S_t)-PublicValue(S_b)
 \]
 
 \(PrivateGain_o\) is the same expression in the opposite direction:
-\(w_o\max_{p\in o}\max(0,Saving(p,S_t)-Saving(p,S_b))\). Pressure can only lower the saving of existing owners,
-so the gain comes only from the published candidate checkpoint: its owner weight is the retention weight of the continuation it joins;
-when the baseline has already published that private checkpoint, the weight is 0 (not counted twice).
+\(u_o\max_{p\in o}\max(0,Saving(p,S_t)-Saving(p,S_b))\). Pressure can only lower the saving of existing owners,
+so the gain comes only from the published candidate checkpoint: it counts by the uses expected of the continuation it joins;
+when the baseline has already published that private checkpoint, by none (not counted twice).
 
 Before execution, the candidate subset additionally subtracts the exact `SplitCost`; after the capture offer arrives the split has already happened and is not charged again.
 `ImmediateDelta` includes the transfer/copy cost of the shared target relative to the private baseline, multiplied by the number of the current capture owner
@@ -753,8 +796,16 @@ For a target that has not been assessed, the Program returns the physical residu
 stable ordinal. The ResourceManager merges these facts with the portfolio policy and the logical publication conditions into a priority.
 The construction target contains both the physical capacity and the logical adoptability; a zero physical deficit cannot substitute for the publication-slot check.
 
-These values only decide the exploration order and whether the optional quota boundary is worth continuing to search: they cannot mark a target feasible, cannot prove that the
-incumbent is optimal, and cannot participate in physical readiness. A combined action may cancel a copy, so the predicted cost is not a mathematical lower bound usable for pruning. Only a complete exact assessment together with the logical-adoption check can produce an adoptable plan.
+The search is as good as this forecast, so it is made of what the exact assessment is made of:
+
+- A dropped checkpoint comes back from the nearest one its owner keeps below it plus the prefill between the two, and from the root where
+  none is left (`checkpoint_rebuilds`). Priced from the root, an endpoint a few tokens past its own turn closure, the cheapest thing there
+  is to give up, looked like the dearest.
+- What several owners hold together comes free when the last of them lets go (`joint_release`); no owner's own effect says so.
+
+These values only decide the exploration order, which targets are assessed, and whether the optional quota boundary is worth continuing to search: they cannot mark a target feasible, cannot prove that the
+incumbent is optimal, and cannot participate in physical readiness. A combined action may cancel a copy, so the predicted cost is not a lower bound of what a target leads to. Without the request's copies it is:
+further actions only add to what a target loses. A target that is no cheaper than the incumbent even so is not assessed. Only a complete exact assessment together with the logical-adoption check can produce an adoptable plan.
 
 ### 8.5 No-pressure Path
 
@@ -796,9 +847,19 @@ Within one planning problem:
    balancing value against forming a feasible plan quickly, without constructing State/KV actions.
 3. Complete candidates are evaluated first, and after a failure repair continues according to the exact physical and logical feedback. Conditions such as Host geometry that cannot be proven from total bytes
    require earlier exact feedback. Ordinary alternatives are kept outside the local construction.
-4. The complete joint post-state settles unique objects, aliases, Move/Fork, COW, Host geometry, and stage peaks.
+4. An alternative that its forecast leaves short of room is first completed by the cheapest construction options, once a target: an
+   assessment costs as much as two hundred of them and would only confirm that room is short.
+5. The complete joint post-state settles unique objects, aliases, Move/Fork, COW, Host geometry, and stage peaks.
    Only results that are physically feasible and logically adoptable participate in the final J and the stable tie-break comparison.
-5. When any optional planning, work, or capacity budget is exhausted, the best verified incumbent is returned.
+6. When any optional planning, work, or capacity budget is exhausted, the best verified incumbent is returned.
+
+`ninferno_qwen3_5_pressure_plan_test` (no GPU) holds the search to the best plan there is, found by trying every one, on random small
+caches. The chosen plan's price over the best one's, on 1000 caches of private conversations and on 1000 where a system prompt is shared:
+
+| | best plan found | mean | worst | assessments |
+|---|---:|---:|---:|---:|
+| private conversations | 98.7 % | +0.01 % | +3 % | 3.7 |
+| with a shared system prompt | 84 % | +0.2 % | +6 % | 5.1 |
 
 Construction, repair, ordinary expansion, the maximal target, and seal share the candidate-specific domain and the exact evaluator.
 Cursors, the target arena, and borrowed summaries are valid only within the same planning session/revision; stopping or discarding a batch cannot produce a
@@ -818,7 +879,8 @@ operation itself. One unit is the nominal host cost of one construction-option s
 The planner predicts the next operation's cost from the units the previous ones were charged. Nothing bounds the search's
 wall time but these units, so an assessment and an expansion are charged at the worst host cost expected of one (about
 200 µs, against a typical 20 µs): at 200 µs an assessment, a busy boundary still ends within about 10 ms and an idle one
-within 50 ms. A construction option is charged 1 unit and assumed to take at most 1 µs, which is not measured yet. A
+within 50 ms. A construction option is charged 1 unit and assumed to take at most 1 µs. Beside an RTX 4070 Ti, over 512
+searches of 64 conversations, a unit took 0.23 µs on average and 0.55 µs in the slowest. A
 capture decision assesses at most 50 targets over all its scenarios and its private fallback (`kDecisionTargets`: 10 ms at
 a worst 200 µs a target), whatever the economic grant. Every unit cost and boundary size is a declared estimate awaiting calibration on lab hosts against the
 request log's `search_elapsed_ns` against `search_units` and `planning_elapsed_ns` against `planning_units`; a wrong one changes
@@ -829,7 +891,8 @@ inspection charge, so none of them resets it. It is 50 000 units when no other r
 wait (the former 50 ms and 10 ms at the nominal unit, and at most 250 and 50 assessments). The mandatory identity assessments are charged to it too. The planner
 first searches with a window of at most 5 000 units, then decides whether to extend it from the expected improvement still
 obtainable and the completion cost: a search may spend a twentieth of the predicted saving, at 1 000 predicted device
-nanoseconds a unit, shared by the affected requests. An incomplete prediction gets only one exploration episode of at most
+nanoseconds a unit, shared by the affected requests. Every extension after the first also needs a better plan found since the
+one before it; until there is any, work alone will do. An incomplete prediction gets only one exploration episode of at most
 5 000 units, and realized gains cannot be used repeatedly to extend the quota. Targets, work, and session storage are still
 independently bounded. A cancelled request keeps no optional headroom; its queue deadline is checked before inspection and
 does not shorten the search.
@@ -993,8 +1056,8 @@ If the Program can no longer form an interpretable stable state, it enters Engin
 
 ### 10.1 Retention Policy
 
-The private retention class affects portfolio value through the owner prior and provides no fixed eviction order. The value of a shared owner
-comes from real demand and the not-yet-expired explicit credit. The planner may combine:
+The private retention class says how soon a conversation is expected back before it has come back once (8.3), and provides no fixed eviction
+order. The value of a shared owner comes from real demand and the not-yet-expired explicit credit. The planner may combine:
 
 - deleting redundant replicas;
 - demoting a Device KV replica to Host-only;
@@ -1098,6 +1161,7 @@ document.
 | cross-candidate bounded planner | `src/runtime/engine/context_cache/materialization_planner.h` |
 | typed capture-publication bounded entrypoint (shared and private) | `src/runtime/engine/context_cache/capture_planner.h` |
 | shared/private portfolio value | `src/runtime/engine/context_cache/context_portfolio_value.h` |
+| how soon a conversation is expected back | `src/runtime/engine/context_cache/conversation_pace.h` |
 | machine cost model | `src/runtime/engine/context_cache/context_cost.cpp` |
 | prefill measurement signature | `src/models/qwen3_5/measurement.cpp` |
 | common resource summaries | `src/runtime/contract/resources.h` |

@@ -155,6 +155,16 @@ struct PressureKVDecision {
                                                    PressureKVDecision) noexcept = default;
 };
 
+// How a dropped checkpoint comes back: from `kept`, the nearest one its owner has left below it, or
+// from the root where that is null.
+struct CheckpointRebuild {
+    std::optional<runtime::CheckpointRef> kept;
+    runtime::PrefillWork work;
+
+    [[nodiscard]] friend bool operator==(const CheckpointRebuild&,
+                                         const CheckpointRebuild&) noexcept = default;
+};
+
 // One Program-private complete outcome for one eligible owner. It may combine State, Main KV,
 // Backend KV, and checkpoint changes; common scheduling never observes these physical decisions.
 struct PressureDecision {
@@ -163,6 +173,7 @@ struct PressureDecision {
     std::vector<PressureKVDecision> main_kv_changes;
     std::vector<PressureKVDecision> backend_kv_changes;
     std::vector<runtime::CheckpointRef> dropped_checkpoints;
+    std::vector<CheckpointRebuild> dropped_rebuilds; // of dropped_checkpoints, by index
     PhysicalDelta checkpoint_drop_effect;
     PhysicalDelta effect;
     std::vector<runtime::ContextTransferRequirement> transfer_requirements;
@@ -967,6 +978,7 @@ private:
     mutable std::vector<std::uint8_t> pressure_shared_owner_scratch_;
     mutable std::vector<std::vector<runtime::CheckpointRef>> pressure_private_drop_scratch_;
     mutable std::vector<PressureSelectedState> pressure_state_scratch_;
+    mutable std::vector<StateImageHandle> pressure_changed_states_;
 
     void begin_pressure_page_scratch() const noexcept;
     [[nodiscard]] PressurePageScratchSlot& pressure_page_scratch(const LogicalKVPageStore& store,
@@ -1383,17 +1395,28 @@ private:
     protected_materialization_page(const MaterializationSourceProtection* protection,
                                    const KVAddressSpaceStore& addresses, std::uint32_t page_offset,
                                    LogicalKVPageHandle page, bool backend) const;
+    // The pages and images that the other owners of a pressure target change. A target changes each
+    // of them once, so the options of one more owner leave these alone.
+    void begin_pressure_changes() const noexcept;
+    void add_pressure_changes(const SequenceState* sequence, const SharedPrefixState* shared,
+                              const qwen3_5::detail::PressureDecision& decision) const;
+    [[nodiscard]] bool pressure_changes(const LogicalKVPageStore& store,
+                                        LogicalKVPageHandle page) const;
+    [[nodiscard]] bool pressure_changes(StateImageHandle state) const noexcept;
     [[nodiscard]] std::optional<qwen3_5::detail::PressureDecision>
     inspect_pressure_option(const SequenceState& sequence, detail::PhysicalResources deficit,
                             const MaterializationSourceProtection* protection           = nullptr,
                             const qwen3_5::TargetKVRequirement* retained_requirement    = nullptr,
                             std::span<const runtime::CheckpointRef> dropped_checkpoints = {},
-                            std::span<const StateImageHandle> released_states           = {},
                             const qwen3_5::detail::PressureDecision* current = nullptr) const;
     [[nodiscard]] std::vector<qwen3_5::detail::PressureDecision>
     inspect_pressure_successors(const SequenceState& sequence, detail::PhysicalResources residual,
                                 const MaterializationSourceProtection* protection,
                                 const qwen3_5::detail::PressureDecision* current = nullptr) const;
+    // `changes` names state and KV changes only; the answer adds what they free, take and copy.
+    [[nodiscard]] qwen3_5::detail::PressureDecision
+    inspect_replica_changes(const SequenceState& sequence,
+                            qwen3_5::detail::PressureDecision changes) const;
     [[nodiscard]] std::vector<qwen3_5::detail::PressureDecision> inspect_shared_pressure_successors(
         const SharedPrefixState& shared, detail::PhysicalResources residual,
         const MaterializationSourceProtection* protection,
@@ -1657,6 +1680,18 @@ struct PressurePlanningSessionImpl {
         bool shared = false;
     };
 
+    // What several of the owners hold and nothing else does. It comes free when the last of them
+    // lets go, which no owner's own effect counts.
+    struct JointHolding {
+        struct Holder {
+            std::uint32_t owner_index = 0;
+            std::optional<runtime::CheckpointRef> checkpoint; // of an image; null: a KV page
+        };
+
+        std::vector<Holder> holders;
+        detail::PhysicalResources held;
+    };
+
     struct PhysicalCandidateBinding {
         const CandidateState* state                 = nullptr;
         const AdmissionCandidateImpl* admission     = nullptr;
@@ -1705,6 +1740,10 @@ struct PressurePlanningSessionImpl {
         bool identity = false;
     };
 
+    // Of each kind of resource, in the order of guidance_choices' residual, the most that evicting
+    // one more owner would free beyond the choices made.
+    using Relief = std::array<std::uint64_t, 6>;
+
     struct ConstructionSlot {
         std::vector<std::uint16_t> choices;
         std::vector<ConstructionOption> options;
@@ -1713,7 +1752,8 @@ struct PressurePlanningSessionImpl {
         std::uint32_t candidate_index = 0;
         std::uint32_t generation      = 0;
         std::uint32_t scan_generation = 1;
-        detail::PhysicalResources residual;
+        detail::PhysicalResources residual; // of `choices`, as `relief` is
+        Relief relief{};
         bool restore = false;
         bool leased  = false;
     };
@@ -1746,9 +1786,11 @@ struct PressurePlanningSessionImpl {
     static void release_construction(const void*, std::uint32_t, std::uint32_t) noexcept;
     [[nodiscard]] runtime::PressureTargetGuidance
     guidance_choices(std::uint32_t candidate_index, std::span<const std::uint16_t> choices,
-                     std::uint32_t ordinal,
+                     const Relief& relief, std::uint32_t ordinal,
                      std::optional<std::size_t> override_owner = std::nullopt,
                      const PressureDecision* override_decision = nullptr);
+    [[nodiscard]] Relief additional_relief(std::uint32_t candidate_index,
+                                           std::span<const std::uint16_t> choices) const;
     [[nodiscard]] detail::PhysicalResources
     construction_residual(std::uint32_t candidate_index,
                           std::span<const std::uint16_t> choices) const;
@@ -1783,11 +1825,20 @@ struct PressurePlanningSessionImpl {
                                               bool root_maximal = false);
     void index_target(std::uint32_t target_index);
     void populate_options(std::uint32_t candidate_index);
+    void find_joint_pages();
+    void find_joint_images();
+    // By owner index, null for an owner the target leaves alone.
+    [[nodiscard]] detail::PhysicalResources
+    joint_release(std::span<const PressureDecision* const> decisions) const;
+    // What the owner `victim` offers beside the choices of the others.
     [[nodiscard]] std::vector<PressureDecision>
-    pressure_successors(const CandidateVictimOptions& victim_options,
+    pressure_successors(const CandidateOptions& options, std::size_t victim,
+                        std::span<const std::uint16_t> choices,
                         const detail::PhysicalResources& residual,
                         const Core::MaterializationSourceProtection& protection,
                         const PressureDecision* current) const;
+    [[nodiscard]] const SequenceState* private_state(const Owner& owner) const;
+    [[nodiscard]] const SharedPrefixState* shared_state(const Owner& owner) const;
     [[nodiscard]] std::uint32_t acquire_assessment_slot();
     static void release_assessment_slot(const void* owner, std::uint32_t slot,
                                         std::uint32_t generation) noexcept;
@@ -1799,6 +1850,7 @@ struct PressurePlanningSessionImpl {
     std::vector<PhysicalCandidateBinding> candidates;
     std::vector<runtime::PlanningCandidateId> candidate_ids;
     std::vector<Owner> owners;
+    std::vector<JointHolding> joint_holdings;
     std::vector<CandidateOptions> candidate_options;
     std::vector<TargetNode> targets;
     std::vector<std::uint16_t> target_choice_arena;
@@ -1824,8 +1876,9 @@ struct PressurePlanningSessionImpl {
     std::vector<PressureCheckpointRecoveryProjection> assessment_impact_projections;
     std::vector<runtime::CheckpointRecoveryAlternativeWork> assessment_recovery_alternatives;
     Core::PressureRecoveryScratch recovery_scratch;
+    mutable std::vector<const PressureDecision*> guided_decisions; // by owner index
     std::vector<runtime::PressureOwnerOutcome> guidance_outcomes;
-    std::vector<runtime::PressureCheckpointOutcome> guidance_checkpoint_changes;
+    std::vector<runtime::PressureCheckpointLoss> guidance_checkpoint_losses;
     std::vector<runtime::PressureOwnerRecoveryGuidance> guidance_recovery;
     std::array<ConstructionSlot, 4> construction_slots;
     std::uint32_t construction_generation = 0;

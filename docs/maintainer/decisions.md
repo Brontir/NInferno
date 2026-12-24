@@ -6471,7 +6471,7 @@ FP8 rows had tiles of the same kind. Gemma 4 E4B has two matrices like these in 
 | | NVFP4, 32 x 4096 | 125 / 15.4 | 127 / 25.6 | 130 / 29.1 | 158 / 41.8 | 267 / 138 | 836 / 442 |
 | | FP8, 32 x 4096 | 65.7 / 14.5 | 76.9 / 25.3 | 79.6 / 28.5 | 157 / 41.5 | 210 / 139 | 561 / 447 |
 
-A call of one to seven tokens pays 0.1 to 2 us for the one form, a chat's prompt has none since DECISIONS 129.
+A call of one to seven tokens pays 0.1 to 2 us a layer for the one form (to 3 on an RTX 2080 Ti, 3 to 5 on a Quadro GV100), a chat's prompt has none since DECISIONS 129.
 
 **Prompts**, ms to the first token, `--spec none`, the two servers in turns (A B B A):
 
@@ -6540,11 +6540,172 @@ RTX 3060; Gemma 4 E4B 11.2 / 10.7 and 10.4 / 9.8, 11.8 / 11.2 and 10.9 / 10.3, 2
 
 **What would reverse it.** A prompt that starts its answer 1 % later on two boards.
 
+## 153. The ring tile takes the verify calls of the 1- and 2-bit formats, Q4_0 and Q8_0 by the work an SM gets, and IQ2_XXS and IQ2_XS decode by one byte permute (24.12, races on eight boards, servers on five boards)
+
+**Question.** The ring tile reads the weight of a verify call once, by every SM, to the end ([126](#126-the-ring-tile-takes-the-verify-calls-from-five-tokens-and-a-round-is-priced-at-the-kernels-its-dispatch-takes-2312-races-on-eight-boards-rounds-of-eight-cards)).
+Its band had the K-quants from Q3_K on and the codebook formats from IQ3_XXS on. It reads Q2_K, IQ2, IQ1, Q4_0 and Q8_0 too, and there the
+ranking and the start's duel decided call by call. What do these formats run past eight tokens, where no duel is held?
+
+**Measured, a call.** One call after an L2 flush, the ring tile against the best other int8 route, three matrices of 3840×3840 to 15360×3840:
+17 to 45 % shorter over nine to thirty-two tokens in the 1- and 2-bit formats on all eight boards (56 % at most), 7 to 38 in Q4_0, 2 to 36 in
+Q8_0 ([the table](kernel-proposals.md#am-the-ring-tile-a-verifys-weight-read-once-by-every-sm-to-the-end-pr-b-built-before-its-entry)).
+The register MMA reads the weight once a 16 columns, and a small format's rows are short: its tile spends the call on products the DRAM waits for.
+A default start mostly ran that one there, with 16-bit activations: on an RTX 4090 a 4096×4096 matrix at 8 to 32 tokens in IQ2_XXS, IQ1_M,
+Q2_K, Q4_0 and Q8_0 alike. On the tile these calls round their activations to int8, as the larger formats' do since 126 and as the calls of up to
+eight tokens did where a duel chose the tile. `fast` allows that; `--activations exact` ran the tile's 16-bit form before and does now.
+
+**Decision.** These formats join `ring_verify` from five tokens, and ask the work at every width of the band (`ring_verify_by_work`):
+
+- Past eight tokens the law of [134](#134-a-16-bit-ring-tile-takes-a-call-of-up-to-48-tokens-in-one-pass-past-eight-tokens-the-rule-gives-the-tile-a-call-by-the-work-its-sms-get-and-a-kernels-reads-of-its-frame-are-listed-2412-races-on-four-boards-rounds-on-eight)
+  (`ring_verify_pays`) stands as it is.
+- At five to eight tokens the formats already in the band leave a small matrix to the duel. These do not: 1024×3840 at eight tokens takes the
+  tile 53 to 57 % longer than the register MMA on an RTX 5090 (IQ2_S, IQ1_S, IQ1_M), and a start that holds no duel would run it. Over the
+  boards and shapes at 5, 6 and 8 tokens a choice without the tile takes 16.4 % more than the better of the two, the tile everywhere 3.4, the
+  same law 0.9.
+
+- A Q8 matrix of a shape with kernels of its own (the drafters we convert) goes to the tile in the band as well. A call without a workspace, which
+  the tile needs for its sums, keeps the shape's own kernel (`linear_pair`'s two).
+
+**The IQ2 decodes.** A magnitude of the IQ2 grids is 8, 25 or 43, so a value with its sign is one of six bytes, and one byte permute makes
+four of them. The tables of IQ2_XXS and IQ2_XS now hold a nibble a value, of a grid index the magnitudes and of a ksigns index the signs, and
+their OR is the permute's selector. The bytes are the same. The tile's call, its activation quantized before it, two CTAs an SM, 1024×3840 to
+15360×3840:
+
+| | RTX 3090 | RTX 4070 Ti SUPER | RTX 5070 Ti |
+|---|---:|---:|---:|
+| IQ2_XXS, 8 columns | −4.6 to −6.4 % | −0.7 to −2.4 % | −3.2 to −8.6 % |
+| 32 columns | −5.1 to −8.5 | −4.1 to −6.2 | −4.7 to −8.0 |
+| IQ2_XS, 8 columns | −2.6 to −6.9 | −1.7 to −4.4 | −9.4 to −11.9 |
+| 32 columns | +1.7 to −5.2 | −2.4 to −3.7 | −8.0 to −17.9 |
+
+- The two lanes of an IQ2_XS group read the halves of one word. With a table a half they met in a bank, and the tile of eight columns took 5 to
+  10 % longer than before instead.
+- With no decode at all, the staged words as codes, the IQ2_XXS call (3840×15360, eight columns) takes 1 to 2 % less on the RTX 4070 Ti SUPER
+  and the 5070 Ti and 14 % less on the RTX 3090. What is left there is the memory and the products.
+- Tried and left: the same selectors for IQ2_S, whose signs are bits and need no table (+3 to +5 % on the RTX 3090); magnitudes beside what a
+  sign flips in them, entries of eight and sixteen bytes (+12 to +36 %: a wide random load meets in more banks); one load of a chunk instead of
+  four small ones in the other i-quants (−5 to +15 %).
+
+**Measured, served.** Default starts, 20 requests of 256 tokens a stream, tokens a second, the arms in the order before, after, after, before
+(the mean of the two passes):
+
+| Board, model | 1 request | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 4090, Qwen3.8 27B UD-IQ2_XXS | 218 → 217 (−0.3 %) | 363 → 367 (+0.9 %) | 441 → 604 (+36.8 %) | 740 → 977 (+32.1 %) |
+| RTX 4070 Ti SUPER, the same | 144 → 148 (+3.0 %) | 228 → 230 (+1.2 %) | 285 → 389 (+36.3 %) | 446 → 590 (+32.1 %) |
+| RTX 3090, the same | 136 → 136 (+0.7 %) | 213 → 222 (+4.6 %) | 259 → 347 (+33.8 %) | 391 → 498 (+27.3 %) |
+| RTX 5070 Ti, the same (before once) | 159 → 161 (+1.7 %) | 282 → 289 (+2.6 %) | 332 → 458 (+37.9 %) | 506 → 673 (+32.9 %) |
+| RTX 4070 Ti, Gemma 4 12B Q4_0 | 134 → 134 (−0.6 %) | 182 → 199 (+9.7 %) | 381 → 427 (+12.0 %) | 660 → 714 (+8.1 %) |
+
+At one and two requests a round is of four to eight tokens. There the duel of a start had mostly found the tile without the rule (two starts of
+Gemma's gave 171 and 193 tokens a second at two requests).
+
+**What it costs.** The 16-bit tiles of `--activations exact` decode the same way. A call, the new decode against the old, three matrices:
+
+| | 12 tokens | 20 | 24 | 32 | 40 to 48 |
+|---|---:|---:|---:|---:|---:|
+| RTX 3090, IQ2_XXS | +1 to +1 % | +3 to +3 | +1 to +3 | | −4 to +2 |
+| RTX 3090, IQ2_XS | +2 to +6 | +3 to +6 | +10 to +13 | | −5 to +2 |
+| RTX 4070 Ti SUPER, IQ2_XXS | | | −5 to −4 | −5 to −2 | −1 to +4 |
+| RTX 4070 Ti SUPER, IQ2_XS | | | −4 to −1 | −6 to 0 | −6 to −1 |
+| RTX 5070 Ti, IQ2_XXS | | | | −4 to −1 | −11 to +1 |
+| RTX 5070 Ti, IQ2_XS | | | | −2 to 0 | −20 to −2 |
+
+Ampere's 16-bit tile of up to 48 columns is compiled for the CTAs an SM holds, 128 registers a thread. The permute's two constants and the lane's
+two table addresses are four more that live through the loop, and what they push out is read back from the frame at every step
+(`frame_reads/sm_86.txt`: 5 reads became 19 in IQ2_XS's tile of 48 columns). Seven forms of the decode were compiled for it: the tables' place known
+at compile time, one address for both tables, two words of a chunk at a time, loads that keep their order, and their pairs. They move the count by 1
+to 8 and leave the tile of 48 columns at 20 to 22. A form of the kernel that carries fewer registers through the loop has to give them back.
+
+**What would reverse it.** A served cell that loses 1 % or more, twice, in the paired protocol, or a board whose race table puts the tile behind
+another route on a matrix the law gives it by 5 % or more.
+
+## 154. An idle conversation is worth the turns expected of it, and a request takes from the cache what is cheapest to lose (24.12, streams and random caches on the host, servers on three boards)
+
+**Question.** Three chats begin with one system prompt and wait for their next turn. A long request needs more memory than is free. Four
+conversations were thrown out for it, where moving pages to Host would have done, and the chats' next turns began after 168, 187 and 103 ms
+on an RTX 4070 Ti. Does the search miss the better plan, or does the price prefer the worse one?
+
+**Decision.** Both did, and they are mended together.
+
+- *What a loss is worth.* An idle conversation counts by the turns expected of it among the next 32 requests, `32 / max(g, n)`: `g` is its
+  usual pause and `n` its silence, both in requests (`conversation_pace.h`). `g` is the mean of its own pauses, begun with the one the
+  server measures on the conversations that come back, four times that without a session key. Nothing is expected of a one-time request:
+  1/65536 of a use. A session a router keeps is never late; the branch a session has left begins again.
+- *What was asked for.* The last turn of a conversation is a request for the system prompt it began with, not for the conversation's own
+  checkpoints: the next turn is expected of them already (`own_demand`).
+- *How a plan is found.* A lost checkpoint is forecast from the nearest one its owner keeps, not from the root. A checkpoint can go beside
+  pages that are on their way to Host. A target changes a page once, whoever holds it. What several owners hold comes free with the last of
+  them. A target that is short of room is completed by forecasts before it is assessed, and one that cannot beat the best plan so far is not
+  assessed. A search is extended a second time only where its last window found a better plan.
+
+**Why.** The weights were 16 with a session key, 4 without, 1 for a one-time request, whatever the silence. The dearest conversations to
+rebuild are the long ones, so those stayed long after they were over and a short live one went. The better the search, the more surely:
+better plans at the old price computed 3, 6 and 9 % more prompt tokens in three sequences on an RTX 4090. The window of 32 is the one the
+uses of a shared prefix are counted over already, so a private and a shared use weigh the same, and the only number left is where the
+measured pause starts (8). A conversation counts in full until it is late: where six take turns and five fit, the one silent for longest is
+the next to speak.
+
+**Exam.** Random small caches, 1000 of each kind, the plan against the best there is by trying all of them
+(`ninferno_qwen3_5_pressure_plan_test`):
+
+| | the best plan found | over the best, mean | worst | assessed a search |
+|---|---:|---:|---:|---:|
+| private conversations, before / after | 81.6 / 98.7 % | 4.23 / 0.01 % | 137 / 3 % | 18.4 / 3.7 |
+| with a shared system prompt | 60.7 / 84.1 % | 22.7 / 0.22 % | 2000 / 6 % | 19.9 / 5.1 |
+| and one-time requests | 73.3 / 89.2 % | 8.59 / 0.09 % | 635 / 7 % | 19.4 / 5.5 |
+
+Streams of 300 requests served with the planner, 16 of each kind, the prompt tokens computed against before:
+
+| | the search alone | with the price | sd of a stream | the first 32 requests, 1,000 streams | the first 64 |
+|---|---:|---:|---:|---:|---:|
+| a mix of sessions and one-time requests | +2.3 % | -17.4 % | 2.7 | -0.01 % | -0.19 % |
+| six conversations in strict turn, five fit | -0.5 % | -0.5 % | 2.4 | +0.38 ± 0.15 % | -0.18 ± 0.13 % |
+| bursts of one-time requests over four conversations | -0.1 % | -22.5 % | 5.4 | -16.2 ± 0.4 % | -28.5 % |
+| forty short conversations under one system prompt | -4.1 % | -20.5 % | 2.7 | 0.00 % | -0.84 % |
+
+Servers, Qwen3.5 4B Q4_K_M, before / after. The case of the question, RTX 4070 Ti, five runs: conversations thrown out 4 / 0, the chats'
+next turns 168, 187, 103 / 7, 7, 5 ms, the long request 582 / 588 ms. Eight chats that come back at random, with long one-time requests
+between them, four sequences of 160 requests:
+
+| | tokens computed | turns that found their conversation, of 432 | their first token, mean |
+|---|---:|---:|---:|
+| RTX 4070 Ti | 1,078,780 / 912,688 | 348 / 403 | 84 / 57 ms |
+| RTX 2080 Ti | 1,023,908 / 915,836 | 372 / 401 | 219 / 165 ms |
+
+**One conversation, one server.** Forty turns on a server of default sizes (16K context, two Device and eight Host states), with regenerated
+and edited questions and a new chat among them, before / after:
+
+| | RTX 4070 Ti, tokens computed | the first token, mean | RTX 2080 Ti | the first token |
+|---|---:|---:|---:|---:|
+| with a session key | 9,458 / 9,458 | 39.1 / 39.2 ms | 9,463 / 9,466 | 98.9 / 100.5 ms |
+| without | 15,429 / 9,732 | 43.6 / 33.4 ms | 11,695 / 9,723 | 101.8 / 91.6 ms |
+
+With a key all 40 answers are the same bytes in both modes, and as many owners go; which of its own older checkpoints the conversation gives
+up differs in 8 and 10 of the 40 requests. In the exact mode the 40 answers without a key are the same bytes too; under `fast` a prompt that
+resumes elsewhere is cut into other calls.
+
+**Tried and left.**
+- `1 / (1 + n / 16)`, a value that falls from the first request of silence on: 17 % more tokens where six take turns.
+- `32 / (g + n)`: 19 and 34 % more there.
+- The server's pause for all, without a conversation's own: the bursts keep 8 % of their 22.
+- The pause started at 2 or 32: the four within 2 %.
+- Better plans at the old price: above.
+- The last turn of a conversation left out for the system prompt too: a prompt that is still asked for loses its slot to an equal newcomer.
+
+**What it costs.** Time to plan a request on the host, RTX 4070 Ti, median / worst of 256 requests, before and after: with 64 idle
+conversations and a Host tier 4.4 / 16.0 and 1.8 / 4.9 ms, without one 2.3 / 9.3 and 0.9 / 6.8; with 40 conversations 1.8 / 8.2 and 1.8 /
+4.3, 1.3 / 2.9 and 0.9 / 8.0; with eight 0.60 / 1.2 and 0.81 / 1.8, 0.36 / 1.0 and 0.64 / 1.5. Without the rule for the second extension the
+worst was 26 ms: 49,216 units for ten targets.
+
+**What would reverse it.** A recorded day of a server's requests on which the class weights compute fewer prompt tokens: the streams here
+are made up. Streams of other kinds go into the test's four.
+
 ## 155. A Gemma 4 prompt sums its keys in blocks of 2,048: a few tokens after a long context share the whole board and get the bytes of a long call (24.12, byte tests on five architectures, calls on six boards, a session, KL divergence on two boards)
 
 **Question.** In the prompt kernel of DECISIONS 139 a warp takes 16 rows over all of their keys. A turn of a few tokens then has work
-for a few SMs only: 17 tokens after 24K keys took 1.2 ms a full layer on an RTX 5090, as long as 128 did. Up to 16 tokens ran on decode's
-kernel, with other bytes. Can a call of any width share its keys among the SMs and keep one arithmetic?
+for a few SMs only: 17 tokens after 24K keys took 1.2 ms a full layer on an RTX 5090, as long as 128 did. Up to 16 tokens ran on the exact
+profile's kernels (DECISIONS 130), with other bytes. Can a call of any width share its keys among the SMs and keep one arithmetic?
 
 **Decision.** Yes. In a full layer a row's sums start from zero at every 2,048th key of the text, are rounded to FP16 and join in the order
 of the text (`gemma4/prompt_cut.h`, `Gemma4PromptBlockSums`). Neither the places of the cuts nor the one way to join knows the call, so
@@ -6557,10 +6718,9 @@ the schedule is free:
 Every call of a prompt runs on this kernel, one of a single token too. The one column of its head and the decode keep theirs. The sliding
 layers see 1,024 keys and are not cut.
 
-**A unit that seldom changes.** A row's sums are in units of its largest weight so far, and a larger one rescales 128 sums of every row the
-warp has. After each cut that begins anew. On Ada, whose codes are in a unit of their tile's, the sums' is a multiple of 2^32 now. On
-Blackwell it leaves a factor of four above the weight that set it, 2 of the 18 bits between an E4M3 code's largest and least. That took 1 to
-1.5 % off a long call on an RTX 5090 and 0.3 to 1.2 % on an RTX 4070 Ti SUPER, and 2 to 3 % off the sliding layers of both.
+**The unit of the sums.** A row's sums are in units of its largest weight so far, and a larger one rescales 128 sums of every row the warp
+has. After each cut that begins anew. On Ada, whose codes are in a unit of their tile's, the sums' is a multiple of 2^32 now and seldom
+changes. On Blackwell the codes are in the sums' unit, and it stays the largest weight itself: whatever weighs the most is a code.
 
 **Bytes.** `test_gemma4_kv_bindings` holds the rows of one text equal over calls of 1 to 4,096 tokens, dealt to 1, 7, 50, 1,000 CTAs and to
 the board's number. In a session of the 12B on an RTX 5090, texts of 2,300 and 8,700 tokens were read whole and with a stop 1 to 1,500
@@ -6571,24 +6731,31 @@ They do not have it yet: under `fast` a GGUF weight takes the int8 ring tile up 
 So 22 of 24 dialogues answered from the context cache still part from the same dialogues read whole. With the wide tile at every width none
 does. The attention no longer stands in the way.
 
-**Measured, a call.** A full layer of the 12B over FP8 rows, us. Before: decode's kernel at 1 and 16 tokens, the kernel of DECISIONS 139 past
-that.
+**Measured, a call.** A full layer of the 12B over FP8 rows, us. Before: the kernels of DECISIONS 130 up to 16 tokens, the kernel of DECISIONS
+139 past that.
 
 | Tokens | RTX 5090, after 8K | after 24K | RTX 4070 Ti SUPER, after 8K | after 24K |
 |---:|---:|---:|---:|---:|
-| 1 | 12.5 → 57.9 | 24.3 → 61.5 | 19.4 → 78.2 | 46.7 → 81.9 |
-| 16 | 42.1 → 60.7 | 104 → 107 | 104 → 126 | 288 → 132 |
-| 17 | 405 → 58.8 | 1202 → 108 | 500 → 127 | 1488 → 135 |
-| 32 | 403 → 62.0 | 1189 → 109 | 498 → 128 | 1475 → 258 |
-| 64 | 405 → 105 | 1190 → 230 | 501 → 134 | 1482 → 423 |
-| 128 | 412 → 112 | 1207 → 357 | 509 → 277 | 1496 → 836 |
-| 256 | 421 → 229 | 1218 → 637 | 551 → 550 | 1613 → 1609 |
-| 1,024 | 954 → 913 | 2741 → 2552 | 2294 → 2296 | 6575 → 6565 |
-| 4,096 | 4115 → 4114 | | 10812 → 10633 | |
+| 1 | 30.7 → 58.6 | 75.5 → 62.2 | 37.3 → 78.5 | 96.3 → 82.3 |
+| 4 | 37.1 → 58.5 | 93.1 → 62.2 | 54.4 → 78.8 | 148 → 82.9 |
+| 8 | 49.0 → 58.6 | 128 → 66.6 | 96.0 → 79.5 | 283 → 130 |
+| 16 | 82.1 → 60.8 | 233 → 110 | 184 → 127 | 551 → 132 |
+| 17 | 402 → 59.6 | 1196 → 109 | 500 → 127 | 1488 → 135 |
+| 32 | 402 → 62.4 | 1184 → 112 | 498 → 128 | 1475 → 258 |
+| 64 | 403 → 107 | 1186 → 234 | 501 → 134 | 1482 → 423 |
+| 128 | 411 → 113 | 1201 → 360 | 509 → 277 | 1496 → 836 |
+| 256 | 419 → 237 | 1214 → 637 | 551 → 550 | 1613 → 1609 |
+| 1,024 | 942 → 917 | 2708 → 2554 | 2294 → 2296 | 6575 → 6565 |
+| 4,096 | 4054 → 4122 | | 10812 → 10633 | |
 
-A call of 1 to 16 tokens pays 20 to 60 us a full layer for its bytes, up to half a millisecond a prompt of the 12B. A sliding layer's 1,024
-tokens take 60.9 for 62.7 and 149 for 157. On an RTX 4090 calls of 512 to 4,096 tokens after 7K and 24K are within 0.4 % of the kernel
-before, on an RTX 4060 Ti 1,024 after 7K take 4 % less. The kernels of RTX 30 are untouched.
+A sliding layer's call of 1 to 16 tokens is slower: 12.7 to 16.4 us became 39 to 40 on the RTX 5090, 18 to 23 became 53 to 54 on the RTX
+4070 Ti SUPER. It is one CTA of 64 rows a KV head, alone on its SM. Over the 48 layers of the 12B a request whose last call is that short
+pays 0.8 to 1.3 ms on the RTX 5090 after 8K tokens and 0.8 to 1.8 ms on the RTX 4070 Ti SUPER. After 24K the full layers give some of it
+back: a single token pays 1.0 and 1.3 ms, 16 tokens gain.
+
+A sliding layer's 1,024 tokens take 62.1 us for 62.0 and 149 for 157. On an RTX 5070 Ti 1,024 tokens after 1K to 24K take 2 % less to 0.6 %
+more, 4,096 tokens 2 % more. On an RTX 4090 calls of 512 to 4,096 tokens after 7K and 24K are within 0.4 % of the kernel before, on an RTX
+4060 Ti 1,024 after 7K take 4 % less. The kernels of RTX 30 are untouched.
 
 **Measured, a request.** Gemma 4 12B Q4_K_M, a turn of a few tokens after a text that is in the context cache, ms from the request to its
 first token, means of two (RTX 4070 Ti SUPER) or four servers' medians in turns:
@@ -6600,25 +6767,29 @@ first token, means of two (RTX 4070 Ti SUPER) or four servers' medians in turns:
 | 123 | 47.9 → 45.3 | 75.4 → 69.6 | 79.3 → 77.7 | 112 → 106 |
 | 423 | 73.6 → 72.4 | 96.4 → 94.1 | 139 → 138 | 180 → 177 |
 
-A prompt of 1,324 to 22,024 tokens read whole takes what it took, within 0.7 %, on both boards.
+A prompt of 1,324 to 22,024 tokens read whole takes no longer than it did on either board. (The RTX 5090's rows are of the kernel with a
+unit to spare, see below. Its calls differ from the final one's by 1 %.)
 
 **Measured, quality.** KL divergence from the exact profile, Gemma 4 12B Q4_K_M, mean / median of all positions. A single mean scatters by
 20 %:
 
 | Text, positions, window | Board | Before | After |
 |---|---|---:|---:|
-| the model's own dialogues, 84 K, 4,096 | RTX 5090 | 0.00343 / 0.000040 | 0.00352 / 0.000041 |
+| the model's own dialogues, 84 K, 4,096 | RTX 5090 | 0.00343 / 0.000040 | 0.00385 / 0.000043 |
 |  | RTX 4070 Ti SUPER | 0.00464 / 0.000054 | 0.00415 / 0.000049 |
-| the same, 32,768 | RTX 5090 | 0.00386 / 0.000046 | 0.00338 / 0.000041 |
+| the same, 32,768 | RTX 5090 | 0.00386 / 0.000046 | 0.00307 / 0.000039 |
 |  | RTX 4070 Ti SUPER | 0.00312 / 0.000039 | 0.00322 / 0.000044 |
-| another model's dialogues, 88 K, 4,096 | RTX 5090 | 0.0373 / 0.000492 | 0.0348 / 0.000434 |
+| another model's dialogues, 88 K, 4,096 | RTX 5090 | 0.0373 / 0.000492 | 0.0362 / 0.000434 |
 |  | RTX 4070 Ti SUPER | 0.0399 / 0.000473 | 0.0360 / 0.000455 |
-| technical English, 267 K, 32,768 | RTX 5090 | 0.264 / 0.000780 | 0.266 / 0.000802 |
-| source code, 141 K, 32,768 | RTX 5090 | 0.367 / 0.0220 | 0.363 / 0.0222 |
+| technical English, 267 K, 32,768 | RTX 5090 | 0.264 / 0.000780 | 0.266 / 0.000800 |
+| source code, 141 K, 32,768 | RTX 5090 | 0.367 / 0.0220 | 0.369 / 0.0227 |
 
 **Tried and dropped.**
 
 - Blocks of 4,096 keys: half as many joins, and twice the time of a call of a few tokens.
+- On Blackwell a unit with a factor of four to spare, so that it seldom changes: 1 to 1.5 % less for a long call, 2 to 3 % for a sliding
+  layer's. But the heaviest weight of a row was no code any more: the root mean square error of the weights of 300 tokens after 1,100 rose
+  from 0.0169 to 0.0214 in a sliding layer, from 0.0219 to 0.0254 in a full one.
 - Cuts four or eight tiles apart for neighbouring CTAs, so that not all SMs move their sums at once: 1 to 2 % slower on an RTX 5090, for
   its SMs then read the keys at different times. On an RTX 4070 Ti SUPER it is no change.
 - CTAs that draw their item from a counter in memory: the grid's own order is as good.
@@ -6630,7 +6801,7 @@ key on Ada, 16,030 and 120.3 on Blackwell, one of 16 rows in 0.56 and 0.50 of th
 
 **What it costs.** Scratch for the sums of a call's items and of three waves of parts. A plan's first rung grows by 5 MB for the 12B,
 15 MB for the 26B at 4,096 tokens a chunk and 30 MB for the 31B on an RTX 5090. A call that is exactly one wave of a large board, 680
-tokens on an RTX 5090, takes 3 % longer than uncut.
+tokens on an RTX 5090, takes 4 % longer than uncut.
 
 **Not done.** RTX 20 and 30 have no FP8 products and keep their kernels. Blocks in the exact profile: it has kernels of its own for a few
 tokens (DECISIONS 130).
@@ -6726,3 +6897,55 @@ heavy, and the round goes from 18.96 to 19.96 ms where the price says 0.5 %. The
 
 **What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol, or a drafter whose own
 law gains 2 % over the one here.
+
+## 164. A narrow FP16 tile for a prompt's calls of a few tokens, built, measured and left (24.12, calls on four boards)
+
+**Tried and left: a narrow FP16 tile.** A kernel of the wide tile's arithmetic in the ring's frame, for a prompt's calls of a few tokens: one launch, the weights by asynchronous copies into a ring of two slots, so that the DRAM and the tensor units work side by side. Its bytes are the wide tile's by construction, and were in every check (396 over calls of 1, 5, 8 and 16 tokens on 1 to 60 CTAs, then 60 a board on four boards).
+
+- *The form.* A CTA takes a group of weight rows over the whole of K, so a row's sums never leave it. Its eight warps are 1, 2, 4 or 8 streams of K by 8, 4, 2 or 1 warps of rows; a stream sums every eighth, fourth .. part of K, and after a round the parts are added in their order through shared memory. The more streams, the fewer rows a tile has and the more SMs a matrix of few rows gives work to.
+- *The activation* has no launch and no memory of its own. A step's values come with its weights as the call has them, 512 bytes a token and stream, and a lane turns its 128 bytes a token into the MMA's operands in registers. The CTAs find only a token's largest value together: each scans a slice of K, stores what it found and asks for the others' behind its first copies; a slice that is not there, it scans itself and waits for no one.
+- *Parts across CTAs*, the first form (a tile's parts dealt to the CTAs in turn, their sums through memory, as the wide tile's last wave), was no faster than the wide tile: the sums of a part are 20 KiB at 32 columns, stored and read back, as many bytes as the part's weights at a K of 3 840.
+
+A layer's projections of Gemma 4 12B in Q4_K (q, k, v, o, down, gate and up), one call each, cold weights, us. The gate and up of the wide and the narrow tile are two calls of 15360x3840 without the gate, the ring's is its SwiGLU call. The last column is the share of the wide tile's loss to the ring that the narrow tile takes back.
+
+| Board | Tokens | int8 ring | wide tile | narrow tile | taken back |
+|---|---:|---:|---:|---:|---:|
+| RTX 5090 | 1 | 89.6 | 156.4 | 114.0 | 63 % |
+| RTX 4090 | 1 | 146.6 | 223.5 | 174.6 | 64 % |
+| RTX 3090 | 1 | 167.5 | 357.9 | 209.8 | 78 % |
+| RTX 4070 Ti | 1 | 273.9 | 348.2 | 297.2 | 69 % |
+| RTX 5090 | 8 | 92.9 | 158.9 | 142.9 | 24 % |
+| RTX 4090 | 8 | 147.1 | 224.9 | 192.9 | 41 % |
+| RTX 3090 | 8 | 170.2 | 355.7 | 244.3 | 60 % |
+| RTX 4070 Ti | 8 | 276.2 | 348.6 | 308.4 | 56 % |
+
+One token, by the matrix, ring / wide / narrow:
+
+| Board | 1024x3840 | 4096x3840 | 3840x4096 | 3840x15360 | 15360x3840 |
+|---|---:|---:|---:|---:|---:|
+| RTX 5090 | 3.4 / 9.9 / 6.5 | 8.0 / 16.0 / 10.9 | 7.8 / 16.2 / 10.2 | 23.1 / 37.0 / 26.7 | - / 33.7 / 26.6 |
+| RTX 4090 | 4.8 / 12.6 / 8.6 | 11.9 / 21.6 / 15.2 | 11.7 / 21.8 / 14.9 | 38.9 / 53.1 / 42.9 | - / 50.9 / 42.2 |
+| RTX 3090 | 6.1 / 15.8 / 11.1 | 14.3 / 36.7 / 18.6 | 13.8 / 37.3 / 18.3 | 43.6 / 87.9 / 52.3 | - / 82.2 / 49.2 |
+| RTX 4070 Ti | 7.3 / 14.3 / 10.2 | 21.1 / 30.0 / 24.6 | 20.4 / 30.4 / 23.4 | 73.5 / 88.6 / 76.8 | - / 85.3 / 76.0 |
+
+Over 48 layers an RTX 5090 would start a call of one token 0.9 to 1.2 ms after the ring, for the wide tile's 3.2.
+
+*Why it is left.* It serves 1 to 8 tokens and nothing past 16. A step's values lie beside two slots of weights in the 99 KiB of a CTA, so streams by tokens are at most 32: eight streams to 4 tokens, four to 8, two at 16, where a matrix of 3 840 rows is 30 tiles for 60 to 170 SMs. At 32 and 64 columns a lane's operands no longer fit its registers, a group of rows gives too few SMs work on every matrix but the gate and up, and the values a CTA takes in are streams by tokens / 72 of its weights' bytes. A request's call of 1 to 4 tokens is what the cache leaves of a prompt, and rare. The gated and the residual epilogue, the codecs whose values do not follow one another in K, the choice of streams by the board, the rule and the tests were still to do.
+
+**What the boards do, found on the way.** Probes in the lab branch `a6/wide-deep`, `tools/lab_wide`; each is one kernel and prints its table.
+
+- *An SM's requests to memory are answered in their order* (`fifo.cu`). A load of a word that lies in the L2 waits for every copy from the DRAM that its SM asked for before it, 36 KiB a round: 5 550 clocks of a round of 6 500 on an RTX 3090 (3.5 us) and 11 100 of 12 300 on an RTX 4070 Ti (4.7 us); 3 770 and 10 300 when another warp asked for the copies. So what a step needs is asked for at the start of the step before and comes with that step's weights; a load in the middle of a step waits for the next step's weights. The narrow tile's lanes first loaded their own operands a run ahead: 38 us of 89 on an RTX 3090 and 13 of 40 on an RTX 5090 (3840x15360, one token). The same holds for a residual read at a tile's end and for a flag. The L2 may read the word when it is asked for and not when the answer is let through: on an RTX 5090 a CTA in ten read others' words before they were stored, behind 37 KiB of copies.
+- *What comes from the L2 is not free* (`pipe.cu`, the kernel without its copies). Asynchronous copies of bytes the L2 holds: 2 520 to 2 615 GB/s for all of an RTX 3090, 30.7 GB/s an SM with 82 CTAs and 50 with 41; the DRAM gives 891. Sixteen KiB of them beside 16 KiB from the DRAM cost nothing (879 GB/s of the latter), 32 beside 8 take 2 065 and leave 516. Lanes' own loads of 16 bytes, 32 KiB a step of a CTA and no copy on its way: 1.5 us a step on an RTX 3090 (1 300 GB/s for the board) and 0.7 to 1.7 us on an RTX 5090 (2 300 to 2 600). An SM of an RTX 5090 takes in about 25 GB/s whatever the source, so 60 CTAs take 1 500 GB/s of weight where 120 take the DRAM's 1 700 to 1 900. A byte stored to a line not yet in the L2 costs the DRAM as much as a byte read: 32 KiB read and 20 stored a round gave 506 and 316 GB/s. Where the L2 no longer has an activation (6 MiB on an RTX 3090, 2 MiB of weight a step through it), it comes from the DRAM again: asked for behind a step's weights it cost 5 to 9 us of 55 (3840x15360, one token), before them 2 us less.
+- *Shared memory is 32 banks of four bytes, and where the lanes' bytes lie decides what a warp's load costs* (`bank.cu`, `bank2.cu`, `ldm.cu`). A chain of loads of 16 bytes a lane, each one's place through the value before it, eight warps at once on an RTX 4070 Ti: 71 clocks a load where the lanes' bytes follow one another (70 for a warp alone, whatever the CTA's shared memory), 121 where four lanes share each of eight groups of banks, every lane in a line of its own, and 242 where all 32 lanes' addresses are equal modulo 128 (123 alone). Loads of 8 bytes: 64, and 71 with eight lanes a bank; of 4 bytes: 51 and 64. An ldmatrix of 32 rows that waits for none before it: 31 clocks of a warp among eight at the ring tile's places (`bank_shift`: the eight rows of a chunk in eight groups of banks), as many as with a chunk's rows side by side, and 242 with the eight rows in one group (241 on an RTX 3090). So the ring tile's planes have nothing to gain by another order. A token's 128 bytes of a lane column follow one another in the activation, which put all 32 lanes of the narrow tile in the same banks: a step of 1.2 us took 1.9 at 8 tokens.
+- *FP16 is no slower on subnormal values* (`sub.cu`). Most of a token's values are subnormal once they are below a power of two by its largest. An MMA m16n8k16 with FP16 sums takes 30.6 clocks of a warp among eight whatever its operands and sums: zero, normal, subnormal, the least FP16, not a number, infinite. A conversion of two FP32 products to FP16 takes 19.1 in a chain.
+- *An RTX 5090 gives a CTA 99 KiB of shared memory* (`attr.cu`: 101 376 bytes on request, 102 400 an SM, an L2 of 96 MiB), as RTX 30 and 40. The 227 KiB are the data-centre Blackwell's.
+
+**What would reverse it.** A request whose calls of 1 to 8 tokens count, as a decode step in the wide tile's arithmetic would; or a board that gives a CTA the memory for eight streams by 64 tokens (a step's values are then 256 KiB).
+
+**Tried and left: the wide tile's activation in a CTA's shared memory (decision 171).** A CTA's eight warps each load the activation they multiply, sixteen bytes a lane: 32 of a K step's 49 load instructions at 64 tokens, and an SM's L1 takes the same bytes from the L2 2.15 times over (`ncu`, an RTX 4090, Q6_K 131072x5120). One copy by `cp.async` into shared memory, half a superblock ahead of the warps, was built in the lab branch (`ACT_SHARED`): with a barrier a half, and with the warps' marks in its place (`ACT_MARKS`: four halves held, a copy two halves ahead, a warp goes on when none is more than a half behind it; the bytes are the kernel's, also with one warp made 20 000 clocks late a half, where copies without an order give other bytes in 22 comparisons of 24).
+
+- *What it gave*, a cold call, us, the kernel and then the copy by marks. A matrix of an output head's size, one unit a row: on an RTX 4090 Q4_K at 64 tokens 574 and 495, Q6_K 745 and 691, Q4_K at 96 tokens 685 and 553 (by the barrier); on an RTX 5090 Q4_K 400 and 399, Q6_K 505 and 536. Two units side by side (128 tokens): 711 and 840, 525 and 657. A model's matrices (15360x3840 and 3840x15360, 56 tokens): 4 to 13 % slower. Copies with no order at all, a wrong answer in principle, bound what an order could give: 17 % less on the head's Q4_K matrix of an RTX 4090, between 5 % less and 4 % more on a model's matrices.
+- *Why so little.* A barrier a half costs 2 to 17 %: the warps start every half at once and wait for the latest. The marks let a warp run a half ahead, and a late warp still holds the other seven. A touch of the next half into L1 by one warp, with no shared memory (`ACT_L1`), was slower than the copy everywhere.
+- *A cold superblock takes the DRAM's time for its weights and then the time its SM takes the activation in from the L2, one after the other*, as the order of an SM's requests has it (above): about 44 clocks a line of 128 bytes of weight for each of an RTX 4090's 128 SMs, and 12.6 a line of the activation, ten bytes a clock an SM. Q4_K and Q6_K at 64 columns: 19.8 and 25.8 thousand clocks a superblock by it, 19.7 and 25.5 measured; with the one copy 16.1 and 22.1, 16.3 and 23.4 measured; at 96 columns 23.3 and 29.3, 23.3 and 30.8 measured. The plan's law had no term for the weights' bytes: decision 172 gives it one.
+
+It comes back if a round has the head's call at 33 to 64 columns for more than a percent of its time: at 64 columns the copy saves about 80 us of a round of 15 to 27 ms.

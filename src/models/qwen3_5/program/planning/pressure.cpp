@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/planning/pressure_planner.h"
+#include "models/qwen3_5/program/planning/pressure_successors.h"
 #include "core/fnv.h"
 
 #include <algorithm>
@@ -33,16 +34,6 @@ std::uint32_t physical_kv_runs(const KVAddressSpaceStore& addresses,
 
 void append_pressure_transfer(qwen3_5::detail::PressureDecision& option,
                               runtime::ContextTransferRequirement requirement);
-
-qwen3_5::detail::PressureDecision
-combine_checkpoint_and_replica_target(qwen3_5::detail::PressureDecision checkpoint,
-                                      qwen3_5::detail::PressureDecision replica);
-
-std::uint64_t
-explicit_pressure_identity(const qwen3_5::detail::PressureDecision& decision) noexcept;
-
-qwen3_5::detail::PressureDecision
-explicit_pressure_target(const qwen3_5::detail::PressureDecision& complete);
 
 bool logical_page_matches_prefix(const KVAddressSpaceStore& addresses,
                                  std::optional<KVAddressSpaceHandle> prefix,
@@ -83,67 +74,6 @@ void append_pressure_transfer(qwen3_5::detail::PressureDecision& option,
     if (requirement.units != 0) { option.transfer_requirements.push_back(std::move(requirement)); }
 }
 
-qwen3_5::detail::PressureDecision
-combine_checkpoint_and_replica_target(qwen3_5::detail::PressureDecision checkpoint,
-                                      qwen3_5::detail::PressureDecision replica) {
-    if (checkpoint.dropped_checkpoints.empty() || !replica.dropped_checkpoints.empty() ||
-        checkpoint.evicts_continuation || replica.evicts_continuation ||
-        checkpoint.shared_owner != replica.shared_owner || !checkpoint.state_changes.empty() ||
-        !checkpoint.main_kv_changes.empty() || !checkpoint.backend_kv_changes.empty()) {
-        throw std::logic_error("pressure owner target composition is structurally invalid");
-    }
-    checkpoint.state_changes      = std::move(replica.state_changes);
-    checkpoint.main_kv_changes    = std::move(replica.main_kv_changes);
-    checkpoint.backend_kv_changes = std::move(replica.backend_kv_changes);
-    checkpoint.effect.removed =
-        checked_resource_sum(checkpoint.effect.removed, replica.effect.removed);
-    checkpoint.effect.added = checked_resource_sum(checkpoint.effect.added, replica.effect.added);
-    checkpoint.transfer_requirements.insert(checkpoint.transfer_requirements.end(),
-                                            replica.transfer_requirements.begin(),
-                                            replica.transfer_requirements.end());
-    std::uint64_t identity = checkpoint.id ^ 0x434f4d42494e4544ULL;
-    identity ^= replica.id + 0x9e3779b97f4a7c15ULL + (identity << 6U) + (identity >> 2U);
-    checkpoint.id = identity == 0 ? 1 : identity;
-    return checkpoint;
-}
-
-std::uint64_t
-explicit_pressure_identity(const qwen3_5::detail::PressureDecision& decision) noexcept {
-    std::uint64_t identity = decision.shared_owner ? 0x5348415245445052ULL : 0x5052495641544550ULL;
-    const auto mix         = [&](std::uint64_t value) { identity = fnv::mix(identity, value); };
-    for (const qwen3_5::detail::PressureStateDecision change : decision.state_changes) {
-        mix(static_cast<std::uint8_t>(change));
-    }
-    const auto mix_kv = [&](std::span<const qwen3_5::detail::PressureKVDecision> changes,
-                            std::uint64_t tag) {
-        for (const qwen3_5::detail::PressureKVDecision& change : changes) {
-            mix(tag);
-            mix(change.begin_page);
-            mix(change.page_count);
-            mix(static_cast<std::uint8_t>(change.kind));
-        }
-    };
-    mix_kv(decision.main_kv_changes, 0x4d41494eULL);
-    mix_kv(decision.backend_kv_changes, 0x4241434bULL);
-    return identity == 0 ? 1 : identity;
-}
-
-qwen3_5::detail::PressureDecision
-explicit_pressure_target(const qwen3_5::detail::PressureDecision& complete) {
-    qwen3_5::detail::PressureDecision explicit_target;
-    explicit_target.state_changes      = complete.state_changes;
-    explicit_target.main_kv_changes    = complete.main_kv_changes;
-    explicit_target.backend_kv_changes = complete.backend_kv_changes;
-    explicit_target.effect.removed     = checked_resource_difference(
-        complete.effect.removed, complete.checkpoint_drop_effect.removed);
-    explicit_target.effect.added =
-        checked_resource_difference(complete.effect.added, complete.checkpoint_drop_effect.added);
-    explicit_target.transfer_requirements = complete.transfer_requirements;
-    explicit_target.shared_owner          = complete.shared_owner;
-    explicit_target.id                    = explicit_pressure_identity(explicit_target);
-    return explicit_target;
-}
-
 bool logical_page_matches_prefix(const KVAddressSpaceStore& addresses,
                                  std::optional<KVAddressSpaceHandle> prefix,
                                  std::uint32_t prefix_pages, std::uint32_t page_offset,
@@ -153,6 +83,36 @@ bool logical_page_matches_prefix(const KVAddressSpaceStore& addresses,
         return false;
     }
     return addresses.logical_page(*prefix, page_offset) == page;
+}
+
+// Adds an action with what it frees, takes and copies.
+void append_kv_action(KVPressureSelection& selection, const KVAddressSpaceStore& addresses,
+                      const LogicalKVPageStore& pages, KVAddressSpaceHandle address,
+                      runtime::ContextResourceClass resource, const HostKVPageLayout& layout,
+                      qwen3_5::detail::PressureKVDecision action) {
+    using Kind = qwen3_5::detail::PressureKVDecisionKind;
+    selection.actions.push_back(action);
+    const auto add_bytes = [&](std::size_t& sum) {
+        if (action.page_count != 0 &&
+            layout.page_stride > std::numeric_limits<std::size_t>::max() / action.page_count) {
+            throw std::overflow_error("pressure Host KV extent size overflow");
+        }
+        const std::size_t bytes = layout.page_stride * action.page_count;
+        if (bytes > std::numeric_limits<std::size_t>::max() - sum) {
+            throw std::overflow_error("pressure Host KV size overflow");
+        }
+        sum += bytes;
+    };
+    if (action.kind == Kind::DropHostDuplicate) {
+        add_bytes(selection.removed_host_bytes);
+        return;
+    }
+    selection.removed_device_pages += action.page_count;
+    if (action.kind != Kind::DemoteToHost) { return; }
+    add_bytes(selection.added_host_bytes);
+    selection.transfer_requirements.push_back(kv_transfer_requirement(
+        resource, runtime::ContextTransferDirection::DeviceToHost, layout, action.page_count,
+        physical_kv_runs(addresses, pages, address, action.begin_page, action.page_count)));
 }
 
 template <class ProtectedPage>
@@ -194,7 +154,7 @@ select_kv_pressure_actions(const KVAddressSpaceStore& addresses, LogicalKVPageSt
             }
             selected[page] = 1;
         }
-        selection.actions.push_back(action);
+        append_kv_action(selection, addresses, pages, address, resource, layout, action);
     };
 
     while (selection.host_bytes_remaining != 0 && host_extents != nullptr) {
@@ -232,11 +192,7 @@ select_kv_pressure_actions(const KVAddressSpaceStore& addresses, LogicalKVPageSt
                 .page_count = count,
                 .kind       = qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate,
             });
-            const std::size_t bytes = layout.page_stride * static_cast<std::size_t>(count);
-            if (bytes > std::numeric_limits<std::size_t>::max() - selection.removed_host_bytes) {
-                throw std::overflow_error("pressure Host KV release size overflow");
-            }
-            selection.removed_host_bytes += bytes;
+            const std::size_t bytes        = layout.page_stride * static_cast<std::size_t>(count);
             selection.host_bytes_remaining = bytes >= selection.host_bytes_remaining
                                                  ? 0
                                                  : selection.host_bytes_remaining - bytes;
@@ -274,25 +230,8 @@ select_kv_pressure_actions(const KVAddressSpaceStore& addresses, LogicalKVPageSt
                                       : qwen3_5::detail::PressureKVDecisionKind::DemoteToHost,
             };
             mark_action(action);
-            selection.removed_device_pages += count;
             device_remaining -= count;
             end = action.begin_page;
-
-            if (!require_host) {
-                if (count != 0 &&
-                    layout.page_stride > std::numeric_limits<std::size_t>::max() / count) {
-                    throw std::overflow_error("pressure Host KV extent size overflow");
-                }
-                const std::size_t bytes = layout.page_stride * static_cast<std::size_t>(count);
-                if (bytes > std::numeric_limits<std::size_t>::max() - selection.added_host_bytes) {
-                    throw std::overflow_error("pressure KV transfer size overflow");
-                }
-                selection.added_host_bytes += bytes;
-                selection.transfer_requirements.push_back(kv_transfer_requirement(
-                    resource, runtime::ContextTransferDirection::DeviceToHost, layout, count,
-                    physical_kv_runs(addresses, pages, address, action.begin_page,
-                                      action.page_count)));
-            }
         }
     };
     select_device_runs(true);
@@ -529,6 +468,49 @@ bool ProgramImpl::protected_materialization_page(const MaterializationSourceProt
     return logical_page_matches_prefix(addresses, source, required, page_offset, page);
 }
 
+void ProgramImpl::begin_pressure_changes() const noexcept {
+    begin_pressure_page_scratch();
+    pressure_changed_states_.clear();
+}
+
+void ProgramImpl::add_pressure_changes(const SequenceState* sequence,
+                                       const SharedPrefixState* shared,
+                                       const qwen3_5::detail::PressureDecision& decision) const {
+    for (const qwen3_5::detail::PressureStateDecision change : decision.state_changes) {
+        if (const auto state = pressure_state_source(change, sequence, shared)) {
+            pressure_changed_states_.push_back(*state);
+        }
+    }
+    const SequenceKVBundle& kv = sequence != nullptr ? sequence->kv.value() : shared->kv.value();
+    const auto add_pages       = [&](const KVAddressSpaceStore& addresses,
+                               const LogicalKVPageStore& pages, KVAddressSpaceHandle address,
+                               std::span<const qwen3_5::detail::PressureKVDecision> changes) {
+        for (const qwen3_5::detail::PressureKVDecision& change : changes) {
+            for (std::uint32_t offset = 0; offset < change.page_count; ++offset) {
+                pressure_page_scratch(pages,
+                                            addresses.logical_page(address, change.begin_page + offset))
+                    .pressure_targeted = true;
+            }
+        }
+    };
+    add_pages(*text_kv_addresses, *text_kv_pages, kv.text, decision.main_kv_changes);
+    if (!decision.backend_kv_changes.empty()) {
+        add_pages(*backend_kv_addresses, *backend_kv_pages, kv.backend.value(),
+                  decision.backend_kv_changes);
+    }
+}
+
+bool ProgramImpl::pressure_changes(const LogicalKVPageStore& store,
+                                   LogicalKVPageHandle page) const {
+    const PressurePageScratchSlot* slot = find_pressure_page_scratch(store, page);
+    return slot != nullptr && slot->pressure_targeted;
+}
+
+bool ProgramImpl::pressure_changes(StateImageHandle state) const noexcept {
+    return std::find(pressure_changed_states_.begin(), pressure_changed_states_.end(), state) !=
+           pressure_changed_states_.end();
+}
+
 std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_pressure_option(
     const SharedPrefixState& shared, detail::PhysicalResources deficit,
     const MaterializationSourceProtection* protection,
@@ -565,7 +547,8 @@ std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_pre
         state_store->valid(shared.state) &&
         state_store->role(shared.state) == StateImageRole::CheckpointImmutable &&
         state_store->source_pins(shared.state) == 0 &&
-        state_store->residency(shared.state) == StateReplicaResidency::Both) {
+        state_store->residency(shared.state) == StateReplicaResidency::Both &&
+        !pressure_changes(shared.state)) {
         constexpr auto kDrop = qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate;
         ++option.effect.removed.host.state_slots;
         option.state_changes.push_back(kDrop);
@@ -585,9 +568,10 @@ std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_pre
             requested, host_kv_remaining, resource, changes,
             [&](std::uint32_t page, LogicalKVPageHandle logical,
                 qwen3_5::detail::PressureKVDecisionKind action) {
-                return action != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate &&
-                       protected_materialization_page(protection, addresses, page, logical,
-                                                      backend);
+                return pressure_changes(pages, logical) ||
+                       (action != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate &&
+                        protected_materialization_page(protection, addresses, page, logical,
+                                                                   backend));
             });
         host_kv_remaining = selected.host_bytes_remaining;
         option.effect.removed.host.kv_bytes += selected.removed_host_bytes;
@@ -687,7 +671,6 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
                                      const MaterializationSourceProtection* protection,
                                      const qwen3_5::TargetKVRequirement* retained_requirement,
                                      std::span<const runtime::CheckpointRef> dropped_checkpoints,
-                                     std::span<const StateImageHandle> released_states,
                                      const qwen3_5::detail::PressureDecision* current) const {
     if (!sequence.kv || deficit.device.active_lanes != 0 ||
         (current != nullptr && current->evicts_continuation)) {
@@ -749,8 +732,7 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
             state_store->role(state) != StateImageRole::CheckpointImmutable ||
             state_store->source_pins(state) != 0 ||
             state_store->residency(state) != StateReplicaResidency::Both ||
-            std::find(released_states.begin(), released_states.end(), state) !=
-                released_states.end()) {
+            pressure_changes(state)) {
             return;
         }
         ++option.effect.removed.host.state_slots;
@@ -776,9 +758,10 @@ ProgramImpl::inspect_pressure_option(const SequenceState& sequence,
             requested, host_kv_remaining, resource, changes,
             [&](std::uint32_t page, LogicalKVPageHandle logical,
                 qwen3_5::detail::PressureKVDecisionKind action) {
-                return action != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate &&
-                       protected_materialization_page(protection, addresses, page, logical,
-                                                      backend);
+                return pressure_changes(pages, logical) ||
+                       (action != qwen3_5::detail::PressureKVDecisionKind::DropHostDuplicate &&
+                        protected_materialization_page(protection, addresses, page, logical,
+                                                                   backend));
             });
         host_kv_remaining = selected.host_bytes_remaining;
         option.effect.removed.host.kv_bytes += selected.removed_host_bytes;
@@ -824,136 +807,54 @@ ProgramImpl::inspect_pressure_successors(const SequenceState& sequence,
                                          detail::PhysicalResources residual,
                                          const MaterializationSourceProtection* protection,
                                          const qwen3_5::detail::PressureDecision* current) const {
-    std::vector<qwen3_5::detail::PressureDecision> successors;
-    if (!sequence.kv || (current != nullptr && current->evicts_continuation)) { return successors; }
-    const auto append_unique = [&](qwen3_5::detail::PressureDecision option) {
-        if (current != nullptr && option == *current) { return; }
-        if (std::find(successors.begin(), successors.end(), option) == successors.end()) {
-            successors.push_back(std::move(option));
-        }
-    };
+    if (!sequence.kv) { return {}; }
+    return private_pressure_successors(
+        continuation_summary(sequence), residual, current,
+        [&](std::span<const runtime::CheckpointRef> dropped) {
+            return inspect_checkpoint_drop_option(sequence, dropped);
+        },
+        [&](detail::PhysicalResources requested, const qwen3_5::TargetKVRequirement* retained,
+            std::span<const runtime::CheckpointRef> dropped) {
+            return inspect_pressure_option(sequence, requested, protection, retained, dropped,
+                                           current);
+        },
+        [&](qwen3_5::detail::PressureDecision changes) {
+            return inspect_replica_changes(sequence, std::move(changes));
+        });
+}
 
-    const qwen3_5::ContinuationSummary summary = continuation_summary(sequence);
-    std::vector<runtime::CheckpointRef> dropped =
-        current != nullptr ? current->dropped_checkpoints : std::vector<runtime::CheckpointRef>{};
-    const auto already_dropped = [&](runtime::CheckpointRef checkpoint) {
-        return std::find(dropped.begin(), dropped.end(), checkpoint) != dropped.end();
+qwen3_5::detail::PressureDecision
+ProgramImpl::inspect_replica_changes(const SequenceState& sequence,
+                                     qwen3_5::detail::PressureDecision changes) const {
+    if (!sequence.kv) { throw std::logic_error("replica change owner has no KV bundle"); }
+    changes.effect.removed.host.state_slots = planning_saturating_u32(changes.state_changes.size());
+    const auto add_kv = [&](const KVAddressSpaceStore& addresses, const LogicalKVPageStore& pages,
+                            KVAddressSpaceHandle address,
+                            std::span<const qwen3_5::detail::PressureKVDecision> actions,
+                            std::uint32_t& removed_pages, runtime::ContextResourceClass resource) {
+        const HostKVPageLayout layout = plan_host_kv_page_layout(pages.physical_pool().geometry());
+        KVPressureSelection selection;
+        for (const qwen3_5::detail::PressureKVDecision& action : actions) {
+            append_kv_action(selection, addresses, pages, address, resource, layout, action);
+        }
+        removed_pages += selection.removed_device_pages;
+        changes.effect.removed.host.kv_bytes += selection.removed_host_bytes;
+        changes.effect.added.host.kv_bytes += selection.added_host_bytes;
+        changes.transfer_requirements.insert(changes.transfer_requirements.end(),
+                                             selection.transfer_requirements.begin(),
+                                             selection.transfer_requirements.end());
     };
-    const auto state_change_conflicts =
-        [](runtime::CheckpointRef checkpoint,
-           const qwen3_5::detail::PressureDecision& explicit_target) {
-            const auto has = [&](qwen3_5::detail::PressureStateDecision change) {
-                return std::find(explicit_target.state_changes.begin(),
-                                 explicit_target.state_changes.end(),
-                                 change) != explicit_target.state_changes.end();
-            };
-            if (checkpoint.kind == runtime::CheckpointKind::SessionEndpoint) {
-                return has(qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate);
-            }
-            if (checkpoint.kind == runtime::CheckpointKind::TurnClosure ||
-                checkpoint.kind == runtime::CheckpointKind::ResponseReplay) {
-                return has(qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate);
-            }
-            return false;
-        };
-    const auto append_checkpoint_successor = [&](runtime::CheckpointRef checkpoint) {
-        if (already_dropped(checkpoint)) { return; }
-        std::vector<runtime::CheckpointRef> target_drops = dropped;
-        target_drops.push_back(checkpoint);
-        std::optional<qwen3_5::detail::PressureDecision> drop =
-            inspect_checkpoint_drop_option(sequence, target_drops);
-        if (!drop) { return; }
-        if (current == nullptr ||
-            (current->state_changes.empty() && current->main_kv_changes.empty() &&
-             current->backend_kv_changes.empty())) {
-            append_unique(std::move(*drop));
-            return;
-        }
-        qwen3_5::detail::PressureDecision explicit_target = explicit_pressure_target(*current);
-        if (state_change_conflicts(checkpoint, explicit_target)) { return; }
-        const std::optional<qwen3_5::TargetKVRequirement> retained =
-            retained_requirement_after_drops(summary, drop->dropped_checkpoints);
-        if (!retained) { return; }
-        const auto within = [](std::span<const qwen3_5::detail::PressureKVDecision> changes,
-                               std::uint32_t pages) {
-            return std::all_of(changes.begin(), changes.end(), [&](const auto& action) {
-                return action.kind != qwen3_5::detail::PressureKVDecisionKind::None &&
-                       action.page_count != 0 && action.begin_page <= pages &&
-                       action.page_count <= pages - action.begin_page;
-            });
-        };
-        if (!within(explicit_target.main_kv_changes, retained->main_pages) ||
-            !within(explicit_target.backend_kv_changes, retained->backend_pages)) {
-            return;
-        }
-        append_unique(
-            combine_checkpoint_and_replica_target(std::move(*drop), std::move(explicit_target)));
-    };
-    if (summary.endpoint) { append_checkpoint_successor(summary.endpoint->ref); }
-    if (summary.rewrite) { append_checkpoint_successor(summary.rewrite->ref); }
-    for (const qwen3_5::CheckpointSummary& anchor : summary.long_anchors) {
-        append_checkpoint_successor(anchor.ref);
+    if (!changes.main_kv_changes.empty()) {
+        add_kv(*text_kv_addresses, *text_kv_pages, sequence.kv->text, changes.main_kv_changes,
+               changes.effect.removed.device.main_kv_pages, runtime::ContextResourceClass::MainKV);
     }
-
-    const std::optional<qwen3_5::TargetKVRequirement> retained =
-        dropped.empty() ? std::optional<qwen3_5::TargetKVRequirement>()
-                        : retained_requirement_after_drops(summary, dropped);
-    if (!dropped.empty() && !retained) { return successors; }
-    std::vector<detail::PhysicalResources> endpoints;
-    endpoints.reserve(8);
-    const auto endpoint = [&](detail::PhysicalResources value) {
-        if (value != detail::PhysicalResources{} &&
-            std::find(endpoints.begin(), endpoints.end(), value) == endpoints.end()) {
-            endpoints.push_back(value);
-        }
-    };
-    endpoint(residual);
-    if (residual.host.state_slots != 0) {
-        detail::PhysicalResources value;
-        value.host.state_slots = residual.host.state_slots;
-        endpoint(value);
+    if (!changes.backend_kv_changes.empty()) {
+        add_kv(*backend_kv_addresses, *backend_kv_pages, sequence.kv->backend.value(),
+               changes.backend_kv_changes, changes.effect.removed.device.backend_kv_pages,
+               runtime::ContextResourceClass::BackendKV);
     }
-    if (residual.device.main_kv_pages != 0) {
-        detail::PhysicalResources exact;
-        exact.device.main_kv_pages = residual.device.main_kv_pages;
-        endpoint(exact);
-        detail::PhysicalResources full;
-        full.device.main_kv_pages = std::numeric_limits<std::uint32_t>::max();
-        endpoint(full);
-    }
-    if (residual.device.backend_kv_pages != 0) {
-        detail::PhysicalResources exact;
-        exact.device.backend_kv_pages = residual.device.backend_kv_pages;
-        endpoint(exact);
-        detail::PhysicalResources full;
-        full.device.backend_kv_pages = std::numeric_limits<std::uint32_t>::max();
-        endpoint(full);
-    }
-    if (residual.host.kv_bytes != 0) {
-        detail::PhysicalResources host;
-        host.host.kv_bytes = residual.host.kv_bytes;
-        endpoint(host);
-        detail::PhysicalResources full_host;
-        full_host.host.kv_bytes = std::numeric_limits<std::size_t>::max();
-        endpoint(full_host);
-    }
-
-    for (const detail::PhysicalResources requested : endpoints) {
-        std::optional<qwen3_5::detail::PressureDecision> replica = inspect_pressure_option(
-            sequence, requested, protection, retained ? &*retained : nullptr, dropped, {}, current);
-        if (!replica) { continue; }
-        if (dropped.empty()) {
-            append_unique(std::move(*replica));
-        } else {
-            std::optional<qwen3_5::detail::PressureDecision> drop =
-                inspect_checkpoint_drop_option(sequence, dropped);
-            if (drop) {
-                append_unique(
-                    combine_checkpoint_and_replica_target(std::move(*drop), std::move(*replica)));
-            }
-        }
-    }
-    return successors;
+    changes.id = explicit_pressure_identity(changes);
+    return changes;
 }
 
 std::vector<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_shared_pressure_successors(
