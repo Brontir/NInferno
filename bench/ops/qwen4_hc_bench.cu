@@ -4,9 +4,10 @@
 // and replayed. Prints the chain's time a replay, its time a mix, and the DRAM bound of the weight
 // bytes at the probe's read rate; `--linear` also times the two projections through linear() (the
 // unfused form's GEMMs) on the same chain; `--exact` captures in the invariant profile with BF16
-// activations (--activations exact).
+// activations (--activations exact); `--prefill` takes the routes of a prompt's calls.
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_hc.h"
@@ -88,6 +89,7 @@ int main(int argc, char** argv) {
     QType down_q = QType::Q8_G32_FP16, up_q = QType::Q8_G32_FP16;
     bool with_linear = false;
     bool exact       = false;
+    bool prefill     = false;
     std::string form = "auto";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -109,13 +111,16 @@ int main(int argc, char** argv) {
             with_linear = true;
         else if (a == "--exact")
             exact = true;
+        else if (a == "--prefill")
+            prefill = true;
         else if (a == "--form")
             form = next();
         else {
             std::printf(
                 "usage: ninferno_qwen4_hc_bench [--tokens 1,2,4,8] [--mixes 83] "
                 "[--down q8|q4k|q5k|q6k|bf16] [--up ...] [--samples N] [--linear] [--exact] "
-                "[--form fused|unfused]\n");
+                "[--prefill] "
+                "[--form fused|int8|unfused]\n");
             return a == "--help" ? 0 : 2;
         }
     }
@@ -123,6 +128,7 @@ int main(int argc, char** argv) {
     const ops::LinearPolicy policy =
         exact ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
     const ops::ScopedInvariantRoutes routes(exact);
+    const ops::ScopedPrefillRoutes prompt(prefill);
     std::vector<bench::RandomWeight> downs, ups;
     for (int m = 0; m < mixes; ++m) {
         downs.push_back(bench::random_weight(down_q, Lr + S, K, 11U + 2U * m));
@@ -134,19 +140,32 @@ int main(int argc, char** argv) {
     std::vector<float> gamma_h(K, 1.0F / 64.0F);
     DeviceBuffer gamma(K * 4);
     gamma.copy_from_host(gamma_h.data(), gamma_h.size() * 4);
-    DeviceBuffer res[2] = {DeviceBuffer(std::size_t(K) * max_t * 4),
-                           DeviceBuffer(std::size_t(K) * max_t * 4)};
+    // Each mix reads a residual last touched an L2 and more ago, as a model's does (its sublayer
+    // runs between two mixes), and writes another: `pairs` of them in turn.
+    const auto pairs_of = [&](int t) {
+        const std::size_t bytes = std::size_t(K) * t * 4;
+        return static_cast<int>(std::min<std::size_t>(mixes, 1 + device_class().l2_bytes / bytes));
+    };
+    std::size_t residual_bytes = 0;
+    for (int t : tokens)
+        residual_bytes = std::max(residual_bytes, std::size_t(K) * t * 4 * 2 * pairs_of(t));
+    DeviceBuffer res(residual_bytes), block(std::size_t(H) * max_t * 2);
     DeviceBuffer inj[2] = {DeviceBuffer(std::size_t(S) * max_t * 4),
                            DeviceBuffer(std::size_t(S) * max_t * 4)};
     DeviceBuffer mixed(std::size_t(H) * max_t * 2), lin_out(std::size_t(K) * max_t * 2);
-    res[0].fill(0);
-    res[1].fill(0);
+    res.fill(0);
+    block.fill(0);
     inj[0].fill(0);
     inj[1].fill(0);
     mixed.fill(0);
-    DeviceArena arena(
-        ops::qwen4_hc_mix_workspace_bytes(H, downs[0].weight, ups[0].weight, policy, max_t) +
-        (std::size_t(64) << 20));
+    const ops::Qwen4HcMixWeights bound{Tensor{}, downs[0].weight, ups[0].weight};
+    std::size_t workspace = 0;
+    for (const auto f : {ops::detail::Qwen4HcForm::Fused, ops::detail::Qwen4HcForm::Int8,
+                         ops::detail::Qwen4HcForm::Unfused}) {
+        workspace = std::max(
+            workspace, ops::detail::qwen4_hc_form_workspace_bytes(f, H, bound, policy, max_t));
+    }
+    DeviceArena arena(workspace + (std::size_t(64) << 20));
     cudaStream_t stream;
     check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
 
@@ -159,17 +178,19 @@ int main(int argc, char** argv) {
         cudaGraph_t graph;
         check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "capture");
         for (int m = 0; m < mixes; ++m) {
-            ops::Qwen4HcEntryInputs e{
-                ops::Qwen4HcEntry::Combine, Tensor(res[m & 1].p, DType::FP32, {K, t}),
-                Tensor(mixed.p, DType::BF16, {H, t}), Tensor(inj[m & 1].p, DType::FP32, {S, t})};
-            ops::Qwen4HcMixOutputs o{Tensor(res[(m + 1) & 1].p, DType::FP32, {K, t}),
+            float* pair = static_cast<float*>(res.p) + std::size_t(K) * t * 2 * (m % pairs_of(t));
+            ops::Qwen4HcEntryInputs e{ops::Qwen4HcEntry::Combine, Tensor(pair, DType::FP32, {K, t}),
+                                      Tensor(block.p, DType::BF16, {H, t}),
+                                      Tensor(inj[m & 1].p, DType::FP32, {S, t})};
+            ops::Qwen4HcMixOutputs o{Tensor(pair + std::size_t(K) * t, DType::FP32, {K, t}),
                                      Tensor(mixed.p, DType::BF16, {H, t}),
                                      Tensor(inj[(m + 1) & 1].p, DType::FP32, {S, t})};
             ops::Qwen4HcMixWeights w{Tensor(gamma.p, DType::FP32, {K}), downs[m].weight,
                                      ups[m].weight};
             const auto f = form == "fused"     ? ops::detail::Qwen4HcForm::Fused
+                           : form == "int8"    ? ops::detail::Qwen4HcForm::Int8
                            : form == "unfused" ? ops::detail::Qwen4HcForm::Unfused
-                                               : ops::detail::qwen4_hc_form(t);
+                                               : ops::detail::qwen4_hc_form(w, policy, t);
             ops::detail::qwen4_hc_mix_form(f, e, w, 1e-6F, policy, o, arena, stream);
         }
         check(cudaStreamEndCapture(stream, &graph), "end capture");

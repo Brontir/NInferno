@@ -59,8 +59,9 @@ struct Qwen4HcEntryInputs {
  * `inject`). inject: empty, or FP32 [S, S*H], the inject rows stored apart from down
  * (Qwen3.8-Flash-Next's F32 hc_*_inject beside a Q8_0 hc_*_down). The formats of down and up:
  * GGUF Q8_0 (q8_g32_fp16 RowSplit), Q4_K and Q5_K (GgmlBlocks), Q6_K (GgmlPlanes) and BF16
- * (Contiguous), as unsloth's quantizations ship them; down and up may differ. The two fused decode
- * kernels take R = 256 with merged inject rows; other weights take the unfused form at any width.
+ * (Contiguous), as unsloth's quantizations ship them; down and up may differ. The fused and the
+ * int8 kernels take R = 256 with merged inject rows; other weights take the unfused form at any
+ * width.
  */
 struct Qwen4HcMixWeights {
     Tensor gamma;
@@ -91,25 +92,31 @@ struct Qwen4HcMixOutputs {
  * and out.residual = R' (the residual the block's combine then adds to, and for the head mix
  * after the last layer the MTP head's h). H = mixed.ne[0] (a multiple of 512), T = mixed.ne[1].
  *
- * Two forms, by the width and the board. The fused one: the entry update, the grouped norm and the
- * down projection with its SiLU (each CTA recomputes its slice of the norm, the four 1/rms factors
- * multiply the per-stream partial sums, the slices are summed in a fixed order), then the up
- * projection with the gate, the norm and the stream mean in its epilogue. Everything is FP32 up to
- * the BF16 mixed, and a column's bytes do not depend on the width. The unfused one: the entry
- * update and norm (xn rounded to BF16), linear() for down and up (BF16 outputs), and the
- * elementwise SiLU and gate-mix kernels. Decode and verify calls take the fused form, wider ones
- * the unfused; the invariant route profile (ops/prefill_routes.h) one form for every call, the
+ * Three forms, by the profile, the width and the board. The fused one: the entry update, the
+ * grouped norm and the down projection with its SiLU (each CTA recomputes its slice of the norm,
+ * the four 1/rms factors multiply the per-stream partial sums, the slices are summed in a fixed
+ * order), then the up projection with the gate, the norm and the stream mean in its epilogue.
+ * Everything is FP32 up to the BF16 mixed. The int8 one: the same split, with gamma R' rounded to
+ * int8 and lo to two (16 bits), a scale a group of 32 values. Of either a column's bytes do not
+ * depend on the width. The unfused one: the entry update and norm (xn rounded to BF16), linear()
+ * for down and up (BF16 outputs), and the elementwise SiLU and gate-mix kernels.
+ *
+ * Decode and verify calls take the fused form, wider ones the unfused. The prefill and the
+ * invariant route profiles (ops/prefill_routes.h) take one form for every call: a prompt's the int8
+ * where the policy allows A8, down is Q8_0, up an integer format and the board has int8 tensor
+ * cores, the fused for BF16 weights (Volta keeps the rule by width); the invariant profile's the
  * fused but on Turing.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
  * R'). out.inject is disjoint from entry.inject. out.mixed may alias entry.block_out. `policy` is
- * the projections' (unfused form only). `workspace` provides qwen4_hc_mix_workspace_bytes of
+ * the projections'. `workspace` provides qwen4_hc_mix_workspace_bytes of
  * call-scoped storage; the decode form takes its ticket from the arena's ticket page
  * (arena_tickets::kQwen4Hc) or zeroes one in its workspace.
  */
-[[nodiscard]] std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down,
-                                                       const Weight& up, LinearPolicy policy,
+[[nodiscard]] std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden,
+                                                       const Qwen4HcMixWeights& weights,
+                                                       LinearPolicy policy,
                                                        std::int32_t max_tokens);
 
 void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,

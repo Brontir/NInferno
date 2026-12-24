@@ -33,7 +33,10 @@ PointwiseCriterion fp32_out(double max_ref) { return {2e-6 * max_ref, 2e-6}; }
 // The fused form: FP32 throughout, mixed rounded to BF16 once (2^-9 relative at most).
 constexpr ReductionCriterion kMixedFused{3e-3, 0.0, 4e-3};
 constexpr ReductionCriterion kInjectFused{2e-5, 0.0, 1e-4};
-// The prefill form: xn, the projections' outputs, lo and the gate rounded to BF16 on the way.
+// The int8 form's against the oracle that rounds as it does: a value whose code the FP32 scale tips
+// over a half costs a step of its group.
+constexpr ReductionCriterion kInjectInt8{2e-4, 0.0, 1e-3};
+// The unfused form: xn, the projections' outputs, lo and the gate rounded to BF16 on the way.
 constexpr ReductionCriterion kMixedPrefill{1.5e-2, 0.0, 6e-2};
 constexpr ReductionCriterion kInjectPrefill{1e-2, 0.0, 4e-2};
 // BF16 outputs of FP32 arithmetic (stream mean, group norm).
@@ -130,9 +133,22 @@ struct Expected {
     std::vector<double> residual, mixed, inject;
 };
 
+// The int8 form's rounding: a group of 32 values to codes, `largest` the one of its largest value.
+void round_codes(std::vector<double>& v, double largest) {
+    for (std::size_t g = 0; g < v.size(); g += 32) {
+        double amax = 1e-30;
+        for (std::size_t i = g; i < g + 32; ++i) { amax = std::max(amax, std::abs(v[i])); }
+        for (std::size_t i = g; i < g + 32; ++i) {
+            v[i] = std::nearbyint(v[i] * largest / amax) * amax / largest;
+        }
+    }
+}
+
 // `apart`: inject rows stored apart from down (FP32 [S, K]), or empty. The rank is up's columns.
+// `int8`: the projections' inputs rounded as the int8 form rounds them, down's to an int8, up's to
+// two.
 Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, const TestWeight& up,
-                const std::vector<float>& apart, int tokens) {
+                const std::vector<float>& apart, int tokens, bool int8 = false) {
     const int rank = up.k;
     Expected e;
     e.residual.resize(std::size_t(K) * tokens);
@@ -168,10 +184,12 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
             rstd[s] = 1.0 / std::sqrt(ss / H + double(kEps));
         }
         for (int k = 0; k < K; ++k) { xn[k] = r[k] * rstd[k / H] * in.gamma[k]; }
+        std::vector<double> x = xn;
+        if (int8) { round_codes(x, 127.0); }
         for (int n = 0; n < down.n; ++n) {
             const double* w = down.dense.data() + std::size_t(n) * K;
             double y        = 0;
-            for (int k = 0; k < K; ++k) { y += w[k] * xn[k]; }
+            for (int k = 0; k < K; ++k) { y += w[k] * x[k]; }
             y /= S;
             if (n < rank) {
                 lo[n] = y * sigmoid(y);
@@ -184,6 +202,7 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
             for (int k = 0; k < K; ++k) { y += double(apart[std::size_t(r) * K + k]) * xn[k]; }
             e.inject[t * S + r] = y / S;
         }
+        if (int8) { round_codes(lo, 127.0 * 256.0 + 127.0); }
         for (int k = 0; k < K; ++k) {
             const double* w = up.dense.data() + std::size_t(k) * rank;
             double g        = 0;
@@ -226,8 +245,9 @@ struct Pair {
 
 // One mix call against the oracle. `ticket_page`: a workspace arena with its own ticket page (the
 // program's), else a view over a plain buffer (the op zeroes its tickets in stream order).
-// `form`: the Op's own choice for the width, or one form forced (both run at every width).
-enum class Form { Auto, Fused, Unfused };
+// `form`: the Op's own choice for the width (Prompt: under a prompt's routes), or one form forced
+// (each runs at every width).
+enum class Form { Auto, Prompt, Fused, Unfused };
 
 int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
              bool ticket_page = true, Form form = Form::Auto) {
@@ -238,10 +258,10 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
         " T=" + std::to_string(tokens) + (ticket_page ? "" : " no-page") +
         (form == Form::Fused     ? " fused"
          : form == Form::Unfused ? " unfused"
+         : form == Form::Prompt  ? " prompt"
                                  : "");
-    const Inputs in    = make_inputs(kind, tokens, rms(w.down.dense), seed);
-    const Expected ref = oracle(kind, in, w.down, w.up, w.apart, tokens);
-    const bool inject  = w.down.n > w.up.k || !w.apart.empty();
+    const Inputs in   = make_inputs(kind, tokens, rms(w.down.dense), seed);
+    const bool inject = w.down.n > w.up.k || !w.apart.empty();
 
     DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
     DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
@@ -260,64 +280,78 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
                                                : Tensor(d_out_res.p, DType::FP32, {K, tokens});
     out.mixed    = Tensor(d_mixed.p, DType::BF16, {H, tokens});
     if (inject) { out.inject = Tensor(d_out_inj.p, DType::FP32, {S, tokens}); }
-    const std::size_t ws = ops::qwen4_hc_mix_workspace_bytes(H, w.down.weight, w.up.weight,
-                                                             ops::LinearPolicy::A16Only, tokens);
+    const ops::ScopedPrefillRoutes routes(form == Form::Prompt);
+    using Taken = ops::detail::Qwen4HcForm;
+    auto policy = form == Form::Prompt ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
+    const auto taken = form == Form::Fused ? Taken::Fused
+                       : form == Form::Unfused
+                           ? Taken::Unfused
+                           : ops::detail::qwen4_hc_form(weights, policy, tokens);
+    // linear()'s own tests judge its A8 activations: the chain is held to the oracle over A16.
+    if (taken == Taken::Unfused) { policy = ops::LinearPolicy::A16Only; }
+    const std::size_t ws =
+        ops::detail::qwen4_hc_form_workspace_bytes(taken, H, weights, policy, tokens);
     DeviceArena owning(ticket_page ? ws : 256);
     DeviceBuffer plain(ticket_page ? 256 : ws);
     DeviceArena view(DeviceSpan{plain.p, plain.bytes});
     DeviceArena& arena = ticket_page ? owning : view;
-    // The Op's own choice: by width for the fused kernels' weights, else unfused.
-    const auto own   = ops::detail::qwen4_hc_fusable(weights) ? ops::detail::qwen4_hc_form(tokens)
-                                                              : ops::detail::Qwen4HcForm::Unfused;
-    const auto taken = form == Form::Fused     ? ops::detail::Qwen4HcForm::Fused
-                       : form == Form::Unfused ? ops::detail::Qwen4HcForm::Unfused
-                                               : own;
+    const Expected ref = oracle(kind, in, w.down, w.up, w.apart, tokens, taken == Taken::Int8);
     // Twice: the second call proves the tickets were left at zero.
     for (int rep = 0; rep < 2; ++rep) {
-        if (form == Form::Auto) {
-            ops::qwen4_hc_mix(entry, weights, kEps, ops::LinearPolicy::A16Only, out, arena,
-                              nullptr);
+        if (form == Form::Auto || form == Form::Prompt) {
+            ops::qwen4_hc_mix(entry, weights, kEps, policy, out, arena, nullptr);
         } else {
-            ops::detail::qwen4_hc_mix_form(taken, entry, weights, kEps, ops::LinearPolicy::A16Only,
-                                           out, arena, nullptr);
+            ops::detail::qwen4_hc_mix_form(taken, entry, weights, kEps, policy, out, arena,
+                                           nullptr);
         }
     }
     cuda_synchronize();
 
-    const bool fused = taken == ops::detail::Qwen4HcForm::Fused;
+    const auto& mixed_within  = taken == Taken::Unfused ? kMixedPrefill : kMixedFused;
+    const auto& inject_within = taken == Taken::Fused  ? kInjectFused
+                                : taken == Taken::Int8 ? kInjectInt8
+                                                       : kInjectPrefill;
     int failures     = 0;
     const auto got_res =
         from_device_f32(kind == Qwen4HcEntry::Plain ? d_res : d_out_res, ref.residual.size());
     failures += verify_pointwise(label + " residual", got_res, ref.residual,
                                  fp32_out(max_abs(ref.residual)));
     failures += verify_reduction(label + " mixed", from_device_bf16(d_mixed, ref.mixed.size()),
-                                 ref.mixed, fused ? kMixedFused : kMixedPrefill);
+                                 ref.mixed, mixed_within);
     if (inject) {
         failures +=
             verify_reduction(label + " inject", from_device_f32(d_out_inj, ref.inject.size()),
-                             ref.inject, fused ? kInjectFused : kInjectPrefill);
+                             ref.inject, inject_within);
     }
     return failures;
 }
 
-// Under the invariant route profile a column's bytes are the same in every call that carries it:
-// one call of all the columns against calls of each width that has tiles, passes or a cut of its
-// own (a wide call's rows go in bands where the board has the SMs for them).
-int invariant_case(const Pair& w, std::uint32_t seed) {
-    constexpr int T         = 150;
-    const std::string label = std::string("qwen4_hc_mix invariant down=") +
-                              qname(w.down.weight.qtype) + " up=" + qname(w.up.weight.qtype);
+// Under the invariant profile, and a prompt's, a column's bytes are the same in every call that
+// carries it: one call of all the columns against calls of each width that has tiles, passes, turns
+// or a cut of its own (a wide call's rows go in bands where the board has the SMs for them).
+// `aliased`: the one call writes mixed over the block output it reads.
+int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed) {
+    const std::string label = std::string("qwen4_hc_mix ") + (prompt ? "prompt" : "invariant") +
+                              " down=" + qname(w.down.weight.qtype) +
+                              " up=" + qname(w.up.weight.qtype) + " T=" + std::to_string(T);
     const Inputs in    = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
     DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
     DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
     const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {K}), w.down.weight,
                                          w.up.weight};
-    const ops::ScopedInvariantRoutes exact(true);
-    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, w.down.weight, w.up.weight,
-                                                        ops::LinearPolicy::A16Only, T));
-    const auto run = [&](std::initializer_list<int> calls) {
+    const ops::ScopedInvariantRoutes exact(!prompt);
+    const ops::ScopedPrefillRoutes routes(prompt);
+    const auto policy = prompt ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
+    const auto form   = [&](int t) { return ops::detail::qwen4_hc_form(weights, policy, t); };
+    if (form(1) != form(T)) {
+        std::cout << label << ": not one form on this board, skipped\n";
+        return 0;
+    }
+    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, weights, policy, T));
+    const auto run = [&](std::initializer_list<int> calls, bool aliased) {
         DeviceBuffer res(std::size_t(K) * T * 4), mixed(std::size_t(H) * T * 2);
         DeviceBuffer inject(std::size_t(S) * T * 4);
+        const DeviceBuffer& out_mixed = aliased ? d_block : mixed;
         const auto part = [](const DeviceBuffer& d, DType type, int rows, int first, int t) {
             return Tensor(static_cast<char*>(d.p) + dtype_size(type) * rows * first, type,
                           {rows, t});
@@ -328,19 +362,19 @@ int invariant_case(const Pair& w, std::uint32_t seed) {
                 Qwen4HcEntry::Combine, part(d_res, DType::FP32, K, first, t),
                 part(d_block, DType::BF16, H, first, t), part(d_inj, DType::FP32, S, first, t)};
             ops::Qwen4HcMixOutputs out{part(res, DType::FP32, K, first, t),
-                                       part(mixed, DType::BF16, H, first, t),
+                                       part(out_mixed, DType::BF16, H, first, t),
                                        part(inject, DType::FP32, S, first, t)};
-            ops::qwen4_hc_mix(entry, weights, kEps, ops::LinearPolicy::A16Only, out, arena,
-                              nullptr);
+            ops::qwen4_hc_mix(entry, weights, kEps, policy, out, arena, nullptr);
             first += t;
         }
         cuda_synchronize();
         std::vector<std::vector<double>> got{from_device_f32(res, std::size_t(K) * T),
-                                             from_device_bf16(mixed, std::size_t(H) * T),
+                                             from_device_bf16(out_mixed, std::size_t(H) * T),
                                              from_device_f32(inject, std::size_t(S) * T)};
         return got;
     };
-    if (run({T}) == run({1, 6, 16, 17, 40, T - 80})) { return 0; }
+    const auto cuts = run({1, 6, 16, 17, 40, T - 80}, false);
+    if (run({T}, false) == cuts && run({T}, true) == cuts) { return 0; }
     std::cerr << "FAIL: " << label << ": a column's bytes follow the call that carries it\n";
     return 1;
 }
@@ -370,8 +404,9 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
     ops::Qwen4HcMixOutputs o2{t_res(d_res3), t_mix(d_mix2), t_inj(d_inj3)};
     ops::Qwen4HcMixWeights w1{Tensor(d_g1.p, DType::FP32, {K}), a.down.weight, a.up.weight};
     ops::Qwen4HcMixWeights w2{Tensor(d_g2.p, DType::FP32, {K}), b.down.weight, b.up.weight};
-    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, a.down.weight, a.up.weight,
-                                                        ops::LinearPolicy::A16Only, tokens));
+    const ops::Qwen4HcMixWeights bound{Tensor{}, a.down.weight, a.up.weight};
+    DeviceArena arena(
+        ops::qwen4_hc_mix_workspace_bytes(H, bound, ops::LinearPolicy::A16Only, tokens));
     cudaStream_t stream = nullptr;
     cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
     cudaGraph_t graph = nullptr;
@@ -551,7 +586,15 @@ int main() {
         for (int t : {3, 17}) { failures += mix_case(q8, Qwen4HcEntry::Plain, t, 4000 + t); }
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
-        failures += invariant_case(q8, 5100);
+        // A prompt's calls: the int8 form's tiles of 8, 16 and 32 columns, and each entry.
+        for (int t : {1, 8, 13, 17, 70}) {
+            failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1300 + t, true, Form::Prompt);
+        }
+        failures += mix_case(q8, Qwen4HcEntry::Init, 9, 1400, true, Form::Prompt);
+        failures += mix_case(q8, Qwen4HcEntry::Widen, 33, 1401, true, Form::Prompt);
+        failures += mix_case(q8, Qwen4HcEntry::Plain, 5, 1402, true, Form::Prompt);
+        failures += one_arithmetic_case(q8, false, 150, 5100);
+        for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }
         failures += refusal_cases(q8);
     }
 
@@ -583,23 +626,25 @@ int main() {
     // block 40: Q4_K / Q5_K / Q6_K; UD-Q8_K_XL up: BF16; the BF16 GGUF).
     const struct {
         QType down, up;
-    } formats[] = {{QType::Q8_G32_FP16, QType::GGML_Q4_K},
-                   {QType::Q8_G32_FP16, QType::GGML_Q6_K},
-                   {QType::Q8_G32_FP16, QType::BF16},
-                   {QType::GGML_Q4_K, QType::GGML_Q4_K},
-                   {QType::GGML_Q5_K, QType::GGML_Q5_K},
-                   {QType::GGML_Q6_K, QType::GGML_Q6_K},
-                   {QType::BF16, QType::BF16}};
+    } formats[] = {{QType::Q8_G32_FP16, QType::GGML_Q4_K}, {QType::Q8_G32_FP16, QType::GGML_Q5_K},
+                   {QType::Q8_G32_FP16, QType::GGML_Q6_K}, {QType::Q8_G32_FP16, QType::BF16},
+                   {QType::GGML_Q4_K, QType::GGML_Q4_K},   {QType::GGML_Q5_K, QType::GGML_Q5_K},
+                   {QType::GGML_Q6_K, QType::GGML_Q6_K},   {QType::BF16, QType::BF16}};
 
     for (const auto& f : formats) {
         const Pair p = pair(f.down, f.up, Lr + S);
         for (int t : {1, 8, 17}) { failures += mix_case(p, Qwen4HcEntry::Combine, t, 6000 + t); }
-        failures += invariant_case(p, 6100);
+        for (int t : {3, 40}) {
+            failures += mix_case(p, Qwen4HcEntry::Combine, t, 6200 + t, true, Form::Prompt);
+        }
+        failures += one_arithmetic_case(p, false, 150, 6100);
+        failures += one_arithmetic_case(p, true, 150, 6300);
     }
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);
         for (int t : {1, 4, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 7000 + t); }
+        failures += mix_case(head, Qwen4HcEntry::Combine, 20, 7050, true, Form::Prompt);
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
