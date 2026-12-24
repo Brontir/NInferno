@@ -489,8 +489,7 @@ std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width,
         score_rows > 0
             ? row * std::size_t(std::min(score_rows, width))
             : std::min(row * std::size_t(width), std::max(kQwen4QsaScoreBudgetBytes, row * 16));
-    return pad(scores) + pad(std::size_t(e.words) * width * batch * 4) +
-           pad(std::size_t(batch) * 4);
+    return pad(scores) + pad(std::size_t(e.words) * width * batch * 4);
 }
 
 Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32_t max_keys,
@@ -503,7 +502,6 @@ Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32
     s.max_keys    = max_keys;
     s.scores      = arena.alloc(DType::FP32, {std::max(e.pools, 1), held, batch});
     s.row_blocks  = arena.alloc(DType::I32, {e.words, width, batch});
-    s.union_count = arena.alloc(DType::I32, {batch});
     return s;
 }
 

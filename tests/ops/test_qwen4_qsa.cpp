@@ -3,8 +3,8 @@
 // history is pooled by the Ops themselves (prefill chunks + commit), runs two rounds of W rows
 // (the second after a partial commit, so it rewrites the rejected rows' ranks and pools) and
 // checks: the indexer queries and pooled keys; the scores; the selection exactly against the tie
-// rule applied to the kernel's scores and within score ties of the FP64 selection; the union and
-// row masks; both attentions against FP64 attention over J(r); the committed tail.
+// rule applied to the kernel's scores and within score ties of the FP64 selection; the row masks;
+// both attentions against FP64 attention over J(r); the committed tail.
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/paged_kv_cache.h"
@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -393,8 +392,8 @@ struct Fixture {
                                      rows, cache, query, stream);
         DeviceArena arena(
             ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
-            ops::qwen4_qsa_sparse_attention_workspace_bytes(max_keys, width, batch, c.heads,
-                                                            execution) +
+            ops::qwen4_qsa_sparse_attention_workspace_bytes(c.storage, max_keys, width, batch,
+                                                            c.heads, execution) +
             ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
                                                             width, batch, c.heads, execution) +
             (1 << 20));
@@ -433,7 +432,6 @@ struct Fixture {
                                                           std::size_t(std::max(pools, 1)) * width * batch);
         auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
                                                                   std::size_t(words) * width * batch);
-        auto h_ucount                = from_device<std::int32_t>(selection.union_count.data, batch);
         // The same rows scored and selected in tiles of 3 (#1577: a tile's scores at a time) take
         // the same blocks, bit for bit.
         if (width > 1) {
@@ -571,18 +569,6 @@ struct Fixture {
                         att_ref.push_back(y);
                     }
                 }
-            }
-            // The union size the sparse attention reports: the blocks some live row attends (the
-            // invariant profile forms no union).
-            if (run_sparse && !c.exact) {
-                int expect_union = 0;
-                for (int w = 0; w < words; ++w) {
-                    std::uint32_t u = 0;
-                    for (int i = 0; i < valid[b]; ++i)
-                        u |= h_bits[(std::size_t(b) * width + i) * words + w];
-                    expect_union += std::popcount(u);
-                }
-                check(h_ucount[b] == expect_union, label + ": union count");
             }
         }
         // Outputs of live rows (in the order att_ref was built), zeros of inert rows.
@@ -734,7 +720,7 @@ int run_width_case(int L, int width, int heads, KvCacheStorage storage,
             const ops::CausalAttentionExecutionEnvelope envelope{1, std::uint32_t(keys)};
             DeviceArena arena(ops::qwen4_qsa_selection_bytes(keys, w, 1) +
                               std::max(ops::qwen4_qsa_sparse_attention_workspace_bytes(
-                                           keys, w, 1, heads, execution),
+                                           storage, keys, w, 1, heads, execution),
                                        ops::qwen4_qsa_masked_attention_workspace_bytes(
                                            storage, envelope, w, 1, heads, execution)) +
                               4096);
@@ -788,7 +774,7 @@ struct BenchTimes {
 };
 
 BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionView execution,
-                      float spread = 0.1F) {
+                      float spread = 0.1F, int heads = kHq) {
     Case c;
     c.name     = "bench";
     c.width    = width;
@@ -807,7 +793,7 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         for (int e = 0; e < 512; ++e) iq[std::size_t(i) * 512 + e] = base[e] + noise(g);
     std::copy_n(f.seqs[0].raw_k.begin() + std::size_t(L) * 128, std::size_t(width) * 128,
                 ik.begin());
-    auto q = bf16_random(std::size_t(width) * kHq * kD, g, -1.0F, 1.0F);
+    auto q = bf16_random(std::size_t(width) * heads * kD, g, -1.0F, 1.0F);
     std::vector<float> k(f.seqs[0].k.begin() + std::size_t(L) * kHkv * kD, f.seqs[0].k.end());
     std::vector<float> v(f.seqs[0].v.begin() + std::size_t(L) * kHkv * kD, f.seqs[0].v.end());
     auto d_iq = upload_bf16(iq.data(), iq.size()), d_ik = upload_bf16(ik.data(), ik.size());
@@ -821,17 +807,21 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
                            Tensor(d_row.p, DType::I32, {1})};
     DeviceBuffer d_query(std::size_t(width) * 512 * 4), d_out(q.size() * 2);
     Tensor query(d_query.p, DType::FP32, {128, 4, width, 1});
-    Tensor out(d_out.p, DType::BF16, {kD, kHq, width, 1});
-    const Tensor qt(d_q.p, DType::BF16, {kD, kHq, width, 1});
+    Tensor out(d_out.p, DType::BF16, {kD, heads, width, 1});
+    const Tensor qt(d_q.p, DType::BF16, {kD, heads, width, 1});
     const Tensor kt(d_k.p, DType::BF16, {kD, kHkv, width, 1});
     const Tensor vt(d_v.p, DType::BF16, {kD, kHkv, width, 1});
     const auto cache = f.index_cache();
     const ops::CausalAttentionExecutionEnvelope env{1, std::uint32_t(context)};
+    const bool has_dense = heads == kHq; // no dense kernel of 24 heads over 2
     DeviceArena arena(
         ops::qwen4_qsa_selection_bytes(context, width, 1) +
-        ops::qwen4_qsa_sparse_attention_workspace_bytes(context, width, 1, kHq, execution) +
-        ops::causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, env, 1, width,
-                                                               width, execution) +
+        ops::qwen4_qsa_sparse_attention_workspace_bytes(storage, context, width, 1, heads,
+                                                        execution) +
+        ops::qwen4_qsa_masked_attention_workspace_bytes(storage, env, width, 1, heads, execution) +
+        (has_dense ? ops::causal_softmax_attention_workspace_capacity_bytes(
+                         {256, 16, 2}, storage, env, 1, width, width, execution)
+                   : 0) +
         (1 << 20));
     const auto sel = ops::qwen4_qsa_allocate_selection(arena, context, width, 1);
     // Each call starts with a cold L2 (a decode step streams the other layers' weights between two
@@ -891,21 +881,19 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
                                         execution);
     });
-    const float t_dense  = time([&] {
+    const float t_dense  = !has_dense ? 0.0F : time([&] {
         ops::causal_softmax_attention(qt, kt, vt, rows.positions, Tensor{}, rows.table_rows,
                                        {256, 16, 2}, 0.0625F, f.kv_view(), env, arena, out,
                                        execution);
     });
     cuda_synchronize(execution.stream);
-    const int u      = sparse ? from_device<std::int32_t>(sel.union_count.data, 1)[0] : 0;
     const char* name = storage == KvCacheStorage::BFloat16        ? "bf16"
                        : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                   : "int8";
-    std::printf("bench %s ctx %6d T %2d: union %5d blocks (%5.2f x one row) | prepare %6.1f us "
-                "select %6.1f us sparse %6.1f us masked %6.1f us | QSA chain %6.1f us | dense "
-                "%6.1f us\n",
-                name, context, width, u, u / 513.0, t_prepare, t_select, t_sparse, t_masked,
-                t_chain, t_dense);
+    std::printf("bench %s ctx %6d T %2d H %d: prepare %6.1f us select %6.1f us sparse %6.1f us "
+                "masked %6.1f us | QSA chain %6.1f us | dense %6.1f us\n",
+                name, context, width, heads, t_prepare, t_select, t_sparse, t_masked, t_chain,
+                t_dense);
     std::fflush(stdout);
     return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
 }
@@ -944,7 +932,7 @@ int main(int argc, char** argv) {
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
     }
-    // --bench CTX ROWS bf16|fp8|int8 [SPREAD [exact]]
+    // --bench CTX ROWS bf16|fp8|int8 [SPREAD [exact|fast [HEADS]]]
     if (only == "--bench" && argc >= 5) {
         const std::string st = argv[4];
         const ops::ScopedInvariantRoutes routes(argc >= 7 && std::string(argv[6]) == "exact");
@@ -952,7 +940,8 @@ int main(int argc, char** argv) {
                    st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
                    : st == "int8" ? KvCacheStorage::Int8Group64
                                   : KvCacheStorage::BFloat16,
-                   execution, argc >= 6 ? std::strtof(argv[5], nullptr) : 0.1F);
+                   execution, argc >= 6 ? std::strtof(argv[5], nullptr) : 0.1F,
+                   argc >= 8 ? std::atoi(argv[7]) : kHq);
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
     }
@@ -966,7 +955,7 @@ int main(int argc, char** argv) {
 
     // The selection's bytes (#1577, codex #1579): monotone in max_keys, and every call of fewer
     // keys than the plan's (a prefill chunk's envelope sees only its own) fits the plan's bytes:
-    // its tile of scores, its bitmap and the union count.
+    // its tile of scores and its bitmap.
     {
         int bound_failures = 0;
         for (const std::int32_t width : {1, 16, 512, 4096, 16384}) {
@@ -977,7 +966,7 @@ int main(int argc, char** argv) {
                 const std::size_t pools   = std::max(keys / 4, 1);
                 const std::size_t needed =
                     (pools * rows * 4 + 255) / 256 * 256 +
-                    ((keys / 4 + 1 + 31) / 32 * std::size_t(width) * 4 + 255) / 256 * 256 + 256;
+                    ((keys / 4 + 1 + 31) / 32 * std::size_t(width) * 4 + 255) / 256 * 256;
                 if (planned < previous || needed > planned) ++bound_failures;
                 previous = planned;
             }
@@ -988,6 +977,21 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "selection bytes: monotone in max_keys and a bound on every tile\n";
+    }
+    // The INT8 attention's scratch: a narrower call, as a prompt's last chunk is, fits a wider
+    // one's.
+    for (const int heads : {16, 24}) {
+        std::size_t previous = 0;
+        for (std::int32_t width = 1; width <= 4096; width += width < 300 ? 1 : 97) {
+            const std::size_t bytes = ops::qwen4_qsa_masked_attention_workspace_bytes(
+                KvCacheStorage::Int8Group64, {1, 40960}, width, 1, heads, execution);
+            if (bytes < previous) {
+                std::cerr << "FAIL: the INT8 attention's scratch shrinks at " << width << " rows, "
+                          << heads << " heads\n";
+                return 1;
+            }
+            previous = bytes;
+        }
     }
 
     std::vector<Case> cases;
@@ -1159,12 +1163,13 @@ int main(int argc, char** argv) {
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
-    // 2040: the first rows see every key, the last ones a selection.
+    // 2040: the first rows see every key, the last ones a selection. 200 rows: more than any board
+    // runs with a CTA a split (row_attention.cu).
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
             for (const int heads : {16, 24})
                 for (const int L : {2040, 8000, 33000})
-                    failures += run_width_case(L, 100, heads, storage, execution) ? 1 : 0;
+                    failures += run_width_case(L, 200, heads, storage, execution) ? 1 : 0;
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;
