@@ -674,9 +674,10 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     const std::string why      = "no registry pair of this model prices its joint verify; the "
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
-    price_one(resolved, resolved.planned_facts, why, card, nullptr, whose);
+    const spec::ProposalRows* rows = resolved.planned_rows ? &*resolved.planned_rows : nullptr;
+    price_one(resolved, resolved.planned_facts, why, card, rows, whose);
     for (auto& other : resolved.other_kinds) {
-        price_one(other, other.planned_facts, why, card, nullptr, whose);
+        price_one(other, other.planned_facts, why, card, rows, whose);
     }
 }
 

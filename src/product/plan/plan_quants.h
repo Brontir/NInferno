@@ -8,6 +8,7 @@
 // path for ninferno-serve --plan --no-load, the quant a hub GGUF repository is fetched at without
 // --quant, and ninferno-ui's /api/plan and /api/quants.
 
+#include "convert/checks.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_speculation.h"
 #include "runtime/engine/plan_dry_run.h"
@@ -203,6 +204,9 @@ void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
 
 [[nodiscard]] std::uint64_t proposal_bytes_at(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs);
+// That head whole: its bytes, the drafters it serves and the rows each reads.
+[[nodiscard]] convert::PlannedProposal proposal_at(const PlanSourceFacts& facts,
+                                                   const DryRunInputs& inputs);
 
 // `inputs` for one quantization: its own subject when DryRunInputs::subject_of gives one.
 [[nodiscard]] DryRunInputs inputs_for(const DryRunInputs& inputs, const QuantListing& quant);
