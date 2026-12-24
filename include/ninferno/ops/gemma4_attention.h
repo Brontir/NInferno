@@ -237,11 +237,12 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
  *   criterion. Accumulation precision, the operand type of the probability-value product,
  *   reduction order and decomposition are private implementation choices.
  *
- *   A call of more than 16 tokens over FP8 planes whose caller promises unit_values, D 256 or 512
- *   and Hq / Hkv a power of two, outside the invariant route profile, rounds the probabilities to
- *   four significant bits, the largest product of one and its row's length exact (the prompt
- * kernel, gemma4/prompt.cuh; tests/ops/test_gemma4_attention_fp8.cu holds its criterion). As every
- * call of more than 16 tokens it gives a token the same bits in whatever call the token comes.
+ *   A call of more than 16 tokens, or of any width in the prefill route profile
+ *   (prefill_routes.h), over FP8 planes whose caller promises unit_values, D 256 or 512 and
+ *   Hq / Hkv a power of two, outside the invariant route profile, rounds the probabilities to four
+ *   significant bits, the largest product of one and its row's length exact (the prompt kernel,
+ *   gemma4/prompt.cuh; tests/ops/test_gemma4_attention_fp8.cu holds its criterion). As every call
+ *   of the prefill profile it gives a token the same bits in whatever call the token comes.
  *
  * Effects:
  *   out is completely overwritten and is the only observable mutation. The caller guarantees

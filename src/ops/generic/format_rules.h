@@ -87,6 +87,8 @@ enum class Rule : std::uint8_t {
                            // kMmqVerifyMinTokens
     RingVerify,            // ring_verify_min_tokens: the ring tile's first width of the band it
                            // takes whole (a width a row)
+    RingVerifyByWork,      // ring_verify_schedule: formats whose band leaves a call of too little
+                           // work to the ranking at every width, the others past eight tokens
 };
 
 inline constexpr std::array kAllRules = {Rule::LightStep,
@@ -104,7 +106,8 @@ inline constexpr std::array kAllRules = {Rule::LightStep,
                                          Rule::VecCapGa10x,
                                          Rule::VecCapAda,
                                          Rule::MmqVerifyTuringLow,
-                                         Rule::RingVerify};
+                                         Rule::RingVerify,
+                                         Rule::RingVerifyByWork};
 
 constexpr std::string_view rule_name(Rule rule) {
     switch (rule) {
@@ -140,6 +143,8 @@ constexpr std::string_view rule_name(Rule rule) {
         return "mmq_verify_turing_low";
     case Rule::RingVerify:
         return "ring_verify";
+    case Rule::RingVerifyByWork:
+        return "ring_verify_by_work";
     }
     return "";
 }
@@ -388,6 +393,38 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "rows lose up to 20 % on the RTX 5070 Ti and the 3090. At T 12-16 against the best other "
      "route 25-41 % less on the RTX 3060, 10-36 on the 4070 Ti, at T 24-32 25-50 and 2-47. Below "
      "five tokens a row a warp (R8, the vector kernel) is the ranking's ground"},
+    {Rule::RingVerify, Basis::Measured,
+     FormatSet{Q::GGML_Q2_K, Q::GGML_IQ2_XXS, Q::GGML_IQ2_XS, Q::GGML_IQ2_S, Q::GGML_IQ1_S,
+               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::Q8_G32_FP16},
+     5,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     Evidence::TwoCards,
+     "route-tune of every int8 route, then the ring tile and the best three others under one "
+     "protocol: 1024x3840, 3840x3840, 3840x15360 and 15360x3840 at T 5 / 6 / 8, the last three at "
+     "T 9 / 12 / 16 / 24 / 32",
+     "2026-12-24",
+     "the ring tile's time against the best other route's, the mean over the boards and shapes at "
+     "T 9 / 16 / 32: Q2_K -32 / -30 / -35 %, IQ2_XXS -35 / -36 / -35, IQ2_XS -28 / -27 / -27, "
+     "IQ2_S -27 / -27 / -29, IQ1_S -29 / -34 / -38, IQ1_M -30 / -33 / -46, Q4_0 -12 / -16 / -26, "
+     "Q8_0 -9 / -12 / -17"},
+
+    // --- ring_verify_by_work: the formats whose band asks the tile's work from its first width ---
+    {Rule::RingVerifyByWork, Basis::Measured,
+     FormatSet{Q::GGML_Q2_K, Q::GGML_IQ2_XXS, Q::GGML_IQ2_XS, Q::GGML_IQ2_S, Q::GGML_IQ1_S,
+               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::Q8_G32_FP16},
+     0,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     Evidence::TwoCards, "the same tables at T 5 / 6 / 8", "2026-12-24",
+     "what a choice takes over the faster of the tile and the best other route, the mean over the "
+     "boards and shapes at T 5 / 6 / 8: no tile 16.6 %, the tile everywhere 3.4, by the work "
+     "(ring_verify_pays) 0.9; a matrix of 1024 rows loses up to 57 % on the tile (IQ1_M, RTX "
+     "5090)"},
 
     // --- the thresholds ---
     {Rule::R8VerifyQ40MinValues, Basis::PlacedBetweenMeasured, FormatSet{Q::GGML_Q4_0},
@@ -576,6 +613,8 @@ constexpr std::int64_t value_of(Rule rule, QType q) noexcept {
 
 static_assert(formats_of(Rule::MmqVerifyMinTokens).bits == formats_of(Rule::MmqVerify).bits,
               "format_rules.h: kMmqVerifyMinTokens' formats are the mmq_verify rows' formats");
+static_assert((formats_of(Rule::RingVerifyByWork).bits & ~formats_of(Rule::RingVerify).bits) == 0,
+              "ring_verify_by_work: a format without a band");
 static_assert((formats_of(Rule::MmqVerifyTuringLow).bits & ~formats_of(Rule::MmqVerify).bits) == 0,
               "format_rules.h: Turing's low mmq set is part of the mmq_verify rows' formats");
 static_assert(formats_of(Rule::R8VerifyQ40MinValues).bits == FormatSet{QType::GGML_Q4_0}.bits &&

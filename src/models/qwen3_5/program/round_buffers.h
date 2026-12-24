@@ -71,8 +71,9 @@ static_assert(offsetof(OrdinaryDecodeIngress, tokens) == 0 &&
 //
 // A row verifies its anchor, the current_extents[b] drafts of its chain, and its side drafts after
 // them (LaunchWindow::sides): verify_extents[b] drafts in all, target_valid_columns[b]
-// of them and the anchor. Column j's keys and values go to base_frontiers[b] + j; it stands in the
-// row's text at target_rope_positions[j,b], a side draft's one past its parent's.
+// of them and the anchor. Column j's keys and values go to base_frontiers[b] + j. In the row's text
+// it stands at target_places[j,b], a position like those, a side draft's one past its parent's;
+// target_rope_positions[j,b] is the same place on the RoPE axis (rope_deltas).
 struct MtpDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> base_frontiers{};
@@ -82,6 +83,8 @@ struct MtpDecodeIngress {
     std::array<std::int32_t, kMaximumConcurrency> target_valid_columns{};
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> current_drafts{};
     std::array<std::int32_t, kMaximumConcurrency * kMtpDecodeMaximumWidth> target_rope_positions{};
+    std::array<std::int32_t, kMaximumConcurrency * kMtpDecodeMaximumWidth> target_places{};
+    std::array<std::int32_t, kMaximumConcurrency> chain_columns{}; // current_extents[b] + 1
     std::array<std::int32_t, kMaximumConcurrency> text_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> mtp_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> state_source_slots{};
@@ -295,6 +298,8 @@ struct MtpDecodeState {
     Tensor target_valid_columns;
     Tensor current_drafts;
     Tensor target_rope_positions;
+    Tensor target_places;
+    Tensor chain_columns;
     Tensor text_kv_table_rows;
     Tensor mtp_kv_table_rows;
     Tensor state_source_slots;

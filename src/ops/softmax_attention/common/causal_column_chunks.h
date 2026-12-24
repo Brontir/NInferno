@@ -57,6 +57,7 @@ void for_each_causal_column_chunk(const CausalAttentionOperands& p, const std::i
         part.out += column * offset;
         part.positions += offset;
         if (part.gate) part.gate += column * offset;
+        if (part.places) part.places += offset;
         if (valid) causal_chunk_valid_columns(valid, offset, part.width, chunk_valid, stream);
         run(part, chunk_valid);
     }

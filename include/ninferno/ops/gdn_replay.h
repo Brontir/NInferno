@@ -14,6 +14,9 @@ struct GdnReplayFoldRow {
     std::int32_t source_state_slot;
     std::int32_t destination_state_slot;
     std::int32_t commit_columns;
+    // The column that recorded the row's last transition where that is no column of the chain: an
+    // accepted side column (GdnSideColumns). 0: commit_columns - 1.
+    std::int32_t last_column = 0;
 };
 
 /**
@@ -31,7 +34,9 @@ struct GdnReplayFoldRow {
  * strict no-op for the row: no record or state is read and neither recurrent state nor convolution
  * history is written. For a positive extent, the Op consumes raw key/value/{g,beta} records in
  * order, writes the final FP32 recurrent state, and sets convolution history to
- * tail_3(old_history || conv_record[0:commit_columns]). Both state regions must be bit-identical
+ * tail_3(old_history || conv_record[0:commit_columns]). A row's last transition is read at
+ * last_column instead where that is set, in (0,T), which takes a commit of two columns or more.
+ * Both state regions must be bit-identical
  * to the corresponding Nth snapshot of the same full physical record-producing block, with the
  * same initial state and represented inputs. Projection is not re-evaluated at the commit width.
  *

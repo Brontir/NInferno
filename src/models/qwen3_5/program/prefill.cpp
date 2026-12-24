@@ -893,10 +893,14 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
             throw std::logic_error("speculative pending row has an invalid committed prefix");
         }
         const StateImageSelectors selectors = state_selectors(sequence);
-        fold_rows[row] =
-            ops::GdnReplayFoldRow{.source_state_slot      = selectors.source,
-                                  .destination_state_slot = selectors.destination,
-                                  .commit_columns         = static_cast<std::int32_t>(committed)};
+        // An accepted side draft's transition was recorded in its own column, past the chain.
+        const bool from_side =
+            committed == pending.produced && pending.last_column + 1U != pending.produced;
+        fold_rows[row] = ops::GdnReplayFoldRow{
+            .source_state_slot      = selectors.source,
+            .destination_state_slot = selectors.destination,
+            .commit_columns         = static_cast<std::int32_t>(committed),
+            .last_column = from_side ? static_cast<std::int32_t>(pending.last_column) : 0};
         host_waits_for_tail = host_waits_for_tail || cancelled[row] != 0 || terminal[row] != 0;
         const bool partial_terminal =
             !cancelled[row] && terminal[row] && committed < pending.produced;

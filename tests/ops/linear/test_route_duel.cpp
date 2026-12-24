@@ -324,8 +324,8 @@ void check_calls(const std::filesystem::path& directory) {
     set_route_duel(TuneMode::Off, {}, "");
 
     // A board no race holds, at a width the fit is not carried to: without a duel the walk serves,
-    // the menu starts with its route, and the ranking still fills it. In a format whose wide calls
-    // no rule gives to the ring tile: those have no menu (check_ring).
+    // the menu starts with its route, and the ranking still fills it. A matrix of too little work
+    // for the ring tile, whose rule leaves a wide call no menu (check_ring).
     spec.sms -= 8;
     const auto unseen = board_class(spec);
     const ScopedDeviceClass other(unseen);
@@ -334,6 +334,8 @@ void check_calls(const std::filesystem::path& directory) {
     if (t > 32 || relative_fit_holds(unseen)) return; // carried everywhere: no such call
     Problem q         = p;
     q.qtype           = QType::GGML_Q2_K;
+    q.n               = 1024;
+    q.k               = 2048;
     const auto longer = duel_menu_query(unseen, q, t, 1, false, 0);
     const auto walked = *route_answer_query(unseen, q.qtype, q.policy, q.epilogue, q.n, q.k, t);
     check(walked.evidence.source != "relative" && longer.routes.size() > 2 &&
@@ -359,8 +361,12 @@ void check_ring(const std::filesystem::path& directory) {
     };
     check(!held(kRingMinTokens - 1) && held(kRingMinTokens) && held(8) && menu(12).empty(),
           "the ring tile is timed to eight tokens, and nothing is past them");
-    Problem loose = p; // a format its rule does not name
+    // A format whose rule asks the tile's work at every width (ring_verify_by_work), and a matrix
+    // of too little of it.
+    Problem loose = p;
     loose.qtype   = QType::GGML_Q2_K;
+    loose.n       = 1024;
+    loose.k       = 2048;
     const auto by = duel_menu_query(board, loose, 6, 1, false, 0);
     check(by.unranked == (std::ranges::find(by.routes, ring) != by.routes.end()) &&
               !duel_menu_query(board, p, 6, 1, false, 0).unranked,

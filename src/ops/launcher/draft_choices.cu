@@ -118,9 +118,9 @@ __device__ __forceinline__ float sum_block(float value, float* warp_sums) {
 }
 
 __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
-    const __nv_bfloat16* logits, std::int32_t rows, std::int32_t tiles, const std::int32_t* id_map,
-    std::int32_t* next, std::int32_t* tokens, float* probabilities, std::int32_t* arrived,
-    TileRecord* records) {
+    const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
+    const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
+    std::int32_t* arrived, TileRecord* records) {
     __shared__ Keys lists[kWarps];
     __shared__ float sums[kWarps];
     __shared__ Keys winners;
@@ -130,11 +130,11 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     const int first = tid * kRowsPerThread; // the thread's rows in the tile
     const int held  = rows - (tile * kDraftChoiceTile + first);
     const __nv_bfloat16* const x =
-        logits + static_cast<std::int64_t>(column) * rows + tile * kDraftChoiceTile + first;
+        logits + static_cast<std::int64_t>(column) * stride + tile * kDraftChoiceTile + first;
     records += static_cast<std::int64_t>(column) * tiles;
 
     std::uint32_t bits[kRowsPerThread];
-    if (held >= kRowsPerThread && rows % 8 == 0) { // columns start on 16 bytes
+    if (held >= kRowsPerThread && stride % 8 == 0) { // columns start on 16 bytes
         const uint4 a                                 = reinterpret_cast<const uint4*>(x)[0];
         const uint4 b                                 = reinterpret_cast<const uint4*>(x)[1];
         const std::uint32_t words[kRowsPerThread / 2] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
@@ -215,17 +215,15 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
 
 } // namespace
 
-void draft_choices_launch(const Tensor& logits, const std::int32_t* id_map, Tensor& next,
-                          Tensor& tokens, Tensor& probabilities, Tensor& arrived, void* records,
-                          cudaStream_t stream) {
-    const std::int32_t rows  = logits.ne[0];
+void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                          Tensor& next, DraftChoices& choices, void* records, cudaStream_t stream) {
     const std::int32_t tiles = div_up(rows, kDraftChoiceTile);
     const dim3 grid(static_cast<unsigned int>(tiles), static_cast<unsigned int>(logits.ne[1]));
     draft_choices_kernel<<<grid, kBlock, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(logits.data), rows, tiles, id_map,
-        static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(tokens.data),
-        static_cast<float*>(probabilities.data), static_cast<std::int32_t*>(arrived.data),
-        static_cast<TileRecord*>(records));
+        static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], rows, tiles, id_map,
+        static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(choices.tokens.data),
+        static_cast<float*>(choices.probabilities.data),
+        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records));
     CUDA_CHECK(cudaGetLastError());
 }
 
