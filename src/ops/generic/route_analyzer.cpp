@@ -636,7 +636,7 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     // dies). hypot: the T 9-16 exam of eight dies at or below the tables but GA106 (held), the
     // head right on every die, the T 1-8 regret unchanged on every chip (a few picks move: GB206
     // iq2xxs 28672 x 8192 at T 8 goes from rmma to mmq).
-    const double unit      = per * std::hypot(issue, load);
+    const double unit      = per * (s.mmq_apart ? issue + load : std::hypot(issue, load));
     const double epi_bytes = n * T * (4.0 * sets + 2.0 + (ep == Epilogue::AddResidual ? 2.0 : 0.0));
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);

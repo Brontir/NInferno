@@ -59,8 +59,9 @@ set_tests_properties(ninferno_spec_round_cost_test PROPERTIES LABELS host)
 # the depth pick and what the load table runs at each count, on
 # tests/fixtures/spec_load/joint_exam.json (tools/fits/round_cost/joint_exam.py). No GPU.
 # The joint verify past 8 rows at the route analyzer's price, as a start prices it (#1526): the
-# analyzer's library with the device seams' stubs (ninferno_decisions).
-ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR
+# analyzer's library with the device seams' stubs (ninferno_decisions, which names
+# ninferno_core_host in the shared test tree too: STATIC_LINK).
+ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR STATIC_LINK
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_joint_exam.cpp"
   LIBRARIES ninferno_spec ninferno_spec_analyzer ninferno_decisions)
 

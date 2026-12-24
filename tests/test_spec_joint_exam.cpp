@@ -123,6 +123,10 @@ constexpr Known kKnown[] = {
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
+    {"l5090 Q4_K_M fast start rounds C4 table",
+     "the least gains of depths 3 and 5 are 0.35 % apart by the price, and the table takes the "
+     "least gain's depth: a tie of a hundredth meets this cell and opens five others (RTX 4070 Ti "
+     "SUPER dflash C2, the RTX 3090's 35B-A3B C6-C8)"},
     {"l3060 Q4_K_M mtp pr1471 mtp:3+head C2 R1/RC",
      "the stand's plain step at C2 (1.12 one-request steps) above its C3's (1.11): R_1 / R_C 1.03 "
      "measured, a noisy cell"},
@@ -435,8 +439,9 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
 }
 
 // The rounds a start of this engine timed itself (fixtures/spec_load/start_rounds.json), by card,
-// model and activations: at each count of streams the depth the price ranks first against the
-// fastest by those times, both at the profile's tokens a round, and the price of the round itself.
+// model and activations: at each count of streams the depth the price ranks first and the one the
+// load table runs against the fastest by those times, all at the profile's tokens a round, and the
+// price of the round itself.
 int judge_start_rounds(const sp::Registry& registry) {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tests/fixtures/spec_load/start_rounds.json");
@@ -470,12 +475,25 @@ int judge_start_rounds(const sp::Registry& registry) {
         sp::Profile profile = choice->profile;
         sp::price_load(profile, *choice->facts, card,
                        options.proposal_rows ? &*options.proposal_rows : nullptr);
-        double error = 0;
-        int timed    = 0;
+        const auto plain_ms = [&](int streams) {
+            return sp::plain_step_cost(*choice->facts, card.kappa(), 1, card.generation) *
+                   profile.plain_step_scale.at(streams) / card.dram_bytes_per_s * 1e3;
+        };
+        sp::Profile of_rounds = profile; // its load table's prices are the rounds timed
+        for (const auto& [cfg, ms] : row.at("ms").items()) {
+            const auto label = sp::SpecConfig::parse(cfg).label();
+            const auto one   = profile.round_price_one.find(label);
+            if (one == profile.round_price_one.end()) { continue; }
+            for (int streams = 2; streams <= sp::kPricedStreams; ++streams) {
+                of_rounds.joint_scale[label][streams] =
+                    one->second * plain_ms(streams) / ms.at(streams - 1).get<double>();
+            }
+        }
+        const auto by_rounds = sp::facts_load(of_rounds);
+        double error         = 0;
+        int timed            = 0;
         for (int streams = 2; streams <= sp::kPricedStreams; ++streams) {
-            const double plain =
-                sp::plain_step_cost(*choice->facts, card.kappa(), 1, card.generation) *
-                profile.plain_step_scale.at(streams) / card.dram_bytes_per_s * 1e3;
+            const double plain = plain_ms(streams);
             std::map<std::string, double> rate; // by the times: tokens a round over the round
             std::string pick;
             double pick_price = 0;
@@ -501,8 +519,27 @@ int judge_start_rounds(const sp::Registry& registry) {
             check(r->regret <= kPickRegret, name + " C" + std::to_string(streams),
                   name + " C" + std::to_string(streams) + ": the priced " + pick +
                       " within 3 % of the fastest " + r->best);
+            // What a start serves: the depth of its load table, against that of the table the same
+            // rule makes of the rounds timed.
+            auto deepest    = sp::SpecConfig::parse(rate.rbegin()->first);
+            const auto runs = [&](const std::vector<sp::LoadBound>& table) {
+                auto at = deepest;
+                at.k    = depth_at(table, streams, deepest.k);
+                return rate.find(at.label());
+            };
+            const auto run = runs(profile.load), should = runs(by_rounds);
+            if (run != rate.end() && should != rate.end()) {
+                const double regret = 1 - run->second / should->second;
+                std::printf("%s C%d: the table runs %s, by the rounds %s: regret %.1f %%\n",
+                            name.c_str(), streams, run->first.c_str(), should->first.c_str(),
+                            100 * regret);
+                check(regret <= kPickRegret, name + " C" + std::to_string(streams) + " table",
+                      name + " C" + std::to_string(streams) + ": the table's " + run->first +
+                          " within 3 % of " + should->first + ", its rounds' own");
+            }
             ++cells;
         }
+        expect(timed > 0, name + ": the profile prices the configurations timed");
         if (timed > 0) {
             std::printf("%s: the price of %d rounds %.1f %% off on the mean\n", name.c_str(), timed,
                         100 * error / timed);

@@ -155,7 +155,8 @@ endfunction()
 # (ninferno_assert_link_mode). ninferno_sys, which every target links by link_libraries(), is not
 # a member: it holds no state (operating-system calls and one constant table), so the copy an
 # executable links beside the library's is harmless, and under its own name it leaves every app's
-# link line as it is (a redirect of it reorders them).
+# link line as it is (a redirect of it reorders them). Nor is ninferno_ggml_cpu (third-party dot
+# products over constant tables), which ninferno_ops alone links.
 set(NINFERNO_SHARED_MEMBERS core_host core ops nvfp4_non_rdc ggml_mmq)
 
 # ninferno::<m> is the name every non-member library and every test links a member by. With the
@@ -274,8 +275,8 @@ endfunction()
 # - shared: a test on the shared library: it reaches ninferno_ops_shared, no member archive (a second
 #   copy of the state above) and no static CUDA runtime (a second runtime);
 # - static: the product link: neither the shared library nor the shared CUDA runtime;
-# - members: the shared library itself: the members, ninferno_sys, third-party libraries and the
-#   shared CUDA runtime only.
+# - members: the shared library itself: the members, ninferno_sys, third-party libraries
+#   (ninferno_ggml_cpu one of them) and the shared CUDA runtime only.
 function(ninferno_assert_link_mode target mode)
   ninferno_link_closure(closure ${target})
   set(members "")
@@ -301,7 +302,8 @@ function(ninferno_assert_link_mode target mode)
   elseif(mode STREQUAL "members")
     foreach(item IN LISTS closure)
       if(item STREQUAL "ninferno_ops_shared" OR item STREQUAL "CUDA::cudart_static" OR
-         (item MATCHES "^ninferno_" AND NOT item IN_LIST members AND NOT item STREQUAL "ninferno_sys"))
+         (item MATCHES "^ninferno_" AND NOT item IN_LIST members AND
+          NOT item MATCHES "^ninferno_(sys|ggml_cpu)$"))
         list(APPEND bad ${item})
       endif()
     endforeach()
