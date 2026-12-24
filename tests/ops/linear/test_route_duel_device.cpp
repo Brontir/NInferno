@@ -3,8 +3,8 @@
 // and keeps one of it; the selection then answers with the winner; a second start reads the file,
 // times nothing and selects alike. A call past the seconds or the memory, and every call of a start
 // that shares the board with other work, keeps its route, and the next start times it. A call its
-// shape's own kernel runs is timed on that kernel too, and goes where the winner says. Rounds
-// beside a companion (core/weight_walk.h) have duels of their own.
+// shape's own kernel runs is timed on that kernel too, and goes where the winner says. Beside a
+// companion (core/weight_walk.h) the rounds recorded decide on the ring tile first.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
@@ -258,6 +258,8 @@ int main() {
 
     const TempDir directory("ninferno-route-duel");
     std::vector<RecordedCall> calls;
+    std::vector<TileRound> rounds;
+    start(directory.path(), "1.0", true); // for the rounds: a companion beside them
     {
         DenseCallRecorder recorder;
         generic::linear(x, layers.front().weight, out, problem.policy, &workspace, stream);
@@ -268,6 +270,18 @@ int main() {
         check(recorder.calls().empty(), "an eager or prefill call is no round's");
         captured();
         calls.assign(recorder.calls().begin(), recorder.calls().end());
+        {
+            const ops::ScopedRoundLanes two(2, kTokens / 2);
+            captured();
+        }
+        {
+            // A verify of two tokens whose drafter's block is wider, and the first round once more,
+            // for a longer context.
+            const ops::ScopedRoundLanes drafted(1, 2);
+            captured();
+        }
+        captured();
+        rounds = tile_rounds(recorder);
     }
     check(calls.size() == 1 && calls[0].tokens == kTokens && calls[0].launches == 3 &&
               calls[0].weights.size() == 3,
@@ -325,20 +339,43 @@ int main() {
     start(directory.path(), "2.0");
     check(kept(), "another driver's winners are none of this one's");
     start(directory.path(), "1.0", true);
-    check(kept(), "nor is one timed without the companion a winner for rounds beside it");
-    report            = quiet_start(calls, stream);
-    const auto beside = duel_result({problem, kTokens});
-    check(report.held == 1 && report.failed == 0 && beside &&
-              std::ranges::all_of(beside->times_us,
-                                  [](const auto& t) { return t.second > 0 && t.second < 1000; }),
-          "the call is dueled again beside it");
-    if (result && beside) {
-        for (const auto& [name, us] : beside->times_us) {
-            const auto alone =
-                std::ranges::find(result->times_us, name, &std::pair<std::string, double>::first);
-            std::cout << name << ' ' << us << " us beside the companion, "
-                      << (alone == result->times_us.end() ? 0 : alone->second) << " without\n";
-        }
+    check(kept(), "nor is one timed without a companion a winner for rounds beside one");
+    if (!rounds.empty()) { // a board the ring tile runs on
+        const TileRound& one = rounds[0];
+        const auto kind      = [&](int lanes, int tokens) {
+            return std::ranges::count_if(
+                rounds, [&](const TileRound& r) { return r.lanes == lanes && r.tokens == tokens; });
+        };
+        check(rounds.size() == 3 && kind(1, 1) + kind(1, 2) == 2 && kind(2, kTokens / 2) == 1,
+              "a round is told by its sequences and what each verifies");
+        check(one.asks && one.calls.size() == 1 && one.calls[0].call.width == kTokens &&
+                  one.reads_us > 0 &&
+                  std::ranges::is_sorted(rounds, std::greater{}, &TileRound::worth_us),
+              "each kind recorded asks for the tile once");
+        const auto timed = [&](double with, double seconds) {
+            TileReport tiles;
+            time_tiles(
+                tiles, rounds, "test",
+                [&](int, int) { return selected().route == one.calls[0].tile ? with : 100.0; },
+                seconds);
+            return tiles;
+        };
+        check(timed(90, 0).rounds == 0 && kept(), "no round is timed past the seconds");
+        report = quiet_start(calls, stream);
+        check(report.held == 1 && report.on_tile == 0, "a call no round has judged is dueled");
+        start(directory.path(), "3.0", true);
+        report = hold_duels(calls, kEnough, stream, timed(90, 1));
+        check(report.tiles.rounds == 1 && report.held == 0 && report.on_tile == 1 &&
+                  selected().route == one.calls[0].tile,
+              "one on the rounds' tile is not");
+        start(directory.path(), "3.0", true);
+        check(selected().route == one.calls[0].tile && timed(100, 1).rounds == 0,
+              "the next start finds it there and times no round");
+        start(directory.path(), "4.0", true);
+        report           = hold_duels(calls, kEnough, stream, timed(100, 1));
+        const auto stays = duel_result({problem, kTokens});
+        check(report.busy || (report.held == 1 && stays && stays->round && !stays->round->tile),
+              "where the tile does not help the duel times the call, and the round's word stays");
     }
     start(directory.path() / "route_duel.json", "2.0"); // no directory
     report               = quiet_start(calls, stream);

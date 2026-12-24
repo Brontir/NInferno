@@ -1800,6 +1800,9 @@ struct PlanSummary {
     std::uint32_t planning_milliseconds = 0;
     // What would get more, one sentence each ("--max-concurrency 2 fits 98,304 tokens").
     std::vector<std::string> advice;
+    // What this model's rounds said at an earlier start of the tile that the weight walk's
+    // companion reads ahead for (--start-timing), one sentence each with both times.
+    std::vector<std::string> route_verdicts;
     // Every rung, top first: filled by the dry run (ninferno-serve --plan) only.
     std::vector<PlanRungSummary> ladder;
     // The chosen rung's text prefill arena region by region, in the order a chunk takes them, as
