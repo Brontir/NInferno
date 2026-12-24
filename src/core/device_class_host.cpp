@@ -1,4 +1,5 @@
 #include "core/device_class.h"
+#include "core/device_class_asks.h"
 #include "core/arch_registry.h"
 #include "core/generation.h"
 #include <algorithm>
@@ -511,6 +512,7 @@ DeviceClass board_class(const BoardClassSpec& spec) {
 namespace {
 thread_local const DeviceClass* t_substitute     = nullptr;
 thread_local const std::string* t_substitute_key = nullptr;
+thread_local std::uint64_t t_asks                = 0;
 } // namespace
 
 ScopedDeviceClass::ScopedDeviceClass(DeviceClass substitute)
@@ -525,9 +527,17 @@ ScopedDeviceClass::~ScopedDeviceClass() {
     t_substitute_key = previous_key_;
 }
 
-const DeviceClass* substituted_device_class() noexcept { return t_substitute; }
+const DeviceClass* substituted_device_class() noexcept {
+    ++t_asks;
+    return t_substitute;
+}
 
-const std::string* substituted_device_class_key() noexcept { return t_substitute_key; }
+const std::string* substituted_device_class_key() noexcept {
+    ++t_asks;
+    return t_substitute_key;
+}
+
+std::uint64_t device_class_asks() noexcept { return t_asks; }
 
 std::string device_class_key(const DeviceClass& d) {
     const auto& f = d.features;

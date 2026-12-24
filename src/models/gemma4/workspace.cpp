@@ -55,8 +55,11 @@ std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> li
                             std::int32_t columns, std::int32_t head_columns,
                             std::size_t routed_experts, std::int32_t ring_call) {
     std::size_t op = routed_experts;
-    for (const WorkspaceLinear& p : linears) {
-        if (p.n == 0) { continue; }
+    for (std::size_t i = 0; i < linears.size(); ++i) {
+        const WorkspaceLinear& p = linears[i];
+        // The layers repeat a few shapes, and a plan asks this at each of its rungs.
+        const auto before = linears.first(i);
+        if (p.n == 0 || std::ranges::find(before, p) != before.end()) { continue; }
         op = std::max(op, ops::linear_workspace_capacity_bytes(p.qtype, p.n, p.k, p.policy, 1, columns));
         if (p.geglu) {
             for (const auto policy : {p.policy, ops::LinearPolicy::A16Only}) {

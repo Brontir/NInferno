@@ -30,7 +30,8 @@
 //   35B-A3B's routed layers at 1, 4 and 512 tokens under fast and exact activations: answered;
 // - the registered prefill route query (register_plan_prefill_route_query, #613 PR-9) for a dense
 //   trunk's Q4_K, Q6_K and Q8_0 linears at 512 and 1024 tokens under fast and exact activations:
-//   answered.
+//   answered;
+// - how often the plan of each subject asks which board it is for: a bounded number of times.
 // Every answer is the same with the boards taken in the reverse order (no cache keeps the first
 // board's answer for the next), and each Gemma 4 subject's capacities and each dry run differ
 // between boards (the substitute is read). The Qwen 3.5 workspace planner (build_workspace_plan) is
@@ -55,6 +56,7 @@
 #include "artifact/formats.h"
 #include "core/cuda_error.h"
 #include "core/device_class.h"
+#include "core/device_class_asks.h"
 #include "core/machine_facts.h"
 #include "core/weight_view.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
@@ -356,6 +358,33 @@ std::vector<NamedBoard> boards() {
         out.push_back({row.name, *device, named_board_class(*device)});
     }
     return out;
+}
+
+// ---- What a plan asks for its board.
+
+// Each ask is a call of the CUDA runtime at a start. The plan of Gemma 4 31B for eight sequences on
+// an RTX 4090 once took 10 million of them, and 70 million beside a drafter: the ring tile's
+// workspace went through all widths of an interval at every layer and rung. The limit leaves room
+// for more queries, not for a loop like that. These are the process's first plans: what they keep
+// would answer for them later.
+void check_asks(const std::vector<Subject>& all, const std::vector<NamedBoard>& every) {
+    constexpr std::uint64_t kMost = 1'000'000;
+    const auto board              = std::ranges::find(every, "GeForce RTX 4090", &NamedBoard::name);
+    check(board != every.end(), "the registry has the RTX 4090");
+    if (board == every.end()) { return; }
+    for (const Subject& s : all) {
+        EngineOptions options     = s.options;
+        options.max_context       = 8192;
+        options.max_concurrency   = 8;
+        const auto before         = device_class_asks();
+        const rt::DryRunPlan plan = rt::dry_run_plan(s.facts, board->device, options);
+        const auto asks           = device_class_asks() - before;
+        std::cout << s.name << ", 8 x 8192 on an RTX 4090: " << plan.ladder.size() << " rungs, "
+                  << asks << " asks for the board\n";
+        check(plan.planned && asks > 0 && asks <= kMost, s.name + ": its plan asks for the board " +
+                                                             std::to_string(asks) + " times, " +
+                                                             std::to_string(kMost) + " at most");
+    }
 }
 
 // ---- The Gemma 4 query's capacity functions, called one by one.
@@ -778,6 +807,7 @@ int main() {
     const std::vector<Subject> all      = subjects();
     const std::vector<NamedBoard> every = boards();
     check(every.size() >= 50, "the registry has its target boards");
+    check_asks(all, every);
 
     // #1112: a substituted board's chained-prefill workspace is its own build's tile's, whatever
     // this build is (launch.cu chain_plan through with_tile_arch). At a Gemma 4 31B full layer
