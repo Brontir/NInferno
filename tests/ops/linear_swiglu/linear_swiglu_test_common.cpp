@@ -5,6 +5,7 @@
 #include "core/device.h"
 #include "core/decode_graph.h"
 #include "ninferno/ops/linear_swiglu.h"
+#include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 #include "ops/workspace_query.h"
@@ -127,67 +128,6 @@ index_nonzero_activations(const std::vector<std::uint16_t>& activation, std::int
         }
     }
     return by_column;
-}
-
-// Round-to-nearest-even onto a sorted non-negative grid, saturating at its top: the host image of
-// cvt.rn.satfinite to e2m1 and to e4m3.
-float round_to_grid(float magnitude, const std::vector<float>& grid) {
-    if (magnitude >= grid.back()) { return grid.back(); }
-    const auto upper = std::lower_bound(grid.begin(), grid.end(), magnitude);
-    if (*upper == magnitude || upper == grid.begin()) { return *upper; }
-    const auto lower  = upper - 1;
-    const float below = magnitude - *lower;
-    const float above = *upper - magnitude;
-    if (below != above) { return below < above ? *lower : *upper; }
-    return ((lower - grid.begin()) % 2) == 0 ? *lower : *upper;
-}
-
-const std::vector<float>& e2m1_grid() {
-    static const std::vector<float> grid{0.0F, 0.5F, 1.0F, 1.5F, 2.0F, 3.0F, 4.0F, 6.0F};
-    return grid;
-}
-
-const std::vector<float>& e4m3_grid() {
-    static const std::vector<float> grid = [] {
-        std::vector<float> values;
-        for (int exponent = 0; exponent < 16; ++exponent) {
-            for (int mantissa = 0; mantissa < 8; ++mantissa) {
-                if (exponent == 15 && mantissa == 7) { continue; } // NaN
-                values.push_back(
-                    exponent == 0
-                        ? std::ldexp(static_cast<float>(mantissa) / 8.0F, -6)
-                        : std::ldexp(1.0F + static_cast<float>(mantissa) / 8.0F, exponent - 7));
-            }
-        }
-        return values;
-    }();
-    return grid;
-}
-
-// The activation as the NVFP4 W4A4 routes see it: every group of 16 quantized to e2m1 codes under
-// an e4m3 block scale, as quantize_nvfp4_k16_bits does it, and decoded back. An oracle over these
-// values and the logical weights differs from the kernel only by accumulation order and the
-// epilogue's roundings, so it can hold an A4 route to an A16 bound.
-std::vector<double> nvfp4_a4_activation(const std::vector<std::uint16_t>& activation,
-                                        float input_scale_divisor) {
-    std::vector<double> decoded(activation.size(), 0.0);
-    for (std::size_t group = 0; group < activation.size(); group += 16) {
-        float max_abs = 0.0F;
-        for (std::size_t i = 0; i < 16; ++i) {
-            max_abs = std::max(max_abs, std::fabs(test::bf16_to_f32(activation[group + i])));
-        }
-        const float scale = round_to_grid((input_scale_divisor * max_abs) / 6.0F, e4m3_grid());
-        if (scale == 0.0F) { continue; }
-        for (std::size_t i = 0; i < 16; ++i) {
-            const float value = test::bf16_to_f32(activation[group + i]);
-            const float code =
-                round_to_grid(std::fabs((value * input_scale_divisor) / scale), e2m1_grid());
-            decoded[group + i] =
-                std::copysign(static_cast<double>(code), static_cast<double>(value)) *
-                static_cast<double>(scale) / static_cast<double>(input_scale_divisor);
-        }
-    }
-    return decoded;
 }
 
 // One token's silu(gate) * up and silu(up) * gate over an activation given as doubles.
@@ -547,10 +487,9 @@ int run_profile(std::string_view label, const Profile& profile,
         order_oracle_fp64(profile, order_host, plain, plain_direct, plain_swapped);
         const bool a4 = profile.activation_compute == ActivationCompute::A4;
         if (a4) {
-            order_oracle_fp64(
-                profile, order_host,
-                nvfp4_a4_activation(order_activation, weight_options.input_scale_divisor),
-                a4_direct, a4_swapped);
+            order_oracle_fp64(profile, order_host,
+                              test::nvfp4_a4_activation(plain, weight_options.input_scale_divisor),
+                              a4_direct, a4_swapped);
         }
 
         std::vector<std::int32_t> order_tokens{1, 8};

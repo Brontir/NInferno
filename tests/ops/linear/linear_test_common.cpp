@@ -6,6 +6,7 @@
 #include "core/device.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 
 #include <cuda_runtime.h>
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -105,33 +107,49 @@ std::vector<std::int32_t> sampled_indices(std::int32_t extent) {
     return result;
 }
 
+std::uint32_t mixed(std::uint32_t v) {
+    v ^= v >> 16;
+    v *= 0x7feb352dU;
+    v ^= v >> 15;
+    v *= 0x846ca68bU;
+    return v ^ (v >> 16);
+}
+
+// The binades the tokens' largest values cover, and those of a token's superblocks (256 values)
+// below its own. An FP4 activation's scales are E4M3 values: they hold fewer.
+struct Spread {
+    int tokens, superblocks;
+};
+
+constexpr Spread spread_of(ActivationCompute compute) {
+    return compute == ActivationCompute::A4 ? Spread{4, 2} : Spread{12, 3};
+}
+
+// Hashed multiples of 1/256 in [-1/2, 1/2), exact in BF16, times a power of two of the token
+// (linear_token_scale) and one of the superblock: a kernel that takes another token's scale, or
+// another superblock's values, gives another answer.
 std::vector<std::uint16_t> make_activation(std::int32_t k, std::int32_t t, std::uint32_t seed,
                                            ActivationCompute activation_compute) {
     const std::size_t elements = checked_elements(k, t, "activation");
+    const auto below = static_cast<std::uint32_t>(spread_of(activation_compute).superblocks);
     std::vector<std::uint16_t> result(elements);
-    for (std::int32_t token = 0; token < t; ++token) {
-        for (std::int32_t column = 0; column < k; ++column) {
-            std::uint32_t coordinate = seed ^ (static_cast<std::uint32_t>(column) * 0x9e3779b9U) ^
-                                       (static_cast<std::uint32_t>(token) * 0x85ebca6bU);
-            if (activation_compute == ActivationCompute::A16) {
-                const std::uint64_t token_block = static_cast<std::uint64_t>(token / 256);
-                coordinate                      = static_cast<std::uint32_t>(
-                    static_cast<std::uint64_t>(column) * 17U +
-                    static_cast<std::uint64_t>(token) * 31U +
-                    static_cast<std::uint64_t>(seed) * 13U +
-                    token_block * (static_cast<std::uint64_t>(column / 256) * 13U + 47U));
-            } else {
-                coordinate ^= coordinate >> 16;
-                coordinate *= 0x7feb352dU;
-                coordinate ^= coordinate >> 15;
-                coordinate *= 0x846ca68bU;
-                coordinate ^= coordinate >> 16;
+    in_parallel(t, std::int64_t{16} * k * t, [&](std::int32_t first, std::int32_t last) {
+        for (std::int32_t token = first; token < last; ++token) {
+            const std::uint32_t row = seed ^ (static_cast<std::uint32_t>(token) * 0x85ebca6bU);
+            const float scale       = linear_token_scale(token, seed, activation_compute) / 256.0F;
+            for (std::int32_t begin = 0; begin < k; begin += 256) {
+                const std::uint32_t h =
+                    mixed(row ^ (static_cast<std::uint32_t>(begin + 1) * 0xc2b2ae35U));
+                const float unit = std::ldexp(scale, -static_cast<int>(h % (below + 1)));
+                for (std::int32_t column = begin; column < std::min(begin + 256, k); ++column) {
+                    const std::uint32_t code =
+                        mixed(row ^ (static_cast<std::uint32_t>(column) * 0x9e3779b9U)) & 0xffU;
+                    result[static_cast<std::size_t>(token) * k + column] =
+                        test::f32_to_bf16(static_cast<float>(static_cast<int>(code) - 128) * unit);
+                }
             }
-            const int raw     = static_cast<int>(coordinate & 0xffU);
-            const float value = static_cast<float>(raw - 128) * (1.0F / 256.0F);
-            result[static_cast<std::size_t>(token) * k + column] = test::f32_to_bf16(value);
         }
-    }
+    });
     return result;
 }
 
@@ -202,12 +220,92 @@ OutputRead read_output(const void* device, std::int32_t n, std::int32_t t,
     return result;
 }
 
-int compare_output(std::string_view label, std::span<const double> actual,
-                   std::span<const double> reference, ActivationCompute activation_compute) {
-    return verify_reduction(label, actual, reference, tolerance_for(activation_compute));
+// `references` as run_shape makes them, columns past the call's left out. An FP4 path's call meets
+// the 16-bit allowance against one of its two.
+int compare_output(std::string_view label, std::vector<double> actual,
+                   std::vector<std::vector<double>> references, std::span<const double> sizes,
+                   ActivationCompute activation_compute) {
+    divide_by_token(actual, sizes);
+    for (auto& reference : references) {
+        reference.resize(actual.size());
+        divide_by_token(reference, sizes);
+    }
+    const auto count = static_cast<std::int64_t>(actual.size());
+    if (activation_compute == ActivationCompute::A4) {
+        activation_compute = ActivationCompute::A16;
+        const ReductionStats stats =
+            compute_reduction_stats(actual.data(), references.front().data(), count);
+        if (reduction_passes(stats, count, tolerance_for(activation_compute))) return 0;
+    }
+    return verify_reduction(label, actual, references.back(), tolerance_for(activation_compute));
 }
 
 } // namespace
+
+void in_parallel(std::int32_t count, std::int64_t work,
+                 const std::function<void(std::int32_t, std::int32_t)>& body) {
+    const std::int64_t cores = std::thread::hardware_concurrency();
+    // 2^21 multiply-adds take half a millisecond; on a busy machine a thread takes as long to
+    // start.
+    const std::int64_t parts =
+        std::max<std::int64_t>(1, std::min({work >> 21, std::int64_t{count}, cores}));
+    const auto begin = [&](std::int64_t part) {
+        return static_cast<std::int32_t>(count * part / parts);
+    };
+    std::vector<std::future<void>> others;
+    for (std::int64_t part = 1; part < parts; ++part) {
+        others.push_back(std::async(std::launch::async, body, begin(part), begin(part + 1)));
+    }
+    body(0, begin(1));
+    for (auto& other : others) other.get();
+}
+
+std::vector<float> decoded_rows(const quantized_weight::PackedWeight& weight,
+                                std::span<const std::int32_t> rows) {
+    const auto k = static_cast<std::size_t>(weight.weight.k);
+    std::vector<float> values(rows.size() * k);
+    in_parallel(
+        static_cast<std::int32_t>(rows.size()), static_cast<std::int64_t>(32 * values.size()),
+        [&](std::int32_t first, std::int32_t last) {
+            const auto part =
+                quantized_weight::materialize_rows_fp32(weight, rows.subspan(first, last - first));
+            std::copy(part.begin(), part.end(),
+                      values.begin() + static_cast<std::ptrdiff_t>(first * k));
+        });
+    return values;
+}
+
+float linear_token_scale(std::int32_t token, std::uint32_t seed, ActivationCompute compute) {
+    const int binades = spread_of(compute).tokens;
+    const auto h = mixed((seed * 0x9e3779b9U) ^ (static_cast<std::uint32_t>(token) * 0x85ebca6bU));
+    return std::ldexp(1.0F, static_cast<int>(h % static_cast<unsigned>(binades + 1)) - binades / 2);
+}
+
+std::vector<double> token_sizes(std::span<const float> activation, std::int32_t k) {
+    const auto values = static_cast<std::size_t>(k);
+    std::vector<double> sizes(activation.size() / values, 1.0);
+    in_parallel(static_cast<std::int32_t>(sizes.size()),
+                static_cast<std::int64_t>(4 * activation.size()),
+                [&](std::int32_t first, std::int32_t last) {
+                    for (auto token = static_cast<std::size_t>(first);
+                         token < static_cast<std::size_t>(last); ++token) {
+                        double sum = 0.0;
+                        for (const double v : activation.subspan(token * values, values)) {
+                            sum += v * v;
+                        }
+                        if (sum > 0.0) sizes[token] = std::sqrt(sum / static_cast<double>(k));
+                    }
+                });
+    return sizes;
+}
+
+void divide_by_token(std::span<double> outputs, std::span<const double> sizes, bool product) {
+    const std::size_t rows = outputs.size() / sizes.size();
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        const double size = sizes[i / rows];
+        outputs[i] /= product ? size * size : size;
+    }
+}
 
 quantized_weight::PackedWeight make_q4_g64_fp16_weight(std::int32_t n, std::int32_t k,
                                                        std::uint32_t seed) {
@@ -256,40 +354,29 @@ void cpu_linear_gemm_fp64(const float* weight, const float* activation, double* 
         throw std::invalid_argument("linear test: invalid FP64 GEMM argument");
     }
 
-    const unsigned hardware_threads = std::max(1U, std::thread::hardware_concurrency());
-    const std::int32_t thread_count = std::min(n, static_cast<std::int32_t>(hardware_threads));
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(thread_count));
-    for (std::int32_t thread = 0; thread < thread_count; ++thread) {
-        const std::int32_t row_begin =
-            static_cast<std::int32_t>((static_cast<std::int64_t>(n) * thread) / thread_count);
-        const std::int32_t row_end =
-            static_cast<std::int32_t>((static_cast<std::int64_t>(n) * (thread + 1)) / thread_count);
-        workers.emplace_back([=] {
-            for (std::int32_t row = row_begin; row < row_end; ++row) {
-                const float* weight_row = weight + static_cast<std::size_t>(row) * k;
-                for (std::int32_t token_begin = 0; token_begin < t; token_begin += kOracleTBlock) {
-                    const std::int32_t active = std::min(kOracleTBlock, t - token_begin);
-                    std::array<double, kOracleTBlock> accumulators{};
-                    for (std::int32_t column = 0; column < k; ++column) {
-                        const double weight_value = static_cast<double>(weight_row[column]);
-                        for (std::int32_t token = 0; token < active; ++token) {
-                            accumulators[static_cast<std::size_t>(token)] +=
-                                weight_value *
-                                static_cast<double>(
-                                    activation[static_cast<std::size_t>(token_begin + token) * k +
-                                               column]);
-                        }
-                    }
+    in_parallel(n, std::int64_t{n} * k * t, [=](std::int32_t row_begin, std::int32_t row_end) {
+        for (std::int32_t row = row_begin; row < row_end; ++row) {
+            const float* weight_row = weight + static_cast<std::size_t>(row) * k;
+            for (std::int32_t token_begin = 0; token_begin < t; token_begin += kOracleTBlock) {
+                const std::int32_t active = std::min(kOracleTBlock, t - token_begin);
+                std::array<double, kOracleTBlock> accumulators{};
+                for (std::int32_t column = 0; column < k; ++column) {
+                    const double weight_value = static_cast<double>(weight_row[column]);
                     for (std::int32_t token = 0; token < active; ++token) {
-                        output[static_cast<std::size_t>(token_begin + token) * n + row] =
-                            accumulators[static_cast<std::size_t>(token)];
+                        accumulators[static_cast<std::size_t>(token)] +=
+                            weight_value *
+                            static_cast<double>(
+                                activation[static_cast<std::size_t>(token_begin + token) * k +
+                                           column]);
                     }
                 }
+                for (std::int32_t token = 0; token < active; ++token) {
+                    output[static_cast<std::size_t>(token_begin + token) * n + row] =
+                        accumulators[static_cast<std::size_t>(token)];
+                }
             }
-        });
-    }
-    for (std::thread& worker : workers) { worker.join(); }
+        }
+    });
 }
 
 bool cuda_available() { return !test::cuda_unavailable(); }
@@ -309,8 +396,7 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
     const std::vector<std::int32_t> oracle_rows =
         shape.comparison == Comparison::Full ? all_indices(shape.n) : sampled_indices(shape.n);
     quantized_weight::PackedWeight host_weight = generator(shape.n, shape.k, shape.seed);
-    const std::vector<float> oracle_weight =
-        quantized_weight::materialize_rows_fp32(host_weight, oracle_rows);
+    const std::vector<float> oracle_weight     = decoded_rows(host_weight, oracle_rows);
     const std::vector<std::uint16_t> activation_bits =
         make_activation(shape.k, maximum->t, shape.seed + 1U, activation_compute);
 
@@ -320,14 +406,30 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
     device_weight.copy_from_host(host_weight.payload.data(), device_weight.bytes);
     const Weight weight = host_weight.device_weight(device_weight.p);
 
-    std::vector<double> full_reference;
+    // What a call's outputs are compared with: the sums with its activation and, on an FP4 path,
+    // those with what the quantizer makes of it. A call too narrow for FP4 runs a 16-bit kernel.
+    const auto references_of = [&](std::vector<float> activation, bool negative) {
+        if (negative) {
+            for (float& value : activation) value = -value;
+        }
+        std::vector<std::vector<double>> references;
+        const auto add = [&](const std::vector<float>& x) {
+            const auto columns = static_cast<std::int32_t>(x.size() / shape.k);
+            const auto rows    = static_cast<std::int32_t>(oracle_rows.size());
+            auto& sums = references.emplace_back(checked_elements(rows, columns, "reference"));
+            cpu_linear_gemm_fp64(oracle_weight.data(), x.data(), sums.data(), rows, shape.k,
+                                 columns);
+        };
+        add(activation);
+        if (activation_compute == ActivationCompute::A4) {
+            add(nvfp4_a4_activation(activation, weight.input_scale_divisor));
+        }
+        return references;
+    };
+    std::vector<std::vector<double>> full_references;
     if (shape.comparison == Comparison::Full) {
-        const std::vector<std::int32_t> columns = all_indices(maximum->t);
-        const std::vector<float> activation =
-            materialize_activation(activation_bits, shape.k, columns);
-        full_reference.resize(checked_elements(shape.n, maximum->t, "full reference"));
-        cpu_linear_gemm_fp64(oracle_weight.data(), activation.data(), full_reference.data(),
-                             shape.n, shape.k, maximum->t);
+        full_references = references_of(
+            materialize_activation(activation_bits, shape.k, all_indices(maximum->t)), false);
     }
 
     int failures = 0;
@@ -400,31 +502,20 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
                 OutputRead actual = read_output(output.data(), shape.n, invocation.t, oracle_rows,
                                                 columns, case_label);
                 failures += actual.failures;
-
-                if (shape.comparison == Comparison::Full) {
-                    std::span<const double> reference(
-                        full_reference.data(),
-                        checked_elements(shape.n, invocation.t, "reference prefix"));
-                    std::vector<double> negative_reference;
-                    if (replay == 1) {
-                        negative_reference.assign(reference.begin(), reference.end());
-                        for (double& value : negative_reference) value = -value;
-                        reference = negative_reference;
+                std::vector<float> activation =
+                    materialize_activation(activation_bits, shape.k, columns);
+                const std::vector<double> sizes = token_sizes(activation, shape.k);
+                std::vector<std::vector<double>> references =
+                    shape.comparison == Comparison::Full
+                        ? full_references
+                        : references_of(std::move(activation), replay == 1);
+                if (shape.comparison == Comparison::Full && replay == 1) {
+                    for (auto& reference : references) {
+                        for (double& value : reference) value = -value;
                     }
-                    failures += compare_output(case_label, actual.selected, reference, expected);
-                } else {
-                    std::vector<float> activation =
-                        materialize_activation(activation_bits, shape.k, columns);
-                    if (replay == 1)
-                        for (float& value : activation) value = -value;
-                    std::vector<double> reference(checked_elements(
-                        static_cast<std::int32_t>(oracle_rows.size()),
-                        static_cast<std::int32_t>(columns.size()), "sampled reference"));
-                    cpu_linear_gemm_fp64(oracle_weight.data(), activation.data(), reference.data(),
-                                         static_cast<std::int32_t>(oracle_rows.size()), shape.k,
-                                         static_cast<std::int32_t>(columns.size()));
-                    failures += compare_output(case_label, actual.selected, reference, expected);
                 }
+                failures += compare_output(case_label, std::move(actual.selected),
+                                           std::move(references), sizes, expected);
                 if (replay == 1) {
                     std::vector<std::uint16_t> after(activation_bits.size());
                     device_activation.copy_to_host(after.data(), device_activation.bytes);
