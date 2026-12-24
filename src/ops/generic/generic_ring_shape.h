@@ -332,9 +332,9 @@ inline constexpr int kRingMostShares = 15;
 
 // Whether a CTA copies its activation past L1: int8 ones from Ada on where an SM has room for no
 // other CTA, which would copy the same bytes. A round of 30 tokens, Gemma 4 12B Q4_K_M: RTX 4060 Ti
-// 0, RTX 4070 Ti -0.4 %, RTX 5070 Ti -0.6, RTX 5090 -0.8; one of 12 to 24 on an RTX 3060 +0.6. A
-// 16-bit tile of 64 columns has one warp for each partition of its SM and copies twice the bytes
-// of its weight: past L1 it is 0.9 % slower on an RTX 5070 Ti, and the same on an RTX 4070 Ti.
+// -0.1 %, RTX 4070 Ti -0.4, RTX 5070 Ti -0.5, RTX 5090 -0.7; one of 12 to 24 on an RTX 3060 +0.6.
+// A 16-bit tile of 64 columns has one warp for each partition of its SM and copies twice the bytes
+// of its weight: past L1 the same round takes 3.1 % more on an RTX 5070 Ti, 0.1 on an RTX 4070 Ti.
 [[nodiscard]] constexpr bool ring_past_l1(const RingCodec& codec, const RingTile& tile) noexcept {
     return tile.planes == 1 && kRingBuildArch >= 89 &&
            ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;

@@ -4772,3 +4772,58 @@ The sign changes with the board and the format: no rule takes these widths, and 
 - The tile is priced at the forms of the board's architecture, whichever build asks. A build of one architecture priced the others' 16-bit tiles by its own forms, up to 13 % off, and its answers about another board were not that board's.
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
+
+## 131. A token's rows share the blocks the SMs hold, not one from 32 tokens on; Ada reads the ring tile's short rows two at a time, and an int8 tile alone on its SM copies past L1 (24.12, one kernel's times on eight boards, rounds of eight boards)
+
+**Question.** A round grew by more than its tokens in two places. From 30 to 36 tokens Gemma 4's preparation of the queries, keys and values took up to 2.5 times as long (31B on an RTX 5090), 0.1 ms of a 12B round on an RTX 5070 Ti. From 36 to 42 tokens a round of Gemma 4 31B on an RTX 4090 took 11 % longer, though its weight is read once at either width.
+
+**The preparation.** `gemma4_qkv_prepare` and `dense_qkv_prepare` gave a token one block from 32 tokens on, whatever the board. The block's eight warps then work through 12 to 64 rows, while an RTX 5090 has 134 of its 170 SMs idle at 36 tokens. Now a token's rows share as many blocks as the SMs hold at once, three each by the 72 to 80 registers of Gemma's kernels (`qkv_blocks_a_token`). What a call loses against the best count of blocks, in the mean over Gemma 4's shapes and heads of 64 and 128, and at worst:
+
+| Tokens | One block from 32 on | Three an SM |
+|---|---:|---:|
+| 1 to 24 | 0.6 % (30) | 0.1 % (8) |
+| 30 to 64 | 38 % (157) | 1.6 % (28) |
+| 96 and 128 | 17 % (88) | 4.7 % (32) |
+| 256 to 1024 | 3.6 % (41) | 3.6 % (41) |
+
+Eight boards, RTX 3060 to RTX 5090. Two an SM lose 7.8 % at 30 to 64 tokens, four 3.5, a warp a row at every width 5.4. The heads of 64 and 128 have 64 registers and an SM holds four of their blocks: with four they lose 1.4 %, with three 3.9, some 0.1 us of a call. A prefill chunk of 512 tokens keeps its one block a token. Qwen's own preparation has no such step.
+
+**The tile.** To 40 columns a unit of Q4_K is a pair of superblocks, 288 bytes of a row in one read. At 48 a block's shared memory does not hold the pair, its rows are split, and a read is 144 bytes. An RTX 4070 Ti's round of Gemma 4 12B spends 12.7 ms on its 168 Q4_K tiles at 32 columns, 13.1 at 40 and 14.7 at 48.
+
+- *Two units a read, on Ada.* Where a unit reads less than 256 bytes of a row (`kRingRowRead`) and the read takes longer than its warps' instructions, every other unit asks the L2 for the next one's weight with its own (`ring_reads_ahead`, by the board's bandwidth and SM clock). It is a prefetch and can change no byte. The 168 tiles take 13.8 ms. A pair kept to 48 columns, one read of 288 bytes, wins as much on Ada (below): it is the length of the read that counts.
+- *Past L1, from Ada on.* An int8 tile alone on its SM shares its activation with no other and copies it past L1 (`ring_past_l1`). It leaves out the columns past the last token.
+
+**Measured.** ms a round before and after at depth 5, six tokens a stream; four starts a board, before, after, after, before:
+
+| Board | Model | 6 | 18 | 30 | 36 | 42 | 48 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | Gemma 4 12B Q4_K_M | 28.58, 28.49 (-0.3 %) | 32.20, 32.22 (+0.1 %) | 36.05, 36.16 (+0.3 %) | 44.03, 44.06 (+0.1 %) | 48.08, 48.11 (+0.1 %) | 48.96, 49.04 (+0.2 %) |
+| RTX 3090 | Gemma 4 12B Q4_K_M | 12.63, 12.69 (+0.5 %) | 14.63, 14.67 (+0.3 %) | 15.62, 15.72 (+0.7 %) | 18.77, 18.77 (0.0 %) | 20.37, 20.35 (-0.1 %) | 20.44, 20.52 (+0.4 %) |
+| RTX 4060 Ti | Gemma 4 12B Q4_K_M | 33.38, 33.38 (0.0 %) | 35.11, 35.11 (0.0 %) | 35.93, 35.90 (-0.1 %) | 39.02, 38.84 (-0.5 %) | 40.29, 40.29 (0.0 %) | 40.70, 40.71 (0.0 %) |
+| RTX 4070 Ti | Gemma 4 12B Q4_K_M | 20.17, 20.17 (0.0 %) | 21.48, 21.41 (-0.3 %) | 22.14, 22.06 (-0.4 %) | 24.26, 24.13 (-0.6 %) | 26.13, 25.27 (-3.3 %) | 26.39, 25.53 (-3.2 %) |
+| RTX 4070 Ti SUPER | Gemma 4 12B Q4_K_M | 15.58, 15.58 (0.0 %) | 16.86, 16.80 (-0.3 %) | 17.45, 17.36 (-0.5 %) | 19.47, 19.25 (-1.1 %) | 20.61, 20.38 (-1.1 %) | 20.81, 20.63 (-0.9 %) |
+| RTX 4070 Ti SUPER | Qwen3.8 27B UD-IQ3_XXS | 25.97, 25.94 (-0.1 %) | 33.39, 33.26 (-0.4 %) | 36.21, 35.86 (-1.0 %) | 43.37, 42.00 (-3.2 %) | 46.67, 44.61 (-4.4 %) | 47.87, 45.36 (-5.2 %) |
+| RTX 4090 | Gemma 4 31B Q4_K_M | 23.85, 23.88 (+0.1 %) | 25.68, 25.53 (-0.6 %) | 26.28, 26.19 (-0.3 %) | 28.38, 27.83 (-1.9 %) | 31.57, 29.58 (-6.3 %) | 31.82, 29.86 (-6.1 %) |
+| RTX 5070 Ti | Gemma 4 12B Q4_K_M | 11.57, 11.57 (0.0 %) | 12.72, 12.74 (+0.2 %) | 13.47, 13.41 (-0.5 %) | 15.22, 14.89 (-2.2 %) | 15.46, 15.29 (-1.1 %) | 15.78, 15.52 (-1.6 %) |
+| RTX 5090 | Gemma 4 12B Q4_K_M | 6.61, 6.61 (-0.1 %) | 7.44, 7.45 (+0.2 %) | 7.90, 7.85 (-0.7 %) | 8.90, 8.64 (-2.9 %) | 9.09, 8.91 (-2.0 %) | 9.20, 9.01 (-2.0 %) |
+| RTX 5090 | Qwen3.8 27B UD-Q4_K_S | 13.85, 13.88 (+0.2 %) | 15.06, 15.03 (-0.2 %) | 16.66, 16.24 (-2.5 %) | 18.21, 17.62 (-3.2 %) | 18.81, 18.64 (-0.9 %) | 19.23, 18.97 (-1.4 %) |
+| RTX 4070 Ti | Gemma 4 12B Q4_K_M, `--activations exact` | 20.16, 20.16 (0.0 %) | 22.98, 22.19 (-3.4 %) | 24.79, 23.62 (-4.7 %) | 34.27, 33.16 (-3.2 %) | 38.13, 36.96 (-3.1 %) | 39.23, 38.05 (-3.0 %) |
+| RTX 4070 Ti SUPER | Gemma 4 12B Q4_K_M, `--activations exact` | 15.62, 15.63 (0.0 %) | 17.79, 17.56 (-1.3 %) | 19.95, 19.60 (-1.7 %) | 27.86, 27.43 (-1.5 %) | 31.35, 30.97 (-1.2 %) | 32.47, 32.07 (-1.2 %) |
+| RTX 5070 Ti | Gemma 4 12B Q4_K_M, `--activations exact` | 11.98, 11.98 (0.0 %) | 13.44, 13.44 (0.0 %) | 15.60, 15.60 (0.0 %) | 21.88, 21.77 (-0.5 %) | 25.04, 24.91 (-0.5 %) | 26.24, 26.15 (-0.3 %) |
+| RTX 5090 | Gemma 4 12B Q4_K_M, `--activations exact` | 6.79, 6.79 (0.0 %) | 7.90, 7.91 (+0.1 %) | 9.06, 9.06 (0.0 %) | 12.14, 12.02 (-1.0 %) | 13.49, 13.37 (-0.9 %) | 14.34, 14.23 (-0.7 %) |
+
+- On Ampere the tile, its quantizer and the preparation are the same machine code (662 kernels of 662). The first two rows show the preparation's blocks and what two starts of one kernel differ by.
+- On Blackwell the 16-bit tiles are the same machine code too, so the last two rows are the preparation's: 0.1 ms from 36 tokens on.
+- The step from 36 to 42 tokens is now 4.7 % on an RTX 4070 Ti and 6.3 % on an RTX 4090, for 7.7 and 11.2 before. The law that prices a round (`spec/round_cost`) asks 3.2 and 3.7.
+- The bytes are the same everywhere: `ninferno_linear_ring_exact_test`, and the preparations' tests at 40 and 520 tokens.
+
+**Tried and left out.**
+
+- Two units a read on Blackwell: RTX 5090 +0.6 to +1.6 % at 36 to 48 tokens, under `--activations exact` +2.4 and +2.6 at 18 and 24 (RTX 5070 Ti +0.9 and +1.8).
+- More units ahead on Ada: two or three +1 to +2 % on an RTX 4070 Ti; four units a read -1.5 % where two give -3.2. The next unit with every unit: as good for int8 activations, half the gain for 16-bit ones. On an RTX 3090, whose L2 has 6 MB, +17 to +38 %.
+- The pair kept to 48 columns, one half's sums in the place of its activation: RTX 4090 -6.0 and -6.2 % at 42 and 48 tokens, RTX 4070 Ti -3.0 and -3.3, but RTX 5070 Ti +3.4 and +2.6.
+- Split rows below 48 columns on Blackwell, whose rounds of 36 tokens take 13 % longer than of 30: from 40 columns -0.8 % at 36 tokens, from 32 +0.6 at 30, from 24 +1.5 and +1.3 at 18 and 24. Two thirds of that step is the output head, which leaves the tile past 32 tokens (RTX 5070 Ti, 0.94 and 2.02 ms).
+- Past L1 for a 16-bit tile: RTX 5070 Ti +3.1 % at 30 tokens and +1.2 to +2.2 at 36 to 48, RTX 4070 Ti +0.1. On Ampere: RTX 3060 +0.6 % at 12 to 24.
+- Another loop over a thread's copies, one for the weight and one for the activation, or one that skips every missing copy: +3.3 and +3.0 % at 30 tokens on the RTX 5070 Ti, all of it in the 16-bit tile of 64 columns, where one CTA of four warps has the SM to itself. A tile that copies through L1 keeps the loop it had.
+
+**What would reverse it.** A round 0.5 % slower or more than before on a measured board, twice, with the tile or the preparation as its cause.

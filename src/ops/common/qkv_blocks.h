@@ -4,7 +4,8 @@
 
 namespace ninferno::ops::detail {
 
-// The blocks an SM holds of either kernel: 256 threads of 72 to 80 registers.
+// The blocks an SM holds of either kernel: 256 threads of 72 to 80 registers. (Four of
+// dense_qkv_prepare's for heads of 64 and 128, of 64 registers: some 0.1 us a call.)
 inline constexpr int kQkvBlocksAnSm = 3;
 
 // The blocks that share a token's rows (queries, keys and values, a head each): up to a warp a row,

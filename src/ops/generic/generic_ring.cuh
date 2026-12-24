@@ -861,6 +861,9 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         if constexpr (Direct) {
             own.load(a, s, to, thread % kActivationBy);
         } else {
+            // Through L1 every token's chunks are copied, and the loop ends with the last sums: the
+            // 16-bit tile of 64 columns, one CTA of four warps an SM, is that sensitive to its
+            // order (a `continue` there is 3 % of a round of 30 tokens on an RTX 5070 Ti).
 #pragma unroll
             for (int m = 0; m < kCopies; ++m) {
                 if constexpr (M::kPastL1) {
