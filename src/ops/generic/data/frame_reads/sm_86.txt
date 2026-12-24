@@ -5,5 +5,7 @@
 # nvcc 13.4.92
 ring | Iq1M 128x1 48 columns 8 bits launch gated | 3 | 128 registers, an SM's for two CTAs (ring_registers): an int8 loop leaves none free, for with some it is longer
 ring | Iq1M 128x1 48 columns 8 bits launch plain | 1 | 128 registers, an SM's for two CTAs (ring_registers): an int8 loop leaves none free, for with some it is longer
+ring | Iq2Xs 128x1 40 columns 8 bits launch gated | 1 | 128 registers, an SM's for two CTAs (ring_registers): an int8 loop leaves none free, for with some it is longer
+ring | Iq2Xxs 32x2 8 columns 16 bits own plain | 4 | 128 registers, an SM's for four CTAs (ring_registers): the codec's table addresses fill them, and a tile of 8 columns leaves none free (ring_spare_registers)
 ring | Q2K 128x1 40 columns 8 bits launch gated | 2 | 128 registers, an SM's for two CTAs (ring_registers): an int8 loop leaves none free, for with some it is longer
 ring | Q3K 128x1 32 columns 8 bits launch gated | 2 | 128 registers, an SM's for two CTAs (ring_registers): an int8 loop leaves none free, for with some it is longer

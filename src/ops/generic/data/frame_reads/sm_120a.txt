@@ -7,8 +7,9 @@ ring | Iq1M 128x1 64 columns 8 bits launch plain | 3 | 208 registers beside the 
 ring | Iq1M 128x1 96 columns 16 bits launch gated | 6 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
 ring | Iq2S 128x1 88 columns 16 bits launch gated | 6 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
 ring | Iq2S 128x1 88 columns 16 bits launch plain | 2 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 128x1 88 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
 ring | Iq2Xs 128x1 96 columns 16 bits launch gated | 3 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 128x1 96 columns 16 bits launch plain | 10 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 128x1 96 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
 ring | Iq3S 128x1 96 columns 16 bits launch gated | 10 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
 ring | Q40 128x1 80 columns 16 bits launch plain | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
 ring | Q6K 128x1 64 columns 8 bits launch gated | 3 | 208 registers beside the companion (ring_registers): an int8 loop leaves none free, for with some it is longer
