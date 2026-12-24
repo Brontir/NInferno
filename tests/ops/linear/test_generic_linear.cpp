@@ -161,6 +161,64 @@ std::int32_t awkward_k(const Format& f) {
                                                : 1040;
 }
 
+// Spreads a weight's scales as a tensor with a few large values leaves them. A superblock's (256
+// values of a row) are all times one power of two: one superblock of the row stays as it was, the
+// others go up to twelve binades below it, one in eight of them to zero, and one row in sixteen is
+// zeros. Where a quantizer gives a scale the sign of the block's largest value, half are negative.
+// The patterned scales are positive and within a few binades, whatever the superblock: a kernel
+// that takes another superblock's unit, or never raises a row's unit on the way along K, passes on
+// them. Formats without a binary16 scale a block (FP8, NVFP4, MXFP4) stay as they are.
+void spread_scales(quantized_weight::PackedWeight& packed, std::uint32_t seed) {
+    namespace bits  = quantized_weight::detail;
+    const Weight& w = packed.weight;
+    if (packed.payload.empty()) return;
+    // The blocks in the payload: where the first one's scales are, the bytes from block to block,
+    // the scales and the values of each.
+    std::uint64_t first = packed.scale_plane_offset, step = 2;
+    int scales = 1, values = static_cast<int>(w.group);
+    if (w.layout == QuantLayout::GgmlBlocks) {
+        first  = 0;
+        step   = w.qtype == QType::GGML_Q4_K ? 144 : 176;
+        scales = 2; // d and dmin
+    } else if (w.layout == QuantLayout::GgmlPlanes) {
+        step   = ggml_plane_bytes(w.qtype).scale;
+        scales = w.qtype == QType::GGML_IQ4_XS ? 1 : static_cast<int>(step / 2); // d, then scales_h
+    } else if (w.layout != QuantLayout::RowSplit && w.layout != QuantLayout::RowGroupZp) {
+        return;
+    }
+    const bool negative = w.qtype == QType::GGML_Q4_0 || w.qtype == QType::GGML_Q5_0 ||
+                          w.qtype == QType::GGML_Q3_K || w.qtype == QType::GGML_Q6_K ||
+                          w.qtype == QType::GGML_IQ4_NL || w.qtype == QType::GGML_IQ4_XS;
+    const std::int32_t blocks      = w.padded_shape[1] / values;
+    const std::int32_t superblocks = (w.padded_shape[1] + 255) / 256;
+    for (std::int32_t row = 0; row < w.n; ++row) {
+        const std::uint64_t of_row = bits::mix64((static_cast<std::uint64_t>(seed) << 32) ^
+                                                 static_cast<std::uint64_t>(row) ^ (1ULL << 56));
+        const bool zeros           = of_row % 16 == 5;
+        const auto largest =
+            static_cast<std::int32_t>((of_row >> 8) % static_cast<unsigned>(superblocks));
+        for (std::int32_t block = 0; block < blocks; ++block) {
+            const std::int32_t superblock = block * values / 256;
+            const std::uint64_t h = bits::mix64(of_row ^ static_cast<std::uint64_t>(superblock));
+            float times           = superblock == largest ? 1.0F
+                                    : h % 8 == 3          ? 0.0F
+                                                 : std::ldexp(1.0F, -static_cast<int>((h >> 8) % 13));
+            if (zeros) times = 0.0F;
+            if (negative &&
+                (bits::mix64(of_row ^ (1ULL << 40) ^ static_cast<std::uint64_t>(block)) & 1U) !=
+                    0) {
+                times = -times;
+            }
+            const std::uint64_t at =
+                first + (static_cast<std::uint64_t>(row) * blocks + block) * step;
+            for (int i = 0; i < scales; ++i) {
+                const float v = bits::f16_to_f32(bits::load_u16_le(packed.payload, at + 2 * i));
+                bits::store_u16_le(packed.payload, at + 2 * i, bits::f32_to_f16(v * times));
+            }
+        }
+    }
+}
+
 HostWeight make_weight(QType qtype, std::int32_t n, std::int32_t k, std::uint32_t seed) {
     HostWeight w{{}, {}, qtype, n, k};
     switch (qtype) {
@@ -226,7 +284,7 @@ HostWeight make_weight(QType qtype, std::int32_t n, std::int32_t k, std::uint32_
     default:
         throw std::invalid_argument("unsupported format");
     }
-    if (qtype != QType::BF16) quantized_weight::spread_scales(w.packed, seed);
+    if (qtype != QType::BF16) spread_scales(w.packed, seed);
     return w;
 }
 
