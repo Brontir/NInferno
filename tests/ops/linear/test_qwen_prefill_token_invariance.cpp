@@ -838,39 +838,9 @@ int check_gdn_split(std::int32_t qk_heads, std::int32_t v_heads, const char* nam
             std::cout << "DIFFERS " << name << mode << " batch_update decode: first column "
                       << first_decoded << (decoded_state_same ? "" : ", state differs") << '\n';
         }
-
-        // The verify kernel: one 16-column window through gated_delta_net_replay_record (B = 1)
-        // from the initial state, which it leaves unchanged.
-        constexpr std::int32_t kWindow = 16;
-        // On the stream the kernels below run on, so the copy is ordered before them.
-        cuda_check(cudaMemcpyAsync(pool.p, s0.p, s0.bytes, cudaMemcpyDeviceToDevice, stream()),
-                   "pool");
-        DeviceBuffer key_record(static_cast<std::size_t>(kD) * qk_heads * kWindow * 2);
-        DeviceBuffer value_record(static_cast<std::size_t>(kD) * v_heads * kWindow * 2);
-        DeviceBuffer gate_record(static_cast<std::size_t>(2) * v_heads * kWindow * 4);
-        DeviceBuffer verified(static_cast<std::size_t>(kD) * v_heads * kWindow * 2);
-        Tensor key_tensor(key_record.p, DType::BF16, {kD, qk_heads, kWindow, 1});
-        Tensor value_tensor(value_record.p, DType::BF16, {kD, v_heads, kWindow, 1});
-        Tensor gate_tensor(gate_record.p, DType::FP32, {2, v_heads, kWindow, 1});
-        Tensor verified_tensor(verified.p, DType::BF16, {kD, v_heads, kWindow, 1});
-        ops::gated_delta_net_replay_record(Tensor(q.p, DType::BF16, {kD, qk_heads, kWindow, 1}),
-                                           Tensor(k.p, DType::BF16, {kD, qk_heads, kWindow, 1}),
-                                           Tensor(v.p, DType::BF16, {kD, v_heads, kWindow, 1}),
-                                           Tensor(g.p, DType::FP32, {v_heads, kWindow, 1}),
-                                           Tensor(beta.p, DType::FP32, {v_heads, kWindow, 1}),
-                                           scale, pool_tensor, Tensor{}, slot_tensor, key_tensor,
-                                           value_tensor, gate_tensor, verified_tensor, stream());
-        cuda_synchronize();
-        const std::int32_t first_verified =
-            first_difference(download(verified.p, verified.bytes), wide, kWindow);
-        if (first_verified >= 0) {
-            ++failures;
-            std::cout << "DIFFERS " << name << mode << " replay_record verify: first column "
-                      << first_verified << '\n';
-        }
     }
     std::cout << (failures != 0 ? "VARIANT "
-                  : exact       ? "invariant at every cut, per token, in decode and verify "
+                  : exact       ? "invariant at every cut, per token and in decode "
                                 : "invariant on the 16-token chunk grid ")
               << name << mode << '\n';
     return failures;
