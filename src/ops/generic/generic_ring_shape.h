@@ -526,10 +526,13 @@ inline constexpr int kRingSmRegisters = 65536;
 // something to give: one whose warps take longer than one and a half times its weight's read, at
 // six bytes a clock, waits for no weight, and with the companion's room its calls took up to 6 %
 // longer (RTX 5070 Ti, IQ2_S at 28 tokens). On sm_89 that tile needs more than the 208 the
-// companion leaves it.
+// companion leaves it. Where an SM runs twice the CTAs (ring_rich_boards) only the tiles of eight
+// columns do: beside the companion a thread has 104 registers for 128, and in them 146 int8 kernels
+// of sm_90 read eight values a unit back from their frame.
 [[nodiscard]] constexpr bool ring_marks(const RingCodec& codec, const RingWork& work,
                                         const RingTile& tile, int arch = kRingBuildArch) noexcept {
     if (arch < kRingMarksArch) return false;
+    if (ring_rich_boards(arch)) return tile.columns <= 8;
     if (tile.planes == 1 || tile.columns <= 32) return true;
     if (ring_registers_beside(codec, work, tile, kRingCompanionRegisters, arch) == 255) return true;
     const double read = tile.rows * tile.superblocks * codec.row_bytes / kRingRichBytes;
