@@ -5164,3 +5164,94 @@ before the call and took the rows back after it. The two copies cost half of wha
 RTX 4070 Ti SUPER at 12,000 tokens): the attention can read two places as easily as one.
 
 **What would reverse it.** Rings as long as a chunk for another reason.
+
+## 139. Under `fast` a Gemma 4 prompt's attention multiplies the KV cache's own codes, a warp sixteen rows over all keys (24.12, byte tests on five architectures, KL divergence on four boards, prompts on three)
+
+**Question.** The prompt kernel stages 32 keys at a time as BF16 tiles, decoded from their one-byte codes, and scores 32 rows on
+them: 46 TFLOP/s of an RTX 5090. The attention is a fifth of a long prompt there. Can a call work on the codes as they lie?
+
+**Decision.** Yes, in the default profile, for calls of more than 16 tokens over FP8 rows (`gemma4/prompt.cuh`, from sm_89 on).
+
+- A warp owns 16 rows and walks all of their keys, 32 at a time. Every product is E4M3 by E4M3, m16n8k32, nothing widened.
+- Q goes in two digits: its rounded code and the code of the rest. The scores are summed in FP16, in a unit no K row can
+  overflow.
+- The weights are E4M3 codes too, by V's codes. The heaviest weight of a row is a code exactly, for its rounding would weigh the
+  most, and the row's sum runs over the rounded weights.
+- Blackwell keeps one FP32 sum a row. Ada's E4M3 products lose the low bits of an FP32 sum (#1662), so there a tile of keys is
+  summed in FP16 and joins the row's FP32 sum.
+- Half of the warps score first, half fold first, so one of a scheduler's two has products to run while the other prepares.
+- The caller promises V rows of one length (`Gemma4AttentionEnvelope::unit_values`; Gemma 4 norms them). Other models, the exact
+  profile, the drafters' heads of 128 and boards below sm_89 keep the kernel they had.
+
+**Bytes.** A prompt cut anywhere into calls of 17 to 1,024 tokens gives one call's bytes, as the kernel before it did.
+
+**Measured, a call.** FP8 rows, us, the kernel before and this one:
+
+| Layer, 1,024 tokens | Keys | RTX 5090 | RTX 4090 |
+|---|---:|---:|---:|
+| sliding of 12B and 26B | the window | 150.3 / 62.3 | 169.5 / 82.1 |
+| sliding of 31B | the window | 274.4 / 123.2 | 328.3 / 161.3 |
+| full of 12B | 2K | 412.7 / 175.2 | 480.4 / 219.9 |
+|  | 8K | 1855 / 848 | 2346 / 1035 |
+|  | 24K | 5566 / 2642 | 7319 / 3198 |
+| full of 31B | 2K | 765.0 / 325.1 | 946.8 / 445.6 |
+|  | 8K | 3638 / 1648 | 4608 / 2097 |
+|  | 24K | 11227 / 5159 | 14304 / 6411 |
+
+A short call gains less: 17 tokens after 3,000 take 41.5 us for 53.9 on the RTX 5090 in a sliding layer, and 53.1 for 61.7 on
+the RTX 4070 Ti SUPER, where 256 tokens take 55.6 for 139.4.
+
+**Measured, a prompt.** Milliseconds to the first token, the better of two starts in turns: master, with DECISIONS 138, with
+both (31B: master and both):
+
+| Board, model | 1,424 tokens | 6,024 | 12,024 |
+|---|---:|---:|---:|
+| RTX 5090, 12B | 182.1 / 178.8 / 173.8 (-4.6 %) | 699.8 / 681.3 / 640.5 (-8.5 %) | 1437 / 1406 / 1288 (-10.3 %) |
+| RTX 4090, 12B | 247.8 / 244.6 / 239.9 (-3.2 %) | 885.2 / 862.2 / 812.7 (-8.2 %) | 1793 / 1745 / 1604 (-10.5 %) |
+| RTX 4070 Ti, 12B | 431.3 / 430.7 / 418.9 (-2.9 %) | 1673 / 1647 / 1545 (-7.7 %) | 3475 / 3405 / 3079 (-11.4 %) |
+| RTX 4090, 31B | 621.8 / 608.8 (-2.1 %) | 2205 / 2085 (-5.4 %) | 4530 / 4177 (-7.8 %) |
+
+**Measured, quality.** KL divergence from the exact profile, Gemma 4 12B Q4_K_M, mean / median of all positions. Over all pairs
+the new kernel stands at -1.6 % by the mean and -1.6 % by the median, over the windows of 32,768 at +0.2 and -0.4 %. A single
+mean scatters by 20 %, for a few positions of 7 to 15 nats carry it:
+
+| Text, positions, window | Board | Before | After |
+|---|---|---:|---:|
+| the model's own dialogues, 84 K, 4,096 | RTX 5090 | 0.00523 / 0.000113 | 0.00525 / 0.000109 |
+|  | RTX 4060 Ti | 0.00544 / 0.000120 | 0.00494 / 0.000107 |
+|  | RTX 4070 Ti SUPER | 0.00596 / 0.000120 | 0.00498 / 0.000112 |
+| the same, 32,768 | RTX 5090 | 0.00594 / 0.000139 | 0.00672 / 0.000134 |
+|  | RTX 5070 Ti | 0.00710 / 0.000137 | 0.00543 / 0.000132 |
+|  | RTX 4060 Ti | 0.00602 / 0.000130 | 0.00600 / 0.000139 |
+|  | RTX 4070 Ti SUPER | 0.00605 / 0.000133 | 0.00733 / 0.000134 |
+| another model's dialogues, 88 K, 4,096 | RTX 4070 Ti SUPER | 0.0537 / 0.000965 | 0.0519 / 0.000970 |
+| another's, 32,768 | RTX 4070 Ti SUPER | 0.0120 / 0.000602 | 0.0121 / 0.000647 |
+| technical English, 267 K, 32,768 | RTX 5090 | 0.397 / 0.00173 | 0.397 / 0.00168 |
+| technical English, 246 K, 32,768 | RTX 5090 | 0.361 / 0.00214 | 0.375 / 0.00216 |
+| source code, 141 K, 32,768 | RTX 5090 | 0.481 / 0.0349 | 0.467 / 0.0336 |
+|  | RTX 4070 Ti SUPER | 0.482 / 0.0361 | 0.503 / 0.0371 |
+|  | RTX 4060 Ti | 0.489 / 0.0362 | 0.498 / 0.0363 |
+|  | RTX 5070 Ti | 0.520 / 0.0390 | 0.487 / 0.0363 |
+| source code, 156 K, 32,768 | RTX 5090 | 0.349 / 0.00418 | 0.352 / 0.00409 |
+|  | RTX 4070 Ti SUPER | 0.357 / 0.00406 | 0.347 / 0.00403 |
+
+**Tried and dropped.**
+
+- Q in one digit: 0.0106 / 0.000257 on the first text, twice the kernel before.
+- A unit of the weights that is a power of two: the heaviest weight is then rounded like the others, and an RTX 4070 Ti stood at
+  0.0066 / 0.000131.
+- Q's digits in shared memory instead of registers: past the 99 KiB a CTA may take at heads of 512, and one CTA an SM fewer at
+  256.
+- Relocatable device code: ptxas kept half of the loop's state on the stack, and an RTX 4070 Ti gained nothing (361 us a call
+  for 200). The kernel is compiled whole on every build.
+- FP16 in the exact profile. Q K in FP16 products and sums, carried to FP32 every 16 of the head dims, the most often of the
+  four steps planned, stands at 0.0049 / 0.000090 from a near-exact reference (weights in two BF16 digits), today's exact
+  arithmetic at 0.0032 / 0.000044. Twice the noise at the median: the exact profile keeps BF16 products with FP32 sums.
+
+**The estimate.** `--plan` prices the kernel by its CTAs (`kGemmaPromptCost`: 100 calls of five boards, 4.2 % in the root mean
+square, none off by 16 %). An SM runs one CTA's work at a time, a head of 512 in 17,520 clocks and 165.5 a key on Ada, 13,490
+and 129.8 on Blackwell.
+
+**Not done.** sm_75 to 88 have no FP8 products and keep their kernel.
+
+**What would reverse it.** A model whose fast profile loses more than 5 % of its KL divergence to this kernel, on two texts.

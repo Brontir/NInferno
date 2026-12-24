@@ -284,7 +284,7 @@ public:
           // Small layers (the drafter at short context) need more than 64 to exceed L2.
           count_(static_cast<int>(
               std::clamp<std::size_t>((kColdBytes + 4 * plane_ - 1) / (4 * plane_), 2, 256))),
-          envelope_{max_visible, tokens},
+          envelope_{max_visible, tokens, /*unit_values=*/true},
           q_(random_bf16(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * g_lanes, 11,
                          6.0F / std::sqrt(static_cast<float>(g.head_dim)))),
           k_(g_fp8 ? random_fp8(plane_ * count_, 12) : random_bf16(plane_ * count_, 12, 1.0F)),

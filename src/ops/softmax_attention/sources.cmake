@@ -58,3 +58,18 @@ if(NINFERNO_CUTLASS_INCLUDE)
                COMPILE_DEFINITIONS "NINFERNO_VOLTA_SPLITD;FLASH_NAMESPACE=ninferno_sm70_flash"
                COMPILE_OPTIONS "--expt-relaxed-constexpr")
 endif()
+
+# The prompt kernel of Gemma 4 is compiled whole on every build: as relocatable device code ptxas
+# keeps half of its loop's state on the stack (RTX 4070 Ti, 1,024 tokens of a sliding layer: 361 us
+# against 172 of the same kernel in a file of its own).
+if(NINFERNO_WITH_NVFP4) # ninferno_ops itself is
+  ninferno_target_sources(ninferno_ops PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/gemma4/prompt.cu")
+else()
+  add_library(ninferno_ops_whole OBJECT
+    "${CMAKE_CURRENT_LIST_DIR}/gemma4/prompt.cu")
+  ninferno_internal_includes(ninferno_ops_whole)
+  ninferno_cuda_non_rdc_archive(ninferno_ops_whole)
+  target_link_libraries(ninferno_ops_whole PRIVATE ninferno_core)
+  target_sources(ninferno_ops PRIVATE $<TARGET_OBJECTS:ninferno_ops_whole>)
+endif()
