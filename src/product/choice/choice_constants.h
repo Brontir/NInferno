@@ -568,7 +568,8 @@ inline constexpr TileCost kTileCost[] = {
 
 // The wide tile of the prefill calls (ops/generic/generic_wide.cuh; DECISIONS 135): `clocks` of
 // what the grid's own law gives (wide_clocks), and the launch before it copies the activation at
-// `copy` of the DRAM's rate.
+// `copy` of the DRAM's rate. From the calls of 256 to 1,024 tokens of the law's own data
+// (tools/fits/data/wide_tile/plans.csv), a row the mean of its generation's boards.
 struct WideTileCost {
     std::string_view generation;
     double clocks, copy;
@@ -576,7 +577,7 @@ struct WideTileCost {
 };
 
 inline constexpr WideTileCost kWideTileCost[] = {
-    {"ga10x", 0.95, 0.75, 1}, {"ada", 0.97, 0.9, 2}, {"gb20x", 0.87, 1.0, 2}};
+    {"ga10x", 0.87, 0.65, 2}, {"ada", 0.94, 1.0, 4}, {"gb20x", 0.92, 1.1, 2}};
 
 // clang-format off
 // ggml's matrix kernel (MMQ, mul_mat_q) on a dense model's K-quant linears where it takes their

@@ -1,14 +1,15 @@
 // The choice's prefill estimate asks the selector's route (#613 PR-9; product/choice
 // ModelFacts::prefill_routes, filled by product/plan with_prefill_routes from the registered
 // runtime::register_plan_prefill_route_query, the generic selector's route_query):
-//   - every measured prefill point (tests/fixtures/choice/prefill_measured.json, the lab's cards)
-//     priced with the query against without it: a point moves only where the selector runs a
-//     linear on another kernel than the tile laws assume, and the moves are the ones listed here
-//     (a Q8_0 linear in a K-quant file: the W4A8 int8 tile, not MMQ's tile or the K-quant W4A8
-//     tile at the file's K step);
+//   - every measured prefill point priced with the query against without it. The cards without the
+//     wide tile (DECISIONS 135) have the rows of tests/fixtures/choice/prefill_measured.json: a
+//     point moves only where the selector runs a linear on another kernel than the tile laws
+//     assume, and the moves are the ones listed here (a Q8_0 linear in a K-quant file: the W4A8 int8
+//     tile, not MMQ's tile or the K-quant W4A8 tile at the file's K step). The cards with it have
+//     those of prefill_wide_measured.json, timed with the tile (tools/fits/prefill/measure_rows.py);
 //   - every board of the registry (core/data/gpu_facts.json) at the fixtures' models and
 //     quantizations: every estimate that moves is printed and counted by generation, and none moves
-//     on a quantization without such a linear.
+//     on a board without the tile and a quantization without such a linear.
 // Host only, no GPU.
 
 #include "choice_fixture.h"
@@ -77,6 +78,29 @@ const std::map<std::string, std::uint32_t> kFixtureBoards = {
     {"RTX 4060 Ti", 0x2805}, {"RTX 4070 Ti", 0x2782}, {"RTX 4090", 0x2684},
     {"RTX 3060", 0x2504},    {"RTX 2080 Ti", 0x1E07}, {"RTX 5070 Ti", 0x2C05},
     {"RTX 5090", 0x2B85},    {"Quadro GV100", 0x1DBA}};
+// The other cards prefill_wide_measured.json has rows of.
+const std::map<std::string, std::uint32_t> kWideBoards = {{"RTX 3090", 0x2204},
+                                                          {"RTX 4070 Ti SUPER", 0x2705}};
+
+std::uint32_t board_id(const std::string& card) {
+    const auto at = kWideBoards.find(card);
+    return at != kWideBoards.end() ? at->second : kFixtureBoards.at(card);
+}
+
+// A registry row's facts as a running card's: what the plan prices the board by.
+ch::CardFacts card_on(const ninferno::board_registry::BoardRow& row) {
+    ninferno::DeviceClass d = ninferno::synthetic_device_class(
+        row.pci_device_id, row.major, row.minor, row.sms, 0, device_of(row).total_bytes);
+    d.facts = ninferno::machine_facts_of(d);
+    return ch::card_facts_of(d);
+}
+
+// Whether the board's prefill calls run the wide tile.
+bool has_wide_tile(const rt::PlanDeviceFacts& device) {
+    return rt::plan_prefill_route_query()(device, "ggml_q4_k", 4096, 4096, false, 1024,
+                                          ninferno::ActivationMode::Fast) ==
+           rt::PlanPrefillKernel::Wide;
+}
 
 // Whether a quantization of the fixture names a Q8_0 linear among its roles' formats.
 bool names_q8_linear(const json& model, const std::string& quant) {
@@ -105,61 +129,66 @@ bool moved(const Estimate& a, const Estimate& b) {
     return a.basis != b.basis || std::abs(b.prefill - a.prefill) > 1e-12 * std::abs(a.prefill);
 }
 
-// The measured points: a point moves only on a quantization with a Q8_0 linear (the W4A8 int8
-// tile the selector runs it on), Volta never (its CUTLASS route is not asked), and the moves are
-// these (card, model, quantization).
-void measured_points(const json& fixture) {
+// The measured points: a point of a card without the wide tile moves only on a quantization with a
+// Q8_0 linear (the W4A8 int8 tile the selector runs it on), Volta never (its CUTLASS route is not
+// asked), and the moves are these (card, model, quantization). A card with the tile is priced by its
+// law, so only the prices are held to its rows.
+void measured_points(const json& fixture, const json& wide) {
     const std::set<std::tuple<std::string, std::string, std::string>> expected = {
-        {"RTX 2080 Ti", "Qwen3.5-9B", "Q6_K"}, {"RTX 2080 Ti", "Qwen3.5-9B", "UD-Q4_K_XL"},
-        {"RTX 3060", "Qwen3.5-9B", "Q6_K"},    {"RTX 3060", "Qwen3.5-9B", "UD-Q4_K_XL"},
-        {"RTX 4060 Ti", "Qwen3.5-9B", "Q6_K"}, {"RTX 4060 Ti", "Qwen3.5-9B", "UD-Q4_K_XL"},
-        {"RTX 4070 Ti", "Qwen3.5-9B", "Q6_K"}, {"RTX 4070 Ti", "Qwen3.5-9B", "UD-Q4_K_XL"},
-        {"RTX 4090", "Qwen3.5-9B", "Q6_K"},    {"RTX 4090", "Qwen3.5-9B", "UD-Q4_K_XL"},
-        {"RTX 5070 Ti", "Qwen3.5-9B", "Q6_K"}, {"RTX 5070 Ti", "Qwen3.5-9B", "UD-Q4_K_XL"},
-        {"RTX 5090", "Qwen3.5-9B", "Q6_K"},    {"RTX 5090", "Qwen3.5-9B", "UD-Q4_K_XL"},
-    };
+        {"RTX 2080 Ti", "Qwen3.5-9B", "Q6_K"}, {"RTX 2080 Ti", "Qwen3.5-9B", "UD-Q4_K_XL"}};
     std::set<std::tuple<std::string, std::string, std::string>> seen;
-    double sq_before = 0, sq_after = 0, sq_moved_before = 0, sq_moved_after = 0;
-    int points = 0, moves = 0;
-    for (const json& row : fixture.at("rows")) {
-        const std::string card_name  = row.at("card").get<std::string>();
-        const std::string model_name = row.at("model").get<std::string>();
-        const std::string q          = row.at("quant").get<std::string>();
-        const json& m                = fixture.at("models").at(model_name);
-        const ch::CardFacts card     = card_of(fixture.at("cards").at(card_name));
-        const ch::QuantOption quant  = quant_of(q, m.at("quants").at(q));
-        const std::uint32_t prompt   = row.at("prompt").get<std::uint32_t>();
-        const double measured        = row.at("prefill").get<double>();
-        ch::ModelFacts model         = model_at(m, q);
-        const Estimate before        = estimate(model, card, quant, prompt);
-        pr::with_prefill_routes(
-            model, device_of(ninferno::board_registry::row(kFixtureBoards.at(card_name))));
-        check(static_cast<bool>(model.prefill_routes), "the query is asked on " + card_name);
-        const Estimate after = estimate(model, card, quant, prompt);
-        const double e0 = before.prefill / measured - 1, e1 = after.prefill / measured - 1;
-        sq_before += e0 * e0, sq_after += e1 * e1, ++points;
-        if (!moved(before, after)) { continue; }
-        ++moves;
-        sq_moved_before += e0 * e0, sq_moved_after += e1 * e1;
-        seen.insert({card_name, model_name, q});
-        std::cout << "  moved: " << card_name << ' ' << model_name << ' ' << q << ' ' << prompt
-                  << ": " << before.prefill << " -> " << after.prefill << " tok/s ("
-                  << ch::speed_basis_name(before.basis) << " -> "
-                  << ch::speed_basis_name(after.basis) << "), measured " << measured << ": "
-                  << std::lround(e0 * 1000) / 10.0 << " % -> " << std::lround(e1 * 1000) / 10.0
-                  << " %\n";
-        check(names_q8_linear(m, q),
-              "a measured point moves only where a Q8_0 linear changes kernel: " + card_name + ' ' +
-                  model_name + ' ' + q);
+    std::map<std::string, std::pair<double, int>> by_card; // the squares of the errors
+    double worst = 0;
+    for (const json* rows : {&fixture, &wide}) {
+        for (const json& row : rows->at("rows")) {
+            const std::string card_name  = row.at("card").get<std::string>();
+            const std::string model_name = row.at("model").get<std::string>();
+            const std::string q          = row.at("quant").get<std::string>();
+            const auto& board = ninferno::board_registry::row(board_id(card_name));
+            const rt::PlanDeviceFacts device = device_of(board);
+            const bool tile                  = has_wide_tile(device);
+            check(rows == &fixture || tile, "a row of the wide tile on a card without: " + card_name);
+            if (rows == &fixture && tile) { continue; } // timed on the kernels before it
+            const json& m               = fixture.at("models").at(model_name);
+            const ch::CardFacts card    = tile ? card_on(board) : card_of(fixture.at("cards").at(card_name));
+            const ch::QuantOption quant = quant_of(q, m.at("quants").at(q));
+            const std::uint32_t prompt  = row.at("prompt").get<std::uint32_t>();
+            const double measured       = row.at("prefill").get<double>();
+            ch::ModelFacts model        = model_at(m, q);
+            const Estimate before       = estimate(model, card, quant, prompt);
+            pr::with_prefill_routes(model, device);
+            check(static_cast<bool>(model.prefill_routes), "the query is asked on " + card_name);
+            const Estimate after = estimate(model, card, quant, prompt);
+            const double error   = after.prefill / measured - 1;
+            by_card[card_name].first += error * error, ++by_card[card_name].second;
+            worst = std::max(worst, std::abs(error));
+            if (tile || moved(before, after)) {
+                std::cout << "  " << (tile ? "wide tile: " : "moved: ") << card_name << ' '
+                          << model_name << ' ' << q << ' ' << prompt << ": " << after.prefill
+                          << " tok/s (" << ch::speed_basis_name(after.basis) << "; without routes "
+                          << before.prefill << "), measured " << measured << ": "
+                          << std::lround(error * 1000) / 10.0 << " %\n";
+            }
+            if (tile || !moved(before, after)) { continue; }
+            seen.insert({card_name, model_name, q});
+            check(names_q8_linear(m, q),
+                  "a measured point moves only where a Q8_0 linear changes kernel: " + card_name +
+                      ' ' + model_name + ' ' + q);
+        }
     }
-    std::cout << "measured prefill points: " << points << ", moved " << moves << "; rms "
-              << std::sqrt(sq_before / points) * 100 << " % -> "
-              << std::sqrt(sq_after / points) * 100 << " %; the moved points' rms "
-              << std::sqrt(sq_moved_before / std::max(moves, 1)) * 100 << " % -> "
-              << std::sqrt(sq_moved_after / std::max(moves, 1)) * 100 << " %\n";
+    double squares = 0;
+    int points     = 0;
+    for (const auto& [card, sum] : by_card) {
+        std::cout << "  " << card << ": " << sum.second << " points, rms "
+                  << std::sqrt(sum.first / sum.second) * 100 << " %\n";
+        squares += sum.first, points += sum.second;
+    }
+    const double rms = std::sqrt(squares / std::max(points, 1));
+    std::cout << "measured prefill points: " << points << ", rms " << rms * 100 << " %, worst "
+              << worst * 100 << " %\n";
     check(seen == expected, "the measured points that move are the listed ones");
     // #613 PR-9's gate: the measured points' rms with the selector's routes at most 6.4 %.
-    check(points > 0 && std::sqrt(sq_after / points) <= 0.064,
+    check(points > 0 && rms <= 0.064,
           "the prefill estimate on the selector's routes within #613 PR-9's 6.4 % rms");
 }
 
@@ -205,18 +234,16 @@ void production_choices_replay(const json& fixture) {
 }
 
 // Every board of the registry with tensor cores at the fixtures' models and quantizations, a
-// 7K-token prompt: the estimates that move, by generation; none on a quantization without a Q8_0
-// linear.
+// 7K-token prompt: the estimates that move, by generation; on a board without the wide tile none on
+// a quantization without a Q8_0 linear.
 void every_board(const json& fixture) {
     std::map<std::string, int> moves_by_generation;
     int estimates = 0, moves = 0;
     for (const ninferno::board_registry::BoardRow& row : ninferno::board_registry::kRows) {
         if (row.mma_slow) { continue; }
         const rt::PlanDeviceFacts device = device_of(row);
-        ninferno::DeviceClass d          = ninferno::synthetic_device_class(
-            row.pci_device_id, row.major, row.minor, row.sms, 0, device.total_bytes);
-        d.facts                  = ninferno::machine_facts_of(d);
-        const ch::CardFacts card = ch::card_facts_of(d);
+        const ch::CardFacts card         = card_on(row);
+        const bool tile                  = has_wide_tile(device);
         for (const auto& [model_name, m] : fixture.at("models").items()) {
             for (const auto& [q, qj] : m.at("quants").items()) {
                 const ch::QuantOption quant = quant_of(q, qj);
@@ -233,9 +260,9 @@ void every_board(const json& fixture) {
                           << before.prefill << " -> " << after.prefill << " tok/s ("
                           << ch::speed_basis_name(before.basis) << " -> "
                           << ch::speed_basis_name(after.basis) << ")\n";
-                check(names_q8_linear(m, q), "a board's estimate moves only where a Q8_0 linear "
-                                             "changes kernel: " +
-                                                 model_name + ' ' + q);
+                check(tile || names_q8_linear(m, q),
+                      "a board's estimate moves only where a Q8_0 linear changes kernel: " +
+                          model_name + ' ' + q);
             }
         }
     }
@@ -270,7 +297,7 @@ void short_rest(const json& fixture) {
         std::cout << "  " << card_name << ": a Q8_0 4096 x 4096 call on kernel "
                   << static_cast<int>(rest_kernel) << " at 8 tokens, "
                   << static_cast<int>(chunk_kernel)
-                  << " at 1024 (0 unknown, 1 MMQ, 2 W4A8, 3 other A8, 4 A16)\n";
+                  << " at 1024 (0 unknown, 1 MMQ, 2 W4A8, 3 other A8, 4 A16, 5 the wide tile)\n";
         check(volta || rest_kernel != rt::PlanPrefillKernel::Unknown,
               card_name + ": the selector answers an 8-token Q8_0 call");
         const ch::CardFacts card = card_of(fixture.at("cards").at(card_name));
@@ -424,6 +451,7 @@ void reference_prices(const json& fixture) {
 
 int main() {
     const json fixture = load("tests/fixtures/choice/prefill_measured.json");
+    const json wide    = load("tests/fixtures/choice/prefill_wide_measured.json");
     // No query registered (a program that does not link the Ops: ninferno-ui): not asked.
     {
         const json& m          = fixture.at("models").at("Qwen3.5-9B");
@@ -432,21 +460,30 @@ int main() {
         check(!unasked.prefill_routes, "no query registered: the prefill routes are not asked");
     }
     rt::register_plan_prefill_route_query();
-    // The selector's own answers on the RTX 4090 at a 1024-token chunk (the probe of the issue):
-    // Q8_0 on the W4A8 tiles, Q4_K and Q6_K on MMQ; a gated pair asked as SwiGLU on its half.
+    // The selector's own answers at a 1024-token chunk (the probe of the issue): on the RTX 4090 the
+    // wide tile, and MMQ for a format the tile does not read; on the RTX 2080 Ti Q8_0 on the W4A8
+    // tiles, Q4_K on MMQ. A gated pair is asked as SwiGLU on its half.
     {
         const auto& query                 = rt::plan_prefill_route_query();
         const rt::PlanDeviceFacts rtx4090 = device_of(ninferno::board_registry::row(0x2684));
+        const rt::PlanDeviceFacts rtx2080 = device_of(ninferno::board_registry::row(0x1E07));
         const auto fast                   = ninferno::ActivationMode::Fast;
         check(query(rtx4090, "q8_g32_fp16", 4096, 4096, false, 1024, fast) ==
-                      rt::PlanPrefillKernel::W4a8 &&
+                      rt::PlanPrefillKernel::Wide &&
                   query(rtx4090, "q8_g32_fp16", 24576, 4096, true, 1024, fast) ==
-                      rt::PlanPrefillKernel::W4a8 &&
-                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 1024, fast) ==
-                      rt::PlanPrefillKernel::Mmq &&
-                  query(rtx4090, "ggml_q6_k", 4096, 12288, false, 1024, fast) ==
+                      rt::PlanPrefillKernel::Wide &&
+                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 17, fast) ==
+                      rt::PlanPrefillKernel::Wide &&
+                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 16, fast) !=
+                      rt::PlanPrefillKernel::Wide &&
+                  query(rtx4090, "ggml_q5_0", 4096, 4096, false, 1024, fast) ==
                       rt::PlanPrefillKernel::Mmq,
               "the selector's prefill routes on the RTX 4090");
+        check(query(rtx2080, "q8_g32_fp16", 4096, 4096, false, 1024, fast) ==
+                      rt::PlanPrefillKernel::W4a8 &&
+                  query(rtx2080, "ggml_q4_k", 4096, 4096, false, 1024, fast) ==
+                      rt::PlanPrefillKernel::Mmq,
+              "the selector's prefill routes on the RTX 2080 Ti");
         check(query(rtx4090, "ggml_q4_k", 4096, 4096, false, 1024,
                     ninferno::ActivationMode::Exact) == rt::PlanPrefillKernel::A16 &&
                   query(rtx4090, "not_a_format", 4096, 4096, false, 1024, fast) ==
@@ -466,7 +503,7 @@ int main() {
               "FP8 B128: the tile on whole 128-row tiles, the A16 route on a part tile");
     }
     production_choices_replay(fixture);
-    measured_points(fixture);
+    measured_points(fixture, wide);
     every_board(fixture);
     short_rest(fixture);
     reference_prices(fixture);

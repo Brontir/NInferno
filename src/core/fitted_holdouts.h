@@ -316,12 +316,13 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "DECISIONS 66")},
     {kChoice, "kWideTileCost",
      Holdout::none(
-         "the wide tile's harness: the law's plan of 250 calls of 64 to 1,024 tokens on the RTX "
-         "3060, 4070 Ti SUPER, 4090, 5070 Ti and 5090, against the law's clocks at the registry's "
-         "clock rate",
-         "one row a generation, the mean of its boards: RTX 4070 Ti SUPER 0.95 and 4090 0.98, RTX "
-         "5070 Ti 0.85 and 5090 0.87, RTX 3060 0.95; the calls of a board lie within 5 to 7 % of "
-         "it",
+         "the wide tile's harness: the law's plan of 200 calls of 256 to 1,024 tokens on eight "
+         "boards (tools/fits/data/wide_tile/plans.csv), against the law's clocks at the registry's "
+         "clock rate, and the launch before it against the DRAM's",
+         "one row a generation, the mean of its boards: RTX 3060 0.90 and 3090 0.83; RTX 4060 Ti "
+         "0.91, 4070 Ti 0.92, 4070 Ti SUPER 0.95 and 4090 1.00; RTX 5070 Ti 0.89 and 5090 0.95. No "
+         "board left out: whole prompts on the eight boards are its test "
+         "(tests/test_choice_prefill_routes.cpp)",
          "choice_constants.h at kWideTileCost; docs/maintainer/route-rules.md")},
     {kChoice, "kMmqTileCost",
      Holdout::quoted(
@@ -1052,19 +1053,31 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     // The wide tile's plan of a prefill call: one law, fitted by one script.
     {kWideShape, "wide_clocks_of",
      Holdout::checked(
-         "every plan of 275 prefill calls on the RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti and 5090 "
-         "(tools/fits/data/wide_tile/plans.csv)",
-         "each board in turn, the constants fitted on the other four",
-         "how much slower the plan the law takes is than the call's best one, the mean of the "
-         "calls",
-         "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
-         "the stated constants are rounded from the fit of all five by their regret: 0.6 %")},
+         "every plan of 385 prefill calls on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, "
+         "4090 and 5070 Ti (tools/fits/data/wide_tile/plans.csv)",
+         "the RTX 5090, 55 calls", "how much slower the plan the law takes is than the call's best "
+                                   "one, the mean of the calls",
+         "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "each of the eight boards in turn left out of the fit: 0.5 %")},
     {kWideShape, "kWideCollectBytes",
      Holdout::checked("the same plans: those whose parts a second kernel adds up",
-                      "each board in turn, the constants fitted on the other four",
+                      "the RTX 5090, 55 calls",
                       "how much slower the plan the law takes is than the call's best one, the "
                       "mean of the calls",
-                      "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
+                      "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
+    {kWideShape, "kWideSpillTenths",
+     Holdout::checked("the same plans: those whose parts take more than a quarter of the L2",
+                      "the RTX 5090, 55 calls",
+                      "how much slower the plan the law takes is than the call's best one, the "
+                      "mean of the calls",
+                      "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+                      "the share itself (kWideSumsOfL2) was tried at an eighth, a quarter and a half: "
+                      "0.56, 0.41 and 0.40 %")},
+    {kWideShape, "kWideSumsOfL2",
+     Holdout::none("the same plans, an eighth, a quarter and a half of the L2 tried",
+                   "three values tried on all boards, none left out: a quarter and a half lose the "
+                   "same",
+                   "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
 
     {kSparseMoeSmallT, "kMtpPaths1MaxTokens",
      Holdout::none("the commit that tuned sparse MoE verification through T = 16 (the Q8 MTP "

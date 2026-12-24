@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""The wide tile's law (src/ops/generic/generic_wide_shape.h: wide_clocks_of, kWideCollectBytes) from
-tools/fits/data/wide_tile/plans.csv: 275 prefill calls of the tile (five Q4_K matrices, 32 to 1,024
-tokens) on five boards, each timed at its three unit widths and at several ways to share the last wave
-(`own`, the parts of K that the CTA which stores a unit sums itself; 0: every SM sums parts and a
-second kernel adds them up; the parts' count: one CTA a unit). Microseconds, the best of three runs.
+"""The wide tile's law (src/ops/generic/generic_wide_shape.h: wide_clocks and its constants) from
+tools/fits/data/wide_tile/plans.csv: 440 prefill calls of the tile (five Q4_K matrices, 32 to 1,024
+tokens) on eight boards, their weights read from the DRAM as a prompt finds them. Each is timed at the
+three unit widths and at several ways to share the last wave (`own`, the parts of K that the CTA which
+stores a unit sums itself; 0: every SM sums parts and a second kernel adds them up; the parts' count:
+one CTA a unit). Microseconds, the best of three runs.
 
 The law gives a plan's clocks as a sum of counts, each a constant times what the plan has of it, and
-the slower of two CTAs where one waits for the other. Fitted: those constants and one speed a board,
-by least squares on the logarithm of the times. Judged: how much slower the plan of the fewest clocks
-is than the call's best one.
+the slower of two CTAs where one waits for the other. The constants are fitted in two steps: by least
+squares on the logarithm of the times, with a speed a board; from there, by steps of one constant at a
+time, for the least mean loss. The loss of a call: how much slower the plan of the fewest clocks is than
+the call's best one, the plans within a few percent of the fewest clocks weighed in, so that it moves
+with the constants. The RTX 5090 is left out of the fit: its loss is that of a board the law has not
+seen.
 
-    python tools/fits/wide_tile/fit_plan.py             the fit, and the stated constants' regret
-    python tools/fits/wide_tile/fit_plan.py --holdout   each board's regret under a fit without it
+    python tools/fits/wide_tile/fit_plan.py             the fit, and the stated constants' loss
+    python tools/fits/wide_tile/fit_plan.py --holdout   each board's loss under a fit without it
 
 Python 3 alone.
 """
+import json
 import math
 import re
 import sys
@@ -23,12 +28,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "tools/fits/data/wide_tile/plans.csv"
 HEADER = ROOT / "src/ops/generic/generic_wide_shape.h"
+FACTS = ROOT / "src/core/data/gpu_facts.json"
 WIDTHS = (32, 64, 96)
 NAMES = ("superblock 32", "superblock 64", "superblock 96", "start", "start a token", "handed",
-         "added", "added a token", "collected 256 bytes")
+         "added", "added a token", "collected 256 bytes", "spilled")
+UNIT = NAMES.index("superblock 96")  # the constant the others are in terms of
 # Where the fit starts, and how far a constant the data says little of stays from it.
-FROM = (6000.0, 9000.0, 13000.0, 6000.0, 60.0, 2500.0, 900.0, 25.0, 25.0)
+FROM = (6400.0, 9500.0, 13600.0, 6500.0, 70.0, 2100.0, 900.0, 25.0, 30.0, 1.5)
 PRIOR = 1.0
+SUMS_OF_L2 = 4  # kWideSumsOfL2
+HELD = "RTX 5090"
+
+
+def boards():
+    """name -> (L2 bytes, DRAM bytes a clock of the SMs)"""
+    out = {}
+    for row in json.loads(FACTS.read_text(encoding="utf-8"))["gpus"]:
+        rate = row["bus_bits"] / 8 * row["gbps"] * 1e9
+        out[row["name"].removeprefix("GeForce ")] = (row.get("l2_mib", 0) * 2**20,
+                                                     rate / (row["boost_mhz"] * 1e6))
+    return out
 
 
 def calls():
@@ -43,10 +62,13 @@ def calls():
     return out
 
 
+BOARDS = boards()
+
+
 def counts(call, columns, own, constants):
     """What the plan has of each constant, by the branch `constants` say is the slower one: the
     counts of wide_clocks."""
-    _, sms, rows, superblocks, tokens = call
+    board, sms, rows, superblocks, tokens = call
     part = (superblocks + 15) // 16
     parts = -(-superblocks // part)
     units = -(-rows // 256) * -(-tokens // columns)
@@ -68,11 +90,14 @@ def counts(call, columns, own, constants):
     else:
         n[at] += each * part
         n[5] = each
+    of_part = (columns // 8 + 1) * 4096
+    l2, dram = BOARDS[board]
+    n[9] = max(0, handed * of_part - l2 / SUMS_OF_L2) / dram
     if own > 0:
         n[6], n[7] = parts - own, (parts - own) * columns
     else:
         warps = max(1, min(8, -(-over * 8 // sms)))
-        n[8] = parts * (columns // 8 + 1) * 512 * warps / 256
+        n[8] = parts * of_part / 8 * warps / 256
     return n
 
 
@@ -99,29 +124,30 @@ def solved(matrix, right):
 
 def fitted(timed):
     """Gauss-Newton on log(clocks / speed / time), over the plans within a third of their call's
-    best: the ones a choice is among."""
+    best: the ones a choice is among. The constants, and each board's clocks a nanosecond."""
     near = []
     for call, plans in timed.items():
         best = min(us for _, _, us, _ in plans)
         near += [(call, c, own, us) for c, own, us, _ in plans if us <= best * 4 / 3]
-    boards = sorted({call[0] for call in timed})
+    names = sorted({call[0] for call in timed})
     constants = list(FROM)
     size = len(constants)
-    for _ in range(12):
-        n = size + len(boards)
+    speeds = {}
+    for _ in range(14):
+        n = size + len(names)
         normal = [[0.0] * n for _ in range(n)]
         right = [0.0] * n
-        speeds = {}
         lines = []
         for call, c, own, us in near:
             has = counts(call, c, own, constants)
             total = sum(h * v for h, v in zip(has, constants))
-            lines.append((call[0], [h * v / total for h, v in zip(has, constants)], math.log(total / us)))
-        for board in boards:
+            lines.append((call[0], [h * v / total for h, v in zip(has, constants)],
+                          math.log(total / us)))
+        for board in names:
             ratios = [e for b, _, e in lines if b == board]
             speeds[board] = sum(ratios) / len(ratios)
         for board, share, ratio in lines:
-            at = size + boards.index(board)
+            at = size + names.index(board)
             error = speeds[board] - ratio
             used = [(i, s) for i, s in enumerate(share) if s] + [(at, -1.0)]
             for i, a in used:
@@ -136,7 +162,39 @@ def fitted(timed):
     return constants, {b: math.exp(v) / 1000 for b, v in speeds.items()}
 
 
-def regrets(timed, constants):
+def loss(timed, constants, near=0.02):
+    """The mean over the calls, a plan weighed by how near its clocks are to the fewest."""
+    total = 0.0
+    for call, plans in timed.items():
+        best = min(us + prepare for _, _, us, prepare in plans)
+        cost = [clocks(call, p[0], p[1], constants) for p in plans]
+        least = min(cost)
+        weight = [math.exp((1 - c / least) / near) for c in cost]
+        total += sum(w * ((p[2] + p[3]) / best - 1) for w, p in zip(weight, plans)) / sum(weight)
+    return total / len(timed)
+
+
+def tuned(timed, constants):
+    """The constants of the least loss that steps of one of them at a time come to."""
+    best = loss(timed, constants)
+    for step in (0.15, 0.08, 0.04, 0.02):
+        for _ in range(3):
+            moved = False
+            for i in (i for i in range(len(constants)) if i != UNIT):
+                for factor in (1 + step, 1 / (1 + step)):
+                    while True:
+                        tried = list(constants)
+                        tried[i] *= factor
+                        got = loss(timed, tried)
+                        if got >= best - 1e-6:
+                            break
+                        constants, best, moved = tried, got, True
+            if not moved:
+                break
+    return constants
+
+
+def losses(timed, constants):
     """By board: how much slower than its best plan each call runs at the law's, the preparation of
     the activation counted."""
     out = {}
@@ -153,14 +211,17 @@ def stated():
     m = re.search(r"return \{columns == 96\s*\? (\d+)\s*: columns == 64 \? (\d+)\s*: (\d+),\s*"
                   r"(\d+) \+ (\d+) \* columns, (\d+), (\d+) \+ (\d+) \* columns\};", text)
     rate = re.search(r"kWideCollectBytes = (\d+);", text)
-    if not m or not rate:
+    spill = re.search(r"kWideSpillTenths\s*= (\d+);", text)
+    share = re.search(r"kWideSumsOfL2\s*= (\d+);", text)
+    if not (m and rate and spill and share and int(share[1]) == SUMS_OF_L2):
         sys.exit(f"{HEADER}: wide_clocks_of is not as this script reads it")
     v = [float(x) for x in m.groups()]
-    return [v[2], v[1], v[0], v[3], v[4], v[5], v[6], v[7], 256 / float(rate[1])]
+    return [v[2], v[1], v[0], v[3], v[4], v[5], v[6], v[7], 256 / float(rate[1]),
+            float(spill[1]) / 10]
 
 
 def line(name, values):
-    return (f"{name:<20} {len(values):>4} calls, mean {100 * sum(values) / len(values):4.1f} %, "
+    return (f"{name:<28} {len(values):>4} calls, mean {100 * sum(values) / len(values):4.1f} %, "
             f"worst {100 * max(values):4.1f} %, over 3 %: {sum(v > 0.03 for v in values)}")
 
 
@@ -169,19 +230,23 @@ def main():
     if "--holdout" in sys.argv[1:]:
         every = []
         for board in sorted({call[0] for call in timed}):
-            constants, _ = fitted({c: p for c, p in timed.items() if c[0] != board})
-            mine = regrets({c: p for c, p in timed.items() if c[0] == board}, constants)[board]
-            print(line(board, mine))
+            others = {c: p for c, p in timed.items() if c[0] != board}
+            constants = tuned(others, fitted(others)[0])
+            mine = losses({c: p for c, p in timed.items() if c[0] == board}, constants)[board]
+            print(line(board, mine), flush=True)
             every += mine
-        print(f"holdout: {100 * sum(every) / len(every):.1f} %")
+        print(line("holdout", every))
         return
-    constants, speeds = fitted(timed)
-    scale = stated()[2] / constants[2]
+    seen = {c: p for c, p in timed.items() if c[0] != HELD}
+    constants, speeds = fitted(seen)
+    constants = tuned(seen, constants)
+    scale = stated()[UNIT] / constants[UNIT]
     print("fitted, in the clocks of the stated superblock of 96 tokens, and stated:")
     for name, v, s in zip(NAMES, constants, stated()):
-        print(f"  {name:<20} {v * scale:9.1f} {s:9.1f}")
+        # the last one is a factor of bytes over the DRAM's own rate
+        print(f"  {name:<20} {v * scale:9.2f} {s:9.2f}")
     for name, values in (("fitted", constants), ("stated", stated())):
-        by = regrets(timed, values)
+        by = losses(timed, values)
         for board, mine in sorted(by.items()):
             print(line(f"{name}: {board}", mine))
         print(line(name, [v for mine in by.values() for v in mine]))

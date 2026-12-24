@@ -218,14 +218,14 @@ struct WideClocks {
 // 9 % at most.
 [[nodiscard]] constexpr WideClocks wide_clocks_of(int columns) noexcept {
     return {columns == 96   ? 13600
-            : columns == 64 ? 9630
-                            : 6420,
-            3500 + 190 * columns, 2200, 710 + 23 * columns};
+            : columns == 64 ? 9680
+                            : 6470,
+            3580 + 195 * columns, 2350, 780 + 26 * columns};
 }
 
 // The bytes a clock an SM reads of the parts in wide_collect_kernel, and the share of the L2 that
 // holds sums on their way: what does not fit takes the DRAM a tenth longer than one trip.
-inline constexpr int kWideCollectBytes = 13;
+inline constexpr int kWideCollectBytes = 12;
 inline constexpr int kWideSumsOfL2     = 4;
 inline constexpr int kWideSpillTenths  = 11;
 
