@@ -54,7 +54,7 @@ std::uint32_t normalized_private_capacity(const ContextCacheOptions& options) {
 
 ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl& plan,
                          DeviceContext& device_in, const StartupObserver& startup_observer,
-                         HostTierPins&& host_pins)
+                         HostTierPins&& host_pins, const RoundTrial& trial)
     : model(model_in), device(device_in), capacity(plan.capacity), kv_capacity(plan.kv_capacity),
       max_concurrency(plan.max_concurrency), context_cache(plan.context_cache),
       continuation_capacity(normalized_private_capacity(plan.context_cache)),
@@ -519,7 +519,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     device.synchronize();
     if (use_cuda_graph) {
         StartupPhaseScope graph_phase(startup_observer, StartupPhase::CudaGraphPrepare);
-        prepare_graphs();
+        prepare_graphs(trial);
         graph_phase.complete();
     }
     work.reset();

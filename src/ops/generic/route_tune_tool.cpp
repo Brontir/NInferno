@@ -701,6 +701,8 @@ int route_tune_main(int argc, char** argv) {
                     timed.call.segment_rows[0] = p.n;
                     timed.out_values[0]        = p.n;
                     timed.weights              = {w.weight};
+                    // No round says what comes before the call: a projection of its size.
+                    timed.before_bytes         = w.weight.payload_bytes;
                     const int launches         = generic::round_launches(w.weight.payload_bytes);
                     generic::RoundRace race(*round_timer, timed, launches);
                     const auto space = generic::workspace_capacity_bytes(gp, &w.weight, t, t);

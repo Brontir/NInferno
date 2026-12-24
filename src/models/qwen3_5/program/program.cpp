@@ -560,7 +560,7 @@ SequencePlanner make_sequence_planner(const detail::ModelExecution& model, Devic
 std::unique_ptr<Program> create_program(const detail::ModelExecution& model, SequencePlan&& plan,
                                         DeviceContext& device,
                                         const StartupObserver& startup_observer,
-                                        HostTierPins host_pins) {
+                                        HostTierPins host_pins, const RoundTrial& trial) {
     if (plan.impl_ == nullptr) { throw std::invalid_argument("sequence plan is empty"); }
     if (plan.impl_->model != &model) {
         throw std::invalid_argument("sequence plan belongs to another model instance");
@@ -569,7 +569,7 @@ std::unique_ptr<Program> create_program(const detail::ModelExecution& model, Seq
         throw std::invalid_argument("sequence plan device capacity does not match execution");
     }
     auto impl = std::make_unique<detail::ProgramImpl>(model, *plan.impl_, device, startup_observer,
-                                                      std::move(host_pins));
+                                                      std::move(host_pins), trial);
     plan.impl_.reset();
     return std::unique_ptr<Program>(new Program(std::move(impl)));
 }
