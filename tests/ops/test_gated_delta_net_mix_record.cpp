@@ -504,8 +504,9 @@ void replay(const Case& c, std::uint32_t seed) {
     const bool beside = projection.write(rows, stream);
     ops::gated_delta_net_mix_record(call.record, paged, stream);
     CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
-    check(beside || !current_device_class().features.pdl || l.columns() > 32,
-          c.name() + ": the projection lets nothing start beside it");
+    const bool wide = l.columns() > 32; // its projection's route lets nothing start beside it
+    check(beside || wide || !current_device_class().features.pdl,
+          c.name() + ": nothing starts beside the projection");
     CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
     const auto forget = [&] { // the rows before the call too
         call.out.fill(0xff);
