@@ -642,8 +642,8 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
 }
 
 // Under the prefill profile every call gives a token the same bytes, the narrow ones a prompt's
-// last tokens may leave included; where the shared expert runs those on a kernel of their own, every
-// longer one.
+// last tokens may leave included; where the shared expert runs those on a kernel of their own,
+// every longer one.
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
