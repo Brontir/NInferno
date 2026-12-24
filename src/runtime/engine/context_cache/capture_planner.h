@@ -45,6 +45,7 @@ public:
         PlanningOwnerId owner;
         CheckpointRef checkpoint;
         std::uint32_t demand_mask          = 0;
+        std::uint32_t own_demand           = 0;
         std::uint64_t rebuild_ns           = 0;
         std::uint64_t baseline_recovery_ns = 0;
     };
@@ -59,6 +60,7 @@ public:
         std::span<const CheckpointPolicy> checkpoint_policies;
         std::optional<PlanningOwnerId> direct_shared_victim;
         std::uint32_t candidate_demand_mask         = 0;
+        std::uint32_t candidate_own_demand          = 0;
         std::uint64_t candidate_rebuild_ns          = 0;
         // The uses the candidate's checkpoint is valued with: those expected of the private
         // continuation it is published into when the baseline does not already publish it, 0 when
@@ -400,6 +402,7 @@ private:
             checkpoint_scratch_.push_back(ContextPortfolioCheckpointValue{
                 .owner                = policy.owner,
                 .demand_mask          = policy.demand_mask,
+                .own_demand           = policy.own_demand,
                 .rebuild_ns           = policy.rebuild_ns,
                 .baseline_recovery_ns = policy.baseline_recovery_ns,
                 .target_recovery_ns   = target_recovery,
@@ -408,6 +411,7 @@ private:
         checkpoint_scratch_.push_back(ContextPortfolioCheckpointValue{
             .owner                = candidate_owner,
             .demand_mask          = input.candidate_demand_mask,
+            .own_demand           = input.candidate_own_demand,
             .rebuild_ns           = input.candidate_rebuild_ns,
             .baseline_recovery_ns = input.candidate_rebuild_ns,
             .target_recovery_ns   = price_checkpoint_recovery_work(

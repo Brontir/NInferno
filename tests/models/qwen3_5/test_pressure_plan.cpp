@@ -54,6 +54,7 @@ struct Checkpoint {
     rt::PrefillWork rebuild; // from the root
     std::uint32_t image    = 0;
     std::uint32_t demanded = 0; // MaterializationCheckpointPolicy::demand_mask
+    std::uint32_t own      = 0; // MaterializationCheckpointPolicy::own_demand
 };
 
 // An idle conversation, or a shared prefix: its checkpoints in ContinuationSummary's order (the
@@ -239,6 +240,7 @@ std::vector<rt::MaterializationCheckpointPolicy> checkpoint_policies(const Memor
             out.push_back({.owner       = {.value = index},
                            .checkpoint  = checkpoint.ref,
                            .demand_mask = checkpoint.demanded,
+                           .own_demand  = checkpoint.own,
                            .rebuild_ns  = memory.cost.prefill_ns(checkpoint.rebuild)});
         }
     }
@@ -261,6 +263,7 @@ std::uint64_t price(const Memory& memory, const Evaluation& target) {
             });
         checkpoints.push_back({.owner              = policy.owner,
                                .demand_mask        = policy.demand_mask,
+                               .own_demand         = policy.own_demand,
                                .rebuild_ns         = policy.rebuild_ns,
                                .target_recovery_ns = rt::price_checkpoint_recovery_work(
                                    memory.cost, impact->alternatives)});
@@ -1391,6 +1394,7 @@ std::uint64_t computed_tokens(const Stream& stream, bool paced) {
             for (Checkpoint& checkpoint : owner.checkpoints) {
                 checkpoint.image    = number(image_at, checkpoint.image, memory.images);
                 checkpoint.demanded = asked;
+                checkpoint.own      = owner.shared ? 0U : asked;
             }
             if (i == system) {
                 memory.pinned_images = {owner.checkpoints[0].image};

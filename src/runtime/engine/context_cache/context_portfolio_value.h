@@ -22,6 +22,7 @@ struct ContextPortfolioOwnerPolicy {
 struct ContextPortfolioCheckpointValue {
     PlanningOwnerId owner;
     std::uint32_t demand_mask          = 0;
+    std::uint32_t own_demand           = 0; // of it, the last turn of the owner's own conversation
     std::uint64_t rebuild_ns           = 0;
     std::uint64_t baseline_recovery_ns = 0;
     std::uint64_t target_recovery_ns   = 0;
@@ -42,7 +43,9 @@ struct ContextPortfolioValueResult {
 // more in the target than in the baseline (a checkpoint being published) contributes its largest
 // gain. Pressure only ever lowers an existing owner's saving, so gains come from new publications
 // and losses from their victims. Both count once for every use expected of the owner, as a public
-// value counts once for every request that asked for it.
+// value counts once for every request that asked for it. The last turn of an owner's conversation
+// asked for its checkpoints too, but the next turn is expected already: there they only stand in
+// for the prefixes of others that the turn asked for, and save no more than those did.
 class ContextPortfolioValue {
 public:
     ContextPortfolioValue() { owner_scratch_.reserve(32U); }
@@ -52,6 +55,7 @@ public:
          std::span<const ContextPortfolioCheckpointValue> checkpoints) {
         std::array<std::uint64_t, 32> baseline_demand{};
         std::array<std::uint64_t, 32> target_demand{};
+        std::array<std::uint64_t, 32> target_own{};
         owner_scratch_.clear();
         for (const ContextPortfolioOwnerPolicy& policy : owners) {
             if (std::find_if(owner_scratch_.begin(), owner_scratch_.end(), [&](const auto& item) {
@@ -90,6 +94,10 @@ public:
                          target_saving > baseline_saving ? target_saving - baseline_saving : 0);
             for (std::uint32_t bit = 0; bit < 32U; ++bit) {
                 if ((checkpoint.demand_mask & (1U << bit)) == 0) { continue; }
+                if ((checkpoint.own_demand & (1U << bit)) != 0) {
+                    target_own[bit] = std::max(target_own[bit], target_saving);
+                    continue;
+                }
                 baseline_demand[bit] = std::max(baseline_demand[bit], baseline_saving);
                 target_demand[bit]   = std::max(target_demand[bit], target_saving);
             }
@@ -98,7 +106,9 @@ public:
         ContextPortfolioValueResult result;
         for (std::size_t bit = 0; bit < baseline_demand.size(); ++bit) {
             add(result.baseline_public_value, baseline_demand[bit], result.saturated);
-            add(result.target_public_value, target_demand[bit], result.saturated);
+            add(result.target_public_value,
+                std::max(target_demand[bit], std::min(target_own[bit], baseline_demand[bit])),
+                result.saturated);
         }
         for (const OwnerValue& owner : owner_scratch_) {
             if (owner.expected_uses != 0) {

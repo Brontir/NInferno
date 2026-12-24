@@ -26,6 +26,7 @@ struct MaterializationCheckpointPolicy {
     std::uint64_t selected_hit_count   = 0;
     std::uint64_t last_hit_epoch       = 0;
     std::uint32_t demand_mask          = 0;
+    std::uint32_t own_demand           = 0;
     std::uint64_t rebuild_ns           = 0;
     std::uint64_t baseline_recovery_ns = 0;
 };
@@ -1139,6 +1140,7 @@ private:
             portfolio_checkpoint_scratch_.push_back(
                 {.owner                = checkpoint.owner,
                  .demand_mask          = checkpoint.demand_mask,
+                 .own_demand           = checkpoint.own_demand,
                  .rebuild_ns           = checkpoint.rebuild_ns,
                  .baseline_recovery_ns = checkpoint.baseline_recovery_ns,
                  .target_recovery_ns   = recovery});
@@ -1230,6 +1232,7 @@ private:
             portfolio_checkpoint_scratch_.push_back(ContextPortfolioCheckpointValue{
                 .owner                = policy.owner,
                 .demand_mask          = policy.demand_mask,
+                .own_demand           = policy.own_demand,
                 .rebuild_ns           = policy.rebuild_ns,
                 .baseline_recovery_ns = policy.baseline_recovery_ns,
                 .target_recovery_ns   = target_recovery,

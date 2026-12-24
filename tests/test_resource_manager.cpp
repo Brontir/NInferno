@@ -2036,6 +2036,41 @@ void test_portfolio_demand_and_owner_aggregation() {
         require(result.private_transition_loss == 700,
                 "private checkpoint transition losses were not summed across owners");
     }
+
+    // A conversation, and the system prompt its last turn began with.
+    const std::array owners{
+        ContextPortfolioOwnerPolicy{.owner         = PlanningOwnerId{.value = 0},
+                                    .expected_uses = 2 * kPaceUnit},
+        ContextPortfolioOwnerPolicy{.owner = PlanningOwnerId{.value = 1}},
+    };
+    const auto losses = [&](bool conversation, bool prompt) {
+        const std::array checkpoints{
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 0},
+                .demand_mask          = 1,
+                .own_demand           = 1,
+                .rebuild_ns           = 1000,
+                .baseline_recovery_ns = 100,
+                .target_recovery_ns   = conversation ? 1000U : 100U,
+            },
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 1},
+                .demand_mask          = 1,
+                .rebuild_ns           = 600,
+                .baseline_recovery_ns = 100,
+                .target_recovery_ns   = prompt ? 600U : 100U,
+            },
+        };
+        const auto result = ContextPortfolioValue{}.fold(owners, checkpoints);
+        return std::pair{result.baseline_public_value - result.target_public_value,
+                         result.private_transition_loss};
+    };
+    require(losses(true, false) == std::pair<std::uint64_t, std::uint64_t>{0, 1800},
+            "the last turn of a conversation counted beside the next one expected of it");
+    require(losses(false, true) == std::pair<std::uint64_t, std::uint64_t>{0, 0},
+            "a system prompt was asked for by a turn that has a state of its own");
+    require(losses(true, true) == std::pair<std::uint64_t, std::uint64_t>{500, 1800},
+            "a system prompt lost with its conversation was asked for by nobody");
 }
 
 void test_shared_capture_subtracts_private_transition_loss() {
@@ -3244,6 +3279,44 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
     std::sort(counted.begin(), counted.end());
     std::sort(expected.begin(), expected.end());
     require(counted == expected, "the branch a session left still counts by the session's pace");
+}
+
+// The request that left a checkpoint has not asked for it again. A one-time request, just answered,
+// gives way before a session that may still come back, however late it is.
+void test_request_does_not_ask_for_its_own_checkpoint() {
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    const auto turn       = [&](std::uint32_t content, std::optional<FakeCacheSessionKey> session,
+                          RetentionClass retention) {
+        // The end of its prompt is a place it could start from, and where its answer ends here.
+        FakeRequestBasePlan base = make_base(content, session, retention);
+        base.cache.opportunities.push_back(FakeContextCache::Opportunity{
+                  .kind     = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
+                  .evidence = ninferno::SharedCandidateEvidence::DefaultAutomatic,
+                  .frontier = 16,
+        });
+        const ActiveRequest active = start_active(manager, program, content, base, ++request);
+        (void)finish_active(manager, program, active, 16);
+        return active.sequence.id;
+    };
+    (void)turn(1, FakeCacheSessionKey{1}, RetentionClass::LiveSession);
+    for (int i = 0; i < 64; ++i) {
+        (void)turn(2, FakeCacheSessionKey{2}, RetentionClass::LiveSession);
+    }
+    const std::uint32_t once = turn(3, std::nullopt, RetentionClass::Disposable);
+
+    program.required_pressure_actions       = 1;
+    program.require_evictions               = true;
+    program.pressure_checkpoint_recovery_ns = 1600; // sixteen tokens computed again
+    auto inspection = manager.inspect(program, FakePreparedPrompt{4}, make_base(4), ++request);
+    require(inspection.choice.has_value(), "pressure beside a one-time request found no plan");
+    program.abort_start = true;
+    (void)manager.reserve_materialization(program, std::move(*inspection.choice),
+                                          FakePreparedPrompt{4}, {});
+    require(program.started_action_ids.size() == 1 &&
+                program.started_action_ids.front() == 2000U + once,
+            "a one-time request counted as asked for by itself");
 }
 
 void test_canonical_pressure_starts_with_disposable_owner() {
@@ -4819,6 +4892,7 @@ int main() {
     run_test("expected uses", test_expected_uses_follow_the_pace);
     run_test("silent conversation", test_silent_conversation_gives_way_to_a_live_one);
     run_test("kept and replaced sessions", test_kept_and_replaced_sessions_have_their_own_pace);
+    run_test("own checkpoint", test_request_does_not_ask_for_its_own_checkpoint);
     run_test("canonical pressure", test_canonical_pressure_starts_with_disposable_owner);
     run_test("all preserving pressure alternatives",
              test_pressure_tries_every_preserving_alternative_before_eviction);

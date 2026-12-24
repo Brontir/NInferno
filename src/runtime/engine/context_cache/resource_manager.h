@@ -125,6 +125,7 @@ public:
 
     struct PrefixDemandRecord {
         ReuseDomainId domain;
+        std::uint64_t publication = 0; // the continuation id it was admitted under
         std::vector<PrefixShortlistKey> candidate_keys;
         std::vector<PrefixShortlistKey> exact_resident_keys;
         std::optional<PrefixShortlistKey> selected_source_key;
@@ -725,6 +726,7 @@ public:
                     .owner                = owner,
                     .checkpoint           = checkpoint.ref,
                     .demand_mask          = committed_demand_mask_for(checkpoint.shortlist_key),
+                    .own_demand           = own_demand_of(entry, 0),
                     .rebuild_ns           = cost_model_.prefill_ns(checkpoint.rebuild_work),
                     .baseline_recovery_ns = price_checkpoint_recovery_work(
                         cost_model_,
@@ -866,6 +868,10 @@ public:
                               LogicalOwnerKind::SharedPrefix, scenario.publication_slot)),
                 .candidate_demand_mask =
                     committed_demand_mask_for(scenario.assessment.shortlist_key),
+                .candidate_own_demand =
+                    scenario.assessment.publishes_shared
+                        ? 0U
+                        : own_demand_of(catalog_[active_[lane.value].publication_slot], 0),
                 .candidate_rebuild_ns          = rebuild_ns,
                 .candidate_expected_uses       = candidate_uses,
                 .private_baseline_immediate_ns = baseline_immediate_ns,
@@ -1763,13 +1769,18 @@ private:
         return ReuseDomainId{.low = low, .high = high};
     }
 
+    // The first record of the window that counts beside the request being planned.
+    [[nodiscard]] std::size_t demand_mask_begin() const noexcept {
+        return demand_window_.size() == kDemandWindowCapacity ? 1U : 0U;
+    }
+
     [[nodiscard]] std::uint32_t
     demand_mask_for(const PrefixShortlistKey& key,
                     const PrefixDemandRecord& provisional) const noexcept {
-        std::uint32_t mask      = 0;
-        std::uint32_t bit       = 0;
-        const std::size_t begin = demand_window_.size() == kDemandWindowCapacity ? 1U : 0U;
-        for (std::size_t index = begin; index < demand_window_.size(); ++index, ++bit) {
+        std::uint32_t mask = 0;
+        std::uint32_t bit  = 0;
+        for (std::size_t index = demand_mask_begin(); index < demand_window_.size();
+             ++index, ++bit) {
             if (demand_matches(demand_window_[index], key)) { mask |= 1U << bit; }
         }
         if (bit < kDemandWindowCapacity && demand_matches(provisional, key)) { mask |= 1U << bit; }
@@ -1783,6 +1794,18 @@ private:
             if (demand_matches(demand_window_[bit], key)) { mask |= 1U << bit; }
         }
         return mask;
+    }
+
+    // The last turn of the entry's conversation in a demand mask that begins with the window's
+    // record `begin`; none once it has left the window.
+    [[nodiscard]] std::uint32_t own_demand_of(const CatalogEntry& entry,
+                                              std::size_t begin) const noexcept {
+        for (std::size_t index = begin; index < demand_window_.size(); ++index) {
+            if (demand_window_[index].publication == entry.pace.latest) {
+                return 1U << (index - begin);
+            }
+        }
+        return 0;
     }
 
     [[nodiscard]] std::size_t matching_reuse_domains(const PrefixShortlistKey& key) const noexcept {
@@ -2119,13 +2142,14 @@ private:
         projected_owners.reserve(catalog_count_ + shared_catalog_count_ + shared_candidates.size());
         projected_checkpoints.reserve(prefix_index_.size() + shared_candidates.size());
         const auto append_existing = [&](PlanningOwnerId owner, const auto& handle,
-                                         const auto& checkpoint) {
+                                         const auto& checkpoint, std::uint32_t own_demand = 0) {
             const std::uint64_t rebuild  = cost_model_.prefill_ns(checkpoint.rebuild_work);
             const std::uint64_t recovery = price_checkpoint_recovery_work(
                 cost_model_, program.checkpoint_recovery_work(handle, checkpoint.ref));
             projected_checkpoints.push_back(ContextPortfolioCheckpointValue{
                 .owner       = owner,
                 .demand_mask = demand_mask_for(checkpoint.shortlist_key, provisional_demand),
+                .own_demand  = own_demand,
                 .rebuild_ns  = rebuild,
                 .baseline_recovery_ns = recovery,
                 .target_recovery_ns   = recovery,
@@ -2144,14 +2168,15 @@ private:
                 .owner         = owner,
                 .expected_uses = expected_uses_of(entry),
             });
+            const std::uint32_t own_demand = own_demand_of(entry, demand_mask_begin());
             if (entry.summary.endpoint) {
-                append_existing(owner, *entry.handle, *entry.summary.endpoint);
+                append_existing(owner, *entry.handle, *entry.summary.endpoint, own_demand);
             }
             if (entry.summary.rewrite) {
-                append_existing(owner, *entry.handle, *entry.summary.rewrite);
+                append_existing(owner, *entry.handle, *entry.summary.rewrite, own_demand);
             }
             for (const auto& checkpoint : entry.summary.long_anchors) {
-                append_existing(owner, *entry.handle, checkpoint);
+                append_existing(owner, *entry.handle, checkpoint, own_demand);
             }
         }
         // The unproven entries a surplus candidate beyond the vacant slots displaces, cheapest
@@ -2359,6 +2384,8 @@ private:
                             .generation = entry.revision,
                         },
                 });
+                const std::uint32_t own_demand = own_demand_of(entry, demand_mask_begin());
+
                 std::uint64_t selected_hits  = 0;
                 const auto append_checkpoint = [&](const auto& checkpoint) {
                     const RetentionObservation* observation =
@@ -2375,6 +2402,7 @@ private:
                         .last_hit_epoch     = observation->last_hit_epoch,
                         .demand_mask =
                             demand_mask_for(checkpoint.shortlist_key, provisional_demand),
+                        .own_demand           = own_demand,
                         .rebuild_ns           = cost_model_.prefill_ns(checkpoint.rebuild_work),
                         .baseline_recovery_ns = price_checkpoint_recovery_work(
                             cost_model_,
@@ -3393,7 +3421,8 @@ private:
         publication.retention     = record->retention;
         advance_revision(publication.revision);
         if (publication.id == 0) { publication.id = next_continuation_id_++; }
-        publication.pace = {.first = publication.id, .latest = publication.id};
+        record->demand.publication = publication.id;
+        publication.pace           = {.first = publication.id, .latest = publication.id};
         if (earlier) {
             usual_pause_.observe(publication.id - earlier->latest);
             publication.pace.first   = earlier->first;
