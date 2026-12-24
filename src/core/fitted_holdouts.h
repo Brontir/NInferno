@@ -826,16 +826,35 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "39-43 ms a capture, about 10 us a target; the nominal cost is its mean",
                    "one board, one measurement: none left out; it awaits calibration",
                    "context_cache/capture_planner.h at kNominalTargetNs")},
-    {kMoeInternal, "kR8NarrowTokens",
-     Holdout::none("moe_bench (H 2048, F 512, E 128, k 8), R8 against the register MMA at T = "
-                   "5..8: RTX 5090 / 5070 Ti -5..-15 %, RTX 4090 -3..-7 %, RTX 4060 Ti -0.4..-6 % "
-                   "(so kR8Tokens on sm_89 and sm_12x); RTX 2080 Ti Q6_K +38..+45 %, Q3_K "
-                   "+15..+19 % (so four)",
-                   "the boards that ran the A/B are its only check: none left out; Ampere (RTX "
-                   "3090, 3060, 13.11) keeps four, its two cards disagreeing above four tokens; "
-                   "the A100, Hopper and datacenter Blackwell are unmeasured and keep four "
-                   "(ops/moe/moe_regime_rules.h)",
-                   "ops/moe/moe_internal.h at kR8NarrowTokens")},
+    {kMoeInternal, "kR8MeanSlots",
+     Holdout::checked(
+         "moe_bench, a call's gate/up on R8 against the register MMA at T = 10..62, 770 cells of "
+         "17 formats, E 32 to 256: RTX 2080 Ti, 3060, 4060 Ti, 5070 Ti",
+         "each board in turn: the limit of least mean loss on the other three (3.5 to 4)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136",
+         "2.5 is taken for its worst case: R8 at most 5.0 % behind the register MMA, 10.6 at 3.5")},
+    {kMoeInternal, "kR8MeanSlotsCheap",
+     Holdout::checked(
+         "the same runs, 76 cells of Q4_0",
+         "each board in turn: the limit of least mean loss on the other three (1.25 or 1.5)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136")},
+    {kMoeInternal, "kR8MeanSlotsDear",
+     Holdout::checked(
+         "the same runs, 264 cells of Q4_K, Q5_K and Q5_1",
+         "each board in turn: the limit of least mean loss on the other three (4.5 or 5)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136",
+         "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
+    {kMoeInternal, "kDownWarpSteps",
+     Holdout::checked(
+         "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "
+         "(512 to 2880) at T = 1..32 on eight boards",
+         "each board in turn: the limit of least mean loss on the other seven (6 for each)",
+         "a call's time over the best of the four schedules", "a board left out loses 0.2 to 1.3 %",
+         "tools/fits/moe/down_steps.py, DECISIONS 136",
+         "steps of the float formats count twice below sm_80 (long_step_without_bf16, moe.cpp)")},
     {kQ4LinearSwiglu, "kNarrowTailCols",
      Holdout::none("a remainder of at most 40 columns measured cheaper on the narrow routes than "
                    "a second, almost empty 128-wide tile",

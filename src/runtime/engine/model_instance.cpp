@@ -183,12 +183,8 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
     }
     line("warm_up.widths", list);
     const ops::RouteTableStatus routes = ops::route_table_status();
-    line("sources.route_table", routes.loaded
-                                    ? routes.content_sha256 + " + " + routes.lender_sha256 +
-                                          (routes.moe_predicted_sha256.empty()
-                                               ? std::string()
-                                               : " + moe pick " + routes.moe_predicted_sha256)
-                                    : "none");
+    line("sources.route_table",
+         routes.loaded ? routes.content_sha256 + " + " + routes.lender_sha256 : "none");
     // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
     // off), so that `ninferno-serve --plan` reads the record the start reads.
     if (probe.maintainer.route_policy == RoutePolicy::Shortlist) {

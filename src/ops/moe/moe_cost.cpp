@@ -27,12 +27,11 @@ constexpr double kF16BytesPerValue       = 2.0;
 constexpr double kFp32BytesPerValue      = 4.0;
 
 // Whether the stage reads int8 codes on `kind`: the W4A8 tier (its quantize pass wrote them) and an
-// R8 gate/up whose x the router's CTAs quantized. An R8 down stage reads the BF16 intermediate (it
-// quantizes it inside the kernel), and so does an R8 gate/up of a padded x (it quantizes in the
-// kernel, moe.cpp r8_admits).
+// R8 gate/up (the router's CTAs did). An R8 down stage reads the BF16 intermediate and quantizes it
+// inside the kernel.
 bool reads_int8(const MoeStageShape& shape, MoeStageKernel kind) {
     return kind == MoeStageKernel::W4a8 ||
-           (kind == MoeStageKernel::R8 && shape.stage == Stage::GateUp && shape.router_quantizes_x);
+           (kind == MoeStageKernel::R8 && shape.stage == Stage::GateUp);
 }
 
 // The bytes a value of the int8 activation takes when read.
@@ -116,8 +115,8 @@ std::optional<MoeStagePrice> price_moe_stage(const MoeStageShape& shape, MoeStag
         return std::nullopt;
     }
     // The W4A8 tier's activation planes are at K rounded up to 128 (moe_w4a8_ld, a zero tail): the
-    // quantizer writes them whole and the kernel reads them whole. An R8 gate/up reads codes over
-    // K.
+    // quantizer writes them whole and the kernel reads them whole. An R8 gate/up multiplies codes
+    // over K.
     const double code_cols = kind == MoeStageKernel::W4a8
                                  ? static_cast<double>(moe_w4a8_ld(shape.cols))
                                  : static_cast<double>(shape.cols);
@@ -143,21 +142,21 @@ std::optional<MoeStagePrice> price_moe_stage(const MoeStageShape& shape, MoeStag
     }
     // The pass that widens x before a gate/up stage, run on every call (nothing caches it): it
     // reads the T rows of x at the router's width and writes them at the bank's K.
-    //   - A padded x on the register MMA or R8: moe.cpp:1740-1749 (`g.input != g.hidden` and the
-    //     stage neither W4A8 nor Volta's) builds the [T][g.input] BF16 copy in ws.padded_x, a
+    //   - A padded x on the register MMA: moe.cpp run (`g.input != g.hidden`, the stage neither
+    //     W4A8, Volta's nor R8) builds the [T][g.input] BF16 copy in ws.padded_x, a
     //     cudaMemcpy2DAsync of the g.hidden live values and a cudaMemset2DAsync of the zero tail;
     //     the kernel then reads that copy (act_read).
-    //   - Volta's HMMA, padded or not: moe.cpp:1773 launch_volta_x_f16(x, g.hidden, t, g.hidden,
+    //   - Volta's HMMA, padded or not: moe.cpp run, launch_volta_x_f16(x, g.hidden, t, g.hidden,
     //     g.input, ...) converts the g.hidden BF16 values of each row to an f16 row of g.input
     //     (moe_volta_hmma.cu volta_x_f16_kernel, the tail written as zeros).
-    // The W4A8 stage reads x through its quantize pass instead (quantize_bytes).
+    // The W4A8 stage reads x through its quantize pass instead (quantize_bytes), R8 as the router's
+    // CTAs quantized it (moe_layer_price's router).
     const bool padded_x = x_cols < static_cast<double>(shape.cols);
     if (shape.stage == Stage::GateUp) {
         if (kind == MoeStageKernel::VoltaHmma) {
             out.widen_bytes =
                 act_rows * (x_cols * kBf16BytesPerValue + shape.cols * kF16BytesPerValue);
-        } else if (padded_x &&
-                   (kind == MoeStageKernel::RegisterMma || kind == MoeStageKernel::R8)) {
+        } else if (padded_x && kind == MoeStageKernel::RegisterMma) {
             out.widen_bytes =
                 act_rows * (x_cols * kBf16BytesPerValue + shape.cols * kBf16BytesPerValue);
         }
@@ -227,11 +226,9 @@ std::optional<MoeStageShape> moe_stage_shape(const MoeWeights& weights, const Mo
     s.top_k   = config.top_k;
     s.rows    = static_cast<std::int32_t>(bank.n / experts);
     s.cols    = static_cast<std::int32_t>(bank.k);
-    // The gate/up's x is the router's input: its width is the router's, and where the bank's K is
-    // the same (x is not zero-padded) the router's CTAs quantize it for an R8 gate/up (r8_admits).
-    // The down stage's activation has the stage's own K.
+    // The gate/up's x is the router's input, at the router's width; the down stage's activation has
+    // the stage's own K.
     s.x_cols = stage == Stage::GateUp ? static_cast<std::int32_t>(weights.router.k) : s.cols;
-    s.router_quantizes_x = stage == Stage::GateUp && bank.k == weights.router.k;
     // The kernel walks the logical K; a grouped format stores K padded (padded_shape[1], a
     // multiple of 128) and its tail is never read: price the bytes of the logical K.
     const double stored_k = static_cast<double>(bank.padded_shape[1]);
@@ -403,9 +400,8 @@ std::optional<MoeLayerPrice> moe_layer_price(const MoeWeights& weights, const Mo
                                              std::int32_t tokens, const MoeBoardFacts& board) {
     if (tokens <= 0 || board.dram_bytes_per_s <= 0) return std::nullopt;
     const MoeStageRoutes routes = stage_routes(weights, plan);
-    // The router's CTAs quantize x for an R8 gate/up on this call (the production rule), and the
-    // gate/up then reads those codes.
-    const bool router_quantizes = moe_router_quantizes_x(weights, config, plan, tokens);
+    // The router's CTAs quantize x for an R8 gate/up, which reads those codes.
+    const bool router_quantizes = routes.gate_up.kernel == MoeStageKernel::R8;
     MoeLayerPrice out;
     // One priced kernel (a stage, its pre-pass included, or the router) into the layer's: its own
     // seconds (price_moe_stage's sequential sum for a stage), its DRAM seconds, whether its compute
@@ -422,9 +418,8 @@ std::optional<MoeLayerPrice> moe_layer_price(const MoeWeights& weights, const Mo
     };
     std::int32_t hidden = 0;
     for (const Stage stage : {Stage::GateUp, Stage::Down}) {
-        auto shape = moe_stage_shape(weights, config, stage);
+        const auto shape = moe_stage_shape(weights, config, stage);
         if (!shape) return std::nullopt;
-        if (stage == Stage::GateUp) shape->router_quantizes_x = router_quantizes;
         const auto price = price_moe_stage(
             *shape, (stage == Stage::Down ? routes.down : routes.gate_up).kernel, tokens, board);
         if (!price) return std::nullopt;

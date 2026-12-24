@@ -70,7 +70,7 @@ $parallel = if ($Jobs -gt 0) { @('--parallel', $Jobs) } else { @('--parallel') }
 # selector goldens are priced by; exit 2 without such a GPU: not run, the first check having
 # passed). Any other failure stops the release.
 # nvcc with MSVC as the host compiler makes other register allocations of some kernels than the
-# Linux build (sm_89 / sm_90 r8, moer8, gemma4 rows), so an engine built here is checked against
+# Linux build (sm_89 / sm_90 r8 and gemma4 rows), so an engine built here is checked against
 # data\kernel_facts\windows\sm_<arch>.txt where that file exists, the snapshot this build embeds
 # (src\ops\generic\host_sources.cmake). NINFERNO_FACTS_EXTRACT_DIR=DIR writes each engine's
 # snapshot to DIR\sm_<arch>.txt instead of failing on a difference (to commit under windows\).
