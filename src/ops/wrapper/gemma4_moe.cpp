@@ -269,7 +269,7 @@ void gemma4_moe(const Tensor& router_input, const Tensor& expert_input,
     // depend on the call; decode and small-T round differently from it.
     const Route route = invariant_routes_active()
                             ? Route::PrefillA16
-                            : default_route(tokens > 0 ? tokens : 1, activations);
+                            : default_route(prefill_route_tokens(std::max(tokens, 1)), activations);
     detail::gemma4::gemma4_moe_with_route(router_input, expert_input, weights, eps, out, workspace,
                                           stream, route, A4Input::PerExpert);
 }

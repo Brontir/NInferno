@@ -326,6 +326,8 @@ Session keys, markers, hashes, and the prefix index only narrow the candidate se
 
 `rewrite_execution_frontiers` is also part of the exact identity. It records the exact token frontiers at which replay/root prefill must be segmented,
 so that the reconstruction path adopts the same execution decomposition as the original generation path; it cannot be ignored in order to adopt an endpoint.
+A family whose calls join (`models::family_joins_prefill`) segments the recurrence there and not the call: one call runs over the frontiers, and over up to
+two captures of a turn (DECISIONS 129).
 When NInferno's own accepted output forms a boundary that the history renderer can reconstruct exactly, the ownership chain is fixed as:
 
 ```text

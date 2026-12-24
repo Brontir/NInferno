@@ -43,7 +43,8 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
                       ? std::min<std::uint64_t>(c_.max_positions, drafter->config().max_positions)
                       : static_cast<std::uint64_t>(c_.max_positions),
               .dflash_block_width = drafter != nullptr,
-              .copy_rounds = qwen3_5::detail::family_copy_rounds(StateFamily::DenseDecoder)} {
+              .copy_rounds        = qwen3_5::detail::family_copy_rounds(StateFamily::DenseDecoder),
+              .joined_prefill     = family_joins_prefill(StateFamily::DenseDecoder)} {
     if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
         throw std::invalid_argument(
             "dense decoder public token domain exceeds the embedding rows");
@@ -244,6 +245,33 @@ DenseExecution::ordinary_body(program::OrdinaryBatchContext& state, std::int32_t
         });
 }
 
+void DenseExecution::append_prefill_context(program::PrefillContext& state, const Tensor& features,
+                                            const Tensor& positions) const {
+    program::ExecutionCore& core = state.execution;
+    if (drafter_ == nullptr || state.dflash == nullptr || !core.io.dflash_prefill) {
+        throw std::logic_error("DFlash prefill controls are unavailable");
+    }
+    const ops::ScopedPrefillRoutes route_profile(true);
+    const ops::ScopedInvariantRoutes routes(invariant_);
+    // The chunk's own bindings, as the target's: its StateImage slot (a checkpoint may have forked
+    // it) and its drafter KV row (decode may have used another compact row). The Program sets them
+    // per chunk in the context; the decode frame is not prefill's. From pageable memory: staged
+    // before the copy returns, whatever the stream still runs.
+    const std::int32_t t = features.ne[1];
+    const qwen3_5::DFlashPrefillIngress ingress{
+        .append_count           = t,
+        .state_destination_slot = state.state_destination_slot,
+        .full_kv_table_row      = state.dflash_kv_table_row,
+    };
+    auto& frame = *core.io.dflash_prefill;
+    CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &ingress, sizeof(ingress),
+                               cudaMemcpyHostToDevice, core.device.stream));
+    const auto exact = static_cast<std::uint32_t>(t);
+    append_context(core, *state.dflash, features.view({prefill_feature_rows(), t, 1}),
+                   positions.view({t, 1}), frame.append_count, frame.state_destination_slot,
+                   frame.full_kv_table_row, {exact, exact}, split_features_);
+}
+
 program::PrefillChunkResult DenseExecution::prefill_text_chunk(
     program::PrefillContext& state, std::span<const TokenId> ids, std::uint32_t nominal_length,
     std::optional<std::uint32_t> split_frontier, bool finalize_at_end) const {
@@ -292,31 +320,14 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
                                    cudaMemcpyDeviceToDevice, s));
     }
     if (tap) {
-        // The chunk's own bindings, as the target's: its StateImage slot (a checkpoint may have
-        // forked it) and its drafter KV row (decode may have used another compact row). The
-        // Program sets them per chunk in the context; the decode frame is not prefill's.
-        if (!core.io.dflash_prefill || state.dflash_prefill_host_ingress == nullptr) {
-            throw std::logic_error("DFlash prefill controls are unavailable");
-        }
-        auto& frame                        = *core.io.dflash_prefill;
-        *state.dflash_prefill_host_ingress = {
-            .append_count           = t,
-            .state_destination_slot = state.state_destination_slot,
-            .full_kv_table_row      = state.dflash_kv_table_row,
-        };
-        CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, state.dflash_prefill_host_ingress,
-                                   sizeof(qwen3_5::DFlashPrefillIngress), cudaMemcpyHostToDevice,
-                                   s));
-        const auto exact = static_cast<std::uint32_t>(t);
-        append_context(core, *state.dflash, tap->sink.view({prefill_feature_rows(), t, 1}),
-                       positions.view({t, 1}), frame.append_count, frame.state_destination_slot,
-                       frame.full_kv_table_row, {exact, exact}, split_features_);
+        const std::int32_t appended = program::appended_columns(state, t);
+        append_prefill_context(state, tap->sink.slice(1, 0, appended),
+                               positions.slice(0, 0, appended));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
-    program::finish_prefill_text(state, call, split_frontier, last, traits_.public_tokens,
-                                 [this](auto& work, const Tensor& x, Tensor& logits) {
-                                     pass_.head(work, x, logits);
-                                 });
+    program::finish_prefill_text(
+        state, call, split_frontier, last, traits_.public_tokens,
+        [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
     timing.begin_wait();
     core.device.synchronize();
     timing.end_wait();

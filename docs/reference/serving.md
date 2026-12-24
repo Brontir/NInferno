@@ -2003,15 +2003,14 @@ not take at startup.
   can split each sum across SMs by how many tokens that piece has (stream-k), so a token in a piece
   of another size or start can get other last bits. Two cold prefills of the same prompt with the
   same `--prefill-chunk` cut it alike; a prefill resumed from the cache at another point (a turn
-  boundary, a long anchor, the end of an earlier answer) does not, and a resumed piece under 17
-  tokens takes the decode kernels for every format. In our checks the chosen tokens stayed the
-  same and the logprobs moved by up to 0.13 (#492). `--activations exact` gives the same bytes at
-  any cut.
+  boundary, a long anchor, the end of an earlier answer) does not. In our checks the chosen tokens
+  stayed the same and the logprobs moved by up to 0.13 (#492). `--activations exact` gives the same
+  bytes at any cut.
 - `int8` (Qwen; other families refuse it at startup): eight bits. Every quantized linear may take
   int8 activations where its route has them and none takes four, whatever the artifact recorded:
   the sites it kept BF16 (heads and embeddings recorded BF16 excepted) and the NVFP4 weights
   recorded for 4 bits (routed and shared experts included) alike, which may move quality. NVFP4
-  weights take them on prefill calls of 17 tokens or more on every GPU but Volta (V100 multiplies
+  weights take them on every prefill call on every GPU but Volta (V100 multiplies
   NVFP4 with BF16 activations on its tiled route); on RTX 50 (FP4 tensor cores) decode stays BF16,
   and so does speculative verify on the layers with native NVFP4 kernels (generic-path shapes take
   int8 from 17 tokens), while GPUs without FP4 tensor cores use int8 there too. Qwen 3.5/3.6 MoE
@@ -2618,10 +2617,11 @@ logs it before the plan:
 choice | KV int8, activations fast, state f16 | 150.2 tok/s decode, 11845 prefill (2 tail calls), KLD 0.0044 (estimates) | Q4_K_M: every stream holds 32768 tokens; KV int8, activations fast: the best worth on the ada reference card (...)
 ```
 
-The prefill rate prices the whole request: the prompt's tokens, attention, and its tail calls,
-each a whole-model call of a few tokens priced as one decode step: the chat template's generation
-prompt's (Qwen 3.5 two, Gemma 4 three). Pinned flags stay as
-given; the line then says what the choice kept. The plan printed beside it
+The prefill rate prices the whole request: the prompt's tokens and attention. Qwen4, Nemotron-H and
+Inkling 2 end a call at every execution boundary of the chat template's generation prompt; the line
+then names those tail calls (`(2 tail calls)`), each a whole-model call of a few tokens priced as one
+decode step. Pinned flags stay as given; the line then says what the choice kept. The plan printed
+beside it
 (its memory, context and KV codec) is of the storages the start takes from the choice for the axes
 left automatic (KV codec, state, rings, activations, widest chunk), not of the family's automatic
 codec: `--activations exact` may take a BF16 KV cache that holds less. `--plan --no-load` prints the

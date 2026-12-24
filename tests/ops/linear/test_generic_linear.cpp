@@ -2163,13 +2163,14 @@ int check_nvfp4_a8_routes() {
         const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
         const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
         const generic::Route r0  = generic::select_route(p4, no_divisor, t, false);
-        // Volta's fixed route of each profile: the speed profile's (NVFP4 at 17..32 tokens the HMMA
-        // kernel) and the prefill profile's (the tiled one from 17).
+        // Volta's fixed route of each profile: the speed profile's from 17 tokens (NVFP4 at 17..32
+        // the HMMA kernel), and the prefill profile's, the tiled one, which a narrower call takes
+        // too (ops::prefill_route_tokens).
         const auto fixed =
             t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, true) : std::nullopt;
         const auto fixed_prefill =
-            t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, false) : std::nullopt;
-        const bool tiled = fixed.has_value() && fixed_prefill.has_value();
+            generic::volta_fixed_route(p8, dw.weight, std::max(t, 17), false);
+        const bool tiled = fixed_prefill.has_value();
         const bool wide  = t >= 17 && !tiled;
         // A speed-profile call leaves W4A8's 32-token tile (T <= 32) where the BF16 MMA is
         // native (#1253).
@@ -2177,9 +2178,10 @@ int check_nvfp4_a8_routes() {
             wide && (t > 32 || !ninferno::device_class().features.mma_bf16_native);
         const ops::ScopedPrefillRoutes prefill(true);
         if ((!ranked && (r8.family == generic::Family::W4a8Mma) != speed_w4a8) ||
-            (r8p.family == generic::Family::W4a8Mma) != wide ||
-            (tiled && ((!ranked && !(r8 == *fixed)) || !(r8p == *fixed_prefill))) ||
-            generic::owned_prefill_w4a8(dw.weight, a8, t) != wide) {
+            (r8p.family == generic::Family::W4a8Mma) == tiled ||
+            (tiled &&
+             ((fixed.has_value() && !ranked && !(r8 == *fixed)) || !(r8p == *fixed_prefill))) ||
+            generic::owned_prefill_w4a8(dw.weight, a8, t) == tiled) {
             std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
                       << generic::route_name(r8p) << "\n";
             ++failures;
@@ -2226,7 +2228,7 @@ int check_nvfp4_a8_routes() {
              {std::pair{16, true}, std::pair{17, true}, std::pair{64, true}, std::pair{17, false},
               std::pair{33, false}}) {
             const ops::ScopedPrefillRoutes profile(in_prefill);
-            const bool expect_w4a8 = t >= 17 && in_prefill;
+            const bool expect_w4a8 = in_prefill;
             if (expect_w4a8) {
                 failures +=
                     check_case(nvfp4, o.op, o.n, o.k, t, a8, 47U, nullptr, ActivationCompute::A8);
@@ -2270,8 +2272,8 @@ int check_nvfp4_a8_routes() {
         }
     }
     if (failures == 0) {
-        std::cout << "nvfp4 A8 (no A4): W4A8 from 17 tokens in a prefill, the native plans "
-                     "elsewhere; A4 keeps W4A4 (A16 without a divisor)\n";
+        std::cout << "nvfp4 A8 (no A4): W4A8 in a prefill, the native plans elsewhere; A4 keeps "
+                     "W4A4 (A16 without a divisor)\n";
     }
     return failures;
 }

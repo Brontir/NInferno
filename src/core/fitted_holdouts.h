@@ -712,10 +712,10 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the RTX 5090: the band edges (token counts) hold the grid near 192 CTAs",
                    "one board: none left out; every board takes the edges",
                    "bf16_gdn_gating_proj_plan.cpp at k27Routes")},
-    {kGdnGating, "k35Routes",
+    {kGdnGating, "kCanonicalRoutes",
      Holdout::none("the RTX 5090: the same token-count edges hold the grid near 256 CTAs",
                    "one board: none left out; every board takes the edges",
-                   "bf16_gdn_gating_proj_plan.cpp at k35Routes")},
+                   "bf16_gdn_gating_proj_plan.cpp at kCanonicalRoutes")},
     {kRmsNormRope, "kTextHeadsPerBlock",
      Holdout::none("one sm_120a board: the optimum at three heads a block, the plateau flat from "
                    "two to nine",

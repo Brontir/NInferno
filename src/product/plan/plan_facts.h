@@ -79,7 +79,8 @@ struct PlanTargetShape {
     double added_small_kernels  = 0; // small kernels a step adds (its own gathers, prepares)
     // The whole-model calls a prefill runs after a prompt's own chunks (the generation prompt's
     // execution boundaries, read from the artifact's frontend: set_prompt_tail_calls_source); each
-    // costs a decode step. 0 where no frontend read it (a GGUF or checkpoint not yet converted).
+    // costs a decode step. 0 where no frontend read it (a GGUF or checkpoint not yet converted) and
+    // for a family whose calls run over those boundaries (models::family_joins_prefill).
     std::uint32_t prompt_tail_calls = 0;
     // The quantized weight formats, as artifact::format_name spells them where known
     // ("ggml_q4_k", "mxfp4", "nvfp4", "bf16"); empty when unknown.

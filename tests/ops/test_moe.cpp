@@ -638,7 +638,8 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
     return failures;
 }
 
-// Under the prefill profile every call of 17 tokens or more gives a token the same bytes.
+// Under the prefill profile every call gives a token the same bytes, the narrow ones a prompt's
+// last tokens may leave included.
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
@@ -649,6 +650,7 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     const Run reference = run_op(c, l, x, 0, wide, residual);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
+        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
         {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}};
     for (const auto [offset, t] : windows) {
         const Run run = run_op(c, l, x, offset, t, residual);
@@ -658,7 +660,10 @@ int check_invariance(const Case& c, std::uint32_t seed) {
             ++failures;
         }
     }
-    if (failures == 0) std::cout << c.label << ": 8 windows byte-identical to the wide call\n";
+    if (failures == 0) {
+        std::cout << c.label << ": " << std::size(windows)
+                  << " windows byte-identical to the wide call\n";
+    }
     return failures;
 }
 
@@ -1423,18 +1428,21 @@ int check_table_plans() {
         Case c;
         std::uint32_t seed;
         std::int32_t tokens;
+        bool prefill;
         const char* plan;
-    } cases[] = {{oss_like(), 83U, 8, "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1"},
-                 {oss_like(), 83U, 300, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
-                 {qwen3_like(), 85U, 300, "rmma.m1.n8.w4x1|rmma.m1.n4.w4x1"}};
+    } cases[] = {{oss_like(), 83U, 8, false, "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1"},
+                 // What is left of a prompt for a last call plans as the prompt's other calls do.
+                 {oss_like(), 83U, 8, true, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
+                 {oss_like(), 83U, 300, true, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
+                 {qwen3_like(), 85U, 300, true, "rmma.m1.n8.w4x1|rmma.m1.n4.w4x1"}};
 
     for (const auto& k : cases) {
         const Layer l = make_layer(k.c, k.seed);
         const auto plan = ops::detail::moe::plan_name(
-            ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, true));
+            ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, k.prefill));
         if (plan != k.plan) {
-            std::cerr << k.c.label << " T=" << k.tokens << ": the table is not steering (" << plan
-                      << ")\n";
+            std::cerr << k.c.label << " T=" << k.tokens << (k.prefill ? " of a prompt" : "")
+                      << ": the table is not steering (" << plan << ")\n";
             ++failures;
         }
     }

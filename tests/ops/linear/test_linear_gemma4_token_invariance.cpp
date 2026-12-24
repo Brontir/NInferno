@@ -37,12 +37,13 @@ struct ShapeUnderTest {
     ops::LinearPolicy policy;
 };
 
-// The prefill chunk sizes of a session run T in [17, chunk]; decode and verify (T <= 16) are
-// separate routes by design. Every frontier of the registered route tables is probed from both
-// sides, plus ragged values inside the tiles.
-constexpr std::int32_t kTokens[] = {17,  31,  32,  33,  44,  63,  64,  65,  100, 128, 129,
-                                    160, 161, 224, 225, 236, 256, 257, 300, 448, 449, 512,
-                                    513, 640, 641, 896, 897, 1000, 1024, 1025, 1348, 2048};
+// A prefill's last call can be of any width; decode and verify of the same widths are separate
+// routes by design. Every frontier of the registered route tables is probed from both sides, plus
+// ragged values inside the tiles.
+constexpr std::int32_t kTokens[] = {1,   2,   3,   4,   5,    7,    8,    9,    12,  16,  17,
+                                    31,  32,  33,  44,  63,   64,   65,   100,  128, 129, 160,
+                                    161, 224, 225, 236, 256,  257,  300,  448,  449, 512, 513,
+                                    640, 641, 896, 897, 1000, 1024, 1025, 1348, 2048};
 constexpr std::int32_t kWidest = 2048;
 
 // A later chunk's tokens are the leading columns of their own call but sit anywhere in a wider
@@ -53,7 +54,8 @@ struct Window {
     std::int32_t offset, tokens;
 };
 
-constexpr Window kWindows[] = {{700, 700}, {1400, 648}, {33, 100}, {60, 17}, {1000, 1048}};
+constexpr Window kWindows[] = {{2047, 1},   {33, 3},   {60, 7},  {700, 16},   {700, 700},
+                               {1400, 648}, {33, 100}, {60, 17}, {1000, 1048}};
 
 // Activations whose partial sums round in FP32: normal values spread over thirteen octaves. The
 // patterned activations of the accuracy tests, and plain normal ones, left the narrow A16 tail

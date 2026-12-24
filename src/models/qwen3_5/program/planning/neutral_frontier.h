@@ -11,7 +11,8 @@ namespace ninferno::models::qwen3_5::runtime_support {
 // A Qwen prefill is byte-exact only against the same call decomposition. Two kinds of call
 // boundary leave every token's bytes as they are:
 //   - a static execution frontier of the prompt (its rewrite execution frontiers): every
-//     execution of the prompt, cache on or off, splits there;
+//     execution of the prompt, cache on or off, starts its scan anew there, whether a call ends
+//     there or runs over it (ModelTraits::joined_prefill);
 //   - a point on the 64-token grid (a multiple of the Gated DeltaNet scan's 16-token chunk), inside
 //     a static segment that itself starts on the grid, at least kNeutralMinTokens before the
 //     segment's end: the calls on both sides stay on the grid and at least 17 tokens long, so they

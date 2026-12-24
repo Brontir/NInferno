@@ -92,8 +92,8 @@ struct Ask {
     // The precedence over evidence (ops::route_policy() at resolve_ask / ask_below_profiles).
     RoutePolicy policy = RoutePolicy::Legacy;
 
-    // The prefill band: the prefill profile's calls of 17 tokens or more, which take one route per
-    // problem; below it the profile's calls route as the speed profile's.
+    // The prefill band, 17 tokens or more: every call of the prefill profile, for a narrower one
+    // asks for the band's first width (ops::prefill_route_tokens). One route per problem.
     [[nodiscard]] bool prefill_band() const noexcept {
         return profile == Profile::Prefill && tokens >= kPrefillBandMinTokens;
     }

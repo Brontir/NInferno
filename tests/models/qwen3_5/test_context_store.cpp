@@ -422,6 +422,39 @@ void test_kv_store(ninferno::DeviceContext& device) {
                pages.occupied() == 0,
            "active KV snapshot references close with both address spaces");
 
+    // A call that ran past a checkpoint's frontier filled pages behind it: the writer goes on with
+    // them, the checkpoint has none.
+    const auto passed_source      = addresses.create_active(4, 0, device.stream);
+    const auto passed_destination = addresses.create_inactive();
+    expect(passed_source && passed_destination, "passed KV snapshot endpoints allocate");
+    addresses.ensure_mapped_to_tokens(*passed_source, 200, device.stream);
+    addresses.commit_frontier(*passed_source, 70);
+    const auto passed_page = addresses.logical_page(*passed_source, 2);
+    const auto passed_last = addresses.logical_page(*passed_source, 3);
+    auto passed = addresses.prepare_active_snapshot(*passed_source, *passed_destination, 70);
+    physical_pages.copy_page(addresses.active_snapshot_tail_source(passed),
+                             addresses.active_snapshot_tail_destination(passed),
+                             device.transfer_stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    addresses.commit_active_snapshot(std::move(passed), device.stream);
+    expect(addresses.mapped_pages(*passed_source) == 2 &&
+               addresses.mapped_pages(*passed_destination) == 4 &&
+               addresses.entitlement(*passed_destination) == 4 &&
+               addresses.logical_page(*passed_destination, 2) == passed_page &&
+               addresses.logical_page(*passed_destination, 3) == passed_last &&
+               pages.address_references(passed_last) == 1 &&
+               pages.writer_references(passed_last) == 1 &&
+               pages.active_address_references(passed_last) == 1,
+           "an active KV snapshot leaves the writer its pages past the frontier");
+    addresses.commit_frontier(*passed_destination, 200);
+    expect(addresses.committed_frontier(*passed_destination) == 200 &&
+               pages.committed_columns(passed_last) == 200 - 192,
+           "the writer commits the rows a call left past the checkpoint");
+    addresses.deactivate(*passed_destination);
+    expect(addresses.release(*passed_destination) && addresses.release(*passed_source) &&
+               pages.occupied() == 0,
+           "passed KV snapshot pages close with both address spaces");
+
     // #314: a trim to the committed frontier keeps a full tail shared with a prefix and
     // releases only the speculative pages past it.
     const auto aligned_source      = addresses.create_active(3, 0, device.stream);
