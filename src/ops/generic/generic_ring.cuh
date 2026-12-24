@@ -947,7 +947,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         const int next_tile = tile_ends ? tile + 1 : tile, next_step = tile_ends ? 0 : step + 1;
         copies.wait();
         __syncthreads(); // both halves of a pair: a row's 512 values leave DRAM together
-        if constexpr (Planes == 1 && kRingMarks) mark(unit);
+        if constexpr (Planes == 1) mark(unit); // in every build (kRingMarks)
         if (unit + 1 < end) {
             load_weight(next_tile, next_step, slot ^ 1);
             load_activation(next_step, slot ^ 1);

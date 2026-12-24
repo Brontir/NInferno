@@ -372,8 +372,9 @@ inline constexpr int kRingCompanionRegisters = 4 * 3072;
 inline constexpr int kRingCompanionBytes = 2048;
 // Whether the tiles tell the companion how far they are (RingGrid::marks): from the first
 // architecture whose boards have one (core/weight_walk.cu weight_walk_rule). In an earlier build
-// the marks took registers of a unit, and 16-bit calls of 32 tokens up to 3 % longer (RTX 3090). On
-// a later board such a build's graphs run without a companion.
+// the marks took registers of a unit of 16 bits, and calls of 28 and 32 tokens 1.5 to 2.8 % longer
+// (RTX 3090); the 8-bit tiles keep the code of theirs, without which calls of 3 to 8 tokens took
+// 0.6 to 1 % longer there. On a later board such a build's graphs run without a companion.
 inline constexpr bool kRingMarks = kRingBuildArch >= 89;
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
