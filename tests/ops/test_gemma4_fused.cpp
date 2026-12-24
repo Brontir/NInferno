@@ -850,6 +850,9 @@ int main() {
     failures +=
         run_qkv({"31B sliding D256 32/16", 256, 32, 16, 3, 262000, 1.0e4, 128, false}, false);
     failures += run_qkv({"31B full D512 32/4 k=v", 512, 32, 4, 17, 70000, 1.0e6, 64, true}, true);
+    // 12B's: a verify that shares a token's rows among blocks, and a chunk of one block a token.
+    failures += run_qkv({"12B sliding D256 16/4", 256, 16, 4, 40, 90000, 1.0e4, 128, false}, false);
+    failures += run_qkv({"12B full D512 16/1 k=v", 512, 16, 1, 520, 0, 1.0e6, 64, true}, false);
     // DFlash drafters: the 16-token block of 26B (32/8) and 31B (64/8), and a context append.
     failures += run_dflash_qkv("dflash 26B block D128 32/8", 32, 8, 16, 1000);
     failures += run_dflash_qkv("dflash 31B block D128 64/8", 64, 8, 16, 250000);

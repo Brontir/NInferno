@@ -85,6 +85,19 @@ struct AsyncCopies {
     __device__ __forceinline__ void wait() { asm volatile("cp.async.wait_group 0;\n" ::); }
 };
 
+// The copies of a unit still to come, as far as the L2: a prefetch for each 32-byte sector their
+// chunks begin.
+struct SectorReads {
+    __device__ __forceinline__ void copy16(unsigned /*to*/, const void* from) const {
+        if ((reinterpret_cast<std::uintptr_t>(from) & 16U) == 0) {
+            asm volatile("prefetch.global.L2 [%0];\n" ::"l"(from));
+        }
+    }
+
+    // Eight units' words are one sector.
+    __device__ __forceinline__ void copy4(unsigned /*to*/, const void* /*from*/) const {}
+};
+
 template <class T>
 __device__ __forceinline__ T shared_load(unsigned offset) {
     return *reinterpret_cast<const T*>(ring_smem + offset);

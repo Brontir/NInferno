@@ -137,6 +137,8 @@ struct TileMemory {
     static constexpr int kActivationAt = C::kTable + 4 * kWeight;
     static constexpr int kSlots        = ring_slots(kTile); // of the activation
     static constexpr bool kDirect      = ring_direct(kTile);
+    static constexpr bool kPastL1      = ring_past_l1(kCodec, kTile);
+    static constexpr bool kShortReads  = ring_short_reads(kCodec, kTile);
     static constexpr int kSumsAt       = kActivationAt + kSlots * Superblocks * kActivation;
     static constexpr int kMostAt       = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
     // Within an activation stage, past its codes.
@@ -796,6 +798,17 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
                      M::kHalfRows);
         }
     };
+    // The weight of the unit after this one into the L2, from the first unit of a tile's here on
+    // every other (ring_reads_ahead).
+    const auto read_ahead = [&](int unit, int tile, int step) {
+        if constexpr (M::kShortReads) {
+            const int s = Superblocks * (step + 1) + block_at;
+            if (!grid.ahead || ((unit - max(first, unit - step)) & 1) != 0) return;
+            if (unit + 1 == end || s >= superblocks) return;
+            const SectorReads sectors;
+            C::stage(sectors, a, tile * Rows + row_at, s, 0U, l.tid, M::kHalfRows);
+        }
+    };
     OwnBlock<C, M, Direct ? kActivationBy : Columns / Planes * 8> own;
     // A 16-bit tile's largest scales start from none: each word by the thread that keeps it, the
     // one that quantizes the token's scale or, of scales a launch quantized, the token's own of
@@ -810,7 +823,9 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
 
     // Or what a thread copies of a stage, 16 bytes each: of the columns' 16 chunks, the stage's
     // scales and its group sums every kActivationBy-th. The columns past the last token's repeat
-    // it. Worked out here once: the addresses took a quarter of a unit's instructions.
+    // it; past L1, where each would ask the L2 for that one line again, they stay as they are:
+    // their sums are nobody's. Worked out here once: the addresses took a quarter of a unit's
+    // instructions.
     struct Copy {
         unsigned to              = 0;       // in the stage
         const std::uint8_t* from = nullptr; // of the first stage
@@ -827,6 +842,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         const int sum = scale - M::kScaleCopies, last = a.tokens * Planes - 1;
         if (at < kChunks) {
             const int t = at >> 4, chunk = at & 15;
+            if (M::kPastL1 && t > last) continue;
             copy[m] = {static_cast<unsigned>(M::chunk_at(t, chunk)),
                        x.codes + static_cast<std::size_t>(min(t, last)) * a.k + chunk * 16,
                        kRingStageK};
@@ -845,11 +861,23 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         if constexpr (Direct) {
             own.load(a, s, to, thread % kActivationBy);
         } else {
+            // Through L1 every token's chunks are copied, and the loop ends with the last sums: the
+            // 16-bit tile of 64 columns, one CTA of four warps an SM, is that sensitive to its
+            // order (a `continue` there is 3 % of a round of 30 tokens on an RTX 5070 Ti).
 #pragma unroll
             for (int m = 0; m < kCopies; ++m) {
-                if (m >= kWhole && copy[m].from == nullptr) break;
-                const int apart = m < kWhole ? kRingStageK : copy[m].step;
-                copies.copy16_cached(to + copy[m].to, copy[m].from + s * apart);
+                if constexpr (M::kPastL1) {
+                    if (copy[m].from == nullptr) continue;
+                } else if (m >= kWhole && copy[m].from == nullptr) {
+                    break;
+                }
+                const int apart  = m < kWhole ? kRingStageK : copy[m].step;
+                const auto* from = copy[m].from + s * apart;
+                if constexpr (M::kPastL1) {
+                    copies.copy16(to + copy[m].to, from);
+                } else {
+                    copies.copy16_cached(to + copy[m].to, from);
+                }
             }
         }
     };
@@ -890,6 +918,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     wait_for_producer();
     load_activation(step, 0);
     copies.commit();
+    read_ahead(first, tile, step);
     if constexpr (Direct) own.quantize(thread % kActivationBy, block_at);
 
     int closing = -1; // the tile to close
@@ -905,6 +934,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
             load_activation(next_step, slot ^ 1);
         }
         copies.commit();
+        if (unit + 1 < end) read_ahead(unit + 1, next_tile, next_step);
         // Not after the wait above, where the other dense kernels let the next one start: Gemma 4
         // 12B Q4_K_M on an RTX 5090, ms a round of 1 / 2 / 4 / 8 sequences: here 7.18 / 7.60 / 9.50
         // / 12.94, there 7.39 / 7.86 / 10.40 / 12.94.
