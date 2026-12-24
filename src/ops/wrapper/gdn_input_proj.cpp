@@ -1217,4 +1217,13 @@ void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z
                                   value, z, policy, workspace, stream);
 }
 
+void gdn_side_columns_conv(const Tensor& conv_record, const Tensor& conv_weight,
+                           const Tensor& conv_states, const Tensor& valid_columns,
+                           const GdnSideColumns& sides, const Tensor& initial_state_slots,
+                           Tensor& query, Tensor& key, Tensor& value, cudaStream_t stream) {
+    detail::gdn_projected_conv_sides_launch(conv_record, conv_weight, conv_states, valid_columns,
+                                            sides, initial_state_slots, query, key, value, false,
+                                            stream);
+}
+
 } // namespace ninferno::ops

@@ -351,6 +351,11 @@ ninferno_add_op_test(ninferno_speculative_side_drafts_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_side_drafts.cpp"
   LIBRARIES ninferno_ops)
 
+# An accepted side draft's keys and values to its place, against a host copy of the pools.
+ninferno_add_op_test(ninferno_causal_kv_move_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_causal_kv_move.cpp"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_attn_input_proj_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_attn_input_proj.cpp"
   LIBRARIES ninferno_ops)
@@ -387,6 +392,11 @@ ninferno_add_op_test(ninferno_gated_delta_net_replay_record_test
 
 ninferno_add_op_test(ninferno_gdn_replay_fold_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_replay_fold.cpp"
+  LIBRARIES ninferno_ops)
+
+# Columns beside a chain in the GDN layers of a verify: a side column's bytes are its text's.
+ninferno_add_op_test(ninferno_gdn_side_columns_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_side_columns.cpp"
   LIBRARIES ninferno_ops)
 
 include("${CMAKE_CURRENT_LIST_DIR}/linear/tests.cmake")

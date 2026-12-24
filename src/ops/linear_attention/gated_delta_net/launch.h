@@ -3,6 +3,7 @@
 #include "core/gdn_replay_records.h"
 #include "core/linear_attention_state.h"
 #include "core/tensor.h"
+#include "ninferno/ops/gated_delta_net.h"
 
 #include <cuda_runtime.h>
 
@@ -14,7 +15,7 @@ struct alignas(16) GdnReplayFoldKernelRow {
     std::int32_t source_state_slot;
     std::int32_t destination_state_slot;
     std::int32_t commit_columns;
-    std::int32_t reserved = 0;
+    std::int32_t last_column = 0; // GdnReplayFoldRow
 };
 
 struct alignas(16) GdnReplayFoldKernelRows {
@@ -43,7 +44,8 @@ void launch_recurrent_record(const Tensor& q, const Tensor& k, const Tensor& v, 
                              const Tensor& beta, float scale, const Tensor& ssm_states,
                              const Tensor& valid_columns, const Tensor& initial_state_slots,
                              Tensor& key_record, Tensor& value_record, Tensor& gate_record,
-                             Tensor& out, cudaStream_t stream);
+                             Tensor& out, cudaStream_t stream,
+                             const GdnSideColumns* sides = nullptr);
 
 void launch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateAllLayersView states,
                         const GdnReplayFoldKernelRows& rows, std::int32_t active_rows,

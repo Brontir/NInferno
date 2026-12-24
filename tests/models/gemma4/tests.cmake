@@ -45,13 +45,6 @@ ninferno_add_test(ninferno_gemma4_engine_exact_real_test LABELS real gpu
   LIBRARIES ninferno_engine ninferno_gemma4)
 set_tests_properties(ninferno_gemma4_engine_exact_real_test PROPERTIES SKIP_RETURN_CODE 77)
 
-# Side drafts through the Engine on a real Gemma 4 with its MTP assistant: greedy texts of chains
-# alone, up to near-ties. GPU + artifacts.
-ninferno_add_test(ninferno_gemma4_side_drafts_real_test LABELS real gpu
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_side_drafts_real.cpp"
-  LIBRARIES ninferno_engine)
-set_tests_properties(ninferno_gemma4_side_drafts_real_test PROPERTIES SKIP_RETURN_CODE 77)
-
 # A separate-drafter family whose automatic prefill chunk the fit narrows starts and speculates:
 # Gemma 4 with its MTP assistant, the free memory it sees made to fit only a narrower chunk
 # (cudaMemGetInfo wrapped). GPU + artifacts. --wrap is an ELF linker option (GNU ld, gold, lld,

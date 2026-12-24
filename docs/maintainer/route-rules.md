@@ -8,7 +8,8 @@ branch's gate and its rules, the Turing and Volta rules), `w4a8_ws_wins` and its
 vector verify edges, the speed profile's width bands (`kRmmaMidMinTokens`, `kTiledSpeedMinTokens`,
 `kStagedSpeedMinTokens`, `kW4a8WideMinTokens`, `kSpeedFill`), the literals inside
 `heuristic_rmma` (its speed ladder included), `rmma_k_split_fit`, `rmma_wide_rule`, `heuristic_w4a8`, `heuristic_w4a4`, `staged_speed_route`,
-`tiled_speed_pays`, `nvfp4_tiled_route`, the half-the-L2 rule for NVFP4 (`nvfp4_half_l2` in
+`tiled_speed_pays`, `nvfp4_tiled_route`, the two of a prompt's small BF16 matrices (`kFewRows`,
+`kStagedMinK`), the half-the-L2 rule for NVFP4 (`nvfp4_half_l2` in
 `route_authorities.cpp`, with its weight-bytes factor) and, in the same file, the R8 table's
 one-token gate, the narrow register-MMA fallback tiles and the source of the lane count,
 `spread_smem` with its table of measured boards, the verify widths (`kR8VerifyTokens`,
@@ -108,7 +109,7 @@ The guard is a text scan, and the list is not every literal comparison in `gener
   (`light_step`, `tall_tile`, `mmq_verify`, `w4a8_ws_tuned`, `r8_verify`, `vec_cap_ga10x_gb20x`,
   `r8_verify_emulated_off`, `r8_verify_two_rows_turing`, `vec_cap_turing`, `vec_cap_ga10x`,
   `vec_cap_ada`,
-  `mmq_verify_turing_low`, `ring_verify`) are not this record's:
+  `mmq_verify_turing_low`, `ring_verify`, `ring_verify_by_work`) are not this record's:
   they are `format_rules.h`'s rows (below), held by `ninferno_format_rules_test` and
   `ninferno_format_traits_test`;
 - the bare kernel counts of the cost model in `generic_cost.cpp` (the 384, 128 and 256 threads a
@@ -222,6 +223,7 @@ the register MMA on Turing), `r8_verify_two_rows_turing` (the formats whose Turi
 rows a warp from T = 3), `vec_cap_turing` (the vector kernel's caps on Turing), `vec_cap_ga10x`
 (its caps on GA10x alone), `vec_cap_ada` (its caps on Ada), `mmq_verify_turing_low` (the formats Turing keeps on mmq below
 `kMmqVerifyMinTokens`), `ring_verify` (the first width the ring tile takes a format whole, a width a row),
+`ring_verify_by_work` (the formats whose band asks the tile's work an SM from its first width, the others past eight tokens),
 and the two thresholds `kR8VerifyQ40MinValues` and `kMmqVerifyMinTokens`,
 which are defined there. The four `vec_cap_*` rules are one table: a rule a generation scope
 (`kVecCapScopes`, an `ArchRequires` each), a cap a row (`value`, the widest T the vector kernel

@@ -5,12 +5,14 @@ layer geometry, tokens of the call and tokens before it.
 
     python tools/fits/prefill/fit_gemma_prompt.py [--holdout]
 
-A CTA takes 64 packed rows of a KV head over the union of their keys, in tiles of 32. An SM of full work gives
-`start` SM-clocks at the board's reference clock and `key` a key to each of them, the grid dealt as the launch
-issues it, and the call takes 5 us besides. A CTA of heads of 256 fills half of an SM and takes `lone` times that where nothing runs beside it:
-no call is shorter than its longest one so (choice.cpp gemma_attention_tiled_seconds, which repeats this:
-ninferno_choice_test holds the constants to the same rows). A generation's cards are fitted together, least
-squares of the relative error. --holdout predicts each card by the fit of its generation's others.
+An SM of full work gives `start` SM-clocks at the board's reference clock and `key` a key to each of its CTAs,
+dealt as the launch deals them, and the call takes 5 us besides. A CTA of heads of 256 fills half of an SM and
+takes `lone` times that where nothing runs beside it: no call is shorter than its longest one so. A full layer's
+call follows src/ops/softmax_attention/gemma4/prompt_cut.h: a sweep takes `turn` more for every key block after
+its first, and a CTA of 16 rows `narrow` times that of 64.
+choice.cpp gemma_prompt_call_seconds repeats this, and ninferno_choice_test holds the constants to the same rows.
+A generation's cards are fitted together, least squares of the relative error. --holdout predicts each card by
+the fit of its generation's others.
 
 The rows: ninferno_gemma4_attention_bench --kv fp8 --mode prefill, the median of a call.
 """
@@ -21,8 +23,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ROWS, KEYS = 64, 32
+KEYS, BLOCK, WIDE, NARROW = 32, 2048, 64, 16
 LAUNCH_US = 5  # kGemmaPromptLaunchSeconds
+NAMES = {256: ("start", "key", "lone"), 512: ("start", "key", "turn", "narrow")}
+FROM = {256: [15000.0, 100.0, 1.5], 512: [15000.0, 130.0, 10000.0, 0.6]}
 
 
 def deal(ctas, sms):
@@ -33,27 +37,73 @@ def deal(ctas, sms):
     return max(free)
 
 
-def keys_of(geometry, tokens, prefix):
-    """The keys of each CTA, in launch order: the last rows of a KV head first."""
-    step, window = ROWS // geometry["group"], geometry["window"]
+def items_of(geometry, tokens, rows):
+    return math.ceil(tokens * geometry["group"] / rows) * geometry["kv_heads"]
+
+
+def schedule(geometry, tokens, keys, sms):
+    """prompt_cut.h gemma4_prompt_schedule: the rows of an item, how many are swept, whether the call is cut."""
+    blocks = math.ceil(keys / BLOCK)
+    if geometry["head_dim"] == 256:
+        return WIDE, 0, False
+    wide, narrow = items_of(geometry, tokens, WIDE), items_of(geometry, tokens, NARROW)
+    if math.ceil(narrow * blocks / sms) < 2 * math.ceil(wide * blocks / sms):
+        return NARROW, 0, blocks > 1
+    tail = wide % sms
+    parts = tail * blocks
+    side = (keys / BLOCK + 0.05 * blocks) * tail / sms + 0.4 * math.ceil(parts / min(parts, 3 * sms)) if parts else 0
+    return WIDE, wide if side >= keys / BLOCK else wide - tail, blocks > 1
+
+
+def keys_of(geometry, tokens, prefix, rows):
+    """The keys of each item, in launch order: the last rows of a KV head first."""
+    step, window = rows // geometry["group"], geometry["window"]
     out = []
-    for block in reversed(range(math.ceil(tokens / step))):
+    for block in reversed(range(items_of(geometry, tokens, rows) // geometry["kv_heads"])):
         last = prefix + min((block + 1) * step, tokens)
         first = max(0, prefix + block * step - window + 1) if window else 0
         out.append((math.ceil(last / KEYS) - first // KEYS) * KEYS)
     return out * geometry["kv_heads"]
 
 
+def launches(geometry, tokens, prefix, sms):
+    """Whether the items have 16 rows, and each launch's CTAs: the keys of one and its turns, None for a CTA that
+    finds no key in its block."""
+    rows, sweeps, cut = schedule(geometry, tokens, prefix + tokens, sms)
+    keys = keys_of(geometry, tokens, prefix, rows)
+    if not cut:
+        return rows == NARROW, [[(k, 0) for k in keys]]
+    swept = [(k, math.ceil(k / BLOCK) - 1) for k in keys[:sweeps]]
+    parts = [(min(k - b * BLOCK, BLOCK), 0) if k > b * BLOCK else None
+             for b in range(math.ceil((prefix + tokens) / BLOCK)) for k in keys[sweeps:]]
+    wave = 3 * sms
+    return rows == NARROW, [swept + parts[:wave]] + [parts[at:at + wave] for at in range(wave, len(parts), wave)]
+
+
+def clocks(row, sms, x):
+    if row["head"] == 256:
+        ctas = [x[0] + x[1] * k for k, _ in row["launches"][0]]
+        return max(deal(ctas, sms), x[2] * max(ctas))
+    share = x[3] if row["narrow"] else 1.0
+    return sum(deal([share * (x[0] + x[1] * c[0]) + x[2] * c[1] if c else 0.0 for c in launch], sms)
+               for launch in row["launches"])
+
+
+def seconds(row, cards, x):
+    card = cards[row["card"]]
+    return LAUNCH_US + clocks(row, card["sms"], x) / card["boost_mhz"]
+
+
 def fit(rows, cards, head):
-    """(start, key, lone), least squares of the relative error by a shrinking pattern search."""
+    """The figures of NAMES, least squares of the relative error by a shrinking pattern search."""
     def error(x):
         return sum((seconds(r, cards, x) / r["us"] - 1) ** 2 for r in rows)
 
-    x, step = [15000.0, 100.0, 1.5 if head == 256 else 1.0], 0.5
+    x, step = FROM[head], 0.5
     best = error(x)
     while step > 1e-3:
         moves = [[v * (1 + s) ** d if i == j else v for i, v in enumerate(x)]
-                 for j in range(3 if head == 256 else 2) for s, d in ((step, 1), (step, -1))]
+                 for j in range(len(x)) for s, d in ((step, 1), (step, -1))]
         found, at = min((error(m), m) for m in moves)
         if found < best:
             best, x = found, at
@@ -62,23 +112,21 @@ def fit(rows, cards, head):
     return x
 
 
-def seconds(row, cards, x):
-    card = cards[row["card"]]
-    ctas = [x[0] + x[1] * k for k in row["keys"]]
-    return LAUNCH_US + max(deal(ctas, card["sms"]), x[2] * max(ctas)) / card["boost_mhz"]
-
-
 def main():
     data = json.loads((ROOT / "tools/fits/data/prefill/gemma_prompt.json").read_text(encoding="utf-8"))
     cards = {g["id"]: g for g in json.loads(
         (ROOT / "src/core/data/gpu_facts.json").read_text(encoding="utf-8"))["gpus"]}
-    rows = [{"card": card, "layer": layer, "tokens": tokens, "prefix": prefix, "us": us,
-             "keys": keys_of(data["layers"][layer], tokens, prefix)}
-            for card, calls in data["us"].items() for (layer, tokens, prefix), us in zip(data["calls"], calls)]
+    rows = []
+    for card, calls in data["us"].items():
+        for (layer, tokens, prefix), us in zip(data["calls"], calls):
+            geometry = data["layers"][layer]
+            narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"])
+            rows.append({"card": card, "layer": layer, "tokens": tokens, "prefix": prefix, "us": us,
+                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas})
     left_out = []
     for generation, names in data["generations"].items():
         for head in (256, 512):
-            mine = [r for r in rows if r["card"] in names and data["layers"][r["layer"]]["head_dim"] == head]
+            mine = [r for r in rows if r["card"] in names and r["head"] == head]
             sets = [(n, [r for r in mine if r["card"] != n], [r for r in mine if r["card"] == n])
                     for n in names] if "--holdout" in sys.argv else [("all", mine, mine)]
             for name, train, test in sets:
@@ -87,8 +135,9 @@ def main():
                                  r["prefix"]) for r in test)
                 left_out += [e[0] for e in errors]
                 rms = math.sqrt(sum(e[0] ** 2 for e in errors) / len(errors))
-                print(f"{generation} heads of {head}, {name}: start {x[0]:.0f}, key {x[1]:.1f} clocks, lone {x[2]:.2f}; "
-                      f"rms {rms:.1f} %, {errors[0][0]:+.1f} % {errors[0][1:]} .. {errors[-1][0]:+.1f} % "
+                print(f"{generation} heads of {head}, {name}: "
+                      + ", ".join(f"{n} {v:.4g}" if v < 1000 else f"{n} {v:.0f}" for n, v in zip(NAMES[head], x))
+                      + f"; rms {rms:.1f} %, {errors[0][0]:+.1f} % {errors[0][1:]} .. {errors[-1][0]:+.1f} % "
                       f"{errors[-1][1:]}")
     if "--holdout" in sys.argv:
         rms = math.sqrt(sum(e * e for e in left_out) / len(left_out))

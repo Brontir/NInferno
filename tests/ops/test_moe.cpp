@@ -758,6 +758,9 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l  = make_layer(c, seed);
     constexpr std::int32_t both = kDecodeWidth, widest = moe::kR8Tokens;
+    // A shared expert's projections take the generic path's route at each width (a Q8 one's the
+    // ring tile from five tokens), so the calls of such a layer are held to the oracle.
+    const bool shared = c.shared_inter > 0;
     const auto x =
         random_bf16(static_cast<std::size_t>(widest + 1) * c.hidden, seed + 21, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
@@ -813,7 +816,7 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
                         ++failures;
                     }
                 }
-                if (gu >= 0 && dn >= 0) {
+                if (gu >= 0 && dn >= 0 && !shared) {
                     same_bytes(run, reference, both, offset, label);
                     if (t != widths.front()) continue; // the oracle once per schedule
                 }
@@ -833,8 +836,7 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
             const Run run = run_op(c, l, x, widest - t, t, residual, &p);
             const std::string label =
                 c.label + " A8 T=" + std::to_string(t) + " (" + moe::plan_name(p) + ")";
-            // A shared expert's projections take the generic path's route at each width.
-            if (c.shared_inter > 0) {
+            if (shared) {
                 failures +=
                     compare_run(c, l, x, residual, widest - t, t, run, a8_stages(c, p), label);
             } else {
@@ -873,8 +875,10 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
             }
             for (std::int32_t offset = 0; offset + t <= both; offset += std::max(1, both - t)) {
                 const Run run = run_op(c, l, x, offset, t, residual);
-                same_bytes(run, wide_run, both, offset, label + " +" + std::to_string(offset));
-                if (t == 1 && offset == 0) {
+                if (!shared) {
+                    same_bytes(run, wide_run, both, offset, label + " +" + std::to_string(offset));
+                }
+                if (shared || (t == 1 && offset == 0)) {
                     failures +=
                         compare_run(c, l, x, residual, offset, t, run, a8_stages(c, p), label);
                 }

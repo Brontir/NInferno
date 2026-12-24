@@ -53,6 +53,10 @@
 
 namespace ninferno::ops::detail::generic::ring {
 
+// It begins at a multiple of 1024, for entry_address: a tile has no shared memory of its own
+// (tables_aligned). Not by its declaration: the linker gives a kernel that has some the largest
+// alignment of any such array of the program, and Gemma 4's attention took 1024 bytes a CTA for
+// 128.
 extern __shared__ __align__(128) std::uint8_t ring_smem[];
 
 __device__ __forceinline__ unsigned shared_address(unsigned offset) {
@@ -101,6 +105,30 @@ struct SectorReads {
 template <class T>
 __device__ __forceinline__ T shared_load(unsigned offset) {
     return *reinterpret_cast<const T*>(ring_smem + offset);
+}
+
+// The address of a table's entry whose index are the bits `mask` of `word` turned down by `turn`:
+// two instructions, where a shift, a mask and the add of the table's place are three. `table` is
+// the shared address of the table, a multiple of its size, 1024 at most: ring_smem begins at 0, and
+// from sm_100 on behind the 1024 bytes the driver keeps.
+__device__ __forceinline__ unsigned entry_address(unsigned word, unsigned turn, unsigned mask,
+                                                  unsigned table) {
+    return (__funnelshift_r(word, word, turn) & mask) | table;
+}
+
+// The entry `At` bytes past such an address. A table does not change once it is filled, so the
+// load is free to move (no volatile, no clobber).
+template <int At>
+__device__ __forceinline__ unsigned table_word(unsigned address) {
+    unsigned entry;
+    asm("ld.shared.u32 %0, [%1+%2];\n" : "=r"(entry) : "r"(address), "n"(At));
+    return entry;
+}
+
+__device__ __forceinline__ unsigned table_half(unsigned address) {
+    unsigned entry;
+    asm("ld.shared.u16 %0, [%1];\n" : "=r"(entry) : "r"(address));
+    return entry;
 }
 
 __device__ __forceinline__ uint4 ldmatrix4(unsigned offset) {
@@ -928,16 +956,41 @@ struct Q2K : NoTable {
     }
 };
 
+// A magnitude of the IQ2 grids is 8, 25 or 43. So with its sign a value has six, and a byte permute
+// makes four values at once: a nibble of the selector is the magnitude over 16, bit 2 the sign.
+__device__ __forceinline__ unsigned iq2_codes(unsigned selectors) {
+    return __byte_perm(0x002b1908U, 0x00d5e7f8U, selectors);
+}
+
+// The selectors of a group of eight values, value v's in bits 4v .. 4v + 3: the magnitudes, of
+// entry `index` of a grid, and the signs, of an index into ggml's ksigns, whose eighth sign is the
+// parity of the index's seven bits.
+template <class Grid>
+__device__ __forceinline__ unsigned iq2_magnitudes(const Grid& grid, int index) {
+    unsigned selectors = 0;
+    for (int v = 0; v < 8; ++v) {
+        selectors |= (byte_of(grid[2 * index + v / 4], v % 4) >> 4) << (4 * v);
+    }
+    return selectors;
+}
+
+__device__ __forceinline__ unsigned iq2_signs(unsigned index) {
+    const unsigned signs = index | ((__popc(index) & 1U) << 7);
+    unsigned selectors   = 0;
+    for (int v = 0; v < 8; ++v) selectors |= ((signs >> v) & 1U) << (4 * v + 2);
+    return selectors;
+}
+
 // IQ2_XXS: a 32-value block is four indices into ggml's iq2xxs_grid, eight magnitudes each, then a
 // word of four 7-bit indices into ksigns under the block's 4-bit ls (codes, eight bytes a block),
 // and an FP16 d (scales, two bytes a block). A value is d (2 ls + 1) / 8 times its magnitude with
-// its sign. The tables: the grid, two words an index, then ksigns.
+// its sign. The tables: a word of selectors an index of the grid, then one an index of ksigns.
 struct Iq2Xxs {
     using Scale                 = int;
     static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
     static constexpr int kMins    = 0;
     static constexpr int kRow     = 64 + 4;
-    static constexpr int kSignsAt = 8 * 256, kTable = kSignsAt + 128;
+    static constexpr int kSignsAt = 4 * 256, kTable = kSignsAt + 4 * 128;
 
     // Rows q (0) and q + 8 (1): the row's chunk 0, and d / 8.
     struct St {
@@ -946,12 +999,11 @@ struct Iq2Xxs {
     };
 
     __device__ __forceinline__ static void tables(int tid, int threads) {
-        for (int i = tid; i < 512; i += threads) {
-            *reinterpret_cast<std::uint32_t*>(ring_smem + 4 * i) = ggml_iq::kIq2xxsGrid[i];
+        auto* entries = reinterpret_cast<std::uint32_t*>(ring_smem);
+        for (int i = tid; i < 256; i += threads) {
+            entries[i] = iq2_magnitudes(ggml_iq::kIq2xxsGrid, i);
         }
-        for (int i = tid; i < 128; i += threads) {
-            ring_smem[kSignsAt + i] = static_cast<std::uint8_t>(i | ((__popc(i) & 1) << 7));
-        }
+        for (int i = tid; i < 128; i += threads) entries[kSignsAt / 4 + i] = iq2_signs(i);
     }
 
     template <class Copies, class Args>
@@ -983,18 +1035,20 @@ struct Iq2Xxs {
     __device__ __forceinline__ static void pair(unsigned /*at*/, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
                                                 Scale (&scales)[2][2][2]) {
+        const unsigned table = shared_address(0);
 #pragma unroll
-        for (int g = 0; g < 2; ++g) {
+        for (int i = 0; i < 2; ++i) {
+            const uint4 chunk = shared_load<uint4>(x.at[i] ^ (j << 4));
 #pragma unroll
-            for (int i = 0; i < 2; ++i) {
-                const unsigned block = (x.at[i] ^ (j << 4)) + 8 * g;
-                const unsigned word  = shared_load<unsigned>(block + 4);
-                const unsigned signs =
-                    shared_load<std::uint8_t>(kSignsAt + ((word >> (7 * l.c)) & 127U));
-                const uint2 grid = shared_load<uint2>(shared_load<std::uint8_t>(block + l.c) << 3);
-                codes[g][i]      = with_signs(grid.x, signs);
-                codes[g][2 + i]  = with_signs(grid.y, signs >> 4);
-                scales[g][0][i]  = static_cast<int>((word >> 27) | 1U);
+            for (int g = 0; g < 2; ++g) {
+                const unsigned indices = g != 0 ? chunk.z : chunk.x;
+                const unsigned word    = g != 0 ? chunk.w : chunk.y;
+                const unsigned selectors =
+                    table_word<0>(entry_address(indices, 8 * l.c - 2, 0x3fcU, table)) |
+                    table_word<kSignsAt>(entry_address(word, 7 * l.c - 2, 0x1fcU, table));
+                codes[g][i]     = iq2_codes(selectors);
+                codes[g][2 + i] = iq2_codes(selectors >> 16);
+                scales[g][0][i] = static_cast<int>((word >> 27) | 1U);
             }
         }
     }
@@ -1032,11 +1086,13 @@ struct Iq2Scales {
 };
 
 // IQ2_XS: a superblock's 32 16-bit entries, an 8-value group each: a 9-bit index into ggml's
-// iq2xs_grid under a 7-bit index into ksigns (codes). The tables: the grid, two words an index,
-// then ksigns.
+// iq2xs_grid under a 7-bit index into ksigns (codes). The tables: a word of selectors an index of
+// the grid, 2048 bytes at a multiple of 2048, and one an index of ksigns, before or behind them.
+// The two lanes of a group read the two halves of one word: with a table a half they met in a bank,
+// and the tile of eight columns took 5 to 7 % longer (RTX 3090, 4070 Ti SUPER).
 struct Iq2Xs : Iq2Scales {
     static constexpr int kRow     = 64 + 16;
-    static constexpr int kSignsAt = 8 * 512, kTable = kSignsAt + 128;
+    static constexpr int kGridBytes = 4 * 512, kTable = kGridBytes + 1024;
 
     // Rows q (0) and q + 8 (1): the row's chunk 0, its eight scale bytes, d / 8.
     struct St {
@@ -1044,13 +1100,20 @@ struct Iq2Xs : Iq2Scales {
         float d[2];
     };
 
+    // Of a table area that begins at an even or an odd multiple of 1024.
+    __device__ __forceinline__ static unsigned grid_at() {
+        return shared_address(0) & (kGridBytes / 2);
+    }
+
+    __device__ __forceinline__ static unsigned signs_at() {
+        return grid_at() == 0 ? kGridBytes : 0;
+    }
+
     __device__ __forceinline__ static void tables(int tid, int threads) {
-        for (int i = tid; i < 1024; i += threads) {
-            *reinterpret_cast<std::uint32_t*>(ring_smem + 4 * i) = ggml_iq::kIq2xsGrid[i];
-        }
-        for (int i = tid; i < 128; i += threads) {
-            ring_smem[kSignsAt + i] = static_cast<std::uint8_t>(i | ((__popc(i) & 1) << 7));
-        }
+        auto* grid  = reinterpret_cast<std::uint32_t*>(ring_smem + grid_at());
+        auto* signs = reinterpret_cast<std::uint32_t*>(ring_smem + signs_at());
+        for (int i = tid; i < 512; i += threads) grid[i] = iq2_magnitudes(ggml_iq::kIq2xsGrid, i);
+        for (int i = tid; i < 128; i += threads) signs[i] = iq2_signs(i);
     }
 
     template <class Copies, class Args>
@@ -1081,20 +1144,20 @@ struct Iq2Xs : Iq2Scales {
     __device__ __forceinline__ static void pair(unsigned /*at*/, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
                                                 Scale (&scales)[2][2][2]) {
-        const int half = l.c & 1, group = 16 * (l.c >> 1);
+        const int half = 2 * (l.c & 1), group = 16 * (l.c >> 1);
+        const unsigned grid  = shared_address(grid_at() + half);
+        const unsigned signs = shared_address(signs_at() + half);
+        const auto four      = [&](unsigned entries) {
+            return iq2_codes(table_half(entry_address(entries, group - 2, 0x7fcU, grid)) |
+                                  table_half(entry_address(entries, group + 7, 0x1fcU, signs)));
+        };
 #pragma unroll
-        for (int g = 0; g < 2; ++g) {
+        for (int i = 0; i < 2; ++i) {
+            const uint4 chunk = shared_load<uint4>(x.at[i] ^ (j << 4));
 #pragma unroll
-            for (int i = 0; i < 2; ++i) {
-                const uint2 entries = shared_load<uint2>((x.at[i] ^ (j << 4)) + 8 * g);
-                const unsigned e0   = (entries.x >> group) & 0xffffU;
-                const unsigned e1   = (entries.y >> group) & 0xffffU;
-                codes[g][i] =
-                    with_signs(shared_load<unsigned>(((e0 & 511U) << 3) + 4 * half),
-                               shared_load<std::uint8_t>(kSignsAt + (e0 >> 9)) >> (4 * half));
-                codes[g][2 + i] =
-                    with_signs(shared_load<unsigned>(((e1 & 511U) << 3) + 4 * half),
-                               shared_load<std::uint8_t>(kSignsAt + (e1 >> 9)) >> (4 * half));
+            for (int g = 0; g < 2; ++g) {
+                codes[g][i]     = four(g != 0 ? chunk.z : chunk.x);
+                codes[g][2 + i] = four(g != 0 ? chunk.w : chunk.y);
                 scales_of(x.scale[i][0], x.scale[i][1], j, g, i, scales);
             }
         }

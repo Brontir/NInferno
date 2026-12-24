@@ -5,6 +5,7 @@
 #include "core/weight.h"
 #include "core/arena.h"
 #include "core/tensor.h"
+#include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/linear.h"
 
 #include <cuda_runtime.h>
@@ -240,5 +241,18 @@ void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z
                                 Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
                                 Tensor& z, LinearPolicy policy, WorkspaceArena& workspace,
                                 cudaStream_t stream);
+
+/**
+ * Op: gdn_side_columns_conv
+ *
+ * After a gdn_input_proj_conv_record of the same block: writes query, key and value of the rows'
+ * side columns (gated_delta_net.h GdnSideColumns) anew, from the inputs of their paths, the
+ * column's own and the last three up to its parent, as conv_record and the initial history hold
+ * them. No other column is written. valid_columns is required and counts the side columns.
+ */
+void gdn_side_columns_conv(const Tensor& conv_record, const Tensor& conv_weight,
+                           const Tensor& conv_states, const Tensor& valid_columns,
+                           const GdnSideColumns& sides, const Tensor& initial_state_slots,
+                           Tensor& query, Tensor& key, Tensor& value, cudaStream_t stream);
 
 } // namespace ninferno::ops

@@ -208,6 +208,26 @@ void speculative_select_accepted_hidden(const Tensor& hidden, const Tensor& sele
                                         cudaStream_t stream);
 
 /**
+ * Op: speculative_place_side_drafts
+ *
+ * Math / indexing:
+ *   For each row b with last_columns[b] != accepted_drafts[b], an accepted side draft's
+ *   (SpeculativeSideDrafts):
+ *     verify_ids[accepted_drafts[b],b] = verify_ids[last_columns[b],b],
+ *     hidden[:,accepted_drafts[b],b]   = hidden[:,last_columns[b],b],
+ *   the place its token has in the row's text. Columns 0 to accepted_drafts[b] then hold what the
+ *   round accepted, in the text's order, as they do in a round without side drafts.
+ *
+ * Shape / numeric / effects:
+ *   verify_ids is contiguous I32 [T,B], hidden contiguous BF16 [D,T,B], accepted_drafts and
+ *   last_columns contiguous I32 [B] with every value in [0,T). A bit-exact copy; every other
+ *   column is unchanged. No workspace or other state.
+ */
+void speculative_place_side_drafts(Tensor& verify_ids, Tensor& hidden,
+                                   const Tensor& accepted_drafts, const Tensor& last_columns,
+                                   cudaStream_t stream);
+
+/**
  * Op: proposal_remap_token_ids
  *
  * Math / indexing:

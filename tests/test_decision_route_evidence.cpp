@@ -60,11 +60,12 @@ std::vector<generic::SeenProblem> problems() {
         problem(QType::GGML_Q6_K, LinearPolicy::AllowA8, Epilogue::AddResidual, 4096, 12288, 4096),
         problem(QType::BF16, LinearPolicy::A16Only, Epilogue::SwiGlu, 6144, 2048, 12288),
         problem(QType::Q8_G32_FP16, LinearPolicy::A16Only, Epilogue::Store, 1024, 4096, 6144),
-        // A codebook format on the ggml matrix kernel's verify band that the ring tile does not
-        // take whole (format_rules.h ring_verify): where the round's lanes change the route
-        // (T 9..16: mmq for several sequences, the register MMA for one), so the line has a "one
-        // lane" clause.
-        problem(QType::GGML_IQ2_XXS, LinearPolicy::AllowA8, Epilogue::Store, 4096, 4096, 4096)};
+        // A codebook format, whose verify band the ring tile takes by the work a call has
+        // (ring_verify_takes): a matrix of enough, and one of too little. That one stays on the
+        // ggml matrix kernel's band, where the round's lanes change the route (T 9..16: mmq for
+        // several sequences, the register MMA for one), so its line has a "one lane" clause.
+        problem(QType::GGML_IQ2_XXS, LinearPolicy::AllowA8, Epilogue::Store, 4096, 4096, 4096),
+        problem(QType::GGML_IQ2_XXS, LinearPolicy::AllowA8, Epilogue::Store, 1024, 1024, 1024)};
 }
 
 // What a round of `lanes` sequences (0: by width alone) selects at each width 1..16, as the

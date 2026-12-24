@@ -111,7 +111,7 @@ Three kernels read them. A decode or verify call (up to 16 tokens) and a prompt'
 own; with one-byte rows on `sm_89` and up a prompt under `fast` takes a third, which works on the
 stored codes (`gemma4/prompt.cuh`, DECISIONS 139). It rounds the attention weights to E4M3, so the
 exact profile keeps the second. Each of the two prompt kernels gives a token the same bits wherever
-the prompt is cut into calls of more than 16 tokens.
+the prompt is cut, for a call of one token as for one of thousands (DECISIONS 155).
 
 Under `k_eq_v` the full layers still store both planes: V is the unweighted, unrotated norm of the
 same projection. The MTP drafter owns no keys or values; it attends over the target's last sliding

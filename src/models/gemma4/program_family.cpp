@@ -637,14 +637,13 @@ private:
                                                    fb.target_positions, s);
             // A row with fewer drafts than k repeats its last position in the padding columns;
             // only its verify_extent + 1 real columns write keys and values (the ingress's valid
-            // columns), so the padding never races the last real column for its slot. The text has
-            // no RoPE offset, so the ingress's RoPE positions are the columns' places in it.
+            // columns), so the padding never races the last real column for its slot.
             const auto layers =
                 bindings(state.text_cache, core.state_images,
                          state.text_cache.batch_layer_view(0).block_tables, fb.text_kv_table_rows,
                          fb.state_destination_slots, fb.target_valid_columns);
             const std::int32_t columns = width * b;
-            const Tensor places        = fb.target_rope_positions.view({columns});
+            const Tensor places        = fb.target_places.view({columns});
             {
                 auto scope          = core.work.scope();
                 const Tensor normed = pass_.forward(
@@ -657,7 +656,7 @@ private:
                                            fb.target_hidden.bytes(), cudaMemcpyDeviceToDevice, s));
             }
             const ops::SpeculativeSideDrafts sides{.valid_columns = fb.target_valid_columns,
-                                                   .places        = fb.target_rope_positions,
+                                                   .places        = fb.target_places,
                                                    .last_columns  = fb.last_columns,
                                                    .moved_from    = fb.moved_from,
                                                    .moved_to      = fb.moved_to};
@@ -694,7 +693,7 @@ private:
                     i == 0 ? fb.anchors : fb.next_drafts.slice(1, i - 1, 1).view({b});
                 Tensor next = fb.next_drafts.slice(1, i, 1).view({b});
                 static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
-                DraftChoices choices;
+                ops::DraftChoices choices;
                 if (state.side_drafts) {
                     choices = {fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, b}),
                                fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, b}),
