@@ -3,6 +3,8 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_query.h"
 #include "runtime/engine/plan_dry_run.h"
 
