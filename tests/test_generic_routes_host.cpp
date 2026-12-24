@@ -13,9 +13,11 @@
 #include "ops/generic/route_analyzer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -94,13 +96,16 @@ void ring_ctas_by_memory() {
 // more than the tile's own, those CTAs leave the companion its bytes (kRingCompanionBytes), one CTA
 // more finds no room, and it would with a KiB less each.
 void ring_ctas_leave_the_companion_room() {
-    int padded = 0, alone = 0, rich = 0;
+    int padded = 0, alone = 0, capped = 0;
+    std::map<int, std::array<int, 2>> boards; // of an architecture: those of at most, and of more
     for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
         const auto card = ninferno::ops::route_analyzer::card_of(row);
         if (!card) continue;
         const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
                                    card->bpc, card->banks, card->cc};
-        rich += card->cc >= gen::kRingMarksArch && card->bpc > gen::kRingRichBytes;
+        const bool rich = card->bpc > gen::kRingRichBytes;
+        ++boards[card->cc][rich];
+        capped += rich && !gen::ring_rich_boards(card->cc);
         for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
             const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
             const gen::RingWork work{c.group, c.decode};
@@ -146,7 +151,13 @@ void ring_ctas_leave_the_companion_room() {
     check(padded > 1000 && alone > 100 && alone < padded,
           "ring CTAs padded " + std::to_string(padded) + " times, one an SM " +
               std::to_string(alone) + " times");
-    check(rich >= 8, std::to_string(rich) + " boards from Ada on bring an SM more than six bytes");
+    check(capped >= 8, std::to_string(capped) + " boards bring more than the rest of their kind");
+    for (const auto& [arch, of] : boards) {
+        if (arch < 80) continue; // no ring tile
+        check(gen::ring_rich_boards(arch) == (of[1] > of[0]),
+              "sm_" + std::to_string(arch) + ": " + std::to_string(of[1]) + " boards bring an SM " +
+                  "more than six bytes a clock, " + std::to_string(of[0]) + " do not");
+    }
 }
 
 // The wide tile's launches (generic_wide_shape.h wide_grid): the CTAs of every one sum each part of

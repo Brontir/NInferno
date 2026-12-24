@@ -484,23 +484,33 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 // more: a CTA compiled to one register over it finds no place beside the others.
 inline constexpr int kRingSmRegisters = 65536;
 
+// Whether most boards of an architecture bring an SM more than kRingRichBytes a clock, as Ampere's
+// and the ones of HBM do (test_generic_routes_host.cpp counts them in gpu_facts.json).
+[[nodiscard]] constexpr bool ring_rich_boards(int arch) noexcept {
+    return arch != 89 && arch < 120;
+}
+
 // Those beside `beside` registers of the SM that are another kernel's.
 [[nodiscard]] constexpr int ring_registers_beside(const RingCodec& codec, const RingWork& work,
                                                   const RingTile& tile, int beside,
                                                   int arch = kRingBuildArch) noexcept {
     // One kernel serves all boards of its architecture, with the registers of the CTAs that most of
-    // them run: Ampere's bring an SM more than six bytes a clock, later ones fewer. A later board
-    // that brings more (RTX 5050, the laptops' RTX 4060 and 50 series, H100) runs as many CTAs as
-    // the kernel leaves room for (ring_resident_ctas).
-    //   An int8 tile leaves it for twelve warps, a heavy one too. On the boards of two CTAs its
-    // loop is as fast in the 136 registers a thread of three as in 208 (44 calls of eleven formats
-    // at 5 and 8 tokens, RTX 4070 Ti and 4090: level; 24 on an RTX 4070 Ti SUPER: level), and a
-    // board that brings more has work for the third: with that RTX 4070 Ti SUPER slowed to the
-    // bytes a clock of a laptop's RTX 4060 the 24 calls take 2.5 % less than on tiles without these
-    // registers, the worst 1.1 more; by two CTAs 3.3 % less, but IQ3_S's SwiGLU 4.5 more.
-    const double bytes = arch < 89 ? 2 * kRingRichBytes : kRingRichBytes;
-    const int warps =
-        tile.planes == 1 && arch >= 89 ? 12 : ring_fed_warps(codec, work, tile, bytes);
+    // them run (ring_rich_boards). A board that brings an SM more than the rest (RTX 5050, the
+    // laptops' RTX 4060 and 50 series) runs as many CTAs as the kernel leaves room for
+    // (ring_resident_ctas).
+    //   An int8 tile leaves it for twelve warps, a heavy one too: its loop is as fast in the 136
+    // registers a thread of three CTAs as in the 208 of two, and such a board has work for the
+    // third. The calls of 5 and 8 tokens of eleven heavy formats, a matrix that adds and SwiGLU,
+    // against tiles without these registers, in the mean and at worst, and with room for two:
+    //   RTX 5070 Ti                              -1.5 %  +0.6     -1.6 %  +1.9
+    //     slowed to 10.1 bytes a clock           -1.2    +1.7     -0.7    +3.3
+    //     to 6.5                                 -1.6    +1.1     -2.0    +2.5
+    //   RTX 4070 Ti SUPER, six formats, to 7.3   -2.5    +1.1     -3.2    +4.5
+    // What room for two loses there is SwiGLU's, the longest calls. RTX 4060 Ti, 4070 Ti, 4070 Ti
+    // SUPER and 4090 as they are: level.
+    const bool rich    = ring_rich_boards(arch);
+    const double bytes = rich ? 2 * kRingRichBytes : kRingRichBytes;
+    const int warps    = tile.planes == 1 && !rich ? 12 : ring_fed_warps(codec, work, tile, bytes);
     const int held     = ring_held_ctas(codec, tile, ring_sm_bytes(arch), arch);
     const int fed      = warps * 32 / tile.threads();
     const int ctas     = fed < 1 ? 1 : fed < held ? fed : held;
