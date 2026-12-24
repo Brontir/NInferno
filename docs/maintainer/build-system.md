@@ -173,10 +173,11 @@ which measured faster there. No library links a device symbol of another, so eit
 over a KV cache, the recurrent state, the KV append and the small kernels of `launcher/`, faster so
 on the generic trees too ([decision 140](decisions.md)), and the warp-specialized Linear,
 LinearSwiGLU and causal-attention NVFP4 sources that depend on `setmaxnreg` register transfer, which
-RDC discards. The owning family manifests register them there. A kernel with a snapshot of its
-compiled facts (`src/ops/generic/data/kernel_facts`: the projections, the mixtures, Gemma 4's
-attention) stays in `ninferno_ops`: to move one, regenerate the snapshots and read its route grids
-and fits again.
+RDC discards. The owning family manifests register them there; on an `sm_70` tree the attention over
+FP8, K8V4 and NVFP4 keys, which Volta decodes in software, stays in `ninferno_ops`. A kernel with a
+snapshot of its compiled facts (`src/ops/generic/data/kernel_facts`: the projections, the mixtures,
+Gemma 4's attention) stays in `ninferno_ops`: to move one, regenerate the snapshots and read its
+route grids and fits again.
 
 Every CUDA library (the archives above, `ninferno_ggml_mmq` and the model families) compiles with
 `-lineinfo` where `NINFERNO_CUDA_LINEINFO` is on.

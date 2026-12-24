@@ -5005,7 +5005,7 @@ Eight boards, RTX 3060 to RTX 5090. Two an SM lose 7.8 % at 30 to 64 tokens, fou
 
 **What would reverse it.** A round 0.5 % slower or more than before on a measured board, twice, with the tile or the preparation as its cause.
 
-## 140. The attention, the recurrent state and the small kernels compile whole-program on every tree (24.12, compiled code of three architectures, the ops' times on six boards)
+## 140. The attention, the recurrent state and the small kernels compile whole-program on every tree (24.12, compiled code of three architectures, the ops' times on seven boards)
 
 **Question.** The builds below 120a compile the kernels as relocatable device code (RDC), the 120a build each file whole. Which kernels
 need RDC, and what does it cost them?
@@ -5035,7 +5035,9 @@ register file, so its tiles kept values in local memory inside their loops. Whol
 **What stays.** Whole, the projections' and the mixtures' 14 000 kernels keep their loops within 1 % by the median and their times: the
 best decode route of a cell on an RTX 4070 Ti -0.3 to +2.4 %, by the median 0.0, the ring tile within 0.4 %. A prompt's was slower on
 Ada and Ampere when the 120a build was chosen (`ninferno_cuda_archive`). Their compiled facts, route grids and fits are read from
-relocatable code, and would all be read again. Gemma 4's attention: -1.6 to +0.8 %.
+relocatable code, and would all be read again. Gemma 4's attention: -1.6 to +0.8 %. Volta decodes FP8, K8V4 and NVFP4 keys in
+software: whole, its prompts over them took 46, 51 and 22 % longer, and calls of 1 to 64 tokens over NVFP4 keys 21 %. On sm_70 these
+three codecs' kernels stay relocatable.
 
 **Exam.** The time of a call whole against relocatable, per cent: the median over the cells, and the least and the most. Prompts of 512
 to 2048 tokens after 0 to 32K, verify calls of 1 to 64 over 1K to 32K, 16 heads over 4 and over 2:
@@ -5048,6 +5050,7 @@ to 2048 tokens after 0 to 32K, verify calls of 1 to 64 over 1K to 32K, 16 heads 
 | RTX 3090 | -14.0 (-18 .. -10) | +1.1 (-4 .. +2) | -4.7 (-21 .. 0) | -5.0 (-16 .. +1) | -5.1 (-10 .. +5) | -0.8 (-7 .. +2) | -0.1 (-8 .. +6) | -6.9 (-9 .. -4) | -11.5 (-15 .. -8) |
 | RTX 3060 | -11.3 (-14 .. -10) | +1.8 (-4 .. +2) | -6.0 (-19 .. -1) | -5.7 (-18 .. 0) | -6.1 (-12 .. 0) | -1.8 (-8 .. +1) | -0.8 (-9 .. +2) | not read | -3.0 (-4 .. -2) |
 | RTX 2080 Ti | -8.1 (-11 .. -6) | +0.5 (-7 .. +1) | -2.4 (-14 .. 0) | -4.1 (-17 .. 0) | -4.4 (-20 .. 0) | -0.3 (-3 .. +2) | -0.4 (-4 .. +1) | not read | -8.2 (-9 .. -8) |
+| Quadro GV100 | 0.0 (-1 .. +1) | as before | 0.0 (-4 .. +2) | as before | as before | as before | -1.0 (-10 .. +10) | not read | -12.9 |
 
 BF16, FP8 and K8V4 prompts within 1 % by the median. Whole models over INT8 keys, a prompt of 24 576 tokens in tok/s: Qwen3.8-27B
 UD-Q4_K_S 3611 -> 3662 on an RTX 4090 (+1.4 %) and 1670 -> 1692 on an RTX 3090 (+1.3 %), Qwen3.5-9B Q4_K_M 5617 -> 5691 on an RTX 4070 Ti

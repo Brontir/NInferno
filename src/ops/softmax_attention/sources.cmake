@@ -17,19 +17,27 @@ ninferno_target_sources(ninferno_ops PRIVATE
 ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/common/causal_column_chunks.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/bf16/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/tiled_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/volta_splitd.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/tiled_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/packed/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch_fold.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch_window.cu"
   "${CMAKE_CURRENT_LIST_DIR}/sliding_window/launch.cu"
+)
+# Volta decodes these codecs in software: whole-program, a prompt over them takes 22 to 51 % longer
+# there (DECISIONS 140).
+set(codec_kernels ninferno_ops_non_rdc)
+if(NINFERNO_BUILD_ARCH STREQUAL "70")
+  set(codec_kernels ninferno_ops)
+endif()
+ninferno_target_sources(${codec_kernels} PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/tiled_launch.cu"
 )
 
 if(NINFERNO_BUILD_ARCH GREATER_EQUAL 89)
