@@ -42,10 +42,9 @@ namespace ninferno::ops {
  * row codec, row_codec.h: FP8_E4M3FN, or I8 on sm_75 to sm_88 builds), each row (one position
  * of one head) with its own scale in k_scale / v_scale, contiguous FP32 planes shaped like k and v
  * without the D axis ([capacity, Hkv(, images)] or [64, pages, Hkv]). The row represents
- * scale * code: the writers take scale = absmax(row) / 448 (E4M3) or / 127 (I8), that of an absmax
- * of 1 for a zero row, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
- * (src/ops/softmax_attention/gemma4/fp8_row.cuh). BF16 planes
- * leave the scale tensors empty.
+ * scale * code: the writers take scale = absmax(row) / 448 (E4M3) or / 127 (I8), for a row of zeros
+ * that of an absmax of 1, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
+ * (src/ops/softmax_attention/gemma4/fp8_row.cuh). BF16 planes leave the scale tensors empty.
  *
  * stored is empty, or contiguous device I32 [B]: batch row b writes the keys and values of its
  * first stored[b] tokens only, and its later tokens write nothing. A verify call pads a row with
