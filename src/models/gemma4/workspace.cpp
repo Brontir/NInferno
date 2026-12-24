@@ -53,7 +53,7 @@ std::size_t target_activation_bytes(const Config& c, std::int32_t columns, std::
 std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
                             const WorkspaceLinear& head, std::int32_t max_context,
                             std::int32_t columns, std::int32_t head_columns,
-                            std::size_t routed_experts) {
+                            std::size_t routed_experts, std::int32_t ring_call) {
     std::size_t op = routed_experts;
     for (const WorkspaceLinear& p : linears) {
         if (p.n == 0) { continue; }
@@ -69,8 +69,13 @@ std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> li
     for (const auto* g : {&c.sliding, &c.full}) {
         const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), columns};
         const std::int32_t window = g == &c.sliding ? c.sliding_window : 0;
-        op = std::max(op, ops::gemma4_attention_workspace_bytes(g->head_dim, c.query_heads, g->kv_heads,
-                                                                envelope, window));
+        std::size_t attention     = ops::gemma4_attention_workspace_bytes(
+            g->head_dim, c.query_heads, g->kv_heads, envelope, window);
+        // The call's keys and values in BF16 (codes with their scales take less).
+        if (window > 0 && ring_call > 0 && columns > ring_call) {
+            attention += 2 * bf16_row_bytes(std::int64_t(columns) * g->kv_heads * g->head_dim);
+        }
+        op = std::max(op, attention);
     }
     if (c.moe()) { op = std::max(op, ops::gemma4_moe_workspace_bytes(1, columns)); }
     // The output head runs on this arena too (TargetPass::head, uncapped_head on A16 for the exact

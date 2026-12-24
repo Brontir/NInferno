@@ -55,11 +55,26 @@ void dump_tensor(const Tensor& tensor, std::int32_t t, long long p0, std::int32_
 // ring of k.ne[1] rows: the session Target's planes or a state image's) holds fewer than
 // window + tokens - 1 rows, so a call's writes would overwrite keys inside its first query's
 // window. The binding says it, not
-// the allocator's convention (#1266): a ring sized for the whole chunk (a vision plan's) never
+// the allocator's convention (#1266): a ring sized for the whole chunk (KV sharing) never
 // splits, and the planner and the pass cannot disagree. A paged or full binding holds no ring.
 bool ring_short(const ops::Gemma4KvLayer& binding, std::int32_t tokens) {
     if (binding.window <= 0 || binding.block_tables.data != nullptr) return false;
     return binding.k.ne[1] < static_cast<std::int64_t>(binding.window) + tokens - 1;
+}
+
+// Slot storage in the workspace for the keys and values of a call of `tokens` columns that `ring`
+// is too short for (target_op_bytes counts it).
+ops::Gemma4KvLayer call_storage(DeviceArena& work, const ops::Gemma4KvLayer& ring,
+                                std::int32_t tokens) {
+    const std::int32_t heads = ring.k.ne[2];
+    ops::Gemma4KvLayer rows{.k      = work.alloc(ring.k.dtype, {ring.k.ne[0], tokens, heads}),
+                            .v      = work.alloc(ring.k.dtype, {ring.k.ne[0], tokens, heads}),
+                            .window = ring.window};
+    if (ring.k_scale.data != nullptr) {
+        rows.k_scale = work.alloc(DType::FP32, {tokens, heads});
+        rows.v_scale = work.alloc(DType::FP32, {tokens, heads});
+    }
+    return rows;
 }
 
 } // namespace
@@ -160,15 +175,14 @@ Target::Target(const Model& model, DeviceContext& device, DeviceArena& work,
         const bool sliding = c.kinds[i] == LayerKind::Sliding;
         // A sliding layer keeps a ring: a call of T queries reaches back window-1 keys before its
         // first query, so window + T - 1 slots hold every key any of them can see. T is the
-        // prefill chunk, or at most kRingCallTokens where the prefill splits its ring calls
-        // (Config::splits_ring_calls); the ring is one slot wider (window + T). It keeps that size
+        // prefill chunk, or at most kRingCallTokens where a wider call's rows wait in the workspace
+        // (Config::short_rings); the ring is one slot wider (window + T). It keeps that size
         // even when the context is shorter: the attention op needs window + T - 1 slots for a
         // T-token call whatever the context (a 1024-token context with a 512 chunk failed its
         // first prefill with a 1024-slot ring).
         const std::int32_t ring_call =
-            c.splits_ring_calls()
-                ? std::min(prefill_chunk, static_cast<std::int32_t>(kRingCallTokens))
-                : prefill_chunk;
+            c.short_rings() ? std::min(prefill_chunk, static_cast<std::int32_t>(kRingCallTokens))
+                            : prefill_chunk;
         const std::int32_t capacity = sliding ? c.sliding_window + ring_call : max_context;
         plane[i] = kv_.size();
         kv_.push_back(allocate_kv_planes(g.head_dim, capacity, g.kv_heads,
@@ -234,7 +248,9 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
     const Projection& head = model.weights().output_head;
     const WorkspaceLinear head_linear{head.weight.qtype, head.weight.n, head.weight.k, head.policy};
     return target_activation_bytes(c, prefill_chunk, head_columns) +
-           target_op_bytes(c, linears, head_linear, max_context, prefill_chunk, head_columns, routed) +
+           target_op_bytes(c, linears, head_linear, max_context, prefill_chunk, head_columns,
+                           routed,
+                           c.short_rings() ? static_cast<std::int32_t>(kRingCallTokens) : 0) +
            kTargetWorkspaceReserve;
 }
 
@@ -253,7 +269,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
     const std::int32_t row_tokens = t / batch;
-    // Only a one-row call splits its ring calls (below), so a batched call must fit every
+    // Only a one-row call keeps its rows in the workspace (below), so a batched call must fit every
     // sliding ring whole.
     if (batch > 1) {
         for (const ops::Gemma4KvLayer& binding : kv.layers) {
@@ -356,68 +372,52 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             }
             // Norms, RoPE and v_norm in one launch; keys and values land in this layer's cache
             // slots directly.
-            // A sliding layer whose ring is too short for the call's envelope (ring_short: its
-            // binding holds fewer than window + max_tokens - 1 rows, the attention's own check)
-            // prepares and attends near-equal steps of at most kRingCallTokens columns below
-            // (the layouts give a split ring window + kRingCallTokens - 1 rows at least; a
-            // shorter one fails the attention's check): each step's writes overwrite only keys
-            // older than the window of its first query. Only a model whose layers read no other
-            // layer's ring splits (Config::splits_ring_calls: a reader would find the source's
-            // early rows overwritten). An image block stays one call (its soft tokens see one
-            // another), as does a batched call (T/B columns a row).
-            const auto split      = static_cast<std::int32_t>(kRingCallTokens);
-            const bool split_ring = batch == 1 && !kv.image_block && c_.splits_ring_calls() &&
-                                    layer.kind == LayerKind::Sliding &&
-                                    std::max(t, envelope.max_tokens) > split &&
-                                    ring_short(kv.layers[i], std::max(t, envelope.max_tokens));
-            if (c_.owns_kv(i) && !split_ring) {
-                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm, layer.key_norm,
-                                        eps, pos, g.rope_theta, g.rotary_pairs, q, kv.layers[i], s,
-                                        qkv_released, kv.places);
-            }
+            // The rows of a call too wide for a sliding layer's ring (ring_short) stay in the
+            // workspace until the layer has attended: in the ring they would overwrite keys its
+            // first queries still see. Only a model whose layers read no other layer's ring has
+            // rings so short (Config::short_rings: a reader finds the source's last rows alone).
+            const bool apart = batch == 1 && c_.short_rings() && ring_short(kv.layers[i], t);
+            // The attention checks the ring against its envelope: this call's own width, where the
+            // ring does not hold the widest one.
+            const ops::Gemma4AttentionEnvelope promise{
+                envelope.max_visible_keys,
+                batch == 1 && ring_short(kv.layers[i], envelope.max_tokens) ? t
+                                                                            : envelope.max_tokens};
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             {
-                // Ops that own a workspace see all of it as theirs; give them a carved span.
-                auto attention_scope = work_.scope();
-                WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
-                    ops::gemma4_attention_batch_workspace_bytes(
-                        work_, batch, d, c_.query_heads, g.kv_heads, envelope, kv.layers[i].window),
-                    256)));
-                if (split_ring) {
-                    // Near-equal steps of at most kRingCallTokens columns, every one wider than
-                    // the decode widths (gemma4_attention takes its decode kernel at 16 columns
-                    // or fewer, other bytes than the prefill kernel's): t > 256 makes each step
-                    // at least 128 columns (t = 257: 129 and 128).
-                    const std::int32_t steps = (t + split - 1) / split;
-                    std::int32_t j           = 0;
-                    for (std::int32_t step = 0; step < steps; ++step) {
-                        const std::int32_t n  = t / steps + (step < t % steps ? 1 : 0);
-                        Tensor q_step         = q.slice(2, j, n);
-                        Tensor context_step   = context.slice(2, j, n);
-                        const Tensor pos_step = pos.slice(0, j, n);
-                        ops::gemma4_qkv_prepare(
-                            q_src.slice(1, j, n), k_src.slice(1, j, n), v_src.slice(1, j, n), d,
-                            layer.query_norm, layer.key_norm, eps, pos_step, g.rope_theta,
-                            g.rotary_pairs, q_step, kv.layers[i], s, step == 0 && qkv_released);
-                        ops::gemma4_attention(
-                            q_step, pos_step, kv.layers[i], c_.attention_scale,
-                            ops::Gemma4AttentionEnvelope{envelope.max_visible_keys, n}, scratch,
-                            context_step, s, ops::Gemma4AttentionMask::Causal);
-                        j += n;
-                    }
-                } else if (batch == 1) {
-                    const auto mask = kv.image_block && kv.layers[i].window > 0
-                                          ? ops::Gemma4AttentionMask::Block
-                                          : ops::Gemma4AttentionMask::Causal;
-                    ops::gemma4_attention(q, pos, kv.layers[i], c_.attention_scale, envelope,
-                                          scratch, context, s, mask, nullptr, places);
-                } else {
-                    const Tensor q_rows = q.view({d, c_.query_heads, row_tokens, batch});
-                    Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
-                    ops::gemma4_attention(q_rows, attention_pos, kv.layers[i], c_.attention_scale,
-                                          envelope, scratch, context_rows, s,
-                                          ops::Gemma4AttentionMask::Causal, nullptr, places);
+                auto rows_scope = work_.scope();
+                const ops::Gemma4KvLayer rows =
+                    apart ? call_storage(work_, kv.layers[i], t) : ops::Gemma4KvLayer{};
+                if (c_.owns_kv(i)) {
+                    ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm,
+                                            layer.key_norm, eps, pos, g.rope_theta, g.rotary_pairs,
+                                            q, apart ? rows : kv.layers[i], s, qkv_released,
+                                            kv.places);
                 }
+                {
+                    // Ops that own a workspace see all of it as theirs; give them a carved span.
+                    auto attention_scope = work_.scope();
+                    WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
+                        ops::gemma4_attention_batch_workspace_bytes(work_, batch, d, c_.query_heads,
+                                                                    g.kv_heads, promise,
+                                                                    kv.layers[i].window),
+                        256)));
+                    if (batch == 1) {
+                        const auto mask = kv.image_block && kv.layers[i].window > 0
+                                              ? ops::Gemma4AttentionMask::Block
+                                              : ops::Gemma4AttentionMask::Causal;
+                        ops::gemma4_attention(q, pos, kv.layers[i], c_.attention_scale, promise,
+                                              scratch, context, s, mask, nullptr, places,
+                                              apart ? &rows : nullptr);
+                    } else {
+                        const Tensor q_rows = q.view({d, c_.query_heads, row_tokens, batch});
+                        Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
+                        ops::gemma4_attention(q_rows, attention_pos, kv.layers[i],
+                                              c_.attention_scale, envelope, scratch, context_rows,
+                                              s, ops::Gemma4AttentionMask::Causal, nullptr, places);
+                    }
+                }
+                if (apart) { ops::gemma4_kv_copy(rows, kv.layers[i], pos, s); }
             }
             if (dump) {
                 dump_tensor(q, t, p0, i, "q");

@@ -644,6 +644,112 @@ int run_move(std::uint32_t seed) {
     return failures;
 }
 
+// A call wider than a lane's sliding ring has room for (Gemma 4's prefill): its rows apart from the
+// ring (gemma4_attention's call_rows) until gemma4_kv_copy takes the last ones there, against calls
+// the ring holds. The outputs must be the same bytes, and so must the lane's planes afterwards; the
+// images of the other lanes and the bytes around the planes stay as they were. `block`: an image's
+// soft tokens, one call that sees all of itself, against the same call over a ring with room for it
+// (the outputs alone: the two rings differ in size).
+int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool block,
+                  std::uint32_t seed) {
+    constexpr int kImages = 3, kImage = 1, kStep = 256;
+    std::mt19937 rng(seed);
+    const std::size_t column_kv = static_cast<std::size_t>(g.Hkv) * g.D;
+    const std::size_t column_q  = static_cast<std::size_t>(g.Hq) * g.D;
+    Row row{context, random_bits((context + tokens) * column_kv, rng),
+            random_bits((context + tokens) * column_kv, rng), random_bits(tokens * column_q, rng)};
+
+    struct Rows { // k, v, then their scales
+        std::vector<GuardedDeviceBuffer> buffers;
+        ops::Gemma4KvLayer layer;
+    };
+
+    const auto storage = [&](int capacity, int images) {
+        Rows out;
+        const DType dtype     = codes ? ops::kGemma4RowDtype : DType::BF16;
+        const std::size_t all = static_cast<std::size_t>(capacity) * g.Hkv * images;
+        for (int i = 0; i < 4; ++i) {
+            // A plane never written holds NaNs, and so do its scales.
+            out.buffers.push_back(
+                upload(std::vector<std::uint8_t>(i < 2   ? all * g.D * (codes ? 1 : 2)
+                                                 : codes ? all * 4
+                                                         : 4,
+                                                 0xff)));
+        }
+        const auto plane = [&](int i) {
+            return Tensor(out.buffers[i].data(), dtype, {g.D, capacity, g.Hkv, images});
+        };
+        const auto scale = [&](int i) {
+            return codes ? Tensor(out.buffers[i].data(), DType::FP32, {capacity, g.Hkv, images})
+                         : Tensor{};
+        };
+        out.layer = {.k       = plane(0),
+                     .v       = plane(1),
+                     .window  = g.window,
+                     .k_scale = scale(2),
+                     .v_scale = scale(3)};
+        return out;
+    };
+    auto dimage = upload(std::vector<int>{kImage});
+    std::vector<int> positions(tokens);
+    std::iota(positions.begin(), positions.end(), context);
+    auto dq = upload(row.q), dp = upload(positions);
+    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, tokens});
+    const Tensor p(dp.data(), DType::I32, {tokens});
+    WorkspaceArena workspace(256);
+    const auto run = [&](bool apart, std::vector<std::vector<std::uint8_t>>& planes,
+                         std::vector<std::uint16_t>& output) {
+        const int step    = block && !apart ? tokens : kStep; // the widest call the ring holds
+        Rows ring         = storage(g.window + step - 1, kImages);
+        ring.layer.rows   = Tensor(dimage.data(), DType::I32, {1});
+        const auto attend = [&](int first, int count, const ops::Gemma4KvLayer* call_rows,
+                                Tensor out) {
+            ops::gemma4_attention(
+                q.slice(2, first, count), p.slice(0, first, count), ring.layer, 1.0F,
+                {static_cast<std::uint32_t>(context + tokens), count}, workspace, out, nullptr,
+                block ? ops::Gemma4AttentionMask::Block : ops::Gemma4AttentionMask::Causal, nullptr,
+                nullptr, call_rows);
+        };
+        GuardedDeviceBuffer out(tokens * column_q * 2);
+        Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens});
+        fill(g, row, 0, context, kStep, ring.layer);
+        if (apart) {
+            Rows own = storage(tokens + context % 3, 1);
+            fill(g, row, context, context + tokens, tokens, own.layer);
+            attend(0, tokens, &own.layer, o);
+            ops::gemma4_kv_copy(own.layer, ring.layer, p, nullptr);
+            cuda_synchronize();
+        } else {
+            const int steps = (tokens + step - 1) / step;
+            for (int i = 0, at = 0; i < steps; ++i) {
+                const int n = tokens / steps + (i < tokens % steps ? 1 : 0);
+                fill(g, row, context + at, context + at + n, n, ring.layer);
+                attend(at, n, nullptr, o.slice(2, at, n));
+                at += n;
+            }
+        }
+        output       = download<std::uint16_t>(out, tokens * column_q);
+        int failures = out.verify_guards("call rows out");
+        for (const GuardedDeviceBuffer& buffer : ring.buffers) {
+            planes.push_back(download<std::uint8_t>(buffer, buffer.bytes()));
+            failures += buffer.verify_guards("call rows planes");
+        }
+        return failures;
+    };
+    std::vector<std::vector<std::uint8_t>> planes[2];
+    std::vector<std::uint16_t> outputs[2];
+    int failures            = run(false, planes[0], outputs[0]) + run(true, planes[1], outputs[1]);
+    const std::string label = std::string("call rows ") + g.name + (codes ? " codes" : " BF16") +
+                              (block ? " block" : "") + " T=" + std::to_string(tokens) + " after " +
+                              std::to_string(context);
+    failures += compare(label, outputs[1], outputs[0]);
+    if (!block && planes[0] != planes[1]) {
+        std::cerr << label << ": the lane's planes differ\n";
+        ++failures;
+    }
+    return failures;
+}
+
 // A verify call at the end of the context (Gemma 4 26B MTP read a garbage page there): a row with
 // fewer drafts than the call's width repeats its last real position, the binding's last slot. The
 // table row after the sequence's holds page numbers far outside the pool, so a read past the
@@ -795,6 +901,21 @@ int main() {
                 failures += run_attention(g, tokens, {700, 61, 1500 + tokens % 7}, seed++);
                 failures +=
                     run_attention(g, tokens, {700, 61, 1500 + tokens % 7}, seed++, false, 2);
+            }
+        }
+        for (const Geometry& g : kGeometries) {
+            if (g.window == 0) { continue; }
+            for (const bool invariant : {false, true}) {
+                std::optional<ops::ScopedInvariantRoutes> profile;
+                if (invariant) { profile.emplace(); }
+                for (const int context : {0, 5, 700, 3001}) {
+                    for (const int tokens : {257, 1000, 2100}) {
+                        const bool codes = tokens % 2 == context % 2;
+                        failures += run_call_rows(g, context, tokens, codes, false, seed++);
+                        if (g.D < 128) { continue; } // no block mask there
+                        failures += run_call_rows(g, context, tokens, codes, true, seed++);
+                    }
+                }
             }
         }
         failures += run_batch_workspace();

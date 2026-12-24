@@ -146,6 +146,22 @@ void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, c
                     cudaStream_t stream);
 
 /**
+ * Op: copy the rows a call has written from one slot storage of a sliding layer to another.
+ *
+ *   For the last min(T, to's capacity) positions p of positions[0..T-1], every d < D and h < Hkv:
+ *     to.k[d, p % to's capacity, h] = from.k[d, p % from's capacity, h], v alike, and the two rows'
+ *     scales.
+ *
+ * So a call too wide for a layer's ring, attended with its own rows apart (gemma4_attention's
+ * call_rows), leaves the ring as calls of any width do. from, to: one batch row each, slot storage
+ * or an image of it, of one window > 0, geometry and dtype, on distinct planes. positions:
+ * contiguous device I32 [T], consecutive, read on the device only. A bit-exact copy; every other
+ * byte is unchanged. No workspace. Stream-ordered and capture-safe.
+ */
+void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Tensor& positions,
+                    cudaStream_t stream);
+
+/**
  * Op: Gemma 4 grouped-query Softmax Attention over one layer's slot storage, causal or block-wide.
  *
  * Math / indexing:
@@ -193,6 +209,10 @@ void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, c
  *   Such columns follow all of the chain's, so no other column sees their keys. A padding column
  *   is the last real column again, in its place too. Causal decode calls (T <= 16, no invariant
  *   routes) of heads with D >= 256 only.
+ *
+ *   call_rows (optional) holds the keys and values of the call's own positions, slot storage of T
+ *   rows or more of the cache's geometry, window and dtype: the cache is read only at the positions
+ *   before the call, so window - 1 rows of a ring are enough. One batch row, more than 16 tokens.
  *
  * Supported domain:
  *   [D, Hq, Hkv, window] with D in {64, 128, 256, 512} (128-column warp slices; a 64-wide head is
@@ -260,7 +280,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream,
                       Gemma4AttentionMask mask = Gemma4AttentionMask::Causal,
-                      const Tensor* sinks = nullptr, const Tensor* places = nullptr);
+                      const Tensor* sinks = nullptr, const Tensor* places = nullptr,
+                      const Gemma4KvLayer* call_rows = nullptr);
 
 /**
  * Minimum workspace capacity for every T in [1, envelope.max_tokens] and every mask at one

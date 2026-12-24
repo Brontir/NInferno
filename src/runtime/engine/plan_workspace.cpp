@@ -315,7 +315,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         std::string why;
         const std::size_t routed = c.experts > 0 ? generic_moe_bytes(m, c, columns, why).value_or(0) : 0;
         return gemma4::target_activation_bytes(c, columns, head_columns) +
-               gemma4::target_op_bytes(c, linears, head, context, columns, head_columns, routed) +
+               gemma4::target_op_bytes(c, linears, head, context, columns, head_columns, routed,
+                                       static_cast<std::int32_t>(m.state.ring_call)) +
                gemma4::kTargetWorkspaceReserve;
     };
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
