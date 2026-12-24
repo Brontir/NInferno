@@ -5,9 +5,9 @@
 // with more than it holds at once.
 //
 // Two kernels are the exception, for they split K by the call (route_is_token_invariant): ggml's
-// matrix kernel by the tiles of the piece it runs, and the ring tile, which takes the calls that one
-// pass of it holds, by its columns, eight at least. A narrow call is a tile the board may fill with
-// more columns, and its tokens have the bytes of the call that fills it.
+// matrix kernel by the tiles of the piece it runs, and the ring tile, which takes the calls that
+// one pass of it holds, by its columns, eight at least. A narrow call is a tile the board may fill
+// with more columns, and its tokens have the bytes of the call that fills it.
 //
 // Then the shapes with kernels of their own, the fused input projections among them: their plans
 // choose the arithmetic by prefill_route_tokens and must size their workspace by the same width.
