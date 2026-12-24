@@ -4889,6 +4889,21 @@ is the round's price, not a count in a table.
 
 RTX 4070 Ti, one capture passed: Gemma 73.6 to 27.4, 105.0 to 61.3 and 486 to 236 in the first three rows, Qwen3.5 9B Q4_K_M 44.2 to 24.1, 67.1 to 47.7 and 338 to 175.
 
+The master of 24.12 against this change, the mean of each kind of prompt, no drafter. Under `exact` the answers were the same bytes again, 37 of 37 on every board:
+
+| | RTX 3090, Gemma 4 12B | RTX 4070 Ti SUPER, the same | RTX 5090, the same | RTX 4070 Ti SUPER, Qwen3.5 9B |
+|---|---:|---:|---:|---:|
+| `fast`: a prompt of 21 to 32 tokens | 55.0 to 28.3 | 60.2 to 24.6 | 27.5 to 12.5 | 36.3 to 21.4 |
+| the next turn of a conversation | 72.1 to 38.9 | 76.5 to 32.3 | 36.0 to 17.3 | 49.3 to 27.1 |
+| a cold conversation of 12 to 24 messages | 372 to 134 | 368 to 109 | 175 to 49.8 | 287 to 80.4 |
+| eight requests at once | 63.1 to 36.9 | 75.8 to 39.1 | 33.1 to 17.8 | 42.2 to 31.4 |
+| a prompt of 68 to 1 513 tokens | 157 to 130 | 141 to 107 | 63.6 to 49.2 | 87.4 to 72.1 |
+| `exact`: a prompt of 21 to 32 tokens | 50.0 to 20.2 | 55.0 to 19.4 | 24.9 to 9.6 | 31.9 to 15.8 |
+| the next turn of a conversation | 75.9 to 43.3 | 80.8 to 38.6 | 36.9 to 18.3 | 51.3 to 30.9 |
+| a cold conversation of 12 to 24 messages | 391 to 219 | 384 to 190 | 169 to 77.9 | 262 to 136 |
+| eight requests at once | 59.1 to 29.7 | 68.3 to 34.0 | 30.0 to 15.0 | 41.7 to 26.2 |
+| a prompt of 68 to 1 513 tokens | 244 to 215 | 220 to 187 | 91.9 to 77.6 | 141 to 127 |
+
 **Measured, under load.** RTX 4070 Ti, Gemma 4 12B Q4_K_M, the paired protocol of DECISIONS 122, tok/s before and after:
 
 | streams | `--activations fast` | `--activations exact` |
