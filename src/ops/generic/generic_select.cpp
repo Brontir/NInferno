@@ -350,11 +350,16 @@ int ring_call_schedule(const Problem& p, std::int32_t tokens) {
     return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
 }
 
-std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
-    if (!ring_supports(p.qtype)) return std::nullopt;
+    return ring_supports(p.qtype) ? std::optional(schedule) : std::nullopt;
+}
+
+std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+    const auto schedule = ring_verify_band(p, tokens);
+    if (!schedule) return std::nullopt;
     // A call of too little work for the tile's CTAs is ranked, past the widths at which a start's
     // duel has the word (kRingContestedTokens). To them the tile keeps the call as before. The
     // law is fitted past them, on calls timed alone. From five tokens it took Gemma 4 12B's
@@ -365,20 +370,20 @@ std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
     // band came with the law (ring_verify_by_work) ask it at every width.
     if ((tokens > kRingContestedTokens ||
          format_rules::holds(format_rules::Rule::RingVerifyByWork, p.qtype)) &&
-        !ring_verify_takes(schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
+        !ring_verify_takes(*schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
         return std::nullopt;
     }
     return schedule;
 }
 
-std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    const auto schedule = ring_verify_schedule(p, tokens);
+namespace {
+
+// The tile's route on the schedule a rule gives it, where it reads the weight.
+std::optional<Route> ring_route(std::optional<int> schedule, const Problem& p, const Weight& w) {
     if (!schedule) return std::nullopt;
     const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
     return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
 }
-
-namespace {
 
 // The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
 std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
@@ -389,11 +394,16 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
 
 } // namespace
 
+bool ring_verify_reads(const Problem& p, const Weight& w, std::int32_t tokens) {
+    return ring_route(ring_verify_band(p, tokens), p, w).has_value();
+}
+
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    return ring_route(ring_verify_schedule(p, tokens), p, w);
+}
+
 std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    const auto schedule = ring_prefill_schedule(p, tokens);
-    if (!schedule) return std::nullopt;
-    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
-    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+    return ring_route(ring_prefill_schedule(p, tokens), p, w);
 }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {

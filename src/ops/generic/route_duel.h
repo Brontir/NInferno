@@ -215,5 +215,7 @@ void give_tiles(TileReport& report, std::span<const TileRound> rounds, std::stri
                                                 const Weight& weight);
 // Whether that winner beat the own kernel of the weight's shape, which then leaves the call to it.
 [[nodiscard]] bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weight);
+// Whether the own kernel won: a duel timed it, and no route beat it.
+[[nodiscard]] bool own_won_duel(const Ask& ask, const Problem& problem);
 
 } // namespace ninferno::ops::detail::generic
