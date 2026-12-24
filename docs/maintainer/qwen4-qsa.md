@@ -115,8 +115,10 @@ A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
 2. `qwen4_qsa_index_select`: the scores of every visible pool for every row (the pooled keys are
    read once for all rows of a sequence), the per-row top 512 and the selection as a per-row
    bitmap over 4-key blocks.
-3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16: the union-sparse kernel
-   forms the union of the rows' blocks itself) or `qwen4_qsa_masked_attention` (any W, prefill).
+3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16) or
+   `qwen4_qsa_masked_attention` (any W, prefill). Over INT8 KV both run the row kernel, in which
+   every row reads its own blocks; over BF16 and FP8 the first runs the union-sparse kernel, which
+   forms the union of the rows' blocks itself.
 4. after acceptance, `qwen4_qsa_commit` (one launch for every QSA layer): the tail becomes the
    committed tokens of the new incomplete pool.
 
@@ -138,7 +140,8 @@ See the header for exact shapes. Per QSA layer and sequence at context N (n_pool
 | prepare | W x (1 KB q + 256 B k) + completed pools x 1 KB | W x 2 KB + pools x 256 B | 1 |
 | score | n_pool x 256 B pooled keys (2.1 MB at 32K) + W x 2 KB | W x n_pool x 4 B | 1 |
 | select | W x n_pool x 4 B x (<= 4 passes, L2) | W x n_pool / 8 B + n_pool x 4 B | 1 |
-| sparse attention | U x 4 x 2 x 1 KB (BF16 KV), U = union of selected blocks <= min(N/4, W x 513) | partials | 2 (+1 append) |
+| row attention (INT8 KV) | W x 513 x 4 x 2 x 528 B | partials (few rows) | 1 or 2 (+1 append) |
+| union-sparse attention | U x 4 x 2 x 1 KB (BF16 KV), U = union of selected blocks <= min(N/4, W x 513) | partials | 2 (+1 append) |
 | commit | <= 3 x 256 B | <= 3 x 256 B | 1 for all layers |
 
 Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of one row is
@@ -147,6 +150,12 @@ Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of
 Measured on RTX 4070 Ti (sm_89), B = 1, cold L2 (128 MB flush before each call), CUDA Graph
 timing, microseconds. "QSA chain" = prepare + select + sparse attention (with append); "dense" =
 `causal_softmax_attention` over all N keys.
+
+| INT8 KV | T = 1 QSA / dense | T = 4 | T = 8 |
+|---|---|---|---|
+| 4K | 30.6 / 30.5 | 35.3 / 35.5 | 42.1 / 51.8 |
+| 8K | 31.8 / 42.4 | 37.4 / 47.8 | 43.7 / 64.8 |
+| 32K | 38.1 / 116.7 | 43.9 / 120.1 | 52.7 / 135.8 |
 
 | BF16 KV | T = 1 QSA / dense | T = 4 | T = 8 |
 |---|---|---|---|
@@ -164,24 +173,23 @@ rows' selections nearly independent, 0.1 strongly overlapping):
 
 | path | spread 1.0 | 0.3 | 0.1 |
 |---|---|---|---|
-| indexer (prepare + score + select) | 7.7 ms | 7.7 | 7.7 |
+| indexer (prepare + score + select) | 7.2 ms | 7.2 | 7.2 |
+| INT8 KV (shape rule: the row kernel, the dense prompt kernel + key mask on the first chunks) | 19.3 | 19.4 | 19.5 |
+| INT8 KV forced to the dense prompt kernel + key mask | 47.3 | 47.3* | 47.3* |
 | masked attention, BF16 KV (dense kernels + key mask) | 86.0 | 86.0 | 86.0 |
-| masked attention, INT8 KV (shape rule: dense prompt kernel + key mask on every chunk) | 60.0 | 60.0* | 60.0* |
-| masked attention, FP8 KV (same) | 61.9 | 61.9* | 61.9* |
-| INT8 KV forced to the union-sparse kernel (8-row groups) | 93.2 | 59.1 | 41.1 |
-| FP8 KV forced to the union-sparse kernel | 86.6 | 55.0 | |
-| plain dense causal attention: BF16 / INT8 / FP8 (not QSA) | 70.6 / 49.4 / 55.4 | | |
+| masked attention, FP8 KV (shape rule: the dense prompt kernel + key mask on every chunk) | 61.9 | 61.9* | 61.9* |
+| FP8 KV forced to the union-sparse kernel (8-row groups) | 86.6 | 55.0 | |
+| plain dense causal attention: BF16 / INT8 / FP8 (not QSA) | 70.6 / 43.3 / 55.4 | | |
 
-\* measured at spread 1.0; the masked dense kernels do not depend on the selections (24K chunk,
-INT8: 9.40 ms at spread 1.0, 9.29 at 0.1).
+\* measured at spread 1.0; the masked dense kernels do not depend on the selections.
 
-Per 2048-row chunk the dense prompt kernels with the key mask cost 1.13-1.21x their unmasked
-time whatever the selections (a warp skips a tile only when none of its 16 rows admits a block of
-it). The union-sparse kernel is tensor-core bound on the union of a group's blocks (BF16/F16 MMA,
-FP32 accumulation): it wins large with overlapping selections (24K chunk: 4.0 against 9.4 ms) and
-loses with independent ones (10.9 against 9.4). The fixed rule of section 7 takes it from about
-N = 30K keys on, where it is no slower even for independent rows (32K chunk, independent: 11.7
-sparse against 12.7 dense masked).
+Per 2048-row chunk the dense prompt kernels with the key mask cost 1.1-1.2x their unmasked time
+whatever the selections (a warp skips a tile only when none of its 16 rows admits a block of it).
+The union-sparse kernel is tensor-core bound on the union of a group's blocks (BF16/F16 MMA, FP32
+accumulation): it wins with overlapping selections and loses with independent ones; FP8's rule of
+section 7 takes it from about N = 30K keys on, where it is no slower even for independent rows.
+The row kernel multiplies a row's own 2052 keys alone, by the INT8 kernels' cheap MMA, so its time
+follows neither the context nor the overlap.
 
 ## 7. Integration notes
 
@@ -197,25 +205,26 @@ sparse against 12.7 dense masked).
 - Workspace: `qwen4_qsa_selection_bytes` (the selection must live until the attention ran),
   plus `qwen4_qsa_sparse_attention_workspace_bytes` or
   `qwen4_qsa_masked_attention_workspace_bytes`.
-- KV storage per path: `qwen4_qsa_sparse_attention` (W <= 16) takes BFloat16, Fp8E4M3Row256 and
-  Int8Group64. `qwen4_qsa_masked_attention` (any W) takes the same three: BFloat16 runs the dense
-  kernels with the bitmap as a key mask. FP8 / INT8 run either the dense prompt kernels (INT8:
-  `int8/prompt_fast.cuh`; FP8: the MXFP8 tiled kernel and its merge) with the same key mask, or
-  the union-sparse kernel in one launch over groups of 8 rows (each group reads the union of its
-  rows' blocks once; with one split a group the main kernel writes the output, no merge).
+- KV storage per path: both Ops take BFloat16, Fp8E4M3Row256 and Int8Group64. A sparse kernel
+  serves each: INT8 from sm_80 on the row kernel (`row_attention.cuh`), the others the union-sparse
+  kernel (`sparse_attention.cu`; for W > 16 in one launch over groups of 8 rows, each group reading
+  the union of its rows' blocks once). `qwen4_qsa_masked_attention` may run the dense kernels with
+  the bitmap as a key mask instead: BFloat16 always, FP8 (the MXFP8 tiled kernel and its merge) and
+  INT8 (`int8/prompt_fast.cuh`) by the rule below.
 - The FP8 / INT8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
-  `masked_attention.cu`), never of the data: with N the envelope's max visible keys, the dense
-  kernels unless W < 64, sm < 80 or the invariant route profile, or
-  2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the sparse kernel's cost for rows choosing
-  independently against the dense kernels' cost; from N of about 30K on with W = 2048); nothing
-  else forces a path. Rows with r + 1 <= 2051 may use the plain
-  `causal_softmax_attention` with any storage.
+  `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
+  profile. With N the envelope's max visible keys, INT8 takes the dense kernel while
+  N - W / 2 < 2.7 x min(N, 2052) and N x SMs < 1050 x W: a prompt's chunks up to about 6K keys
+  ([decision 142](decisions.md)). FP8 takes it for W >= 64 unless
+  2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the union-sparse kernel's cost for rows
+  choosing independently against the dense kernel's; from N of about 30K on with W = 2048). Rows
+  with r + 1 <= 2051 may use the plain `causal_softmax_attention` with any storage.
 - The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
 - With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same
   result; the QSA path may be skipped there.
 - `qwen4_qsa_masked_attention` with BFloat16 storage refuses the invariant route profile.
-- Under the invariant route profile (`--activations exact`) FP8 and INT8 take the union-sparse
-  kernel at every width and context, each row a group of its own: its tiles hold its own blocks, in
-  at most 16 splits whatever the call and the card (`kInvariantSplits`). Grouped rows share their
-  tiles, so a row's sums would follow its neighbours' selections. The dense short-context path is
-  skipped too: the envelope that chooses it is the call's.
+- Under the invariant route profile (`--activations exact`) FP8 and INT8 take their sparse kernel
+  at every width and context: the dense kernels' envelope is the call's. The row kernel reads every
+  row by itself anyway. The union-sparse kernel then takes each row as a group of its own, its
+  blocks in at most 16 splits whatever the call and the card (`kInvariantSplits`): grouped rows
+  share their tiles, so a row's sums would follow its neighbours' selections.

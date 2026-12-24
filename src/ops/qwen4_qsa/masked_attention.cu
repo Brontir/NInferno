@@ -62,9 +62,11 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
 // kernels with the key mask multiply every visible key of a row: about N - W / 2 a row on average
 // for a chunk of W rows ending at N keys.
 //
-// INT8's row kernel multiplies a row's own keys, 2052 at most, at 2.8x the dense kernel's time a
-// key, and a call of up to 4 rows an SM runs it in two waves of CTAs, where the dense kernel's one
-// wave walks the N keys no faster. DECISIONS 142 holds the times.
+// INT8's row kernel multiplies a row's own keys, 2052 at most, at 2.7x the dense kernel's time a
+// key once both fill the SMs. The dense kernel's CTAs hold many rows each, so that a call of few
+// rows an SM is one wave of them, which walks its N keys however few the rows: 1050 keys in the
+// time the row kernel takes for a row an SM. Both follow the SM's clock, so the board enters by its
+// SMs alone. DECISIONS 142 has the times.
 //
 // FP8's union-sparse kernel multiplies, per group of 8 rows, the union of their blocks: for rows
 // choosing their 513 blocks independently (the worst realistic case; a real prompt's neighbouring
@@ -77,8 +79,8 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
 //   N 24576:  8.83  vs 10.09 / 3.70
 // so the rule takes the sparse kernel from about N = 30K, where it is no slower even for
 // independent rows.
-constexpr double kRowOverDenseKeyCost    = 2.8;
-constexpr int kDenseMaskedRowsPerSm      = 4;
+constexpr double kRowOverDenseKeyCost = 2.7;
+constexpr double kDenseWaveKeys       = 1050.0; // the keys a dense wave walks in a row an SM's time
 constexpr double kSparseOverDenseKeyCost = 2.2;
 constexpr int kDenseMaskedMinWidth       = 64;
 
@@ -90,8 +92,7 @@ bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_vis
     const double row     = std::min(n, 4.0 * (kQwen4QsaTopPools + 1));
     const double average = std::max(1.0, n - width / 2.0);
     if (storage == KvCacheStorage::Int8Group64)
-        return width >= kDenseMaskedRowsPerSm * multiprocessors &&
-               average < kRowOverDenseKeyCost * row;
+        return average < kRowOverDenseKeyCost * row && n * multiprocessors < kDenseWaveKeys * width;
     if (storage != KvCacheStorage::Fp8E4M3Row256 || width < kDenseMaskedMinWidth) return false;
     const double unions = n * (1.0 - std::pow(1.0 - row / n, 8.0));
     return unions * kSparseOverDenseKeyCost >= average;
