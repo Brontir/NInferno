@@ -313,19 +313,18 @@ int check_gated_pair(QType qtype, Shape shape, Policy policy, bool gelu) {
         DeviceArena workspace(std::max<std::size_t>(
             ops::segmented_swiglu_workspace_capacity_bytes(weights, tokens, tokens), 256));
         ops::segmented_swiglu(columns(x, shape.k, offset, tokens), weights, gelu, tout, workspace,
-                              nullptr);
+                                    nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
         return {from_device<std::uint16_t>(out, out.bytes / 2)};
     };
     const generic::Problem half{qtype, policy.value, shape.rows, shape.k, generic::Epilogue::Store};
-    return check({.label = generic::format_label(qtype) + ' ' + policy.name +
-                           (gelu ? " geglu" : " swiglu") + " of two weights [" +
-                           std::to_string(shape.rows) + ',' + std::to_string(shape.k) + ']',
-                  .outputs   = {shape.rows},
-                  .run       = run,
-                  .reference = [&](std::int32_t t) {
-                      return reference_tokens(half, gate.weight, t);
-                  }});
+    return check(
+        {.label = generic::format_label(qtype) + ' ' + policy.name + (gelu ? " geglu" : " swiglu") +
+                  " of two weights [" + std::to_string(shape.rows) + ',' + std::to_string(shape.k) +
+                  ']',
+         .outputs   = {shape.rows},
+         .run       = run,
+         .reference = [&](std::int32_t t) { return reference_tokens(half, gate.weight, t); }});
 }
 
 // A fused input projection: `launch` writes the outputs, of the rows given, in a workspace of

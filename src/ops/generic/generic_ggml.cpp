@@ -81,8 +81,8 @@ bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
         return false;
     }
     // A prefill takes the pair where a call of each half alone takes the kernel (mmq_prefill_wins
-    // and the prefill route tables, as select_route decides it), at every width of it; elsewhere the
-    // band where the tuner says.
+    // and the prefill route tables, as select_route decides it), at every width of it; elsewhere
+    // the band where the tuner says.
     const auto takes = [&](const PairHalf& h) {
         if (prefill_route_tokens(tokens) <= kMmqMaxTokens) {
             return ggml_mmq_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream);
