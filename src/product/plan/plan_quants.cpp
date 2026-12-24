@@ -538,6 +538,20 @@ void widen_assistant_geometry(const spec::DrafterDecl& d, const nlohmann::json& 
     } catch (const std::exception&) {}
 }
 
+// The file of the subject's drafter `name` where it is converted here (a separate artifact, not a
+// component of the target).
+std::optional<std::filesystem::path> converted_drafter(const SpeculationSubject& subject,
+                                                       const std::string& name) {
+    if (!subject.resolved) { return std::nullopt; }
+    const auto it = subject.resolved->drafters.find(name);
+    std::error_code gone;
+    if (it == subject.resolved->drafters.end() ||
+        !std::filesystem::is_regular_file(it->second, gone)) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
 } // namespace
 
 AttachedDrafterMemory
@@ -550,6 +564,14 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
     // (convert::default_proposal), priced per quantization (proposal_bytes_at).
     out.proposal_planned = spec::engine_support(target_model_type).proposal_head;
     for (const spec::DrafterDecl& d : subject.attached_drafters) {
+        // One converted here is counted from its file, the one the plan names.
+        if (const auto file = converted_drafter(subject, d.name)) {
+            const AttachedDrafterMemory own = supplied_drafter_memory(*file, target_hidden);
+            out.bytes                       = std::max(out.bytes, own.bytes);
+            if (!out.state) { out.state = own.state; }
+            if (!out.assistant) { out.assistant = own.assistant; }
+            continue;
+        }
         std::uint64_t bytes = 0;
         if (!d.gguf.empty()) {
             bytes = gguf_drafter_bytes(d, listing);

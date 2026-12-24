@@ -8,8 +8,8 @@
 //    "target": {"artifact_id": ..., "repo": ..., "engine": ..., "vocab_fingerprint": ...},
 //    "source": "bundle" | "registry" | "builtin" | "none",   "entry": registry model id,
 //    "matched_by": "repo" | "lineage" | "similar" | "declaration",
-//    "drafters": [{"name", "kind", "repo", "revision", "artifact", "artifact_id", "component",
-//                  "status", "checks"}],
+//    "drafters": [{"name", "kind", "repo", "revision", "quant", "artifact", "artifact_id",
+//                  "component", "status", "checks", "waiting"}],
 //    "profiles": [published profiles, see spec/profile.h],
 //    "fallback": "ngram" | "none"}
 //
@@ -38,6 +38,8 @@ struct Directory;
 }
 
 namespace ninferno::spec {
+
+struct DrafterDecl; // spec/registry.h
 
 // The draft head rows an artifact's drafters read (spec/proposal_rows.h): its text component's
 // proposal head, for MTP and DFlash where it takes their final hidden states, each drafter's own
@@ -74,6 +76,20 @@ struct SpeculationManifest {
 [[nodiscard]] std::optional<SpeculationManifest> read_manifest(const std::filesystem::path& path,
                                                                std::string* error = nullptr);
 [[nodiscard]] SpeculationManifest manifest_from_json(const nlohmann::json& doc);
+
+// The drafter of a manifest's entry as this build's registry declares it for the manifest's model,
+// in the quantization of the GPUs it is built for ("quant_by_arch"). nullptr for one the registry
+// does not declare: a bundle's, a variant, one the user named or gave.
+[[nodiscard]] const DrafterDecl* declared_drafter(const nlohmann::json& manifest,
+                                                  const nlohmann::json& drafter);
+
+// A manifest's entry as this build serves it, the one answer of every reader. GPUs of two
+// generations may share a cache, and the entry names the file of the build that attached last:
+// where the two declarations differ in the quantization alone and this build's file was converted
+// here too, that file serves, and no manifest is written. "waiting" (a drafter planned that an
+// earlier one serves in place of) is dropped where the file served is the one declared.
+[[nodiscard]] nlohmann::json served_drafter(const nlohmann::json& manifest,
+                                            const nlohmann::json& drafter);
 
 struct ResolvedSpeculation {
     std::string source; // "local tune <path>" | "manifest <path> (<gpu class>)" | ""
