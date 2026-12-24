@@ -1671,14 +1671,14 @@ int check_ring_registers(const Format& f, generic::Route ring, int& kernels) {
 // CTAs the board holds (ring_grid), so a substituted class of a few SMs of one CTA each moves the
 // cuts: tiles left whole, cut once, and cut into CTAs of one unit. Each cut launches the CTAs it
 // says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
-// and in two output segments, and the whole tiles' outputs: to the bit of 16-bit activations, whose
-// superblocks add up as integers, a neighbour of theirs of int8, where a cut groups the FP32 sum
-// otherwise. With other kernels on every SM but one the CTAs run one after another, or as many at a
-// time as that SM holds, and the grid still ends, on the same bytes: a CTA waits for ones that
-// started before it alone. (Waiting for the next one, the tiles of which an SM holds one stop
-// there.) A tile that quantizes its activation itself, in an arena with the
-// signals for it, gives the bytes of the one that does not, takes no workspace and leaves the
-// signals as it found them.
+// and in two, three and four output segments, and the whole tiles' outputs: to the bit of 16-bit
+// activations, whose superblocks add up as integers, a neighbour of theirs of int8, where a cut
+// groups the FP32 sum otherwise. With other kernels on every SM but one the CTAs run one after
+// another, or as many at a time as that SM holds, and the grid still ends, on the same bytes: a CTA
+// waits for ones that started before it alone. (Waiting for the next one, the tiles of which an SM
+// holds one stop there.) A tile that quantizes its activation itself, in an arena with the signals
+// for it, gives the bytes of the one that does not, takes no workspace and leaves the signals as it
+// found them.
 int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
                     std::int32_t k, std::int32_t t, std::uint32_t seed) {
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
@@ -1838,13 +1838,12 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
                           << each << "\n";
                 ++failures;
             }
-            // Twelve warps and more on a board that runs fewer CTAs than its SMs hold leave the
-            // registers of a kernel beside the tile (kRingCompanionRegisters): the driver gives a
-            // thread its registers in whole eights.
+            // The CTAs that run leave the registers of a kernel beside the tile where it has the
+            // marks for one (ring_companion_registers): the driver gives a thread its registers in
+            // whole eights.
             const int registers = running * launched->threads * ((launched->registers + 7) / 8 * 8);
-            if (taken.bytes_a_clock > 0.0 && taken.bytes_a_clock <= generic::kRingRichBytes &&
-                running * launched->threads >= 12 * 32 &&
-                registers > board.registers_per_sm - generic::kRingCompanionRegisters) {
+            const int beside = generic::ring_companion_registers(planned.codec, work, planned.tile);
+            if (registers > board.registers_per_sm - beside) {
                 std::cerr << label << ": " << running << " CTAs of " << launched->registers
                           << " registers leave a kernel beside them "
                           << board.registers_per_sm - registers << " of an SM's\n";
@@ -1862,8 +1861,15 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             }
         }
         const auto got = run({out_rows});
-        if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
-            std::cerr << label << ": two runs or two output segments give other bytes\n";
+        // The third and the fourth segment begin inside a warp's rows.
+        const std::int32_t third = out_rows / 3;
+        for (const std::vector<std::int32_t>& segments : {std::vector<std::int32_t>{out_rows},
+                                                          {third, out_rows - third},
+                                                          {third, 5, out_rows - third - 5},
+                                                          {third, 5, 9, out_rows - third - 14}}) {
+            if (run(segments) == got) continue;
+            std::cerr << label << ": another run, of " << segments.size()
+                      << " output segments, gives other bytes\n";
             ++failures;
         }
         if (const auto crowded = run({out_rows}, true); crowded != got) {
