@@ -124,6 +124,13 @@ ninferno::RequestOptions greedy(std::uint32_t outputs) {
     return options;
 }
 
+// The same under a penalty by how often the text already has a token.
+ninferno::RequestOptions penalized(std::uint32_t outputs) {
+    ninferno::RequestOptions options             = greedy(outputs);
+    options.execution.sampling.frequency_penalty = 0.6F;
+    return options;
+}
+
 std::vector<TokenId> tokens_of(const ninferno::GenerationResult& result) {
     return {result.generated_token_ids.begin(), result.generated_token_ids.end()};
 }
@@ -168,6 +175,7 @@ std::vector<TokenId> chat(const ninferno::Engine& engine, const Subject& subject
 struct Reference {
     std::vector<TokenId> prompt;
     std::vector<TokenId> tokens;
+    std::vector<TokenId> penalized;
     std::uint64_t rounds = 0;
 };
 
@@ -194,6 +202,19 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
     std::cout << name << ": " << rounds << " rounds against " << chains << ", " << mended
               << " mended\n";
     check(mended > 0 && rounds < chains, name + ": no round went on from a side draft");
+
+    // The penalty counts every token of a text once, whoever counts it: the chains' texts again,
+    // but for a near tie, which the scorer cannot tell under a penalty.
+    std::size_t same = 0;
+    for (const Reference& reference : references) {
+        const ninferno::GenerationResult result =
+            engine.generate(engine.prepare_tokens(reference.prompt),
+                            penalized(static_cast<std::uint32_t>(reference.penalized.size())));
+        check_counters(result, sides, name + ", penalized");
+        same += tokens_of(result) == reference.penalized ? 1 : 0;
+    }
+    std::cout << name << ": " << same << " of " << references.size() << " penalized texts\n";
+    check(2 * same > references.size(), name + ": the penalized texts are not the chains'");
 
     const std::vector<TokenId>& prompt = references.front().prompt;
     // Every budget around a round's width, and those whose last KV page (64 tokens) ends with the
@@ -350,8 +371,10 @@ void run(const Subject& subject) {
                 chains.generate(chains.prepare_tokens(reference.prompt), greedy(kOutputs));
             check_counters(result, 0, "chains alone");
             check(result.generated_token_ids.size() == kOutputs, "chains alone: a short text");
-            reference.tokens = tokens_of(result);
-            reference.rounds = result.speculative.rounds;
+            reference.tokens    = tokens_of(result);
+            reference.rounds    = result.speculative.rounds;
+            reference.penalized = tokens_of(
+                chains.generate(chains.prepare_tokens(reference.prompt), penalized(kOutputs / 2)));
             references.push_back(std::move(reference));
         }
     }
