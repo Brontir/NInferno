@@ -1,5 +1,6 @@
 #include "runtime/engine/plan_ladder.h"
 
+#include "core/device_class.h"
 #include "core/paged_kv_cache.h"
 #include "runtime/engine/kv_capacity.h"
 
