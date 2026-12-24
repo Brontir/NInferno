@@ -275,15 +275,15 @@ struct SpeculativeOptions {
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match    = 12;
-    // Side drafts (MTP, on a family whose verify runs them: Gemma 4): columns of a verify past a
-    // row's chain that hold the drafter's next best tokens for places of that chain. Where the
-    // chain breaks at such a place and the target's token is the side draft, the round goes on from
-    // it and yields one more token. Verified as every draft is, so greedy output is unchanged.
-    // side_draft_tokens columns a row, as many of them as fit beside its chain in 15 drafts; 0:
-    // none. kSideDraftsAuto: what `side_drafts` says of the launch's depth and rows (the products
-    // fill it from the round's price; nothing said: none), and none where the family runs none or
-    // under --activations exact. In an engine with side drafts any column a row's chain leaves
-    // free in a launch holds one. A row with a token mask or a depth of its own
+    // Side drafts (MTP, on a family whose verify runs them: Qwen 3.5/3.6/3.8 and Gemma 4): columns
+    // of a verify past a row's chain that hold the drafter's next best tokens for places of that
+    // chain. Where the chain breaks at such a place and the target's token is the side draft, the
+    // round goes on from it and yields one more token. Verified as every draft is, so greedy output
+    // is unchanged. side_draft_tokens columns a row, as many of them as fit beside its chain in 15
+    // drafts; 0: none. kSideDraftsAuto: what `side_drafts` says of the launch's depth and rows (the
+    // products fill it from the round's price; nothing said: none), and none where the family runs
+    // none or under --activations exact. In an engine with side drafts any column a row's chain
+    // leaves free in a launch holds one. A row with a token mask or a depth of its own
     // (ExecutionOptions::speculation) has none, nor has a copy round.
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;

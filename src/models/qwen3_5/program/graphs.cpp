@@ -323,6 +323,7 @@ void ProgramImpl::prepare_graphs() {
                 mtp_host_ingress->remaining_budgets[row] =
                     checked_i32(capacity, "graph representative MTP budget");
                 mtp_host_ingress->current_extents[row] = static_cast<std::int32_t>(extent);
+                mtp_host_ingress->chain_columns[row]   = static_cast<std::int32_t>(extent + 1U);
                 mtp_host_ingress->verify_extents[row]  = static_cast<std::int32_t>(extent);
                 mtp_host_ingress->target_valid_columns[row] =
                     static_cast<std::int32_t>(extent + 1U);
@@ -330,9 +331,10 @@ void ProgramImpl::prepare_graphs() {
                     mtp_host_ingress->current_drafts[row * drafts + step] = 0;
                 }
                 for (std::uint32_t column = 0; column < width; ++column) {
-                    mtp_host_ingress->target_rope_positions[row * width + column] =
-                        checked_i32(frontier + std::min(column, extent),
-                                    "graph representative MTP RoPE position");
+                    const std::int32_t place = checked_i32(frontier + std::min(column, extent),
+                                                           "graph representative MTP place");
+                    mtp_host_ingress->target_places[row * width + column]         = place;
+                    mtp_host_ingress->target_rope_positions[row * width + column] = place;
                 }
                 mtp_host_ingress->text_kv_table_rows[row]      = static_cast<std::int32_t>(row);
                 mtp_host_ingress->mtp_kv_table_rows[row]       = static_cast<std::int32_t>(row);

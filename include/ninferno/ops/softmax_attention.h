@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -156,6 +157,24 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                               Tensor& out, DeviceExecutionView execution,
                               const Tensor* gate = nullptr, const Tensor* places = nullptr);
+
+/**
+ * Op: move one position's keys and values of every batch row, in every layer given.
+ *
+ *   For each layer, each batch row b with from[b] >= 0 and every KV head h:
+ *     row(to[b], h) = row(from[b], h) in each of the layer's planes: the keys, the values and,
+ *   where the storage has them, their scales; row(p, h) is the storage of position p in the pages
+ *   of table row kv_table_rows[b].
+ *
+ * An accepted side draft's keys and values go this way from past the chain to the draft's own
+ * place (causal_softmax_attention's `places`). layers: views of one cache, so of one storage, one
+ * geometry and one block table; kv_table_rows, from, to: contiguous device I32 [B], read on the
+ * device only. from[b] = -1 moves nothing of row b; any other from[b] and to[b] are two positions
+ * whose pages the row has mapped. A bit-exact copy; every other byte is unchanged. No workspace.
+ * Stream-ordered and capture-safe: one launch for up to 112 layers, whatever the rows move.
+ */
+void causal_kv_move(std::span<const PagedKVBatchLayerView> layers, const Tensor& kv_table_rows,
+                    const Tensor& from, const Tensor& to, cudaStream_t stream);
 
 /**
  * Read-only single-sequence causal attention over an already populated cache.

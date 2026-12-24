@@ -351,6 +351,11 @@ ninferno_add_op_test(ninferno_speculative_side_drafts_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_side_drafts.cpp"
   LIBRARIES ninferno_ops)
 
+# An accepted side draft's keys and values to its place, against a host copy of the pools.
+ninferno_add_op_test(ninferno_causal_kv_move_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_causal_kv_move.cpp"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_attn_input_proj_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_attn_input_proj.cpp"
   LIBRARIES ninferno_ops)

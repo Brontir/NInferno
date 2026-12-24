@@ -17,6 +17,7 @@
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/launch.h"
 #include "ops/softmax_attention/dense/causal_cache/k8v4/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/k8v4/launch.h"
+#include "ops/softmax_attention/dense/causal_cache/kv_move.h"
 #include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
 
 #include <algorithm>
@@ -390,6 +391,36 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                          cache, envelope, workspace, out, execution, places);
     }
     if (gate && !gated) sigmoid_mul(*gate, out, execution.stream);
+}
+
+void causal_kv_move(std::span<const PagedKVBatchLayerView> layers, const Tensor& kv_table_rows,
+                    const Tensor& from, const Tensor& to, cudaStream_t stream) {
+    const auto fail = [](const char* what) {
+        throw std::invalid_argument(std::string("causal_kv_move: ") + what);
+    };
+    if (layers.empty()) { fail("no layers"); }
+    const PagedKVBatchLayerView& first = layers.front();
+    const PagedKVStorageLayout layout  = paged_kv_storage_layout(first.storage, first.head_dim);
+    if (first.num_kv_heads <= 0 || first.block_tables.data == nullptr) { fail("invalid cache"); }
+    for (const PagedKVBatchLayerView& layer : layers) {
+        if (layer.storage != first.storage || layer.head_dim != first.head_dim ||
+            layer.num_kv_heads != first.num_kv_heads ||
+            layer.block_tables.data != first.block_tables.data) {
+            fail("the layers are not of one cache");
+        }
+        if (layer.k_pages.data == nullptr || layer.v_pages.data == nullptr ||
+            (layer.k_scale_pages.data != nullptr) != layout.key.has_scale() ||
+            (layer.v_scale_pages.data != nullptr) != layout.value.has_scale()) {
+            fail("a layer without its planes");
+        }
+    }
+    for (const Tensor* t : {&kv_table_rows, &from, &to}) {
+        if (t->dtype != DType::I32 || t->data == nullptr || !t->is_contiguous() ||
+            t->ne[0] <= 0 || t->ne[0] != from.ne[0] || t->numel() != t->ne[0]) {
+            fail("rows, from and to must be I32 [B]");
+        }
+    }
+    detail::causal_kv_move_launch(layers, kv_table_rows, from, to, stream);
 }
 
 void causal_softmax_attention_cached(const Tensor& q, const Tensor& positions,

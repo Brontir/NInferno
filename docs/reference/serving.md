@@ -2055,7 +2055,7 @@ not take at startup.
 | `--lm-head-draft` | optimized proposal head | off |
 | `--ngram-draft-tokens N` | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. | auto (`15` where the family runs copy rounds) |
 | `--ngram-min-match M` | Tokens that must recur before a copy round runs, at least 1. | `12` |
-| `--side-drafts auto\|off\|N` | Side drafts beside an MTP chain (Gemma 4): up to `N` of the drafter's next choices for places of the chain, verified in the same round. Where the chain breaks at one the target agrees with, the round goes on from it. Output unchanged. `auto` takes as many as the round's price pays for at each depth and number of requests, and none for a mixture of experts or under `--activations exact`; other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own runs without them. | `auto` |
+| `--side-drafts auto\|off\|N` | Side drafts beside an MTP chain (Qwen 3.5/3.6/3.8, Gemma 4): up to `N` of the drafter's next choices for places of the chain, verified in the same round. Where the chain breaks at one the target agrees with, the round goes on from it. Output unchanged. `auto` takes as many as the round's price pays for at each depth and number of requests, and none for a mixture of experts or under `--activations exact`; other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own runs without them. | `auto` |
 
 ### Generation defaults
 

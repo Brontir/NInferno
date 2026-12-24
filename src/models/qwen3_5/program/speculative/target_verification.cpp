@@ -19,10 +19,15 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
                                  envelope, frame.target_hidden, frame.target_logits,
                                  frame.target_tokens, *frame.feature_sink);
     } else {
+        ops::GdnSideColumns columns;
+        if (frame.side_drafts != nullptr) {
+            columns = {.places = frame.side_drafts->places, .chain_columns = frame.chain_columns};
+        }
         card.target_verify_batch(frame.ids, frame.cache_positions, frame.rope_positions,
                                  frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
                                  envelope, frame.target_hidden, frame.target_logits,
-                                 frame.target_tokens);
+                                 frame.target_tokens,
+                                 frame.side_drafts != nullptr ? &columns : nullptr);
     }
     if (frame.proposal_q.data != nullptr) {
         ops::speculative_accept_sparse_drafts(
@@ -39,7 +44,16 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
             frame.accepted_drafts,
             dimension(
                 qwen3_5::detail::qwen_parameters(execution).model.resources().public_token_count),
-            frame.sampling, execution.work, execution.device.stream);
+            frame.sampling, execution.work, execution.device.stream, frame.side_drafts);
+    }
+    if (frame.side_drafts != nullptr) {
+        // An accepted side draft takes its place in the row's text, where the drafter, the
+        // continuation and the next rounds read it.
+        ops::speculative_place_side_drafts(frame.ids, frame.target_hidden, frame.accepted_drafts,
+                                           frame.side_drafts->last_columns,
+                                           execution.device.stream);
+        card.move_text_keys(frame.kv_table_rows, frame.side_drafts->moved_from,
+                            frame.side_drafts->moved_to);
     }
     if (qwen3_5::detail::qwen_parameters(execution).qwen4) {
         // Qwen4: the PLE history and the QSA tails advance along the accepted rows.
