@@ -2,9 +2,11 @@
 # whole in one shared library, which every test with device code links instead of its own static
 # copy. Whole, so that no test ever needs a member archive beside it. An RDC archive already carries
 # its device link (CUDA_RESOLVE_DEVICE_SYMBOLS), so the library links no device code of its own.
-# Its members are compiled position-independent (an x86-64 shared library takes no other code);
-# that is the only change the option makes to the objects the apps link.
+# Its members are compiled position-independent (an x86-64 shared library takes no other code), and
+# so are the selector's host objects, which ninferno_ops holds; that is the only change the option
+# makes to the objects the apps link.
 add_library(ninferno_ops_shared SHARED "${PROJECT_SOURCE_DIR}/tests/cmake/ops_shared_anchor.cpp")
+set_property(TARGET ninferno_ops_host_objects PROPERTY POSITION_INDEPENDENT_CODE ON)
 set(ninferno_whole "")
 foreach(m IN LISTS NINFERNO_SHARED_MEMBERS)
   if(TARGET ninferno_${m})

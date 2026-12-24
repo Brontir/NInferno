@@ -5075,6 +5075,49 @@ A long conversation, one sequence, its prompts after short ones on which the tri
 
 **What would reverse it.** A served cell that loses 1 % or more against `--weight-walk off`, twice.
 
+## 133. A round's linears are priced at the route the dispatch gives, and on Turing a tile of ggml's matrix kernel in two parts (24.12, rounds of an RTX 2080 Ti, the joint exam on four builds)
+
+**Question.** Gemma 4 12B Q4_K_M on an RTX 2080 Ti served four requests 7.3 % slower after the ring tile's change (DECISIONS 126). The machine code there is the same. What changed is the load table a first start makes: five drafts at two to four requests, where the rounds put three first.
+
+**Cause.** The price of a verify past eight tokens. The time of a model's linears, raced as a round runs them, against the price, in milliseconds:
+
+| | 8 tokens | 10 | 16 | 20 | step 8 to 10 | step 16 to 20 |
+|---|---:|---:|---:|---:|---:|---:|
+| Gemma 4 12B, raced | 16.18 | 24.94 | 25.33 | 32.02 | 8.76 | 6.69 |
+| priced before | 14.25 | 18.09 | 18.16 | 22.10 | 3.84 | 3.94 |
+| priced now | 14.25 | 23.25 | 22.51 | 29.26 | 9.00 | 6.76 |
+| Qwen3.5 9B, raced | 11.24 | 16.94 | 17.29 | 22.77 | 5.71 | 5.48 |
+| priced before | 10.51 | 13.43 | 13.47 | 16.03 | 2.92 | 2.56 |
+| priced now | 11.19 | 16.52 | 16.39 | 21.91 | 5.33 | 5.51 |
+
+A second tile of eight columns was half price, so a deeper draft looked free. Two things were wrong:
+
+- *The route.* The price took the cheapest of the analyzer's routes, not the one the call gets. The dispatch is asked now (`dispatched_route`): the ring tile's rule, the exact profile's schedule, else the selector.
+- *ggml's matrix kernel, which runs these calls on Turing.* A tile's loads and its multiplications were priced as overlapping in part (their hypotenuse). On Turing they follow one another: the sum. The ranker's own input keeps the hypotenuse, on which its trees were grown (`Settings::mmq_apart`).
+
+**Measured, served.** RTX 2080 Ti, Gemma 4 12B Q4_K_M, the same engine with the former price and with this one, servers in the order former, new, new, former, tok/s:
+
+| Requests | former | this price | |
+|---|---:|---:|---:|
+| 1 | 137.9 | 137.7 | -0.1 % |
+| 2 | 178.9 | 205.8 | +15.0 % |
+| 4 | 252.4 | 270.0 | +7.0 % |
+
+Qwen3.5 9B Q4_K_M keeps its table there, and its speed.
+
+**Measured, the exam.** The rounds of both models on the RTX 2080 Ti at 1 to 8 requests and depths 2 to 5 joined `tests/fixtures/spec_load/start_rounds.json`. The exam also judges what a start serves now, the depth of its load table, against the table the same rule makes of the rounds timed (100 cells of nine boards):
+
+| | mean loss | worst | cells over 3 % | price against the rounds, RTX 2080 Ti |
+|---|---:|---:|---:|---:|
+| the former price | -0.26 % | 19.4 % | 2 | 28.7 and 25.0 % off |
+| this one | -0.46 % | 4.8 % | 1 | 19.5 and 17.2 % off |
+
+A negative loss is a table faster than the rounds' own: the rule spreads its choice over the counts of requests. The first depth by price loses 0.23 % on the mean over 154 cells, as before. The cell left is Gemma 4 12B on the RTX 5090 at four requests, where depths 3 and 5 are 0.35 % apart by the price.
+
+The selector takes a millisecond a question, and a start asks for up to 64 widths of every linear, so each question is asked once. A plan of Gemma 4 12B on the RTX 2080 Ti takes 4.9 s, as before.
+
+**What would reverse it.** A board whose rounds put the former price's depth first by 3 % or more, or a Turing board where the matrix kernel's loads and multiplications overlap.
+
 ## 140. The attention, the recurrent state and the small kernels compile whole-program on every tree (24.12, compiled code of three architectures, the ops' times on seven boards)
 
 **Question.** The builds below 120a compile the kernels as relocatable device code (RDC), the 120a build each file whole. Which kernels
