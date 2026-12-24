@@ -1979,14 +1979,22 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // 3060's row.
 //
 // The forms round differently (the unfused one passes BF16 between its steps), so the invariant
-// profile runs one at every width: a token's bytes then follow no other token's call. The fused
-// one: at 1024 columns it takes 208 us a mix against the unfused form's 281 of that profile on the
-// RTX 5090, 293 against 406 on the RTX 4090, and a decode step keeps its time (the unfused form
-// took 15 and 4 % off the two boards' decode).
+// profile runs one at every width: a token's bytes then follow no other token's call. By that
+// profile's times, fused / unfused at 1, 8 and 1024 columns:
+// - RTX 5090 6.9 / 12.5, 9.7 / 13.4, 208 / 281; RTX 4090 the last 293 / 406 (the unfused form took
+//   15 and 4 % off the two boards' decode): fused.
+// - Quadro GV100 17.7 / 93.7, 58 / 95, 4499 / 2277: no tensor cores in either form, fused for the
+//   decode's sake.
+// - RTX 2080 Ti 18.5 / 34.6, 65 / 36, 6566 / 678: linear() has Turing's tensor cores and the fused
+//   kernels have not: unfused.
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
-    if (invariant_routes_active()) { return Qwen4HcForm::Fused; }
+    const DeviceClass& dc = device_class();
+    if (invariant_routes_active()) {
+        const bool linear_alone =
+            dc.features.mma_tensor && !dc.features.mma_slow && !dc.features.mma_bf16_native;
+        return linear_alone ? Qwen4HcForm::Unfused : Qwen4HcForm::Fused;
+    }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
-    const DeviceClass& dc   = device_class();
     int fused_max           = kQwen4HcFusedMaxTokens;
     if (!dc.features.pdl) { fused_max = kDownCtas > 2 * dc.sms ? 4 : 8; }
     return tokens <= fused_max ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;

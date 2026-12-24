@@ -95,10 +95,11 @@ struct Qwen4HcMixOutputs {
  * down projection with its SiLU (each CTA recomputes its slice of the norm, the four 1/rms factors
  * multiply the per-stream partial sums, the slices are summed in a fixed order), then the up
  * projection with the gate, the norm and the stream mean in its epilogue. Everything is FP32 up to
- * the BF16 mixed, and a column's bytes do not depend on the width. Decode and verify calls take it,
- * and every call of the invariant route profile (ops/prefill_routes.h). The unfused one, a wide
- * call's of the other profiles: the entry update and norm (xn rounded to BF16), linear() for down
- * and up (BF16 outputs), and the elementwise SiLU and gate-mix kernels.
+ * the BF16 mixed, and a column's bytes do not depend on the width. The unfused one: the entry
+ * update and norm (xn rounded to BF16), linear() for down and up (BF16 outputs), and the
+ * elementwise SiLU and gate-mix kernels. Decode and verify calls take the fused form, wider ones
+ * the unfused; the invariant route profile (ops/prefill_routes.h) one form for every call, the
+ * fused but on Turing.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write

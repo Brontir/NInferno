@@ -5341,11 +5341,13 @@ With 24 heads (Qwen3.8-Flash-Next) 1024 tokens over 14K keys take 1223 us for 37
 the measured cells one is slower, 8 tokens over 2K keys on an RTX 4060 Ti, 58.5 us for 48.8. How much the rows' choices overlap moves the
 new time by up to a third at 128K keys, the old one's threefold; the new one is shorter at each overlap measured.
 
-**The hyper-connections.** The exact mode runs the fused kernels at every width. Two things had made their sums follow the call: the other
-form, and the order in which a warp's lanes were added, which went by the number of columns. The order is one now. From 17 columns on tensor
-cores have tiles of their own, with the same sums in the same order: a CTA takes every row of the down weight by 32 columns of one 512-value
-slice (`down_wide_kernel`), `down_reduce_kernel` adds the slices up, and the up projection takes 64 channels by 32 columns a CTA. Volta and
-Turing run passes of 16 columns side by side. The default mode keeps its form by width. One mix of the exact mode, us, before -> now:
+**The hyper-connections.** The exact mode runs the fused kernels at every width, but on Turing. Two things had made their sums follow the
+call: the other form, and the order in which a warp's lanes were added, which went by the number of columns. The order is one now. From 17
+columns on tensor cores have tiles of their own, with the same sums in the same order: a CTA takes every row of the down weight by 32
+columns of one 512-value slice (`down_wide_kernel`), `down_reduce_kernel` adds the slices up, and the up projection takes 64 channels by 32
+columns a CTA. Volta runs passes of 16 columns side by side: 4499 us a mix of 1024 for the chain's 2277, but 17.7 for 93.7 at one column.
+Turing keeps the chain at every width, its `linear()` has tensor cores and the fused kernels have not: 678 us for 6566 at 1024 columns, 35
+for 19 at one. The default mode keeps its form by width. One mix of the exact mode, us, before -> now:
 
 | Board | 1 column | 8 | 64 | 1024 |
 |---|---:|---:|---:|---:|
