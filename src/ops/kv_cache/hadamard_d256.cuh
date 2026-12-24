@@ -69,4 +69,28 @@ __device__ __forceinline__ void normalized_hadamard_d256_inplace(float (&values)
     for (float& value : values) { value = __fmul_rn(value, 0x1p-4f); }
 }
 
+// The same transform of several rows, row r's values at 8 r. Stage by stage over all of them: a
+// warp issues the shuffles of the other rows while it waits for those of one.
+template <int Values>
+__device__ __forceinline__ void normalized_hadamard_d256_rows_inplace(float (&values)[Values],
+                                                                      int lane) {
+    static_assert(Values % 8 == 0);
+    hadamard_d32_columns_inplace(values, lane);
+#pragma unroll
+    for (int span = 1; span < 8; span <<= 1) {
+#pragma unroll
+        for (int base = 0; base < Values; base += 2 * span) {
+#pragma unroll
+            for (int offset = 0; offset < span; ++offset) {
+                const float low              = values[base + offset];
+                const float high             = values[base + offset + span];
+                values[base + offset]        = __fadd_rn(low, high);
+                values[base + offset + span] = __fsub_rn(low, high);
+            }
+        }
+    }
+#pragma unroll
+    for (float& value : values) { value = __fmul_rn(value, 0x1p-4f); }
+}
+
 } // namespace ninferno::ops
