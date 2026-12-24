@@ -879,9 +879,19 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     constexpr int kChunks = Columns * 16, kWhole = kChunks / kActivationBy;
     constexpr int kCopies =
         (kChunks + M::kScaleCopies + M::kSumCopies + kActivationBy - 1) / kActivationBy;
+    // The columns between two of a thread's chunks, whose place in a column is the same. Past L1 a
+    // thread keeps the first chunk's addresses and the columns behind it, and works out the rest:
+    // four registers a copy were more than the widest tiles have.
+    constexpr int kApart = kActivationBy / 16;
+    static_assert(kActivationBy % 32 == 0, "a thread's columns are all even or all odd");
+    constexpr int kKept = M::kPastL1 && Planes == 2 ? kWhole : 0;
+    const int column = thread % kActivationBy >> 4, chunk_of = thread & 15;
+    const int behind = a.tokens * Planes - 1 - column;
+    const std::uint8_t* const chunks =
+        x.codes + static_cast<std::uint64_t>(static_cast<unsigned>(a.k)) * column + chunk_of * 16;
     Copy copy[Direct ? 1 : kCopies];
 #pragma unroll
-    for (int m = 0; m < (Direct ? 0 : kCopies); ++m) {
+    for (int m = kKept; m < (Direct ? 0 : kCopies); ++m) {
         const int at = thread % kActivationBy + m * kActivationBy, scale = at - kChunks;
         const int sum = scale - M::kScaleCopies, last = a.tokens * Planes - 1;
         if (at < kChunks) {
@@ -905,11 +915,22 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         if constexpr (Direct) {
             own.load(a, s, to, thread % kActivationBy);
         } else {
+            if constexpr (kKept != 0) {
+                const unsigned at              = to + M::chunk_at(column, chunk_of);
+                const std::uint8_t* const from = chunks + s * kRingStageK;
+#pragma unroll
+                for (int m = 0; m < kKept; ++m) {
+                    if (m * kApart > behind) continue;
+                    copies.copy16(at + m * kApart * kRingStageK,
+                                  from + static_cast<std::uint64_t>(static_cast<unsigned>(a.k)) *
+                                             (m * kApart));
+                }
+            }
             // Through L1 every token's chunks are copied, and the loop ends with the last sums: the
             // 16-bit tile of 64 columns, one CTA of four warps an SM, is that sensitive to its
             // order (a `continue` there is 3 % of a round of 30 tokens on an RTX 5070 Ti).
 #pragma unroll
-            for (int m = 0; m < kCopies; ++m) {
+            for (int m = kKept; m < kCopies; ++m) {
                 if constexpr (M::kPastL1) {
                     if (copy[m].from == nullptr) continue;
                 } else if (m >= kWhole && copy[m].from == nullptr) {
