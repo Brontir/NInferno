@@ -326,11 +326,6 @@ struct MoeTuneReport {
 /// NInferno's cache directory). The engine sets both at construction.
 void set_moe_tune(TuneMode mode, const std::filesystem::path& cache_dir);
 
-/// The engine's kernel warm-up (#1618), on the current device: while on, a staged call copies no
-/// expert; a routed expert the cache does not hold reads MoeWeights::zero_expert (its result is
-/// the warm-up's, discarded). Read by the staging kernels at each launch.
-void set_moe_warm_up(bool on);
-
 /**
  * Tunes this layer's decode routes on this GPU: at T = 1..max_tokens (at most 16), every widths a
  * route table does not cover, the plan of the least time on the layer's own weights (each call

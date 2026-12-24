@@ -3,8 +3,9 @@
 // class the warm-up covered, with its rounds, takes no more Device memory and leaves the stack
 // limit. The dry run names the rung the start selects, and the start launches every graph it
 // uploads. Prints what the prompts took. Env: NINFERNO_TEST_ARTIFACT (else skip 77);
-// NINFERNO_TEST_SPEC ("mtp:5", "dflash2:7", "dflash:3"; unset: plain decode) and
-// NINFERNO_TEST_DRAFTER (a drafter in a file of its own).
+// NINFERNO_TEST_SPEC ("mtp:5", "dflash2:7", "dflash:3"; unset: plain decode),
+// NINFERNO_TEST_DRAFTER (a drafter in a file of its own) and NINFERNO_TEST_EXPERT_CACHE (the routed
+// experts stay on the host, with a Device cache of so many MiB).
 #include "core/decode_graph.h"
 #include "ninferno/engine.h"
 #include "ninferno/types.h"
@@ -81,6 +82,10 @@ int main() {
         options.kv_capacity             = ninferno::KvCapacityPolicy::automatic();
         options.speculative =
             speculation_of(std::getenv("NINFERNO_TEST_SPEC"), std::getenv("NINFERNO_TEST_DRAFTER"));
+        if (const char* cache = std::getenv("NINFERNO_TEST_EXPERT_CACHE")) {
+            options.expert_offload   = ninferno::ExpertOffload::Fixed;
+            options.expert_cache_mib = static_cast<std::uint32_t>(std::stoul(cache));
+        }
         const std::uint32_t planned = ninferno::plan_engine(options).rung;
         ninferno::Engine engine(options);
         const ninferno::MemorySummary memory = engine.memory_summary();
