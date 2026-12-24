@@ -591,15 +591,17 @@ inline constexpr int kMoeW4a8BlockM = 64; // slots per CTA (divides kJobColumns)
 // the speed profile (decode, verify) keeps the streaming tiles of eight columns, and past which it
 // takes the prefill's of 64 (moe.cpp wide_call). A wide tile reads an expert once and multiplies
 // its 64 columns whatever it has: at 64 tokens, eight requests of eight columns, an expert of 256
-// has two. One layer with the streaming tiles against the wide ones, us, 64 tokens:
-//                                          slots  RTX 5090    4090    4070 Ti S  5070 Ti  4060 Ti
-//   IQ2_XXS, IQ2_XS    Qwen 35B-A3B        2      @a@
-//   Q4_K               Qwen 35B-A3B        2      @b@
-//   Q4_K, Q4_0         Gemma 4 26B-A4B     4      @c@
-//   MXFP4              gpt-oss-20b         8      @d@
-// Over six layers at 64 to 256 tokens on @n@ boards no cell of at most eight slots is slower
-// (DECISIONS 184). Past them it goes by the format and the experts' size: level at 8 to 12 slots
-// for gpt-oss, at 12 to 20 for the others.
+// has two. One layer, us, the wide tiles > the streaming ones:
+//                             tokens  slots    RTX 5090        4090         3090      4060 Ti
+//   IQ2_XXS Qwen 35B-A3B        64      2     477 > 193   632 > 262  1266 >  494  2092 >  871
+//   IQ3_XXS Qwen 35B-A3B       256      8     770 > 391   961 > 519  2215 >  978  3318 > 1872
+//   Q4_K    Qwen 35B-A3B       128      4     546 > 307   768 > 523  1514 >  665  2523 > 1799
+//   Q4_K    Gemma 4 26B-A4B    128      8     528 > 356   742 > 553  1366 >  860  2264 > 1928
+//   MXFP4   gpt-oss-20b         64      8     453 > 319   809 > 550  1320 >  900  2191 > 1996
+// Over 21 layers on six boards the streaming tiles are behind up to eight slots with Q8 experts
+// alone, by 1 % at six slots and 9 at eight (tools/fits/moe/wide_slots.py, DECISIONS 184). Where
+// the two meet past them goes by the format and the experts: at 9 to 16 slots for gpt-oss, at 12
+// to 24 for a layer of 256.
 inline constexpr double kMoeNarrowMeanSlots = 8;
 // The decode/prefill band edge: the project-wide width from which a call is in the prefill band
 // (docs/maintainer/environment.md, decisions.md). A CHOSEN value, neither a tile size nor a
