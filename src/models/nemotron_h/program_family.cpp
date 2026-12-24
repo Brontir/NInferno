@@ -596,7 +596,8 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
         mtp_pass_->forward(core.work, mtp_ids, hidden, positions, kv, 1,
                            {.max_visible_keys = base + len, .max_tokens = t}, u);
         if (is_last && state.mtp_proposal_extent != 0) {
-            const ops::ScopedPrefillRoutes speed_routes(false); // the drafter's steps, as in a round
+            const ops::ScopedPrefillRoutes speed_routes(
+                false); // the drafter's steps, as in a round
             propose_chain(core, kv, u.slice(1, t - 1, 1), static_cast<std::int32_t>(base + len),
                           state.mtp_proposal_extent);
         }

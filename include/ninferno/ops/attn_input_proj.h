@@ -36,9 +36,9 @@ void attn_input_proj(const Tensor& x, const Weight& query_key_weight,
 
 /**
  * The same projection with call-scoped transient storage sized by
- * attn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call computes
- * both parents on int8 activations (the generic path's W4A8 tiers), as linear does for these
- * formats. Without the option the capacity is zero and the call is the one above.
+ * attn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call
+ * computes both parents on int8 activations (the generic path's W4A8 tiers), as linear does for
+ * these formats. Without the option the capacity is zero and the call is the one above.
  */
 [[nodiscard]] std::size_t attn_input_proj_pair_workspace_capacity_bytes(std::int32_t min_tokens,
                                                                         std::int32_t max_tokens);

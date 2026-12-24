@@ -29,10 +29,9 @@ namespace ninferno::ops {
  * Policy-bearing capacity query. Q4/Q8 use A16 under every policy. NVFP4 uses A16 under
  * A16Only and AllowA8 at every positive T (AllowA8 past T=16: the A16 projection's gate/up
  * plane), except an AllowA8 call inside a prefill, which takes the generic int8 W4A8 (from 17
- * tokens its planes are reserved whether or not a prefill runs); AllowA4 accepts every positive T. Row-scaled FP8 accepts all
- * policies, with A8 permitted by AllowA8/AllowA4.
- * A permissive policy covers whichever qualified route the private resolver selects across the
- * requested interval.
+ * tokens its planes are reserved whether or not a prefill runs); AllowA4 accepts every positive T.
+ * Row-scaled FP8 accepts all policies, with A8 permitted by AllowA8/AllowA4. A permissive policy
+ * covers whichever qualified route the private resolver selects across the requested interval.
  */
 [[nodiscard]] std::size_t
 linear_swiglu_workspace_capacity_bytes(QType qtype, std::int32_t gate_up_rows,

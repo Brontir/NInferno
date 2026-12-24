@@ -150,12 +150,13 @@ enum class DrafterOp { Linear, LinearAdd, LinearSwiGlu, Generic };
  * compute under every policy at every positive T. NVFP4 uses A16 for A16Only. Under AllowA8 (A8
  * without A4) a call inside a prefill (ops::prefill_routes_active) takes the generic path's int8
  * W4A8 (activations quantized per 32 values) instead of the registered problem's A16 kernels;
- * every other AllowA8 call (decode, speculative verify of any width) keeps them. AllowA4 permits the private resolver to select either a qualified A16 route or activation
- * quantization to NVFP4 at every positive T. The selected route depends only on the registered
- * problem, T and the route profile. A build without the native NVFP4 kernels runs every NVFP4
- * call on the generic path: A16, or under AllowA8/AllowA4 int8 activations (W4A8 in a prefill and
- * from 17 tokens, R8 at decode). Where the BF16 MMA is native, a speed-profile call (decode batch, speculative
- * verify) of 17-32 tokens runs the A16 register MMA, and W4A8 from 33 tokens.
+ * every other AllowA8 call (decode, speculative verify of any width) keeps them. AllowA4 permits
+ * the private resolver to select either a qualified A16 route or activation quantization to NVFP4
+ * at every positive T. The selected route depends only on the registered problem, T and the route
+ * profile. A build without the native NVFP4 kernels runs every NVFP4 call on the generic path: A16,
+ * or under AllowA8/AllowA4 int8 activations (W4A8 in a prefill and from 17 tokens, R8 at decode).
+ * Where the BF16 MMA is native, a speed-profile call (decode batch, speculative verify) of 17-32
+ * tokens runs the A16 register MMA, and W4A8 from 33 tokens.
  *
  * @par Workspace
  * `workspace` is caller-owned call-scoped transient storage sized by

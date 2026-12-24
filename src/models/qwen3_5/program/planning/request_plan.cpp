@@ -1437,9 +1437,8 @@ ProgramImpl::prefill_boundaries(const PreparedPromptData& prompt, std::uint32_t 
         return std::any_of(item.token_spans.begin(), item.token_spans.end(),
                            [&](const TokenSpan& span) { return span.begin + span.count > begin; });
     };
-    const bool joins =
-        model.traits().joined_prefill &&
-        std::none_of(prompt.vision_items.begin(), prompt.vision_items.end(), unread);
+    const bool joins = model.traits().joined_prefill &&
+                       std::none_of(prompt.vision_items.begin(), prompt.vision_items.end(), unread);
     if (!joins) {
         const auto& frontiers = prompt.identity.rewrite_execution_frontiers;
         out.insert(out.end(), frontiers.begin(), frontiers.end());

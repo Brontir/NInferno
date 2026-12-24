@@ -406,7 +406,7 @@ int run_nvfp4_target_case(DevicePackedWeight& parent, std::int32_t tokens,
     int failures                       = 0;
     const bool a4                      = policy == ops::LinearPolicy::AllowA4;
     // AllowA8 in a prefill: the generic W4A8 (int8 x per 32 values) writes the four parts.
-    const bool a8 = policy == ops::LinearPolicy::AllowA8 && prefill;
+    const bool a8                       = policy == ops::LinearPolicy::AllowA8 && prefill;
     const ReductionCriterion& criterion = a4   ? kAttnInputProjA4Tolerance
                                           : a8 ? kAttnInputProjA8Tolerance
                                                : kAttnInputProjA16Tolerance;

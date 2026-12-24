@@ -317,7 +317,8 @@ struct Projection {
             tensors.emplace_back(stores.back().p, DType::BF16,
                                  std::initializer_list<std::int32_t>{rows, tokens});
         }
-        const Tensor tx(static_cast<std::uint16_t*>(x.p) + static_cast<std::size_t>(offset) * hidden,
+        const Tensor tx(static_cast<std::uint16_t*>(x.p) +
+                            static_cast<std::size_t>(offset) * hidden,
                         DType::BF16, {hidden, tokens});
         DeviceArena workspace(std::max<std::size_t>(workspace_bytes(tokens), 256));
         launch(tx, tensors, workspace);
@@ -325,8 +326,9 @@ struct Projection {
         std::vector<std::vector<std::uint16_t>> host;
         for (std::size_t i = 0; i < outputs.size(); ++i) {
             auto& values = host.emplace_back(static_cast<std::size_t>(outputs[i]) * tokens);
-            cuda_check(cudaMemcpy(values.data(), stores[i].p, stores[i].bytes, cudaMemcpyDeviceToHost),
-                       "download");
+            cuda_check(
+                cudaMemcpy(values.data(), stores[i].p, stores[i].bytes, cudaMemcpyDeviceToHost),
+                "download");
         }
         return host;
     }
@@ -356,8 +358,9 @@ int check(const Projection& p, bool same_bytes) {
     compare(5, 3);
     compare(31, 7);
     if (failures == 0) {
-        std::cout << p.label << (same_bytes ? ": 1 to 17 tokens as in " : ": 1 to 17 tokens beside ")
-                  << kWide << '\n';
+        std::cout << p.label
+                  << (same_bytes ? ": 1 to 17 tokens as in " : ": 1 to 17 tokens beside ") << kWide
+                  << '\n';
     }
     return failures;
 }
@@ -389,59 +392,59 @@ int check_projections(int& cases) {
     for (const QType qtype :
          {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::Q8_G32_FP16, QType::BF16}) {
         if (!qtype_runs(qtype, "the input projections")) continue;
-        const bool narrow          = qtype == QType::Q8_G32_FP16; // the 35B's: 2048 values
-        const std::int32_t hidden  = narrow ? 2048 : 5120;
-        const std::int32_t head    = narrow ? 4096 : 6144;
-        const std::int32_t small   = narrow ? 512 : 1024;
-        const std::int32_t attn_n  = 2 * (head + small);
-        const std::int32_t gdn_n   = narrow ? 12288 : 16384;
-        const DeviceWeight attn    = weight_of(qtype, attn_n, hidden);
-        const std::string format   = generic::format_label(qtype);
+        const bool narrow         = qtype == QType::Q8_G32_FP16; // the 35B's: 2048 values
+        const std::int32_t hidden = narrow ? 2048 : 5120;
+        const std::int32_t head   = narrow ? 4096 : 6144;
+        const std::int32_t small  = narrow ? 512 : 1024;
+        const std::int32_t attn_n = 2 * (head + small);
+        const std::int32_t gdn_n  = narrow ? 12288 : 16384;
+        const DeviceWeight attn   = weight_of(qtype, attn_n, hidden);
+        const std::string format  = generic::format_label(qtype);
         for (const auto& [policy, name] : policies(qtype)) {
             const bool same = registered_invariant(qtype, policy);
-            run_check({.label   = format + ' ' + name + " attention input",
-                       .hidden  = hidden,
-                       .outputs = {head, head, small, small},
-                       .workspace_bytes =
-                           [&, policy](std::int32_t t) {
-                               return ops::attn_input_proj_workspace_capacity_bytes(
-                                   qtype, attn_n, hidden, policy, t, t);
-                           },
-                       .launch =
-                           [&, policy](const Tensor& x, std::vector<Tensor>& out,
-                                       WorkspaceArena& ws) {
-                               ops::attn_input_proj(x, attn.weight, out[0], out[1], out[2], out[3],
-                                                    policy, ws, nullptr);
-                           }},
-                      same);
+            run_check(
+                {.label   = format + ' ' + name + " attention input",
+                 .hidden  = hidden,
+                 .outputs = {head, head, small, small},
+                 .workspace_bytes =
+                     [&, policy](std::int32_t t) {
+                         return ops::attn_input_proj_workspace_capacity_bytes(qtype, attn_n, hidden,
+                                                                              policy, t, t);
+                     },
+                 .launch =
+                     [&, policy](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
+                         ops::attn_input_proj(x, attn.weight, out[0], out[1], out[2], out[3],
+                                              policy, ws, nullptr);
+                     }},
+                same);
             if (qtype == QType::BF16) continue; // no such parent
             const DeviceWeight gdn = weight_of(qtype, gdn_n, hidden);
-            run_check({.label   = format + ' ' + name + " GDN input",
-                       .hidden  = hidden,
-                       .outputs = {gdn_n - head, head},
-                       .workspace_bytes =
-                           [&, policy](std::int32_t t) {
-                               return ops::gdn_input_proj_workspace_capacity_bytes(
-                                   qtype, gdn_n, hidden, policy, t, t);
-                           },
-                       .launch =
-                           [&, policy](const Tensor& x, std::vector<Tensor>& out,
-                                       WorkspaceArena& ws) {
-                               ops::gdn_input_proj(x, gdn.weight, out[0], out[1], policy, ws,
-                                                   nullptr);
-                           }},
-                      same);
+            run_check(
+                {.label   = format + ' ' + name + " GDN input",
+                 .hidden  = hidden,
+                 .outputs = {gdn_n - head, head},
+                 .workspace_bytes =
+                     [&, policy](std::int32_t t) {
+                         return ops::gdn_input_proj_workspace_capacity_bytes(qtype, gdn_n, hidden,
+                                                                             policy, t, t);
+                     },
+                 .launch =
+                     [&, policy](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
+                         ops::gdn_input_proj(x, gdn.weight, out[0], out[1], policy, ws, nullptr);
+                     }},
+                same);
         }
     }
     // The Q4 and Q5 parents of the 27B.
     const DeviceWeight qk = weight_of(QType::Q4_G64_FP16, 7168, 5120);
     const DeviceWeight gv = weight_of(QType::Q5_G64_FP16, 7168, 5120);
-    run_check({.label           = "q4, q5 attention input",
-               .hidden          = 5120,
-               .outputs         = {6144, 6144, 1024, 1024},
-               .workspace_bytes = [](std::int32_t t) {
-                   return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t);
-               },
+    run_check({.label   = "q4, q5 attention input",
+               .hidden  = 5120,
+               .outputs = {6144, 6144, 1024, 1024},
+               .workspace_bytes =
+                   [](std::int32_t t) {
+                       return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t);
+                   },
                .launch =
                    [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
                        ops::attn_input_proj(x, qk.weight, gv.weight, out[0], out[1], out[2], out[3],
@@ -450,17 +453,17 @@ int check_projections(int& cases) {
               true);
     const DeviceWeight qk4 = weight_of(QType::Q4_G64_FP16, 4096, 5120);
     const DeviceWeight vz  = weight_of(QType::Q5_G64_FP16, 12288, 5120);
-    run_check({.label           = "q4, q5 GDN input",
-               .hidden          = 5120,
-               .outputs         = {10240, 6144},
-               .workspace_bytes = [](std::int32_t t) {
-                   return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t);
-               },
-               .launch =
-                   [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                       ops::gdn_input_proj(x, qk4.weight, vz.weight, out[0], out[1], ws, nullptr);
-                   }},
-              true);
+    run_check(
+        {.label   = "q4, q5 GDN input",
+         .hidden  = 5120,
+         .outputs = {10240, 6144},
+         .workspace_bytes =
+             [](std::int32_t t) { return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t); },
+         .launch =
+             [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
+                 ops::gdn_input_proj(x, qk4.weight, vz.weight, out[0], out[1], ws, nullptr);
+             }},
+        true);
     return failures;
 }
 
@@ -481,9 +484,8 @@ int main() {
             const std::string format = generic::format_label(qtype);
             for (const auto& [policy, name] : policies(qtype)) {
                 for (const Op op : {Op::Store, Op::Add, Op::SwiGlu, Op::GeGlu}) {
-                    failures += guarded(format, [&] {
-                        return check(Case{op, weight, policy}, format, name);
-                    });
+                    failures += guarded(
+                        format, [&] { return check(Case{op, weight, policy}, format, name); });
                     ++cases;
                 }
             }

@@ -45,9 +45,9 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
 
 /**
  * The same projection with call-scoped transient storage sized by
- * gdn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call computes
- * both parents on int8 activations (the generic path's W4A8 tiers), as linear does for these
- * formats. Without the option the capacity is zero and the call is the one above.
+ * gdn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call
+ * computes both parents on int8 activations (the generic path's W4A8 tiers), as linear does for
+ * these formats. Without the option the capacity is zero and the call is the one above.
  */
 [[nodiscard]] std::size_t gdn_input_proj_pair_workspace_capacity_bytes(std::int32_t min_tokens,
                                                                        std::int32_t max_tokens);
