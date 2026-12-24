@@ -6578,14 +6578,14 @@ Against that rule the same columns bring, with two and with four more: Qwen3.8 2
 
 | Board, model, drafter | 1 request | 2 | 4 |
 |---|---:|---:|---:|
-| RTX 3090, Qwen3.5 9B Q4_K_M, MTP | 265 → 292 (+9.9 %) | 445 → 486 (+9.4 %) | 793 → 810 (+2.0 %) |
+| RTX 3090, Qwen3.5 9B Q4_K_M (the MTP GGUF), MTP | 265 → 292 (+9.9 %) | 445 → 486 (+9.4 %) | 793 → 810 (+2.0 %) |
 | RTX 4070 Ti SUPER, the same | 221 → 256 (+16.0 %) | 387 → 436 (+12.7 %) | 696 → 742 (+6.5 %) |
 | RTX 4070 Ti, Gemma 4 12B Q4_K_M, assistant | 161 → 181 (+12.3 %) | 270 → 298 (+10.6 %) | 486 → 525 (+8.1 %) |
-| RTX 4090, Qwen3.8 27B UD-Q4_K_S, MTP | 163 → 180 (+10.8 %) | 261 → 290 (+10.9 %) | 423 → 461 (+9.1 %) |
+| RTX 4090, Qwen3.8 27B UD-Q4_K_S, DFlash2, seven drafts | 163 → 180 (+10.8 %) | 261 → 290 (+10.9 %) | 423 → 461 (+9.1 %) |
 | RTX 5070 Ti, Qwen3.8 27B UD-IQ3_XXS, MTP | 138 → 148 (+6.8 %) | 235 → 241 (+2.5 %) | 370 → 376 (+1.7 %) |
 | the same, DFlash2, seven drafts | 158 → 169 (+7.2 %) | 226 → 250 (+10.4 %) | 331 → 361 (+9.1 %) |
 
-The two rows of the RTX 5070 Ti verified no side draft before this change, the first for its published profile. Against the rule of 127 and 151,
+The rows with DFlash2 verified no side draft before this change, nor did the RTX 5070 Ti's with MTP, for its published profile. Against the rule of 127 and 151,
 by request: the RTX 3090's row +2.2, +1.1 and +1.6 %, the RTX 4070 Ti SUPER's +1.5, +0.4 and +1.0, Gemma 4 12B on that board +0.8, +0.1 and +1.0.
 
 One column more than the chain and its price takes: on the RTX 5070 Ti a verify of five tokens moves to the ring tile, which the i-quants make
