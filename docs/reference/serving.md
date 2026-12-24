@@ -1999,17 +1999,19 @@ not take at startup.
   the codebook i-quants IQ3_XXS/IQ3_S/IQ2_XXS/IQ2_XS/IQ2_S/IQ1_S/IQ1_M; MXFP4; u4; not the output
   head; `kept_block_policy`), int8 activations. The ternary and two-bit TQ1_0, TQ2_0, Q1_0 and
   Q2_0 keep BF16 activations. The answer can depend on the load, and on where a prompt was cut.
-  - On RTX 30, 40 and 50 a prefill call of 17 tokens or more keeps 16-bit activations for Q4_0,
-    Q8_0, the K-quants, IQ4_NL/IQ4_XS, IQ3_XXS and IQ3_S: the kernel that reads them is faster than
-    the int8 ones there, and a token's linears give it the same bytes in a piece of any size
-    (DECISIONS 135).
-  - For the other GGUF block formats, and for all of them on RTX 20, ggml's int8 matrix kernel runs
-    a prefill call 512 tokens at a time and can split each sum across SMs by how many tokens that
-    piece has (stream-k), so a token in a piece of another size or start can get other last bits.
-  - Two cold prefills of the same prompt with the same `--prefill-chunk` cut it alike. A prefill
-    resumed from the cache at another point (a turn boundary, a long anchor, the end of an earlier
-    answer) does not, and a resumed piece under 17 tokens takes the decode kernels for every
-    format. In our checks the chosen tokens stayed the same and the logprobs moved by up to 0.13
+  - On RTX 30, 40 and 50 a prefill call of up to 64 tokens waits for its weights, and a longer one
+    for its products. The short one runs the int8 kernel that reads weights at the memory's rate
+    (every GGUF block format but Q4_1, Q5_0 and Q5_1, and Q8_0). The long one keeps 16-bit
+    activations for Q4_0, Q8_0, the K-quants, IQ4_NL/IQ4_XS, IQ3_XXS and IQ3_S, for the kernel that
+    multiplies them is the faster one there (DECISIONS 135).
+  - The long calls of the other GGUF block formats, and every one on RTX 20, run ggml's int8 matrix
+    kernel, 512 tokens at a time. It can split each sum across SMs by how many tokens that piece
+    has (stream-k).
+  - So a token in a piece of another size or start can get other last bits, and in a short piece
+    another rounding of its activations. Two cold prefills of the same prompt with the same
+    `--prefill-chunk` cut it alike. A prefill resumed from the cache at another point (a turn
+    boundary, a long anchor, the end of an earlier answer) does not. In our checks the logprobs of
+    greedy tokens moved by up to @@LOGPROB@@, and two words that near now and then changed places
     (#492).
 
   `--activations exact` gives the same bytes at any cut.
@@ -2017,7 +2019,7 @@ not take at startup.
   int8 activations where its route has them and none takes four, whatever the artifact recorded:
   the sites it kept BF16 (heads and embeddings recorded BF16 excepted) and the NVFP4 weights
   recorded for 4 bits (routed and shared experts included) alike, which may move quality. NVFP4
-  weights take them on prefill calls of 17 tokens or more on every GPU but Volta (V100 multiplies
+  weights take them on every prefill call on every GPU but Volta (V100 multiplies
   NVFP4 with BF16 activations on its tiled route); on RTX 50 (FP4 tensor cores) decode stays BF16,
   and so does speculative verify on the layers with native NVFP4 kernels (generic-path shapes take
   int8 from 17 tokens), while GPUs without FP4 tensor cores use int8 there too. Qwen 3.5/3.6 MoE
@@ -2269,9 +2271,9 @@ message of a cached conversation reuses that conversation's cache up to the dive
 256 tokens, leaving a suffix of 17 or more tokens, or ending at a message boundary) and prefills the
 rest. Only the rows the earlier request's own prefill wrote are reused. Under `--activations exact`
 the answer equals a cold prefill's byte for byte; under the default (`fast`) the tokens usually
-match but the logprobs can move: a resumed piece under 17 tokens takes the decode kernels, and where
-the int8 matrix kernel reads the prompt it splits K by the slice width, so a prefill resumed off a
-slice boundary gets other last bits (issue #492). Hybrid and sliding-window models
+match but the logprobs can move: a resumed piece of up to 64 tokens can run another kernel than the
+call that held it before, and where the int8 matrix kernel reads the prompt it splits K by the slice
+width (issue #492). Hybrid and sliding-window models
 (Qwen3.5, Gemma 4) keep the other paths: for them reuse needs a turn boundary, an identical prompt,
 or a shared prefix at the end of a message.
 
