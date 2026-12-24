@@ -354,6 +354,18 @@ std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
+    if (!ring_supports(p.qtype)) return std::nullopt;
+    // A call of too little work for the tile's CTAs is ranked, past the widths at which a start's
+    // duel has the word (kRingContestedTokens). To them the tile keeps the call as before. The
+    // law is fitted past them, on calls timed alone. From five tokens it took Gemma 4 12B's
+    // 3840x4096 matrices off the tile at five on an RTX 4090 (78.6 M weight-tokens, its SMs ask
+    // 89.6 M) for a route 8 % behind the tile alone, and the plain round of five sequences took
+    // 4.7 % longer: 0.39 ms beside the weight walk, 0.06 without it. The companion follows the
+    // tile's marks (DECISIONS 132), and another kernel's call leaves it none.
+    if (tokens > kRingContestedTokens &&
+        !ring_verify_takes(schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
+        return std::nullopt;
+    }
     return schedule;
 }
 

@@ -664,6 +664,16 @@ inline constexpr Holdout h_volta_copy_bound = Holdout::none(
     "the same bound as choice_constants.h kVoltaCopyMinDramBps (the estimate's copy)");
 
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "kRingVerifyWork",
+     Holdout::none(
+         "route_tune graphs of the int8 ring tile against the ranking's first other route on an "
+         "RTX 3090, an RTX 4090 and an RTX 5070 Ti: 20 matrices of 0.5 to 59 M weights in Q4_K, "
+         "Q6_K, Q8_0 and IQ3_XXS at 12 to 48 tokens, 640 cells a board (2026-12-24)",
+         "one number for the three boards, fitted and scored on the same cells: no board and no "
+         "matrix left out, and the timings are not in the repository. The row has its "
+         "sensitivity: over the faster of the two routes 0.6 M leaves 1.5, 2.1 and 1.3 %, the "
+         "0.7 M taken 1.2, 1.9 and 1.5 %, 0.8 M 1.2, 1.3 and 2.2 %",
+         "route_rules.h at kRingVerifyWork; generic_ring_shape.h at ring_verify_pays")},
     {kRouteRules, "kVoltaCopyMinDramGbps", h_volta_copy_bound},
     {kRouteRules, "volta_copy_pays: the two comparisons", h_volta_copy_bound},
     {kRouteRules, "kRmmaMidMinTokens", h_speed_rule},

@@ -101,7 +101,7 @@ void ring_ctas_leave_the_companion_room() {
             const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
             const gen::RingWork work{c.group, c.decode};
             for (const int schedule : {gen::kRingA8, gen::kRingSplit, gen::kRingExact}) {
-                for (int columns = 8; columns <= gen::kRingMaxColumns; columns += 8) {
+                for (int columns = 8; columns <= gen::ring_max_columns(schedule); columns += 8) {
                     const gen::RingTile tile =
                         gen::ring_schedule_tile(codec, schedule, columns, 5120, card->cc);
                     const int own     = gen::ring_shared_bytes(codec, tile, card->cc);
