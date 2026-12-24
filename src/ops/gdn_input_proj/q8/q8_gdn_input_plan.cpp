@@ -63,9 +63,8 @@ Q8GdnInputConvPlan q8_gdn_input_conv_resolve_plan(const Q8GdnInputProblem& probl
             "Q8 GDN input conv: exact problem or column count is not admitted");
     }
     if (batch_size > 1) { return {Q8GdnInputConvScheduleId::Materialized}; }
-    const std::int32_t cols = prefill_route_tokens(problem.cols);
-    if (cols == 1) { return {Q8GdnInputConvScheduleId::DecodeFused}; }
-    if (cols <= 16) { return {Q8GdnInputConvScheduleId::SplitKMmaFused}; }
+    if (problem.cols == 1) { return {Q8GdnInputConvScheduleId::DecodeFused}; }
+    if (problem.cols <= 16) { return {Q8GdnInputConvScheduleId::SplitKMmaFused}; }
     return {Q8GdnInputConvScheduleId::Materialized};
 }
 

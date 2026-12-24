@@ -340,7 +340,9 @@ static bool volta_tiled_parent(const Tensor& x, const Weight& weight,
                                std::initializer_list<Tensor*> outs,
                                std::initializer_list<std::int32_t> rows, WorkspaceArena* workspace,
                                cudaStream_t stream) {
-    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only, x.ne[1])) return false;
+    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only,
+                                             prefill_route_tokens(x.ne[1])))
+        return false;
     detail::generic::Call call;
     call.x      = &x;
     call.weight = &weight;
@@ -386,8 +388,9 @@ void attn_input_proj(const Tensor& x, const Weight& query_key_weight,
     if (pair_prefill_a8(x, query_key_weight, gate_value_weight, q, gate, k, v, workspace, stream)) {
         return;
     }
-    if (detail::generic::volta_generic_owns(query_key_weight, LinearPolicy::A16Only, cols) &&
-        detail::generic::volta_generic_owns(gate_value_weight, LinearPolicy::A16Only, cols)) {
+    const std::int32_t route_cols = prefill_route_tokens(cols);
+    if (detail::generic::volta_generic_owns(query_key_weight, LinearPolicy::A16Only, route_cols) &&
+        detail::generic::volta_generic_owns(gate_value_weight, LinearPolicy::A16Only, route_cols)) {
         volta_tiled_parent(x, query_key_weight, {&q, &k}, {kQRows, kKvRows}, workspace, stream);
         volta_tiled_parent(x, gate_value_weight, {&gate, &v}, {kQRows, kKvRows}, workspace, stream);
         return;
