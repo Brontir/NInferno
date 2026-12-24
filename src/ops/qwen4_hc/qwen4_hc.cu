@@ -239,24 +239,26 @@ struct DownParams {
     float* inject              = nullptr; // [T][4]
     float* rstd                = nullptr; // [T][4]
 
-    // The columns of the CTA's pass (grid z), with partials and tickets of its own.
+    // The CTA's pass (grid z) of a call: its columns, with partials and tickets of its own.
     template <int TB>
-    __device__ __forceinline__ void take_pass(int rows) {
+    __device__ __forceinline__ DownParams pass(int rows) const {
+        DownParams p = *this;
         if constexpr (TB >= kQwen4HcFusedMaxTokens) {
-            const long long pass = blockIdx.z, first = pass * TB, K = S * hidden;
-            const long long slices = pass * gridDim.x * gridDim.y;
-            tokens                 = min(tokens - static_cast<int>(first), TB);
-            res_in += first * K;
-            block += first * (entry == static_cast<int>(Qwen4HcEntry::Widen) ? K : hidden);
-            inj_in += first * S;
-            if (res_out != nullptr) { res_out += first * K; }
-            part += slices * rows * TB;
-            ss_part += slices * TB;
-            tickets += pass * kMaxRowGroups;
-            lo += first * L;
-            inject += first * S;
-            rstd += first * S;
+            const long long z = blockIdx.z, first = z * TB, K = S * hidden;
+            const long long slices = z * gridDim.x * gridDim.y;
+            p.tokens               = min(tokens - static_cast<int>(first), TB);
+            p.res_in += first * K;
+            p.block += first * (entry == static_cast<int>(Qwen4HcEntry::Widen) ? K : hidden);
+            p.inj_in += first * S;
+            if (res_out != nullptr) { p.res_out += first * K; }
+            p.part += slices * rows * TB;
+            p.ss_part += slices * TB;
+            p.tickets += z * kMaxRowGroups;
+            p.lo += first * L;
+            p.inject += first * S;
+            p.rstd += first * S;
         }
+        return p;
     }
 };
 
@@ -325,7 +327,8 @@ __device__ __forceinline__ void stage_entry(const DownParams& p, int k, int stre
 }
 
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
+__global__ void __launch_bounds__(kThreads) down_kernel(DownParams call) {
+    const DownParams p = call.pass<TB>(kDownRows);
     __shared__ __align__(16) float act[TB][kDownSlice];
     __shared__ float red[kDownRows][2][TB];
     __shared__ float warp_ss[kThreads / 32][TB];
@@ -336,7 +339,6 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
     const int k_base = split * kDownSlice;
     const int row0   = rg * kDownRows;
     const int K      = S * p.hidden;
-    p.take_pass<TB>(kDownRows);
 
     // The weight loads first: they depend on nothing the previous kernel writes.
     Raw<F> raw[kDownSteps];
@@ -472,15 +474,17 @@ struct UpParams {
     __nv_bfloat16* out = nullptr;
 
     template <int TB>
-    __device__ __forceinline__ void take_pass() { // DownParams::take_pass
+    __device__ __forceinline__ UpParams pass() const { // DownParams::pass
+        UpParams p = *this;
         if constexpr (TB >= kQwen4HcFusedMaxTokens) {
             const long long first = static_cast<long long>(blockIdx.z) * TB;
-            tokens                = min(tokens - static_cast<int>(first), TB);
-            lo += first * L;
-            rstd += first * S;
-            res += first * S * hidden;
-            out += first * hidden;
+            p.tokens              = min(tokens - static_cast<int>(first), TB);
+            p.lo += first * L;
+            p.rstd += first * S;
+            p.res += first * S * hidden;
+            p.out += first * hidden;
         }
+        return p;
     }
 };
 
@@ -488,7 +492,8 @@ struct UpParams {
 // N = 4 TB values a lane ends up with (lane >> kOwner<NC>) + NC h, h < N / NC: the lanes' two upper
 // bits are the stream's, or with 16 columns the upper one and h.
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
+__global__ void __launch_bounds__(kThreads) up_kernel(UpParams call) {
+    const UpParams p = call.pass<TB>();
     constexpr int N  = S * TB;
     constexpr int NC = N < 32 ? N : 32; // values a reduce_scatter chunk
     constexpr int CH = N / NC;          // chunks
@@ -496,7 +501,6 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int c = blockIdx.x * kUpChannels + warp;
     const int K = S * p.hidden;
-    p.take_pass<TB>();
     Raw<F> raw[S];
 #pragma unroll
     for (int s = 0; s < S; ++s) { raw[s] = load_raw<F>(p.w, s * p.hidden + c, lane * 8); }
@@ -1190,7 +1194,9 @@ constexpr int kUpChunks  = L / 32;
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
 // the other two from lane ^ 16, the gate times the norm, the streams' mean.
 template <Fmt F, int TB, int Warps = kUpWarps>
-__global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks) up_mma_kernel(UpParams p) {
+__global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
+    up_mma_kernel(UpParams call) {
+    const UpParams p = call.pass<TB>();
     constexpr int NT = TB > 8 ? TB / 8 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 los[2][NB][kUpPitch];
     __shared__ float lsum[NB][kUpChunks];
@@ -1199,7 +1205,6 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks) up_mma_
     const int c  = (blockIdx.x * Warps + warp) * 4 + (g & 3);
     const int sa = g >> 2, sb = sa + 2;
     const int ra = sa * p.hidden + c, rb = sb * p.hidden + c;
-    p.take_pass<TB>();
     const MHead<F> ha = load_mhead<F>(p.w, ra, 0);
     const MHead<F> hb = load_mhead<F>(p.w, rb, 0);
     MChunk<F> ca[kUpChunks], cb[kUpChunks];
