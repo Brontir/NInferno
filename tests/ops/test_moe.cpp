@@ -1020,7 +1020,7 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
 }
 
 // The speed profile (a verify of many rows) takes the grouped W4A8 once the layer's experts have
-// more than kMoeNarrowMeanSlots slots on average, on admitted banks and by default; a call that
+// more than narrow_mean_slots slots on average, on admitted banks and by default; a call that
 // gives them no more, 64 tokens or not, keeps the A16 / R8 plans. The selected wide plan matches
 // the oracle with both stages' activations quantized.
 int check_speed_w4a8(const Case& base, std::uint32_t seed) {
@@ -1029,9 +1029,9 @@ int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     Case c          = base;
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l   = make_layer(c, seed);
+    const double slots = moe::narrow_mean_slots(moe::expert_bytes_per_weight(l.weights));
     const std::int32_t narrow =
-        std::max(moe::kJobColumns - 1,
-                 static_cast<int>(moe::kMoeNarrowMeanSlots * c.experts / c.config.top_k));
+        std::max(moe::kJobColumns - 1, static_cast<int>(slots * c.experts / c.config.top_k));
     const std::int32_t wide = narrow + 1;
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -3156,6 +3156,11 @@ int main(int argc, char** argv) {
                 q.epilogue       = ops::MoeEpilogue::AddResidual;
                 failures += check_w4a8(q, 112U, {17, 40, 96});
                 failures += check_speed_w4a8(q, 117U);
+                // Q8 experts take the wide tiles from 64 tokens on, two slots each or not.
+                Case q8    = q;
+                q8.label   = "qwen3.6-35b-a3b-like q8/q8 E256 k8";
+                q8.gate_up = q8.down = QType::Q8_G32_FP16;
+                failures += check_speed_w4a8(q8, 118U);
                 failures += check_relocation(q, 120U, {1, 3, 8, 24, 40});
                 Case iq    = q;
                 iq.label   = "qwen3.6-35b-a3b-like iq2_s/iq3_xxs E256 k8";

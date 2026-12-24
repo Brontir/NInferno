@@ -42,7 +42,7 @@
 // selected schedule; gate-up and down every schedule of that stage, the other on its selected one
 // (tools/fits/moe reads those rows); widths the plan of a prefill call, whose tiles take 64 slots,
 // and the streaming plans of a decode call, the gate/up on R8 and on the register MMA
-// (kMoeNarrowMeanSlots). Output: one CSV row per (T, plan): median and minimum
+// (narrow_mean_slots). Output: one CSV row per (T, plan): median and minimum
 // microseconds, and the weight bytes the call streams (selected experts' distinct rows) as a
 // read-bandwidth figure.
 

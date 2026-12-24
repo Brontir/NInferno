@@ -237,7 +237,7 @@ struct R8ScheduleInfo {
 // A8 expert policy, on every board: one R8 CTA covers a whole job, at most kR8JobColumns slots,
 // whose quantized activation must fit its shared memory (r8_admits). The widest call of the route:
 // what bounds its share of a workspace and a route table's bands, not a choice (that goes by an
-// expert's slots: gate_up_r8_rule, kMoeNarrowMeanSlots).
+// expert's slots: gate_up_r8_rule, narrow_mean_slots).
 inline constexpr std::int32_t kR8Tokens = 256;
 // Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call wider
 // than the SIMT router's runs a heuristic plan's gate/up on R8 (gate_up_r8_rule). A register-MMA
@@ -588,20 +588,34 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 inline constexpr int kMoeW4a8BlockM = 64; // slots per CTA (divides kJobColumns)
 // Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call of
 // the speed profile (decode, verify) keeps the streaming tiles of eight columns, and past which it
-// takes the prefill's of 64, if it has as many tokens (moe.cpp wide_call). A wide tile reads an
-// expert once and multiplies its 64 columns whatever it has: at 64 tokens, eight requests of eight
-// columns, an expert of 256 has two. One layer, us, the wide tiles > the streaming ones:
+// takes the prefill's of 64, if it has as many tokens (moe.cpp wide_call). The streaming tiles read
+// an expert again for each eight of its slots, (slots + 3.5) / 8 times on average. A wide tile
+// reads it once and multiplies its 64 columns whatever it has: at 64 tokens, eight requests of
+// eight columns, an expert of 256 has two. That takes as long as reading kMoeWideReadBytes a
+// weight; a streaming tile takes no less than reading kMoeStreamReadBytes. So a layer in Q4 changes
+// over at 8.5 slots and one in Q6_K at 6.7. Weights heavier than kMoeWideReadBytes (Q8) keep both
+// tiles waiting for the memory, and the wide one asks less of it: such a layer never streams from
+// 64 tokens on. One layer, us, the wide tiles > the streaming ones:
 //                             tokens  slots    RTX 5090        4090         3090      4060 Ti
 //   IQ2_XXS Qwen 35B-A3B        64      2     477 > 193   632 > 262  1266 >  494  2092 >  871
 //   IQ3_XXS Qwen 35B-A3B       256      8     770 > 391   961 > 519  2215 >  978  3318 > 1872
 //   Q4_K    Qwen 35B-A3B       128      4     546 > 307   768 > 523  1514 >  665  2523 > 1799
 //   Q4_K    Gemma 4 26B-A4B    128      8     528 > 356   742 > 553  1366 >  860  2264 > 1928
 //   MXFP4   gpt-oss-20b         64      8     453 > 319   809 > 550  1320 >  900  2191 > 1996
-// Over 21 layers on six boards the streaming tiles are behind up to eight slots with Q8 experts
-// alone, by 1 % at six slots and 9 at eight (tools/fits/moe/wide_slots.py, DECISIONS 184). Where
-// the two meet past them goes by the format and the experts: at 9 to 16 slots for gpt-oss, at 12
-// to 24 for a layer of 256.
-inline constexpr double kMoeNarrowMeanSlots = 8;
+// Over 21 layers on six boards no call of 64 tokens or more that keeps the streaming tiles is
+// behind the wide ones (tools/fits/moe/wide_slots.py, DECISIONS 184). Past the limit the two still
+// meet later in many layers of 256 experts, at 12 to 24 slots.
+inline constexpr double kMoeWideReadBytes   = 1.05;
+inline constexpr double kMoeStreamReadBytes = 0.7;
+
+// `bytes`: what a weight of the layer's experts takes on average (expert_bytes_per_weight).
+[[nodiscard]] constexpr double narrow_mean_slots(double bytes) {
+    if (bytes > kMoeWideReadBytes) { return 0; }
+    return 8 * kMoeWideReadBytes / (bytes > kMoeStreamReadBytes ? bytes : kMoeStreamReadBytes) -
+           3.5;
+}
+
+[[nodiscard]] double expert_bytes_per_weight(const MoeWeights& weights);
 // The decode/prefill band edge: the project-wide width from which a call is in the prefill band
 // (docs/maintainer/environment.md, decisions.md). A CHOSEN value, neither a tile size nor a
 // measured crossover. The prefill profile's wide plan, the prefill W4A8 and Volta's grouped HMMA

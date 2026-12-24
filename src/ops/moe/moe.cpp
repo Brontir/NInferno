@@ -421,12 +421,13 @@ int down_schedule_of(const MoeWeights& w, const Geometry& g) {
 }
 
 // Whether a call takes the tiles of kJobColumns slots: a prefill call from the band edge, so that
-// every width of it does, and one of the speed profile where its experts fill them (a call of fewer
-// tokens fills no tile, whatever the experts it goes to).
-bool wide_call(const Geometry& g, std::int32_t top_k, std::int32_t tokens, bool prefill) {
+// every width of it does, and one of the speed profile where its experts have the slots for them
+// (a call of fewer tokens fills no tile, whatever the experts it goes to).
+bool wide_call(const MoeWeights& w, const Geometry& g, std::int32_t top_k, std::int32_t tokens,
+               bool prefill) {
     if (prefill) { return tokens >= kMoeBandEdgeTokens; }
-    return tokens >= kJobColumns &&
-           static_cast<double>(tokens) * top_k > kMoeNarrowMeanSlots * g.experts;
+    return tokens >= kJobColumns && static_cast<double>(tokens) * top_k >
+                                        narrow_mean_slots(expert_bytes_per_weight(w)) * g.experts;
 }
 
 MoePlan plan_for(const MoeWeights& w, const Geometry& g, bool wide) {
@@ -906,6 +907,12 @@ bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t token
             static_cast<double>(tokens) * c.top_k <= r8_mean_slots(w.gate_up.qtype) * w.router.n);
 }
 
+double expert_bytes_per_weight(const MoeWeights& w) {
+    const auto values = [](const Weight& bank) { return static_cast<double>(bank.n) * bank.k; };
+    return static_cast<double>(w.gate_up.payload_bytes + w.down.payload_bytes) /
+           (values(w.gate_up) + values(w.down));
+}
+
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
     return !build_features().mma_tensor && r8_admits(w, w.down, tokens);
 }
@@ -1222,7 +1229,7 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     const Geometry g = validate(weights, config);
     // A prefill call below the band plans as its first width (prefill_route_tokens).
     if (prefill && !invariant_routes_active()) { tokens = std::max(tokens, kMoeBandEdgeTokens); }
-    const bool wide = wide_call(g, config.top_k, tokens, prefill);
+    const bool wide = wide_call(weights, g, config.top_k, tokens, prefill);
     const MoeCall call{weights,      config, tokens, prefill, g, wide, plan_for(weights, g, wide),
                        want_evidence};
     for (const NamedMoeAuthority& a : kAuthorities) {
