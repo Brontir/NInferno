@@ -726,9 +726,23 @@ struct RingLoad {
     return tile.columns > 16 ? part : part * tile.columns / 64.0;
 }
 
+// The clocks of a unit's products of a warp alone on its partition of an SM: it waits for each of
+// its codec's instructions before the next, and its columns' products, which do not wait for one
+// another, go one a clock with the MMAs, sixteen clocks each. With every instruction counted
+// twice, as it was, 304 calls of 786 thousand to 64 tokens took more CTAs than their SMs have work
+// for (Q8_0 at 49 to 64 tokens, Q4_K and Q5_K of 1024 rows at 9 to 16): with these they are 1 to
+// 11 % faster, none slower (RTX 5090, RTX 4090 and RTX 4070 Ti, 46 cells, route_tune graphs,
+// 2026-12-24). 1.2 clocks an instruction of any kind made 9 of 44 such calls of the RTX 5090
+// slower, by up to 10 %.
+[[nodiscard]] constexpr double ring_lone_clocks(const RingWork& work,
+                                                const RingTile& tile) noexcept {
+    return ring_warp_instructions(work, tile) + work.decode +
+           2.0 * tile.columns * ring_products(work);
+}
+
 // The clocks of an int8 call over `ctas` CTAs but for its launches: the busiest SM's instructions,
-// one a clock on each of its four partitions and one every other clock of a warp alone on its own,
-// with the MMAs, sixteen clocks each; the weight's read, which overlaps them but for the ends; and
+// one a clock on each of its four partitions, with the MMAs, sixteen clocks each, or a warp's alone
+// on its partition (ring_lone_clocks); the weight's read, which overlaps them but for the ends; and
 // the sums of the CTAs a tile is cut over.
 [[nodiscard]] constexpr double ring_call_clocks(const RingCodec& codec, const RingWork& work,
                                                 const RingTile& tile, const RingGrid& grid,
@@ -737,7 +751,7 @@ struct RingLoad {
     const double instructions = ring_warp_instructions(work, tile);
     const double mma          = 2.0 * tile.columns * ring_products(work);
     const double fed          = tile.threads() / 128.0 * (instructions + mma);
-    const double alone        = (2.0 * instructions + mma) / load.on_an_sm;
+    const double alone        = ring_lone_clocks(work, tile) / load.on_an_sm;
     const double run          = load.units * (fed > alone ? fed : alone);
     const double read         = static_cast<double>(grid.tiles * grid.steps) * tile.rows *
                         tile.superblocks * codec.row_bytes / (board.bytes_a_clock * board.sms);
