@@ -2201,3 +2201,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Open.** Between 65 and about 110 tokens a call still waits for its weights on boards of a narrow bus:
   Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
   them.
+
+### AO. A Gated DeltaNet's control over a prompt's call: K split among CTAs (DECISIONS 152): built before its entry
+- **Regime.** The norm, two matrices of a row a head (32 x 4096, 48 x 5120, BF16 or Q8_0) and the two
+  gates over a prompt's call of up to 4 096 tokens, every board.
+  - Four launches stood here, the matrices on the band's own tiles: the staged one for BF16 rows, the
+    ring and the wide tile for Q8_0.
+- **Law.** A matrix of fewer rows than a tile is one CTA to a tile of tokens, and the call lasts as long as
+  that CTA goes through K: 4 096 columns, 64 at a time, are 120 us on an RTX 4090 at one token and at
+  1 024. Only K can fill the board with so few rows.
+- **Variant.** `gdn_split_chain`, beside decode's form in `bf16_gdn_norm_gating_split_k.cuh`: a CTA takes 64
+  tokens and every sixteenth split of 64 columns, adds them in the order in which decode's folds do, and
+  leaves sixteen partial sums an output whatever the K.
+- **Prediction.** Not frozen: written after the code.
+- **Acceptance.** `ninferno_gdn_gating_proj_test`: against FP64 as decode's form is, and a token's h, g and
+  beta byte for byte in calls of 1 to 4 096 tokens. No prompt 1 % slower on three boards.
+- **Measured.** DECISIONS 152: 250 us a layer become 4 to 6 at 27 tokens and 14 to 27 at 1 024 on RTX 40 and
+  50, 360 and 409 become 7 and 157 on an RTX 3060.
+- **Decision.** Kept, under the prefill profile, for BF16 and Q8_0 rows.
+- **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.

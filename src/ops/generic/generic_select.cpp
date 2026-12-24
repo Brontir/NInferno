@@ -2287,6 +2287,22 @@ std::optional<Route> staged_speed_route(const Problem& problem, const Weight& we
     return std::nullopt;
 }
 
+// The staged tiles hold 128 rows by as many tokens and walk K in one chain: with two of them a
+// token tile a chunk is a handful of CTAs, and the board waits for the chain whatever the chunk's
+// width (the 256 x 2560 gate of Gemma 4's per-layer input, 27 to 1,024 tokens: 80 us a call on the
+// RTX 4090, 115 on the 3060). The register MMA splits K among a CTA's warps, by K alone, so a
+// token's bytes are the same at every width here too. Eight tokens a CTA while the grid leaves SMs
+// idle, else 32.
+std::optional<Route> few_rows_route(const Problem& problem, const Weight& weight,
+                                    std::int32_t tokens) {
+    if (problem.qtype != QType::BF16 || problem.n > kFewRows || problem.k < kStagedMinK)
+        return std::nullopt;
+    const int narrow = speed_waves(problem.n, tokens, 16, 8) <= 1.0 ? 8 : tokens;
+    const Route r{Family::RegisterMma,
+                  static_cast<std::uint8_t>(invariant_rmma(problem.k, narrow))};
+    return route_admits(r, weight, problem.policy) ? std::optional(r) : std::nullopt;
+}
+
 namespace {
 
 // A call of 17..volta_hmma_max_tokens() tokens (none inside a prefill or the invariant profile) of

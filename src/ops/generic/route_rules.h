@@ -965,6 +965,24 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "128x64 from one, 64x64 from half a wave; a wider tile than the call's grid leaves SMs idle "
      "(n = 1024 at T = 256: the 128x128 tile 2.5x the register MMA, n = 48: 6x)",
      ""},
+    {"kFewRows", Basis::Measured, "generic_select_internal.h",
+     "inline constexpr std::int32_t kFewRows = 256;", 256, "ad102:128sm, ga106:28sm",
+     "RTX 4090, RTX 3060",
+     "BF16 256 x 2560 (Gemma 4 E4B's gate of the per-layer input) in prompts of 27, 512 and 1024 "
+     "tokens, the staged 128x128 tile against the register MMA split in K, us a call: RTX 4090 "
+     "80, 80, 84 against 7.3, 14.7, 25.5; RTX 3060 116, 120, 120 against 9.8, 69, 137 (one order "
+     "of the sums at every width: the long calls there pay 16 us). No weight of 257 to 2559 rows "
+     "was timed",
+     ""},
+    {"kStagedMinK", Basis::PlacedBetweenMeasured, "generic_select_internal.h",
+     "inline constexpr std::int32_t kStagedMinK = 512;", 512, "ad102:128sm, ga106:28sm",
+     "RTX 4090, RTX 3060",
+     "BF16 2560 x 256 (the projection after that gate) in the same prompts, the staged tile "
+     "against "
+     "the register MMA's of the same sums, us a call: RTX 4090 12.5, 13.3, 27.6 against 6.9, 11.3, "
+     "19.0; RTX 3060 18.0, 55, 109 against 10.3, 45, 86. From a K of 512 on invariant_rmma splits "
+     "it; nothing between 256 and 2048 was timed",
+     ""},
     {"nvfp4_tiled_route: two token tiles and a wave", Basis::Measured, "generic_select.cpp",
      "if (tokens < 2 * s.block_m || ctas < sm_count()) return std::nullopt;", 0, "gb202:170sm",
      "RTX 5090",
