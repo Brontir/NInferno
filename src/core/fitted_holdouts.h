@@ -17,8 +17,8 @@
 // per-row card counts stay in the tables (`cards`).
 //
 // Checked only where a script and data in the repository reproduce the held-out score of the
-// shipped value (none today: a held-out score quoted from a fit whose data is not in the
-// repository is a None record that quotes it). The test runs that script (`python3 SCRIPT
+// shipped value (a held-out score quoted from a fit whose data is not in the repository is a None
+// record that quotes it). The test runs that script (`python3 SCRIPT
 // --holdout` from the repository root) and compares its last `holdout: ` line with the record's
 // error (#715).
 //
@@ -407,6 +407,17 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "%); "
          "Ada, Ampere, Turing and Volta rest on one card",
          "DECISIONS 68")},
+    {kChoice, "kGemmaPromptCost",
+     Holdout::checked(
+         "100 calls of Gemma 4's prompt kernel over FP8 rows: 20 sets of layer, tokens and prefix "
+         "on "
+         "the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards together",
+         "each board by the fit of its generation's others", "relative error of a call's time",
+         "6.0 % rms, -17 .. +19 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 139)")},
+    {kChoice, "kGemmaPromptLaunchSeconds",
+     Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
+                   "5 gives the smallest error of both generations together; none left out",
+                   "choice_constants.h at GemmaPromptCost")},
     {kChoice, "kPrefillAttentionEta",
      Holdout::none(
          "fit_prefill.py's points (the same 82 as kPrefillEta); Turing's row the census of the RTX "

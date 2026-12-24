@@ -23,6 +23,7 @@
 
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "ninferno_bench_common.h"
 
 #include <cuda_bf16.h>
@@ -313,7 +314,7 @@ public:
         const Tensor q(q_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
         const Tensor positions(positions_.p, DType::I32, {tokens_, g_lanes});
         Tensor out(out_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
-        const DType stored = g_fp8 ? DType::FP8_E4M3FN : DType::BF16;
+        const DType stored = g_fp8 ? ninferno::ops::kGemma4RowDtype : DType::BF16;
         for (int layer = 0; layer < count_; ++layer) {
             const std::size_t at = plane_ * layer * (g_fp8 ? 1 : 2);
             const auto plane     = [&](const DeviceBuffer& b) {

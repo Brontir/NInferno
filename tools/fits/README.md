@@ -9,5 +9,6 @@ Each constant the configuration choice could not derive from chip facts alone co
 | `speed_model/fit_decode.py` | decode rows per generation (`src/product/choice/choice_constants.h`) | `tests/fixtures/choice/decode_measured.json`, `decode_census.json` |
 | `speed_model/fit_moe_decode.py` | the routed-expert share of an MoE decode step (decision 65) | `tests/fixtures/choice/speed_measured.json` |
 | `prefill/fit_prefill.py` | prefill linears and attention per generation (needs NumPy) | `data/prefill/rows.json` |
+| `prefill/fit_gemma_prompt.py` | the calls of Gemma 4's prompt kernel, `kGemmaPromptCost` (decision 139) | `data/prefill/gemma_prompt.json` |
 
 Run each from the repository root, for example `python tools/fits/round_cost/fit_eta.py`. A script whose constant has a **Checked** holdout record (`src/core/fitted_holdouts.h`) also takes `--holdout`: it then prints the held-out score on its last line as `holdout: <the record's error>`, rounded to the record's own digits (the test compares the text), on stdout, and `ninferno_fitted_holdouts_test` runs it with the Python CMake found and compares (#715; no record is Checked yet). They need Python 3 and the repository, no GPU; `prefill/fit_prefill.py` also needs NumPy (`pip install numpy`).
