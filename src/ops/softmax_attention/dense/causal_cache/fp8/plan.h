@@ -5,6 +5,11 @@
 
 namespace ninferno::ops::detail {
 
+// The widest call of the grouped tiles.
+inline constexpr int kFp8KvGroupedMaxWidth = 80;
+
+// The plan of a call that the prompt kernel does not take (prompt/schedule.h causal_prompt_takes).
+// Tiled: below sm_80 alone.
 enum class Fp8KvFamily { Grouped, ParallelGrouped, Tiled };
 
 struct Fp8KvCausalPlan {

@@ -192,8 +192,8 @@ std::size_t qwen4_qsa_masked_attention_workspace_bytes(KvCacheStorage storage,
                             16, width, width, static_cast<int>(envelope.max_visible_keys),
                             execution.multiprocessor_count));
     if (width > 256) return 0; // the tiled kernels take no workspace
-    return causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, envelope, batch,
-                                                             width, width, execution);
+    return detail::bf16_kv_plan_workspace_bytes(16, 2, batch, width, width, envelope,
+                                                execution.multiprocessor_count);
 }
 
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
