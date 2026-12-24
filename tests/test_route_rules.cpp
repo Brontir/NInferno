@@ -828,6 +828,10 @@ const std::vector<NotRule>& not_rules() {
          "the FP8 tile's weight rows, one 128-row scale block (a layout fact)"},
         {"generic_ring.cuh", "kHalfRows", 1, "a kernel's tile rows (a tile shape, counted)"},
         {"generic_ring.cuh", "kTokens", 3, "the tokens of a lane of the tile (counted)"},
+        {"generic_ring.cuh", "kRowsTogether", 2,
+         "whether a tile's end asks for the residuals of a lane's two rows at once (a form of the "
+         "kernel)"},
+        {"generic_ring_launch.cuh", "kTokens", 1, "the tokens of a lane of the tile (counted)"},
         {"generic_ring.cuh", "kValues", 1,
          "the activation values a thread quantizes at once (counted)"},
         {"generic_ring.cuh", "kMine", 1, "how many times a stage it does (counted)"},

@@ -242,6 +242,8 @@ template <class C, class M>
 struct FloatSums {
     static constexpr int kTiles  = M::kTile.columns / 8;
     static constexpr int kTokens = 2 * kTiles; // of a lane
+    // Whether the lane's two rows are stored together (CallArgs::store).
+    static constexpr bool kRowsTogether = true;
 
     // As `multiply` has them.
     float sum[kTiles][4] = {};
@@ -325,13 +327,14 @@ struct FloatSums {
         sum[n][3] += __uint_as_float(w.w);
     }
 
-    // Leaves the sums of share `mine` where the CTA the tile began in looks for them:
-    // parts_of(i, n) are the calling lane's four words of share i.
+    // Leaves the sums of share `mine` where the CTA the tile began in looks for them: parts_of(i)
+    // are the calling lane's four words of share i, those of the next n 32 further.
     template <class Parts, class Owner>
     __device__ __forceinline__ void leave(const Parts& parts_of, int /*lane*/, int mine,
                                           const Owner&) const {
+        uint4* const part = parts_of(mine);
 #pragma unroll
-        for (int n = 0; n < kTiles; ++n) leave_words(parts_of(mine, n), words(n));
+        for (int n = 0; n < kTiles; ++n) leave_words(part + 32 * n, words(n));
     }
 
     // Adds those of shares mine + 1 to `last`, in K order, and sets them back where it is to
@@ -344,15 +347,16 @@ struct FloatSums {
         constexpr int kShares = 8 / kTiles;
         for (int i = mine + 1; i <= last; i += kShares) {
             uint4 left[kShares][kTiles];
+            uint4* part[kShares];
+#pragma unroll
+            for (int j = 0; j < kShares; ++j) part[j] = parts_of(min(i + j, last));
             bool missing;
             do {
                 missing = false;
 #pragma unroll
                 for (int j = 0; j < kShares; ++j) {
 #pragma unroll
-                    for (int n = 0; n < kTiles; ++n) {
-                        left[j][n] = load_words(parts_of(min(i + j, last), n));
-                    }
+                    for (int n = 0; n < kTiles; ++n) left[j][n] = load_words(part[j] + 32 * n);
                 }
 #pragma unroll
                 for (int j = 0; j < kShares; ++j) {
@@ -366,16 +370,16 @@ struct FloatSums {
 #pragma unroll
                 for (int n = 0; n < kTiles; ++n) {
                     add_words(n, left[j][n]);
-                    if constexpr (Reset) *parts_of(i + j, n) = missing_words();
+                    if constexpr (Reset) part[j][32 * n] = missing_words();
                 }
             }
         }
     }
 
-    // The lane's i-th token, and its output in row q + 8 half.
-    __device__ __forceinline__ static int token(const Lane& l, int i) {
-        return (i >> 1) * 8 + 2 * l.c + (i & 1);
-    }
+    // The lane's first token, how far its i-th is from there, and its output in row q + 8 half.
+    __device__ __forceinline__ static int first_token(const Lane& l) { return 2 * l.c; }
+
+    __device__ __forceinline__ static constexpr int ahead(int i) { return (i >> 1) * 8 + (i & 1); }
 
     __device__ __forceinline__ float value(const Lane&, int i, int half) const {
         return sum[i >> 1][2 * half + (i & 1)];
@@ -407,6 +411,10 @@ struct ExactSums {
     static constexpr int kTiles      = M::kTile.columns / 8;
     static constexpr int kTokens     = kTiles; // of a lane
     static constexpr float kDotPlace = 0x1p-6F;
+    // Whether the lane's two rows are stored together (CallArgs::store). Past kRingMaxColumns their
+    // values, residuals and addresses are more registers than the sums leave, and the unit loop
+    // paid for them: 10 to 37 % more issue cycles in a quarter of those tiles' kernels.
+    static constexpr bool kRowsTogether = M::kTile.columns <= kRingMaxColumns;
 
     // Rows q and q + 8 at token 4n + c.
     long long sum[kTiles][2] = {};
@@ -543,11 +551,11 @@ struct ExactSums {
     template <class Parts, class Owner>
     __device__ __forceinline__ void leave(const Parts& parts_of, int lane, int /*mine*/,
                                           const Owner& owner) const {
-        const int to = owner();
+        uint4* const part = parts_of(owner());
 #pragma unroll
         for (int n = 0; n < kTiles; ++n) {
 #pragma unroll
-            for (int i = 0; i < 2; ++i) add_sum(sum_at(parts_of(to, n), lane, i), packed(n, i));
+            for (int i = 0; i < 2; ++i) add_sum(sum_at(part + 32 * n, lane, i), packed(n, i));
         }
     }
 
@@ -555,6 +563,7 @@ struct ExactSums {
     __device__ __forceinline__ void gather(const Parts& parts_of, int lane, int mine, int last) {
         const int others = last - mine; // to kRingMostShares
         if (others == 0) return;
+        uint4* const part = parts_of(mine);
         long long left[kTiles][2];
         bool missing;
         do {
@@ -562,8 +571,7 @@ struct ExactSums {
 #pragma unroll
             for (int n = 0; n < kTiles; ++n) {
 #pragma unroll
-                for (int i = 0; i < 2; ++i)
-                    left[n][i] = load_sum(sum_at(parts_of(mine, n), lane, i));
+                for (int i = 0; i < 2; ++i) left[n][i] = load_sum(sum_at(part + 32 * n, lane, i));
             }
 #pragma unroll
             for (int n = 0; n < kTiles; ++n) {
@@ -579,7 +587,7 @@ struct ExactSums {
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
                 add_packed(n, i, left[n][i]);
-                if constexpr (Reset) *sum_at(parts_of(mine, n), lane, i) = -1;
+                if constexpr (Reset) *sum_at(part + 32 * n, lane, i) = -1;
             }
         }
     }
@@ -620,7 +628,9 @@ struct ExactSums {
         sum[n][1]       = none ? kNone : plus(sum[n][1], whole(w.z, w.w));
     }
 
-    __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
+    __device__ __forceinline__ static int first_token(const Lane& l) { return l.c; }
+
+    __device__ __forceinline__ static constexpr int ahead(int i) { return 4 * i; }
 
     __device__ __forceinline__ float value(const Lane&, int i, int half) const {
         // 2^32 high + low, low an int32: two conversions of 32 bits, one of 64 waits for the FP64
@@ -921,10 +931,12 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         return reinterpret_cast<uint4*>(ring_smem + M::kSumsAt) + (l.warp * kTiles + n) * 32 +
                l.lane;
     };
-    const auto parts_of = [&](int i, int n) {
+    // Worked out where a tile is cut: left to itself the compiler works out what does not change
+    // over the units before their loop, and keeps it in registers through it.
+    const auto parts_of = [&](int i) {
+        asm volatile("" : "+r"(i));
         const int warp = row_at / 16 + l.warp;
-        return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles + n) * 32 +
-               l.lane;
+        return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
     };
     // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
     // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
