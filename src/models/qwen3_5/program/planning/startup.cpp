@@ -123,7 +123,8 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 } // namespace
 
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
-                              std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds) {
+                              std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds,
+                              bool mtp_side_drafts) {
     if (maximum_mtp_draft_tokens > kMtpDecodeMaximumDrafts) {
         throw std::logic_error("a family's MTP depth exceeds the Program's MTP round domain");
     }
@@ -194,6 +195,14 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
                 "--ngram-draft-tokens must exceed every draft depth and be at most 15, and "
                 "--ngram-min-match must be positive");
         }
+    }
+    if (options.speculative.side_draft_tokens != 0 &&
+        options.speculative.side_draft_tokens != SpeculativeOptions::kSideDraftsAuto &&
+        (options.speculative.backend != SpeculativeBackend::Mtp || !mtp_side_drafts ||
+         options.activations == ActivationMode::Exact)) {
+        throw std::invalid_argument(
+            "side drafts (--side-drafts) need MTP speculation on a model whose verify runs them "
+            "(Gemma 4), without --activations exact");
     }
     if (!speculation_load_valid(options.speculative)) {
         throw std::invalid_argument(
@@ -360,8 +369,9 @@ make_sequence_planner_impl(const ModelExecution& model, DeviceContext& device,
 std::unique_ptr<qwen3_5::detail::SequencePlannerImpl>
 make_sequence_planner_impl(const ModelExecution& model, const EngineOptions& options,
                            std::int32_t multiprocessor_count, bool graph_memory_held) {
-    SequencePlanningInputs inputs = sequence_planning_inputs(
-        options, model.traits().copy_rounds, multiprocessor_count, graph_memory_held);
+    SequencePlanningInputs inputs =
+        sequence_planning_inputs(options, model.traits().copy_rounds, multiprocessor_count,
+                                 graph_memory_held, model.traits().side_drafts);
     inputs.model                  = &model;
     const SequencePageRange range = sequence_page_range(inputs.capacity, inputs.max_concurrency);
     const std::uint32_t minimum_pages = range.minimum;

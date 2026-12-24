@@ -264,6 +264,11 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
         }
     }
     const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_places;
+    if (kv.places != nullptr) {
+        attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});
+    }
+    const Tensor* const places = kv.places != nullptr ? &attention_places : nullptr;
     const auto eps       = c_.rms_norm_eps;
     const bool dump      = dumping(s);
     long long p0         = 0;
@@ -368,7 +373,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             if (c_.owns_kv(i) && !split_ring) {
                 ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm, layer.key_norm,
                                         eps, pos, g.rope_theta, g.rotary_pairs, q, kv.layers[i], s,
-                                        qkv_released);
+                                        qkv_released, kv.places);
             }
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             {
@@ -405,12 +410,13 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                                           ? ops::Gemma4AttentionMask::Block
                                           : ops::Gemma4AttentionMask::Causal;
                     ops::gemma4_attention(q, pos, kv.layers[i], c_.attention_scale, envelope,
-                                          scratch, context, s, mask);
+                                          scratch, context, s, mask, nullptr, places);
                 } else {
                     const Tensor q_rows = q.view({d, c_.query_heads, row_tokens, batch});
                     Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
                     ops::gemma4_attention(q_rows, attention_pos, kv.layers[i], c_.attention_scale,
-                                          envelope, scratch, context_rows, s);
+                                          envelope, scratch, context_rows, s,
+                                          ops::Gemma4AttentionMask::Causal, nullptr, places);
                 }
             }
             if (dump) {

@@ -63,6 +63,24 @@ void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
                                     const Tensor& current_extents, Tensor& verify_ids,
                                     cudaStream_t stream);
 
+// The side drafts of a verify: columns past a row's chain that hold another token for a place of
+// the chain. Such a column was computed over the chain up to its parent, the column before that
+// place, and itself (gemma4_attention's `places`), so where the chain breaks right after its parent
+// and the row's token there is the side draft, its logits give the token after it as well.
+struct SpeculativeSideDrafts {
+    // In. valid_columns, I32 [B]: one plus the row's drafts, the chain's current_extents[b] and the
+    // side drafts after them (side column c holds drafts[c-1,b]). places, I32 [K+1,B]: the place of
+    // every column in the row's text, from any origin; a side column's is its parent's plus one.
+    Tensor valid_columns;
+    Tensor places;
+    // Out, I32 [B]. last_columns: the column whose logits gave the row's last token. moved_from and
+    // moved_to: the positions of the accepted side draft's keys and values, where its column wrote
+    // them and where the row's text has it, or -1 in both for a row that accepted none.
+    Tensor last_columns;
+    Tensor moved_from;
+    Tensor moved_to;
+};
+
 /**
  * Op: speculative_accept_greedy_drafts
  *
@@ -76,6 +94,12 @@ void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
  *   proposal distribution is one-hot at each greedy draft token.
  *   RNG domains are the speculative accept/correction/bonus SamplePurpose values and logical
  *   positions derived from the old length.
+ *   With `sides`, a row that accepted A < Pcur[b] drafts and whose correction token t is the side
+ *   draft of a column c with parent A also takes the token after t: column c's penalty-adjusted
+ *   argmax, or a draw from its distribution (purpose bonus, at that token's logical position). The
+ *   penalties count the tokens before a side draft's column, its own among them. Such a row's t is
+ *   its last accepted draft (A is one more below) and the token after t its correction token. A row
+ *   with a token mask has no side drafts.
  *
  * Logical shapes:
  *   All Tensor storage is contiguous. target_tokens/licensed_tokens are I32 [K+1,B], drafts is
@@ -105,7 +129,8 @@ void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor&
                                       Tensor& lengths, Tensor& anchors, Tensor& licensed_tokens,
                                       Tensor& licensed_counts, Tensor& accepted,
                                       std::int32_t token_domain, const SamplingConfig* configs,
-                                      WorkspaceArena& workspace, cudaStream_t stream);
+                                      WorkspaceArena& workspace, cudaStream_t stream,
+                                      const SpeculativeSideDrafts* sides = nullptr);
 
 // Caller-owned transient capacity over the inclusive draft-count and batch intervals.
 // The raw-greedy execution envelope requires no workspace.

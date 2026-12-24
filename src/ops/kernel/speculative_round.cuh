@@ -58,16 +58,60 @@ speculative_workspace_row(SamplingWorkspace workspace, std::size_t row_stride, s
     return workspace;
 }
 
+// The columns of a verify beside its rows' chains (SpeculativeSideDrafts); null pointers: none.
+struct SpeculativeSides {
+    const std::int32_t* valid_columns = nullptr;
+    const std::int32_t* places        = nullptr;
+    std::int32_t* last_columns        = nullptr;
+    std::int32_t* moved_from          = nullptr;
+    std::int32_t* moved_to            = nullptr;
+
+    // One past the row's last column that holds a token of its own: the chain's last one, or its
+    // last side draft's.
+    __device__ __forceinline__ int end(int row, int cols, int extent) const {
+        return valid_columns == nullptr ? extent + 1
+                                        : min(max(valid_columns[row], extent + 1), cols);
+    }
+
+    // The chain's column that a side column follows (column 0's place is the anchor's).
+    __device__ __forceinline__ int parent(int row, int cols, int column) const {
+        return places[row * cols + column] - places[row * cols] - 1;
+    }
+
+    // The side column that holds `token` right after the chain's column `a`, or -1. Only a chain
+    // that broke there (a < extent) has one: a side draft is never the token after its end.
+    __device__ __forceinline__ int column_of(const std::int32_t* row_drafts, int row, int cols,
+                                             int extent, int a, int token) const {
+        if (a >= extent) { return -1; }
+        for (int c = extent + 1; c < end(row, cols, extent); ++c) {
+            if (row_drafts[c - 1] == token && parent(row, cols, c) == a) { return c; }
+        }
+        return -1;
+    }
+};
+
+// The row's result: the first `accepted_count` drafts and the token after them; with `side` >= 0,
+// the side column that holds that token, also `next_token`, the one its logits gave.
 template <bool UpdateTokenCounts>
-__device__ __forceinline__ void
-speculative_store_accept_result(const std::int32_t* row_drafts, std::int32_t k, std::int32_t row,
-                                std::int32_t accepted_count, std::int32_t terminal_token,
-                                std::int32_t* lengths, std::int32_t* anchors,
-                                std::int32_t* row_tokens, std::int32_t* licensed_counts,
-                                std::int32_t* accepted, const SamplingConfig* config) {
+__device__ __forceinline__ void speculative_store_accept_result(
+    const std::int32_t* row_drafts, std::int32_t k, std::int32_t row, std::int32_t accepted_count,
+    std::int32_t terminal_token, std::int32_t* lengths, std::int32_t* anchors,
+    std::int32_t* row_tokens, std::int32_t* licensed_counts, std::int32_t* accepted,
+    const SamplingConfig* config, const SpeculativeSides& sides = {}, std::int32_t side = -1,
+    std::int32_t next_token = 0) {
     for (int i = 0; i <= k; ++i) { row_tokens[i] = 0; }
     for (int i = 0; i < accepted_count; ++i) { row_tokens[i] = row_drafts[i]; }
     row_tokens[accepted_count] = terminal_token;
+    if (sides.last_columns != nullptr) {
+        const int place         = lengths[row] + accepted_count + 1;
+        sides.last_columns[row] = side >= 0 ? side : accepted_count;
+        sides.moved_from[row]   = side >= 0 ? lengths[row] + side : -1;
+        sides.moved_to[row]     = side >= 0 ? place : -1;
+    }
+    if (side >= 0) {
+        terminal_token               = next_token;
+        row_tokens[++accepted_count] = next_token;
+    }
 
     const int produced   = accepted_count + 1;
     licensed_counts[row] = produced;
@@ -233,7 +277,7 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
     const std::int32_t* current_extents, std::int32_t* lengths, std::int32_t* anchors,
     std::int32_t* licensed_tokens, std::int32_t* licensed_counts, std::int32_t* accepted,
     const SamplingConfig* configs, std::int32_t token_domain, std::int32_t physical_rows,
-    std::int32_t k) {
+    std::int32_t k, const SpeculativeSides sides) {
     const int tid                   = threadIdx.x;
     const int row                   = static_cast<int>(blockIdx.x);
     const int cols                  = k + 1;
@@ -252,8 +296,10 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
             int a = 0;
             while (a < extent && row_targets[a] == row_drafts[a]) { ++a; }
             const int t_star = row_targets[a];
+            const int side   = sides.column_of(row_drafts, row, cols, extent, a, t_star);
             speculative_store_accept_result<true>(row_drafts, k, row, a, t_star, lengths, anchors,
-                                                  row_tokens, licensed_counts, accepted, &cfg);
+                                                  row_tokens, licensed_counts, accepted, &cfg,
+                                                  sides, side, side >= 0 ? row_targets[side] : 0);
         }
         return;
     }
@@ -271,6 +317,8 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
     __shared__ int done_sh;
     __shared__ int tstar_sh;
     __shared__ int L_sh;
+    __shared__ int side_sh; // the side column the row goes on from, or -1
+    __shared__ int next_sh; // the token after it
 
     const int partial_blocks = div_up(token_domain, kSamplerPartialTileItems);
     const int group_count    = sampler_group_count(partial_blocks);
@@ -283,21 +331,23 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
         done_sh  = 0;
         tstar_sh = 0;
         L_sh     = lengths[row];
+        side_sh  = -1;
+        next_sh  = 0;
     }
     __syncthreads();
 
     if (!(cfg.temperature > 0.0f)) {
-        for (int i = 0; i <= extent; ++i) {
-            const std::int64_t base = static_cast<std::int64_t>(i) * physical_rows;
+        // red_idx[0]: the adjusted argmax of a column. All threads of the block call.
+        const auto best_of = [&](int column, const SamplingRoundPrefix& prefix) {
+            const std::int64_t base = static_cast<std::int64_t>(column) * physical_rows;
             float best_value        = -CUDART_INF_F;
             int best_index          = INT_MAX;
             sampling_for_each_token(
-                cfg, i, token_domain, reinterpret_cast<std::uint32_t*>(merge_val),
+                cfg, column, token_domain, reinterpret_cast<std::uint32_t*>(merge_val),
                 kSamplerBlock * kSamplerFastCandidates,
                 [&](int v, const std::uint32_t* stage, int stage_first) {
-                    const float value =
-                        sampling_staged_logit(__bfloat162float(row_logits[base + v]), v, cfg,
-                                              stage, stage_first, row_drafts, i);
+                    const float value = sampling_staged_logit(
+                        __bfloat162float(row_logits[base + v]), v, cfg, stage, stage_first, prefix);
                     if (sampling_better(value, v, best_value, best_index)) {
                         best_value = value;
                         best_index = v;
@@ -314,6 +364,9 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
                 }
                 __syncthreads();
             }
+        };
+        for (int i = 0; i <= extent; ++i) {
+            best_of(i, {row_drafts, i});
             if (tid == 0) {
                 const int selected = red_idx[0];
                 if (i < extent && selected == row_drafts[i]) {
@@ -326,28 +379,38 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
             __syncthreads();
             if (done_sh) { break; }
         }
+        if (tid == 0) { side_sh = sides.column_of(row_drafts, row, cols, extent, a_sh, tstar_sh); }
+        __syncthreads();
+        if (side_sh >= 0) {
+            best_of(side_sh, {row_drafts, a_sh, tstar_sh});
+            if (tid == 0) { next_sh = red_idx[0]; }
+        }
 
         if (tid == 0) {
-            const int a     = a_sh;
-            const int tstar = tstar_sh;
-            speculative_store_accept_result<true>(row_drafts, k, row, a, tstar, lengths, anchors,
-                                                  row_tokens, licensed_counts, accepted, &cfg);
+            speculative_store_accept_result<true>(row_drafts, k, row, a_sh, tstar_sh, lengths,
+                                                  anchors, row_tokens, licensed_counts, accepted,
+                                                  &cfg, sides, side_sh, next_sh);
         }
         return;
     }
 
-    for (int i = 0; i <= extent; ++i) {
-        // Column i is only reached when drafts[0..i-1] were all accepted, so the
-        // round-local penalty overlay for this column is exactly those i drafts.
-        const std::int64_t base = static_cast<std::int64_t>(i) * physical_rows;
+    // cand_idx, prob, n_support: the distribution of a column. All threads of the block call.
+    const auto distribution_of = [&](int column, const SamplingRoundPrefix& prefix) {
+        const std::int64_t base = static_cast<std::int64_t>(column) * physical_rows;
         if (token_domain <= kSamplerTileItems) {
             sampling_build_truncated_small(row_logits, base, token_domain, cfg, red_val, red_idx,
-                                           cand_val, cand_idx, prob, &n_support, row_drafts, i, i);
+                                           cand_val, cand_idx, prob, &n_support, prefix, column);
         } else {
             sampling_build_truncated_block_fast(row_logits, base, token_domain, cfg, merge_val,
                                                 merge_idx, cand_val, cand_idx, prob, &n_support,
-                                                row_drafts, i, i);
+                                                prefix, column);
         }
+    };
+
+    for (int i = 0; i <= extent; ++i) {
+        // Column i is only reached when drafts[0..i-1] were all accepted, so the round's tokens
+        // before this column are exactly those i drafts.
+        distribution_of(i, {row_drafts, i});
         if (tid == 0 && done_sh == 0) {
             const int L = L_sh;
             if (i < extent) {
@@ -380,12 +443,22 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
         __syncthreads();
         if (done_sh) { break; }
     }
+    if (tid == 0) { side_sh = sides.column_of(row_drafts, row, cols, extent, a_sh, tstar_sh); }
+    __syncthreads();
+    if (side_sh >= 0) {
+        // The token after the side draft: a fresh draw from its own column's distribution.
+        distribution_of(side_sh, {row_drafts, a_sh, tstar_sh});
+        if (tid == 0) {
+            const float u =
+                sampling_uniform(cfg.seed, L_sh + a_sh + 2, kSamplePurposeSpeculativeBonus, 0u);
+            next_sh = sampling_pick_from_support(cand_idx, prob, n_support, -1, u);
+        }
+    }
 
     if (tid == 0) {
-        const int a     = a_sh;
-        const int tstar = tstar_sh;
-        speculative_store_accept_result<true>(row_drafts, k, row, a, tstar, lengths, anchors,
-                                              row_tokens, licensed_counts, accepted, &cfg);
+        speculative_store_accept_result<true>(row_drafts, k, row, a_sh, tstar_sh, lengths, anchors,
+                                              row_tokens, licensed_counts, accepted, &cfg, sides,
+                                              side_sh, next_sh);
     }
 }
 
@@ -393,13 +466,13 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     const __nv_bfloat16* logits, const std::int32_t* drafts, const std::int32_t* current_extents,
     const SamplingConfig* configs, std::int32_t token_domain, std::int32_t physical_rows,
     std::int32_t cols, std::int32_t k, SamplingWorkspace workspace,
-    std::size_t workspace_row_stride) {
+    std::size_t workspace_row_stride, const SpeculativeSides sides) {
     const int row     = static_cast<int>(blockIdx.z);
     const int col     = static_cast<int>(blockIdx.y);
     const int partial = static_cast<int>(blockIdx.x);
     int extent        = current_extents[row];
     extent            = extent < 0 ? 0 : (extent > k ? k : extent);
-    if (col > extent) { return; }
+    if (col >= sides.end(row, cols, extent)) { return; }
     const SamplingConfig cfg = configs[row];
     const bool greedy        = !(cfg.temperature > 0.0f);
     const bool adjusted      = sampling_adjusts(cfg);
@@ -439,18 +512,21 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         sampling_stage_mask_words(cfg, col, tile_start, kSamplerPartialTileItems, mask_stage);
         stage = mask_stage;
     }
-    // Column col's penalty overlay is the first `col` drafts (see accept loop);
-    // applying it before top-k selection lets it change the candidate set, not
-    // just the post-truncation probabilities. The same holds for column col's token mask.
+    // The round's tokens before column col are the first `col` drafts (see accept loop), and in a
+    // side column the chain through its parent and its own token; applying the penalties before
+    // top-k selection lets them change the candidate set, not just the post-truncation
+    // probabilities. The same holds for column col's token mask.
+    const SamplingRoundPrefix prefix =
+        col <= extent
+            ? SamplingRoundPrefix{row_drafts, col}
+            : SamplingRoundPrefix{row_drafts, sides.parent(row, cols, col), row_drafts[col - 1]};
 #pragma unroll
     for (int item = 0; item < kSamplerItemsPerThread; ++item) {
         const int v = tile_start + item * blockDim.x + threadIdx.x;
         if (v < token_domain) {
             const __nv_bfloat16 raw = logits[base + v];
             keys[item]              = sampling_sort_key(
-                sampling_staged_logit(__bfloat162float(raw), v, cfg, stage, tile_start,
-                                                   row_drafts, col),
-                v);
+                sampling_staged_logit(__bfloat162float(raw), v, cfg, stage, tile_start, prefix), v);
         } else {
             keys[item] = 0ull;
         }
@@ -478,7 +554,8 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     std::int32_t* lengths, std::int32_t* anchors, std::int32_t* licensed_tokens,
     std::int32_t* licensed_counts, std::int32_t* accepted, const SamplingConfig* configs,
     std::int32_t token_domain, std::int32_t cols, std::int32_t partial_blocks,
-    std::int32_t group_count, SamplingWorkspace workspace, std::size_t workspace_row_stride) {
+    std::int32_t group_count, SamplingWorkspace workspace, std::size_t workspace_row_stride,
+    const SpeculativeSides sides) {
     const int row   = static_cast<int>(blockIdx.z);
     const int group = static_cast<int>(blockIdx.x);
     const int col   = static_cast<int>(blockIdx.y);
@@ -486,7 +563,8 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     const int k     = cols - 1;
     int extent      = current_extents[row];
     extent          = extent < 0 ? 0 : (extent > k ? k : extent);
-    if (col > extent) { return; }
+    const int end   = sides.end(row, cols, extent);
+    if (col >= end) { return; }
     const SamplingConfig cfg        = configs[row];
     const std::int32_t* row_targets = target_tokens + row * cols;
     const std::int32_t* row_drafts  = drafts + row * k;
@@ -507,9 +585,10 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
                 int a = 0;
                 while (a < extent && row_targets[a] == row_drafts[a]) { ++a; }
                 const int t_star = row_targets[a];
-                speculative_store_accept_result<!SparseProposal>(row_drafts, k, row, a, t_star,
-                                                                 lengths, anchors, row_tokens,
-                                                                 licensed_counts, accepted, &cfg);
+                const int side   = sides.column_of(row_drafts, row, cols, extent, a, t_star);
+                speculative_store_accept_result<!SparseProposal>(
+                    row_drafts, k, row, a, t_star, lengths, anchors, row_tokens, licensed_counts,
+                    accepted, &cfg, sides, side, side >= 0 ? row_targets[side] : 0);
             }
         }
         return;
@@ -626,7 +705,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
                 workspace.group_done[col]                        = 0;
                 __threadfence();
                 const int done_cols = atomicAdd(workspace.speculative_finalize_count, 1) + 1;
-                if (done_cols == extent + 1) {
+                if (done_cols == end) {
                     int a     = 0;
                     int tstar = 0;
                     for (int i = 0; i <= extent; ++i) {
@@ -638,9 +717,11 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
                         tstar = selected;
                         break;
                     }
+                    const int side = sides.column_of(row_drafts, row, cols, extent, a, tstar);
                     speculative_store_accept_result<!SparseProposal>(
                         row_drafts, k, row, a, tstar, lengths, anchors, row_tokens, licensed_counts,
-                        accepted, &cfg);
+                        accepted, &cfg, sides, side,
+                        side >= 0 ? workspace.dist_idx[sampling_dist_offset(side, 0)] : 0);
                     *workspace.speculative_finalize_count = 0;
                 }
             }
@@ -659,7 +740,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
             workspace.group_done[col] = 0;
             __threadfence();
             const int done_cols = atomicAdd(workspace.speculative_finalize_count, 1) + 1;
-            if (done_cols == extent + 1) {
+            if (done_cols == end) {
                 const int L = lengths[row];
                 int a       = 0;
                 int tstar   = 0;
@@ -694,9 +775,20 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
                                                      kSamplePurposeSpeculativeBonus, 0u);
                     tstar         = sampling_pick_from_support(dist_idx, dist_prob, n, -1, u);
                 }
-                speculative_store_accept_result<!SparseProposal>(row_drafts, k, row, a, tstar,
-                                                                 lengths, anchors, row_tokens,
-                                                                 licensed_counts, accepted, &cfg);
+                // The token after a side draft: a fresh draw from its own column's distribution.
+                const int side = sides.column_of(row_drafts, row, cols, extent, a, tstar);
+                int next       = 0;
+                if (side >= 0) {
+                    const float u =
+                        sampling_uniform(cfg.seed, L + a + 2, kSamplePurposeSpeculativeBonus, 0u);
+                    next = sampling_pick_from_support(
+                        workspace.dist_idx + sampling_dist_offset(side, 0),
+                        workspace.dist_prob + sampling_dist_offset(side, 0),
+                        workspace.dist_support[side], -1, u);
+                }
+                speculative_store_accept_result<!SparseProposal>(
+                    row_drafts, k, row, a, tstar, lengths, anchors, row_tokens, licensed_counts,
+                    accepted, &cfg, sides, side, next);
                 *workspace.speculative_finalize_count = 0;
             }
         }

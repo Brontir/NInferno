@@ -674,31 +674,43 @@ SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy
     return speculative;
 }
 
+SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
+                                   bool side_drafts) {
+    SpeculativeOptions speculative = resolve_copy_window(options.speculative, copy_rounds);
+    if (!side_drafts || options.activations == ActivationMode::Exact) {
+        speculative.side_draft_tokens = 0;
+    }
+    return speculative;
+}
+
 SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bool copy_rounds,
                                                 std::int32_t multiprocessor_count,
-                                                bool graph_memory_held) {
-    const SpeculativeOptions speculative = resolve_copy_window(options.speculative, copy_rounds);
+                                                bool graph_memory_held, bool side_drafts) {
+    const SpeculativeOptions speculative = resolve_windows(options, copy_rounds, side_drafts);
+    const std::vector<LaunchWindowShape> shapes =
+        launch_window_shapes(speculative, options.max_concurrency);
     std::vector<std::uint32_t> launch_windows;
-    std::vector<std::uint32_t> launch_window_min_batch;
-    for (const LaunchWindowShape& window :
-         launch_window_shapes(speculative, options.max_concurrency)) {
+    std::uint32_t draft_window = 0;
+    bool beside_chains         = false;
+    for (const LaunchWindowShape& window : shapes) {
         launch_windows.push_back(window.drafts);
-        launch_window_min_batch.push_back(window.min_batch);
+        draft_window  = std::max(draft_window, window.drafts);
+        beside_chains = beside_chains || window.sides != 0;
     }
     const std::uint32_t batch_limit =
         launch_windows.empty() ? 0U
                                : speculative_batch_limit(speculative.load, options.max_concurrency);
     return SequencePlanningInputs{
-        .model                   = nullptr,
-        .capacity                = options.max_context,
-        .max_concurrency         = options.max_concurrency,
-        .prefill_chunk           = std::min(options.prefill_chunk, options.max_context),
-        .draft_window            = launch_windows.empty() ? 0U : launch_windows.back(),
-        .launch_windows          = launch_windows,
-        .launch_window_min_batch = launch_window_min_batch,
-        .launch_window_batches   = launch_window_batches(
-            launch_windows, launch_window_min_batch, speculative.load, options.max_concurrency,
-            batch_limit, speculative.ngram_draft_tokens != 0),
+        .model                = nullptr,
+        .capacity             = options.max_context,
+        .max_concurrency      = options.max_concurrency,
+        .prefill_chunk        = std::min(options.prefill_chunk, options.max_context),
+        .draft_window         = draft_window,
+        .launch_windows       = launch_windows,
+        .launch_window_shapes = shapes,
+        .launch_window_batches =
+            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit,
+                                  speculative.ngram_draft_tokens != 0),
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,
@@ -716,6 +728,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .shared_trip_floor       = speculative.shared_trip_floor,
         .ngram_draft_tokens      = speculative.ngram_draft_tokens,
         .ngram_min_match         = speculative.ngram_min_match,
+        .side_drafts             = beside_chains,
         .kv_lease_window         = options.kv_lease_window,
         .decode_pacing           = options.pacing,
         .features                = models::load_options(options),
@@ -755,7 +768,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->prefill_chunk           = inputs.prefill_chunk;
     impl->draft_window            = inputs.draft_window;
     impl->launch_windows          = inputs.launch_windows;
-    impl->launch_window_min_batch = inputs.launch_window_min_batch;
+    impl->launch_window_shapes    = inputs.launch_window_shapes;
     impl->launch_window_batches   = inputs.launch_window_batches;
     impl->speculative_batch_limit = inputs.speculative_batch_limit;
     impl->default_draft_depth     = inputs.default_draft_depth;
@@ -771,6 +784,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->shared_trip_floor       = inputs.shared_trip_floor;
     impl->ngram_draft_tokens      = inputs.ngram_draft_tokens;
     impl->ngram_min_match         = inputs.ngram_min_match;
+    impl->side_drafts             = inputs.side_drafts;
     impl->kv_lease_window         = inputs.kv_lease_window;
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;

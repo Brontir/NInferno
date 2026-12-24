@@ -61,6 +61,8 @@ struct GenerationMetrics {
     std::uint64_t speculative_capped_rounds  = 0; // verified below its depth by the load bound
     std::uint64_t speculative_copy_rounds    = 0; // verified a copy proposal (--ngram-draft-tokens)
     std::uint64_t speculative_copy_accepted  = 0; // the drafts those accepted
+    std::uint64_t speculative_side_drafted   = 0; // side drafts verified (--side-drafts)
+    std::uint64_t speculative_mended_rounds  = 0; // rounds that went on from one
     std::uint64_t speculative_trips_held     = 0; // watchdog verdicts a shared launch held
     bool speculative_load_plain              = false; // a load bound of 0 turned it plain
     bool speculative_context_plain           = false; // its prompt passed the context bound

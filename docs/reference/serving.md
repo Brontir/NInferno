@@ -2047,6 +2047,7 @@ not take at startup.
 | `--lm-head-draft` | optimized proposal head | off |
 | `--ngram-draft-tokens N` | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. | auto (`15` where the family runs copy rounds) |
 | `--ngram-min-match M` | Tokens that must recur before a copy round runs, at least 1. | `12` |
+| `--side-drafts auto\|off\|N` | Side drafts beside an MTP chain (Gemma 4): up to `N` of the drafter's next choices for places of the chain, verified in the same round. Where the chain breaks at one the target agrees with, the round goes on from it. Output unchanged. `auto` takes as many as the round's price pays for at each depth and number of requests, and none for a mixture of experts or under `--activations exact`; other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own runs without them. | `auto` |
 
 ### Generation defaults
 
@@ -2737,6 +2738,8 @@ SPEC:
 | `depths`, `floor` | the depths the engine captures and the watchdog floor |
 | `load`, `load_label`, `load_basis` | the profile's load table (`[{lanes, depth}]`, after the stand-in cap); `load_basis` is `measured` (the profile's own measured table), `facts` (derived from the card's facts and the measured gain), `literal` (a built-in table, or a table cut for a shallower or fallback depth it was not checked at) or `none` |
 | `depth_at_concurrency` | the depth a step of `--max-concurrency` lanes runs at |
+| `side_drafts` | the side drafts a launch gives each of its rows (`--side-drafts`), as `depth x rows: columns` (`5x1:10,5x2:4`); `none` without any |
+| `side_price` | under `--spec auto`, what side drafts do to a round's price on this card: per configuration label and stream count, the price with 1, 2, ... of them a row over the chains' alone (`{"mtp:5": {"1": [1.004, 1.008, ...], ...}, ...}`). `side_drafts` takes the count whose rounds take the least time over the measured sections for it |
 | `fallbacks` | the start's order as tried: `[{step, label, fits, served, note}]`, `step` one of `profile`, `explicit`, `fit_fallback`, `shallower`, `head`, `plain`, `pool_head`, `pool_plain`; `served` marks the one the start ends on |
 | `notes` | the resolution's notes |
 | `round_cost` | under `--spec auto`, what a round of each measured configuration costs in the resolved profile, in plain decode steps (`{"dflash:7": 1.9, ...}`): per corpus section a round's seconds over plain decode's seconds a token, the mean over the sections. Where `source` says the rounds were priced from the weights' bytes it is the facts' R(k) for this card, otherwise the measuring card's; `{}` with no profile |

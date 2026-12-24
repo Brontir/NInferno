@@ -157,7 +157,8 @@ void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor&
                                       Tensor& lengths, Tensor& anchors, Tensor& licensed_tokens,
                                       Tensor& licensed_counts, Tensor& accepted,
                                       std::int32_t token_domain, const SamplingConfig* configs,
-                                      WorkspaceArena& workspace, cudaStream_t stream) {
+                                      WorkspaceArena& workspace, cudaStream_t stream,
+                                      const SpeculativeSideDrafts* sides) {
     constexpr const char* op = "speculative_accept_greedy_drafts";
     const std::int32_t k     = drafts.ne[0];
     const std::int32_t batch = drafts.ne[1];
@@ -185,13 +186,20 @@ void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor&
     if (configs == nullptr) {
         throw std::invalid_argument("speculative_accept_greedy_drafts: configs must be non-null");
     }
+    if (sides != nullptr) {
+        require_vector(sides->valid_columns, DType::I32, batch, op, "side drafts' valid_columns");
+        require_matrix(sides->places, DType::I32, k + 1, batch, op, "side drafts' places");
+        require_vector(sides->last_columns, DType::I32, batch, op, "side drafts' last_columns");
+        require_vector(sides->moved_from, DType::I32, batch, op, "side drafts' moved_from");
+        require_vector(sides->moved_to, DType::I32, batch, op, "side drafts' moved_to");
+    }
     auto scratch_scope = workspace.scope();
     const std::size_t bytes =
         speculative_accept_greedy_drafts_workspace_capacity_bytes(token_domain, k, k, batch, batch);
     const DeviceSpan scratch = bytes == 0 ? DeviceSpan{} : workspace.alloc_bytes(bytes);
     detail::speculative_accept_greedy_drafts_launch(
         target_tokens, logits, drafts, current_extents, lengths, anchors, licensed_tokens,
-        licensed_counts, accepted, token_domain, configs, scratch, stream);
+        licensed_counts, accepted, token_domain, configs, scratch, stream, sides);
 }
 
 void speculative_accept_sparse_drafts(

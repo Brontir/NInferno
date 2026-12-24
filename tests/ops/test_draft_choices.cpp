@@ -1,0 +1,216 @@
+// ops::draft_choices (a draft step's token and the seven next best with their probabilities)
+// against a host oracle, its first token against argmax() and proposal_remap_token_ids(), eager and
+// replayed from a graph over one `arrived` buffer.
+#include "ninferno/ops/draft_choices.h"
+
+#include "core/decode_graph.h"
+#include "core/device.h"
+#include "ninferno/ops/argmax.h"
+#include "ninferno/ops/speculative_round.h"
+#include "ops/op_tester.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace ninferno;
+using namespace ninferno::test;
+
+namespace {
+
+constexpr int kBest = ops::kDraftChoices;
+
+enum class Fill {
+    Normal,  // a drafter's logits: a few rows far above the crowd
+    Ties,    // eight values in all, so the order is the rows'
+    Special, // NaN, both infinities, both zeros among the rest
+};
+
+std::vector<std::uint16_t> make_logits(int rows, int batch, Fill fill, std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> crowd(-4.0F, 3.0F);
+    std::uniform_int_distribution<int> any(0, rows - 1), few(-3, 4);
+    std::vector<std::uint16_t> logits(static_cast<std::size_t>(rows) * batch);
+    for (std::uint16_t& x : logits) {
+        x = f32_to_bf16(fill == Fill::Ties ? static_cast<float>(few(rng)) : crowd(rng));
+    }
+    for (int b = 0; b < batch; ++b) {
+        std::uint16_t* column = logits.data() + static_cast<std::size_t>(b) * rows;
+        if (fill == Fill::Normal) {
+            for (int i = 0; i < 5; ++i) {
+                column[any(rng)] = f32_to_bf16(14.0F + static_cast<float>(i) * (b + 1) * 0.5F);
+            }
+        } else if (fill == Fill::Special) {
+            for (int i = 0; i < rows / 3; ++i) {
+                constexpr std::uint16_t kSpecial[] = {0x7fc0, 0xffc1, 0xff80, 0x8000, 0x0000};
+                column[any(rng)]                   = kSpecial[(i + b) % 5];
+            }
+            // Nothing above zero: the best are zeros of either sign, by the lower row.
+            for (int v = 0; v < rows; ++v) {
+                if (bf16_to_f32(column[v]) > 0.0F) { column[v] ^= 0x8000; }
+            }
+        }
+    }
+    return logits;
+}
+
+struct Expected {
+    std::vector<std::int32_t> tokens;  // [batch][8]
+    std::vector<double> probabilities; // [batch][8]
+};
+
+Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std::int32_t>& map,
+                int rows, int batch) {
+    Expected out;
+    for (int b = 0; b < batch; ++b) {
+        std::vector<double> value(static_cast<std::size_t>(rows));
+        for (int v = 0; v < rows; ++v) {
+            const float x = bf16_to_f32(logits[static_cast<std::size_t>(b) * rows + v]);
+            value[v]      = std::isnan(x) ? -std::numeric_limits<double>::infinity() : double(x);
+        }
+        std::vector<int> order(static_cast<std::size_t>(rows));
+        std::iota(order.begin(), order.end(), 0);
+        std::partial_sort(order.begin(), order.begin() + kBest, order.end(), [&](int l, int r) {
+            return value[l] > value[r] || (value[l] == value[r] && l < r);
+        });
+        double sum = 0.0;
+        for (const double x : value) { sum += std::exp(x - value[order[0]]); }
+        for (int r = 0; r < kBest; ++r) {
+            out.tokens.push_back(map.empty() ? order[r] : map[order[r]]);
+            out.probabilities.push_back(std::exp(value[order[r]] - value[order[0]]) / sum);
+        }
+    }
+    return out;
+}
+
+int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed) {
+    const std::string label = "rows " + std::to_string(rows) + " batch " + std::to_string(batch) +
+                              (fill == Fill::Ties      ? " ties"
+                               : fill == Fill::Special ? " special"
+                                                       : "") +
+                              (mapped ? " mapped" : "");
+    std::vector<std::int32_t> map;
+    for (int v = 0; mapped && v < rows; ++v) { map.push_back(300000 - 2 * v); }
+    DeviceContext context;
+    DeviceBuffer d_map(std::max<std::size_t>(map.size() * 4, 4));
+    if (mapped) { d_map.copy_from_host(map.data(), map.size() * 4); }
+    const std::int32_t* ids = mapped ? static_cast<const std::int32_t*>(d_map.p) : nullptr;
+    const std::size_t count = static_cast<std::size_t>(rows) * batch;
+    GuardedDeviceBuffer d_logits(count * 2), d_next(batch * 4), d_tokens(batch * kBest * 4),
+        d_probabilities(batch * kBest * 4), d_arrived(8 * 4), d_argmax(batch * 4),
+        d_workspace(ops::draft_choices_workspace_bytes(rows, batch));
+    const std::vector<std::int32_t> zeros(8, 0);
+    d_arrived.copy_from_host(zeros.data(), d_arrived.bytes());
+    const Tensor logits(d_logits.data(), DType::BF16, {rows, batch});
+    Tensor next(d_next.data(), DType::I32, {batch});
+    Tensor tokens(d_tokens.data(), DType::I32, {kBest, batch});
+    Tensor probabilities(d_probabilities.data(), DType::FP32, {kBest, batch});
+    Tensor arrived(d_arrived.data(), DType::I32, {8});
+    Tensor argmax(d_argmax.data(), DType::I32, {batch});
+    WorkspaceArena workspace(DeviceSpan{d_workspace.data(), d_workspace.bytes()});
+    const auto launch = [&] {
+        ops::draft_choices(logits, ids, next, tokens, probabilities, arrived, workspace,
+                           context.stream);
+    };
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(context.stream, launch);
+    graph.instantiate(definition);
+    int failures = 0;
+    std::vector<std::uint8_t> first_bytes;
+    for (int pass = 0; pass < 4; ++pass) { // eager, then replays; the last over the first's logits
+        const auto host = make_logits(rows, batch, fill, seed + pass % 3);
+        d_logits.copy_from_host(host.data(), d_logits.bytes());
+        for (GuardedDeviceBuffer* out : {&d_next, &d_tokens, &d_probabilities}) { out->fill(0xff); }
+        cuda_synchronize();
+        if (pass == 0) {
+            launch();
+        } else {
+            graph.launch(context.stream);
+        }
+        ops::argmax(logits, argmax, rows, context.stream);
+        if (mapped) { ops::proposal_remap_token_ids(argmax, ids, rows, context.stream); }
+        context.synchronize();
+        const Expected want = oracle(host, map, rows, batch);
+        const auto got      = from_device<std::int32_t>(d_tokens.data(), want.tokens.size());
+        const auto p        = from_device<float>(d_probabilities.data(), want.tokens.size());
+        const auto got_next = from_device<std::int32_t>(d_next.data(), batch);
+        failures += verify_exact((label + " tokens").c_str(), got, want.tokens);
+        failures += verify_exact((label + " next").c_str(), got_next,
+                                 from_device<std::int32_t>(d_argmax.data(), batch));
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            if (!(std::abs(p[i] - want.probabilities[i]) <= 1e-5 * want.probabilities[i] + 1e-30)) {
+                std::cerr << label << ": probability " << i << " is " << p[i] << ", not "
+                          << want.probabilities[i] << '\n';
+                ++failures;
+            }
+        }
+        failures += verify_exact((label + " arrived").c_str(),
+                                 from_device<std::int32_t>(d_arrived.data(), 8), zeros);
+        auto bytes = from_device<std::uint8_t>(d_probabilities.data(), d_probabilities.bytes());
+        if (pass == 0) { first_bytes = bytes; }
+        if (pass == 3 && bytes != first_bytes) {
+            std::cerr << label << ": the same logits gave other bytes\n";
+            ++failures;
+        }
+        for (GuardedDeviceBuffer* buffer :
+             {&d_logits, &d_next, &d_tokens, &d_probabilities, &d_arrived, &d_workspace}) {
+            failures += buffer->verify_guards(label);
+        }
+    }
+    std::cout << "  " << label << (failures == 0 ? " ok" : " FAIL") << '\n';
+    return failures;
+}
+
+int rejections() {
+    DeviceBuffer scratch(1 << 16);
+    WorkspaceArena workspace(1 << 16);
+    const auto attempt = [&](int rows, int batch, int counters, int choices) {
+        const Tensor logits(scratch.p, DType::BF16, {rows, batch});
+        Tensor next(scratch.p, DType::I32, {batch});
+        Tensor tokens(scratch.p, DType::I32, {choices, batch});
+        Tensor probabilities(scratch.p, DType::FP32, {choices, batch});
+        Tensor arrived(scratch.p, DType::I32, {counters});
+        try {
+            ops::draft_choices(logits, nullptr, next, tokens, probabilities, arrived, workspace,
+                               nullptr);
+        } catch (const std::invalid_argument&) { return 0; }
+        std::cerr << "accepted rows " << rows << " batch " << batch << " counters " << counters
+                  << " choices " << choices << '\n';
+        return 1;
+    };
+    return attempt(7, 1, 1, kBest) + attempt((1 << 20) + 1, 1, 1, kBest) +
+           attempt(64, 2, 1, kBest) + attempt(64, 1, 1, kBest - 1);
+}
+
+} // namespace
+
+int main() {
+    if (cuda_unavailable()) {
+        std::cout << "SKIP: no usable CUDA device\n";
+        return 77;
+    }
+    int failures = rejections();
+    // The heads of the shipped drafters (a 131072-row shortlist, the whole 262144-row vocabulary),
+    // then rows that end inside a tile, a thread's sixteen and the first list.
+    std::uint32_t seed = 1;
+    for (const int rows : {131072, 262144, 100003, 4104, 4096, 40, 8}) {
+        for (const int batch : {1, 3, 8}) {
+            failures += run_case(rows, batch, Fill::Normal, rows == 131072, seed);
+            failures += run_case(rows, batch, Fill::Ties, rows != 131072, seed + 10);
+            seed += 20;
+        }
+        failures += run_case(rows, 2, Fill::Special, false, seed);
+        seed += 20;
+    }
+    std::cout << (failures == 0 ? "PASS" : "FAIL") << " draft_choices (" << failures
+              << " failures)\n";
+    return failures == 0 ? 0 : 1;
+}

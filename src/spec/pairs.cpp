@@ -251,6 +251,9 @@ void price_by_facts(Profile& p, const RoundCostEstimate& estimate) {
 
 std::map<std::string, std::vector<RoundLaunches>> round_launches(const Profile& tune);
 
+// The drafts a row verifies at most, side drafts among them (the Program's round domain).
+constexpr std::int32_t kMostRowDrafts = 15;
+
 // The rows of a verify to which the kernels of a row a warp take the linears: a verify of more
 // launches fewer kernels a round (the tunes of Gemma 4 12B: 806 at three drafts, 643 at four, 687
 // at five; RTX 4090, nsys, three drafts: 792 at one request, 672 at two).
@@ -311,6 +314,7 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
     if (!lab.verify) { lab.verify = verify_linears(facts.target, lab); }
     p.joint_scale.clear();
     p.round_price_one.clear();
+    p.side_price.clear();
     p.plain_step_scale.clear();
     if (!lab.known()) { return; }
     // A plain step of C streams over one stream's, on the same rates: the weights read once, the
@@ -418,6 +422,33 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
             } else {
                 p.round_price_one[config.label()] = one_price;
             }
+            if (config.mode != Mode::Mtp) { continue; }
+            // The same rounds with columns beside the chains, over the chains' alone.
+            const auto cost = [&](std::int32_t streams, std::int32_t sides) {
+                const bool widens =
+                    streams * (k + 1 + sides) > kNarrowVerifyRows && wide.size() == sections.size();
+                double sum = 0;
+                for (std::size_t i = 0; i < sections.size(); ++i) {
+                    const auto round =
+                        joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
+                                         widens ? wide[i] : sections[i], streams, lab.mma_tiles,
+                                         lab.generation, lab.verify.get(), sides);
+                    if (!round) { return 0.0; }
+                    sum += *round;
+                }
+                return sum;
+            };
+            for (std::int32_t streams = 1; streams <= kPricedStreams; ++streams) {
+                const double alone = cost(streams, 0);
+                if (alone <= 0) { break; }
+                std::vector<double> over;
+                for (std::int32_t sides = 1; k + sides <= kMostRowDrafts; ++sides) {
+                    const double with = cost(streams, sides);
+                    if (with <= 0) { break; }
+                    over.push_back(with / alone);
+                }
+                if (!over.empty()) { p.side_price[config.label()][streams] = std::move(over); }
+            }
         }
     }
 }
@@ -428,6 +459,7 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
     if (!pair.round_facts) {
         p.joint_scale.clear();
         p.round_price_one.clear();
+        p.side_price.clear();
         p.plain_step_scale.clear();
         return;
     }
@@ -1227,6 +1259,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         // would bound nothing; no scales left from an earlier price).
         profile.joint_scale.clear();
         profile.round_price_one.clear();
+        profile.side_price.clear();
         profile.plain_step_scale.clear();
         set_unpriced_load(profile);
         return;
@@ -1235,6 +1268,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.load             = facts_load(runnable); // before its scales move out
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.round_price_one  = std::move(runnable.round_price_one);
+    profile.side_price       = std::move(runnable.side_price);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
     profile.load_basis       = "facts";
 }

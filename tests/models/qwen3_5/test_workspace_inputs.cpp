@@ -883,9 +883,9 @@ void unread_members(const std::string& name, const detail::WorkspaceInputs& view
     });
     unchanged("kv_capacity", [](P& p) { p.kv_capacity = p.kv_capacity * 2 + 64; });
     unchanged("main_page_groups", [](P& p) { p.main_page_groups += 3; });
-    unchanged("launch_window_min_batch", [](P& p) {
-        for (auto& b : p.launch_window_min_batch) { b += 1; }
-        p.launch_window_min_batch.push_back(7);
+    unchanged("launch_window_shapes", [](P& p) {
+        for (auto& shape : p.launch_window_shapes) { shape.min_batch += 1; }
+        p.launch_window_shapes.push_back({.drafts = 7, .min_batch = 7});
     });
     unchanged("default_draft_depth", [](P& p) { p.default_draft_depth += 1; });
     unchanged("ring_storage", [](P& p) { p.ring_storage = KvCacheStorage::Int8Group64; });
@@ -937,6 +937,7 @@ void keyed_members(const std::string& name, const detail::SequencePlanImpl& plan
     differs("draft_window", [](P& p) { p.draft_window += 1; });
     differs("launch_windows", [](P& p) { p.launch_windows.push_back(9); });
     differs("launch_window_batches", [](P& p) { p.launch_window_batches.push_back(1); });
+    differs("side_drafts", [](P& p) { p.side_drafts = !p.side_drafts; });
     differs("speculative_batch_limit", [](P& p) { p.speculative_batch_limit += 1; });
     differs("speculative_backend", [](P& p) {
         p.speculative_backend = p.speculative_backend == SpeculativeBackend::Mtp

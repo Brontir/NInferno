@@ -410,6 +410,60 @@ int main() {
                            near(v->seconds[8], (10 * 8192 + 100) * 1e-9, 1e-15),
                        "the dense groups and the head by their counts, the experts apart");
                 expect(!sp::verify_linears(pass, sp::CardRates{}), "no board: no curve");
+                expect(v && v->dispatched == v->seconds, "one price: one curve");
+                // The dispatch's own routes (the ring tile, launched from a graph): a curve apart.
+                sp::set_linear_price(
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return double(g.n) * (tokens <= 8 ? tokens : 9.0);
+                    },
+                    0.5,
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return double(g.n) * (tokens <= 8 ? 3.0 : 5.0);
+                    });
+                const auto tile  = sp::verify_linears(pass, card);
+                const double one = (10 * 4096 + 1000) * 1e-9;
+                expect(tile && near(tile->seconds[7], 8 * one, 1e-12) &&
+                           near(tile->dispatched[0], 3 * one, 1e-12) &&
+                           near(tile->dispatched[7], 3 * one, 1e-12) &&
+                           near(tile->dispatched[8], 5 * one, 1e-12) &&
+                           near(tile->seconds[8], 9 * one, 1e-12),
+                       "the dispatch's routes have a curve of their own");
+                // Two columns beside six: the tile's step, none, and half of what a row costs
+                // beside the linears' own slope. Ten: the step to the wide tile as well.
+                if (tile) {
+                    pass.params         = 1e10;
+                    const double kappa  = 0.01;
+                    const double slope  = card.dram_bytes_per_s * one;
+                    const double beside = 0.5 * (kappa * 2.0 * pass.params - slope);
+                    expect(beside > 0 &&
+                               near(sp::verify_columns_cost(pass, 6, 8, kappa, *tile), 2 * beside,
+                                    1e-12) &&
+                               near(sp::verify_columns_cost(pass, 6, 16, kappa, *tile),
+                                    10 * beside + card.dram_bytes_per_s * 2 * one, 1e-12),
+                           "a verify's further columns cost the dispatch's step and their rest");
+                    sp::RoundFacts round;
+                    round.target          = pass;
+                    round.target.bytes    = 7e9;
+                    round.drafters["mtp"] = {
+                        .pass = {.bytes = 1e8, .params = 1e8}, .rows = 1, .per_draft = true};
+                    const auto mtp5  = sp::SpecConfig::parse("mtp:5");
+                    const auto price = [&](std::int32_t streams, std::int32_t sides) {
+                        return *sp::joint_round_cost(round, mtp5, kappa, {}, 0, {}, streams, true,
+                                                     {}, tile.get(), sides);
+                    };
+                    const auto plain = [&](std::int32_t streams) {
+                        return round.target.bytes + kappa * 2.0 * streams * pass.params;
+                    };
+                    for (const auto& [streams, sides] :
+                         {std::pair<int, int>{1, 2}, {1, 10}, {2, 3}}) {
+                        expect(near(price(streams, sides) - price(streams, 0),
+                                    sp::verify_columns_cost(pass, 6 * streams,
+                                                            (6 + sides) * streams, kappa, *tile) /
+                                        plain(streams),
+                                    1e-9),
+                               "side drafts are priced as a verify's further columns");
+                    }
+                }
                 sp::set_linear_price({});
             }
         }
@@ -700,11 +754,114 @@ int main() {
                        m.config.label());
         }
         expect(unchosen > 0, "the pair has a measured configuration that no choice names");
+        // The price of side drafts (Profile::side_price): the same round with that many more
+        // columns a row over the chains' alone, for MTP, up to 15 drafts a row.
+        const auto beside = [&](const sp::SpecConfig& at, std::int32_t streams,
+                                std::int32_t sides) {
+            return sp::joint_round_cost(*lab.round_facts, at, kappa,
+                                        at.proposal_head ? lab.tune.proposal_rows
+                                                         : sp::ProposalRows{},
+                                        0, {}, streams, true, generation, nullptr, sides);
+        };
+        std::size_t side_prices = 0;
+        for (const auto& [label, by_streams] : home.side_price) {
+            const auto at = sp::SpecConfig::parse(label);
+            expect(at.mode == sp::Mode::Mtp && by_streams.contains(1),
+                   "side drafts are priced beside an MTP chain, from one stream on: " + label);
+            for (const auto& [streams, over] : by_streams) {
+                // 15 drafts a row at most, and a joint verify is priced to kVerifyColumnRows.
+                const std::int32_t most = std::min(15, sp::kVerifyColumnRows / streams - 1) - at.k;
+                expect(over.size() == std::size_t(most),
+                       "every count a joint verify can hold is priced: " + label);
+                const auto alone = beside(at, streams, 0);
+                double previous  = 1.0;
+                for (std::size_t i = 0; i < over.size(); ++i) {
+                    const auto with = beside(at, streams, std::int32_t(i) + 1);
+                    expect(alone && with && near(over[i], *with / *alone, 1e-12) &&
+                               over[i] >= previous,
+                           "a side draft's price is its column's in the joint round: " + label +
+                               " x" + std::to_string(streams) + " +" + std::to_string(i + 1));
+                    previous = over[i];
+                    ++side_prices;
+                }
+            }
+        }
+        expect(side_prices > 0 && home.side_price.contains(chosen.label()),
+               "the choice's side drafts are priced");
         // One card of the generation is no home (the portable choice): the joint verify is
         // priced only for a profile at home.
         expect(sp::profile_for_target({&lab}, "sm89").joint_scale.empty() &&
                    sp::profile_for_target({&lab}, "sm89").plain_step_scale.empty(),
                "a profile that is not at home prices no joint verify and no plain step");
+    }
+    // A MoE's side drafts have no price (joint_round_cost), so a start takes none.
+    {
+        const auto& lab     = pair_of("unsloth/gemma-4-26B-A4B-it-qat-GGUF", "gb203:70sm");
+        auto second         = lab; // the same measurement on a second Blackwell card
+        second.tune.key.gpu = "gb202:170sm";
+        const auto home     = sp::profile_for_target({&lab, &second}, "sm120");
+        expect(lab.round_facts->target.experts > 0 && !home.joint_scale.empty() &&
+                   home.side_price.empty(),
+               "a MoE prices its joint verify and no side drafts");
+    }
+    // How many side drafts a row takes: the count whose round yields the most tokens for its
+    // price, from the chain's own measurements and the share of its breaks that many mend.
+    {
+        expect(sp::mended_share(0, 5) == 0 && near(sp::mended_share(1, 5), 0.198, 1e-12) &&
+                   near(sp::mended_share(10, 5), 0.630, 1e-12) &&
+                   near(sp::mended_share(3, 3), sp::mended_share(5, 5), 1e-12) &&
+                   sp::mended_share(14, 1) == sp::mended_share(10, 5),
+               "the share of the breaks mended is the measured curve, read by side drafts a place");
+        for (std::int32_t depth = 1; depth <= 14; ++depth) {
+            for (std::int32_t sides = 1; sides <= 15 - depth; ++sides) {
+                expect(sp::mended_share(sides, depth) >= sp::mended_share(sides - 1, depth) &&
+                           sp::mended_share(sides, depth) <= 1.0,
+                       "one more side draft mends no less");
+            }
+        }
+        const sp::SpecConfig mtp5 = sp::SpecConfig::parse("mtp:5");
+        sp::Profile p;
+        sp::Measurement m;
+        m.config       = mtp5;
+        m.family       = "math";
+        m.rounds       = 1000;
+        m.drafted      = 5000;
+        m.accepted     = 2100;
+        m.tokens       = 3100;
+        m.seconds      = 10;
+        p.measurements = {m};
+        p.side_price   = {{"mtp:5",
+                           {{1, std::vector<double>(10, 1.0)},
+                            {2, {1.005, 1.01, 1.2, 1.2, 1.2}},
+                            {3, {1.2, 1.2, 1.4}}}},
+                          {"mtp:3", {{1, {1.0, 1.0}}}},
+                          {"mtp:4+head", {{1, {1.0}}}}};
+        expect(sp::priced_side_drafts(p, mtp5, 1) == 10, "columns that cost nothing are all taken");
+        expect(sp::priced_side_drafts(p, mtp5, 2) == 2,
+               "the count stops where the next column costs more than it mends");
+        expect(sp::priced_side_drafts(p, mtp5, 3) == 0, "none where every count costs more");
+        expect(sp::priced_side_drafts(p, mtp5, 4) == 0, "none at a count of streams not priced");
+        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:3"), 1) == 2,
+               "a depth not measured reads the nearest one's acceptance");
+        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:4+head"), 1) == 0,
+               "none where its drafter was not measured");
+        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
+               "none where the depth is not priced");
+        // Two sections of as many tokens: the hard one holds twice the time and most of the breaks,
+        // so two side drafts save the mix 10.4 % of its rounds, and 7.8 % of the pooled round's.
+        m.rounds             = 200;
+        m.drafted            = 1000;
+        m.accepted           = 800;
+        m.tokens             = 1000;
+        sp::Measurement hard = m;
+        hard.family          = "prose";
+        hard.rounds          = 400;
+        hard.drafted         = 2000;
+        hard.accepted        = 560;
+        p.measurements       = {m, hard};
+        p.side_price         = {{"mtp:5", {{1, {1.2, 1.09}}, {2, {1.2, 1.11}}}}};
+        expect(sp::priced_side_drafts(p, mtp5, 1) == 2 && sp::priced_side_drafts(p, mtp5, 2) == 0,
+               "the breaks weigh by the time their section takes");
     }
     // Under the generation median the profile is selected on the record that measured the most
     // configurations, which may be another card's. A card with a lab record of its own is priced
