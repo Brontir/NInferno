@@ -3021,9 +3021,9 @@ void test_plan_now() {
 // The MoE step's routes on a planned board (#616 step 7): the registered query is the op's own
 // (ops/moe moe_route_query on the board's class), asked per routed kind and rows, the answers by
 // the kinds' bytes. gpt-oss-20b's MXFP4 banks (E32 k4 H2880 F2880) on the RTX 4090: R8 on the
-// gate/up over the register-MMA down at four rows, both stages on the register MMA from five
-// (the FP4-element banks keep R8 to four tokens: moe_regime_rules.h r8_fp4_elements), and the
-// invariant profile's register MMA under --activations exact; a kind not read whole has no answer.
+// gate/up over the register-MMA down up to eight rows, both stages on the register MMA from nine,
+// and the invariant profile's register MMA under --activations exact; a kind not read whole has no
+// answer.
 void test_moe_routes() {
     rt::register_plan_moe_route_query();
     pr::PlanSourceFacts f;
@@ -3084,8 +3084,10 @@ void test_moe_routes() {
         if (ninferno::build_features().mma_tensor) {
             check(has(4, fast, K::R8, K::RegisterMma, 3000),
                   "MoE routes: MXFP4 at four rows, R8 on the gate/up");
-            check(has(8, fast, K::RegisterMma, K::RegisterMma, 3000),
-                  "MoE routes: MXFP4 at eight rows, the register MMA");
+            check(has(8, fast, K::R8, K::RegisterMma, 3000),
+                  "MoE routes: MXFP4 at eight rows, the same");
+            check(has(9, fast, K::RegisterMma, K::RegisterMma, 3000),
+                  "MoE routes: MXFP4 at nine rows, the register MMA");
             check(has(2, exact, K::RegisterMma, K::RegisterMma, 3500),
                   "MoE routes: exact activations, the invariant profile");
             check(has(4, int8, K::R8, K::RegisterMma, 3500),

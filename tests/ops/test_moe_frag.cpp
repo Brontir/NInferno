@@ -215,8 +215,7 @@ int check_case(const Case& c, std::uint32_t seed) {
             p.router_schedule  = dmoe::select_plan(l.published, l.config, 1, false).router_schedule;
             p.gate_up_schedule = gu;
             p.down_schedule    = dn;
-            p.job_columns      = std::max(dmoe::schedule_info(gu).tokens_per_cta(),
-                                          dmoe::schedule_info(dn).tokens_per_cta());
+            p.job_columns      = dmoe::plan_job_columns(p);
             if (!dmoe::plan_compiled(l.published, p)) { continue; }
             ++plans;
             for (const std::int32_t t : {1, 9, 40}) {
@@ -258,37 +257,34 @@ int check_a8(const Case& c, std::uint32_t seed) {
     const bool down_r8 = dmoe::r8_expert_supports(l.frag.down);
     const auto x = random_bf16(static_cast<std::size_t>(dmoe::kR8Tokens) * c.hidden, seed + 7);
     int failures = 0, compared = 0;
-    // The default route takes w4r1 on the frag bank at every T (A16 without a route).
-    const auto route = dmoe::a8_default_route();
-    for (std::int32_t t = 1; t <= dmoe::r8_token_limit(l.frag.gate_up); ++t, ++compared) {
-        const int expected = route ? route->gate_up_at(t, l.frag.gate_up) : -1;
-        const auto p       = dmoe::select_plan(l.frag, l.config, t, false);
-        if (p.gate_up_r8 != expected) {
+    // The default route takes w4r1 on the frag bank at every T.
+    for (std::int32_t t = 1; t <= dmoe::kR8Tokens; ++t, ++compared) {
+        const auto p = dmoe::select_plan(l.frag, l.config, t, false);
+        if (p.gate_up_r8 != 0) {
             std::cerr << c.label << " T=" << t << ": the frag bank took " << dmoe::plan_name(p)
-                      << ", not the default frag schedule " << expected << '\n';
+                      << ", not w4r1\n";
             ++failures;
         }
         failures += compare(c.label + " A8 default T=" + std::to_string(t),
                             run(c, l, l.published, x, t), run(c, l, l.frag, x, t));
     }
     for (int s = 0; s < dmoe::r8_schedule_count(); ++s) {
-        const std::int32_t both =
-            std::min(dmoe::r8_token_limit(l.frag.gate_up),
-                     down_r8 ? dmoe::r8_token_limit(l.frag.down) : dmoe::kR8Tokens);
-        for (const std::int32_t t : {1, 3, both}) {
-            auto p       = dmoe::select_plan(l.published, l.config, t, false);
-            p.gate_up_r8 = s;
-            p.down_r8    = down_r8 ? s : -1;
-            p.volta_hmma = false;
+        for (const std::int32_t t : {1, 3, dmoe::kR8Tokens}) {
+            auto p        = dmoe::select_plan(l.published, l.config, t, false);
+            p.gate_up_r8  = s;
+            p.down_r8     = down_r8 ? s : -1;
+            p.volta_hmma  = false;
+            p.job_columns = dmoe::plan_job_columns(p);
             failures += compare(c.label + " A8 " + dmoe::plan_name(p) + " T=" + std::to_string(t),
                                 run(c, l, l.published, x, t, &p), run(c, l, l.frag, x, t, &p));
             ++compared;
         }
     }
-    auto p       = dmoe::select_plan(l.published, l.config, 2, false);
-    p.gate_up_r8 = 0;
-    p.down_r8    = down_r8 ? 0 : -1;
-    p.volta_hmma = false;
+    auto p        = dmoe::select_plan(l.published, l.config, 2, false);
+    p.gate_up_r8  = 0;
+    p.down_r8     = down_r8 ? 0 : -1;
+    p.volta_hmma  = false;
+    p.job_columns = dmoe::plan_job_columns(p);
     if (run(c, l, l.published, x, 2, &p) == run(c, l, l.control, x, 2, &p)) {
         std::cerr << c.label << ": the fragment-order bytes read as published by R8 gave the "
                      "same output\n";

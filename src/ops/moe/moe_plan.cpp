@@ -23,11 +23,11 @@ constexpr std::array<ScheduleInfo, 9> kSchedules{{
 #undef NINFERNO_MOE_INFO
 }};
 
-constexpr std::array<R8ScheduleInfo, 4> kR8Schedules{{
-#define NINFERNO_MOE_R8_INFO(I, W, R) {W, R},
+constexpr std::array kR8Schedules{
+#define NINFERNO_MOE_R8_INFO(I, W, R) R8ScheduleInfo{W, R},
     NINFERNO_MOE_R8_SCHEDULES(NINFERNO_MOE_R8_INFO)
 #undef NINFERNO_MOE_R8_INFO
-}};
+};
 
 } // namespace
 
@@ -91,12 +91,16 @@ int streaming_schedule(std::int32_t k) {
     return 3;                    // 4 x 1
 }
 
-// The plan with R8 schedules gate_up_r8 / down_r8 (-1: the stage's register MMA). A call of at most
-// kR8Tokens tokens has no job of more slots whatever the job width (a token selects an expert
-// once), so an R8 stage adds no job-width constraint.
+int plan_job_columns(const MoePlan& plan) {
+    if (plan.gate_up_r8 >= 0 || plan.down_r8 >= 0) { return kR8JobColumns; }
+    return std::max({8, schedule_info(plan.gate_up_schedule).tokens_per_cta(),
+                     schedule_info(plan.down_schedule).tokens_per_cta()});
+}
+
 MoePlan with_r8(MoePlan p, int gate_up_r8, int down_r8) {
-    p.gate_up_r8 = gate_up_r8;
-    p.down_r8    = down_r8;
+    p.gate_up_r8  = gate_up_r8;
+    p.down_r8     = down_r8;
+    p.job_columns = plan_job_columns(p);
     return p;
 }
 
@@ -142,16 +146,10 @@ std::optional<MoePlan> parse_plan(std::string_view name, std::int32_t hidden) {
     const auto dn = parse_stage(name.substr(bar + 1));
     if (!gu || !dn || (a16 && (gu->r8 || dn->r8))) { return std::nullopt; }
     MoePlan p;
-    // An R8 stage keeps the streaming schedule's slot (never launched) and adds no job width.
+    // An R8 stage keeps the streaming schedule's slot (never launched).
     p.gate_up_schedule = gu->r8 ? 0 : gu->schedule;
     p.down_schedule    = dn->r8 ? 0 : dn->schedule;
-    p.job_columns      = 8;
-    for (const auto& s : {*gu, *dn}) {
-        if (!s.r8) {
-            p.job_columns = std::max(p.job_columns, schedule_info(s.schedule).tokens_per_cta());
-        }
-    }
-    p = with_r8(p, gu->r8 ? gu->schedule : -1, dn->r8 ? dn->schedule : -1);
+    p                  = with_r8(p, gu->r8 ? gu->schedule : -1, dn->r8 ? dn->schedule : -1);
     // The router follows: token-invariant with a token-invariant plan, streaming otherwise.
     const bool invariant = !gu->r8 && !dn->r8 && schedule_info(gu->schedule).warps_k == 1 &&
                            schedule_info(dn->schedule).warps_k == 1;

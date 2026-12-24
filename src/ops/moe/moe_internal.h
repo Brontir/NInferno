@@ -46,10 +46,11 @@ inline constexpr int kMaxTopK    = 32;
 // Warps of the single-CTA plan kernel; its shared memory holds kPlanWarps x E counters.
 inline constexpr int kPlanWarps = 16;
 
-// Most jobs `assignments` slots can make over E experts: every expert's last run may be partial.
+// Most jobs `assignments` slots can make over E experts: every expert's last run may be partial,
+// and a job holds at least one slot.
 [[nodiscard]] constexpr std::int32_t max_jobs(std::int32_t assignments, std::int32_t experts,
                                               std::int32_t width) {
-    return (assignments + width - 1) / width + (assignments < experts ? assignments : experts);
+    return assignments <= experts ? assignments : (assignments + width - 1) / width + experts;
 }
 
 // Arguments of the routing kernels (moe_route.cu).
@@ -89,8 +90,8 @@ struct PlanArgs {
 // The SIMT router (moe_router_simt.cu): warps per CTA, the widest call, and its dynamic shared
 // memory: x staged as BF16 (read from global memory when it does not fit). The widest call is
 // the R8 route's (kR8Tokens): an A8 verify of up to eight tokens routes as decode does (with the
-// register-MMA router from T = 5 it did not: other logits, other weights), so where both expert
-// stages keep R8 to eight tokens (r8_token_limit(bank)) its tokens' bytes are a decode call's.
+// register-MMA router from T = 5 it did not: other logits, other weights), and where both expert
+// stages keep one kernel its tokens' bytes are a decode call's.
 inline constexpr int kRouterSimtWarps     = 4;
 inline constexpr int kRouterSimtMaxTokens = 8;
 // A routing router's last CTA selects for at most this many experts and top-k (its warps' fast
@@ -132,9 +133,9 @@ struct GemmArgs {
     const int* packed_token = nullptr; // GateUp: slot -> token; Down: none (the slot is the column)
     int sub_tiles           = 1;       // job width / columns of one CTA
     int r8_lanes            = 32;      // an R8 warp's lanes per row: 8, 16 or 32 (moe_r8.cuh)
-    // An R8 gate/up stage's activation quantized once per token (codes [T, x_ld], scales and sums
-    // [T, x_ld / 32], quantize_x_task's layout: a row's blocks at r8_x_slot(block, x_ld / 32,
-    // r8_lanes, x_group)); nullptr: every CTA quantizes its slots.
+    // An R8 gate/up stage's activation, quantized once per token by the router's CTAs (codes
+    // [T, x_ld], scales and sums [T, x_ld / 32], quantize_x_task's layout: a row's blocks at
+    // r8_x_slot(block, x_ld / 32, r8_lanes, x_group)).
     const std::int8_t* x_codes = nullptr;
     const float* x_scales      = nullptr;
     const float* x_sums        = nullptr;
@@ -215,11 +216,10 @@ struct ScheduleInfo {
 [[nodiscard]] ScheduleInfo schedule_info(int index);
 
 // The grouped R8 kernel's schedules (moe_r8.cuh): (warps, rows per warp) of generic::R8Schedule.
-#define NINFERNO_MOE_R8_SCHEDULES(X)                                                               \
-    X(0, 4, 1)                                                                                     \
-    X(1, 4, 2)                                                                                     \
-    X(2, 8, 1)                                                                                     \
-    X(3, 2, 1)
+// Four warps of a row each. Two warps, eight, or two rows a warp were compiled beside it, and no
+// format ran 3 % faster on one of them on two boards (RTX 3090, 4060 Ti, 4070 Ti SUPER, 5070 Ti and
+// 5090, seven formats at T = 1..8; DECISIONS 136).
+#define NINFERNO_MOE_R8_SCHEDULES(X) X(0, 4, 1)
 
 struct R8ScheduleInfo {
     int warps, rows;
@@ -229,31 +229,22 @@ struct R8ScheduleInfo {
 [[nodiscard]] int r8_schedule_count();
 [[nodiscard]] R8ScheduleInfo r8_schedule_info(int index);
 
-// The grouped R8 route: the codebook i-quant experts (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S),
-// whose register-MMA decode is the costly part of a decode call, under an A8 expert policy, for
-// calls of at most kR8Tokens tokens (the dense R8's decode scope): one R8 CTA covers a whole job,
-// at most T slots (a token selects an expert once), whose quantized activation must fit it
-// unless the router quantized it (r8_admits). Wider calls compute A16.
+// The grouped R8 route: the experts of every format its kernel reads (r8_expert_format) under an
+// A8 expert policy, for calls of at most kR8Tokens tokens (the dense R8's decode scope), on every
+// board: one R8 CTA covers a whole job, at most kR8JobColumns slots, whose quantized activation
+// must fit its shared memory (r8_admits). Wider calls compute A16.
 inline constexpr std::int32_t kR8Tokens = 8;
-// The widest R8 call on this GPU (r8_admits) where its generation's rule does not take kR8Tokens,
-// and the conservative limit of an unmeasured generation: the rules, with the cards and margins
-// they rest on, are moe_regime_rules.h (kR8Tokens on Ada and consumer Blackwell, measured on two
-// cards each; Ampere four, measured on two cards that disagree above four tokens, but for the
-// formats its Applied cells widen; Turing four,
-// measured on one card; Volta, the A100, Hopper and datacenter Blackwell unmeasured). Volta
-// splits a wider call into calls of four (moe()).
-inline constexpr std::int32_t kR8NarrowTokens = 4;
-// The generation's widest R8 call (moe_regime_rules.h generation_rule).
-[[nodiscard]] std::int32_t r8_token_limit();
-// The widest R8 call over `bank`: r8_token_limit(), widened by an Applied cell of the bank's
-// format (GA10x Q3_K, Q5_K, published IQ2_XXS) and narrowed by the first bank rule of
-// moe_regime_rules.h that holds (four for the FP4-element formats MXFP4 and NVFP4, a
-// ggml_frag_v1 Q4_0 bank, and another frag bank but Q4_K on a board of many DRAM bytes per SM
-// cycle or none known).
-[[nodiscard]] std::int32_t r8_token_limit(const Weight& bank);
+// The slots of a job of a plan with an R8 stage, and of the widest R8 kernel: an expert that more
+// tokens of a call chose takes two jobs, each of which reads its weights. The kernel of eight holds
+// what the kernel of four does (kR8NearSlots, moe_r8_body.inc): with eight slots' sums and
+// activation in registers and shared memory it held 176 registers a thread for a Q4_K gate/up
+// (sm_86) against 118, two CTAs an SM instead of four, and lost up to 36 % of the stage to jobs of
+// four slots at T = 5..8, where most experts hold one or two of a call's tokens (DECISIONS 136).
+inline constexpr int kR8JobColumns = 8;
+inline constexpr int kR8NearSlots  = 4;
 // The formats the R8 kernel reads: the codebook ones (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S),
-// the K-quants (Q3_K, Q4_K, Q5_K, Q6_K) and the 32-value ggml blocks (Q4_0, Q4_1, Q5_0, Q5_1,
-// IQ4_NL, IQ4_XS).
+// the K-quants (Q3_K, Q4_K, Q5_K, Q6_K), the 32-value ggml blocks (Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL,
+// IQ4_XS), MXFP4, the groupwise integers and, in a build without the native NVFP4 kernels, NVFP4.
 [[nodiscard]] bool r8_expert_format(QType format);
 [[nodiscard]] bool r8_expert_supports(const Weight& w);
 // Why one bank of experts (weights.gate_up or weights.down) takes a stage's route or not (#311):
@@ -272,8 +263,8 @@ enum class BankRefusal {
     Nvfp4A4,     // NVFP4 under an A4 policy where the build has the W4A4 kernels
 };
 [[nodiscard]] const char* bank_refusal_name(BankRefusal why);
-// R8 (T <= r8_token_limit): r8_expert_supports is r8_bank_refusal == None; r8_admits adds the
-// token limit and the quantized activation's shared memory.
+// R8 (T <= kR8Tokens): r8_expert_supports is r8_bank_refusal == None; r8_admits adds the width
+// and the quantized activation's shared memory.
 [[nodiscard]] BankRefusal r8_bank_refusal(const Weight& w);
 // The grouped W4A8 prefill: each stage whose own bank is admitted (MoePlan::w4a8_gate_up,
 // w4a8_down). `bank` is `weights.gate_up` or `weights.down` (the gate/up is also refused, KGroup,
@@ -285,11 +276,11 @@ enum class BankRefusal {
 [[nodiscard]] int r8_x_group(const Weight& w);
 
 // The route of one call: a compiled schedule per stage and the job width (the columns one job
-// covers; a multiple of both grouped register-MMA schedules' columns, at most kJobColumns). A
-// grouped stage with an R8 schedule (gate_up_r8 / down_r8 >= 0) runs the R8 kernel instead of its
-// register-MMA schedule: one CTA covers a whole job (at most T <= kR8Tokens slots), so it adds no
-// job-width constraint. a16: a route-table band measured on A16 ("|a16" in its name), which takes
-// no default A8 route on top.
+// covers, at most kJobColumns; plan_job_columns). A grouped stage with an R8 schedule (gate_up_r8 /
+// down_r8 >= 0) runs the R8 kernel instead of its register-MMA schedule, one CTA a whole job: the
+// plan's jobs hold at most kR8JobColumns slots. A register-MMA CTA covers its schedule's columns of
+// a job, or a whole narrower job. a16: a route-table band measured on A16 ("|a16" in its name),
+// which takes no R8 gate/up on top.
 struct MoePlan {
     int router_schedule  = 0;
     int gate_up_schedule = 0;
@@ -323,9 +314,9 @@ struct MoePlan {
 [[nodiscard]] MoePlan select_plan(const MoeWeights& weights, const MoeConfig& config,
                                   std::int32_t tokens, bool prefill);
 // The width of the calls moe() runs a call of `tokens` as, 0 where it runs whole: on a build
-// without tensor mma.sync (Volta's), a call wider than the gate/up bank's R8 limit and below the
-// prefill band, outside the prefill and invariant profiles (the thread's), whose R8-wide call takes
-// R8, runs as calls of at most that limit, each on its own plan. moe() and moe_route_query read it.
+// without tensor mma.sync (Volta's), a call wider than kR8Tokens and below the prefill band,
+// outside the prefill and invariant profiles (the thread's), whose call of kR8Tokens takes R8, runs
+// as calls of at most that many, each on its own plan. moe() and moe_route_query read it.
 [[nodiscard]] std::int32_t moe_split_tokens(const MoeWeights& weights, const MoeConfig& config,
                                             std::int32_t tokens);
 void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& config,
@@ -337,66 +328,18 @@ void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& 
 // not, for the formats that read 32-value blocks); moe_with_plan refuses a plan that is not.
 [[nodiscard]] bool plan_compiled(const MoeWeights& weights, const MoePlan& plan);
 // Whether a grouped stage over `bank` (weights.gate_up or weights.down: the bank itself, which
-// tells the two apart) may take the R8 kernel at T tokens: an A8 expert policy, a codebook format
-// with 16-byte aligned planes, T <= r8_token_limit(bank) and, unless the router quantizes the
-// activation (gate/up of an unpadded x), an activation that fits a CTA's shared memory;
-// moe_with_plan refuses an R8 stage that is not.
+// tells the two apart) may take the R8 kernel at T tokens: an A8 expert policy, a format it reads
+// (r8_expert_format) in 16-byte aligned planes, T <= kR8Tokens and a K whose activation of
+// kR8JobColumns slots fits a CTA's shared memory at every T (a token's route does not depend on
+// it); moe_with_plan refuses an R8 stage that is not.
 [[nodiscard]] bool r8_admits(const MoeWeights& weights, const Weight& bank, std::int32_t tokens);
 // Whether the bank's format keeps a per-block minimum, so that R8's and W4A8's int8 activation
 // carries each block's sum too (40 bytes a 32-value block instead of 36): r8_admits' shared-memory
 // bound and the stage price (moe_cost.h) read this one definition.
 [[nodiscard]] bool moe_format_has_min(QType qtype);
 // Whether a heuristic plan's down stage takes R8 at T: on a build without tensor mma.sync
-// (Volta's register MMA runs on FP32 FMAs) wherever the layer admits it, at T and at the bank's
-// widest R8 call (the same route at every T); never elsewhere.
+// (Volta's register MMA runs on FP32 FMAs) wherever the layer admits it; never elsewhere.
 [[nodiscard]] bool down_r8_rule(const MoeWeights& weights, std::int32_t tokens);
-
-// The current GPU class's default A8 route (moe.cpp's per-class table, kFallbackA8Route for a class
-// without an entry): the R8 schedule of a gate/up bank at each T = 1..kR8Tokens (gate_up_at), and
-// the register-MMA schedule an IQ3_XXS down of width 512..1023 of an A8 call takes instead of the
-// streaming 1 x 4 warps (-1: the streaming one), the same at every T so that a token's bytes do
-// not depend on T.
-struct A8Route {
-    // The R8 schedule of a published-layout gate/up bank at each T, one row per format
-    // (kRowFormats: the 2-bit codebooks IQ2_XXS, IQ2_XS, IQ2_S, and Q5_K); every other R8 bank,
-    // and a ggml_frag_v1 bank, takes w4r1 (schedule 0) at every T.
-    static constexpr std::array<QType, 4> kRowFormats{QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,
-                                                      QType::GGML_IQ2_S, QType::GGML_Q5_K};
-    std::array<std::array<int, kR8Tokens>, kRowFormats.size()> gate_up_rows{};
-    int down = -1;
-
-    // The row of a published-layout bank of a kRowFormats format, -1 for every other bank.
-    [[nodiscard]] static int format_row(const Weight& bank) {
-        if (bank.layout == QuantLayout::GgmlFrag) return -1;
-        for (std::size_t i = 0; i < kRowFormats.size(); ++i) {
-            if (bank.qtype == kRowFormats[i]) return static_cast<int>(i);
-        }
-        return -1;
-    }
-    [[nodiscard]] int gate_up_at(std::int32_t tokens, const Weight& bank) const {
-        const int row = format_row(bank);
-        return row >= 0 ? gate_up_rows[static_cast<std::size_t>(row)]
-                                      [static_cast<std::size_t>(tokens - 1)]
-                        : 0;
-    }
-};
-[[nodiscard]] std::optional<A8Route> a8_default_route();
-
-// What a board's A8 route rests on (#616 step 3): the one lookup a8_default_route (the running
-// device) and the route's evidence both read. Measured (the board's facts are a measured board's:
-// RTX 4090, 5090, 5080, 3090, 3060), Carried (a measured board within measured::kCarryDistance:
-// `donor`, `distance`), Incomplete (the nearest measured board has a fact unknown, L2 or
-// bandwidth), or None (no measured board is within reach); the last two take the declared literal
-// kFallbackA8Route, a w4r1 gate/up at every T over the register-MMA down, no donor. Not a derived
-// rule: see docs/maintainer/table-dispositions.md for why no fact derives it yet.
-struct A8RouteAnswer {
-    A8Route route;
-    measured::Disposition disposition = measured::Disposition::None;
-    double distance                   = 0;
-    std::optional<Board> donor;
-};
-
-[[nodiscard]] A8RouteAnswer a8_route_answer(const Board& board);
 
 // Whether every stage of the plan sums each dot product in one order whatever T is.
 [[nodiscard]] bool plan_is_token_invariant(const MoePlan& plan);
@@ -406,7 +349,12 @@ struct A8RouteAnswer {
 [[nodiscard]] int streaming_schedule(std::int32_t k);
 inline constexpr int kPrefillSchedule = 5; // 4 x 1 warps, 64 rows x 64 columns
 
-// The plan with R8 schedules gate_up_r8 / down_r8 (-1: the stage's register MMA).
+// The job width of a plan of register-MMA and R8 stages: kR8JobColumns where a grouped stage runs
+// R8, else the wider register-MMA schedule's columns, at least eight. (The W4A8 tier's and Volta's
+// HMMA plans keep the prefill width.)
+[[nodiscard]] int plan_job_columns(const MoePlan& plan);
+
+// The plan with R8 schedules gate_up_r8 / down_r8 (-1: the stage's register MMA) and its job width.
 [[nodiscard]] MoePlan with_r8(MoePlan p, int gate_up_r8, int down_r8);
 
 // The names of a register-MMA and of an R8 schedule, as a route table and a plan's name spell them.
@@ -443,11 +391,11 @@ struct MoeStageRoutes {
 // The per-GPU-class route table's MoE entries (routes/<class>.json, "moe"): per exact layer
 // (expert format, E, top-k, H, F) a plan per token band and one prefill plan, which the loader
 // refuses unless it is token-invariant (src/ops/route_table.cpp). A band naming an R8 stage is
-// refused unless the format is a codebook one and the band ends at T <= kR8Tokens. A band of
-// register-MMA stages of a codebook format takes the class's default A8 gate/up on top at
-// T <= kR8Tokens under an A8 expert policy; a band tuned to stay A16 there says so with "|a16".
-// The key names both expert banks' formats: a GGUF mixture keeps gate/up and down in different
-// blocks (Nemotron's q5_1 gate/up over q5_0 down), and the entry says "down_format" then.
+// refused unless the stage's format has the kernel (r8_expert_format) and the band ends at
+// T <= kR8Tokens. A band of register-MMA stages takes an R8 gate/up on top where the layer admits
+// it (r8_admits); a band tuned to stay A16 there says so with "|a16". The key names both expert
+// banks' formats: a GGUF mixture keeps gate/up and down in different blocks (Nemotron's q5_1
+// gate/up over q5_0 down), and the entry says "down_format" then.
 struct MoeRouteKey {
     QType qtype = QType::BF16, down_qtype = QType::BF16;
     std::int32_t experts = 0, top_k = 0, hidden = 0, inter = 0;
@@ -492,7 +440,7 @@ enum class MoeAuthority {
     Tuner,           // the load-time tuner's plan
     TableAsMeasured, // a route-table band, as measured
     TableW4a8,       // a route-table band, the grouped W4A8 on top of its schedules
-    TableClassA8,    // a route-table band of register-MMA stages, the class's A8 gate/up on top
+    TableR8,         // a route-table band of register-MMA stages, an R8 gate/up on top
     TableR8Refused,  // a route-table band whose R8 stages this layer does not admit
     VoltaHmma,       // T >= 17 on a build without mma.sync
     PrefillW4a8,     // a prefill call of T >= 17 on the grouped W4A8
@@ -500,8 +448,7 @@ enum class MoeAuthority {
     SpeedW4a8,       // a wide call outside the prefill profile on the grouped W4A8
     SpeedSchedule,   // T >= 64 outside the prefill band, the grouped W4A8 refused: plan_for's wide
                      // one
-    MoePick,         // decode width, the expert-call law's predicted plan (routes/moe_pick)
-    DecodeR8,        // decode width, the class's default A8 route
+    DecodeR8,        // decode width, an R8 gate/up
     DecodeStreaming, // decode width, the streaming register-MMA schedule
 };
 [[nodiscard]] const char* authority_name(MoeAuthority authority);
@@ -527,17 +474,6 @@ struct Evidence {
     std::string_view source;      // the authority's name (authority_order())
     std::string donor;            // the board or table class a Carried answer was measured on
     double distance = 0;          // board_distance to the donor (0: this board)
-
-    // An overlay on the answer's base: the route-table band that the class's A8 route changed
-    // names the A8 route's provenance here (kind, donor, distance), while the fields above stay
-    // the band's.
-    struct Overlay {
-        Kind kind = Kind::Ranker;
-        std::string donor;
-        double distance = 0;
-    };
-
-    std::optional<Overlay> overlay;
 };
 
 [[nodiscard]] const char* evidence_kind_name(Evidence::Kind kind);
@@ -550,8 +486,6 @@ struct MoePlanQuery {
 
 // The authorities select_plan asks, in the order it asks them; the first to answer decides.
 [[nodiscard]] std::vector<std::string_view> authority_order();
-// Where the class's A8 route comes from, as Evidence (the golden test compares answers against it).
-[[nodiscard]] Evidence class_a8_route_evidence();
 
 // select_plan with its reason; pure (no kernel runs, no device memory read).
 [[nodiscard]] MoePlanQuery moe_plan_query(const MoeWeights& weights, const MoeConfig& config,
@@ -571,10 +505,6 @@ struct MoePlanQuery {
 enum class MoeRouterKernel { Simt, VoltaHmma, RegisterMma };
 [[nodiscard]] MoeRouterKernel moe_router_kernel(const MoeWeights& weights, const MoeConfig& config,
                                                 const MoePlan& plan, std::int32_t tokens);
-// Whether the router's CTAs quantize x for an R8 gate/up on this call (GemmArgs::xq): the
-// production rule. Validates the layer (throws as the Op does).
-[[nodiscard]] bool moe_router_quantizes_x(const MoeWeights& weights, const MoeConfig& config,
-                                          const MoePlan& plan, std::int32_t tokens);
 // Whether two plain MXFP4 banks take the block-scaled MMA with MXFP8 activations (route name
 // "w4a8.mx8") where the plan runs the W4A8 tier.
 [[nodiscard]] bool moe_mx8_banks(const MoeWeights& weights);
@@ -586,11 +516,6 @@ void clear_tuned_plans();
 [[nodiscard]] std::optional<MoePlan> table_plan(const MoeRouteKey& key, std::int32_t tokens,
                                                 bool prefill);
 [[nodiscard]] MoeRouteKey route_key(const MoeWeights& weights, const MoeConfig& config);
-// The expert-call law's plan for `key` at a decode width (routes/moe_pick/<class>.json, #987),
-// for banks of the layouts it priced (`frag_*`: the bank is in ggml_frag_v1): nullopt where no pick
-// file of this board holds the layer, its layouts or the width, and under the Legacy policy.
-[[nodiscard]] std::optional<MoePlan> predicted_plan(const MoeRouteKey& key, std::int32_t tokens,
-                                                    bool frag_gate_up, bool frag_down);
 // The provenance of the active table's entry for `key` (nullopt: none).
 [[nodiscard]] std::optional<MoeTableOrigin> table_origin(const MoeRouteKey& key);
 
@@ -598,22 +523,22 @@ void clear_tuned_plans();
 // ggml_frag_v1 bank (core/ggml_frag.h), read by the format's fragment-order decoder.
 void launch_gemm(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
                  const GemmArgs& args, dim3 grid, cudaStream_t stream);
-// One grouped R8 launch (GateUp or Down) of a call of `tokens` <= kR8Tokens tokens; grid y is
-// the job list's capacity. `frag`: a ggml_frag_v1 bank (IQ2_S, IQ3_XXS), read in fragment order.
-void launch_r8_gemm(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int tokens,
+// One grouped R8 launch (GateUp or Down) of jobs of at most `slots` <= kR8JobColumns slots; grid y
+// is the job list's capacity. `frag`: a ggml_frag_v1 bank, read in fragment order.
+void launch_r8_gemm(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int slots,
                     const GemmArgs& args, dim3 grid, cudaStream_t stream);
 // Per-family entry points (moe_r8_<family>.cu): false for a codec (or a frag bank) of another
 // family.
-bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
-                        int tokens, const GemmArgs& args, dim3 grid, cudaStream_t stream);
-bool launch_r8_gemm_iq3(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
-                        int tokens, const GemmArgs& args, dim3 grid, cudaStream_t stream);
+bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int slots,
+                        const GemmArgs& args, dim3 grid, cudaStream_t stream);
+bool launch_r8_gemm_iq3(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int slots,
+                        const GemmArgs& args, dim3 grid, cudaStream_t stream);
 bool launch_r8_gemm_kquant(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
-                           int tokens, const GemmArgs& args, dim3 grid, cudaStream_t stream);
+                           int slots, const GemmArgs& args, dim3 grid, cudaStream_t stream);
 bool launch_r8_gemm_ggml4(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
-                          int tokens, const GemmArgs& args, dim3 grid, cudaStream_t stream);
+                          int slots, const GemmArgs& args, dim3 grid, cudaStream_t stream);
 bool launch_r8_gemm_native(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
-                           int tokens, const GemmArgs& args, dim3 grid, cudaStream_t stream);
+                           int slots, const GemmArgs& args, dim3 grid, cudaStream_t stream);
 
 // Volta's grouped stages on mma.m8n8k4 (moe_volta_hmma.cu): kVoltaHmmaSlots slots a CTA (grid y
 // is the job list's capacity times job_columns / kVoltaHmmaSlots), 32 rows a CTA (grid x). The

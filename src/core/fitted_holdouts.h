@@ -70,7 +70,6 @@ inline constexpr std::string_view kBf16Vector   = "src/ops/common/bf16_vector.cu
 inline constexpr std::string_view kQ8LinearAdd  = "src/ops/linear_add/q8/q8_linear_add_plan.cpp";
 inline constexpr std::string_view kCapturePlanner =
     "src/runtime/engine/context_cache/capture_planner.h";
-inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
 inline constexpr std::string_view kQ4LinearSwiglu =
     "src/ops/linear_swiglu/q4/q4_linear_swiglu_gemm_mma.cu";
 inline constexpr std::string_view kRope    = "src/ops/launcher/rope.cu";
@@ -804,16 +803,6 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "39-43 ms a capture, about 10 us a target; the nominal cost is its mean",
                    "one board, one measurement: none left out; it awaits calibration",
                    "context_cache/capture_planner.h at kNominalTargetNs")},
-    {kMoeInternal, "kR8NarrowTokens",
-     Holdout::none("moe_bench (H 2048, F 512, E 128, k 8), R8 against the register MMA at T = "
-                   "5..8: RTX 5090 / 5070 Ti -5..-15 %, RTX 4090 -3..-7 %, RTX 4060 Ti -0.4..-6 % "
-                   "(so kR8Tokens on sm_89 and sm_12x); RTX 2080 Ti Q6_K +38..+45 %, Q3_K "
-                   "+15..+19 % (so four)",
-                   "the boards that ran the A/B are its only check: none left out; Ampere (RTX "
-                   "3090, 3060, 13.11) keeps four, its two cards disagreeing above four tokens; "
-                   "the A100, Hopper and datacenter Blackwell are unmeasured and keep four "
-                   "(ops/moe/moe_regime_rules.h)",
-                   "ops/moe/moe_internal.h at kR8NarrowTokens")},
     {kQ4LinearSwiglu, "kNarrowTailCols",
      Holdout::none("a remainder of at most 40 columns measured cheaper on the narrow routes than "
                    "a second, almost empty 128-wide tile",

@@ -7,7 +7,7 @@
 // Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
-//                         [--plans auto|sweep] [--prefill] [--repeat 20] [--passes 3]
+//                         [--plans auto|sweep|gate-up|down] [--prefill] [--repeat 20] [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
 //                         [--frag 0|1]
 //
@@ -31,8 +31,9 @@
 //
 // --plans auto times the route the Op selects (under the prefill profile with --prefill); sweep
 // times every (gate/up schedule, down schedule) pair the compiled list allows, the router on its
-// selected schedule. Output: one CSV row per (T, plan): median and minimum microseconds, and the
-// weight bytes the call streams (selected experts' distinct rows) as a read-bandwidth figure.
+// selected schedule; gate-up and down every schedule of that stage, the other on its selected one.
+// Output: one CSV row per (T, plan): median and minimum microseconds, and the weight bytes the call
+// streams (selected experts' distinct rows) as a read-bandwidth figure.
 
 #include "core/device.h"
 #include "core/ggml_frag.h"
@@ -212,7 +213,8 @@ StageGraph stage_graph(cudaGraphNode_t node) {
 }
 
 // The gate/up and down launches of a captured call: its kernel nodes are the stream's launches
-// in order, and every call ends with gate/up, down, combine. The grid width checks the pick.
+// in order, and every call ends with gate/up, down and, unless an R8 down stage carries it
+// (GemmArgs::combine_tickets), combine. The grid widths check the pick.
 std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, unsigned down_x) {
     std::size_t n = 0;
     CUDA_CHECK(cudaGraphGetNodes(g, nullptr, &n));
@@ -224,16 +226,16 @@ std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, 
         CUDA_CHECK(cudaGraphNodeGetType(node, &type));
         if (type == cudaGraphNodeTypeKernel) kernels.push_back(node);
     }
-    if (kernels.size() < 4) throw std::runtime_error("stages: too few kernel nodes");
-    const std::array<cudaGraphNode_t, 2> picked{kernels[kernels.size() - 3],
-                                                kernels[kernels.size() - 2]};
-    cudaKernelNodeParams gu{}, dn{};
-    CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[0], &gu));
-    CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[1], &dn));
-    if (gu.gridDim.x != gate_up_x || dn.gridDim.x != down_x) {
-        throw std::runtime_error("stages: the captured nodes are not gate/up and down");
+    for (const std::size_t after : {std::size_t{1}, std::size_t{0}}) {
+        if (kernels.size() < after + 3) continue;
+        const std::size_t down = kernels.size() - 1 - after;
+        const std::array<cudaGraphNode_t, 2> picked{kernels[down - 1], kernels[down]};
+        cudaKernelNodeParams gu{}, dn{};
+        CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[0], &gu));
+        CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[1], &dn));
+        if (gu.gridDim.x == gate_up_x && dn.gridDim.x == down_x) return picked;
     }
-    return picked;
+    throw std::runtime_error("stages: the captured nodes hold no gate/up and down launch");
 }
 
 // FNV-1a over the bytes: equal digests of two builds' outputs mark them bit-identical.
@@ -259,6 +261,10 @@ int main(int argc, char** argv) {
             if (k == "--prefill") { prefill = true; continue; }
             if (k.rfind("--", 0) != 0 || i + 1 >= argc) throw std::invalid_argument("bad argument " + k);
             a[k.substr(2)] = argv[++i];
+        }
+        if (const std::string& p = a["plans"];
+            p != "auto" && p != "sweep" && p != "gate-up" && p != "down") {
+            throw std::invalid_argument("bad --plans " + p);
         }
         const QType q   = parse_format(a["format"]);
         const std::string down_format = a.count("down-format") ? a["down-format"] : a["format"];
@@ -318,7 +324,7 @@ int main(int argc, char** argv) {
         for (const int t : tokens) {
             std::vector<moe::MoePlan> plans;
             const auto selected = moe::select_plan(w, c, t, prefill);
-            if (a["plans"] == "sweep") {
+            if (a["plans"] != "auto") {
                 // A stage's candidates: every register-MMA schedule, and every R8 schedule where
                 // the layer admits R8 at this T (--a8 1).
                 struct Candidate {
@@ -332,21 +338,23 @@ int main(int argc, char** argv) {
                     }
                     return out;
                 };
-                for (const auto gu : candidates(w.gate_up)) {
-                    for (const auto dn : candidates(w.down)) {
+                const auto gate_ups =
+                    a["plans"] == "down"
+                        ? std::vector<Candidate>{{selected.gate_up_schedule, selected.gate_up_r8}}
+                        : candidates(w.gate_up);
+                const auto downs =
+                    a["plans"] == "gate-up"
+                        ? std::vector<Candidate>{{selected.down_schedule, selected.down_r8}}
+                        : candidates(w.down);
+                for (const auto gu : gate_ups) {
+                    for (const auto dn : downs) {
                         moe::MoePlan p = selected;
                         p.volta_hmma       = false; // the sweep times register-MMA and R8 stages
                         p.gate_up_schedule = gu.schedule;
                         p.down_schedule    = dn.schedule;
                         p.gate_up_r8       = gu.r8;
                         p.down_r8          = dn.r8;
-                        p.job_columns      = 8;
-                        for (const auto s : {gu, dn}) {
-                            if (s.r8 < 0) {
-                                p.job_columns = std::max(
-                                    p.job_columns, moe::schedule_info(s.schedule).tokens_per_cta());
-                            }
-                        }
+                        p.job_columns      = moe::plan_job_columns(p);
                         if (prefill && t >= 17 && !moe::plan_is_token_invariant(p)) continue;
                         if (!moe::plan_compiled(w, p)) continue;
                         plans.push_back(p);

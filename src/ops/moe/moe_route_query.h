@@ -3,7 +3,7 @@
 // The generic MoE op's route as a pure query (#616 step 7): the plan a call of T tokens of a routed
 // layer takes on a board given by its class (core/device_class.h) rather than the current device,
 // and the kernel each grouped stage then runs. The answer is moe()'s own: the same cascade of
-// authorities (moe_plan_query: the route tables, the class's A8 route, the R8 token limits, Volta's
+// authorities (moe_plan_query: the route tables, R8 and its token limit, Volta's
 // HMMA), the same build, and the split moe() makes of a Volta call wider than its R8 limit
 // (moe_split_tokens), so a cost model outside the kernels (the configuration choice's decode step,
 // product/choice) reads the op instead of restating its rules. The counterpart of the projection
