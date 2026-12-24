@@ -23,7 +23,7 @@ struct EngineSupport {
     // anchor and its K drafts only; without it, only the latter.
     bool dflash_block_width = false;
     // A round behind MTP or DFlash2 gives each row's verify columns to the likeliest places of its
-    // chain and beside it (side drafts, DECISIONS 151); without it, to the chain alone.
+    // chain and beside it (side drafts, DECISIONS 156); without it, to the chain alone.
     bool chooses_columns = false;
 
     // Prompt lookup runs in no Engine family.

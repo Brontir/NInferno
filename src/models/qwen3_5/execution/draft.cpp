@@ -749,9 +749,11 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
             DType::BF16, {dimension(qwen3_5::detail::qwen_parameters(state.execution)
                                         .draft->feature_projection.weight.k),
                           width, batch_size});
-        ops::prepare_ragged_prefix(pending_features_of(state), active_lanes, context_starts,
-                                   frontiers, compact_features, append_positions, append_counts,
-                                   state.execution.device.stream);
+        // A round commits its chain's width at most: features past it are of side columns, whose
+        // accepted one stands at its place by now.
+        ops::prepare_ragged_prefix(pending_features_of(state).slice(1, 0, width), active_lanes,
+                                   context_starts, frontiers, compact_features, append_positions,
+                                   append_counts, state.execution.device.stream);
         append_context_impl(state, compact_features, append_positions, append_counts,
                             state_destinations, dflash_rows, envelopes.append);
 

@@ -246,7 +246,7 @@ block widths can change acceptance and throughput; their logits need not match o
 
 In a family that chooses them (Qwen 3.5, 3.6 and 3.8: `spec::EngineSupport::chooses_columns`) a
 round gives each row's verify columns to the likeliest places of its chain and beside it (DECISIONS
-151): `[a, d_1..d_p, s_1..s_m]` with `p<=K`, where a side draft `s` is another candidate for a place
+156): `[a, d_1..d_p, s_1..s_m]` with `p<=K`, where a side draft `s` is another candidate for a place
 of the chain. The drafter's pass is in the same graph as the target's, so the choice is a launch
 between them, `ops::speculative_prepare_draft_columns`:
 

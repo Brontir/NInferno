@@ -219,14 +219,14 @@ on from it and yields the token after it too: it is mended.
   draft's.
 - **Which places.** A drafter step returns its eight likeliest tokens with their probabilities `p` in
   the launch that takes its argmax (`ops::draft_choices`). A choice `c` holds at a place the round
-  reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 151),
+  reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 156),
   and the round reaches a place with the product of the chain's chances before it. The columns go to
   the largest products, a draft of the chain and a side draft alike, so an unlikely tail of the
   chain gives its columns to the second choices of its first places
   (`choose_draft_columns`, `models/qwen3_5/program/planning/side_drafts.h`).
 - **How many.** For every depth and number of rows the count whose rounds take the least time over
   the sections the pair was measured on: the tokens it adds to a section's round against the price
-  of a round with that many more columns (`spec::priced_columns`, DECISIONS 127 and 151). The depth
+  of a round with that many more columns (`spec::priced_columns`, DECISIONS 127 and 156). The depth
   under load is chosen with the count that pays beside it (`spec::facts_load`). Each count has
   a launch window of its own, so a batch's graph has exactly the columns it runs. None on the
   26B-A4B, which chooses among as many places as its chain has drafts: a further column decodes
