@@ -395,16 +395,18 @@ struct PricedColumns {
 //
 //     sum of w / (E + B x mended_share(m, k)) x (1, or Profile::side_price's of m),
 //
-// with E the tokens a round of the chain alone yields on a section and B its chance to break there,
-// from the profile's measurements of its mode (`config`'s own depth or else the nearest measured
-// one, the drafts accepted as a geometric run), or from the tokens a round of the choices the
-// Engine runs where a published profile keeps no measurements. By section, for most of the time and
-// of the breaks are the hard one's: Gemma 4 12B at mtp:5, prose 2.4 tokens a round and 0.92 breaks,
-// code 5.1 and 0.29; two side drafts save the mix 8.3 % where the four sections' pooled round
-// says 5.3, and chats took 8.6 to 9.3. No side drafts where they are not priced; and `time` 1 where
-// the chain is not measured, or the Engine does not choose the columns (Profile::chooses_columns).
-// `time` is over the sections `thinking` names (measured_gain's), `sides` over them all: a launch
-// gives its rows one count.
+// with E the tokens a round of the chain alone yields on a section and B its chance to break there.
+// Both are the profile's measurements of its mode (`config`'s own depth or else the nearest
+// measured one, the drafts accepted as a geometric run), or, where a published profile keeps none,
+// the tokens a round of the choices the Engine runs. By section, for most of the time and of the
+// breaks are the hard one's: Gemma 4 12B at mtp:5, prose 2.4 tokens a round and 0.92 breaks, code
+// 5.1 and 0.29; two side drafts save the mix 8.3 % where the four sections' pooled round says 5.3,
+// and chats took 8.6 to 9.3.
+//
+// No side drafts where they are not priced; and `time` 1 where nothing is known of the chain's
+// rounds, or the Engine does not choose the columns (Profile::chooses_columns). A configuration
+// not priced with its proposal head is read as with the other. `time` is over the sections
+// `thinking` names (measured_gain's), `sides` over them all: a launch gives its rows one count.
 [[nodiscard]] PricedColumns priced_columns(const Profile& profile, const SpecConfig& config,
                                            std::int32_t streams,
                                            std::optional<bool> thinking = std::nullopt);

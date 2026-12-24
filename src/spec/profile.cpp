@@ -785,9 +785,16 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
 
 } // namespace
 
-PricedColumns priced_columns(const Profile& profile, const SpecConfig& config, std::int32_t streams,
+PricedColumns priced_columns(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
                              std::optional<bool> thinking) {
     if (!profile.chooses_columns) { return {}; }
+    // An artifact without a proposal head drafts with the full one at the depths its profile
+    // measured and priced with it, or the other way round: a column more costs the target the same.
+    SpecConfig config = asked;
+    if (!profile.side_price.contains(config.label())) {
+        config.proposal_head = !asked.proposal_head;
+        if (!profile.side_price.contains(config.label())) { config = asked; }
+    }
     const std::vector<ChainRounds> mix = sections_of(profile, config);
     if (mix.empty()) { return {}; }
     // A group without rounds of its own takes the mix's.

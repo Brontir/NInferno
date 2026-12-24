@@ -904,6 +904,10 @@ int main() {
             published.non_thinking.config = sp::SpecConfig::parse("mtp:5+head");
             expect(sp::priced_columns(published, mtp5, 1).time == pooled.time,
                    "a choice with another head says nothing of it");
+            const auto headed =
+                sp::priced_columns(published, sp::SpecConfig::parse("mtp:5+head"), 1);
+            expect(headed.time == pooled.time && headed.sides == pooled.sides,
+                   "a head nobody priced reads the other one's");
         }
         // The depth at several streams, by the whole chain's price and with the chosen columns:
         // three streams have room for ten drafts a row for next to nothing at depth 3 and none at
