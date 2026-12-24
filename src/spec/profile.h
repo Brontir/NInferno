@@ -404,8 +404,9 @@ struct PricedColumns {
 // and chats took 8.6 to 9.3.
 //
 // No side drafts where they are not priced; and `time` 1 where nothing is known of the chain's
-// rounds, or the Engine does not choose the columns (Profile::chooses_columns). A configuration
-// not priced with its proposal head is read as with the other. `time` is over the sections
+// rounds, the drafter's rounds verify whole chains (drafts_beside_chains) or the Engine does not
+// choose the columns (Profile::chooses_columns). A configuration not priced with its proposal head
+// is read as with the other. `time` is over the sections
 // `thinking` names (measured_gain's), `sides` over them all: a launch gives its rows one count.
 [[nodiscard]] PricedColumns priced_columns(const Profile& profile, const SpecConfig& config,
                                            std::int32_t streams,

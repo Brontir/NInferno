@@ -876,8 +876,10 @@ int main() {
         const double none = over(2);
         expect(near(none, 0.9408, 1e-3) && over(1) < none && over(3) == none,
                "the chosen columns shorten a token's time with side drafts and without");
-        expect(over(1, false) == over(1) && over(1, true) == 1.0,
-               "the sections asked for: these two are answers");
+        expect(over(1, false) == over(1) && over(1, true) == over(1),
+               "both sections are answers, and a group without rounds of its own reads the mix");
+        expect(sp::priced_columns(p, sp::SpecConfig::parse("dflash:5"), 1).time == 1.0,
+               "a drafter whose rounds verify whole chains");
         p.measurements = {hard};
         expect(over(1) < none, "the hard section gains more than the mix");
         p.chooses_columns = false;

@@ -787,7 +787,7 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
 
 PricedColumns priced_columns(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
                              std::optional<bool> thinking) {
-    if (!profile.chooses_columns) { return {}; }
+    if (!profile.chooses_columns || !drafts_beside_chains(asked.mode)) { return {}; }
     // An artifact without a proposal head drafts with the full one at the depths its profile
     // measured and priced with it, or the other way round: a column more costs the target the same.
     SpecConfig config = asked;
