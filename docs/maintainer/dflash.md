@@ -242,6 +242,31 @@ DFlash q is one-hot; DFlash2 q is the retained conditional distribution. This pr
 processed target distribution for the verify path. Different draft formats, shortlist heads or
 block widths can change acceptance and throughput; their logits need not match one another.
 
+### The columns a DFlash2 round verifies
+
+In a family that chooses them (Qwen 3.5, 3.6 and 3.8: `spec::EngineSupport::chooses_columns`) a
+round gives each row's verify columns to the likeliest places of its chain and beside it (DECISIONS
+151): `[a, d_1..d_p, s_1..s_m]` with `p<=K`, where a side draft `s` is another candidate for a place
+of the chain. The drafter's pass is in the same graph as the target's, so the choice is a launch
+between them, `ops::speculative_prepare_draft_columns`:
+
+- Every row's walk takes the likeliest candidate, whatever its temperature, and `q_i` is the
+  softmax of `E_i` at temperature 1: it ranks the places and corrects nothing.
+- Candidate `c` holds at a place the round reaches with the chance
+  `0.93 q_i[c]^0.7 / sum_j q_i[j]^0.7`, and a place is reached with the product of the chain's chances
+  before it. The largest products get the row's columns.
+- The drafts are functions of the text so far, not draws. So the correction is that of a one-hot
+  `q`: `accept d_(i+1) with probability p_i[d_(i+1)]`, and where the chain breaks at column `n` the
+  token is drawn from `p_n` without the refused draft. If a side draft of parent `n` holds it, the
+  round goes on from its column (`ops::speculative_accept_greedy_drafts`).
+
+Drawn drafts give up more than they win here. At temperature 0.7 Qwen3.8 27B took 3.019 tokens a
+round of seven drawn drafts and 3.004 of seven likeliest ones, and 3.229 with the same seven columns
+chosen. A choice among drawn drafts by their chance would also bias the answer.
+
+A row under a token mask, or at a depth its request names, verifies its chain. So does every row
+under `--side-drafts off` and `--activations exact`, whose drafts are drawn as above.
+
 ### Live widths
 
 The two backend implementations use different proposal extents near a request tail:

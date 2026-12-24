@@ -874,7 +874,7 @@ int main() {
             return sp::priced_columns(p, mtp5, streams, thinking).time;
         };
         const double none = over(2);
-        expect(none < 0.98 && none > 0.95 && over(1) < none && over(3) == none,
+        expect(near(none, 0.9408, 1e-3) && over(1) < none && over(3) == none,
                "the chosen columns shorten a token's time with side drafts and without");
         expect(over(1, false) == over(1) && over(1, true) == 1.0,
                "the sections asked for: these two are answers");
