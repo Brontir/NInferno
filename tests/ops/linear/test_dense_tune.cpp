@@ -476,9 +476,10 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     }
     std::ofstream(dir / (own + ".json"))
         << table(gpu, entry(q8, 4096, 1024, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])"));
-    std::ofstream(dir / (similar.front() + ".json")) << table(
-        similar.front(), entry(q8, dec.n, dec.k, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])") + ", " +
-                             entry(pre.qtype, pre.n, pre.k, R"("prefill": "rmma.m1.n8.w4x1")"));
+    std::ofstream(dir / (similar.front() + ".json"))
+        << table(similar.front(),
+                 entry(q8, dec.n, dec.k, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])") + ", " +
+                     entry(pre.qtype, pre.n, pre.k, R"("prefill": "rmma.m1.n8.w4x1")"));
     // Restored before return: the scratch directory is removed after the test.
     const std::string previous_dir = ops::route_table_dir();
     ops::set_route_table_dir(dir);
