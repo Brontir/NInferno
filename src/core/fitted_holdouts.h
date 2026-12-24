@@ -316,14 +316,20 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "DECISIONS 66")},
     {kChoice, "kWideTileCost",
      Holdout::none(
-         "the wide tile's harness: the law's plan of 200 calls of 256 to 1,024 tokens on eight "
-         "boards (tools/fits/data/wide_tile/plans.csv), against the law's clocks at the registry's "
-         "clock rate, and the launch before it against the DRAM's",
-         "one row a generation, the mean of its boards: RTX 3060 0.90 and 3090 0.83; RTX 4060 Ti "
-         "0.91, 4070 Ti 0.92, 4070 Ti SUPER 0.95 and 4090 1.00; RTX 5070 Ti 0.89 and 5090 0.95. No "
-         "board left out: whole prompts on the eight boards are its test "
-         "(tests/test_choice_prefill_routes.cpp)",
+         "the clocks: whole prompts of 3, 7 and 22 thousand tokens of Q4_K files on eight boards "
+         "(tests/fixtures/choice/prefill_wide_measured.json), against the law's clocks at the "
+         "registry's clock rate; the copy: the launch before the tile in 200 calls of its harness "
+         "(tools/fits/data/wide_tile/plans.csv), against the DRAM's rate",
+         "one row a generation, the mean of its boards: RTX 3060 0.94 and 3090 0.98; RTX 4060 Ti "
+         "0.96, 4070 Ti 0.97, 4070 Ti SUPER 1.03 and 4090 1.10; RTX 5070 Ti 0.93 and 5090 1.12. No "
+         "board left out; tests/test_choice_prefill_routes.cpp holds the error over all the rows",
          "choice_constants.h at kWideTileCost; docs/maintainer/route-rules.md")},
+    {kChoice, "kWideOtherFormat",
+     Holdout::none("the same rows: Q5_K_M, Q6_K and Q8_0 files against the Q4_K_M one of the same "
+                   "model on the same board, seven pairs on four boards",
+                   "one number for every format but the nibbles', from 1.04 to 1.10 by pair; the "
+                   "tile alone at 1,024 tokens takes 1.05 to 1.17 of Q4_K's time; none left out",
+                   "choice_constants.h at kWideOtherFormat")},
     {kChoice, "kMmqTileCost",
      Holdout::quoted(
          "Qwen3.5 9B's Q3_K_M, Q4_K_M (the MTP file), Q5_K_M and Q6_K 7K-token prompts (nsys, the "

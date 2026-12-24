@@ -409,8 +409,13 @@ constants fitted again without the row's board:
 - Without the L2's term an RTX 3090 loses 2.0 % on the mean and 25 % at worst.
 - The boards differ in the clocks they reach, not in the counts: against the law's clocks at the
   registry's rate a call of 256 tokens or more takes 0.90 and 0.83 of the time on an RTX 3060 and 3090,
-  0.91 to 1.00 on RTX 40, 0.89 and 0.95 on an RTX 5070 Ti and 5090 (`kWideTileCost`, which the plan's price
-  of a prefill reads).
+  0.91 to 1.00 on RTX 40, 0.89 and 0.95 on an RTX 5070 Ti and 5090.
+- A prompt runs hundreds of them one after another, and the FP16 products meet the board's power limit: an
+  RTX 4090 falls from 2,730 to 2,430 MHz, an RTX 4060 Ti from 2,775 to 2,480. The plan's price of a prefill
+  therefore takes its share of the law's clocks from whole prompts (`kWideTileCost`): 0.94 and 0.98 on an RTX
+  3060 and 3090, 0.96 to 1.10 on RTX 40, 0.93 and 1.12 on an RTX 5070 Ti and 5090, and 1.06 times that in a
+  format whose codes are not nibbles. With one number a generation it is 5.3 % off in the root mean square
+  over 172 prompts of ten boards.
 
 ### Asking ahead (`wide_asks_ahead`)
 
