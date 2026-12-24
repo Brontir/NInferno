@@ -73,7 +73,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
       kv_payload_bytes(plan.persistent.kv_payload_bytes),
       graph_allowance_bytes(plan.graph_allowance_bytes), workspace_plan(plan.workspace),
-      persistent(plan.persistent.bytes),
+      weight_walk_mode(plan.weight_walk), persistent(plan.persistent.bytes),
       workspace_storage(plan.workspace.capacity, plan.workspace.signals),
       work(DeviceSpan{workspace_storage.base(), plan.workspace.general_capacity,
                       workspace_storage.page()}),

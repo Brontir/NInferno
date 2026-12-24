@@ -3,7 +3,8 @@
 // and keeps one of it; the selection then answers with the winner; a second start reads the file,
 // times nothing and selects alike. A call past the seconds or the memory, and every call of a start
 // that shares the board with other work, keeps its route, and the next start times it. A call its
-// shape's own kernel runs is timed on that kernel too, and goes where the winner says.
+// shape's own kernel runs is timed on that kernel too, and goes where the winner says. Rounds
+// beside a companion (core/weight_walk.h) have duels of their own.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
@@ -32,8 +33,10 @@
 #include <filesystem>
 #include <iostream>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -125,9 +128,11 @@ private:
 };
 
 // A start of the engine: it has what the earlier ones wrote, not what they kept in memory.
-void start(const std::filesystem::path& directory, std::string_view driver) {
+// `companion`: its rounds run beside one.
+void start(const std::filesystem::path& directory, std::string_view driver,
+           bool companion = false) {
     set_route_duel(TuneMode::Off, {}, "");
-    set_route_duel(TuneMode::On, directory, driver);
+    set_route_duel(TuneMode::On, directory, driver, companion);
 }
 
 // The duels of a start that has the board to itself. One that does not keeps no winner, and the
@@ -319,6 +324,22 @@ int main() {
 
     start(directory.path(), "2.0");
     check(kept(), "another driver's winners are none of this one's");
+    start(directory.path(), "1.0", true);
+    check(kept(), "nor is one timed without the companion a winner for rounds beside it");
+    report            = quiet_start(calls, stream);
+    const auto beside = duel_result({problem, kTokens});
+    check(report.held == 1 && report.failed == 0 && beside &&
+              std::ranges::all_of(beside->times_us,
+                                  [](const auto& t) { return t.second > 0 && t.second < 1000; }),
+          "the call is dueled again beside it");
+    if (result && beside) {
+        for (const auto& [name, us] : beside->times_us) {
+            const auto alone =
+                std::ranges::find(result->times_us, name, &std::pair<std::string, double>::first);
+            std::cout << name << ' ' << us << " us beside the companion, "
+                      << (alone == result->times_us.end() ? 0 : alone->second) << " without\n";
+        }
+    }
     start(directory.path() / "route_duel.json", "2.0"); // no directory
     report               = quiet_start(calls, stream);
     const auto unwritten = duel_result({problem, kTokens});

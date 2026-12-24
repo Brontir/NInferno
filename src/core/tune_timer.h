@@ -81,6 +81,10 @@ public:
     // a dependent's launch and the first read of its code cost nothing.
     void write_late(void* x, std::size_t bytes, double us);
 
+    // Launches one thread that holds the stream for `us` microseconds, for a kernel of another
+    // stream to take its SMs meanwhile.
+    void wait(double us);
+
     // A wait of `us` microseconds on the stream before each sample's start, outside the timed
     // window (0, the default: none): a sample of many short calls is enqueued by the host while
     // the GPU waits, so the times are the GPU's and not the host's launch rate.

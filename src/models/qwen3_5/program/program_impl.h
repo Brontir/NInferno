@@ -771,6 +771,7 @@ public:
     const std::size_t kv_payload_bytes;
     const std::size_t graph_allowance_bytes;
     const WorkspacePlan workspace_plan;
+    const WeightWalkMode weight_walk_mode;
 
     DeviceArena persistent;
     DeviceArena workspace_storage;
@@ -824,6 +825,9 @@ public:
     std::array<RequestControl, kMaximumConcurrency> requests;
     std::array<std::uint64_t, kMaximumConcurrency> lane_epochs{};
 
+    // The companion of the graphs below, which launch it: it outlives them. Null where the board
+    // has none (weight_walk_rule) or --weight-walk is off.
+    std::unique_ptr<WeightWalk> weight_walk;
     DecodeGraphFamily ordinary_graphs;
     // As the plan lays them out (launch_window_shapes), ascending by chain. A step's speculative
     // launch runs in the first that covers its rows (launch_window_index).

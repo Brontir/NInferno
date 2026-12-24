@@ -120,6 +120,12 @@ ninferno_add_op_test(ninferno_linear_ring_exact_test
     "${CMAKE_CURRENT_LIST_DIR}/ring_exact_board.cu"
   LIBRARIES ninferno_linear_test_support)
 
+# The companion that reads weights ahead of a decode graph (core/weight_walk.h): the same bytes
+# beside it, the units it reads, its end, and the boards that get one.
+ninferno_add_op_test(ninferno_weight_walk_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_weight_walk.cu"
+  LIBRARIES ninferno_linear_test_support)
+
 # A generic launch's overlap with its neighbours (#309): join, release and prefetch with the
 # reason each is refused, as run_route applies them (host only).
 ninferno_add_op_test(ninferno_launch_overlap_test LABELS host

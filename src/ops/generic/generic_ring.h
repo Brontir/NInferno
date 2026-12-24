@@ -10,6 +10,7 @@
 #include "ops/generic/generic_ring_compiled.h"
 #include "ops/generic/generic_ring_shape.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -47,6 +48,8 @@ struct RingLaunch {
     RingCodec codec;
     RingTile tile;
     RingGrid grid;
+    // The bytes of 256 values of a weight row in the format's planes: codes, high, scales.
+    std::array<std::int32_t, 3> plane_bytes{};
     // Whether the tile quantizes its activation itself, a launch fewer: where it can (ring_direct)
     // and the board's memory leaves the tile the time (ring_hides_quantizer).
     bool direct = false;

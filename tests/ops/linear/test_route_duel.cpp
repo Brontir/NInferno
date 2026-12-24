@@ -74,6 +74,36 @@ void check_duel() {
     check(turns.turn() == Routes{1, 0}, "and the second too, another one first");
 }
 
+// The ring tile in a round with a companion takes less than its rows here: 5 us a call, a tenth of
+// a short one. What the others lead by has to be more.
+void check_companion() {
+    constexpr int kLaunches = 4;
+    // Two calls a route: the ring tile's, first or second, and another kernel's. The time of a
+    // call.
+    const auto winner = [](double first, double second, std::size_t ring) {
+        Duel duel(2);
+        duel.beside_companion(ring, kLaunches);
+        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
+            std::vector<double> rows{kFiller};
+            for (const auto r : turn)
+                rows.push_back(kFiller + kLaunches * (r == 0 ? first : second));
+            duel.add(turn, rows);
+        }
+        return duel.winner();
+    };
+    check(winner(86, 81.4, 0) == 0 && winner(86, 79, 0) == 1,
+          "a call of 86 us stays with the ring tile up to 5 us behind");
+    check(winner(10, 9.2, 0) == 0 && winner(10, 8.5, 0) == 1, "one of 10 us up to a tenth");
+    check(winner(81.4, 86, 1) == 0 && winner(83, 86, 1) == 1,
+          "and it takes a call from the route that stands first by the same count");
+    const Duel plain = play({86, 81.4});
+    check(plain.winner() == 1, "without a companion the shorter row wins");
+    check(helped_by_companion({Family::RingMma, kRingA8}) &&
+              !helped_by_companion({Family::RingMma, kRingExact}) &&
+              !helped_by_companion({Family::RegisterMma, 0}),
+          "the companion helps the ring tile's int8 calls alone");
+}
+
 // What other work on the board does to a duel: it lengthens some rows, of the filler too.
 void check_busy() {
     const std::vector<double> us{100, 90, 96, 93, 120};
@@ -159,9 +189,10 @@ BoardClassSpec raced_board() {
 }
 
 // The next start of the program: it has only the file.
-void next_start(const std::filesystem::path& directory, std::string_view driver) {
+void next_start(const std::filesystem::path& directory, std::string_view driver,
+                bool companion = false) {
     set_route_duel(TuneMode::Off, {}, "");
-    set_route_duel(TuneMode::On, directory, driver);
+    set_route_duel(TuneMode::On, directory, driver, companion);
 }
 
 std::string why_not_saved() {
@@ -192,6 +223,14 @@ void check_file(const std::filesystem::path& directory) {
     next_start(directory, "1.0");
     check(duel_result({p, 1}) && duel_result({p, 1})->times_us.size() == 1 && !duel_result({p, 2}),
           "but they stay in the file for their own");
+    next_start(directory, "1.0", true);
+    check(duels_for_companion() && !duel_result({p, 1}),
+          "a winner without a companion does not answer for rounds beside one");
+    keep_duel_result({p, 3}, {route, {}});
+    save_duel_results();
+    next_start(directory, "1.0");
+    check(!duels_for_companion() && duel_result({p, 1}) && !duel_result({p, 3}),
+          "nor the other way round");
 
 #ifndef _WIN32
     // Starts at once share the file: what each adds, one entry after another, is there in the end.
@@ -418,6 +457,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path directory = argc > 1 ? argv[1] : "route_duel_test";
     std::filesystem::remove_all(directory);
     check_duel();
+    check_companion();
     check_busy();
     check_order();
     check_width();

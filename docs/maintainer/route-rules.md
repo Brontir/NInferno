@@ -259,9 +259,12 @@ each tile on grids of several counts and compares the bytes). An SM runs the lea
 
 The launch pads a CTA's shared memory so that an SM has room for exactly that count, and of a grid
 of fewer CTAs than the board runs for the grid's even share (`ring_block_bytes`), because the
-hardware does not spread a grid evenly over room it does not fill. It leaves the SM 2 KiB
-(`kRingCompanionBytes`): the weight walk's companion is on its SMs before the round's first tile,
-and beside it CTAs that fill the SM are one fewer.
+hardware does not spread a grid evenly over room it does not fill. The padding is the least that
+keeps one CTA more off the SM: 33 KiB for two of 100. Where the weight walk's companion is on an
+SM, the SM keeps one split of its memory through the round, and CTAs begin beside what is left of
+the launches before their own. Of 48 KiB each the second then found no room until the first had
+ended: some 20 of the 340 CTAs of each call behind a norm in a round of Qwen3.8-27B UD-Q4_K_S on an
+RTX 5090, 13.82 ms against 13.59.
 
 ### The banks
 

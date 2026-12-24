@@ -921,6 +921,24 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     read_ahead(first, tile, step);
     if constexpr (Direct) own.quantize(thread % kActivationBy, block_at);
 
+    // Tells who reads the weights ahead of the graph how far the share is (RingGrid::marks): the
+    // units begun before `unit`, or that all are read. A tile writes it where it takes no time of
+    // its own (sm_89, RTX 4070 Ti SUPER, Q4_K):
+    //   8-bit    ahead of a unit's loads. Behind them calls of 2 to 8 tokens took up to 3 % longer,
+    //            as long as without marks.
+    //   16-bit   behind them. Ahead of them the tiles of 64 columns had no registers left for the
+    //            loads' addresses, eight of which came from local memory a unit: 1363 us for 1143,
+    //            262144x3840 at 32 tokens.
+    //   and one that quantizes at a unit's end, where fewer of them spill than without marks:
+    //            69.0 us for 76.2, 3840x15360 at 28 tokens.
+    [[maybe_unused]] const auto mark = [&](int unit) {
+        if (grid.marks == nullptr || thread != 0) return;
+        const int begun = unit < end ? unit - first : 0xffff;
+        asm volatile("st.relaxed.gpu.global.u32 [%0], %1;\n" ::"l"(grid.marks + mine),
+                     "r"(grid.call << 16 | begun));
+    };
+    if constexpr (Planes == 2 && Direct && kRingMarks) mark(first);
+
     int closing = -1; // the tile to close
     for (int unit = first;; ++unit) {
         const int slot       = (unit - first) & 1;
@@ -929,12 +947,14 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         const int next_tile = tile_ends ? tile + 1 : tile, next_step = tile_ends ? 0 : step + 1;
         copies.wait();
         __syncthreads(); // both halves of a pair: a row's 512 values leave DRAM together
+        if constexpr (Planes == 1) mark(unit); // in every build (kRingMarks)
         if (unit + 1 < end) {
             load_weight(next_tile, next_step, slot ^ 1);
             load_activation(next_step, slot ^ 1);
         }
         copies.commit();
         if (unit + 1 < end) read_ahead(unit + 1, next_tile, next_step);
+        if constexpr (Planes == 2 && !Direct && kRingMarks) mark(unit);
         // Not after the wait above, where the other dense kernels let the next one start: Gemma 4
         // 12B Q4_K_M on an RTX 5090, ms a round of 1 / 2 / 4 / 8 sequences: here 7.18 / 7.60 / 9.50
         // / 12.94, there 7.39 / 7.86 / 10.40 / 12.94.
@@ -976,6 +996,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
             }
             closing = tile;
         }
+        if constexpr (Planes == 2 && Direct && kRingMarks) mark(unit + 1);
         tile = next_tile;
         step = next_step;
     }
