@@ -720,11 +720,9 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         launch_window_shapes(speculative, options.max_concurrency);
     std::vector<std::uint32_t> launch_windows;
     std::uint32_t draft_window = 0;
-    bool beside_chains         = false;
     for (const LaunchWindowShape& window : shapes) {
         launch_windows.push_back(window.drafts);
-        draft_window  = std::max(draft_window, window.drafts);
-        beside_chains = beside_chains || window.sides != 0;
+        draft_window = std::max(draft_window, window.drafts);
     }
     const std::uint32_t batch_limit =
         launch_windows.empty() ? 0U
@@ -757,17 +755,18 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .shared_trip_floor       = speculative.shared_trip_floor,
         .ngram_draft_tokens      = speculative.ngram_draft_tokens,
         .ngram_min_match         = speculative.ngram_min_match,
-        .side_drafts             = beside_chains,
-        .kv_lease_window         = options.kv_lease_window,
-        .decode_pacing           = options.pacing,
-        .features                = models::load_options(options),
-        .use_cuda_graph          = options.use_cuda_graph,
-        .weight_walk             = options.maintainer.weight_walk,
-        .causal_scoring          = options.purpose == EnginePurpose::CausalScoring,
-        .device                  = options.device,
-        .multiprocessor_count    = multiprocessor_count,
-        .context_cache           = options.context_cache,
-        .graph_memory_held       = graph_memory_held,
+        .side_drafts             = !shapes.empty() && speculative.side_draft_tokens != 0 &&
+                       drafts_beside_chains(speculative.backend),
+        .kv_lease_window      = options.kv_lease_window,
+        .decode_pacing        = options.pacing,
+        .features             = models::load_options(options),
+        .use_cuda_graph       = options.use_cuda_graph,
+        .weight_walk          = options.maintainer.weight_walk,
+        .causal_scoring       = options.purpose == EnginePurpose::CausalScoring,
+        .device               = options.device,
+        .multiprocessor_count = multiprocessor_count,
+        .context_cache        = options.context_cache,
+        .graph_memory_held    = graph_memory_held,
     };
 }
 

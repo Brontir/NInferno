@@ -177,7 +177,8 @@ public:
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                             Tensor& logits, Tensor& target_tokens, DFlashFeatureSink& sink);
+                             Tensor& logits, Tensor& target_tokens, DFlashFeatureSink& sink,
+                             const ops::GdnSideColumns* sides = nullptr);
     // Every attention layer's keys and values of batch row b from position from[b] to to[b]
     // (ops::causal_kv_move).
     void move_text_keys(const Tensor& kv_table_rows, const Tensor& from, const Tensor& to);

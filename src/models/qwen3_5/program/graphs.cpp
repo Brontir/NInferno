@@ -292,10 +292,10 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             }
             cache.page_pool().zero_pages(pages, device.stream);
         };
-    // Representative inputs for a launch at `drafts` (the speculative ingress rows are strided by
-    // the launch's window).
+    // Representative inputs for a launch at `drafts`, `sides` of them side drafts (the speculative
+    // ingress rows are strided by the launch's window).
     const auto prepare_representative = [&](std::uint32_t frontier, std::uint32_t batch_size,
-                                            std::uint32_t drafts) {
+                                            std::uint32_t drafts, std::uint32_t sides = 0) {
         if (batch_size == 0 || batch_size > max_concurrency) {
             throw std::logic_error("CUDA Graph representative batch is invalid");
         }
@@ -328,7 +328,8 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         if (io.dflash_decode) {
             *dflash_host_ingress       = {};
             *dflash_host_egress        = {};
-            const std::uint32_t extent = std::min(drafts, capacity - frontier - 1U);
+            const std::uint32_t chain  = drafts - sides;
+            const std::uint32_t extent = std::min(chain, capacity - frontier - 1U);
             const std::uint32_t width  = drafts + 1U;
             for (std::uint32_t row = 0; row < batch_size; ++row) {
                 dflash_host_ingress->anchors[row] = 0;
@@ -336,10 +337,13 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                     checked_i32(frontier, "graph representative DFlash frontier");
                 dflash_host_ingress->context_frontiers[row] =
                     checked_i32(frontier, "graph representative DFlash context frontier");
-                dflash_host_ingress->proposal_valid_columns[row] = static_cast<std::int32_t>(width);
+                dflash_host_ingress->proposal_valid_columns[row] =
+                    static_cast<std::int32_t>(chain + 1U);
                 dflash_host_ingress->proposal_extents[row] = static_cast<std::int32_t>(extent);
                 dflash_host_ingress->target_valid_columns[row] =
                     static_cast<std::int32_t>(extent + 1U);
+                dflash_host_ingress->draft_room[row] =
+                    static_cast<std::int32_t>(draft_columns_room(drafts, frontier, capacity));
                 for (std::uint32_t column = 0; column < width; ++column) {
                     dflash_host_ingress->target_rope_positions[row * width + column] =
                         checked_i32(frontier + std::min(column, extent),
@@ -418,9 +422,9 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                                         qwen4_state.get(),
                                         weight_walk.get()};
     };
-    const auto representative_for = [&](std::uint32_t drafts) {
-        return [&, drafts](std::uint32_t frontier, std::uint32_t batch_size) {
-            prepare_representative(frontier, batch_size, drafts);
+    const auto representative_for = [&](std::uint32_t drafts, std::uint32_t sides = 0) {
+        return [&, drafts, sides](std::uint32_t frontier, std::uint32_t batch_size) {
+            prepare_representative(frontier, batch_size, drafts, sides);
         };
     };
 
@@ -453,9 +457,9 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     // The same of a launch window, over its narrowed frame and records.
     const auto window_profiles = [&](const LaunchWindow& window, std::uint32_t batch_size) {
         const bool mtp = speculative_backend == SpeculativeBackend::Mtp;
-        auto planned =
-            mtp ? mtp_graph_profiles(capacity, window.drafts)
-                : dflash_graph_profiles(speculative_backend, capacity, window.drafts, batch_size);
+        auto planned   = mtp ? mtp_graph_profiles(capacity, window.drafts)
+                             : dflash_graph_profiles(speculative_backend, capacity,
+                                                     window_chain(window), batch_size);
         validate_graph_profiles(planned, capacity - 1, mtp ? "MTP" : "DFlash");
         return planned;
     };
@@ -479,7 +483,13 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             *window.dflash,
             *dflash_host_ingress,
             *dflash_host_egress,
-            state_images->continuation_hidden_store()};
+            state_images->continuation_hidden_store(),
+            side_drafts};
+    };
+    // The side drafts of a window's representative inputs: a DFlash row's, whose chain is
+    // shorter than its verified columns; an MTP round's host records the whole window.
+    const auto representative_sides = [&](const LaunchWindow& window) {
+        return speculative_backend == SpeculativeBackend::Mtp ? 0U : window.sides;
     };
     const auto dflash_target_envelope = [&](std::uint32_t frontier, std::uint32_t drafts) {
         return ops::CausalAttentionExecutionEnvelope{
@@ -489,15 +499,17 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     const auto warm_window = [&](LaunchWindow& window) {
         const std::uint32_t k             = window.drafts;
         const GraphExecutionProfile first = window_profiles(window, 1).front();
-        prepare_representative(first.min, 1, k);
+        prepare_representative(first.min, 1, k, representative_sides(window));
         device.synchronize();
         if (speculative_backend == SpeculativeBackend::Mtp) {
             auto state = mtp_state(window);
             model.mtp_decode_batch(state, 1, k,
                                    mtp_causal_attention_envelopes(first.max, k, capacity), nullptr);
         } else {
-            auto state = dflash_state(window);
-            model.dflash_decode_batch(state, 1, k, dflash_envelopes(first.max, k),
+            // The round drafts `chain` tokens and verifies `k`.
+            const std::uint32_t chain = window_chain(window);
+            auto state                = dflash_state(window);
+            model.dflash_decode_batch(state, 1, chain, dflash_envelopes(first.max, chain),
                                       dflash_target_envelope(first.max, k), nullptr);
         }
         device.synchronize();
@@ -514,8 +526,10 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                                            mtp_causal_attention_envelopes(planned.max, k, capacity),
                                            definition);
         } else {
-            auto state = dflash_state(window);
-            model.capture_dflash_decode_batch(state, batch, k, dflash_envelopes(planned.max, k),
+            const std::uint32_t chain = window_chain(window);
+            auto state                = dflash_state(window);
+            model.capture_dflash_decode_batch(state, batch, chain,
+                                              dflash_envelopes(planned.max, chain),
                                               dflash_target_envelope(planned.max, k), definition);
         }
     };
@@ -542,7 +556,12 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                 capture_window(*speculate, batch, first, definition);
             }
             return replay_us(definition, device, [&] {
-                prepare_representative(first.min, batch, drafts == 0 ? draft_window : drafts);
+                if (drafts == 0) {
+                    prepare_representative(first.min, batch, draft_window);
+                } else {
+                    prepare_representative(first.min, batch, drafts,
+                                           representative_sides(*speculate));
+                }
             });
         });
     } else {
@@ -590,7 +609,7 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             if (window.graphs.profiles.empty()) { continue; } // no batch runs this window
             instantiate_graph_family(
                 window.graphs, speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash",
-                device, representative_for(window.drafts));
+                device, representative_for(window.drafts, representative_sides(window)));
         }
     }
 

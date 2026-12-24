@@ -90,7 +90,7 @@ void run(const Tensor& candidate_ids, const Tensor& unary_scores, const Tensor& 
     require_tensor(base_positions, DType::I32, batch_size, 1, 1, 1, "base_positions");
     require_tensor(drafts, DType::I32, kSteps, batch_size, 1, 1, "drafts");
     require_tensor(proposal_q, DType::FP32, kCandidates, kSteps, batch_size, 1, "proposal_q");
-    if (!aligned_to(configs, alignof(SamplingConfig))) {
+    if (configs != nullptr && !aligned_to(configs, alignof(SamplingConfig))) {
         throw std::invalid_argument("candidate_selector_path: invalid configs");
     }
     require_nonoverlap(candidate_ids, unary_scores, projected_hidden, anchors, predecessor_codebook,
