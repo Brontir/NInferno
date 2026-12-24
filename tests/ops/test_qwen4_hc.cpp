@@ -329,10 +329,10 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
 // Under the invariant profile, and a prompt's, a column's bytes are the same in every call that
 // carries it: one call of all the columns against calls of each width that has tiles, passes, turns
 // or a cut of its own (a wide call's rows go in bands where the board has the SMs for them).
-// `aliased`: the one call writes mixed over the block output it reads. `hidden`: the model's H, or a
-// multiple of it, whose streams have more slices than a CTA of the int8 form takes in turn.
+// `aliased`: the one call writes mixed over the block output it reads. `hidden`: the model's H, or
+// a multiple of it, whose streams have more slices than a CTA of the int8 form takes in turn.
 int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, int hidden = H) {
-    const int wide = S * hidden;
+    const int wide          = S * hidden;
     const std::string label = std::string("qwen4_hc_mix ") + (prompt ? "prompt" : "invariant") +
                               " down=" + qname(w.down.weight.qtype) +
                               " up=" + qname(w.up.weight.qtype) + " H=" + std::to_string(hidden) +
@@ -363,10 +363,10 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, i
         };
         int first = 0;
         for (const int t : calls) {
-            const ops::Qwen4HcEntryInputs entry{
-                Qwen4HcEntry::Combine, part(d_res, DType::FP32, wide, first, t),
-                part(d_block, DType::BF16, hidden, first, t),
-                part(d_inj, DType::FP32, S, first, t)};
+            const ops::Qwen4HcEntryInputs entry{Qwen4HcEntry::Combine,
+                                                part(d_res, DType::FP32, wide, first, t),
+                                                part(d_block, DType::BF16, hidden, first, t),
+                                                part(d_inj, DType::FP32, S, first, t)};
             ops::Qwen4HcMixOutputs out{part(res, DType::FP32, wide, first, t),
                                        part(out_mixed, DType::BF16, hidden, first, t),
                                        part(inject, DType::FP32, S, first, t)};

@@ -438,7 +438,8 @@ __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid >> 5;
     const int per_stream = m.hidden / (kSlice * a.slices), splits = S * per_stream;
     Column& out = a.columns[t];
-    // A stream's slices in order, four of each on their way at once.
+    // A stream's slices in order, four of each on their way at once. Four slices are one term of
+    // the sum, whether a CTA took them in turn (kTurn) or each had its own.
     const auto add_slices = [&](const float* from, long long stride, auto& sums) {
         constexpr int n = std::extent_v<std::remove_reference_t<decltype(sums)>>;
         for (int j = 0; j < per_stream; j += 4) {
@@ -452,7 +453,8 @@ __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
             }
 #pragma unroll
             for (int s = 0; s < n; ++s) {
-                sums[s] = sums[s] + v[s][0] + v[s][1] + v[s][2] + v[s][3];
+                sums[s] = a.slices == 1 ? sums[s] + (v[s][0] + v[s][1] + v[s][2] + v[s][3])
+                                        : sums[s] + v[s][0] + v[s][1] + v[s][2] + v[s][3];
             }
         }
     };

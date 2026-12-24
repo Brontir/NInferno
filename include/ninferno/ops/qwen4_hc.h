@@ -104,15 +104,16 @@ struct Qwen4HcMixOutputs {
  * Decode and verify calls take the fused form, wider ones the unfused. The prefill and the
  * invariant route profiles (ops/prefill_routes.h) take one form for every call: a prompt's the int8
  * where the policy allows A8, down is Q8_0, up an integer format and the board has int8 tensor
- * cores, the fused for BF16 weights (Volta keeps the rule by width); the invariant profile's the
- * fused but on Turing.
+ * cores, the fused for BF16 weights where the tensor cores take BF16 (Turing with those weights and
+ * Volta with any keep the rule by width); the invariant profile's the fused but on Turing.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
- * R'). out.inject is disjoint from entry.inject. out.mixed may alias entry.block_out. `policy` is
- * the projections'. `workspace` provides qwen4_hc_mix_workspace_bytes of
- * call-scoped storage; the decode form takes its ticket from the arena's ticket page
- * (arena_tickets::kQwen4Hc) or zeroes one in its workspace.
+ * R'). out.inject is disjoint from entry.inject. out.mixed may be entry.block_out itself, but not
+ * overlap it otherwise: the int8 form reads block_out in both of its passes, a channel of a column
+ * the second time right before it writes that channel of mixed. `policy` is the projections'.
+ * `workspace` provides qwen4_hc_mix_workspace_bytes of call-scoped storage; the decode form takes
+ * its ticket from the arena's ticket page (arena_tickets::kQwen4Hc) or zeroes one in its workspace.
  */
 [[nodiscard]] std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden,
                                                        const Qwen4HcMixWeights& weights,
