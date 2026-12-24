@@ -6,6 +6,7 @@
 // registered full-vocabulary stochastic route uses the sampling partial/group
 // pipeline and caller-owned workspace. Sparse acceptance and emission use one warp per request.
 
+#include "ops/common/warp.cuh"
 #include "ops/kernel/sampling_device.cuh"
 
 #include <cuda_bf16.h>
@@ -853,90 +854,114 @@ __global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids,
     hidden[(first + to) * rows + row] = hidden[(first + from) * rows + row];
 }
 
-// One warp a row. The order of the choices is choose_side_drafts' (qwen3_5/program/planning/
-// side_drafts.h): the likeliest next, ties to the earlier place, then to the lower rank.
-__global__ __launch_bounds__(32) void speculative_side_draft_inputs_kernel(
-    const std::int32_t* choices, const float* probabilities, const std::int32_t* anchors,
-    const std::int32_t* drafts, const std::int32_t* base_positions,
-    const std::int32_t* current_extents, const std::int32_t* room, std::int32_t* verify_ids,
-    std::int32_t* side_drafts, std::int32_t* positions, std::int32_t* places,
-    std::int32_t* rope_positions, std::int32_t* valid_columns, int ranks, int k, int cols) {
+struct SpeculativeDraftColumnsArgs {
+    const std::int32_t* choices; // [ranks, k, B], as the probabilities
+    const float* probabilities;
+    const std::int32_t* anchors;
+    const std::int32_t* drafts;
+    const std::int32_t* base_positions;
+    const std::int32_t* extents;
+    const std::int32_t* room;
+    const std::int32_t* whole_chains;
+    std::int32_t* verify_ids;
+    std::int32_t* verify_drafts;
+    std::int32_t* positions;
+    std::int32_t* places;
+    std::int32_t* rope_positions;
+    std::int32_t* valid_columns;
+    std::int32_t* chain_extents;
+    std::int32_t* chain_columns;
+    float sharpness, cover;
+    int ranks, k, cols;
+};
+
+// One warp a row. A place's choices stand in `chance` with the chain's own first, so that the first
+// of equal chances is the earlier place's and there the chain's.
+__global__
+__launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
     constexpr int kPlaces = 16;
-    __shared__ float chance[kPlaces]; // that the row's chain holds up to a place
-    __shared__ float value[kPlaces * kPlaces];
-    __shared__ int taken_place[kPlaces], taken_token[kPlaces];
-    const int lane = threadIdx.x, row = blockIdx.x;
-    const int extent = min(k, max(0, current_extents[row]));
-    const int count  = min(cols - 1 - extent, max(0, room[row]));
-    const int first  = row * k;
-    if (lane < extent) {
-        float held = 0.0f;
+    __shared__ float chance[kPlaces * kPlaces];
+    __shared__ int token_of[kPlaces * kPlaces];
+    __shared__ int side_place[kPlaces], side_token[kPlaces];
+    const int lane = threadIdx.x, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
+    const int extent  = min(a.k, max(0, a.extents[row]));
+    const int columns = min(a.cols - 1, max(0, a.room[row]));
+    const bool whole  = a.whole_chains[row] != 0;
+    float held        = 1.0f; // the chance the chain holds up to the place
 #pragma unroll 1
-        for (int r = 0; r < ranks; ++r)
-            if (choices[(first + lane) * ranks + r] == drafts[first + lane])
-                held = probabilities[(first + lane) * ranks + r];
-        chance[lane] = held * held * held;
-    }
-    __syncthreads();
-    if (lane == 0) {
-        float chain = 1.0f;
-#pragma unroll 1
-        for (int i = 0; i < extent; ++i) {
-            const float held = chance[i];
-            chance[i]        = chain;
-            chain *= held;
+    for (int i = 0; i < extent; ++i) {
+        const int at       = (first + i) * ranks + lane;
+        const int token    = lane < ranks ? a.choices[at] : 0;
+        const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
+        const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
+        const float sum    = warp_sum(weight);
+        const float share  = sum > 0.0f ? held * a.cover * (weight / sum) : 0.0f;
+        const unsigned own =
+            __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
+        const int rank = own ? __ffs(own) - 1 : 0;
+        held           = __shfl_sync(0xffffffffU, share, rank);
+        if (lane < ranks) {
+            const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+            chance[i * ranks + slot]   = whole ? share : fminf(share, held);
+            token_of[i * ranks + slot] = token;
         }
     }
     __syncthreads();
     const int values = extent * ranks;
-    for (int v = lane; v < values; v += 32) {
-        const int place = v / ranks;
-        value[v]        = choices[first * ranks + v] == drafts[first + place]
-                              ? 0.0f
-                              : chance[place] * probabilities[first * ranks + v];
-    }
-    __syncthreads();
-    int taken = 0;
+    int chain = whole ? min(extent, columns) : 0, sides = 0;
 #pragma unroll 1
-    for (; taken < count; ++taken) {
+    while (chain + sides < columns) {
         float best = 0.0f;
         int at     = values;
-        for (int v = lane; v < values; v += 32)
-            if (value[v] > best) { // no NaN, nothing impossible
-                best = value[v];
+#pragma unroll 1
+        for (int v = lane; v < values; v += 32) {
+            if (chance[v] > best && !(whole && v % ranks == 0)) {
+                best = chance[v];
                 at   = v;
             }
+        }
         const float most = warp_max(best);
         if (!(most > 0.0f)) { break; }
         at = best == most ? at : values;
 #pragma unroll
         for (int offset = 16; offset > 0; offset /= 2)
             at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
+        const bool own = at % ranks == 0;
         if (lane == 0) {
-            taken_place[taken] = at / ranks;
-            taken_token[taken] = choices[first * ranks + at];
-            value[at]          = 0.0f;
+            if (!own) {
+                side_place[sides] = at / ranks;
+                side_token[sides] = token_of[at];
+            }
+            chance[at] = 0.0f;
         }
+        chain += own ? 1 : 0;
+        sides += own ? 0 : 1;
         __syncthreads();
     }
-    if (lane < cols) {
-        const int last   = extent + taken;
-        const int column = min(lane, last);
-        const int place  = column <= extent ? column : taken_place[column - extent - 1] + 1;
-        const int token  = lane > last || lane == 0 ? anchors[row]
-                           : lane <= extent         ? drafts[first + lane - 1]
-                                                    : taken_token[lane - extent - 1];
-        const int out    = row * cols + lane;
-        const int rope   = rope_positions[row * cols];
-        __syncthreads();
-        verify_ids[out] = token;
-        if (lane > 0) side_drafts[row * (cols - 1) + lane - 1] = token;
-        positions[out]      = base_positions[row] + column;
-        places[out]         = base_positions[row] + place;
-        rope_positions[out] = rope + place;
-        if (lane == 0) valid_columns[row] = last + 1;
-    } else {
-        __syncthreads();
+    if (chain == 0) { // no choice has a chance: the chain as it is
+        chain = min(extent, columns);
+        sides = 0;
+    }
+    const int last   = chain + sides;
+    const int column = min(lane, last);
+    const int place  = column <= chain ? column : side_place[column - chain - 1] + 1;
+    const int token  = lane == 0 || lane > last ? a.anchors[row]
+                       : lane <= chain          ? a.drafts[first + lane - 1]
+                                                : side_token[lane - chain - 1];
+    const int rope   = a.rope_positions[row * a.cols];
+    __syncthreads();
+    if (lane < a.cols) {
+        const int out     = row * a.cols + lane;
+        a.verify_ids[out] = token;
+        if (lane > 0) a.verify_drafts[row * (a.cols - 1) + lane - 1] = token;
+        a.positions[out]      = a.base_positions[row] + column;
+        a.places[out]         = a.base_positions[row] + place;
+        a.rope_positions[out] = rope + place;
+    }
+    if (lane == 0) {
+        a.valid_columns[row] = last + 1;
+        a.chain_extents[row] = chain;
+        a.chain_columns[row] = chain + 1;
     }
 }
 

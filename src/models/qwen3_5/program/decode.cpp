@@ -1172,7 +1172,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         // a launch it needs, and caps its drafts only where it caps them (caps_drafts, which also
         // keeps the row out of copy rounds).
         const std::uint32_t depth = request.caps_drafts ? request.draft_depth : k;
-        const std::uint32_t extent =
+        const std::uint32_t drafted =
             request.drafting_stopped ? 0U
                                      : std::min({sequence.mtp_draft_count, k, depth, max_by_budget,
                                                  capacity - sequence.execution_frontier - 1});
@@ -1180,20 +1180,20 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
         mtp_host_ingress->remaining_budgets[row] = checked_i32(
             part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
-        // The columns the row's chain leaves free hold its side drafts: none beside a token mask
-        // (the mask rows follow the chain) or a depth the request named.
-        std::array<SideDraft, kMtpDecodeMaximumDrafts> sides{};
-        std::uint32_t side_count = 0;
-        if (extent != 0 && extent <= sequence.mtp_choice_count && !request.caps_drafts &&
+        // The row's columns go to the likeliest places of its chain and beside it
+        // (choose_draft_columns); to the whole chain under a token mask (the mask rows follow it)
+        // or at a depth the request named.
+        std::array<SideDraft, kMaximumRowDrafts> sides{};
+        DraftColumns columns{.chain = drafted, .sides = 0};
+        if (drafted != 0 && drafted <= sequence.mtp_choice_count && !request.caps_drafts &&
             !masks.active(part.rows[row])) {
-            const std::uint32_t entitled = text_kv_addresses->entitlement(sequence.kv->text) *
-                                           static_cast<std::uint32_t>(kPagedKVPageSize);
-            side_count = static_cast<std::uint32_t>(choose_side_drafts(
-                std::span<const DraftStepChoices>(sequence.mtp_choices.data(), extent),
-                std::span<SideDraft>(sides.data(), side_draft_room(k, extent, frontier,
-                                                                   std::min(capacity, entitled)))));
+            columns = choose_draft_columns(
+                std::span<const DraftStepChoices>(sequence.mtp_choices.data(), drafted),
+                draft_columns_room(k, frontier, std::min(capacity, entitled_places(sequence))),
+                sides);
         }
-        const std::uint32_t verified                = extent + side_count;
+        const std::uint32_t extent                  = columns.chain;
+        const std::uint32_t verified                = extent + columns.sides;
         mtp_host_ingress->current_extents[row]      = static_cast<std::int32_t>(extent);
         mtp_host_ingress->chain_columns[row]        = static_cast<std::int32_t>(extent + 1);
         mtp_host_ingress->verify_extents[row]       = static_cast<std::int32_t>(verified);
@@ -1296,18 +1296,16 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     const auto extent_of = [&](std::size_t row, const SequenceState& sequence) {
         return masks_withhold_drafts(row) ? 0U : drafts_of(row, sequence);
     };
-    // The columns a row's chain leaves free, for its side drafts: none beside a token mask or a
-    // depth the request named, as in launch_mtp.
-    const auto side_room_of = [&](std::size_t row, const SequenceState& sequence) {
+    // The drafts a row verifies at most, those of its chain and beside it: the chain's alone under
+    // a token mask or at a depth the request named, as in launch_mtp.
+    const auto room_of = [&](std::size_t row, const SequenceState& sequence) {
         const std::uint32_t extent = extent_of(row, sequence);
-        if (window.sides == 0 || extent == 0 || requests[part.lanes[row]].caps_drafts ||
+        if (!side_drafts || extent == 0 || requests[part.lanes[row]].caps_drafts ||
             masks.active(part.rows[row])) {
-            return 0U;
+            return extent;
         }
-        const std::uint32_t entitled = text_kv_addresses->entitlement(sequence.kv->text) *
-                                       static_cast<std::uint32_t>(kPagedKVPageSize);
-        return side_draft_room(window.drafts, extent, sequence.execution_frontier,
-                               std::min(capacity, entitled));
+        return draft_columns_room(window.drafts, sequence.execution_frontier,
+                                  std::min(capacity, entitled_places(sequence)));
     };
     std::uint32_t maximum_target_tokens = 1;
     for (std::size_t row = 0; row < part.size; ++row) {
@@ -1329,9 +1327,8 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
             throw std::logic_error("DFlash batch row is not decode-ready");
         }
         maximum_frontier = std::max(maximum_frontier, sequence.execution_frontier);
-        maximum_target_tokens =
-            std::max(maximum_target_tokens, sequence.execution_frontier + extent_of(row, sequence) +
-                                                side_room_of(row, sequence) + 1U);
+        maximum_target_tokens = std::max(maximum_target_tokens,
+                                         sequence.execution_frontier + room_of(row, sequence) + 1U);
     }
 
     const auto batch                     = static_cast<std::uint32_t>(part.size);
@@ -1376,7 +1373,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         const RequestControl& request     = requests[part.lanes[row]];
         const std::uint32_t frontier      = sequence.execution_frontier;
         const std::uint32_t extent        = extent_of(row, sequence);
-        const std::uint32_t room          = side_room_of(row, sequence);
+        const std::uint32_t room          = room_of(row, sequence);
         if (masks_withhold_drafts(row) && drafts_of(row, sequence) != 0U) {
             requests[part.lanes[row]].speculative_stats.constraint_fallback_steps += 1;
         }
@@ -1388,8 +1385,10 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->proposal_valid_columns[row] = static_cast<std::int32_t>(width);
         dflash_host_ingress->proposal_extents[row]       = static_cast<std::int32_t>(extent);
         dflash_host_ingress->target_valid_columns[row]   = static_cast<std::int32_t>(extent + 1U);
-        dflash_host_ingress->chain_columns[row]          = static_cast<std::int32_t>(extent + 1U);
-        dflash_host_ingress->side_room[row]              = static_cast<std::int32_t>(room);
+        dflash_host_ingress->draft_room[row]             = static_cast<std::int32_t>(room);
+        // A sampled row's drafts are drawn: which of them is verified must not depend on the draw.
+        dflash_host_ingress->whole_chains[row] =
+            room == extent || request.sampling_host.temperature > 0.0F ? 1 : 0;
         for (std::uint32_t column = 0; column < verify; ++column) {
             const std::uint32_t position = frontier + std::min(column, extent);
             dflash_host_ingress->target_rope_positions[row * verify + column] =
@@ -1404,7 +1403,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->state_source_slots[row] = selectors.source;
         dflash_host_ingress->state_destination_slots[row] = selectors.destination;
         dflash_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
-        ensure_sequence_kv_mapped(sequence, frontier + extent + room + 1U,
+        ensure_sequence_kv_mapped(sequence, frontier + std::max(extent, room) + 1U,
                                   backend_kv_cache() ? frontier : 0U);
     }
 
@@ -1417,7 +1416,8 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         *window.dflash,
         *dflash_host_ingress,
         *dflash_host_egress,
-        state_images->continuation_hidden_store()};
+        state_images->continuation_hidden_store(),
+        side_drafts};
 
     dflash_host_ingress->round_epoch = ++dflash_round_epoch;
     mark_workspace_usage(workspace_plan.dflash_round);
@@ -1446,9 +1446,19 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
             mtp ? mtp_host_egress->licensed_counts[row] : dflash_host_egress->licensed_counts[row];
         const std::int32_t accepted_i =
             mtp ? mtp_host_egress->accepted_drafts[row] : dflash_host_egress->accepted_drafts[row];
-        const std::uint32_t extent =
-            mtp ? static_cast<std::uint32_t>(mtp_host_ingress->current_extents[row])
-                : static_cast<std::uint32_t>(dflash_host_ingress->proposal_extents[row]);
+        // The drafts of the row's chain that the round verified, and those with its side drafts.
+        const std::int32_t extent_i   = mtp           ? mtp_host_ingress->current_extents[row]
+                                        : side_drafts ? dflash_host_egress->chain_extents[row]
+                                                      : dflash_host_ingress->proposal_extents[row];
+        const std::int32_t verified_i = mtp           ? mtp_host_ingress->verify_extents[row]
+                                        : side_drafts ? dflash_host_egress->valid_columns[row] - 1
+                                                      : extent_i;
+        if (extent_i < 0 || verified_i < extent_i ||
+            verified_i > static_cast<std::int32_t>(window.drafts)) {
+            throw std::runtime_error("speculative batch returned invalid draft columns");
+        }
+        const auto extent         = static_cast<std::uint32_t>(extent_i);
+        const auto side_count     = static_cast<std::uint32_t>(verified_i - extent_i);
         const std::int32_t next_i = mtp ? mtp_host_egress->next_extents[row] : 0;
         if (count_i <= 0 || count_i > static_cast<std::int32_t>(width) || accepted_i < 0 ||
             accepted_i + 1 != count_i || accepted_i > static_cast<std::int32_t>(extent) ||
@@ -1469,17 +1479,11 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         request.copy_round    = false;
         // The column that drew the last token: the last accepted draft's, which a round that went
         // on from a side draft finds past its chain.
-        auto last_column         = static_cast<std::uint32_t>(accepted_i);
-        const bool beside_chains = mtp ? side_drafts : window.sides != 0;
-        const std::uint32_t side_count =
-            !beside_chains ? 0U
-            : mtp ? static_cast<std::uint32_t>(mtp_host_ingress->verify_extents[row]) - extent
-                  : static_cast<std::uint32_t>(dflash_host_ingress->side_room[row]);
-        if (beside_chains) {
+        auto last_column = static_cast<std::uint32_t>(accepted_i);
+        if (side_drafts) {
             const std::int32_t column =
                 mtp ? mtp_host_egress->last_columns[row] : dflash_host_egress->last_columns[row];
-            if (column != accepted_i && (column <= static_cast<std::int32_t>(extent) ||
-                                         column > static_cast<std::int32_t>(extent + side_count))) {
+            if (column != accepted_i && (column <= extent_i || column > verified_i)) {
                 throw std::runtime_error(mtp ? "MTP batch returned an invalid side draft"
                                              : "DFlash batch returned an invalid side draft");
             }

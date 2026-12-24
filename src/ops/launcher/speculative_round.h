@@ -32,13 +32,12 @@ void speculative_accept_sparse_drafts_launch(
     Tensor& accepted_drafts, std::int32_t token_domain, const SamplingConfig* configs,
     bool raw_greedy, DeviceSpan workspace, cudaStream_t stream, const SpeculativeSideDrafts* sides);
 
-void speculative_side_draft_inputs_launch(const Tensor& choices, const Tensor& probabilities,
-                                          const Tensor& anchors, const Tensor& drafts,
-                                          const Tensor& base_positions,
-                                          const Tensor& current_extents, const Tensor& room,
-                                          Tensor& verify_ids, Tensor& verify_drafts,
-                                          Tensor& positions, Tensor& places, Tensor& rope_positions,
-                                          Tensor& valid_columns, cudaStream_t stream);
+void speculative_draft_columns_launch(const Tensor& choices, const Tensor& probabilities,
+                                      const Tensor& anchors, const Tensor& drafts,
+                                      const Tensor& base_positions, const Tensor& current_extents,
+                                      const Tensor& room, const Tensor& whole_chains,
+                                      SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
+                                      cudaStream_t stream);
 
 void speculative_select_accepted_hidden_launch(const Tensor& hidden, const Tensor& selectors,
                                                Tensor& out, cudaStream_t stream);

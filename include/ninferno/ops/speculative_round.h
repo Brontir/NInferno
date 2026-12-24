@@ -200,43 +200,67 @@ void speculative_accept_sparse_drafts(
     SpeculativeAcceptExecutionEnvelope envelope, WorkspaceArena& workspace, cudaStream_t stream,
     const SpeculativeSideDrafts* sides = nullptr);
 
+// What a drafter's shares say of the target's tokens (speculative_prepare_draft_columns): the
+// chance of a choice is `cover` times its share to the power `sharpness`, over the sum of those
+// powers.
+struct SpeculativeChoiceLaw {
+    float sharpness = 1.0F; // in (0, 4]
+    float cover     = 1.0F; // in (0, 1]
+};
+
 /**
- * Op: speculative_prepare_side_draft_inputs
+ * Op: speculative_prepare_draft_columns
  *
- * speculative_prepare_verify_inputs for a round that verifies side drafts beside its chains, and
- * the choice of them among the tokens the drafter weighed for each place.
+ * speculative_prepare_verify_inputs for a round that verifies the likeliest places of a row's draft
+ * tree: the first drafts of its chain and side drafts beside them, chosen among the tokens the
+ * drafter weighed for each place.
  *
  * Math / indexing:
- *   Row b verifies E=current_extents[b] drafts of its chain and after them the m side drafts most
- *   likely to be needed, m the least of room[b], T-1-E and the choices of a positive chance. The
- *   drafter weighed the tokens choices[:,i,b] for place i with the shares probabilities[:,i,b];
- *   the one that equals drafts[i,b] is the chain's own and no side draft. A choice of place i is
- *   needed when the chain holds up to that place and the target's token there is the choice: its
- *   chance is its share times the product of the shares of drafts 0..i-1, each to the power three,
- *   for a drafter overrates its chain (choose_side_drafts, the MTP rounds' same rule on the host,
- *   src/models/qwen3_5/program/planning/side_drafts.h). Equal chances: the earlier place, then the
- *   lower rank. With last=E+m, for 0<=j<T:
- *     verify_ids[j,b]      = anchors[b] at j=0 and j>last, drafts[j-1,b] at 0<j<=E, the side draft
- *                            j-E at E<j<=last;
- *     verify_drafts[j-1,b] = verify_ids[j,b], j>0;
- *     positions[j,b]       = base_positions[b]+min(j,last);
- *     places[j,b]          = the same up to j=E, a side draft's base_positions[b]+i+1 for place i;
- *     rope_positions[j,b]  = rope_positions[0,b]+places[j,b]-base_positions[b];
- *     valid_columns[b]     = last+1.
- *   A padding column (j>last) has the last column's place.
+ *   Row b's drafter drafted a chain of current_extents[b] drafts and weighed the tokens
+ *   choices[:,i,b] for place i with the shares probabilities[:,i,b]. The chance of choice c there
+ * is t(c,i) = law.cover * probabilities[c,i,b]^law.sharpness / sum_j
+ * probabilities[j,i,b]^law.sharpness, that the chain holds up to place i the product H(i) of the
+ * chances of drafts 0..i-1, and that the choice brings a token H(i)*t(c,i), at most the chain's own
+ * there. The row verifies the min(T-1, room[b]) choices of the largest chances; equal ones: the
+ * earlier place, and there the chain's draft first, then the lower rank. So the chain's are its
+ * first E drafts, every other stands beside one of them, and those m are its side drafts, likeliest
+ * first: chain_extents[b]=E, chain_columns[b]=E+1. whole_chains[b]!=0 keeps the chain whole (E the
+ * least of its extent, T-1 and room[b]) and gives only the columns past it to side drafts, by their
+ * own chances: a row whose drafts are drawn, for which draft is verified must not depend on which
+ * one was drawn. A row without any chance keeps its chain and has no side draft. With last=E+m, for
+ * 0<=j<T: verify_ids[j,b]      = anchors[b] at j=0 and j>last, drafts[j-1,b] at 0<j<=E, the side
+ * draft j-E at E<j<=last; verify_drafts[j-1,b] = verify_ids[j,b], j>0; positions[j,b]       =
+ * base_positions[b]+min(j,last); places[j,b]          = the same up to j=E, a side draft's
+ * base_positions[b]+i+1 for place i; rope_positions[j,b]  =
+ * rope_positions[0,b]+places[j,b]-base_positions[b]; valid_columns[b]     = last+1. A padding
+ * column (j>last) has the last column's place. The law and the order are choose_draft_columns' on
+ * the host (src/models/qwen3_5/program/planning/side_drafts.h).
  *
  * Shapes / effects:
  *   Contiguous I32 but for probabilities, FP32: choices and probabilities [N,K,B] with N in [2,16]
- *   and distinct choices a place, drafts [K,B], anchors, base_positions, current_extents (in
- *   [0,K]), room and valid_columns [B], verify_ids, positions, places and rope_positions [T,B],
- *   verify_drafts [T-1,B], K in [1,15], T in [K+1,16]. Writes every element of the outputs;
- *   rope_positions[0,:] is an input. No overlap, no workspace.
+ *   and distinct choices a place, drafts[i,b] one of choices[:,i,b] (else the first stands for it),
+ *   drafts [K,B], anchors, base_positions, current_extents (in [0,K]), room, whole_chains,
+ *   valid_columns, chain_extents and chain_columns [B], verify_ids, positions, places and
+ *   rope_positions [T,B], verify_drafts [T-1,B], K in [1,15], T in [2,16]. Writes every element of
+ *   the outputs; rope_positions[0,:] is an input. No overlap, no workspace.
  */
-void speculative_prepare_side_draft_inputs(
-    const Tensor& choices, const Tensor& probabilities, const Tensor& anchors, const Tensor& drafts,
-    const Tensor& base_positions, const Tensor& current_extents, const Tensor& room,
-    Tensor& verify_ids, Tensor& verify_drafts, Tensor& positions, Tensor& places,
-    Tensor& rope_positions, Tensor& valid_columns, cudaStream_t stream);
+struct SpeculativeDraftColumns {
+    Tensor verify_ids;     // I32 [T,B]
+    Tensor verify_drafts;  // I32 [T-1,B]
+    Tensor positions;      // I32 [T,B]
+    Tensor places;         // I32 [T,B]
+    Tensor rope_positions; // I32 [T,B]
+    Tensor valid_columns;  // I32 [B]
+    Tensor chain_extents;  // I32 [B]
+    Tensor chain_columns;  // I32 [B]
+};
+
+void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& probabilities,
+                                       const Tensor& anchors, const Tensor& drafts,
+                                       const Tensor& base_positions, const Tensor& current_extents,
+                                       const Tensor& room, const Tensor& whole_chains,
+                                       SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
+                                       cudaStream_t stream);
 
 /**
  * Op: speculative_select_accepted_hidden

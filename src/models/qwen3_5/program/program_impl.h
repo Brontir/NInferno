@@ -790,7 +790,7 @@ public:
     // the shortest suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
-    const bool side_drafts;                               // a launch window has side drafts
+    const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
@@ -1599,6 +1599,12 @@ private:
     void unbind_sequence_kv(SequenceState& sequence) noexcept;
     void ensure_sequence_kv_mapped(SequenceState& sequence, std::uint32_t main_tokens,
                                    std::uint32_t backend_tokens = 0);
+
+    // The places of the Main KV that the pages a sequence may map hold.
+    [[nodiscard]] std::uint32_t entitled_places(const SequenceState& sequence) const {
+        return text_kv_addresses->entitlement(sequence.kv->text) *
+               static_cast<std::uint32_t>(kPagedKVPageSize);
+    }
     // KV lease growth (kv_lease_window != 0) before an active sequence maps past its entitlement:
     // a full window first, then two page groups, then one; a sequence its pools cannot extend settles
     // (RequestControl::lease_settled).

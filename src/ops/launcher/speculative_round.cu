@@ -195,25 +195,37 @@ void speculative_place_side_drafts_launch(Tensor& verify_ids, Tensor& hidden,
     CUDA_CHECK(cudaGetLastError());
 }
 
-void speculative_side_draft_inputs_launch(const Tensor& choices, const Tensor& probabilities,
-                                          const Tensor& anchors, const Tensor& drafts,
-                                          const Tensor& base_positions,
-                                          const Tensor& current_extents, const Tensor& room,
-                                          Tensor& verify_ids, Tensor& verify_drafts,
-                                          Tensor& positions, Tensor& places, Tensor& rope_positions,
-                                          Tensor& valid_columns, cudaStream_t stream) {
-    speculative_side_draft_inputs_kernel<<<drafts.ne[1], 32, 0, stream>>>(
-        static_cast<const std::int32_t*>(choices.data),
-        static_cast<const float*>(probabilities.data),
-        static_cast<const std::int32_t*>(anchors.data),
-        static_cast<const std::int32_t*>(drafts.data),
-        static_cast<const std::int32_t*>(base_positions.data),
-        static_cast<const std::int32_t*>(current_extents.data),
-        static_cast<const std::int32_t*>(room.data), static_cast<std::int32_t*>(verify_ids.data),
-        static_cast<std::int32_t*>(verify_drafts.data), static_cast<std::int32_t*>(positions.data),
-        static_cast<std::int32_t*>(places.data), static_cast<std::int32_t*>(rope_positions.data),
-        static_cast<std::int32_t*>(valid_columns.data), choices.ne[0], drafts.ne[0],
-        verify_ids.ne[0]);
+void speculative_draft_columns_launch(const Tensor& choices, const Tensor& probabilities,
+                                      const Tensor& anchors, const Tensor& drafts,
+                                      const Tensor& base_positions, const Tensor& current_extents,
+                                      const Tensor& room, const Tensor& whole_chains,
+                                      SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
+                                      cudaStream_t stream) {
+    const auto ints = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    const auto made = [](Tensor& t) { return static_cast<std::int32_t*>(t.data); };
+    const SpeculativeDraftColumnsArgs args{.choices = ints(choices),
+                                           .probabilities =
+                                               static_cast<const float*>(probabilities.data),
+                                           .anchors        = ints(anchors),
+                                           .drafts         = ints(drafts),
+                                           .base_positions = ints(base_positions),
+                                           .extents        = ints(current_extents),
+                                           .room           = ints(room),
+                                           .whole_chains   = ints(whole_chains),
+                                           .verify_ids     = made(out.verify_ids),
+                                           .verify_drafts  = made(out.verify_drafts),
+                                           .positions      = made(out.positions),
+                                           .places         = made(out.places),
+                                           .rope_positions = made(out.rope_positions),
+                                           .valid_columns  = made(out.valid_columns),
+                                           .chain_extents  = made(out.chain_extents),
+                                           .chain_columns  = made(out.chain_columns),
+                                           .sharpness      = law.sharpness,
+                                           .cover          = law.cover,
+                                           .ranks          = choices.ne[0],
+                                           .k              = drafts.ne[0],
+                                           .cols           = out.verify_ids.ne[0]};
+    speculative_draft_columns_kernel<<<drafts.ne[1], 32, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 

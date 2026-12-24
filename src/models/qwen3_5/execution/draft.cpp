@@ -709,10 +709,11 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         }
         qwen3_5::DFlashDecodeState& frame = state.frame;
         const std::int32_t width          = static_cast<std::int32_t>(k) + 1;
-        // The target verifies the chain's columns and the window's side drafts beside them.
+        // The columns the target verifies: the chain's, or in an engine with side drafts the
+        // likeliest places of the chain and beside it.
         const std::int32_t verify = frame.verify_ids.ne[0];
-        const bool side_drafts    = verify > width;
-        if (verify < width || (side_drafts && frame.candidate_ids.data == nullptr)) {
+        const bool side_drafts    = state.side_drafts;
+        if (side_drafts ? frame.candidate_ids.data == nullptr : verify != width) {
             throw std::logic_error("DFlash decode frame does not match its launch window");
         }
         CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &state.host_ingress,
@@ -756,20 +757,31 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
 
         propose_batch_impl(state, frame, batch_size, k, envelopes);
         const ops::SpeculativeSideDrafts sides{
-            .valid_columns = frame.verify_valid_columns.slice(0, 0, batch_size),
+            .valid_columns = frame.verified_columns.slice(0, 0, batch_size),
             .places        = frame.verify_places.slice(1, 0, batch_size),
             .last_columns  = frame.last_columns.slice(0, 0, batch_size),
             .moved_from    = frame.moved_from.slice(0, 0, batch_size),
             .moved_to      = frame.moved_to.slice(0, 0, batch_size)};
-        Tensor verify_drafts = frame.verify_drafts.slice(1, 0, batch_size);
+        const Tensor verify_drafts = frame.verify_drafts.slice(1, 0, batch_size);
+        const Tensor chain_extents = frame.chain_extents.slice(0, 0, batch_size);
+        const Tensor chain_columns = frame.chain_columns.slice(0, 0, batch_size);
         if (side_drafts) {
-            Tensor places  = sides.places;
-            Tensor columns = sides.valid_columns;
-            ops::speculative_prepare_side_draft_inputs(
-                frame.candidate_ids.slice(2, 0, batch_size),
-                frame.proposal_q.slice(2, 0, batch_size), anchors, drafts, frontiers, extents,
-                frame.side_room.slice(0, 0, batch_size), verify_ids, verify_drafts,
-                target_positions, places, target_rope, columns, state.execution.device.stream);
+            ops::SpeculativeDraftColumns columns{.verify_ids     = verify_ids,
+                                                 .verify_drafts  = verify_drafts,
+                                                 .positions      = target_positions,
+                                                 .places         = sides.places,
+                                                 .rope_positions = target_rope,
+                                                 .valid_columns  = sides.valid_columns,
+                                                 .chain_extents  = chain_extents,
+                                                 .chain_columns  = chain_columns};
+            ops::speculative_prepare_draft_columns(frame.candidate_ids.slice(2, 0, batch_size),
+                                                   frame.proposal_q.slice(2, 0, batch_size),
+                                                   anchors, drafts, frontiers, extents,
+                                                   frame.draft_room.slice(0, 0, batch_size),
+                                                   frame.whole_chains.slice(0, 0, batch_size),
+                                                   {.sharpness = qwen3_5::detail::kChoiceSharpness,
+                                                    .cover     = qwen3_5::detail::kChoiceCover},
+                                                   columns, state.execution.device.stream);
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    target_positions, state.execution.device.stream);
@@ -808,7 +820,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                     .target_logits           = target_logits,
                     .target_tokens           = target_tokens,
                     .drafts                  = side_drafts ? verify_drafts : drafts,
-                    .current_extents         = extents,
+                    .current_extents         = side_drafts ? chain_extents : extents,
                     .candidate_ids           = frame.candidate_ids.data
                                                    ? frame.candidate_ids.slice(2, 0, batch_size)
                                                    : Tensor{},
@@ -824,7 +836,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                     .sampling        = frame.sampling,
                     .feature_sink    = &sink,
                     .side_drafts     = side_drafts ? &sides : nullptr,
-                    .chain_columns   = frame.chain_columns.slice(0, 0, batch_size),
+                    .chain_columns   = chain_columns,
                 },
                 target_envelope);
         }

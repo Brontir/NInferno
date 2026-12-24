@@ -221,8 +221,8 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
             add_tensor(builder, DType::I32, {columns, batch}, "target verify places");
         decode.verify_drafts =
             add_tensor(builder, DType::I32, {columns - 1, batch}, "target verify drafts");
-        decode.verify_valid_columns =
-            add_tensor(builder, DType::I32, {batch}, "target verify valid columns");
+        decode.chain_columns =
+            add_tensor(builder, DType::I32, {batch}, "target verify chain columns");
         if (layout.spec.backend == SpeculativeBackend::DFlash2) {
             decode.candidate_ids =
                 add_tensor(builder, DType::I32, {16, columns - 1, batch}, "DFlash2 candidate ids");
@@ -394,13 +394,12 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         ingress_tensor(offsetof(DFlashDecodeIngress, target_valid_columns), DType::I32, {batch});
     proposal_valid_columns =
         ingress_tensor(offsetof(DFlashDecodeIngress, proposal_valid_columns), DType::I32, {batch});
-    side_room = ingress_tensor(offsetof(DFlashDecodeIngress, side_room), DType::I32, {batch});
-    chain_columns =
-        ingress_tensor(offsetof(DFlashDecodeIngress, chain_columns), DType::I32, {batch});
-    verify_positions     = layout.verify_positions.bind(backing);
-    verify_places        = layout.verify_places.bind(backing);
-    verify_drafts        = layout.verify_drafts.bind(backing);
-    verify_valid_columns = layout.verify_valid_columns.bind(backing);
+    draft_room   = ingress_tensor(offsetof(DFlashDecodeIngress, draft_room), DType::I32, {batch});
+    whole_chains = ingress_tensor(offsetof(DFlashDecodeIngress, whole_chains), DType::I32, {batch});
+    verify_positions = layout.verify_positions.bind(backing);
+    verify_places    = layout.verify_places.bind(backing);
+    verify_drafts    = layout.verify_drafts.bind(backing);
+    chain_columns    = layout.chain_columns.bind(backing);
     if (layout.candidate_ids) { candidate_ids = layout.candidate_ids->bind(backing); }
     if (layout.proposal_q) { proposal_q = layout.proposal_q->bind(backing); }
     target_rope_positions = ingress_tensor(offsetof(DFlashDecodeIngress, target_rope_positions),
@@ -422,6 +421,9 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         egress_tensor(offsetof(DFlashDecodeEgress, licensed_counts), DType::I32, {batch});
     accepted_drafts =
         egress_tensor(offsetof(DFlashDecodeEgress, accepted_drafts), DType::I32, {batch});
+    chain_extents = egress_tensor(offsetof(DFlashDecodeEgress, chain_extents), DType::I32, {batch});
+    verified_columns =
+        egress_tensor(offsetof(DFlashDecodeEgress, valid_columns), DType::I32, {batch});
     last_columns = egress_tensor(offsetof(DFlashDecodeEgress, last_columns), DType::I32, {batch});
     moved_from   = egress_tensor(offsetof(DFlashDecodeEgress, moved_from), DType::I32, {batch});
     moved_to     = egress_tensor(offsetof(DFlashDecodeEgress, moved_to), DType::I32, {batch});

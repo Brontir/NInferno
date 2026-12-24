@@ -259,19 +259,24 @@ void speculative_accept_sparse_drafts(
         envelope.all_rows_greedy_without_penalties, scratch, stream, sides);
 }
 
-void speculative_prepare_side_draft_inputs(
-    const Tensor& choices, const Tensor& probabilities, const Tensor& anchors, const Tensor& drafts,
-    const Tensor& base_positions, const Tensor& current_extents, const Tensor& room,
-    Tensor& verify_ids, Tensor& verify_drafts, Tensor& positions, Tensor& places,
-    Tensor& rope_positions, Tensor& valid_columns, cudaStream_t stream) {
-    constexpr const char* op   = "speculative_prepare_side_draft_inputs";
+void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& probabilities,
+                                       const Tensor& anchors, const Tensor& drafts,
+                                       const Tensor& base_positions, const Tensor& current_extents,
+                                       const Tensor& room, const Tensor& whole_chains,
+                                       SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
+                                       cudaStream_t stream) {
+    constexpr const char* op   = "speculative_prepare_draft_columns";
     const std::int32_t ranks   = choices.ne[0];
     const std::int32_t k       = drafts.ne[0];
     const std::int32_t batch   = drafts.ne[1];
-    const std::int32_t columns = verify_ids.ne[0];
-    if (ranks < 2 || ranks > 16 || k < 1 || k > 15 || batch < 1 || columns <= k || columns > 16) {
-        throw std::invalid_argument("speculative_prepare_side_draft_inputs: choices [2..16,K,B], "
-                                    "drafts [K,B], K 1..15 and K+1..16 columns expected");
+    const std::int32_t columns = out.verify_ids.ne[0];
+    if (ranks < 2 || ranks > 16 || k < 1 || k > 15 || batch < 1 || columns < 2 || columns > 16) {
+        throw std::invalid_argument("speculative_prepare_draft_columns: choices [2..16,K,B], "
+                                    "drafts [K,B], K 1..15 and 2..16 columns expected");
+    }
+    if (!(law.sharpness > 0.0F && law.sharpness <= 4.0F && law.cover > 0.0F && law.cover <= 1.0F)) {
+        throw std::invalid_argument(
+            "speculative_prepare_draft_columns: sharpness in (0, 4] and cover in (0, 1] expected");
     }
     require_tensor3(choices, DType::I32, ranks, k, batch, op, "choices");
     require_tensor3(probabilities, DType::FP32, ranks, k, batch, op, "probabilities");
@@ -280,15 +285,18 @@ void speculative_prepare_side_draft_inputs(
     require_vector(base_positions, DType::I32, batch, op, "base_positions");
     require_vector(current_extents, DType::I32, batch, op, "current_extents");
     require_vector(room, DType::I32, batch, op, "room");
-    require_matrix(verify_ids, DType::I32, columns, batch, op, "verify_ids");
-    require_matrix(verify_drafts, DType::I32, columns - 1, batch, op, "verify_drafts");
-    require_matrix(positions, DType::I32, columns, batch, op, "positions");
-    require_matrix(places, DType::I32, columns, batch, op, "places");
-    require_matrix(rope_positions, DType::I32, columns, batch, op, "rope_positions");
-    require_vector(valid_columns, DType::I32, batch, op, "valid_columns");
-    detail::speculative_side_draft_inputs_launch(
-        choices, probabilities, anchors, drafts, base_positions, current_extents, room, verify_ids,
-        verify_drafts, positions, places, rope_positions, valid_columns, stream);
+    require_vector(whole_chains, DType::I32, batch, op, "whole_chains");
+    require_matrix(out.verify_ids, DType::I32, columns, batch, op, "verify_ids");
+    require_matrix(out.verify_drafts, DType::I32, columns - 1, batch, op, "verify_drafts");
+    require_matrix(out.positions, DType::I32, columns, batch, op, "positions");
+    require_matrix(out.places, DType::I32, columns, batch, op, "places");
+    require_matrix(out.rope_positions, DType::I32, columns, batch, op, "rope_positions");
+    require_vector(out.valid_columns, DType::I32, batch, op, "valid_columns");
+    require_vector(out.chain_extents, DType::I32, batch, op, "chain_extents");
+    require_vector(out.chain_columns, DType::I32, batch, op, "chain_columns");
+    detail::speculative_draft_columns_launch(choices, probabilities, anchors, drafts,
+                                             base_positions, current_extents, room, whole_chains,
+                                             law, out, stream);
 }
 
 void speculative_select_accepted_hidden(const Tensor& hidden, const Tensor& selectors, Tensor& out,
