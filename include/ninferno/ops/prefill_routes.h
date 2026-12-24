@@ -23,10 +23,12 @@ namespace ninferno::ops {
  *   - The formats the wide tile does not read, and all of them on RTX 20, run ggml's int8 matrix
  *     kernel (Family::GgmlMmq) in slices of kMmqPrefillSlice tokens. When a slice's tiles leave
  *     the last wave under 90 % full it splits K across SMs by the slice's tile count (stream-k).
- * What quantizes no activation keeps the kernels of the call's own width, the faster ones, and
- * there a token's last bits follow the width: up to 16 tokens Qwen's attention, the Gated
- * DeltaNet's control (segmented_projection.h) and the router of the fused NVFP4 MoE, and at any
- * width the registered BF16 shapes and the row-scaled FP8 ones without FP8 tensor cores.
+ * A few keep the kernels of the call's own width, the faster ones, and there a token's last bits
+ * follow the width: Qwen's attention where prefill_attention_ignores_width below is false; up to 16
+ * tokens Gemma 4's attention over FP8 rows from sm_89 on (its kernel for more goes through all keys
+ * in one block a row), the Gated DeltaNet's control (segmented_projection.h) and the router of the
+ * fused NVFP4 MoE; and those 16-bit kernels of registered shapes that choose their split of K by
+ * the width.
  * So a prefill resumed at another point of a prompt can give a token other bytes (#492). Byte
  * invariance at any cut is what the exact profile gives.
  * Outside it (decode, speculative verify, drafters, other models) they keep their speed-tuned
