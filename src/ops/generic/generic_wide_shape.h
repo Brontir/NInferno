@@ -47,6 +47,7 @@ enum class WideOrder : std::uint8_t {
     Nibbles,  // block 2c, its values j and 16 + j together, then block 2c + 1
     Straight, // blocks 2c and 2c + 1, as their values follow one another
 };
+inline constexpr int kWideOrders = 5;
 
 // The first of the four values lane column c multiplies at step 0 .. 15 of a superblock.
 [[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_value(WideOrder order, int c, int step) noexcept {
@@ -63,23 +64,22 @@ enum class WideOrder : std::uint8_t {
     return 64 * c + 32 * (run >> 1) + 16 * second + 8 * (run & 1) + 4 * odd;
 }
 
-// Every value once.
-[[nodiscard]] constexpr bool wide_order_is_whole(WideOrder order) noexcept {
-    bool taken[kWideStageK] = {};
-    for (int c = 0; c < 4; ++c) {
-        for (int step = 0; step < 16; ++step) {
-            for (int i = 0; i < 4; ++i) taken[wide_value(order, c, step) + i] = true;
+// Every order has every value once.
+static_assert([] {
+    for (int order = 0; order < kWideOrders; ++order) {
+        bool taken[kWideStageK] = {};
+        for (int c = 0; c < 4; ++c) {
+            for (int step = 0; step < 16; ++step) {
+                const int first = wide_value(static_cast<WideOrder>(order), c, step);
+                for (int i = 0; i < 4; ++i) taken[first + i] = true;
+            }
+        }
+        for (const bool t : taken) {
+            if (!t) return false;
         }
     }
-    for (const bool t : taken) {
-        if (!t) return false;
-    }
     return true;
-}
-
-static_assert(wide_order_is_whole(WideOrder::Halves) && wide_order_is_whole(WideOrder::Quarters) &&
-              wide_order_is_whole(WideOrder::Eighths) && wide_order_is_whole(WideOrder::Nibbles) &&
-              wide_order_is_whole(WideOrder::Straight));
+}());
 
 // The parts of K. An output adds the products of a part to an FP16, sixteen a time, and then the
 // parts, and of both sums the longer makes most of its error: 16 superblocks (K 4096) or fewer are a
@@ -107,6 +107,7 @@ struct WideGrid {
     int own         = 0; // the parts of any other unit that the CTA that stores it sums itself; 0:
                          // no CTA of the tile stores it, wide_collect_kernel does
     int helpers     = 0; // the CTAs that share the rest
+    bool ahead      = false; // wide_asks_ahead, of the launch
 
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int units() const noexcept { return row_units * column_units; }
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int shared() const noexcept { return units() - whole; }
@@ -148,6 +149,17 @@ struct WideGrid {
         return unit % column_units * columns;
     }
 };
+
+// Whether a CTA asks the L2 for the next superblock of its weights while it multiplies one: where the
+// DRAM takes longer to bring a superblock to every SM than the products take, so that both run side by
+// side. So it is on RTX 40 (3.0 to 4.6 bytes a clock an SM): 32 tokens by 3840x15360 of Q4_K take 77 us
+// for 108 on an RTX 4070 Ti SUPER, 93 for 142 on a 4070 Ti and 158 for 227 on a 4060 Ti. More units of
+// the same rows find them in the L2 anyway, and a small matrix leaves an SM few superblocks in a row.
+// An RTX 5090 gains nothing below K 21504, and the 3 MiB L2 of an RTX 3060 has dropped the superblock
+// before its turn (13 % slower), so their trees leave it out (generic_wide.cuh).
+[[nodiscard]] constexpr bool wide_asks_ahead(const WideGrid& g, int sms) noexcept {
+    return g.column_units <= 2 && g.row_units * g.superblocks >= 4 * sms;
+}
 
 // A lane's sums of a part, in chunks of sixteen bytes: an FP16 for each of its rows and tokens, and
 // its rows' units.

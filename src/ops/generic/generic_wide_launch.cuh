@@ -84,7 +84,8 @@ template <class C, bool Gated>
 void launch_pass(const wide::CallArgs<Gated>& a, Epilogue epilogue, WorkspaceArena* workspace,
                  cudaStream_t stream) {
     static_assert(std::size(kWideColumns) == 3);
-    const WideGrid work = wide_launch_grid(a.k, a.rows, epilogue, a.tokens);
+    WideGrid work = wide_launch_grid(a.k, a.rows, epilogue, a.tokens);
+    work.ahead    = wide::kAsksAhead && wide_asks_ahead(work, device_class().sms);
     if (work.columns == kWideColumns[0]) {
         launch_pass<C, kWideColumns[0]>(a, work, workspace, stream);
     } else if (work.columns == kWideColumns[1]) {

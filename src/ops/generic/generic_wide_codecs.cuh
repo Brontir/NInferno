@@ -6,6 +6,7 @@
 // A lane multiplies a quarter of every superblock, sixteen K steps of four values: four runs of
 // four steps. What a codec states:
 //   kOrder         which quarter (WideOrder; the activation lies alike);
+//   kPlanes        a superblock's bytes in the planes of the call's weight;
 //   kTable         bytes of its table in the CTA's shared memory, which tables() fills; none, 0;
 //   Head, head     what a superblock is scaled by, as it lies in the planes of the call's weight;
 //   largest        a bound of the superblock's weights over 64 (kWideWeightBound), one number for
@@ -107,6 +108,10 @@ __device__ __forceinline__ unsigned table_word(unsigned offset) {
     return shared_load<unsigned>(kWideOutputBytes + offset);
 }
 
+struct PlaneBytes {
+    unsigned codes, high, scales;
+};
+
 struct NoTable {
     static constexpr int kTable = 0;
     __device__ __forceinline__ static void tables(int /*thread*/) {}
@@ -119,6 +124,7 @@ struct Q45K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Halves;
     static constexpr unsigned kHigh   = Bits == 5 ? 32 : 0;
     static constexpr unsigned kBytes  = 16 + kHigh + 128;
+    static constexpr PlaneBytes kPlanes{kBytes, 0, 0};
     static constexpr int kMiddle      = Bits == 5 ? 16 : 8;
 
     using Head = uint4;
@@ -196,6 +202,7 @@ struct Q45K : NoTable {
 // an FP16 d (scales).
 struct Q6K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Eighths;
+    static constexpr PlaneBytes kPlanes{192, 16, 2};
 
     struct Head {
         uint2 scale; // the half's eight
@@ -257,6 +264,7 @@ struct Q6K : NoTable {
 // and bit 4h + j of the hmask bytes, and is less 4.
 struct Q3K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Quarters;
+    static constexpr PlaneBytes kPlanes{96, 12, 2};
 
     struct Head {
         unsigned low[2], high, d; // the half's scales: their low four bits, their high two
@@ -315,6 +323,7 @@ struct Q3K : NoTable {
 // and a min (high nibble) a 16 values (high), FP16 d and dmin (scales).
 struct Q2K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Quarters;
+    static constexpr PlaneBytes kPlanes{64, 16, 4};
 
     struct Head {
         uint2 scale;
@@ -388,6 +397,7 @@ struct BlockScales {
 // Q8_0 (q8_g32): 256 int8 codes a superblock (codes), an FP16 d a block (scales).
 struct Q8 : NoTable, BlockScales {
     static constexpr WideOrder kOrder = WideOrder::Straight;
+    static constexpr PlaneBytes kPlanes{256, 0, 16};
 
     using Run = uint4;
 
@@ -419,6 +429,7 @@ struct Q8 : NoTable, BlockScales {
 // high one) and an FP16 d (scales). A value is a nibble less 8.
 struct Q40 : NoTable, BlockScales {
     static constexpr WideOrder kOrder = WideOrder::Nibbles;
+    static constexpr PlaneBytes kPlanes{128, 0, 16};
 
     using Run = uint2;
 
@@ -472,6 +483,7 @@ struct Iq4Nl : Q40 {
 // the scales' two high bits (scales).
 struct Iq4Xs : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Nibbles;
+    static constexpr PlaneBytes kPlanes{128, 4, 4};
 
     struct Head {
         unsigned low, d;
@@ -547,6 +559,8 @@ struct Grid {
 // eight values, the eighth sign makes its minus signs even. A value is d (2 ls + 1) / 4 times its
 // magnitude.
 struct Iq3Xxs : Grid<Iq3Xxs, 256> {
+    static constexpr PlaneBytes kPlanes{64, 32, 2};
+
     struct Head {
         uint2 blocks; // the words of blocks 2c and 2c + 1
         unsigned d;
@@ -604,6 +618,8 @@ struct Iq3Xxs : Grid<Iq3Xxs, 256> {
 // magnitudes are odd, eight bytes of the indices' ninth bits, 32 of signs; a word of eight 4-bit ls
 // (high); an FP16 d (scales). A value is d (2 ls + 1) times its magnitude.
 struct Iq3S : Grid<Iq3S, 512> {
+    static constexpr PlaneBytes kPlanes{104, 4, 2};
+
     struct Head {
         unsigned ls, ninth, d;
     };

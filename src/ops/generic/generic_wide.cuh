@@ -258,6 +258,27 @@ __device__ __forceinline__ void load_part(Sums<Eights>& part, const uint4* from)
     part.unit[1][0] = __uint_as_float(v.z), part.unit[1][1] = __uint_as_float(v.w);
 }
 
+// Whether this tree's kernels ask ahead (WideGrid::ahead).
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
+inline constexpr bool kAsksAhead = true;
+#else
+inline constexpr bool kAsksAhead = false;
+#endif
+
+// The lines of a weight row's superblock, by an instruction that waits for nothing.
+template <class C, class Args>
+__device__ __forceinline__ void prefetch_superblock(const Args& a, unsigned block) {
+    const auto lines = [&](const std::uint8_t* plane, unsigned bytes) {
+#pragma unroll
+        for (unsigned at = 0; at < bytes; at += 128) {
+            asm volatile("prefetch.global.L2 [%0];" : : "l"(plane + (block * bytes + at)));
+        }
+    };
+    lines(a.codes, C::kPlanes.codes);
+    lines(a.high, C::kPlanes.high);
+    lines(a.scales, C::kPlanes.scales);
+}
+
 // The tile, on units of Columns tokens. Args is the call (generic_wide_call.cuh): a.row(r), the
 // weight row behind row r of the grid, and a.store, its outputs.
 template <class C, int Columns, class Args>
@@ -351,6 +372,11 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
             const unsigned ahead = s + 1 < end ? 1U : 0U;
             // Here once, or the compiler does it in every run.
             __syncwarp();
+            if (kAsksAhead && grid.ahead && s + 1 < end) {
+                prefetch_superblock<C>(a, static_cast<unsigned>(a.row(row0 + lane)) *
+                                                  static_cast<unsigned>(grid.superblocks) +
+                                              s + 1);
+            }
 #pragma unroll 1
             for (int u0 = 0; u0 < 4; u0 += 2) {
 #pragma unroll

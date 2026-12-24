@@ -19,7 +19,7 @@ void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const 
                                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(a.tokens);
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
-    static ::ninferno::PerDevice<bool> raised[4];
+    static ::ninferno::PerDevice<bool> raised[kWideOrders];
     ::ninferno::allow_dynamic_smem(raised[static_cast<int>(order)], kernel, wide::kPrepareMost);
     CUDA_CHECK(pdl::launch_dependent(
         {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream},
