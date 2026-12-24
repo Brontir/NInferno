@@ -4,9 +4,10 @@
 //   - every measured prefill point priced with the query against without it. The cards without the
 //     wide tile (DECISIONS 135) have the rows of tests/fixtures/choice/prefill_measured.json: a
 //     point moves only where the selector runs a linear on another kernel than the tile laws
-//     assume, and the moves are the ones listed here (a Q8_0 linear in a K-quant file: the W4A8 int8
-//     tile, not MMQ's tile or the K-quant W4A8 tile at the file's K step). The cards with it have
-//     those of prefill_wide_measured.json, timed with the tile (tools/fits/prefill/measure_rows.py);
+//     assume, and the moves are the ones listed here (a Q8_0 linear in a K-quant file: the W4A8
+//     int8 tile, not MMQ's tile or the K-quant W4A8 tile at the file's K step). The cards with it
+//     have those of prefill_wide_measured.json, timed with the tile
+//     (tools/fits/prefill/measure_rows.py);
 //   - every board of the registry (core/data/gpu_facts.json) at the fixtures' models and
 //     quantizations: every estimate that moves is printed and counted by generation, and none moves
 //     on a board without the tile and a quantization without such a linear.
@@ -131,8 +132,8 @@ bool moved(const Estimate& a, const Estimate& b) {
 
 // The measured points: a point of a card without the wide tile moves only on a quantization with a
 // Q8_0 linear (the W4A8 int8 tile the selector runs it on), Volta never (its CUTLASS route is not
-// asked), and the moves are these (card, model, quantization). A card with the tile is priced by its
-// law, so only the prices are held to its rows.
+// asked), and the moves are these (card, model, quantization). A card with the tile is priced by
+// its law, so only the prices are held to its rows.
 void measured_points(const json& fixture, const json& wide) {
     const std::set<std::tuple<std::string, std::string, std::string>> expected = {
         {"RTX 2080 Ti", "Qwen3.5-9B", "Q6_K"}, {"RTX 2080 Ti", "Qwen3.5-9B", "UD-Q4_K_XL"}};
@@ -141,16 +142,18 @@ void measured_points(const json& fixture, const json& wide) {
     double worst = 0;
     for (const json* rows : {&fixture, &wide}) {
         for (const json& row : rows->at("rows")) {
-            const std::string card_name  = row.at("card").get<std::string>();
-            const std::string model_name = row.at("model").get<std::string>();
-            const std::string q          = row.at("quant").get<std::string>();
-            const auto& board = ninferno::board_registry::row(board_id(card_name));
+            const std::string card_name      = row.at("card").get<std::string>();
+            const std::string model_name     = row.at("model").get<std::string>();
+            const std::string q              = row.at("quant").get<std::string>();
+            const auto& board                = ninferno::board_registry::row(board_id(card_name));
             const rt::PlanDeviceFacts device = device_of(board);
             const bool tile                  = has_wide_tile(device);
-            check(rows == &fixture || tile, "a row of the wide tile on a card without: " + card_name);
+            check(rows == &fixture || tile,
+                  "a row of the wide tile on a card without: " + card_name);
             if (rows == &fixture && tile) { continue; } // timed on the kernels before it
-            const json& m               = fixture.at("models").at(model_name);
-            const ch::CardFacts card    = tile ? card_on(board) : card_of(fixture.at("cards").at(card_name));
+            const json& m = fixture.at("models").at(model_name);
+            const ch::CardFacts card =
+                tile ? card_on(board) : card_of(fixture.at("cards").at(card_name));
             const ch::QuantOption quant = quant_of(q, m.at("quants").at(q));
             const std::uint32_t prompt  = row.at("prompt").get<std::uint32_t>();
             const double measured       = row.at("prefill").get<double>();
@@ -460,9 +463,9 @@ int main() {
         check(!unasked.prefill_routes, "no query registered: the prefill routes are not asked");
     }
     rt::register_plan_prefill_route_query();
-    // The selector's own answers at a 1024-token chunk (the probe of the issue): on the RTX 4090 the
-    // wide tile, and MMQ for a format the tile does not read; on the RTX 2080 Ti Q8_0 on the W4A8
-    // tiles, Q4_K on MMQ. A gated pair is asked as SwiGLU on its half.
+    // The selector's own answers at a 1024-token chunk (the probe of the issue): on the RTX 4090
+    // the wide tile, and MMQ for a format the tile does not read; on the RTX 2080 Ti Q8_0 on the
+    // W4A8 tiles, Q4_K on MMQ. A gated pair is asked as SwiGLU on its half.
     {
         const auto& query                 = rt::plan_prefill_route_query();
         const rt::PlanDeviceFacts rtx4090 = device_of(ninferno::board_registry::row(0x2684));

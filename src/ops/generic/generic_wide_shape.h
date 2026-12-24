@@ -214,8 +214,8 @@ struct WideClocks {
 };
 
 // Fitted to the plans of 330 calls on six boards (tools/fits/wide_tile/fit_plan.py;
-// docs/maintainer/route-rules.md): the one the clocks take is 0.4 % slower than the best on average,
-// 9 % at most.
+// docs/maintainer/route-rules.md): the one the clocks take is 0.4 % slower than the best on
+// average, 9 % at most.
 [[nodiscard]] constexpr WideClocks wide_clocks_of(int columns) noexcept {
     return {columns == 96   ? 13600
             : columns == 64 ? 9680
@@ -235,14 +235,14 @@ inline constexpr int kWideSpillTenths  = 11;
     const WideClocks c      = wide_clocks_of(g.columns);
     const std::int64_t unit = c.start + std::int64_t{g.superblocks} * c.superblock;
     if (g.shared() == 0) return (g.units() + b.sms - 1) / b.sms * unit;
-    const std::int64_t part   = std::int64_t{g.part} * c.superblock;
-    const std::int64_t helper = (g.handed() + g.helpers - 1) / g.helpers * (part + c.handed);
-    std::int64_t clocks       = g.whole / b.sms * unit + c.start;
+    const std::int64_t part    = std::int64_t{g.part} * c.superblock;
+    const std::int64_t helper  = (g.handed() + g.helpers - 1) / g.helpers * (part + c.handed);
+    std::int64_t clocks        = g.whole / b.sms * unit + c.start;
     const std::int64_t spilled = g.handed() * wide_part_bytes(g.columns) - b.l2 / kWideSumsOfL2;
     if (b.dram > 0 && spilled > 0) clocks += spilled * kWideSpillTenths / (10 * b.dram);
     if (g.own == 0) {
-        const std::int64_t of_sm = g.parts * wide_part_bytes(g.columns) / kWideWarps *
-                                   wide_collect_warps(g, b.sms);
+        const std::int64_t of_sm =
+            g.parts * wide_part_bytes(g.columns) / kWideWarps * wide_collect_warps(g, b.sms);
         return clocks + helper + of_sm / kWideCollectBytes;
     }
     const std::int64_t own = g.own * part;
@@ -315,7 +315,7 @@ struct WidePlanes {
     return {.values = (units * static_cast<std::size_t>(g.superblocks) * 16 + 4) * step,
             .scales = units * static_cast<std::size_t>(g.columns) * 4,
             .sums   = handed * static_cast<std::size_t>(wide_part_bytes(g.columns)),
-            .flags = g.own > 0 ? handed * kWideWarps * 4 : 0};
+            .flags  = g.own > 0 ? handed * kWideWarps * 4 : 0};
 }
 
 // A part's sums of a row are in a power of two that keeps a weight below 64, and below 4 times that

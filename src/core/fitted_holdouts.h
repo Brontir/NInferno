@@ -1055,8 +1055,9 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::checked(
          "every plan of 385 prefill calls on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, "
          "4090 and 5070 Ti (tools/fits/data/wide_tile/plans.csv)",
-         "the RTX 5090, 55 calls", "how much slower the plan the law takes is than the call's best "
-                                   "one, the mean of the calls",
+         "the RTX 5090, 55 calls",
+         "how much slower the plan the law takes is than the call's best "
+         "one, the mean of the calls",
          "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
          "each of the eight boards in turn left out of the fit: 0.5 %")},
     {kWideShape, "kWideCollectBytes",
@@ -1066,13 +1067,14 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                       "mean of the calls",
                       "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
     {kWideShape, "kWideSpillTenths",
-     Holdout::checked("the same plans: those whose parts take more than a quarter of the L2",
-                      "the RTX 5090, 55 calls",
-                      "how much slower the plan the law takes is than the call's best one, the "
-                      "mean of the calls",
-                      "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
-                      "the share itself (kWideSumsOfL2) was tried at an eighth, a quarter and a half: "
-                      "0.56, 0.41 and 0.40 %")},
+     Holdout::checked(
+         "the same plans: those whose parts take more than a quarter of the L2",
+         "the RTX 5090, 55 calls",
+         "how much slower the plan the law takes is than the call's best one, the "
+         "mean of the calls",
+         "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "the share itself (kWideSumsOfL2) was tried at an eighth, a quarter and a half: "
+         "0.56, 0.41 and 0.40 %")},
     {kWideShape, "kWideSumsOfL2",
      Holdout::none("the same plans, an eighth, a quarter and a half of the L2 tried",
                    "three values tried on all boards, none left out: a quarter and a half lose the "
