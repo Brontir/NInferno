@@ -1516,16 +1516,16 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // Programmatic dependent launches (decode chain): each kernel below waits for the previous one
     // before its first load; a copy or a quantizer between two stages keeps the plain launch.
     const bool pdl = device_class().features.pdl && c.pdl;
-    // The SIMT router's last CTA selects and plans (one launch fewer) when the warp plan covers
-    // the call (at most 32 assignments, on the device) and its warps' selection does (at most 256
-    // experts, top-k 8: moe_route.cuh select_warps). Without PDL each launch is a gap (RTX
+    // The SIMT router's last CTA selects and plans (one launch fewer) while its four warps take a
+    // token each, a layer of at most 256 experts and top-k 8 (moe_route_short.cuh); past them the
+    // same work has a launch of its own, a warp a token. Without PDL each launch is a gap (RTX
     // 3090: Gemma 4 26B C=1 +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX
     // 4090 +2.0 %, GV100 +3.0 %). Under PDL it wins too now that the routing router triggers no
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
     // through the router and the shared expert's branch stream waited behind them (RTX 5090,
     // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
-    const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32 &&
-                                 g.experts <= kRouterRouteExperts && c.top_k <= kRouterRouteTopK;
+    const bool route_in_router =
+        router_simt && t <= kRouterSimtWarps && short_route(g.experts, c.top_k);
     // 1. Router logits.
     {
         GemmArgs args;
@@ -1574,7 +1574,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     if (route_in_router) {
         // Done by the router's last CTA.
     } else if (t <= kPlanWarps) {
-        launch_select_plan(select, plan, stream);
+        launch_select_plan(select, plan, stream, pdl && router_simt);
     } else {
         launch_select(select, stream);
         launch_plan(plan, stream);
