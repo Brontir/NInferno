@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/contract/resources.h"
+#include "runtime/engine/context_cache/conversation_pace.h"
 
 #include <algorithm>
 #include <array>
@@ -14,8 +15,8 @@ namespace ninferno::runtime {
 
 struct ContextPortfolioOwnerPolicy {
     PlanningOwnerId owner;
-    std::uint32_t private_retention_weight = 0;
-    bool explicit_shared_credit            = false;
+    std::uint32_t expected_uses = 0; // of a private owner (conversation_pace.h)
+    bool explicit_shared_credit = false;
 };
 
 struct ContextPortfolioCheckpointValue {
@@ -38,9 +39,10 @@ struct ContextPortfolioValueResult {
 // form public portfolio values. A private owner contributes the largest loss of one concrete
 // checkpoint capability, so a surviving later checkpoint cannot mask damage to an earlier one.
 // The same rule read in the other direction is the private gain: an owner whose checkpoint saves
-// more in the target than in the baseline (a checkpoint being published) contributes its weighted
-// largest gain. Pressure only ever lowers an existing owner's saving, so gains come from new
-// publications and losses from their victims, priced by one retention weight.
+// more in the target than in the baseline (a checkpoint being published) contributes its largest
+// gain. Pressure only ever lowers an existing owner's saving, so gains come from new publications
+// and losses from their victims. Both count once for every use expected of the owner, as a public
+// value counts once for every request that asked for it.
 class ContextPortfolioValue {
 public:
     ContextPortfolioValue() { owner_scratch_.reserve(32U); }
@@ -58,9 +60,9 @@ public:
                 throw std::logic_error("portfolio owner policy ID is duplicated");
             }
             owner_scratch_.push_back(
-                OwnerValue{.owner                    = policy.owner,
-                           .private_retention_weight = policy.private_retention_weight,
-                           .explicit_shared_credit   = policy.explicit_shared_credit});
+                OwnerValue{.owner                  = policy.owner,
+                           .expected_uses          = policy.expected_uses,
+                           .explicit_shared_credit = policy.explicit_shared_credit});
         }
 
         for (const ContextPortfolioCheckpointValue& checkpoint : checkpoints) {
@@ -99,11 +101,11 @@ public:
             add(result.target_public_value, target_demand[bit], result.saturated);
         }
         for (const OwnerValue& owner : owner_scratch_) {
-            if (owner.private_retention_weight != 0) {
-                add_weighted(result.private_transition_loss, owner.private_transition_loss,
-                             owner.private_retention_weight, result.saturated);
-                add_weighted(result.private_transition_gain, owner.private_transition_gain,
-                             owner.private_retention_weight, result.saturated);
+            if (owner.expected_uses != 0) {
+                add_uses(result.private_transition_loss, owner.private_transition_loss,
+                         owner.expected_uses, result.saturated);
+                add_uses(result.private_transition_gain, owner.private_transition_gain,
+                         owner.expected_uses, result.saturated);
             }
             if (owner.explicit_shared_credit) {
                 add(result.baseline_public_value, owner.baseline_best, result.saturated);
@@ -116,12 +118,12 @@ public:
 private:
     struct OwnerValue {
         PlanningOwnerId owner;
-        std::uint32_t private_retention_weight = 0;
-        bool explicit_shared_credit            = false;
-        std::uint64_t baseline_best            = 0;
-        std::uint64_t target_best              = 0;
-        std::uint64_t private_transition_loss  = 0;
-        std::uint64_t private_transition_gain  = 0;
+        std::uint32_t expected_uses           = 0;
+        bool explicit_shared_credit           = false;
+        std::uint64_t baseline_best           = 0;
+        std::uint64_t target_best             = 0;
+        std::uint64_t private_transition_loss = 0;
+        std::uint64_t private_transition_gain = 0;
     };
 
     static void add(std::uint64_t& value, std::uint64_t increment, bool& saturated) noexcept {
@@ -133,14 +135,17 @@ private:
         }
     }
 
-    static void add_weighted(std::uint64_t& value, std::uint64_t increment, std::uint32_t weight,
-                             bool& saturated) noexcept {
-        if (weight != 0 && increment > std::numeric_limits<std::uint64_t>::max() / weight) {
+    // `uses` in 1/kPaceUnit, the product rounded down.
+    static void add_uses(std::uint64_t& value, std::uint64_t increment, std::uint32_t uses,
+                         bool& saturated) noexcept {
+        const std::uint64_t whole = increment / kPaceUnit, part = increment % kPaceUnit;
+        if (uses != 0 && whole > std::numeric_limits<std::uint64_t>::max() / uses) {
             add(value, std::numeric_limits<std::uint64_t>::max(), saturated);
             saturated = true;
             return;
         }
-        add(value, increment * weight, saturated);
+        add(value, whole * uses, saturated);
+        add(value, part * uses / kPaceUnit, saturated);
     }
 
     std::vector<OwnerValue> owner_scratch_;

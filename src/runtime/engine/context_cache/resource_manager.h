@@ -4,6 +4,7 @@
 #include "runtime/contract/execution.h"
 #include "runtime/contract/resources.h"
 #include "runtime/engine/context_cache/context_cost.h"
+#include "runtime/engine/context_cache/conversation_pace.h"
 #include "runtime/engine/context_cache/materialization_planner.h"
 #include "runtime/engine/context_cache/capture_planner.h"
 #include "runtime/engine/context_cache/planning_stopwatch.h"
@@ -752,8 +753,8 @@ public:
                         },
                 });
                 owner_policies.push_back(typename CapturePlanner::OwnerPolicy{
-                    .owner                    = owner,
-                    .private_retention_weight = private_retention_weight(entry.retention),
+                    .owner         = owner,
+                    .expected_uses = expected_uses_of(entry),
                 });
                 if (entry.summary.endpoint) {
                     append_private_checkpoint(owner, slot, *entry.summary.endpoint);
@@ -784,9 +785,8 @@ public:
                         },
                 });
                 owner_policies.push_back(typename CapturePlanner::OwnerPolicy{
-                    .owner                    = owner,
-                    .private_retention_weight = 0,
-                    .explicit_shared_credit   = entry.explicit_credit,
+                    .owner                  = owner,
+                    .explicit_shared_credit = entry.explicit_credit,
                 });
                 checkpoint_policies.push_back(typename CapturePlanner::CheckpointPolicy{
                     .owner      = owner,
@@ -815,11 +815,10 @@ public:
         // One capture scenario through the planner. Without pressure evidence the scenario may
         // only use spare capacity (no victims); with it every eligible inactive owner may be
         // demoted or evicted when the complete post-state has strictly positive net value.
-        const auto plan_scenario = [&](const CaptureScenario& scenario, bool consider_victims,
-                                       std::uint32_t candidate_weight,
-                                       std::uint64_t baseline_immediate_ns,
-                                       std::uint32_t budget)
-            -> std::optional<typename CapturePlanner::Result> {
+        const auto plan_scenario =
+            [&](const CaptureScenario& scenario, bool consider_victims,
+                std::uint32_t candidate_uses, std::uint64_t baseline_immediate_ns,
+                std::uint32_t budget) -> std::optional<typename CapturePlanner::Result> {
             std::vector<const ContinuationHandle*> private_owners;
             std::vector<PlanningOwnerId> private_owner_ids;
             std::vector<const SharedPrefixHandle*> shared_owners;
@@ -867,12 +866,12 @@ public:
                               LogicalOwnerKind::SharedPrefix, scenario.publication_slot)),
                 .candidate_demand_mask =
                     committed_demand_mask_for(scenario.assessment.shortlist_key),
-                .candidate_rebuild_ns               = rebuild_ns,
-                .candidate_private_retention_weight = candidate_weight,
-                .private_baseline_immediate_ns      = baseline_immediate_ns,
-                .blocked_runnable_requests          = blocked_runnable_requests,
-                .stable_scenario_ordinal            = scenario.stable_ordinal,
-                .target_budget                      = budget,
+                .candidate_rebuild_ns          = rebuild_ns,
+                .candidate_expected_uses       = candidate_uses,
+                .private_baseline_immediate_ns = baseline_immediate_ns,
+                .blocked_runnable_requests     = blocked_runnable_requests,
+                .stable_scenario_ordinal       = scenario.stable_ordinal,
+                .target_budget                 = budget,
                 .search_grant_targets =
                     CapturePlanner::economic_grant_targets(rebuild_ns, blocked_runnable_requests),
             };
@@ -884,13 +883,13 @@ public:
         // The private part of a capture is the baseline every scenario is compared with: when it
         // fits as it is, a shared scenario is valued on top of it (its immediate cost is the
         // baseline's and the private checkpoint is no gain); when it does not fit, the baseline is
-        // Skip and the private checkpoint is a gain priced by the retention weight of the active
+        // Skip and the private checkpoint is a gain, counted by the uses expected of the active
         // continuation it joins.
         const bool private_baseline_fits =
             private_baseline.publishes_private && private_baseline.physically_feasible;
-        const std::uint32_t private_candidate_weight =
+        const std::uint32_t private_candidate_uses =
             private_baseline.publishes_private && !private_baseline.physically_feasible
-                ? private_retention_weight(active_[lane.value].retention)
+                ? expected_uses_of(catalog_[active_[lane.value].publication_slot])
                 : 0U;
         const std::uint64_t private_baseline_immediate_ns =
             private_baseline_fits
@@ -971,7 +970,7 @@ public:
                 if (shared_left == 0) { break; }
                 std::optional<typename CapturePlanner::Result> planned = plan_scenario(
                     scenario, pressure_evidence,
-                    scenario.assessment.publishes_private ? private_candidate_weight : 0U,
+                    scenario.assessment.publishes_private ? private_candidate_uses : 0U,
                     private_baseline_immediate_ns, std::min(scenario_budget, shared_left));
                 const std::uint32_t used =
                     std::min(shared_left, capture_planner_.last_targets_evaluated());
@@ -994,7 +993,7 @@ public:
         }
 
         // A private checkpoint that does not fit is priced by the same planner: its own saving,
-        // weighted by the continuation's retention, against what its pressure takes from the
+        // for the uses expected of the continuation, against what its pressure takes from the
         // inactive owners. The request's own lineage is the evidence a private checkpoint needs,
         // so every eligible owner may be a victim.
         if (!selected && private_fallback && decision_targets_left != 0) {
@@ -1004,7 +1003,7 @@ public:
                 .stable_ordinal = 0,
             };
             std::optional<typename CapturePlanner::Result> planned =
-                plan_scenario(scenario, true, private_candidate_weight, 0U, decision_targets_left);
+                plan_scenario(scenario, true, private_candidate_uses, 0U, decision_targets_left);
             if (planned) {
                 selected.emplace(SelectedCapture{
                     .scenario = std::move(scenario),
@@ -1146,8 +1145,8 @@ public:
     // Device KV for an active sequence whose lease (EngineOptions::kv_lease_window) ran out of pool
     // space, so a live answer is not cut short while cached context holds the pool (#495).
     // `full` is the pages the whole lease window wants, `minimum` what resuming it needs at least.
-    // Idle private continuations (catalogued, no active edge) go first, against `full`: the lowest
-    // retention class first and the longest unused within it. Idle shared prefixes (catalogued, no
+    // Idle private continuations (catalogued, no active edge) go first, against `full`: the one of
+    // the fewest expected uses first. Idle shared prefixes (catalogued, no
     // active edge, no transaction pin: admission's eligibility) go only for `minimum`, so a
     // credited system prompt is never destroyed to widen an optional window; their order is
     // shared_eviction_key. Owners that hold none of the short pool's pages are skipped, and a
@@ -1172,7 +1171,7 @@ public:
                 return (need_main && pages.main != 0) || (need_backend && pages.backend != 0);
             };
             std::optional<std::uint32_t> victim;
-            std::tuple<std::uint32_t, std::uint64_t, std::uint64_t> best{};
+            std::pair<std::uint32_t, std::uint64_t> best{};
             std::uint64_t victim_main = 0, victim_backend = 0;
             for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
                 const CatalogEntry& entry = catalog_[slot];
@@ -1182,12 +1181,8 @@ public:
                 }
                 const auto pages = program.retained_device_kv_pages(*entry.handle);
                 if (!helps(pages)) { continue; }
-                std::uint64_t last_hit = 0;
-                for (const CheckpointObservation& seen : entry.observations) {
-                    last_hit = std::max(last_hit, seen.observation.last_hit_epoch);
-                }
-                const std::tuple<std::uint32_t, std::uint64_t, std::uint64_t> key{
-                    private_retention_weight(entry.retention), last_hit, entry.id};
+                const std::pair<std::uint32_t, std::uint64_t> key{expected_uses_of(entry),
+                                                                  entry.id};
                 if (!victim || key < best) {
                     victim         = slot;
                     best           = key;
@@ -1473,6 +1468,10 @@ public:
         return slot < catalog_count_ ? catalog_[slot].retention : RetentionClass::RecentPrivate;
     }
 
+    [[nodiscard]] std::uint32_t catalog_expected_uses(std::uint32_t slot) const noexcept {
+        return slot < catalog_count_ ? expected_uses_of(catalog_[slot]) : 0U;
+    }
+
     [[nodiscard]] bool catalog_kept(std::uint32_t slot) const noexcept {
         return slot < catalog_count_ && catalog_[slot].kept;
     }
@@ -1520,6 +1519,7 @@ private:
         std::vector<CheckpointObservation> observations;
         RetentionClass retention = RetentionClass::RecentPrivate;
         bool kept                = false; // a router's keep, within kept_tokens_ (#338)
+        ConversationPace pace;            // in continuation ids
     };
 
     struct SharedCatalogEntry {
@@ -1728,8 +1728,6 @@ private:
         if (value != std::numeric_limits<std::uint64_t>::max()) { ++value; }
     }
 
-    static constexpr std::size_t kDemandWindowCapacity = 32U;
-
     static void append_unique(std::vector<PrefixShortlistKey>& destination,
                               const PrefixShortlistKey& key) {
         if (std::find(destination.begin(), destination.end(), key) == destination.end()) {
@@ -1822,18 +1820,11 @@ private:
         return count;
     }
 
-    [[nodiscard]] static std::uint32_t private_retention_weight(RetentionClass retention) noexcept {
-        switch (retention) {
-        case RetentionClass::Disposable:
-            return 1;
-        case RetentionClass::RecentPrivate:
-            return 4;
-        case RetentionClass::LiveSession:
-            return 16;
-        case RetentionClass::SharedStable:
-            return 0;
-        }
-        return 0;
+    // At the next admission. A session a router keeps is not late, however long it is silent: the
+    // router's clock says when it is (release_kept_session).
+    [[nodiscard]] std::uint32_t expected_uses_of(const CatalogEntry& entry) const noexcept {
+        const std::uint64_t next = entry.kept ? entry.pace.latest + 1U : next_continuation_id_;
+        return expected_uses(entry.retention, entry.pace, next, usual_pause_);
     }
 
     void require_lane(LaneId lane, LogicalLaneState expected) const {
@@ -1969,6 +1960,7 @@ private:
         entry.observations.clear();
         entry.retention = RetentionClass::RecentPrivate;
         entry.kept      = false;
+        entry.pace      = {};
         advance_revision(entry.revision);
     }
 
@@ -2149,8 +2141,8 @@ private:
             }
             const PlanningOwnerId owner{.value = next_projected_owner++};
             projected_owners.push_back(ContextPortfolioOwnerPolicy{
-                .owner                    = owner,
-                .private_retention_weight = private_retention_weight(entry.retention),
+                .owner         = owner,
+                .expected_uses = expected_uses_of(entry),
             });
             if (entry.summary.endpoint) {
                 append_existing(owner, *entry.handle, *entry.summary.endpoint);
@@ -2395,11 +2387,11 @@ private:
                     append_checkpoint(checkpoint);
                 }
                 owner_policies.push_back(MaterializationOwnerPolicy{
-                    .owner                    = owner,
-                    .retention_class          = entry.retention,
-                    .selected_hit_count       = selected_hits,
-                    .last_hit_epoch           = newest_hit_epoch(entry),
-                    .private_retention_weight = private_retention_weight(entry.retention),
+                    .owner              = owner,
+                    .retention_class    = entry.retention,
+                    .selected_hit_count = selected_hits,
+                    .last_hit_epoch     = newest_hit_epoch(entry),
+                    .expected_uses      = expected_uses_of(entry),
                 });
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
@@ -2426,12 +2418,11 @@ private:
                         },
                 });
                 owner_policies.push_back(MaterializationOwnerPolicy{
-                    .owner                    = owner,
-                    .retention_class          = RetentionClass::SharedStable,
-                    .selected_hit_count       = entry.observation.selected_hit_count,
-                    .last_hit_epoch           = entry.observation.last_hit_epoch,
-                    .private_retention_weight = 0,
-                    .explicit_shared_credit   = entry.explicit_credit,
+                    .owner                  = owner,
+                    .retention_class        = RetentionClass::SharedStable,
+                    .selected_hit_count     = entry.observation.selected_hit_count,
+                    .last_hit_epoch         = entry.observation.last_hit_epoch,
+                    .explicit_shared_credit = entry.explicit_credit,
                 });
                 checkpoint_policies.push_back(MaterializationCheckpointPolicy{
                     .owner              = owner,
@@ -3323,6 +3314,11 @@ private:
                 inherited.last_hit_epoch     = selected->last_hit_epoch;
             }
         }
+        // The conversation it is the next turn of: not one it only shares a prefix with.
+        std::optional<ConversationPace> earlier;
+        if (published && record->private_source && !record->truncated_reuse) {
+            earlier = catalog_[record->private_source->slot].pace;
+        }
         for (const OwnerClaim& claim : record->private_claims) {
             apply_private_action(claim, private_result_for(claim));
         }
@@ -3397,6 +3393,12 @@ private:
         publication.retention     = record->retention;
         advance_revision(publication.revision);
         if (publication.id == 0) { publication.id = next_continuation_id_++; }
+        publication.pace = {.first = publication.id, .latest = publication.id};
+        if (earlier) {
+            usual_pause_.observe(publication.id - earlier->latest);
+            publication.pace.first   = earlier->first;
+            publication.pace.returns = earlier->returns + 1U;
+        }
 
         ActiveEntry& active         = active_[record->destination.value];
         active.occupied             = true;
@@ -3769,6 +3771,8 @@ private:
         }
         prior.session.reset();
         demote_to_private(prior);
+        // The turns to come are the replacement's: a return to this branch would be its first.
+        prior.pace = {.first = prior.pace.latest, .latest = prior.pace.latest};
     }
 
     // A private entry's retention falls to RecentPrivate (a replaced session, a released or
@@ -3923,7 +3927,8 @@ private:
     // Targets the last reserve_active_capture() assessed over all its scenarios (telemetry).
     std::uint32_t last_capture_targets_ = 0;
     RuntimeStats context_stats_;
-    std::uint64_t next_continuation_id_  = 1;
+    std::uint64_t next_continuation_id_ = 1; // counts the requests admitted
+    UsualPause usual_pause_;
     std::uint64_t next_shared_prefix_id_ = 1;
     std::uint64_t retention_epoch_       = 0;
     std::uint64_t demand_epoch_          = 0;

@@ -573,8 +573,8 @@ target with strictly positive gain exists, the private baseline or Skip is execu
 
 Private checkpoints (TurnClosure, ResponseReplay, long anchor) use the same planner and the same rule:
 if private-only capture is feasible in spare capacity it is published directly; if not feasible (the Device/Host State slots are full of inactive owners),
-it enters the planner as a scenario, where the candidate is the new checkpoint of the active continuation it joins, the weight is that
-continuation's retention weight, and the victims are all legal inactive owners (the request's own lineage is the evidence for a private
+it enters the planner as a scenario, where the candidate is the new checkpoint of the active continuation it joins, counted by the uses
+expected of that continuation, and the victims are all legal inactive owners (the request's own lineage is the evidence for a private
 checkpoint and does not need the pressure evidence that shared requires). Only with a strictly positive gain does it evict/demote; otherwise Skip.
 Without this path, once the catalog fills all State slots, every new request would skip its own checkpoint, while its endpoint would still evict an old owner
 at finish: the old owner would stay forever and the new checkpoint would never be saved (repeated requests and the next conversation turn
@@ -701,24 +701,54 @@ explicit shared credit gives the public value:
 PublicValue(S)=EmpiricalValue(S)+SharedCredit(S)
 \]
 
-Private retention means each owner has one more unobserved future reuse. When comparing the baseline \(S_b\) with the target \(S_t\),
-keeping checkpoint identity unchanged, first compute each checkpoint's saving loss, then take the maximum within the owner:
+A private owner is expected to be used again by the next turn of its conversation, which nobody has asked for yet. When comparing the
+baseline \(S_b\) with the target \(S_t\), keeping checkpoint identity unchanged, first compute each checkpoint's saving loss, then take the maximum
+within the owner:
 
 \[
-PrivateLoss_o(S_b,S_t)=w_o\max_{p\in o}
+PrivateLoss_o(S_b,S_t)=u_o\max_{p\in o}
 \max(0,Saving(p,S_b)-Saving(p,S_t))
 \]
 
 `PrivateLoss` of different owners is summed. This way, nested checkpoints of the same continuation are not all treated as future requests,
-nor does a still-usable end checkpoint mask the loss of an earlier TurnClosure or long anchor. The weights are:
+nor does a still-usable end checkpoint mask the loss of an earlier TurnClosure or long anchor.
 
-| Private retention | prior weight |
-|---|---:|
-| Disposable | 1 |
-| RecentPrivate | 4 |
-| LiveSession | 16 |
+\(u_o\) is the number of uses expected of the conversation among the next 32 requests, as the public value counts the uses of a prefix among the last
+32 (`conversation_pace.h`):
 
-A shared owner has no fixed retention multiplier. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
+\[
+u_o=\frac{32}{\max(g_o,\ n_o)}
+\]
+
+- \(n_o\) is its silence: the requests admitted since its last turn.
+- \(g_o\) is its usual pause, in requests as well: the mean of its own pauses and of one to begin with. That one is what the server is used
+  to, measured on the conversations that come back (a running mean, a sixteenth of the way to each pause); four times that for an owner
+  without a session key (RecentPrivate). The mean starts at 8, which is soon forgotten: started at 2 or at 32, the streams below change by
+  2 % at most.
+
+A conversation that comes back every other request counts 16 times, one that has been silent for 64 requests half a time. Until it is late
+it counts in full, however long its pauses are. Three owners do not follow their own pace:
+
+- a Disposable one is not expected back, whatever it did before: \(g_o\) is sixteen times what the server is used to;
+- a session a router keeps (`CacheRetentionHint::Kept`) is never late: until it is released, \(n_o\) does not count;
+- the branch a session has left begins again, as a RecentPrivate owner that never came back.
+
+The numbers 16, 4 and 1 of the three classes were the whole weight before. A conversation then kept its price long after it was over: the
+long ones, the dearest to rebuild, stayed, and one that had spoken a moment ago went, so that a better search computed more in a steady mix
+of sessions, not less. A value that falls from the first request of silence on, as \(1/(1+n/n_0)\), is no way out either: where
+conversations take turns and all but one fit, the one silent for longest is the next to speak.
+
+`ninferno_qwen3_5_pressure_plan_test` serves streams of requests with the planner and counts the prompt tokens that have to be computed. For
+16 streams of 300 requests each: with the search and the weights of before, with the search of 8.7 and those weights, and now:
+
+| | before | the search alone | now |
+|---|---:|---:|---:|
+| a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −15.5 % |
+| six conversations in strict turn where five fit | 4,557,123 | −0.5 % | −0.5 % |
+| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −21.5 % |
+| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.6 % |
+
+Of a shared owner no uses are expected beyond those counted. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
 it is consumed on the first later exact match, or expires after 32 successful materializations.
 Multiple pieces of evidence at the same frontier do not stack credits.
 
@@ -739,9 +769,9 @@ NetGain=PublicValue(S_t)-PublicValue(S_b)
 \]
 
 \(PrivateGain_o\) is the same expression in the opposite direction:
-\(w_o\max_{p\in o}\max(0,Saving(p,S_t)-Saving(p,S_b))\). Pressure can only lower the saving of existing owners,
-so the gain comes only from the published candidate checkpoint: its owner weight is the retention weight of the continuation it joins;
-when the baseline has already published that private checkpoint, the weight is 0 (not counted twice).
+\(u_o\max_{p\in o}\max(0,Saving(p,S_t)-Saving(p,S_b))\). Pressure can only lower the saving of existing owners,
+so the gain comes only from the published candidate checkpoint: it counts by the uses expected of the continuation it joins;
+when the baseline has already published that private checkpoint, by none (not counted twice).
 
 Before execution, the candidate subset additionally subtracts the exact `SplitCost`; after the capture offer arrives the split has already happened and is not charged again.
 `ImmediateDelta` includes the transfer/copy cost of the shared target relative to the private baseline, multiplied by the number of the current capture owner
@@ -1015,8 +1045,8 @@ If the Program can no longer form an interpretable stable state, it enters Engin
 
 ### 10.1 Retention Policy
 
-The private retention class affects portfolio value through the owner prior and provides no fixed eviction order. The value of a shared owner
-comes from real demand and the not-yet-expired explicit credit. The planner may combine:
+The private retention class says how soon a conversation is expected back before it has come back once (8.3), and provides no fixed eviction
+order. The value of a shared owner comes from real demand and the not-yet-expired explicit credit. The planner may combine:
 
 - deleting redundant replicas;
 - demoting a Device KV replica to Host-only;
@@ -1120,6 +1150,7 @@ document.
 | cross-candidate bounded planner | `src/runtime/engine/context_cache/materialization_planner.h` |
 | typed capture-publication bounded entrypoint (shared and private) | `src/runtime/engine/context_cache/capture_planner.h` |
 | shared/private portfolio value | `src/runtime/engine/context_cache/context_portfolio_value.h` |
+| how soon a conversation is expected back | `src/runtime/engine/context_cache/conversation_pace.h` |
 | machine cost model | `src/runtime/engine/context_cache/context_cost.cpp` |
 | prefill measurement signature | `src/models/qwen3_5/measurement.cpp` |
 | common resource summaries | `src/runtime/contract/resources.h` |

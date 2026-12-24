@@ -22,8 +22,8 @@ namespace ninferno::runtime {
 // (the private-only publication a shared capture falls back to, or Skip) and a target is
 // selectable only when the complete post-state has strictly positive net value. One rule prices
 // every capture: the candidate's new checkpoint is an owner of the portfolio like any other, with
-// the explicit shared credit of a shared publication and the retention weight of the private
-// continuation it joins, and the victims of its pressure lose their saving by the same weights.
+// the explicit shared credit of a shared publication and the uses expected of the private
+// continuation it joins, and the victims of its pressure lose their saving by the same rule.
 template <class ModelContract>
 class CapturePublicationPlanner {
 public:
@@ -37,8 +37,8 @@ public:
 
     struct OwnerPolicy {
         PlanningOwnerId owner;
-        std::uint32_t private_retention_weight = 0;
-        bool explicit_shared_credit            = false;
+        std::uint32_t expected_uses = 0; // of a private owner (conversation_pace.h)
+        bool explicit_shared_credit = false;
     };
 
     struct CheckpointPolicy {
@@ -60,11 +60,11 @@ public:
         std::optional<PlanningOwnerId> direct_shared_victim;
         std::uint32_t candidate_demand_mask         = 0;
         std::uint64_t candidate_rebuild_ns          = 0;
-        // The retention weight the candidate's checkpoint is valued with: the weight of the
-        // private continuation it is published into when the baseline does not already publish
-        // it, 0 when the baseline publishes it too (the private part is then no gain).
-        std::uint32_t candidate_private_retention_weight = 0;
-        std::uint64_t private_baseline_immediate_ns      = 0;
+        // The uses the candidate's checkpoint is valued with: those expected of the private
+        // continuation it is published into when the baseline does not already publish it, 0 when
+        // the baseline publishes it too (the private part is then no gain).
+        std::uint32_t candidate_expected_uses       = 0;
+        std::uint64_t private_baseline_immediate_ns = 0;
         std::uint32_t blocked_runnable_requests     = 0;
         std::uint32_t stable_scenario_ordinal       = 0;
         std::uint32_t target_budget                 = kTargetBudget;
@@ -299,7 +299,7 @@ private:
     static void validate(const Input& input) {
         if (input.capture == nullptr ||
             (!input.capture->publishes_shared && !input.capture->publishes_private) ||
-            (input.candidate_private_retention_weight != 0 && !input.capture->publishes_private) ||
+            (input.candidate_expected_uses != 0 && !input.capture->publishes_private) ||
             input.target_budget == 0 || input.target_budget > kTargetBudget ||
             input.private_owners.size() != input.private_owner_ids.size() ||
             input.shared_owners.size() != input.shared_owner_ids.size()) {
@@ -366,9 +366,9 @@ private:
         owner_scratch_.clear();
         for (const OwnerPolicy& policy : input.owner_policies) {
             owner_scratch_.push_back(ContextPortfolioOwnerPolicy{
-                .owner                    = policy.owner,
-                .private_retention_weight = policy.private_retention_weight,
-                .explicit_shared_credit   = policy.explicit_shared_credit,
+                .owner                  = policy.owner,
+                .expected_uses          = policy.expected_uses,
+                .explicit_shared_credit = policy.explicit_shared_credit,
             });
         }
         const PlanningOwnerId candidate_owner = next_candidate_owner(input.owner_policies);
@@ -379,9 +379,9 @@ private:
              has_shared_candidate_evidence(input.capture->shared_evidence,
                                            SharedCandidateEvidence::RequestedAutomatic));
         owner_scratch_.push_back(ContextPortfolioOwnerPolicy{
-            .owner                    = candidate_owner,
-            .private_retention_weight = input.candidate_private_retention_weight,
-            .explicit_shared_credit   = candidate_credit,
+            .owner                  = candidate_owner,
+            .expected_uses          = input.candidate_expected_uses,
+            .explicit_shared_credit = candidate_credit,
         });
 
         checkpoint_scratch_.clear();

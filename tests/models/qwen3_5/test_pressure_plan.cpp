@@ -5,10 +5,13 @@
 // against the best one there is, found by trying them all. No GPU.
 #include "models/qwen3_5/program/planning/pressure_planner.h"
 #include "models/qwen3_5/program/planning/pressure_successors.h"
+#include "runtime/engine/context_cache/conversation_pace.h"
 #include "runtime/engine/context_cache/materialization_planner.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -57,8 +60,8 @@ struct Checkpoint {
 // endpoint, the turn closure, the anchors) and the pages of its address space. Owners may hold the
 // same images and pages.
 struct Owner {
-    std::uint32_t weight = 1; // private_retention_weight
-    bool shared          = false;
+    std::uint32_t uses = rt::kPaceUnit; // MaterializationOwnerPolicy::expected_uses
+    bool shared        = false;
     std::vector<Checkpoint> checkpoints;
     std::vector<std::uint32_t> pages;
 };
@@ -68,6 +71,8 @@ struct Memory {
     std::uint32_t images = 0, pages = 0; // in use, all by the owners
     std::uint32_t image_capacity = 0, page_capacity = 0;
     std::uint32_t needed_images = 0, needed_pages = 0;
+    // Of what is in use, what the request goes on from: no owner can give it up.
+    std::vector<std::uint32_t> pinned_images, pinned_pages;
     rt::PrefillWork request;
     TransferWork page; // one KV page's copy; its operations are per contiguous run
     bool host                        = true;
@@ -128,6 +133,8 @@ Evaluation evaluate(const Memory& memory, std::span<const Outcome> outcomes) {
     Evaluation out;
     std::vector<bool> page_held(memory.pages), page_moved(memory.pages), image_held(memory.images);
     std::uint32_t moved = 0, runs = 0;
+    for (const std::uint32_t image : memory.pinned_images) { image_held[image] = true; }
+    for (const std::uint32_t page : memory.pinned_pages) { page_held[page] = true; }
     for (std::size_t index = 0; index < memory.owners.size(); ++index) {
         const Owner& owner           = memory.owners[index];
         const Outcome& outcome       = outcomes[index];
@@ -218,9 +225,9 @@ std::vector<rt::MaterializationOwnerPolicy> owner_policies(const Memory& memory)
     std::vector<rt::MaterializationOwnerPolicy> out;
     for (std::uint32_t index = 0; index < memory.owners.size(); ++index) {
         const Owner& owner = memory.owners[index];
-        out.push_back({.owner                    = {.value = index},
-                       .private_retention_weight = owner.shared ? 0U : owner.weight,
-                       .explicit_shared_credit   = owner.shared});
+        out.push_back({.owner                  = {.value = index},
+                       .expected_uses          = owner.shared ? 0U : owner.uses,
+                       .explicit_shared_credit = owner.shared});
     }
     return out;
 }
@@ -242,9 +249,9 @@ std::vector<rt::MaterializationCheckpointPolicy> checkpoint_policies(const Memor
 std::uint64_t price(const Memory& memory, const Evaluation& target) {
     std::vector<rt::ContextPortfolioOwnerPolicy> owners;
     for (const auto& policy : owner_policies(memory)) {
-        owners.push_back({.owner                    = policy.owner,
-                          .private_retention_weight = policy.private_retention_weight,
-                          .explicit_shared_credit   = policy.explicit_shared_credit});
+        owners.push_back({.owner                  = policy.owner,
+                          .expected_uses          = policy.expected_uses,
+                          .explicit_shared_credit = policy.explicit_shared_credit});
     }
     std::vector<rt::ContextPortfolioCheckpointValue> checkpoints;
     for (const auto& policy : checkpoint_policies(memory)) {
@@ -355,6 +362,8 @@ struct Assessed {
 class Session {
 public:
     using Choices = std::vector<std::uint16_t>; // per owner: 0 untouched, else a decision
+    using Owners  = std::uint64_t;              // a bit an owner
+    static constexpr Owners kPinned = Owners{1} << 63U;
 
     struct Cursor {
         Choices choices;
@@ -378,7 +387,31 @@ public:
         bool complete                     = true;
     };
 
-    explicit Session(const Memory& memory) : memory_(&memory), decisions_(memory.owners.size()) {
+    explicit Session(const Memory& memory)
+        : memory_(&memory), decisions_(memory.owners.size()), image_holders_(memory.images),
+          page_holders_(memory.pages) {
+        for (std::size_t owner = 0; owner < memory.owners.size(); ++owner) {
+            const Owners bit = Owners{1} << owner;
+            for (const Checkpoint& checkpoint : memory.owners[owner].checkpoints) {
+                image_holders_[checkpoint.image] |= bit;
+            }
+            for (const std::uint32_t page : memory.owners[owner].pages) {
+                page_holders_[page] |= bit;
+            }
+        }
+        for (const std::uint32_t image : memory.pinned_images) { image_holders_[image] |= kPinned; }
+        for (const std::uint32_t page : memory.pinned_pages) { page_holders_[page] |= kPinned; }
+        for (const Owners holders : page_holders_) {
+            if (std::popcount(holders) < 2) { continue; }
+            const auto known =
+                std::find_if(joint_pages_.begin(), joint_pages_.end(),
+                             [&](const auto& item) { return item.first == holders; });
+            if (known == joint_pages_.end()) {
+                joint_pages_.emplace_back(holders, 1U);
+            } else {
+                ++known->second;
+            }
+        }
         for (std::size_t owner = 0; owner < memory.owners.size(); ++owner) {
             decisions_[owner].push_back(eviction(owner));
         }
@@ -593,22 +626,6 @@ private:
                 .dropped_checkpoints = decision.checkpoint_drops};
     }
 
-    // How many owners hold each image and page: what one of them alone gives up is freed only
-    // where it is the last.
-    [[nodiscard]] bool only_holder(std::size_t owner, bool image, std::uint32_t object) const {
-        for (std::size_t other = 0; other < memory_->owners.size(); ++other) {
-            if (other == owner) { continue; }
-            const Owner& holder = memory_->owners[other];
-            if (image ? std::any_of(holder.checkpoints.begin(), holder.checkpoints.end(),
-                                    [&](const Checkpoint& c) { return c.image == object; })
-                      : std::find(holder.pages.begin(), holder.pages.end(), object) !=
-                            holder.pages.end()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     [[nodiscard]] PhysicalResources freed(std::size_t index, const Outcome& outcome) const {
         const Owner& owner = memory_->owners[index];
         PhysicalResources out;
@@ -621,10 +638,10 @@ private:
         lost.erase(std::unique(lost.begin(), lost.end()), lost.end());
         for (const std::uint32_t image : lost) {
             out.device.state_slots += std::find(kept.begin(), kept.end(), image) == kept.end() &&
-                                      only_holder(index, true, image);
+                                      std::popcount(image_holders_[image]) == 1;
         }
         for (std::size_t page = retained_pages(owner, outcome); page < owner.pages.size(); ++page) {
-            out.device.main_kv_pages += only_holder(index, false, owner.pages[page]);
+            out.device.main_kv_pages += std::popcount(page_holders_[owner.pages[page]]) == 1;
         }
         return out;
     }
@@ -780,46 +797,38 @@ private:
                                                     std::optional<std::size_t> changed,
                                                     const PressureDecision* change) const {
         std::uint32_t images = 0, pages = 0;
+        Owners evicted = 0;
+        const auto now = [&](std::size_t owner) {
+            return changed == owner ? change : decision_of(choices, owner);
+        };
         for (std::size_t owner = 0; owner < choices.size(); ++owner) {
-            const PressureDecision* decision =
-                changed == owner ? change : decision_of(choices, owner);
+            const PressureDecision* decision = now(owner);
             if (decision == nullptr) { continue; }
             images += decision->effect.removed.device.state_slots;
             pages += decision->effect.removed.device.main_kv_pages;
+            evicted |= Owners{decision->evicts_continuation} << owner;
         }
         // What several owners hold comes free when the last of them lets go.
-        const auto let_go = [&](bool image, std::uint32_t object) {
-            std::uint32_t holders = 0;
-            for (std::size_t owner = 0; owner < choices.size(); ++owner) {
-                const Owner& holder = memory_->owners[owner];
-                const PressureDecision* decision =
-                    changed == owner ? change : decision_of(choices, owner);
-                const bool evicted = decision != nullptr && decision->evicts_continuation;
-                if (!image) {
-                    if (std::find(holder.pages.begin(), holder.pages.end(), object) ==
-                        holder.pages.end()) {
-                        continue;
-                    }
-                    if (!evicted) { return false; }
-                    ++holders;
-                    continue;
-                }
-                for (const Checkpoint& checkpoint : holder.checkpoints) {
-                    if (checkpoint.image != object) { continue; }
-                    if (!evicted && (decision == nullptr ||
-                                     !contains(decision->dropped_checkpoints, checkpoint.ref))) {
-                        return false;
-                    }
-                    ++holders;
-                }
-            }
-            return holders > 1;
-        };
-        for (std::uint32_t image = 0; image < memory_->images; ++image) {
-            images += let_go(true, image);
+        for (const auto& [holders, count] : joint_pages_) {
+            if ((holders & ~evicted) == 0) { pages += count; }
         }
-        for (std::uint32_t page = 0; page < memory_->pages; ++page) {
-            pages += let_go(false, page);
+        for (std::uint32_t image = 0; image < memory_->images; ++image) {
+            if (std::popcount(image_holders_[image]) < 2) { continue; }
+            const auto holds = [&](std::size_t owner) {
+                const PressureDecision* decision = now(owner);
+                return ((image_holders_[image] & ~evicted) >> owner & 1U) != 0 &&
+                       std::any_of(
+                           memory_->owners[owner].checkpoints.begin(),
+                           memory_->owners[owner].checkpoints.end(),
+                           [&](const Checkpoint& checkpoint) {
+                               return checkpoint.image == image &&
+                                      (decision == nullptr ||
+                                       !contains(decision->dropped_checkpoints, checkpoint.ref));
+                           });
+            };
+            bool held = (image_holders_[image] & kPinned) != 0;
+            for (std::size_t owner = 0; owner < choices.size(); ++owner) { held |= holds(owner); }
+            images += !held;
         }
         const auto short_of = [](std::uint32_t needed, std::uint32_t free) {
             return needed > free ? needed - free : 0U;
@@ -901,6 +910,10 @@ private:
 
     const Memory* memory_;
     std::vector<std::vector<PressureDecision>> decisions_; // per owner, the eviction first
+    // Who holds each image and page: what one owner alone gives up is freed only where it is the
+    // last. Pages by their holders where these are several.
+    std::vector<Owners> image_holders_, page_holders_;
+    std::vector<std::pair<Owners, std::uint32_t>> joint_pages_;
     std::vector<Node> nodes_;
     std::vector<Target> children_;
     std::vector<rt::PressureOwnerOutcome> guided_owners_;
@@ -980,10 +993,10 @@ Planner::Result plan(const Memory& memory) {
 }
 
 // An owner with an image for each checkpoint, and pages of its own past those of `prefix`.
-Owner conversation(Memory& memory, std::uint32_t weight,
+Owner conversation(Memory& memory, std::uint32_t uses,
                    std::initializer_list<std::pair<rt::CheckpointKind, std::uint32_t>> checkpoints,
                    const Owner* prefix = nullptr) {
-    Owner owner{.weight = weight};
+    Owner owner{.uses = uses * static_cast<std::uint32_t>(rt::kPaceUnit)};
     if (prefix != nullptr) {
         // The last page of the prefix is written on: the conversation has its own copy of it.
         const std::uint32_t whole = prefix->checkpoints[0].ref.frontier / kPageTokens;
@@ -1185,21 +1198,21 @@ Memory random_memory(std::mt19937& random, bool prefix) {
         system.shared                  = true;
         system.checkpoints[0].demanded = draw(0, 1);
     }
-    constexpr std::array weights{1U, 4U, 16U};
+    constexpr std::array expected{1U, 4U, 16U};
     for (std::uint32_t count = draw(2, 3); count != 0; --count) {
         const bool begins         = prefix && draw(0, 3) != 0;
         const std::uint32_t start = begins ? system.checkpoints[0].ref.frontier : 0U;
         // An answer of a few tokens or a few hundred behind the turn closure.
         const std::uint32_t closure  = start + draw(20, prefix ? 260 : 420);
         const std::uint32_t endpoint = closure + (draw(0, 1) != 0 ? draw(1, 40) : draw(41, 220));
-        const std::uint32_t weight   = weights[draw(0, 2)];
+        const std::uint32_t uses     = expected[draw(0, 2)];
         const Owner* head            = begins ? &system : nullptr;
         switch (draw(0, 3)) {
         case 0:
-            memory.owners.push_back(conversation(memory, weight, {{kEndpoint, endpoint}}, head));
+            memory.owners.push_back(conversation(memory, uses, {{kEndpoint, endpoint}}, head));
             break;
         case 1:
-            memory.owners.push_back(conversation(memory, weight,
+            memory.owners.push_back(conversation(memory, uses,
                                                  {{kEndpoint, endpoint},
                                                   {kClosure, closure},
                                                   {kAnchor, draw(start + 1U, closure - 1U)}},
@@ -1207,7 +1220,7 @@ Memory random_memory(std::mt19937& random, bool prefix) {
             break;
         default:
             memory.owners.push_back(
-                conversation(memory, weight, {{kEndpoint, endpoint}, {kClosure, closure}}, head));
+                conversation(memory, uses, {{kEndpoint, endpoint}, {kClosure, closure}}, head));
         }
         memory.owners.back().checkpoints[0].demanded = draw(0, 2) == 0 ? 2U << count : 0U;
     }
@@ -1272,19 +1285,320 @@ void test_random(std::uint32_t problems, bool prefix) {
            "plans stay within 0.5 % of the best on average and within 15 % at worst");
 }
 
+// One request of a stream. Its prompt goes on from all the conversation holds, answers included.
+struct Request {
+    std::int32_t conversation    = -1; // none: a one-time request
+    std::uint32_t added          = 0;  // prompt tokens of its own
+    std::uint32_t system         = 0;  // tokens of the system prompt before them, shared by all
+    rt::RetentionClass retention = rt::RetentionClass::LiveSession;
+    bool last                    = false; // the conversation does not come back
+};
+
+struct Stream {
+    const char* name     = "";
+    std::uint32_t pages  = 512;
+    std::uint32_t images = 24;
+    std::vector<Request> requests;
+};
+
+// What a request leaves behind, or (conversation -2) a system prompt: images and pages by their
+// numbers in the stream.
+struct Idle {
+    std::int32_t conversation = -1;
+    rt::RetentionClass retention{};
+    rt::ConversationPace pace;
+    Owner owner;
+
+    [[nodiscard]] std::uint32_t frontier() const { return owner.checkpoints[0].ref.frontier; }
+};
+
+// Serves the stream from one cache without a Host tier, a request at a time, and returns the
+// prompt tokens it has to compute. `paced`: a conversation counts by the uses expected of it, else
+// by its class alone, 16, 4 and 1 as before there was a pace.
+std::uint64_t computed_tokens(const Stream& stream, bool paced) {
+    constexpr std::uint32_t kAnswer = 24;
+    std::vector<Idle> idle;
+    std::vector<std::uint32_t> held(4096); // the tokens a conversation has come to
+    std::vector<std::uint32_t> systems;    // the system prompt of each request so far
+    rt::UsualPause usual;
+    std::uint32_t next_page = 0, next_image = 0;
+    std::uint64_t computed = 0;
+    for (std::uint64_t now = 0; now < stream.requests.size(); ++now) {
+        const Request& request     = stream.requests[now];
+        const bool returns         = request.conversation >= 0 && held[request.conversation] != 0;
+        const std::uint32_t start  = returns ? held[request.conversation] : request.system;
+        const std::uint32_t prompt = start + request.added, total = prompt + kAnswer;
+
+        // It goes on from its conversation, which gives it its images and pages, or from the
+        // system prompt.
+        std::optional<Idle> source;
+        std::uint32_t reused = 0;
+        std::vector<std::uint32_t> pages;
+        std::optional<std::size_t> system;
+        for (std::size_t i = 0; i < idle.size(); ++i) {
+            if (returns && idle[i].conversation == request.conversation) { source = idle[i]; }
+            if (request.system != 0 && idle[i].conversation == -2 &&
+                idle[i].frontier() == request.system) {
+                system = i;
+            }
+        }
+        if (source) {
+            reused = source->frontier();
+            pages  = source->owner.pages;
+            pages.resize(pages_of(reused));
+            usual.observe(now - source->pace.latest);
+            const auto gone = std::find_if(idle.begin(), idle.end(), [&](const Idle& item) {
+                return item.conversation == request.conversation;
+            });
+            if (system && *system > static_cast<std::size_t>(gone - idle.begin())) { --*system; }
+            idle.erase(gone);
+        } else if (system) {
+            reused = request.system;
+            pages  = idle[*system].owner.pages;
+            pages.resize(reused / kPageTokens); // it writes on in its own copy of the last page
+        }
+        const bool begins = request.system != 0 && !system;
+        const auto own    = source ? std::min<std::size_t>(2, source->owner.checkpoints.size()) : 0;
+        computed += prompt - reused;
+
+        // The memory as the planner meets it: every idle owner but the system prompt in use.
+        Memory memory;
+        memory.host           = false;
+        memory.page           = {.payload_bytes = 1U << 20U, .copy_operations = 32};
+        memory.page_capacity  = stream.pages;
+        memory.image_capacity = stream.images - static_cast<std::uint32_t>(own);
+        memory.needed_images  = 2U + begins - static_cast<std::uint32_t>(own);
+        memory.needed_pages   = pages_of(total) - static_cast<std::uint32_t>(pages.size());
+        memory.request        = rt::make_prefill_work(reused, prompt - reused, 0, 0, kPrefillChunk);
+        std::vector<std::int32_t> page_at(next_page, -1), image_at(next_image, -1);
+        const auto number = [](std::vector<std::int32_t>& at, std::uint32_t object,
+                               std::uint32_t& count) {
+            if (at[object] < 0) { at[object] = static_cast<std::int32_t>(count++); }
+            return static_cast<std::uint32_t>(at[object]);
+        };
+        const std::uint64_t window =
+            now < rt::kDemandWindowCapacity ? 0U : now - rt::kDemandWindowCapacity + 1U;
+        std::vector<std::size_t> victims;
+        for (std::size_t i = 0; i < idle.size(); ++i) {
+            Owner owner = idle[i].owner;
+            for (std::uint32_t& page : owner.pages) { page = number(page_at, page, memory.pages); }
+            std::uint32_t asked = 0;
+            for (std::uint64_t r = window; r < now; ++r) {
+                const bool did =
+                    owner.shared ? systems[r] == idle[i].frontier() : r == idle[i].pace.latest;
+                asked |= static_cast<std::uint32_t>(did) << (r - window);
+            }
+            for (Checkpoint& checkpoint : owner.checkpoints) {
+                checkpoint.image    = number(image_at, checkpoint.image, memory.images);
+                checkpoint.demanded = asked;
+            }
+            if (i == system) {
+                memory.pinned_images = {owner.checkpoints[0].image};
+                memory.pinned_pages  = owner.pages;
+                continue;
+            }
+            constexpr std::array by_class{0U, 16U, 4U, 1U}; // in the order of RetentionClass
+            owner.uses =
+                paced ? rt::expected_uses(idle[i].retention, idle[i].pace, now, usual)
+                      : by_class.at(static_cast<std::size_t>(idle[i].retention)) * rt::kPaceUnit;
+            victims.push_back(i);
+            memory.owners.push_back(std::move(owner));
+        }
+        for (const std::uint32_t page : pages) {
+            memory.pinned_pages.push_back(number(page_at, page, memory.pages));
+        }
+
+        const std::vector<Outcome> untouched(memory.owners.size());
+        if (evaluate(memory, untouched).residual != PhysicalResources{}) {
+            const auto result = plan(memory);
+            for (std::size_t v = victims.size(); v-- != 0;) {
+                const Outcome& outcome = result.plan->outcomes[v];
+                Owner& owner           = idle[victims[v]].owner;
+                if (outcome.evicted) {
+                    idle.erase(idle.begin() + static_cast<std::ptrdiff_t>(victims[v]));
+                    continue;
+                }
+                owner.pages.resize(retained_pages(owner, outcome));
+                std::erase_if(owner.checkpoints, [&](const Checkpoint& checkpoint) {
+                    return contains(outcome.dropped, checkpoint.ref);
+                });
+            }
+        }
+
+        // It leaves the end of its answer and, below it, the end of its prompt.
+        const auto checkpoint = [&](rt::CheckpointKind kind, std::uint32_t frontier) {
+            return Checkpoint{.ref     = {.kind = kind, .frontier = frontier},
+                              .rebuild = rt::make_prefill_work(0, frontier, 0, 0, kPrefillChunk),
+                              .image   = next_image++};
+        };
+        while (pages.size() < pages_of(total)) { pages.push_back(next_page++); }
+        Idle left{
+            .conversation = request.conversation,
+            .retention    = request.retention,
+            .pace         = {.first = now, .latest = now},
+            .owner = {.checkpoints = {checkpoint(kEndpoint, total), checkpoint(kClosure, prompt)},
+                      .pages       = pages}};
+        if (source) {
+            left.pace.first   = source->pace.first;
+            left.pace.returns = source->pace.returns + 1U;
+        }
+        idle.push_back(std::move(left));
+        if (begins) {
+            pages.resize(pages_of(request.system));
+            idle.push_back({.conversation = -2,
+                            .retention    = rt::RetentionClass::SharedStable,
+                            .owner        = {.shared      = true,
+                                             .checkpoints = {checkpoint(
+                                          rt::CheckpointKind::SharedStablePrefix, request.system)},
+                                             .pages       = pages}});
+        }
+        systems.push_back(request.system);
+        if (request.conversation >= 0) { held[request.conversation] = request.last ? 0U : total; }
+    }
+    return computed;
+}
+
+// Four ways to overload a cache, `length` requests each.
+std::vector<Stream> streams(std::uint32_t seed, std::uint32_t length) {
+    using Retention = rt::RetentionClass;
+    std::mt19937 random(7919U * (seed + 1U));
+    const auto draw = [&](std::uint32_t low, std::uint32_t high) {
+        return low + static_cast<std::uint32_t>(random() % (high - low + 1U));
+    };
+    std::vector<Stream> out;
+
+    // Eight people, some at it more than others, start over after seven turns; six of them under
+    // one of two system prompts. Every fifth request is a long one-time one, and says so.
+    Stream mix{.name = "a mix of sessions and one-time requests"};
+    std::array<std::pair<std::int32_t, std::uint32_t>, 8> people; // conversation, turns
+    std::int32_t next = 0;
+    for (auto& person : people) { person = {next++, 0U}; }
+    while (mix.requests.size() < length) {
+        if (draw(0, 4) == 0) {
+            mix.requests.push_back({.added = draw(2250, 7200), .retention = Retention::Disposable});
+            continue;
+        }
+        const std::uint32_t who    = std::min(draw(0, 7), draw(0, 7));
+        auto& [conversation, turn] = people[who];
+        const std::uint32_t added  = turn == 0 ? draw(100, 1900) : draw(45, 650);
+        const bool last            = ++turn == 7;
+        mix.requests.push_back({.conversation = conversation,
+                                .added        = added,
+                                .system       = who < 4   ? 2000U
+                                                : who < 6 ? 960U
+                                                          : 0U,
+                                .last         = last});
+        if (last) { people[who] = {next++, 0U}; }
+    }
+    out.push_back(std::move(mix));
+
+    // Six conversations in strict turn, five of which fit: the one silent for longest speaks next.
+    Stream circle{.name = "six in turn where five fit", .pages = 0, .images = 40};
+    const std::uint32_t rounds = length / 6;
+    std::array<std::uint32_t, 6> first;
+    std::uint32_t largest = 0;
+    for (std::uint32_t& tokens : first) {
+        tokens                   = draw(1500, 6000);
+        const std::uint32_t most = pages_of(tokens + rounds * 56);
+        circle.pages += most;
+        largest = std::max(largest, most);
+    }
+    circle.pages -= largest;
+    for (std::uint32_t turn = 0; turn < rounds * 6; ++turn) {
+        circle.requests.push_back({.conversation = static_cast<std::int32_t>(turn % 6),
+                                   .added        = turn < 6 ? first[turn] : 32U});
+    }
+    out.push_back(std::move(circle));
+
+    // Four conversations, and now and then a burst of long one-time requests. Nobody names a
+    // session: they all look alike.
+    Stream bursts{.name = "bursts of one-time requests over four conversations"};
+    std::array<bool, 4> begun{};
+    const auto speak = [&] {
+        const std::uint32_t who = draw(0, 3);
+        bursts.requests.push_back({.conversation = static_cast<std::int32_t>(who),
+                                   .added        = begun[who] ? draw(20, 200) : draw(800, 4000),
+                                   .retention    = Retention::RecentPrivate});
+        begun[who] = true;
+    };
+    while (bursts.requests.size() < length) {
+        for (std::uint32_t quiet = draw(12, 30); quiet != 0; --quiet) { speak(); }
+        for (std::uint32_t burst = draw(4, 10); burst != 0; --burst) {
+            bursts.requests.push_back(
+                {.added = draw(2500, 7000), .retention = Retention::RecentPrivate});
+            if (draw(0, 2) == 0) { speak(); }
+        }
+    }
+    out.push_back(std::move(bursts));
+
+    // Forty short conversations at once under one system prompt, each with long pauses.
+    Stream crowd{
+        .name = "forty short conversations under one system prompt", .pages = 400, .images = 60};
+    std::vector<std::pair<std::int32_t, std::uint32_t>> open; // conversation, turns left
+    std::vector<bool> spoken(4096);
+    next = 0;
+    while (open.size() < 40) { open.emplace_back(next++, draw(2, 6)); }
+    while (crowd.requests.size() < length) {
+        auto& [conversation, turns] = open[draw(0, 39)];
+        crowd.requests.push_back({.conversation = conversation,
+                                  .added  = spoken[conversation] ? draw(30, 200) : draw(100, 600),
+                                  .system = 1500,
+                                  .last   = turns == 1});
+        spoken[conversation] = true;
+        if (--turns == 0) {
+            conversation = next++;
+            turns        = draw(2, 6);
+        }
+    }
+    out.push_back(std::move(crowd));
+    return out;
+}
+
+// What the price is for: plans are good if little has to be computed again over a day, not one by
+// one. By its class alone a conversation kept its price long after it was over, and the better the
+// plans the longer it stayed. If it lost with every request it is silent for, late or not (as
+// 1 / (1 + n / 16)), a sixth more would be computed in the second stream.
+void test_streams(std::uint32_t seeds, std::uint32_t length) {
+    std::array<std::array<double, 2>, 4> tokens{};
+    std::array<const char*, 4> names{};
+    for (std::uint32_t seed = 0; seed < seeds; ++seed) {
+        const std::vector<Stream> all = streams(seed, length);
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            names[i] = all[i].name;
+            for (const bool paced : {false, true}) {
+                tokens[i][paced] += static_cast<double>(computed_tokens(all[i], paced));
+            }
+        }
+    }
+    double ratio = 1.0;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const auto [by_class, paced] = tokens[i];
+        std::printf("%s: %.0f tokens computed, %.0f by the class alone (%+.1f %%)\n", names[i],
+                    paced, by_class, 100.0 * (paced / by_class - 1.0));
+        ratio *= paced / by_class;
+        expect(paced <= 1.02 * by_class,
+               std::string(names[i]) + ": more is computed than by the class alone");
+    }
+    expect(std::pow(ratio, 0.25) <= 0.92, "the pace saves less than it did");
+}
+
 } // namespace
 
-// Argument: how many random problems of each kind to solve.
+// Arguments: how many random problems of each kind to solve, and how many streams of each kind of
+// how many requests to serve.
 int main(int argc, char** argv) {
     try {
-        const std::uint32_t problems =
-            argc > 1 ? static_cast<std::uint32_t>(std::stoul(argv[1])) : 200U;
+        const auto argument = [&](int at, std::uint32_t otherwise) {
+            return argc > at ? static_cast<std::uint32_t>(std::stoul(argv[at])) : otherwise;
+        };
+        const std::uint32_t problems = argument(1, 200);
         test_checkpoint_rebuilds();
         test_drop_beside_moves();
         test_scenario();
         test_shared_checkpoint();
         test_random(problems, false);
         test_random(problems, true);
+        test_streams(argument(2, 2), argument(3, 200));
     } catch (const std::exception& error) {
         std::cerr << "pressure plan: " << error.what() << '\n';
         return 1;

@@ -35,7 +35,7 @@ struct MaterializationOwnerPolicy {
     RetentionClass retention_class         = RetentionClass::RecentPrivate;
     std::uint64_t selected_hit_count       = 0;
     std::uint64_t last_hit_epoch           = 0;
-    std::uint32_t private_retention_weight = 0;
+    std::uint32_t expected_uses            = 0; // of a private owner (conversation_pace.h)
     bool explicit_shared_credit            = false;
 };
 
@@ -917,7 +917,7 @@ private:
         std::uint64_t normalized_residual_q20   = 0;
         std::uint64_t affected_selected_hits    = 0;
         std::uint64_t newest_affected_hit_epoch = 0;
-        std::uint64_t retention_weight          = 0;
+        std::uint64_t expected_uses             = 0;
         std::uint32_t explicit_shared_losses    = 0;
         std::uint32_t owner_evictions           = 0;
         std::uint32_t checkpoint_drops          = 0;
@@ -943,7 +943,7 @@ private:
                 estimated_remaining_steps,
                 unsatisfied_constraints,
                 normalized_residual_q20,
-                retention_weight,
+                expected_uses,
                 degradation_units,
                 estimated_immediate_ns,
                 copy_operations,
@@ -1086,16 +1086,15 @@ private:
                 saturating_add(cost.affected_selected_hits, policy->selected_hit_count);
             cost.newest_affected_hit_epoch =
                 std::max(cost.newest_affected_hit_epoch, policy->last_hit_epoch);
-            cost.retention_weight =
-                saturating_add(cost.retention_weight, policy->private_retention_weight);
+            cost.expected_uses = saturating_add(cost.expected_uses, policy->expected_uses);
             if (policy->explicit_shared_credit) { ++cost.explicit_shared_losses; }
         }
         portfolio_owner_scratch_.clear();
         for (const auto& policy : owner_policies) {
             portfolio_owner_scratch_.push_back(
-                {.owner                    = policy.owner,
-                 .private_retention_weight = policy.private_retention_weight,
-                 .explicit_shared_credit   = policy.explicit_shared_credit});
+                {.owner                  = policy.owner,
+                 .expected_uses          = policy.expected_uses,
+                 .explicit_shared_credit = policy.explicit_shared_credit});
         }
         portfolio_checkpoint_scratch_.clear();
         for (const auto& checkpoint : checkpoint_policies) {
@@ -1209,9 +1208,9 @@ private:
         portfolio_owner_scratch_.clear();
         for (const MaterializationOwnerPolicy& policy : owner_policies) {
             portfolio_owner_scratch_.push_back(ContextPortfolioOwnerPolicy{
-                .owner                    = policy.owner,
-                .private_retention_weight = policy.private_retention_weight,
-                .explicit_shared_credit   = policy.explicit_shared_credit,
+                .owner                  = policy.owner,
+                .expected_uses          = policy.expected_uses,
+                .explicit_shared_credit = policy.explicit_shared_credit,
             });
         }
         portfolio_checkpoint_scratch_.clear();
