@@ -6,6 +6,7 @@
 #include "ops/direct_bf16_weight.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 #include "ops/workspace_query.h"
@@ -217,9 +218,18 @@ OutputRead read_output(const void* device, std::int32_t n, std::int32_t t,
     return result;
 }
 
-// A Q8 call whose policy allows A8 takes the int8 tiers from 17 tokens (q8_prefill_a8); its
-// activations are quantized, so it meets the A8 criterion of the linear tests.
+// A Q8 call whose policy allows A8 takes the int8 tiers of a prefill from 17 tokens
+// (q8_prefill_a8) and the ring tile in a verify (ring_verify_route); its activations are quantized,
+// so it meets the A8 criterion of the linear tests.
 constexpr ReductionCriterion kLinearAddA8Tolerance{0.04, kBf16UnitRoundoff, 1.5 * 0.04};
+
+bool int8_call(const Weight& weight, ops::LinearPolicy policy, std::int32_t tokens) {
+    namespace generic = ops::detail::generic;
+    return ops::allows_a8(policy) &&
+           generic::registered_decision(weight, policy, tokens, generic::Epilogue::AddResidual,
+                                        true)
+                   .claim != generic::RegisteredClaim::Owned;
+}
 
 int compare_output(std::string_view label, std::span<const double> actual,
                    std::span<const double> reference, bool a8 = false) {
@@ -383,7 +393,7 @@ int run_shape(std::string_view label, WeightFormat format, const ShapeCase& shap
                                    full_reference.data(),
                                    checked_elements(static_cast<std::int32_t>(oracle_rows.size()),
                                                     t, "reference")),
-                               ops::detail::generic::q8_prefill_a8(weight, policy, t));
+                               weight.qtype == QType::Q8_G32_FP16 && int8_call(weight, policy, t));
         };
         bool permissive = false;
         try {

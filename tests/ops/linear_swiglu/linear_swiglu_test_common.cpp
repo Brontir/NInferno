@@ -321,8 +321,15 @@ int run_profile(std::string_view label, const Profile& profile,
         weight_options.weight_scale_divisor = 0.125F;
         weight_options.input_scale_divisor  = 3.5F;
     }
-    quantized_weight::PackedWeight host_weight = quantized_weight::make_patterned_weight(
-        profile.qtype, profile.gate_up_rows, profile.input_rows, profile.seed, weight_options);
+    // Of Q8 a quarter of the fixture's weight, which the ring tile's sums of 16-bit activations
+    // hold.
+    const auto fixture = [&](const quantized_weight::PatternedWeightOptions& options) {
+        auto packed = quantized_weight::make_patterned_weight(
+            profile.qtype, profile.gate_up_rows, profile.input_rows, profile.seed, options);
+        if (profile.qtype == QType::Q8_G32_FP16) { quantized_weight::scale_values(packed, 0.25F); }
+        return packed;
+    };
+    const quantized_weight::PackedWeight host_weight = fixture(weight_options);
     const std::vector<std::uint16_t> host_activation = make_activation(profile, maximum_tokens);
     std::vector<double> swapped_reference;
     const std::vector<double> reference = linear_swiglu_oracle_fp64(
@@ -457,8 +464,7 @@ int run_profile(std::string_view label, const Profile& profile,
         // with one seed the gate and up halves are the same plane and no input can tell the two
         // orders apart. The main cases above keep that fixture; this one seeds the up half apart.
         if (profile.qtype == QType::NVFP4) { order_options.upper_half_seed = 5U; }
-        const quantized_weight::PackedWeight order_host = quantized_weight::make_patterned_weight(
-            profile.qtype, profile.gate_up_rows, profile.input_rows, profile.seed, order_options);
+        const quantized_weight::PackedWeight order_host = fixture(order_options);
         test::GuardedDeviceBuffer order_weight_buffer(order_host.payload.size());
         order_weight_buffer.copy_from_host(order_host.payload.data(), order_host.payload.size());
         const Weight order_weight = order_host.device_weight(order_weight_buffer.data());

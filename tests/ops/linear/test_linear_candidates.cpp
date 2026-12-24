@@ -138,8 +138,9 @@ void call(std::int32_t n, std::int32_t k, std::int32_t t, ops::LinearPolicy poli
 }
 
 // Who takes the decode and verify calls of a registered Q8_G32 shape: without a BF16 MMA the
-// generic path, all of them; elsewhere the shape's own kernel, until a route beats it on the board.
-// A prefill call keeps its rule, and so does the format's weight in every other claim.
+// generic path, all of them; elsewhere the ring tile its band (ring_verify_route) and the shape's
+// own kernel the widths below, until a route beats it on the board. A prefill call keeps its rule,
+// and so does the format's weight in every other claim.
 void claims(const std::string& directory) {
     using ops::detail::LinearClaim;
     namespace generic = ops::detail::generic;
@@ -166,23 +167,25 @@ void claims(const std::string& directory) {
         const ops::ScopedPrefillRoutes prefill(true);
         check(claim(24) != LinearClaim::Bf16Emulated, "but no prefill call");
     }
-    // A board of the build's own architecture: the ranking has no other's kernels.
-    const auto native = NINFERNO_BUILD_ARCH / 10 == 12 ? board_of(12, 0, 0x2B85, 170)
+    // A board of the build's own architecture, for the ranking has no other's kernels, with no more
+    // SMs than the call has work for on the ring tile.
+    const auto native = NINFERNO_BUILD_ARCH / 10 == 12 ? board_of(12, 0, 0x2C05, 70)
                         : NINFERNO_BUILD_ARCH == 89    ? board_of(8, 9, 0x2684, 128)
                                                        : board_of(8, 6, 0x2204, 82);
     const ninferno::ScopedDeviceClass scoped(native);
     const ops::ScopedRoutePolicy policy(ninferno::RoutePolicy::Relative);
     generic::set_route_duel(ninferno::TuneMode::On, directory, "1.0");
-    check(claim(24) == LinearClaim::Owned, "a shape's own kernel holds its call without a duel");
+    check(claim(24) == LinearClaim::RingVerify, "the ring tile takes its band");
+    check(claim(4) == LinearClaim::Owned, "a shape's own kernel holds its call without a duel");
     const generic::Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2048, 4096,
                              generic::Epilogue::Store};
-    const auto menu = generic::duel_menu_query(native, p, 16, 1, false, 0).routes;
+    const auto menu = generic::duel_menu_query(native, p, 4, 1, false, 0).routes;
     if (!menu.empty()) {
-        generic::keep_duel_result({p, 16, true}, {menu.back(), {}});
-        check(claim(16) == LinearClaim::Duel && claim(4) == LinearClaim::Owned,
+        generic::keep_duel_result({p, 4, true}, {menu.back(), {}});
+        check(claim(4) == LinearClaim::Duel && claim(2) == LinearClaim::Owned,
               "a route that beat it takes that width alone");
         ops::set_route_pins({.decode = ninferno::DecodeRoute::A16});
-        check(claim(16) == LinearClaim::Owned, "a decode pin keeps the shape's own kernel");
+        check(claim(4) == LinearClaim::Owned, "a decode pin keeps the shape's own kernel");
         ops::set_route_pins({});
     } else {
         std::cerr << "no ranked menu on this build: the duel's claim is not checked\n";
