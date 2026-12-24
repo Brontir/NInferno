@@ -329,15 +329,20 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
 // Under the invariant profile, and a prompt's, a column's bytes are the same in every call that
 // carries it: one call of all the columns against calls of each width that has tiles, passes, turns
 // or a cut of its own (a wide call's rows go in bands where the board has the SMs for them).
-// `aliased`: the one call writes mixed over the block output it reads.
-int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed) {
+// `aliased`: the one call writes mixed over the block output it reads. `hidden`: the model's H, or a
+// multiple of it, whose streams have more slices than a CTA of the int8 form takes in turn.
+int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, int hidden = H) {
+    const int wide = S * hidden;
     const std::string label = std::string("qwen4_hc_mix ") + (prompt ? "prompt" : "invariant") +
                               " down=" + qname(w.down.weight.qtype) +
-                              " up=" + qname(w.up.weight.qtype) + " T=" + std::to_string(T);
-    const Inputs in    = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
+                              " up=" + qname(w.up.weight.qtype) + " H=" + std::to_string(hidden) +
+                              " T=" + std::to_string(T);
+    Inputs in = make_inputs(Qwen4HcEntry::Combine, T * (hidden / H), rms(w.down.dense), seed);
+    in.gamma.resize(std::size_t(wide));
+    for (int i = K; i < wide; ++i) { in.gamma[i] = in.gamma[i - K]; }
     DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
     DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
-    const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {K}), w.down.weight,
+    const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {wide}), w.down.weight,
                                          w.up.weight};
     const ops::ScopedInvariantRoutes exact(!prompt);
     const ops::ScopedPrefillRoutes routes(prompt);
@@ -347,9 +352,9 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed) {
         std::cout << label << ": not one form on this board, skipped\n";
         return 0;
     }
-    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, weights, policy, T));
+    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(hidden, weights, policy, T));
     const auto run = [&](std::initializer_list<int> calls, bool aliased) {
-        DeviceBuffer res(std::size_t(K) * T * 4), mixed(std::size_t(H) * T * 2);
+        DeviceBuffer res(std::size_t(wide) * T * 4), mixed(std::size_t(hidden) * T * 2);
         DeviceBuffer inject(std::size_t(S) * T * 4);
         const DeviceBuffer& out_mixed = aliased ? d_block : mixed;
         const auto part = [](const DeviceBuffer& d, DType type, int rows, int first, int t) {
@@ -359,17 +364,18 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed) {
         int first = 0;
         for (const int t : calls) {
             const ops::Qwen4HcEntryInputs entry{
-                Qwen4HcEntry::Combine, part(d_res, DType::FP32, K, first, t),
-                part(d_block, DType::BF16, H, first, t), part(d_inj, DType::FP32, S, first, t)};
-            ops::Qwen4HcMixOutputs out{part(res, DType::FP32, K, first, t),
-                                       part(out_mixed, DType::BF16, H, first, t),
+                Qwen4HcEntry::Combine, part(d_res, DType::FP32, wide, first, t),
+                part(d_block, DType::BF16, hidden, first, t),
+                part(d_inj, DType::FP32, S, first, t)};
+            ops::Qwen4HcMixOutputs out{part(res, DType::FP32, wide, first, t),
+                                       part(out_mixed, DType::BF16, hidden, first, t),
                                        part(inject, DType::FP32, S, first, t)};
             ops::qwen4_hc_mix(entry, weights, kEps, policy, out, arena, nullptr);
             first += t;
         }
         cuda_synchronize();
-        std::vector<std::vector<double>> got{from_device_f32(res, std::size_t(K) * T),
-                                             from_device_bf16(out_mixed, std::size_t(H) * T),
+        std::vector<std::vector<double>> got{from_device_f32(res, std::size_t(wide) * T),
+                                             from_device_bf16(out_mixed, std::size_t(hidden) * T),
                                              from_device_f32(inject, std::size_t(S) * T)};
         return got;
     };
@@ -595,6 +601,9 @@ int main() {
         failures += mix_case(q8, Qwen4HcEntry::Plain, 5, 1402, true, Form::Prompt);
         failures += one_arithmetic_case(q8, false, 150, 5100);
         for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }
+        const Pair twice{make_weight(QType::Q8_G32_FP16, Lr + S, 2 * K, seed),
+                         make_weight(QType::Q8_G32_FP16, 2 * K, Lr, seed + 1)};
+        failures += one_arithmetic_case(twice, true, 1100, 5300, 2 * H);
         failures += refusal_cases(q8);
     }
 
