@@ -5615,10 +5615,13 @@ all took 0.5 to 1.2. From the launch of a server to its first answer, s, before 
 an RTX 5070 Ti, 12B 23.4 / 23.0 and 27.8 / 27.2, Qwen3.8 27B 35.0 / 34.6 on the RTX 4090, Qwen3.5 9B 20.9 / 21.6 on the RTX 5070 Ti. A
 second start times nothing.
 
-**Open.** The rows run every kernel with its code read from memory, for in a round other kernels take its place on the SMs. That is not
-so for a kernel that the round's other calls run too. On the RTX 3060 the attention's output matrix of E4B (2560x2048) goes to the
-register MMA at two to eight tokens, for 0.4 us a launch. With its code left on the SMs the ring tile is 0.4 to 0.6 us ahead. At eight
-requests this call is all that differs in the table's last row.
+**Tried and left: warm code.** The rows run every kernel with its code read from memory, for in a round other kernels take its place on
+the SMs. That is not so for a kernel that the round's other calls run too. On the RTX 3060 the attention's output matrix of E4B
+(2560x2048) goes to the register MMA at two to eight tokens, for 0.4 us a launch. With its code left on the SMs the ring tile is 0.4 to
+0.6 us ahead, and at eight requests this call is all that differs in the table's last row. Timed at every place of a round, for one, four
+and eight requests, the picks of cold rows cost 0.52, 0.15 and 0.15 % of it over the best kernel everywhere on the RTX 3060 and those of
+warm rows 0.13, 0.11 and 0.01, on an RTX 2080 Ti 0.23, 0.01 and 0.01 against 0.17, 0.01 and 0.01. At most 0.39 % of a round does not pay
+for a second kind of row.
 
 **What would reverse it.** A served cell that loses 1 % or more against `--start-timing off`, twice, or a board whose rounds with the
 tile for some of the calls are quicker than with it for all.
