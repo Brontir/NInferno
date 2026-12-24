@@ -263,7 +263,9 @@ DrafterPlan attach_drafters(DrafterPlan plan, const std::filesystem::path& targe
 struct ManifestState {
     bool exists = false; // the file is there
     bool parsed = false; // and is JSON with a drafters list
-    // Planned from this build's drafter registry (an update may name a new drafter).
+    // Planned from this build's drafter registry (an update may name a new drafter), and by a
+    // build whose GPUs take each drafter in this one's quantization, or served in it all the same
+    // (spec::served_drafter: a cache two GPU generations share).
     bool registry_current = false;
     // A drafter attached from a file that is gone, unreadable or written again since (its id is no
     // longer the recorded one); a file the user gave (status "attached") does not count, as no

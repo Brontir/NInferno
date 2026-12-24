@@ -99,6 +99,12 @@ bool same_conversion(const DrafterDecl& a, const DrafterDecl& b) {
            std::tie(b.repo, b.revision, b.gguf, b.recipe, b.quant, b.proposal_rows, b.ranking);
 }
 
+std::string drafter_file_tail(const std::string& recipe, const std::string& quant,
+                              std::uint64_t proposal_rows) {
+    return "." + recipe + (quant.empty() ? "" : "." + quant) +
+           (proposal_rows ? "_sl" + std::to_string(proposal_rows) : "") + ".ninferno";
+}
+
 ModelEntry parse_model_entry(const Json& item) {
     ModelEntry entry;
     entry.id       = json_text(item, "id");

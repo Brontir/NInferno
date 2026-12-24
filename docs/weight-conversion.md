@@ -431,7 +431,8 @@ otherwise the model converts without it and says why.
   and DFlash drafters `q8` (BF16 doubles the bytes every proposal reads, as for the Qwen companions,
   which take Q8 in every recipe), and a Gemma 4 assistant's head restricted to the 98,304 most
   frequent tokens (`gemma4_ranking2.i64`, the family's one vocabulary). The artifact is named by what
-  it holds (`<repo>.<recipe>.nvfp4_sl98304.ninferno`).
+  it holds (`<repo>.<recipe>.nvfp4_sl98304.ninferno`). GPUs of two generations that share a cache
+  each serve their own file beside the other's; the first start of each converts it.
 
 A block-diffusion drafter converts on its own and is paired with its target at load time: Meta's
 Muse Glimmer assistant (`MuseGlimmerAssistantModel`, BF16) or the `dflash` GGUF, with the

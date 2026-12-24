@@ -1557,7 +1557,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             convert_options.round_tiny_scales   = options.conversion.round_tiny_scales;
             convert_options.maintainer_quantize = options.conversion.maintainer_quantize;
             convert_options.log                 = options.log;
-            std::string suffix;
+            std::uint64_t shortlist{};
             if (d.decl.proposal_rows) {
                 if (const auto ranking = resolve_ranking(d.decl.ranking, options.repository)) {
                     convert_options.proposal      = true;
@@ -1566,7 +1566,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     // By name and content, not by where it lay: the drafter's bytes are the same
                     // on every machine that converts it.
                     convert_options.ranking_label = ranking_label(d.decl.ranking, *ranking);
-                    suffix = "_sl" + std::to_string(d.decl.proposal_rows);
+                    shortlist                     = d.decl.proposal_rows;
                     d.checks.push_back("ok ranking " + convert_options.ranking_label + " from " +
                                        ranking->string());
                 } else {
@@ -1593,15 +1593,14 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             const std::string stem = local_path            ? local_path->stem().string()
                                      : d.decl.gguf.empty() ? repo_name(d.decl.repo)
                                                            : fetched.model.stem().string();
-            // Named by what it holds: --drafter-quant replaces the declared quantization.
-            const std::string quant =
-                convert_options.drafter_quant.empty() ? "" : "." + convert_options.drafter_quant;
             // Content options the name does not carry give the drafter a directory of its own.
             const auto variant = drafter_options_key(convert_options);
             const auto home    = variant.empty() ? dir : dir / ("options-" + variant);
             fs::create_directories(home);
+            // Named by what it holds: --drafter-quant replaces the declared quantization.
             convert_options.out =
-                home / (stem + "." + d.decl.recipe + quant + suffix + ".ninferno");
+                home / (stem + spec::drafter_file_tail(d.decl.recipe, convert_options.drafter_quant,
+                                                       shortlist));
             // A file the refresh refused (refresh_changed_drafters: another drafter written at this
             // path) is no cache: converted again from the checkpoint just fetched.
             // A cache is the file its report describes: readable, with the id the report records.
@@ -1774,9 +1773,12 @@ PlannedDrafter check_attached(const DrafterPlan& plan, const Json& entry, const 
 // drafter the user named, but as another conversion of the same checkpoint.
 void keep_earlier_drafters(DrafterPlan& plan, const fs::path& target_artifact,
                            const AttachOptions& options) {
-    Json before;
+    Json manifest, before;
     try {
-        before = Json::parse(read_file(spec::manifest_path(target_artifact))).at("drafters");
+        manifest = Json::parse(read_file(spec::manifest_path(target_artifact)));
+        for (const auto& d : manifest.at("drafters")) {
+            before.push_back(spec::served_drafter(manifest, d));
+        }
     } catch (const std::exception&) { return; } // no earlier start to take one from
     for (auto& d : plan.drafters) {
         // Not a component of the target, an optional variant, or a file given in this start.
@@ -1956,9 +1958,16 @@ ManifestState read_manifest_state(const fs::path& artifact) {
         for (const auto& base : target.value("lineage", Json::array())) {
             if (base.is_string()) { state.lineage.push_back(base.get<std::string>()); }
         }
-        for (const auto& d : manifest.at("drafters")) {
+        for (const auto& entry : manifest.at("drafters")) {
+            const auto d      = spec::served_drafter(manifest, entry);
             const auto status = d.value("status", std::string());
             state.attached    = state.attached || attached_status(status);
+            // Planned by a build for other GPUs, whose registry gives it another quantization.
+            const auto* declared = spec::declared_drafter(manifest, d);
+            if (declared != nullptr &&
+                d.value("waiting", d).value("quant", std::string()) != declared->quant) {
+                state.registry_current = false;
+            }
             // A file the user gave (--drafter-artifact) is not planned again: a plan made without
             // that flag would drop the entry, which the refresh takes back once its file passes.
             if (status != "attached" && changed_since_attach(d, true)) { state.changed = true; }

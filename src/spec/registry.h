@@ -173,6 +173,10 @@ private:
 // Whether two declarations convert to the same drafter file: the same checkpoint, recipe,
 // quantization and shortlist.
 [[nodiscard]] bool same_conversion(const DrafterDecl& a, const DrafterDecl& b);
+// What follows the checkpoint's name in its converted file's: the recipe, the quantization ("":
+// as the recipe leaves it) and the shortlist's rows (0: the full head).
+[[nodiscard]] std::string drafter_file_tail(const std::string& recipe, const std::string& quant,
+                                            std::uint64_t proposal_rows);
 
 
 } // namespace ninferno::spec

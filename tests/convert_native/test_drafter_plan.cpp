@@ -10,7 +10,8 @@
 // all of it at the same shape, only the choices of its own MTP layers at a nearby one; a
 // checkpoint the dense converter reads (gpt-oss) is described as the dense engine's; attaching
 // is still to do while the manifest is missing or lists a published drafter as failed; a drafter
-// that cannot be had leaves its place to the one an earlier start attached.
+// that cannot be had leaves its place to the one an earlier start attached; builds of two GPU
+// generations each serve their own file of a drafter from one manifest.
 #include "convert/acquire.h"
 #include "convert/drafters.h"
 
@@ -52,6 +53,8 @@ void expect(bool condition, const std::string& what, const std::string& detail =
         ++failures;
     }
 }
+
+const spec::Registry& builtin() { return spec::Registry::builtin(); }
 
 const spec::Registry& registry() {
     static const spec::Registry out = spec::Registry::parse(R"({
@@ -1294,12 +1297,102 @@ void keeps_earlier_drafter() {
            "an earlier drafter whose file is gone does not serve");
 }
 
+// GPUs of two generations share a cache, and their builds' registries give one drafter two
+// quantizations ("quant_by_arch"): a manifest the other build wrote is planned again until this
+// build's file lies beside the other's; then each build serves its own from that manifest as it is.
+void two_generations_share_a_cache() {
+    const ninferno::test::artifact_fixture::Fixture target, drafter;
+    target.write();
+    drafter.write();
+    const auto manifest_path      = spec::manifest_path(target.entry);
+    const spec::ModelEntry* model = nullptr;
+    spec::DrafterDecl own;
+    for (const auto& entry : builtin().models()) {
+        for (const auto& d : entry.drafters) {
+            if (model == nullptr && d.kind == "gemma4_assistant") {
+                model = &entry;
+                own   = d;
+            }
+        }
+    }
+    expect(model != nullptr && !own.quant.empty(), "a drafter whose kind names its quantization");
+    if (model == nullptr) { return; }
+    auto other  = own;
+    other.quant = own.quant == "q8" ? "nvfp4" : "q8";
+    // A drafter's converted file, its report and its options, as an attach leaves them.
+    const auto id   = spec::artifact_id_hex(drafter.entry);
+    const auto file = [&](const spec::DrafterDecl& d) {
+        return (drafter.directory /
+                ("assistant" + spec::drafter_file_tail(d.recipe, d.quant, d.proposal_rows)))
+            .string();
+    };
+    const auto convert = [&](const spec::DrafterDecl& d, const std::string& reported,
+                             const std::string& made_with) {
+        std::filesystem::copy_file(drafter.entry, file(d),
+                                   std::filesystem::copy_options::overwrite_existing);
+        std::ofstream(file(d) + ".conversion.json") << Json{{"artifact_id", reported}}.dump();
+        std::ofstream(file(d) + ".options") << made_with;
+    };
+    convert(other, id, "tokenizer=a");
+    auto entry           = spec::drafter_json(other);
+    entry["status"]      = "converted";
+    entry["artifact"]    = file(other);
+    entry["artifact_id"] = id;
+    const auto write     = [&](const Json& drafter_entry) {
+        std::ofstream(manifest_path) << Json{
+                {"schema", 1},
+                {"entry", model->id},
+                {"registry_sha256", builtin().source_sha256()},
+                {"drafters",
+             Json::array({drafter_entry})}}.dump();
+        return read_text(manifest_path);
+    };
+    const auto served = [&] {
+        const auto m = spec::read_manifest(manifest_path);
+        return m && m->drafters.size() == 1 ? m->drafters[0].artifact : std::string();
+    };
+    const auto written = write(entry);
+    expect(served() == file(other) && cv::drafters_incomplete(target.entry),
+           "the other generation's drafter serves until this build's is converted");
+    convert(own, id, "tokenizer=a");
+    expect(served() == file(own) && !cv::drafters_incomplete(target.entry) &&
+               read_text(manifest_path) == written,
+           "this build's file beside it serves, and the manifest is left to the other one",
+           served());
+    // The other build's wait for its own quantization is not this one's.
+    auto waited                 = entry;
+    waited["waiting"]           = spec::drafter_json(own);
+    waited["waiting"]["status"] = "failed: x";
+    write(waited);
+    expect(!cv::drafters_incomplete(target.entry), "this build's file is here: nothing waits");
+    // A file that is not the one its report describes, or made with other options, is no drafter
+    // of this target: planned again.
+    write(entry);
+    convert(own, "00", "tokenizer=a");
+    expect(served() == file(other) && cv::drafters_incomplete(target.entry),
+           "a file its report does not describe does not serve");
+    convert(own, id, "tokenizer=b");
+    expect(served() == file(other) && cv::drafters_incomplete(target.entry),
+           "a file made with other options does not serve");
+    // This build's own entry, and one the user gave, are left as they are.
+    auto mine           = spec::drafter_json(own);
+    mine["status"]      = "cached";
+    mine["artifact"]    = file(own);
+    mine["artifact_id"] = id;
+    write(mine);
+    expect(served() == file(own) && !cv::drafters_incomplete(target.entry),
+           "this build's own drafter needs no plan");
+    convert(own, id, "tokenizer=a");
+    entry["status"] = "attached";
+    write(entry);
+    expect(served() == file(other) && !cv::drafters_incomplete(target.entry),
+           "a drafter the user gave stays the one given");
+}
+
 // --drafter REPO: a drafter the registry does not pin. Its kind is read from its config's
 // architecture; it is checked against the target as a declared one is and refused with a plain
 // reason; one that fits is placed as its kind runs on the target's engine and replaces the
 // declared drafter of its kind (the registry's own, named by its repository, is kept).
-const spec::Registry& builtin() { return spec::Registry::builtin(); }
-
 cv::DrafterTarget qwen9b() {
     cv::DrafterTarget t;
     t.repo         = "unsloth/Qwen3.5-9B-GGUF";
@@ -1564,6 +1657,7 @@ int main() {
     dspine_is_no_dflash();
     keeps_given_drafters();
     keeps_earlier_drafter();
+    two_generations_share_a_cache();
     lineage();
     reused_lineage();
     reused_gguf_source();
