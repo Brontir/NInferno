@@ -10,6 +10,10 @@
 // one pass of it holds, by its columns, eight at least. A narrow call is a tile the board may fill
 // with more columns, and its tokens have the bytes of the call that fills it.
 //
+// Then the 16-bit weights that leave the band's staged tile for the register MMA's, of few rows or
+// of a short K (few_rows_route, staged_rule): there a token has the same bytes in a call of any
+// width up to a chunk's 4,096.
+//
 // Then the shapes with kernels of their own, the fused input projections among them: their plans
 // choose the arithmetic by prefill_route_tokens and must size their workspace by the same width.
 // Every call here runs in what the query gives a call of its width alone. Some of their 16-bit
@@ -105,6 +109,11 @@ struct Shape {
 
 constexpr Shape kShapes[] = {{1280, 2304}, {4096, 3840}, {15360, 3840}};
 
+// Gemma 4 E4B's per-layer input, its gate and its projection, the rows of a Gated DeltaNet's
+// control, and a K on each side of the shortest one that is split.
+constexpr Shape kSmallBf16[] = {{256, 2560}, {2560, 256}, {32, 4096},
+                                {48, 5120},  {256, 640},  {256, 448}};
+
 quantized_weight::PackedWeight packed_weight(QType qtype, std::int32_t n, std::int32_t k) {
     constexpr std::uint32_t kSeed = 7;
     switch (qtype) {
@@ -158,8 +167,8 @@ std::vector<std::uint16_t> activation(std::int32_t rows, std::int32_t tokens, st
 
 using Outputs = std::vector<std::vector<std::uint16_t>>;
 
-// The columns the activations here hold, and those of a wide call.
-constexpr std::int32_t kWide = 300;
+// The columns the activations here hold, and those of a wide call; of a chunk, the widest there is.
+constexpr std::int32_t kWide = 300, kChunk = 4096;
 
 // One layer. `run` makes a call of its own of the columns [offset, offset + tokens), in the
 // workspace the op asks for a call of that width.
@@ -171,6 +180,8 @@ struct Layer {
     std::function<std::int32_t(std::int32_t tokens)> reference;
     // False where the layer's kernels split K by the call's width: its calls must run, no more.
     bool same_bytes = true;
+    // The columns of its activations: past kWide its wide calls are compared too.
+    std::int32_t widest = kWide;
 };
 
 // A whole column tile of ggml's matrix kernel or of the ring's; of the other routes any call.
@@ -210,7 +221,12 @@ int check(const Layer& layer) {
         compare(5, 3);
         compare(16, 16);
         compare(31, 7);
-        compare(kWide - 1, 1);
+        compare(layer.widest - 1, 1);
+        for (const std::int32_t tokens : {32, 33, 64, 65, 128, 1024}) {
+            if (layer.widest <= kWide) break;
+            compare(0, tokens);
+            compare(layer.widest - tokens, tokens);
+        }
     } catch (const std::exception& error) {
         std::cerr << "THROWS " << layer.label << ": " << error.what() << '\n';
         ++failures;
@@ -247,15 +263,16 @@ Tensor columns(const DeviceBuffer& data, std::int32_t rows, std::int32_t offset,
 }
 
 // linear, linear_add, linear_swiglu or linear_geglu of one weight.
-int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = true) {
+int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = true,
+                 std::int32_t widest = kWide) {
     const bool gated        = op == Op::SwiGlu || op == Op::GeGlu;
     const std::int32_t rows = gated ? weight.n / 2 : weight.n;
     const generic::Problem problem{weight.qtype, policy.value, rows, weight.k,
                                    gated           ? generic::Epilogue::SwiGlu
                                    : op == Op::Add ? generic::Epilogue::AddResidual
                                                    : generic::Epilogue::Store};
-    const DeviceBuffer x = to_device(activation(weight.k, kWide, 11));
-    const auto residual  = activation(rows, kWide, 13);
+    const DeviceBuffer x = to_device(activation(weight.k, widest, 11));
+    const auto residual  = activation(rows, widest, 13);
     const auto run       = [&](std::int32_t offset, std::int32_t tokens) -> Outputs {
         const auto first       = residual.begin() + static_cast<std::ptrdiff_t>(offset) * rows;
         const DeviceBuffer out = to_device(
@@ -298,10 +315,15 @@ int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = t
     return check({.label = generic::format_label(weight.qtype) + ' ' + policy.name + ' ' +
                            kOpNames[static_cast<int>(op)] + " [" + std::to_string(weight.n) + ',' +
                            std::to_string(weight.k) + ']',
-                  .outputs   = {rows},
-                  .run       = run,
-                  .reference = [&](std::int32_t t) { return reference_tokens(problem, weight, t); },
-                  .same_bytes = same_bytes});
+                  .outputs = {rows},
+                  .run     = run,
+                  .reference =
+                      [&](std::int32_t t) {
+                          const std::int32_t whole = reference_tokens(problem, weight, t);
+                          return whole == kWide ? widest : whole;
+                      },
+                  .same_bytes = same_bytes,
+                  .widest     = widest});
 }
 
 // segmented_swiglu of a gate and an up projection of the format, each a weight of its own.
@@ -503,6 +525,14 @@ int main() {
                     ++cases;
                 }
             }
+        }
+    }
+    for (const Shape shape : kSmallBf16) {
+        const DeviceWeight stored = weight_of(QType::BF16, shape.rows, shape.k);
+        for (const Op op : {Op::Store, Op::Add}) {
+            failures +=
+                check_linear(stored.weight, op, {ops::LinearPolicy::A16Only, "a16"}, true, kChunk);
+            ++cases;
         }
     }
     for (const QType qtype : {QType::GGML_Q4_K, QType::GGML_Q6_K, QType::GGML_IQ2_S,
