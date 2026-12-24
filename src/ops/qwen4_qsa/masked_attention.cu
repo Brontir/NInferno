@@ -58,18 +58,18 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
 
 // The path of a call over FP8 keys, a fixed rule of its shape (never of the data): the kernel that
 // multiplies less. The dense prompt kernel with the key mask multiplies a row by every visible key,
-// N - W / 2 of them on average in a call of W rows ending at N keys, and does no less for a few
-// rows than for half a tile's 64. The union-sparse kernel takes 8 rows at a time over the union of
-// their blocks: for rows choosing their 513 blocks independently (a real text's neighbours overlap
-// more) U(N) = N (1 - (1 - 2052 / N)^8) keys. A row by a key costs it 1.5x. Measured on the RTX
-// 4070 Ti and the RTX 4060 Ti, 180 shapes of 16 to 2048 rows, 1.5K to 24K keys, rows choosing
-// nearly alike and far apart; us, dense / sparse on the RTX 4070 Ti at 6K keys, rows far apart:
+// N - W / 2 of them on average in a call of W rows ending at N keys, and does no less for a few rows
+// than for half a tile's 64. The union-sparse kernel takes 8 rows at a time over the union of their
+// blocks: for rows choosing their 513 blocks independently (a real text's neighbours overlap more)
+// U(N) = N (1 - (1 - 2052 / N)^8) keys. A row by a key costs it 1.5x. Measured on the RTX 4070 Ti
+// and the RTX 4060 Ti, 244 shapes of 16 to 2048 rows, 1.5K to 24K keys, rows choosing nearly alike
+// and far apart; us, dense / sparse on the RTX 4070 Ti at 6K keys, rows far apart:
 //   W   16:  163 /   71
 //   W   48:  157 /  187
 //   W  256:  339 /  807
 //   W 2048: 2785 / 4809
-// Any ratio from 1.4 to 1.7 loses 4.6 % to the better kernel by the mean of the shapes; the
-// union-sparse kernel alone loses 32 %.
+// Any ratio from 1.4 to 1.6 loses 5.4 % to the better kernel by the mean of the shapes, the
+// union-sparse kernel alone 33 %.
 //
 // INT8 keys have the row kernel at every width and length: a row's bytes then follow the row alone.
 constexpr int kDenseMaskedLeastRows      = kMxfp8TiledQueryRows / 2;
