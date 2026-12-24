@@ -165,9 +165,9 @@ void RoundRace::fill(int i) {
 
 template <class Launch>
 RoundRace::Row RoundRace::row(Launch&& launch) {
-    // A companion ends with the last call it follows, and a warp of it with the last that has a
-    // share for it. So the row's last call is one that no kernel begins, with a share for every
-    // warp and nothing to read, behind all the fillers' bytes: the companion waits for it, in its
+    // A companion leaves the last call it follows alone, and a warp of it the last that has a share
+    // for it. So a row ends with two that no kernel begins, with a share for every warp and nothing
+    // to read, behind all the fillers' bytes: the companion waits for the first of them, in its
     // places, to the row's end, whichever kernel the row launches and in a row of the filler alone.
     const int warps = companion_ == nullptr ? 0 : companion_->warps();
     const WalkCall last{
@@ -178,7 +178,7 @@ RoundRace::Row RoundRace::row(Launch&& launch) {
         [&] {
             if (companion_ != nullptr) timer_.timer_.wait(kSettleUs);
             for (int i = 0; i < launches_; ++i) launch(i);
-            (void)WeightWalk::marks(timer_.stream_, last);
+            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(timer_.stream_, last); }
         },
         companion_);
     r.graph.instantiate(r.definition);

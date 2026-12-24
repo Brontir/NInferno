@@ -111,6 +111,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
         const int units = a.tiles * a.steps;
         const int from  = follower * a.shares / followers;
         const int group = min((follower + 1) * a.shares / followers - from, 32);
+        const bool last = i == count - 1;
         if (group <= 0) continue;
         const auto share = [&](int s) { // as the CTAs cut the row
             return static_cast<int>(static_cast<unsigned>(s) * static_cast<unsigned>(units) /
@@ -134,6 +135,9 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
                 }
                 begun = __any_sync(0xffffffffU, mark >= 0 && call >= i);
                 if (begun || !__any_sync(0xffffffffU, early)) break;
+                // The window is full and the call before the last is done: the last begins without
+                // a companion beside it. A clean mark is that of a call before the first, done.
+                if (last && __all_sync(0xffffffffU, call == i - 1 && unit == kShareDone)) return;
             }
             for (int s = 0; s < group && !begun; ++s) {
                 const int u = share(from + s) + d;
@@ -199,7 +203,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
                 }
             }
         }
-        while (begun && mark_at(words + from) < (i << 16 | kShareDone)) {
+        while (begun && !last && mark_at(words + from) < (i << 16 | kShareDone)) {
             if (ended()) return;
         }
     }

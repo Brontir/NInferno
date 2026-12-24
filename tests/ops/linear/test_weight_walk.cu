@@ -279,10 +279,10 @@ void check_behind(const DeviceContext& device) {
 }
 
 // A graph with a kernel that fills every SM: beside a companion on each it takes a second wave, so
-// the companion goes after the trial's replays, half of which ran with it. A share of two units for
-// each of its warps, and a window that holds one of them: the warps stay to the graph's end, for
-// the call never begins. A short kernel of one CTA first: the companion has its places by the time
-// the other one starts.
+// the companion goes after the trial's replays, half of which ran with it. Two calls that never
+// begin, a share of two units of each for every warp, and a window that holds one of them: the
+// warps wait for the first call to the graph's end. A short kernel of one CTA first: the companion
+// has its places by the time the other one starts.
 void check_trial(const DeviceContext& device) {
     int sms = 0;
     CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
@@ -296,7 +296,7 @@ void check_trial(const DeviceContext& device) {
         device.stream,
         [&] {
             light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            (void)WeightWalk::marks(device.stream, followed.call);
+            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(device.stream, followed.call); }
             // 48 warps an SM, all it holds.
             light_kernel<<<static_cast<unsigned>(3 * sms), 512, 0, device.stream>>>(500'000);
         },
@@ -315,9 +315,52 @@ void check_trial(const DeviceContext& device) {
     expect(quarter > 0 && totals.pieces == 2 * quarter,
            "it reads as much after the replays without one as before them");
     const auto verdicts = walk.verdicts();
-    expect(verdicts.size() == 1 && !verdicts[0].stays && verdicts[0].calls == 1 &&
+    expect(verdicts.size() == 1 && !verdicts[0].stays && verdicts[0].calls == 2 &&
                verdicts[0].with_ms > 1.5 * verdicts[0].without_ms,
            "a companion that takes a light kernel's SMs goes");
+}
+
+// The CTAs of a followed call as the companion sees them, done.
+__global__ void done_kernel(WalkMarks marks, int shares) {
+    const int share = static_cast<int>(threadIdx.x);
+    if (share < shares) marks.words[share] = marks.call << 16 | 0xffff;
+}
+
+// The companion leaves a graph's last call alone. The graph is check_trial's, but its first call is
+// done before the kernel of every warp starts, which takes one wave.
+void check_last(const DeviceContext& device) {
+    int sms = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
+    constexpr int kTrial = 8;
+    constexpr int kWarps = 4;
+    const int shares     = std::min(sms * kWarps, kWalkMostShares);
+    WeightWalk walk(
+        WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = kTrial});
+    const SmallCall small(2 * shares, shares);
+    DecodeGraphDefinition definition;
+    definition.capture(
+        device.stream,
+        [&] {
+            const WalkMarks first = WeightWalk::marks(device.stream, small.call);
+            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
+            done_kernel<<<1, 1024, 0, device.stream>>>(first, shares);
+            (void)WeightWalk::marks(device.stream, small.call);
+            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
+            light_kernel<<<static_cast<unsigned>(3 * sms), 512, 0, device.stream>>>(500'000);
+        },
+        &walk);
+    DecodeGraphExecutable graph;
+    graph.instantiate(definition);
+    for (int replay = 0; replay <= kTrial; ++replay) {
+        graph.launch(device.stream);
+        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    }
+    const auto totals = walk.totals();
+    expect(totals.pieces == static_cast<std::uint64_t>(totals.launches) * 2 * shares,
+           "a unit a share of either call, all that the window holds");
+    const auto verdicts = walk.verdicts();
+    expect(verdicts.size() == 1 && verdicts[0].with_ms < 1.2 * verdicts[0].without_ms,
+           "no companion beside the last call");
 }
 
 // A call whose CTAs leave the companion no place on their SMs ends it: the graph is check_trial's,
@@ -337,8 +380,10 @@ void check_crowded(const DeviceContext& device) {
         [&] {
             expect(WeightWalk::follows(device.stream), "a capture that asks for a companion");
             light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            expect(WeightWalk::marks(device.stream, small.call).words != nullptr,
-                   "marks for a call with room beside it");
+            for (int i = 0; i < 2; ++i) {
+                expect(WeightWalk::marks(device.stream, small.call).words != nullptr,
+                       "marks for a call with room beside it");
+            }
             expect(WeightWalk::marks(device.stream, small.call, false).words == nullptr,
                    "none for one without");
             expect(WeightWalk::marks(device.stream, small.call).words == nullptr,
@@ -563,6 +608,7 @@ int main() {
         check_behind(device);
         check_trial(device);
         check_trials_apart(device);
+        check_last(device);
         check_crowded(device);
         check_passed(device);
         check_race(device);
