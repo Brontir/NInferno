@@ -21,6 +21,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "core/pdl.cuh"
+#include "core/per_device.h"
 #include "ops/common/mma.cuh"
 
 #include <cuda_bf16.h>
@@ -1019,12 +1020,19 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
     }
 }
 
-// The down projection of a wide call: the arithmetic of down_mma_kernel in its order, so its bytes,
-// with a row's whole K in one CTA: 16 rows a warp by NB columns, the 512-value slices in turn. R'
-// and the norms are there already (entry_norm_kernel).
-constexpr int kWideWarps    = 6;  // 96 rows: three CTAs hold the 260
-constexpr int kWideTiles    = 2;  // of 8 columns, a CTA of the down projection
-constexpr int kWideUpTokens = 32; // columns a CTA of the up projection
+// The down projection of a wide call, down_mma_kernel's arithmetic in its order, so its bytes, cut
+// for throughput: a CTA has every row of the weight, a warp sixteen, by kWideColumns columns of one
+// 512-value slice, so each activation is staged once. down_reduce_kernel adds the slices up.
+constexpr int kWideTiles   = 4;
+constexpr int kWideColumns = 8 * kWideTiles;
+constexpr int kWideWarps   = 17; // the 256 rows of the low rank and the inject rows
+
+template <Fmt F>
+struct WideStage {
+    __nv_bfloat16 act[2][kWideColumns][kMPitch];
+    float asum[kWideColumns][kMChunks];
+    float warp_ss[8][kWideColumns];
+};
 
 template <Fmt F>
 struct Quarter { // 128 values of the lane's two rows
@@ -1045,96 +1053,150 @@ __device__ __forceinline__ Quarter<F> load_quarter(const WRef& w, int ra, int rb
     return r;
 }
 
-template <Fmt F, int NT>
-__global__ void __launch_bounds__(32 * kWideWarps, 2) down_wide_kernel(DownParams p) {
-    constexpr int NB = 8 * NT, kPieces = NB * (kMSlice / 64); // a warp stages 64 values a piece
-    constexpr int kLoads = (kPieces + kWideWarps - 1) / kWideWarps;
-    __shared__ __align__(16) __nv_bfloat16 act[2][NB][kMPitch];
-    __shared__ float asum[NB][kMChunks];
+// R' at the values k, k + 1 of the call's column t.
+__device__ __forceinline__ float2 entry_pair(const DownParams& p, int t, int k, int stream) {
+    const long long at = static_cast<long long>(t) * S * p.hidden + k;
+    if (p.entry == static_cast<int>(Qwen4HcEntry::Plain)) {
+        return *reinterpret_cast<const float2*>(p.res_in + at);
+    }
+    const long long from = p.entry == static_cast<int>(Qwen4HcEntry::Widen)
+                               ? at
+                               : static_cast<long long>(t) * p.hidden + k - stream * p.hidden;
+    const float2 b = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(p.block + from));
+    if (p.entry != static_cast<int>(Qwen4HcEntry::Combine)) { return b; }
+    const float w  = 2.0F * sigmoidf_(p.inj_in[t * S + stream]);
+    const float2 x = *reinterpret_cast<const float2*>(p.res_in + at);
+    return make_float2(fmaf(w, b.x, x.x), fmaf(w, b.y, x.y));
+}
+
+template <Fmt F>
+__global__ void __launch_bounds__(32 * kWideWarps, 1) down_wide_kernel(DownParams p) {
+    constexpr int NT = kWideTiles, NB = kWideColumns;
+    constexpr int kPieces = 8 * NB, kBatch = 8; // a warp stages 64 values of a column a piece
+    extern __shared__ __align__(16) char shared[];
+    auto& stage   = *reinterpret_cast<WideStage<F>*>(shared);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
-    const int row0 = (blockIdx.x * kWideWarps + warp) * 16, first = blockIdx.y * NB;
-    const int ra = min(row0 + g, p.n - 1), rb = min(row0 + g + 8, p.n - 1);
-    const int K = S * p.hidden, per_stream = p.hidden / kMSlice;
-    Quarter<F> next = load_quarter<F>(p.w, ra, rb, 0, q);
+    const int warps = blockDim.x / 32, K = S * p.hidden, k_base = blockIdx.x * kMSlice;
+    const int first = blockIdx.y * NB, stream = k_base / p.hidden;
+    const int ra = min(warp * 16 + g, p.n - 1), rb = min(warp * 16 + g + 8, p.n - 1);
+    Quarter<F> next = load_quarter<F>(p.w, ra, rb, k_base, q);
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
 
-    float y[NT][4] = {};
-    for (int j = 0; j < K / kMSlice; ++j) {
-        float2 r[kLoads];
+    for (int piece0 = warp; piece0 < kPieces; piece0 += kBatch * warps) {
+        float2 r[kBatch];
 #pragma unroll
-        for (int i = 0; i < kLoads; ++i) {
-            const int piece = i * kWideWarps + warp, t = first + piece / 8;
-            const int k = j * kMSlice + 64 * (piece % 8) + 2 * lane;
-            r[i]        = make_float2(0.0F, 0.0F);
+        for (int i = 0; i < kBatch; ++i) {
+            const int piece = piece0 + i * warps, t = first + piece / 8;
+            r[i] = make_float2(0.0F, 0.0F);
             if (piece < kPieces && t < p.tokens) {
-                r[i] =
-                    *reinterpret_cast<const float2*>(p.res_out + static_cast<long long>(t) * K + k);
+                r[i] = entry_pair(p, t, k_base + 64 * (piece % 8) + 2 * lane, stream);
             }
         }
 #pragma unroll
-        for (int i = 0; i < kLoads; ++i) {
-            const int piece = i * kWideWarps + warp, pair = 32 * (piece % 8) + lane;
+        for (int i = 0; i < kBatch; ++i) {
+            const int piece = piece0 + i * warps, t = piece / 8, pair = 32 * (piece % 8) + lane;
             if (piece >= kPieces) { break; }
-            const float2 gm = *reinterpret_cast<const float2*>(p.gamma + j * kMSlice + 2 * pair);
-            stage_pair<F>(act, asum, piece / 8, pair, make_float2(r[i].x * gm.x, r[i].y * gm.y));
+            const int k = k_base + 2 * pair;
+            if (p.res_out != nullptr && first + t < p.tokens) {
+                *reinterpret_cast<float2*>(p.res_out + static_cast<long long>(first + t) * K + k) =
+                    r[i];
+            }
+            float ss[1] = {fmaf(r[i].x, r[i].x, r[i].y * r[i].y)};
+            ss[0]       = reduce_scatter<1>(ss, lane);
+            if (lane == 0) { stage.warp_ss[piece % 8][t] = ss[0]; }
+            const float2 gm = *reinterpret_cast<const float2*>(p.gamma + k);
+            stage_pair<F>(stage.act, stage.asum, t, pair,
+                          make_float2(r[i].x * gm.x, r[i].y * gm.y));
         }
-        __syncthreads();
-        float part[NT][4];
-        for (int kq = 0; kq < 4; ++kq) {
-            const Quarter<F> now = next;
-            const int k          = j * kMSlice + 128 * kq;
-            if (k + 128 < K) { next = load_quarter<F>(p.w, ra, rb, k + 128, q); }
-            float acc[NT][4] = {};
+    }
+    __syncthreads();
+    if (tid < NB && first + tid < p.tokens) {
+        float sum = 0.0F;
 #pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                const MDec d = mdecode<F>(now.ha, now.hb, now.ca[i], now.cb[i], k + 32 * i);
-                mma_chunk<F, NT>(d, &act[0][0][0], kMPitch, NB * kMPitch, 128 * kq + 32 * i,
-                                 &asum[0][4 * kq + i], kMChunks, lane, acc);
-            }
+        for (int w = 0; w < 8; ++w) { sum += stage.warp_ss[w][tid]; }
+        p.ss_part[(first + tid) * gridDim.x + blockIdx.x] = sum;
+    }
+
+    float part[NT][4];
+    for (int kq = 0; kq < 4; ++kq) {
+        const Quarter<F> now = next;
+        if (kq < 3) { next = load_quarter<F>(p.w, ra, rb, k_base + 128 * (kq + 1), q); }
+        float acc[NT][4] = {};
 #pragma unroll
-            for (int e = 0; e < 4 * NT; ++e) {
-                part[e / 4][e % 4] =
-                    kq == 0 ? acc[e / 4][e % 4] : part[e / 4][e % 4] + acc[e / 4][e % 4];
-            }
+        for (int i = 0; i < 4; ++i) {
+            const int kl = 128 * kq + 32 * i;
+            const MDec d = mdecode<F>(now.ha, now.hb, now.ca[i], now.cb[i], k_base + kl);
+            mma_chunk<F, NT>(d, &stage.act[0][0][0], kMPitch, NB * kMPitch, kl,
+                             &stage.asum[0][4 * kq + i], kMChunks, lane, acc);
         }
 #pragma unroll
         for (int e = 0; e < 4 * NT; ++e) {
-            const int t = min(first + 8 * (e / 4) + 2 * q + (e & 1), p.tokens - 1);
-            y[e / 4][e % 4] =
-                fmaf(__ldcg(p.rstd + t * S + j / per_stream), part[e / 4][e % 4], y[e / 4][e % 4]);
+            part[e / 4][e % 4] =
+                kq == 0 ? acc[e / 4][e % 4] : part[e / 4][e % 4] + acc[e / 4][e % 4];
         }
-        __syncthreads();
     }
 #pragma unroll
     for (int e = 0; e < 4 * NT; ++e) {
-        const int t = first + 8 * (e / 4) + 2 * q + (e & 1), n = row0 + g + 8 * ((e & 2) >> 1);
-        if (t >= p.tokens || n >= p.n) { continue; }
-        const float v = y[e / 4][e % 4] * (1.0F / S);
-        if (n < L) {
-            p.lo[static_cast<long long>(t) * L + n] = v * sigmoidf_(v);
-        } else {
-            p.inject[t * S + (n - L)] = v;
+        const int t = first + 8 * (e / 4) + 2 * q + (e & 1), n = 16 * warp + g + 4 * (e & 2);
+        if (t < p.tokens && n < p.n) {
+            p.part[(static_cast<long long>(t) * gridDim.x + blockIdx.x) * p.n + n] =
+                part[e / 4][e % 4];
         }
     }
 }
 
-constexpr int kUpThreads = 128; // 4 warps
-constexpr int kUpMChans  = 16;  // channels a CTA: a warp's m16 tile is 4 channels
+// The slices of a wide call's down projection added up, a CTA a column: the norms, lo, inject.
+__global__ void __launch_bounds__(kThreads) down_reduce_kernel(DownParams p) {
+    __shared__ float rs[S];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int t = blockIdx.x, tid = threadIdx.x;
+    const int per_stream = p.hidden / kMSlice, splits = S * per_stream;
+    if (tid < S) {
+        float sum = 0.0F;
+        for (int j = 0; j < per_stream; ++j) {
+            sum += p.ss_part[t * splits + tid * per_stream + j];
+        }
+        rs[tid]             = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+        p.rstd[t * S + tid] = rs[tid];
+    }
+    __syncthreads();
+    for (int n = tid; n < p.n; n += kThreads) {
+        const float* part = p.part + static_cast<long long>(t) * splits * p.n + n;
+        float y           = 0.0F;
+        for (int j = 0; j < splits; j += 4) { // H is a multiple of 512: four streams' slices
+            float v[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { v[i] = part[static_cast<long long>(j + i) * p.n]; }
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { y = fmaf(rs[(j + i) / per_stream], v[i], y); }
+        }
+        y *= 1.0F / S;
+        if (n < L) {
+            p.lo[static_cast<long long>(t) * L + n] = y * sigmoidf_(y);
+        } else {
+            p.inject[t * S + (n - L)] = y;
+        }
+    }
+}
+
+constexpr int kUpWarps     = 4;  // a decode call's CTA: a warp's m16 tile is 4 channels
+constexpr int kWideUpWarps = 16; // a wide call's, its columns staged for four times the channels
 constexpr int kUpPitch   = L + 16;
 constexpr int kUpChunks  = L / 32;
 
 // The up projection on tensor cores. A warp: one m16 tile, rows s * H + c for 4 channels c and
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
 // the other two from lane ^ 16, the gate times the norm, the streams' mean.
-template <Fmt F, int TB>
-__global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_kernel(UpParams p) {
+template <Fmt F, int TB, int Warps = kUpWarps>
+__global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks) up_mma_kernel(UpParams p) {
     constexpr int NT = TB > 8 ? TB / 8 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 los[2][NB][kUpPitch];
     __shared__ float lsum[NB][kUpChunks];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int g = lane >> 2, q = lane & 3;
-    const int c  = blockIdx.x * kUpMChans + warp * 4 + (g & 3);
+    const int c  = (blockIdx.x * Warps + warp) * 4 + (g & 3);
     const int sa = g >> 2, sb = sa + 2;
     const int ra = sa * p.hidden + c, rb = sb * p.hidden + c;
     p.take_pass<TB>();
@@ -1154,12 +1216,16 @@ __global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_
 #endif
     pdl::wait_for_dependencies();
 
-    // lo (two values a thread a column) and the epilogue's normalized inputs, loads together.
-    float2 lv[TB];
+    // lo, a warp 64 values of a column a piece, and the epilogue's normalized inputs, loads
+    // together.
+    constexpr int kLoads = 4 * TB / Warps;
+    static_assert(kLoads * Warps == 4 * TB, "whole pieces");
+    float2 lv[kLoads];
 #pragma unroll
-    for (int t = 0; t < TB; ++t) {
-        lv[t] = __ldcg(reinterpret_cast<const float2*>(
-            p.lo + static_cast<long long>(min(t, p.tokens - 1)) * L + 2 * tid));
+    for (int i = 0; i < kLoads; ++i) {
+        const int piece = i * Warps + warp, t = min(piece / 4, p.tokens - 1);
+        lv[i] = __ldcg(reinterpret_cast<const float2*>(p.lo + static_cast<long long>(t) * L +
+                                                       64 * (piece % 4) + 2 * lane));
     }
     const int K = S * p.hidden;
     float xa[NT][2], xb[NT][2];
@@ -1175,9 +1241,11 @@ __global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_
         }
     }
 #pragma unroll
-    for (int t = 0; t < NB; ++t) {
-        const float2 a = t < TB && t < p.tokens ? lv[t < TB ? t : 0] : make_float2(0.0F, 0.0F);
-        stage_pair<F>(los, lsum, t, tid, a);
+    for (int i = 0; i < 4 * NB / Warps; ++i) {
+        const int piece = i * Warps + warp, t = piece / 4;
+        const bool on = i < kLoads && t < p.tokens;
+        stage_pair<F>(los, lsum, t, 32 * (piece % 4) + lane,
+                      on ? lv[i < kLoads ? i : 0] : make_float2(0.0F, 0.0F));
     }
     __syncthreads();
 
@@ -1209,7 +1277,7 @@ __global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_
 // ---------------------------------------------------------------------------------------------
 // Prefill and standalone kernels.
 
-constexpr int kNormThreads = 512, kMaxHidden = 16384;
+constexpr int kNormThreads = 512;
 
 struct EntryNormParams {
     int entry = 0, hidden = 0;
@@ -1233,34 +1301,36 @@ __device__ __forceinline__ float entry_value(const EntryNormParams& p, int t, in
     return fmaf(2.0F * sigmoidf_(p.inj_in[t * S + s]), b, p.res_in[at]);
 }
 
-// R' (written unless Plain), the 1/rms of each stream, BF16 gamma * R' / rms (xn, where asked for):
-// a CTA a stream a column. The squares are added in down_mma_kernel's order: two values a thread, a
-// warp's halves first, the eight warps of 512 values, the slices.
+// R' (written unless Plain), the 1/rms of each stream, BF16 gamma * R' / rms: a CTA a stream a
+// column.
 __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParams p) {
-    __shared__ float part[kMaxHidden / 512][8];
+    // A CTA a (stream, column), four consecutive channels a thread a pass.
+    __shared__ float part[kNormThreads / 32];
     __shared__ float rstd_s;
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
     const int s = blockIdx.x, t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const long long base = static_cast<long long>(t) * S * p.hidden + s * p.hidden;
-    for (int c = 2 * tid; c < p.hidden; c += 2 * kNormThreads) {
-        const float2 r = make_float2(entry_value(p, t, s, c), entry_value(p, t, s, c + 1));
-        if (p.res_out != nullptr) { *reinterpret_cast<float2*>(p.res_out + base + c) = r; }
-        const float v = warp_sum(fmaf(r.x, r.x, r.y * r.y));
-        if (lane == 0) { part[c / 512][warp % 8] = v; }
+    float ss             = 0.0F;
+    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
+        float r[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { r[j] = entry_value(p, t, s, c + j); }
+        if (p.res_out != nullptr) {
+            *reinterpret_cast<float4*>(p.res_out + base + c) = make_float4(r[0], r[1], r[2], r[3]);
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { ss = fmaf(r[j], r[j], ss); }
     }
+    ss = warp_sum(ss);
+    if (lane == 0) { part[warp] = ss; }
     __syncthreads();
     if (tid == 0) {
         float sum = 0.0F;
-        for (int i = 0; i < p.hidden / 512; ++i) {
-            float slice = 0.0F;
-            for (int w = 0; w < 8; ++w) { slice += part[i][w]; }
-            sum += slice;
-        }
+        for (int w = 0; w < kNormThreads / 32; ++w) { sum += part[w]; }
         rstd_s = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
         if (p.rstd != nullptr) { p.rstd[t * S + s] = rstd_s; }
     }
-    if (p.xn == nullptr) { return; }
     __syncthreads();
     const float* res = p.res_out != nullptr ? p.res_out : p.res_in;
     const float rs   = rstd_s;
@@ -1486,7 +1556,7 @@ UpFn up_mma_fn(int tb) {
     case 16:
         return up_mma_kernel<F, 16>;
     default:
-        return up_mma_kernel<F, kWideUpTokens>;
+        return up_mma_kernel<F, kWideColumns, kWideUpWarps>;
     }
 }
 
@@ -1596,18 +1666,27 @@ DownFn down_kernel_for(Fmt f, int tb) {
     }
 }
 
-DownFn down_wide_for(Fmt f) {
+template <Fmt F>
+void launch_down_wide(const DownParams& p, dim3 grid, int warps, cudaStream_t stream) {
+    need(warps <= kWideWarps, "qwen4_hc_mix", "the down projection has more rows than a CTA");
+    static PerDevice<bool> raised;
+    allow_dynamic_smem(raised, down_wide_kernel<F>, sizeof(WideStage<F>));
+    CUDA_CHECK(pdl::launch_dependent({grid, dim3(32 * warps), sizeof(WideStage<F>), stream},
+                                     down_wide_kernel<F>, p));
+}
+
+void launch_down_wide(Fmt f, const DownParams& p, dim3 grid, int warps, cudaStream_t stream) {
     switch (f) {
     case Fmt::Q8:
-        return down_wide_kernel<Fmt::Q8, kWideTiles>;
+        return launch_down_wide<Fmt::Q8>(p, grid, warps, stream);
     case Fmt::Bf16:
-        return down_wide_kernel<Fmt::Bf16, kWideTiles>;
+        return launch_down_wide<Fmt::Bf16>(p, grid, warps, stream);
     case Fmt::Q4K:
-        return down_wide_kernel<Fmt::Q4K, kWideTiles>;
+        return launch_down_wide<Fmt::Q4K>(p, grid, warps, stream);
     case Fmt::Q5K:
-        return down_wide_kernel<Fmt::Q5K, kWideTiles>;
-    default:
-        return down_wide_kernel<Fmt::Q6K, kWideTiles>;
+        return launch_down_wide<Fmt::Q5K>(p, grid, warps, stream);
+    case Fmt::Q6K:
+        return launch_down_wide<Fmt::Q6K>(p, grid, warps, stream);
     }
 }
 
@@ -1646,6 +1725,17 @@ DecodeSizes decode_sizes(int hidden, int n, int tokens) {
             round256(sizeof(float) * ((n + kDownRows - 1) / kDownRows) * splits * tb),
             round256(sizeof(float) * L * tokens), round256(sizeof(float) * S * tokens),
             round256(sizeof(int) * kMaxRowGroups * fused_passes(tokens))};
+}
+
+struct WideSizes {
+    std::size_t part, ss, lo, rstd;
+};
+
+WideSizes wide_sizes(int hidden, int n, int tokens) {
+    const std::size_t columns = tokens, splits = S * hidden / kMSlice;
+    return {round256(sizeof(float) * n * splits * columns),
+            round256(sizeof(float) * splits * columns), round256(sizeof(float) * L * columns),
+            round256(sizeof(float) * S * columns)};
 }
 
 struct PrefillSizes {
@@ -1730,7 +1820,9 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     const int n = down.n;
     // Every decode carve grows with T, so the widest call bounds them.
     const DecodeSizes d = decode_sizes(hidden, n, max_tokens);
-    std::size_t bytes   = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
+    const WideSizes w   = wide_sizes(hidden, n, max_tokens);
+    std::size_t bytes =
+        std::max(d.part + d.ss + d.lo + d.rstd + d.tickets, w.part + w.ss + w.lo + w.rstd) + kSlack;
     {
         // the unfused form at any width (detail::qwen4_hc_form decides it per width)
         const PrefillSizes p  = prefill_sizes(hidden, n, up.k, max_tokens);
@@ -1773,35 +1865,40 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     e.res_out = res_out;
     e.gamma   = gamma;
     if (form == Qwen4HcForm::Fused && mma && tokens > kQwen4HcFusedMaxTokens) {
+        const WideSizes z = wide_sizes(hidden, weights.down.n, tokens);
+        const int groups  = (tokens + kWideColumns - 1) / kWideColumns;
+        const int warps   = (weights.down.n + 15) / 16;
         DownParams d;
         d.w       = weight_ref(weights.down, fd);
         d.n       = weights.down.n;
         d.hidden  = hidden;
         d.tokens  = tokens;
-        d.res_out = static_cast<float*>(out.residual.data);
+        d.eps     = eps;
+        d.entry   = static_cast<int>(entry.kind);
+        d.res_in  = res_in;
+        d.block   = block;
+        d.inj_in  = inj_in;
+        d.res_out = res_out;
         d.gamma   = gamma;
-        d.lo      = static_cast<float*>(workspace.alloc_bytes(sizeof(float) * L * tokens).data);
-        d.rstd    = static_cast<float*>(workspace.alloc_bytes(sizeof(float) * S * tokens).data);
+        d.part    = static_cast<float*>(workspace.alloc_bytes(z.part).data);
+        d.ss_part = static_cast<float*>(workspace.alloc_bytes(z.ss).data);
+        d.lo      = static_cast<float*>(workspace.alloc_bytes(z.lo).data);
+        d.rstd    = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
         d.inject  = inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr;
-        e.rstd    = d.rstd;
-        CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
-                                         entry_norm_kernel, e));
-        CUDA_CHECK(pdl::launch_dependent({dim3((d.n + 16 * kWideWarps - 1) / (16 * kWideWarps),
-                                               (tokens + 8 * kWideTiles - 1) / (8 * kWideTiles)),
-                                          dim3(32 * kWideWarps), 0, stream},
-                                         down_wide_for(fd), d));
+        launch_down_wide(fd, d, dim3(K / kMSlice, groups), warps, stream);
+        CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kThreads), 0, stream},
+                                         down_reduce_kernel, d));
         UpParams u;
         u.w      = weight_ref(weights.up, fu);
         u.hidden = hidden;
         u.tokens = tokens;
         u.lo     = d.lo;
         u.rstd   = d.rstd;
-        u.res    = d.res_out;
+        u.res    = static_cast<const float*>(out.residual.data);
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
-        launch_decode(up_mma_for(fu, kWideUpTokens),
-                      dim3(hidden / kUpMChans, 1, (tokens + kWideUpTokens - 1) / kWideUpTokens),
-                      dim3(kUpThreads), 0, stream, u);
+        launch_decode(up_mma_for(fu, kWideColumns), dim3(hidden / (4 * kWideUpWarps), 1, groups),
+                      dim3(32 * kWideUpWarps), 0, stream, u);
         return;
     }
     if (form == Qwen4HcForm::Fused) {
@@ -1855,8 +1952,8 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
         if (mma) {
-            launch_decode(up_mma_for(fu, tb), dim3(hidden / kUpMChans, 1, passes), dim3(kUpThreads),
-                          0, stream, u);
+            launch_decode(up_mma_for(fu, tb), dim3(hidden / (4 * kUpWarps), 1, passes),
+                          dim3(32 * kUpWarps), 0, stream, u);
         } else {
             launch_decode(up_kernel_for(fu, tb), dim3(hidden / kUpChannels, 1, passes),
                           dim3(kThreads), 0, stream, u);
