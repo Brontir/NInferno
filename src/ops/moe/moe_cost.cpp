@@ -333,8 +333,9 @@ std::vector<MoeCandidate> moe_candidates(const MoeWeights& weights, const MoeCon
         case MoeStageKernel::W4a8: {
             // The layer-wide rule (with_w4a8): a bank's own refusal, or an NVFP4 bank refused for
             // the A4 policy on either bank, which keeps both stages off the tier. The calls it is
-            // CHOSEN for (T >= 17 in the prefill profile, T >= 64 in the speed profile, a job width
-            // of whole W4A8 tiles: MoeCall::w4a8_prefill, speed_w4a8) are rules of the cascade,
+            // CHOSEN for (T >= 17 in the prefill profile, more than kMoeNarrowMeanSlots slots an
+            // expert in the speed profile, a job width of whole W4A8 tiles: MoeCall::w4a8_prefill,
+            // speed_w4a8) are rules of the cascade,
             // not admission: the stage runs at any T once the banks admit it, so it is listed and
             // priced here at every T. (Volta's HMMA below is different: its threshold is part of
             // the predicate production asks.)

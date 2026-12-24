@@ -139,7 +139,7 @@ struct MoeWeights {
     /// The routed experts' policy (the artifact's, where both banks allow it; moe_policy). NVFP4
     /// banks under AllowA8 (A8 without A4) take the grouped int8 W4A8 on a prefill call of 17
     /// tokens or more (the prefill route profile) on every build; on builds without the native
-    /// NVFP4 kernels also on a wide call of the speed profile (from kMoeW4a8SpeedMinTokens), which
+    /// NVFP4 kernels also on a wide call of the speed profile (past kMoeNarrowMeanSlots), which
     /// sm_120a keeps on its A16 plan. AllowA4 (either bank recorded for A4) keeps NVFP4 banks on
     /// A16 at every width where the build has W4A4 kernels (sm_120a) and otherwise reads as
     /// AllowA8. Under AllowA8 a codebook bank (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) may compute

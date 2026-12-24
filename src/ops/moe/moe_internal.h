@@ -234,10 +234,11 @@ struct R8ScheduleInfo {
 [[nodiscard]] R8ScheduleInfo r8_schedule_info(int index);
 
 // The grouped R8 route: the experts of every format its kernel reads (r8_expert_format) under an
-// A8 expert policy, for every decode and verify width (a call of 64 tokens takes the grouped W4A8:
-// kMoeW4a8SpeedMinTokens), on every board: one R8 CTA covers a whole job, at most kR8JobColumns
-// slots, whose quantized activation must fit its shared memory (r8_admits).
-inline constexpr std::int32_t kR8Tokens = 63;
+// A8 expert policy, on every board: one R8 CTA covers a whole job, at most kR8JobColumns slots,
+// whose quantized activation must fit its shared memory (r8_admits). The widest call of the route:
+// what bounds its share of a workspace and a route table's bands, not a choice (that goes by an
+// expert's slots: gate_up_r8_rule, kMoeNarrowMeanSlots).
+inline constexpr std::int32_t kR8Tokens = 256;
 // Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call wider
 // than the SIMT router's runs a heuristic plan's gate/up on R8 (gate_up_r8_rule). A register-MMA
 // tile multiplies eight columns for one decode of the weights; R8 decodes them cheaper and pays
@@ -586,10 +587,20 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 // block's sum) at a row stride of K rounded up to 128 (ld) with a zero tail, so a K of whole
 // 32-value blocks (gpt-oss 2880, Nemotron 1856, Gemma 4 704) reads whole 128-value tiles.
 inline constexpr int kMoeW4a8BlockM = 64; // slots per CTA (divides kJobColumns)
-// The narrowest call the speed profile hands the grouped W4A8 (the prefill profile does from
-// T=17): a prefill chunk of a family that runs its prefill in the speed profile (Gemma 4), a
-// verify of many rows.
-inline constexpr std::int32_t kMoeW4a8SpeedMinTokens = 64;
+// Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call of
+// the speed profile (decode, verify) keeps the streaming tiles of eight columns, and past which it
+// takes the prefill's of 64 (moe.cpp wide_call). A wide tile reads an expert once and multiplies its 64
+// columns whatever it has: at 64 tokens, eight requests of eight columns, an expert of 256 has two.
+// One layer with the streaming tiles against the wide ones, us, 64 tokens:
+//                                          slots  RTX 5090    4090    4070 Ti S  5070 Ti  4060 Ti
+//   IQ2_XXS, IQ2_XS    Qwen 35B-A3B        2      @a@
+//   Q4_K               Qwen 35B-A3B        2      @b@
+//   Q4_K, Q4_0         Gemma 4 26B-A4B     4      @c@
+//   MXFP4              gpt-oss-20b         8      @d@
+// Over six layers at 64 to 256 tokens on @n@ boards no cell of at most eight slots is slower
+// (DECISIONS 184). Past them it goes by the format and the experts' size: level at 8 to 12 slots
+// for gpt-oss, at 12 to 20 for the others.
+inline constexpr double kMoeNarrowMeanSlots = 8;
 // The decode/prefill band edge: the project-wide width from which a call is in the prefill band
 // (docs/maintainer/environment.md, decisions.md). A CHOSEN value, neither a tile size nor a
 // measured crossover. The prefill profile's wide plan, the prefill W4A8 and Volta's grouped HMMA
