@@ -46,6 +46,8 @@ struct Gemma4AttentionLaunch {
     const Tensor* k_scale = nullptr; // FP8 planes: FP32 row scales (Gemma4KvLayer)
     const Tensor* v_scale = nullptr;
     const Tensor* places  = nullptr; // optional: columns beside the chain (gemma4_attention)
+    // Optional, prefill: the rows of the call's own positions (gemma4_attention), slot storage.
+    const Gemma4KvLayer* call_rows = nullptr;
 };
 
 // Which prefill tile a 512-wide call of group 8 or 16 takes: 32 rows on 2 x 4 warps of 128 columns
@@ -116,5 +118,8 @@ struct Gemma4KvMove {
 
 void gemma4_kv_move_launch(std::span<const Gemma4KvMove> layers, const Tensor& from,
                            const Tensor& to, cudaStream_t stream);
+
+void gemma4_kv_copy_launch(const Gemma4KvMove& from, const Gemma4KvMove& to,
+                           const Tensor& positions, std::int32_t rows, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

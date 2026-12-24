@@ -79,7 +79,7 @@ std::unique_ptr<speculation::DraftRound> make_round(Target& target, DeviceContex
     }
     // The verify pass is one forward over k+1 columns: the workspace and the target's sliding
     // rings (window + the ring call's width: the prefill chunk, or min(chunk, kRingCallTokens)
-    // where the ring calls split) are sized for a chunk, so it must fit in one.
+    // where the rings are short) are sized for a chunk, so it must fit in one.
     if (k + 1 > options.prefill_chunk) {
         throw std::invalid_argument("gemma4 session: draft_tokens + 1 exceeds the prefill chunk");
     }
