@@ -443,12 +443,12 @@ def unaccounted(files):
 
 
 # The libraries the golden links: ninferno_ops and ninferno_core, ninferno_ggml_mmq, plus what they link
-# (ninferno_core PUBLIC-links ninferno_core_host, src/core/CMakeLists.txt; ninferno_ops PRIVATE-links
-# ninferno_nvfp4_non_rdc, src/ops/CMakeLists.txt), and the selector's host objects, which ninferno_ops
+# (ninferno_core PUBLIC-links ninferno_core_host, src/core/CMakeLists.txt; ninferno_ops links
+# ninferno_ops_non_rdc, src/ops/CMakeLists.txt), and the selector's host objects, which ninferno_ops
 # holds and the host twin links (ninferno_ops_host_objects, ninferno_ops_host: the whole of src/ops in
 # a decisions-only tree, src/ops/generic/host_sources.cmake). Third-party targets are out of scope.
 DECISION_TARGETS = {"ninferno_ops", "ninferno_core", "ninferno_core_host", "ninferno_ggml_mmq",
-                    "ninferno_nvfp4_non_rdc", "ninferno_ops_host_objects", "ninferno_ops_host"}
+                    "ninferno_ops_non_rdc", "ninferno_ops_host_objects", "ninferno_ops_host"}
 # Commands that set a define on a named target or source; set_target_properties / set_property /
 # target_compile_options count only when they carry a define.
 DEFINE_COMMANDS = {"target_compile_definitions", "set_source_files_properties", "set_target_properties",
@@ -600,7 +600,7 @@ class Completeness(unittest.TestCase):
             "f/x.cmake": 'set_property(DIRECTORY PROPERTY COMPILE_DEFINITIONS X=1)\n',
             "g/x.cmake": 'set_directory_properties(PROPERTIES COMPILE_DEFINITIONS X=1)\n',
             "h/x.cmake": 'target_compile_definitions(ninferno_core_host PRIVATE X=1)\n',
-            "i/x.cmake": 'target_compile_definitions(ninferno_nvfp4_non_rdc PRIVATE X=1)\n',
+            "i/x.cmake": 'target_compile_definitions(ninferno_ops_non_rdc PRIVATE X=1)\n',
             "j/x.cmake": 'target_compile_options(ninferno_ops PRIVATE -DX=1)\n',
             "k/x.cmake": 'foreach(t a b)\n  target_compile_definitions(${t} PRIVATE X=1)\nendforeach()\n',
             "l/x.cmake": 'set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/r.cpp" PROPERTIES '
@@ -623,8 +623,8 @@ class Completeness(unittest.TestCase):
             return (ROOT / f).read_text(encoding="utf-8")
         self.assertRegex(text("src/core/CMakeLists.txt"),
                          r"target_link_libraries\(ninferno_core PUBLIC ninferno_core_host")
-        self.assertIn("ninferno_nvfp4_non_rdc", text("src/ops/CMakeLists.txt"))
-        self.assertLessEqual({"ninferno_core_host", "ninferno_nvfp4_non_rdc"}, DECISION_TARGETS)
+        self.assertIn("ninferno_ops_non_rdc", text("src/ops/CMakeLists.txt"))
+        self.assertLessEqual({"ninferno_core_host", "ninferno_ops_non_rdc"}, DECISION_TARGETS)
 
     def test_the_define_injector_scan_sees_target_and_source_defines(self):
         files = {

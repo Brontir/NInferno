@@ -18,7 +18,12 @@ numbered from one:
   refetch), plus those from the last barrier to the final EXIT;
 - stage: from the first barrier after the twelfth load to the sixteenth load.
 
-`check` passes where every instance's fixed count is at most the header's (the header takes the
+A binary holds an instance in several copies: every file compiled whole-program has its own, and
+the relocatable files share one (DECISIONS 140; on sm_70 the FP8, K8V4 and NVFP4 keys' calls run
+that one, the BF16 and INT8 keys' the others). ptxas may make them an instruction apart. The law
+prices every codec's merge with the header's one number, so every copy is held to it.
+
+`check` passes where every copy's fixed count is at most the header's (the header takes the
 largest architecture's count, so a board is never priced as narrowing more cheaply than its SASS
 says) and its stage count lies within STAGE_TOLERANCE of the header's (a rounded figure): exit 0,
 1 where a count leaves its bound, an instance is missing or its SASS no longer has the shape the
@@ -74,18 +79,17 @@ def counts(body):
 
 
 def instance_counts(lines, wanted):
-    """{D: counts} of the functions `wanted` ({mangled: D}) in SASS text."""
+    """{D: [counts]} of the functions `wanted` ({mangled: D}) in SASS text, a D's different copies in
+    the order they come."""
     out = {}
     for name, body in sass_counts.iter_functions(lines, lambda n: n in wanted):
         c = counts(body)
         if c is None:
             kernel_facts.fail(f"{name}: not the merge's shape (16 wide loads, a barrier, an EXIT "
                               "after it): recount by hand", code=1)
-        d = wanted[name]
-        if d in out and out[d] != c:
-            kernel_facts.fail(f"the D = {d} merge is disassembled twice with counts {out[d]} and {c}",
-                              code=1)
-        out[d] = c
+        copies = out.setdefault(wanted[name], [])
+        if c not in copies:
+            copies.append(c)
     return out
 
 
@@ -107,19 +111,18 @@ def check(a):
                             wanted) if wanted else {}
     bad = []
     for d in WIDTHS:
-        c = found.get(d)
-        if c is None:
+        if d not in found:
             bad.append(f"D = {d}: no causal_natural_merge_kernel<CausalGeometry<256, 16, 4>, {d}, "
                        f"false, false, false, false> in the {image} image")
-            continue
-        print(f"{image} merge D = {d}: fixed {c['fixed']} (header {fixed_max}), stage {c['stage']} "
-              f"(header {stage})")
-        if c["fixed"] > fixed_max:
-            bad.append(f"D = {d}: fixed {c['fixed']} above kCausalMergeFixedWarpInstructions "
-                       f"{fixed_max}")
-        if abs(c["stage"] - stage) > STAGE_TOLERANCE * stage:
-            bad.append(f"D = {d}: stage {c['stage']} more than {STAGE_TOLERANCE:.0%} from "
-                       f"kCausalMergeStageWarpInstructions {stage}")
+        for c in found.get(d, []):
+            print(f"{image} merge D = {d}: fixed {c['fixed']} (header {fixed_max}), stage "
+                  f"{c['stage']} (header {stage})")
+            if c["fixed"] > fixed_max:
+                bad.append(f"D = {d}: fixed {c['fixed']} above kCausalMergeFixedWarpInstructions "
+                           f"{fixed_max}")
+            if abs(c["stage"] - stage) > STAGE_TOLERANCE * stage:
+                bad.append(f"D = {d}: stage {c['stage']} more than {STAGE_TOLERANCE:.0%} from "
+                           f"kCausalMergeStageWarpInstructions {stage}")
     for line in bad:
         print("FAIL: " + line)
     if bad:
