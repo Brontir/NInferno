@@ -56,6 +56,7 @@ struct QkvParams {
     std::uint8_t* v_codes;
     float* k_scale;
     float* v_scale;
+    bool turned; // Q and K in the Walsh-Hadamard basis (gemma4_turn_row)
 };
 
 constexpr int kQkvThreads = 256;
@@ -204,6 +205,7 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
                 const float s       = sines[pair];
                 x[j] = high ? fmaf(x[j], c, partner * s) : fmaf(x[j], c, -partner * s);
             }
+            if (p.turned) { detail::gemma4_turn_row<E>(x, lane); }
         }
         if (store && codes != nullptr) {
             detail::gemma4_fp8_store_row<E>(codes, scale, x, lane);
@@ -673,6 +675,7 @@ struct PrepareCall {
     float theta                = 0;
     bool v_norm                = true;
     bool join_previous         = false; // gemma4_qkv_prepare's join_previous
+    bool turned                = false; // Q and K as gemma4_turn_row leaves them
 };
 
 void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t stream) {
@@ -708,6 +711,7 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     };
     std::vector<Tensor> inputs, outputs;
     QkvParams p{};
+    p.turned = c.turned;
     if (c.q_src != nullptr) {
         p.q_stride = source_stride(*c.q_src, q_heads * d, tokens, "q_src");
         require_bf16_vector(*c.q_weight, d, c.op, "q_weight");
@@ -866,6 +870,7 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
     c.k_weight     = &k_weight;
     c.q_out        = &q_out;
     c.cache        = &cache;
+    c.turned        = cache.turned;
     c.head_dim     = head_dim;
     c.rotary_pairs = rotary_pairs;
     c.eps          = eps;
@@ -875,9 +880,10 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
 
 void gemma4_q_prepare(const Tensor& q_src, std::int32_t head_dim, const Tensor& q_weight, float eps,
                       const Tensor& positions, float theta, std::int32_t rotary_pairs,
-                      Tensor& q_out, cudaStream_t stream) {
+                      Tensor& q_out, cudaStream_t stream, bool turned) {
     require(head_dim == 256 || head_dim == 512, "gemma4_q_prepare: head_dim must be 256 or 512");
     PrepareCall c{"gemma4_q_prepare"};
+    c.turned       = turned;
     c.q_src        = &q_src;
     c.q_weight     = &q_weight;
     c.q_out        = &q_out;

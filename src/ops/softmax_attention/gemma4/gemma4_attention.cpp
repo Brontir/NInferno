@@ -1,5 +1,6 @@
 #include "ninferno/ops/gemma4_attention.h"
 
+#include "core/device_class.h"
 #include "core/layout.h"
 #include "core/paged_kv_cache.h"
 #include "core/weight_walk.h"
@@ -8,6 +9,7 @@
 #include "ops/softmax_attention/gemma4/launch.h"
 #include "ops/softmax_attention/gemma4/narrow.h"
 #include "ops/softmax_attention/gemma4/prompt.h"
+#include "ops/softmax_attention/gemma4/prompt_cut.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -302,6 +304,24 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
     detail::gemma4_kv_copy_launch(sides[0], sides[1], positions, rows, stream);
 }
 
+namespace {
+
+// Of a decode call on the line of stages, a batch row of any batch.
+std::size_t step_bytes(const Profile& of, std::int32_t tokens) {
+    const DeviceClass& board = device_class();
+    if (!detail::gemma4_step_takes(board.major * 10 + board.minor, of.head_dim, of.q_heads,
+                                   of.kv_heads, of.window, true, false)) {
+        return 0;
+    }
+    auto plan   = detail::gemma4_step_plan(of.q_heads, of.kv_heads, of.window, tokens, 1);
+    plan.splits = std::max(plan.splits, kGemma4StepFill);
+    WorkspaceLayoutBuilder layout;
+    (void)allocate_partials(layout, of, plan);
+    return layout.peak_bytes(1);
+}
+
+} // namespace
+
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,
                                              std::int32_t kv_heads,
                                              Gemma4AttentionEnvelope envelope,
@@ -320,7 +340,7 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
         (void)allocate_partials(
             layout, profile,
             detail::gemma4_attention_decode_plan(head_dim, q_heads, kv_heads, window, tokens));
-        capacity = std::max(capacity, layout.peak_bytes(1));
+        capacity = std::max({capacity, layout.peak_bytes(1), step_bytes(profile, tokens)});
     }
     return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window),
                      narrow_bound(head_dim, q_heads, kv_heads, envelope, window),
@@ -343,7 +363,7 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
             detail::gemma4_attention_decode_plan(head_dim, q_heads, kv_heads, 0, tokens);
         WorkspaceLayoutBuilder layout;
         (void)allocate_partials(layout, profile, plan);
-        capacity = std::max(capacity, layout.peak_bytes(1));
+        capacity = std::max({capacity, layout.peak_bytes(1), step_bytes(profile, tokens)});
     }
     return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0),
                      narrow_bound(head_dim, q_heads, kv_heads, envelope, 0),
@@ -467,9 +487,10 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                                                binding.fp8 ? &cache.v_scale : nullptr,
                                                places,
                                                call_rows};
+    const bool coded = binding.fp8 && (kGemma4RowInt8 ? cache.turned : envelope.unit_values);
     if (detail::gemma4_prompt_takes(NINFERNO_BUILD_ARCH, profile->head_dim, profile->q_heads,
-                                    profile->kv_heads, launch.window, tokens,
-                                    binding.fp8 && envelope.unit_values, sinks != nullptr)) {
+                                    profile->kv_heads, launch.window, tokens, coded,
+                                    sinks != nullptr)) {
         detail::gemma4_prompt_launch(launch, binding.batch,
                                      static_cast<std::int32_t>(envelope.max_visible_keys),
                                      workspace, stream);
@@ -507,11 +528,16 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
         return;
     }
     auto scope = workspace.scope();
-    const auto plan = detail::gemma4_attention_decode_plan(profile->head_dim, profile->q_heads,
-                                                           profile->kv_heads, profile->window, tokens);
+    const auto plan =
+        detail::gemma4_step_takes(NINFERNO_BUILD_ARCH, profile->head_dim, profile->q_heads,
+                                  profile->kv_heads, profile->window, coded, sinks != nullptr)
+            ? detail::gemma4_step_plan(profile->q_heads, profile->kv_heads, profile->window, tokens,
+                                       binding.batch)
+            : detail::gemma4_attention_decode_plan(profile->head_dim, profile->q_heads,
+                                                   profile->kv_heads, profile->window, tokens);
     // As many batch rows per launch as the arena's free bytes hold partials for (the workspace
-    // bound sizes one row; the arena is the model's widest op, usually far more). Each row is
-    // the single-row call whatever the count, so the count changes launches, not bytes.
+    // bound sizes one row; the arena is the model's widest op, usually far more). The plan of a
+    // row does not follow it, so the count changes launches, not bytes.
     const std::int32_t rows  = detail::gemma4_rows_per_launch(workspace, plan, profile->head_dim,
                                                               profile->kv_heads, binding.batch);
     PartialWorkspace partial = allocate_partials(workspace, *profile, plan, rows);

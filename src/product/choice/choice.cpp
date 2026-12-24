@@ -11,6 +11,7 @@
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
 #include "ops/softmax_attention/gemma4/prompt_cut.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1423,7 +1424,8 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
     const int keys = prefix + n; // of the call's last row
     const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
     const Gemma4PromptSchedule plan =
-        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms);
+        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms,
+                               gemma4_rows_turned_on(card.major * 10 + card.minor));
     const bool narrow    = plan.rows == kGemma4PromptNarrowRows;
     const double share   = !narrow ? 1.0 : layer.sliding ? cost.sliding_narrow : cost.full_narrow;
     const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);

@@ -22,6 +22,7 @@
 #include "ninferno/ops/scatter.h"
 #include "ninferno/ops/mtp_round.h"
 #include "ninferno/ops/speculative_round.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/contract/timing.h"
 #include "spec/engine_support.h"
 
@@ -723,10 +724,14 @@ private:
     bindings(const qwen3_5::PagedKVCache& cache, const qwen3_5::StateImageDevicePool& images,
              const Tensor& tables, const Tensor& rows_full, const Tensor& rows_ring,
              const Tensor& stored = {}) const {
-        return program::ring_decoder_bindings(
+        auto layers = program::ring_decoder_bindings(
             cache, images, index_,
             [&](std::size_t i) { return c_.kinds[i] == LayerKind::Full ? 0 : c_.sliding_window; },
             tables, rows_full, rows_ring, stored);
+        for (ops::Gemma4KvLayer& layer : layers) {
+            layer.turned = ops::kGemma4RowsTurned && !invariant_ && layer.k_scale.data != nullptr;
+        }
+        return layers;
     }
 
     std::function<void()> ordinary_body(program::OrdinaryBatchContext& state,

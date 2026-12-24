@@ -74,6 +74,7 @@ ops::Gemma4KvLayer call_storage(DeviceArena& work, const ops::Gemma4KvLayer& rin
         rows.k_scale = work.alloc(DType::FP32, {tokens, heads});
         rows.v_scale = work.alloc(DType::FP32, {tokens, heads});
     }
+    rows.turned = ring.turned;
     return rows;
 }
 
@@ -328,7 +329,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 q_src = work_.alloc(DType::BF16, {q_rows, t});
                 project(h, layer.query, q_src, work_, s, activations);
                 ops::gemma4_q_prepare(q_src, d, layer.query_norm, eps, pos, g.rope_theta,
-                                      g.rotary_pairs, q, s);
+                                      g.rotary_pairs, q, s, kv.layers[i].turned);
             } else if (layer.qkv) {
                 Tensor packed = work_.alloc(DType::BF16, {layer.qkv->weight.n, t});
                 q_src = packed.slice(0, 0, q_rows);

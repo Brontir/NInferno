@@ -157,10 +157,10 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
         auto layer_scope        = work_.scope();
         Tensor q_raw            = work_.alloc(DType::BF16, {dc.query_heads * d, batch});
         project(hn, layer.query, q_raw, work_, s);
-        Tensor q = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
-        ops::gemma4_q_prepare(q_raw, d, layer.query_norm, eps, qpos, g.rope_theta, g.rotary_pairs,
-                              q, s);
+        Tensor q                         = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
         const ops::Gemma4KvLayer& source = layer.kind == LayerKind::Sliding ? sliding : full;
+        ops::gemma4_q_prepare(q_raw, d, layer.query_norm, eps, qpos, g.rope_theta, g.rotary_pairs,
+                              q, s, source.turned);
         Tensor context                   = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
         {
             auto attention_scope = work_.scope();

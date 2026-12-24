@@ -363,7 +363,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   - `int8` for Qwen 3.5/3.6/3.8;
   - `fp8` for the dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) on GPUs that
     convert FP8 in hardware (`sm_89` and up: Ada, Hopper, Blackwell); `bf16` below that;
-  - `fp8` for Gemma 4's full-attention layers on `sm_89` and up, `bf16` below that;
+  - `fp8` for Gemma 4 on `sm_80` and up (on RTX 30 under `fast` only; `exact` keeps `bf16` there), `bf16`
+    below that;
   - `bf16` for Nemotron-H.
 - The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
   (a prompt of the context asked less the 512-token answer, at most 24K tokens); at a
@@ -376,8 +377,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   two builds alternated A B B A, mean of each side's two runs)
   ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
   narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
-  decoders and, on `sm_89` and up, Gemma 4 (on `sm_75` to `sm_88` Gemma 4's `fp8` is int8 codes that
-  save memory but can run slower, below). The `choice |` line names what `auto` took and why.
+  decoders and, on `sm_80` and up, Gemma 4 (on `sm_75` Gemma 4's `fp8` is int8 codes that save memory
+  but can run slower, below). The `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
   (E4M3; int8 on `sm_75` to `sm_88`, below)
   with an FP32 scale per position and KV head (any head size). The sliding-window rings follow the
@@ -385,10 +386,12 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
 - On `sm_75` to `sm_88` (Turing, Ampere), which have no FP8 conversion in hardware, `fp8` stores the
   Gemma 4 and dense decoders' rows as int8 codes in the same layout (one byte per value and an FP32
   scale per row; reports name it `int8-row256`). It halves their KV bytes, so a longer context or
-  more slots fit, and its speed depends on the card: on an RTX 3090, gpt-oss-20b decodes 6-16 %
-  faster at 32K-88K and prefills 1-2 % slower, Gemma 4 12B decodes 0-2 % faster and prefills
-  2.5-4.6 % slower; on an RTX 2080 Ti, Gemma 4 12B decodes 1.7-4.5 % and prefills 3.5-6.8 % slower.
-  So `auto` keeps `bf16` there: choose `fp8` for the memory. The Qwen models' `fp8` pool keeps E4M3
+  more slots fit. Gemma 4 takes them by default on RTX 30 under `fast`: the attention multiplies the
+  codes as they lie, about three times as fast as over `bf16` for a prompt and up to 2.6 times for an
+  answer. Elsewhere the speed
+  depends on the card: on an RTX 3090, gpt-oss-20b decodes 6-16 % faster at 32K-88K and prefills 1-2 %
+  slower; on an RTX 2080 Ti, Gemma 4 12B decodes 1.7-4.5 % and prefills 3.5-6.8 % slower. So `auto`
+  keeps `bf16` for those: choose `fp8` for the memory. The Qwen models' `fp8` pool keeps E4M3
   codes on every GPU (converted in software below `sm_89`).
 - Accuracy of `fp8` on the full layers alone against BF16 keys and values, on chat answers: top-1
   agreement 0.98-0.99, ΔNLL within 0.004 (Gemma 4 12B QAT, and 26B-A4B with BF16 activations). With

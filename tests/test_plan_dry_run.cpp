@@ -473,26 +473,35 @@ void test_choice_chunk() {
 }
 
 // Every family the Engine serves (family_registry.cpp) has its storages in the one table the dry
-// run reads, and FP8 rows stand exactly where the chip has E4M3 instructions (sm_89 on).
+// run reads, and FP8 rows stand where the chip has E4M3 instructions (sm_89 on), Gemma 4's from
+// sm_80 on but in the exact mode.
 void test_family_table() {
     for (const auto& family : rt::families()) {
         for (const int cc : {0, 70, 72, 75, 80, 86, 87, 89, 90, 100, 110, 120, 121, 130}) {
-            const auto storage = rt::plan_family_storage(family.model_type, cc);
+            constexpr auto kFast = ninferno::ActivationMode::Fast;
+            const auto storage   = rt::plan_family_storage(family.model_type, cc, kFast);
             check(storage.has_value(), std::string(family.model_type) + " has storage");
             if (!storage) { continue; }
             const auto own = rt::family_storage(family.model_type);
             if (!own) { continue; }
             const bool fp8 = own->kv == KvCacheStorage::Fp8E4M3Row256;
-            check(storage->kv == (fp8 && cc < 89 ? KvCacheStorage::BFloat16 : own->kv),
-                  std::string(family.model_type) + " FP8 rows from sm_89 at cc " +
+            const int from = family.model_type == "gemma4_text" ? 80 : 89;
+            check(storage->kv == (fp8 && cc < from ? KvCacheStorage::BFloat16 : own->kv),
+                  std::string(family.model_type) + " FP8 rows from sm_" + std::to_string(from) +
+                      " at cc " + std::to_string(cc));
+            const auto exact =
+                rt::plan_family_storage(family.model_type, cc, ninferno::ActivationMode::Exact);
+            check(exact->kv == (fp8 && cc < 89 ? KvCacheStorage::BFloat16 : own->kv),
+                  std::string(family.model_type) + " exact, FP8 rows from sm_89 at cc " +
                       std::to_string(cc));
-            check(storage->kv == rt::automatic_kv_cache(family.model_type, cc),
+            check(storage->kv == rt::automatic_kv_cache(family.model_type, cc, kFast),
                   std::string(family.model_type) + " KV codec at cc " + std::to_string(cc));
             check(storage->recurrent == rt::automatic_recurrent_state(family.model_type),
                   std::string(family.model_type) + " state");
         }
     }
-    check(!rt::plan_family_storage("llama", 89).has_value(), "no family for llama");
+    check(!rt::plan_family_storage("llama", 89, ninferno::ActivationMode::Fast).has_value(),
+          "no family for llama");
     // The families kept at their configured chunk (#1483) are named as the registry names them: a
     // renamed family would otherwise widen again unchecked.
     for (const std::string_view name : rt::kPlanUnwidenedFamilies) {
