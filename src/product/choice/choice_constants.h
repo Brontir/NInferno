@@ -566,6 +566,25 @@ inline constexpr TileCost kTileCost[] = {
     {"gb20x", TileKernel::A16, 785, 14.96, 1, 1},   {"gb20x", TileKernel::Mx, 1226, 8.34, 1, 1},
 };
 
+// The wide tile of the prefill calls (ops/generic/generic_wide.cuh; DECISIONS 135): `clocks` of
+// what the grid's own law gives (wide_clocks), and the launch before it copies the activation at
+// `copy` of the DRAM's rate. `copy` is from the calls of 256 to 1,024 tokens of the law's own data
+// (tools/fits/data/wide_tile/plans.csv), a row the mean of its generation's boards. Those calls
+// ask for 0.87, 0.94 and 0.92 of the clocks, whole prompts for more (prefill_wide_measured.json's
+// Q4_K files, the mean of the boards again): one after another the FP16 products meet a board's
+// power limit, and an RTX 4090 runs a prompt at 2,430 MHz that ggml's kernel ran at 2,730.
+struct WideTileCost {
+    std::string_view generation;
+    double clocks, copy;
+    int cards;
+};
+
+inline constexpr WideTileCost kWideTileCost[] = {
+    {"ga10x", 0.97, 0.65, 2}, {"ada", 1.02, 1.0, 4}, {"gb20x", 1.01, 1.1, 2}};
+// The clocks of a format whose codes are not nibbles, of Q4_K's: more to load and to decode. The
+// same prompts, Q5_K, Q6_K and Q8_0 against Q4_K of one model on one board.
+inline constexpr double kWideOtherFormat = 1.06;
+
 // clang-format off
 // ggml's matrix kernel (MMQ, mul_mat_q) on a dense model's K-quant linears where it takes their
 // prefill (measured::mmq_prefill_pays; DECISIONS 69): a call runs kMmqSliceTokens tokens at a time;
@@ -830,6 +849,24 @@ inline constexpr double kGemmaChainMinTokens = 16; // gemma4/launch.h kGemma4Dec
 inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"ada", 186, 250, 1}, {"ga10x", 180, 255, 1}, {"gb20x", 157, 222, 2}, {"turing", 430, 575, 1},
     {"volta", 615, 805, 1}};
+
+// Gemma 4's prompt kernel over FP8 rows (gemma4/prompt.cuh, from sm_89 on, fast activations;
+// DECISIONS 139). A CTA takes 64 packed rows of a KV head, 64 / group tokens, over the union of
+// their keys in tiles of 32. An SM of full work gives each of its CTAs `start` SM-clocks and `key`
+// a key, for the heads of 256 (sliding) and of 512 (full). A CTA of the first fills half of an SM
+// and takes `lone` times that with nothing beside it. fit_gemma_prompt.py: 100 calls of five
+// boards, ada within -9 .. +8 %, gb20x within -15 .. +11 %.
+struct GemmaPromptCost {
+    std::string_view generation;
+    double sliding_start, sliding_key, sliding_lone, full_start, full_key;
+    int cards;
+};
+
+inline constexpr double kGemmaPromptRows            = 64;
+inline constexpr double kGemmaPromptKeys            = 32;
+inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
+inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
+    {"ada", 13870, 78.8, 1.26, 17520, 165.5, 3}, {"gb20x", 18700, 49.6, 1.25, 13490, 129.8, 2}};
 
 // The attention a prefill runs over its prompt (choice.cpp attention_seconds: the full layers over
 // every earlier token, the sliding ones over the window) reaches this share of the BF16 tensor peak

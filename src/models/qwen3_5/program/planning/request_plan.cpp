@@ -1,5 +1,6 @@
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/program/program_impl.h"
+#include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/program/planning/neutral_frontier.h"
 #include "models/qwen3_5/program/planning/rebuild_work.h"
 #include "models/qwen3_5/program/context.h"
@@ -35,74 +36,51 @@ ops::SamplingConfig translate_sampling(const ResolvedSamplingParameters& source)
     return out;
 }
 
-
+// The calls of a prefill of [begin, end) whose calls end at every one of `boundaries` (ascending)
+// inside it.
 std::uint64_t segmented_prefill_chunks(std::uint32_t begin, std::uint32_t end,
                                        std::uint32_t prefill_chunk,
-                                       std::span<const CaptureGroup> captures,
-                                       std::span<const std::uint32_t> rewrite_frontiers) noexcept {
+                                       std::span<const std::uint32_t> boundaries) noexcept {
     if (begin >= end || prefill_chunk == 0) { return 0; }
     std::uint64_t chunks        = 0;
     std::uint32_t segment_begin = begin;
-    std::size_t capture_index   = 0;
-    std::size_t rewrite_index   = 0;
-    while (capture_index < captures.size() || rewrite_index < rewrite_frontiers.size()) {
-        const std::uint32_t capture_frontier = capture_index < captures.size()
-                                                   ? captures[capture_index].frontier
-                                                   : std::numeric_limits<std::uint32_t>::max();
-        const std::uint32_t rewrite_frontier = rewrite_index < rewrite_frontiers.size()
-                                                   ? rewrite_frontiers[rewrite_index]
-                                                   : std::numeric_limits<std::uint32_t>::max();
-        const std::uint32_t frontier         = std::min(capture_frontier, rewrite_frontier);
-        if (capture_frontier == frontier) { ++capture_index; }
-        if (rewrite_frontier == frontier) { ++rewrite_index; }
-        if (frontier <= segment_begin || frontier >= end) { continue; }
-        const std::uint64_t segment = frontier - segment_begin;
-        chunks += 1U + (segment - 1U) / prefill_chunk;
+    const auto segment_to       = [&](std::uint32_t frontier) {
+        chunks += 1U + (frontier - segment_begin - 1U) / prefill_chunk;
         segment_begin = frontier;
+    };
+    for (const std::uint32_t frontier : boundaries) {
+        if (frontier > segment_begin && frontier < end) { segment_to(frontier); }
     }
-    const std::uint64_t suffix = end - segment_begin;
-    return chunks + 1U + (suffix - 1U) / prefill_chunk;
+    segment_to(end);
+    return chunks;
 }
 
 runtime::PrefillWork scheduled_prefill_work(std::uint32_t begin, std::uint32_t end,
                                             std::uint64_t vision_items,
                                             std::uint64_t vision_patches,
                                             std::uint32_t prefill_chunk,
-                                            std::span<const CaptureGroup> captures,
-                                            std::span<const std::uint32_t> rewrite_frontiers) {
+                                            std::span<const std::uint32_t> boundaries) {
     if (end < begin) { throw std::logic_error("prefill work interval is reversed"); }
     runtime::PrefillWork work =
         runtime::make_prefill_work(begin, end - begin, vision_items, vision_patches, prefill_chunk);
-    work.chunks = segmented_prefill_chunks(begin, end, prefill_chunk, captures, rewrite_frontiers);
+    work.chunks = segmented_prefill_chunks(begin, end, prefill_chunk, boundaries);
     return work;
 }
 
+// The scheduler units a request takes at most. A joined call stops short of its chunk at a frontier
+// where the recurrence starts anew, so the bound counts a call a chunk of every segment between two
+// frontiers whether the model's calls join or not (execution::joined_call_end); the step that takes
+// the rest of a prompt after a passed capture is the call that segment would have been.
 std::uint64_t projected_service_work(const runtime::RequestPlanSummary& summary,
                                      std::uint32_t reuse_base, std::uint32_t prefill_chunk,
                                      std::size_t prefill_splits,
                                      std::span<const CaptureGroup> captures,
-                                     std::span<const std::uint32_t> rewrite_frontiers) noexcept {
-    std::uint64_t prefill_units = 0;
-    std::uint32_t segment_begin = reuse_base;
-    std::size_t capture_index   = 0;
-    std::size_t rewrite_index   = 0;
-    while (capture_index < captures.size() || rewrite_index < rewrite_frontiers.size()) {
-        const std::uint32_t capture_frontier = capture_index < captures.size()
-                                                   ? captures[capture_index].frontier
-                                                   : std::numeric_limits<std::uint32_t>::max();
-        const std::uint32_t rewrite_frontier = rewrite_index < rewrite_frontiers.size()
-                                                   ? rewrite_frontiers[rewrite_index]
-                                                   : std::numeric_limits<std::uint32_t>::max();
-        const std::uint32_t frontier         = std::min(capture_frontier, rewrite_frontier);
-        if (capture_frontier == frontier) { ++capture_index; }
-        if (rewrite_frontier == frontier) { ++rewrite_index; }
-        if (frontier <= segment_begin || frontier >= summary.prompt_tokens) { continue; }
-        const std::uint64_t segment = frontier - segment_begin;
-        prefill_units += 1ULL + (segment - 1ULL) / prefill_chunk;
-        segment_begin = frontier;
-    }
-    const std::uint64_t suffix = summary.prompt_tokens - segment_begin;
-    prefill_units += suffix == 0 ? 1ULL : 1ULL + (suffix - 1ULL) / prefill_chunk;
+                                     std::span<const std::uint32_t> rewrite_frontiers) {
+    std::vector<std::uint32_t> boundaries(rewrite_frontiers.begin(), rewrite_frontiers.end());
+    for (const CaptureGroup& capture : captures) { boundaries.push_back(capture.frontier); }
+    std::sort(boundaries.begin(), boundaries.end());
+    std::uint64_t prefill_units = std::max<std::uint64_t>(
+        1U, segmented_prefill_chunks(reuse_base, summary.prompt_tokens, prefill_chunk, boundaries));
     // A shared promotion at the selected reuse base is offered before the ordinary zero/suffix
     // prefill step. It executes no model work, but it is still one scheduler service unit.
     prefill_units += static_cast<std::uint64_t>(
@@ -125,8 +103,7 @@ std::uint32_t capture_identity_tag(SpeculativeBackend backend, ProposalHead prop
 
 runtime::PrefillWork rebuild_work_at_frontier(const PreparedPromptData& prompt,
                                               std::uint32_t frontier, std::uint32_t prefill_chunk,
-                                              std::span<const CaptureGroup> captures,
-                                              std::span<const std::uint32_t> rewrite_frontiers) {
+                                              std::span<const std::uint32_t> boundaries) {
     std::uint64_t vision_items   = 0;
     std::uint64_t vision_patches = 0;
     for (const qwen3_5::VisionItem& item : prompt.vision_items) {
@@ -149,7 +126,7 @@ runtime::PrefillWork rebuild_work_at_frontier(const PreparedPromptData& prompt,
         vision_patches += static_cast<std::uint64_t>(item.patch_count);
     }
     return scheduled_prefill_work(0, frontier, vision_items, vision_patches, prefill_chunk,
-                                  captures, rewrite_frontiers);
+                                  boundaries);
 }
 
 namespace {
@@ -446,6 +423,8 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
                       return std::tie(left.frontier, left.input_order) <
                              std::tie(right.frontier, right.input_order);
                   });
+        const std::vector<std::uint32_t> cold_boundaries =
+            prefill_boundaries(prompt, 0, base->capture_groups);
         std::shared_ptr<const PreparedCaptureBacking> capture_backing;
         if (!base->capture_groups.empty() || !base->shared_candidates.empty()) {
             auto backing = std::make_shared<PreparedCaptureBacking>();
@@ -464,9 +443,8 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
         for (CaptureGroup& group : base->capture_groups) {
             auto identity          = std::make_shared<PreparedCaptureIdentity>();
             identity->backing      = capture_backing;
-            identity->rebuild_work = rebuild_work_at_frontier(
-                prompt, group.frontier, prefill_chunk, base->capture_groups,
-                prompt.identity.rewrite_execution_frontiers);
+            identity->rebuild_work =
+                rebuild_work_at_frontier(prompt, group.frontier, prefill_chunk, cold_boundaries);
             identity->shortlist_key = qwen3_5::PrefixShortlistKey{
                 .digests      = base->prefix_digests.at(group.frontier),
                 .frontier     = group.frontier,
@@ -477,9 +455,8 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
         for (CaptureGroup& group : base->shared_candidates) {
             auto identity          = std::make_shared<PreparedCaptureIdentity>();
             identity->backing      = capture_backing;
-            identity->rebuild_work = rebuild_work_at_frontier(
-                prompt, group.frontier, prefill_chunk, base->capture_groups,
-                prompt.identity.rewrite_execution_frontiers);
+            identity->rebuild_work =
+                rebuild_work_at_frontier(prompt, group.frontier, prefill_chunk, cold_boundaries);
             identity->shortlist_key = qwen3_5::PrefixShortlistKey{
                 .digests      = base->prefix_digests.at(group.frontier),
                 .frontier     = group.frontier,
@@ -501,14 +478,11 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
     base->summary.service_work_quanta =
         projected_service_work(base->summary, 0, prefill_chunk, cold_prefill_splits,
                                base->capture_groups, prompt.identity.rewrite_execution_frontiers);
-    base->root_rebuild_work =
-        rebuild_work_at_frontier(prompt, base->summary.prompt_tokens, prefill_chunk,
-                                 base->capture_groups, prompt.identity.rewrite_execution_frontiers);
-    for (const CaptureGroup& group : base->capture_groups) {
-        runtime_support::include_rebuild_boundary(base->root_rebuild_tail_begin, group.frontier,
-                                                  base->summary.prompt_tokens);
-    }
-    for (const std::uint32_t frontier : prompt.identity.rewrite_execution_frontiers) {
+    const std::vector<std::uint32_t> root_boundaries =
+        prefill_boundaries(prompt, 0, base->capture_groups);
+    base->root_rebuild_work = rebuild_work_at_frontier(prompt, base->summary.prompt_tokens,
+                                                       prefill_chunk, root_boundaries);
+    for (const std::uint32_t frontier : root_boundaries) {
         runtime_support::include_rebuild_boundary(base->root_rebuild_tail_begin, frontier,
                                                   base->summary.prompt_tokens);
     }
@@ -909,7 +883,7 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
     plan->remaining_prefill_work =
         scheduled_prefill_work(plan->reuse_base, plan->summary.prompt_tokens,
                                remaining_vision_items, remaining_vision_patches, prefill_chunk,
-                               plan->capture_groups, prompt.identity.rewrite_execution_frontiers);
+                               prefill_boundaries(prompt, plan->reuse_base, plan->capture_groups));
     plan->transfer_requirements.reserve(4);
     const auto add_state_transfer = [&](runtime::ContextTransferDirection direction,
                                         bool dflash_local_only = false) {
@@ -1450,7 +1424,40 @@ void ProgramImpl::select_shared_captures(AdmissionCandidate& candidate,
     }
     plan.remaining_prefill_work = scheduled_prefill_work(
         plan.reuse_base, plan.summary.prompt_tokens, vision_items, vision_patches, prefill_chunk,
-        plan.capture_groups, prompt.identity.rewrite_execution_frontiers);
+        prefill_boundaries(prompt, plan.reuse_base, plan.capture_groups));
+}
+
+std::vector<std::uint32_t>
+ProgramImpl::prefill_boundaries(const PreparedPromptData& prompt, std::uint32_t begin,
+                                std::span<const CaptureGroup> captures) const {
+    std::vector<std::uint32_t> out;
+    for (const CaptureGroup& capture : captures) { out.push_back(capture.frontier); }
+    // An image still to be read keeps a call to each boundary (ProgramImpl's prefill step).
+    const auto unread = [&](const VisionItem& item) {
+        return std::any_of(item.token_spans.begin(), item.token_spans.end(),
+                           [&](const TokenSpan& span) { return span.begin + span.count > begin; });
+    };
+    const bool joins = model.traits().joined_prefill &&
+                       std::none_of(prompt.vision_items.begin(), prompt.vision_items.end(), unread);
+    if (!joins) {
+        const auto& frontiers = prompt.identity.rewrite_execution_frontiers;
+        out.insert(out.end(), frontiers.begin(), frontiers.end());
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (joins) {
+        // The captures a call passes end none.
+        const auto tokens = static_cast<std::uint32_t>(prompt.token_ids.size());
+        auto next         = std::upper_bound(out.begin(), out.end(), begin);
+        for (std::uint32_t cursor = begin; next != out.end() && cursor < tokens;) {
+            const runtime_support::JoinedPrefillCall call = runtime_support::joined_prefill_call(
+                prefill_chunk, cursor, tokens, std::span<const std::uint32_t>(next, out.end()));
+            next   = out.erase(next, next + call.passed);
+            cursor = call.end - cursor <= prefill_chunk ? call.end : cursor + prefill_chunk;
+            next   = std::upper_bound(next, out.end(), cursor);
+        }
+    }
+    return out;
 }
 
 runtime::PrefillWork

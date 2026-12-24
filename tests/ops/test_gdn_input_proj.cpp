@@ -25,7 +25,7 @@ constexpr ReductionCriterion kGdnInputProjA16Tolerance{3.0e-3, 4.0e-3, 3.5e-3};
 constexpr ReductionCriterion kFp8GdnInputProjA16Tolerance{1.0 / 256.0, 1.0 / 256.0, 2.0 / 256.0};
 constexpr ReductionCriterion kFp8GdnInputProjA8Tolerance{0.04, 1.0 / 256.0, 0.06};
 constexpr ReductionCriterion kGdnInputProjA4Tolerance{0.16, 4.0e-3, 0.16};
-// NVFP4 AllowA8 from 17 tokens (the generic W4A8, int8 x per 32 values): the A8 allowance of the
+// NVFP4 AllowA8 in a prefill (the generic W4A8, int8 x per 32 values): the A8 allowance of the
 // attention input projection's and Linear's.
 constexpr ReductionCriterion kGdnInputProjA8Tolerance{0.04, 4.0e-3, 0.06};
 constexpr std::int32_t kA8SampleRows = 31;
@@ -200,7 +200,7 @@ int run_q4_q5() {
     return failures;
 }
 
-// AllowA8 runs inside a prefill, where the generic path's int8 tiers take a call from 17 tokens.
+// AllowA8 runs inside a prefill, where the generic path's int8 tiers take a call of any width.
 int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPolicy policy) {
     const ops::ScopedPrefillRoutes profile(policy == ops::LinearPolicy::AllowA8);
     constexpr std::int32_t kHidden      = 2048;
@@ -221,7 +221,7 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPoli
     ops::gdn_input_proj(x, parent.view(), qkv_output, z_output, policy, workspace, nullptr);
     cuda_synchronize();
 
-    const bool a8                       = policy == ops::LinearPolicy::AllowA8 && tokens >= 17;
+    const bool a8                       = policy == ops::LinearPolicy::AllowA8;
     const ReductionCriterion& criterion = a8 ? kGdnInputProjA8Tolerance : kGdnInputProjA16Tolerance;
     const std::string suffix =
         std::string(a8 ? " Q8 A8 T=" : " Q8 A16 T=") + std::to_string(tokens);
@@ -246,7 +246,7 @@ int run_q8() {
     for (const std::int32_t tokens : {1, 2, 97}) {
         failures += run_q8_case(parent, tokens, ops::LinearPolicy::A16Only);
     }
-    for (const std::int32_t tokens : {16, 17, 97}) {
+    for (const std::int32_t tokens : {1, 16, 17, 97}) {
         failures += run_q8_case(parent, tokens, ops::LinearPolicy::AllowA8);
     }
     return failures;
@@ -289,8 +289,8 @@ int verify_output_range_sampled(std::string_view label, const GuardedBf16Tensor&
 }
 
 int run_nvfp4_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPolicy policy) {
-    // AllowA8 takes the generic W4A8 from 17 tokens inside a prefill only (the workspace query
-    // reserves its planes either way, and this case checks the query against the high-water).
+    // AllowA8 takes the generic W4A8 inside a prefill only (the workspace query reserves its
+    // planes either way, and this case checks the query against the high-water).
     const ops::ScopedPrefillRoutes profile(policy == ops::LinearPolicy::AllowA8);
     constexpr std::int32_t kHidden      = 5120;
     constexpr std::int32_t kQkvRows     = 10240;
@@ -311,8 +311,8 @@ int run_nvfp4_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearP
     cuda_synchronize();
 
     const bool a4 = policy == ops::LinearPolicy::AllowA4;
-    // AllowA8 from 17 tokens: the generic W4A8 (int8 x per 32 values) writes both parts.
-    const bool a8                       = policy == ops::LinearPolicy::AllowA8 && tokens >= 17;
+    // AllowA8: the generic W4A8 (int8 x per 32 values) writes both parts.
+    const bool a8                       = policy == ops::LinearPolicy::AllowA8;
     const ReductionCriterion& criterion = a4   ? kGdnInputProjA4Tolerance
                                           : a8 ? kGdnInputProjA8Tolerance
                                                : kGdnInputProjA16Tolerance;
@@ -355,6 +355,7 @@ int run_nvfp4() {
         quantized_weight::make_patterned_weight(QType::NVFP4, kRows, kHidden, 607U, options));
     int failures = 0;
     failures += run_nvfp4_case(parent, 1, ops::LinearPolicy::A16Only);
+    failures += run_nvfp4_case(parent, 1, ops::LinearPolicy::AllowA8);
     failures += run_nvfp4_case(parent, 4, ops::LinearPolicy::AllowA8);
     failures += run_nvfp4_case(parent, 17, ops::LinearPolicy::AllowA8);
     failures += run_nvfp4_case(parent, 33, ops::LinearPolicy::AllowA8);

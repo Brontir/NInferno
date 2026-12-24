@@ -92,8 +92,8 @@ struct Ask {
     // The precedence over evidence (ops::route_policy() at resolve_ask / ask_below_profiles).
     RoutePolicy policy = RoutePolicy::Legacy;
 
-    // The prefill band: the prefill profile's calls of 17 tokens or more, which take one route per
-    // problem; below it the profile's calls route as the speed profile's.
+    // The prefill band, 17 tokens or more: every call of the prefill profile, for a narrower one
+    // asks for the band's first width (ops::prefill_route_tokens).
     [[nodiscard]] bool prefill_band() const noexcept {
         return profile == Profile::Prefill && tokens >= kPrefillBandMinTokens;
     }
@@ -113,11 +113,12 @@ struct Ask {
 // table's loader (route_table.cpp) both ask it. What a route can compute at all (the format, the
 // policy, the build, the device's features) is route_admits' half, not this one.
 //
-// The prefill band (Ask::prefill_band): every call of 17 tokens or more takes one route per
-// problem, so the route must sum in the order every width shares (route_is_token_invariant). With a
-// weight, a format with a tiled codec keeps its tiled route there (the tiled and register-MMA
-// families sum in different orders); the loader has no weight and does not ask that half. Below
-// the band, and under the speed and invariant profiles, every route passes.
+// The prefill band (Ask::prefill_band): a pin's, a table's or the tuner's route is one per problem,
+// so it must sum in the order every width shares (route_is_token_invariant). The rules of the ring
+// tile, the wide one and ggml's matrix kernel answer beside it: they pick by the call's width
+// (prefill_routes.h). With a weight, a format with a tiled codec keeps its tiled route there (the
+// tiled and register-MMA families sum in different orders); the loader has no weight and does not
+// ask that half. Under the speed and invariant profiles every route passes.
 [[nodiscard]] bool profile_admits(Route route, const Ask& ask, const Weight* weight = nullptr);
 
 // Under the prefill profile a route that stands in for `reference` (a table's prefill route, the

@@ -178,6 +178,13 @@ ninferno_label_tests(ninferno_mmq_width_grid_test LABELS host)
 add_test(NAME ninferno_kernel_facts_sass_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_kernel_facts_sass.py)
 ninferno_label_tests(ninferno_kernel_facts_sass_test LABELS host)
+# tools/kernel_facts/frame_reads.py: the families of kernels and the lists kept beside them
+# (src/ops/generic/data/frame_reads) parse and say their reasons, a hot loop's iteration is found
+# in a small SASS text, and the check's and the update's verdicts. No GPU, no CUDA toolkit: the
+# check of a build's own kernels is ninferno_frame_reads_test (tests/ops/linear/tests.cmake).
+add_test(NAME ninferno_frame_reads_tool_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_frame_reads.py)
+ninferno_label_tests(ninferno_frame_reads_tool_test LABELS host)
 
 # src/core/data/isa_facts.json and tools/bench/isa_probe/isa_probe.py (#613 PR-2): the ISA facts
 # table's schema (every row Measured, every fact present and positive, card and tool named) and the
@@ -343,12 +350,6 @@ ninferno_label_tests(ninferno_route_table_prune_test LABELS host)
 add_test(NAME ninferno_route_table_classes_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/route_table_classes.py --check)
 ninferno_label_tests(ninferno_route_table_classes_test LABELS host)
-
-# The expert-call law's MoE plans (routes/moe_pick, tools/bench/moe_expert_law.py pick, #987) are what
-# the law, the kernel facts, the boards' warp_inflight probes and gpu_facts.json give now.
-add_test(NAME ninferno_moe_pick_fresh_test
-  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/moe_expert_law.py pick --check)
-ninferno_label_tests(ninferno_moe_pick_fresh_test LABELS host)
 
 # The shared test tree's link modes on the built binaries (NINFERNO_SHARED_OP_TESTS, a Linux-only
 # option): every test, app and bench as the configure decided, no second copy of a member archive

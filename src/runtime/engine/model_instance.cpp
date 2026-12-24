@@ -24,6 +24,7 @@
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/measurement.h"
 #include "models/qwen3_5/model.h"
+#include "models/qwen3_5/program/planning/workspace_plan.h"
 #include "models/qwen3_5/program/program.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/route_table.h"
@@ -183,12 +184,8 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
     }
     line("warm_up.widths", list);
     const ops::RouteTableStatus routes = ops::route_table_status();
-    line("sources.route_table", routes.loaded
-                                    ? routes.content_sha256 + " + " + routes.lender_sha256 +
-                                          (routes.moe_predicted_sha256.empty()
-                                               ? std::string()
-                                               : " + moe pick " + routes.moe_predicted_sha256)
-                                    : "none");
+    line("sources.route_table",
+         routes.loaded ? routes.content_sha256 + " + " + routes.lender_sha256 : "none");
     // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
     // off), so that `ninferno-serve --plan` reads the record the start reads.
     if (probe.maintainer.route_policy == RoutePolicy::Shortlist) {
@@ -818,8 +815,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         bool main = false; // the served ladder: an option its top rung cannot plan is refused
     };
 
-    // A rung's planner (no device state is read). `held`: the driver holds the graphs' memory.
+    // A rung's planner (no device state is read). `held`: the driver holds the graphs' memory. The
+    // rungs ask the capacities of the same layers.
+    models::qwen3_5::detail::CapacityMemo capacities;
     const auto planner_at = [&](const Ladder& ladder, const PlanRung& rung, bool held) {
+        const models::qwen3_5::detail::ScopedCapacityMemo remembered(capacities);
         return models::qwen3_5::make_sequence_planner(
             execution, device,
             planned_at(rung.max_context, rung.cached_states, ladder.concurrency, rung.prefill_chunk,

@@ -68,6 +68,11 @@ ninferno_add_op_test(ninferno_qwen_prefill_token_invariance_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_qwen_prefill_token_invariance.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+# A prefill call of 1 to 16 tokens gives each the bytes of the wide call that holds it.
+ninferno_add_op_test(ninferno_prefill_narrow_calls_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prefill_narrow_calls.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 # Route tables of the generic projection path: lookup, prefill route, refusals.
 ninferno_add_op_test(ninferno_route_table_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_route_table.cpp"
@@ -96,16 +101,6 @@ set_tests_properties(ninferno_route_table_shipped_boards_test PROPERTIES LABELS 
 add_test(NAME ninferno_route_table_analyzer_scope_test
   COMMAND ninferno_route_table_test --analyzer-scope)
 set_tests_properties(ninferno_route_table_analyzer_scope_test PROPERTIES LABELS host)
-# Every shipped routes/moe_pick/<class>.json (#987) read on its board's substitute, no GPU.
-add_test(NAME ninferno_route_table_shipped_moe_picks_test
-  COMMAND ninferno_route_table_test --shipped-moe-picks)
-set_tests_properties(ninferno_route_table_shipped_moe_picks_test PROPERTIES LABELS host)
-# The pick's precedence (#1115): an own table band stands above it, a lent one yields; no GPU.
-add_test(NAME ninferno_route_table_moe_pick_precedence_test
-  COMMAND ninferno_route_table_test --moe-pick-precedence)
-set_tests_properties(ninferno_route_table_moe_pick_precedence_test PROPERTIES LABELS host
-  SKIP_RETURN_CODE 77)
-
 # The generic projection path: random and awkward shapes in every format, every op and route,
 # against an FP64 reference GEMM, plus the token invariance of the prefill-admissible routes.
 ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow
@@ -349,6 +344,33 @@ add_test(NAME ninferno_causal_merge_counts_test
     --cuda-bin ${ninferno_cuda_bin})
 ninferno_label_tests(ninferno_causal_merge_counts_test LABELS host slow)
 endif()
+# - ninferno_frame_reads_test: no kernel of the families that
+#   src/ops/generic/data/frame_reads/families.txt names (the ring's tiles; a family is a line
+#   there) reads or writes a thread's frame in its hot loop but those the list of the
+#   architecture names, each with the most it may have and why (sm_<arch>.txt beside it;
+#   tools/kernel_facts/frame_reads.py says what a read costs and how the loop is found). ptxas
+#   keeps a value there once a thread's registers are all named, and only the loop's SASS shows
+#   it: an edit of the loop, of what a lane carries or of a codec moves every kernel's
+#   allocation. On the binary the kernel-facts check reads, where it holds every family's
+#   kernels and a list of the architecture is kept. Skips (77) under another nvcc than the
+#   list's, its last line `FRAME READS NOT CHECKED: ...` then (tools/audit/ctest_skips.sh).
+#   `ninja ninferno_frame_reads_update` rewrites the list from the binary; a new line has to be
+#   given its reason by hand before the check passes.
+if((TARGET ninferno-serve OR NINFERNO_SHARED_OP_TESTS) AND EXISTS
+   "${PROJECT_SOURCE_DIR}/src/ops/generic/data/frame_reads/sm_${NINFERNO_BUILD_ARCH_LABEL}.txt")
+add_test(NAME ninferno_frame_reads_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/kernel_facts/frame_reads.py check
+    --binary ${ninferno_kernel_facts_check_binary} --arch ${NINFERNO_BUILD_ARCH_LABEL}
+    --nvcc ${CMAKE_CUDA_COMPILER_VERSION} --cuda-bin ${ninferno_cuda_bin})
+ninferno_label_tests(ninferno_frame_reads_test LABELS host slow)
+set_tests_properties(ninferno_frame_reads_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+add_custom_target(ninferno_frame_reads_update
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/kernel_facts/frame_reads.py update
+    --binary ${ninferno_kernel_facts_check_binary} --arch ${NINFERNO_BUILD_ARCH_LABEL}
+    --nvcc ${CMAKE_CUDA_COMPILER_VERSION} --cuda-bin ${ninferno_cuda_bin}
+  DEPENDS ${ninferno_kernel_facts_check_target}
+  VERBATIM)
 # `ninja ninferno_kernel_facts_update`: the snapshot of this build's architecture rewritten from
 # the binary the check reads (ninferno-serve where built: every family's kernels) into the source
 # tree (then regenerate the selector goldens that move with it).

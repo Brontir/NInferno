@@ -45,10 +45,9 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
 
 /**
  * The same projection with call-scoped transient storage sized by
- * gdn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call of 17
- * columns or more computes both parents on int8 activations (the generic path's W4A8 tiers), as
- * linear does for these formats. Without the option the capacity is zero and the call is the one
- * above.
+ * gdn_input_proj_pair_workspace_capacity_bytes(): under int8 prefill activations a prefill call
+ * computes both parents on int8 activations (the generic path's W4A8 tiers), as linear does for
+ * these formats. Without the option the capacity is zero and the call is the one above.
  */
 [[nodiscard]] std::size_t gdn_input_proj_pair_workspace_capacity_bytes(std::int32_t min_tokens,
                                                                        std::int32_t max_tokens);
@@ -70,11 +69,11 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
  *
  * The first three ranges are written contiguously to qkv and the final range is written to z.
  * Q8 uses A16 under A16Only. Under AllowA8 a call of one token may take the generic path's R8 and
- * one of 17 tokens or more inside a prefill (ops::prefill_routes_active) its int8 tiers; every
- * other call keeps the shape's A16 kernels. NVFP4 uses A16 under A16Only. Under AllowA8 (A8 without
- * A4) a call of 17 tokens or more inside a prefill (ops::prefill_routes_active) computes both parts
- * on the generic path's int8 W4A8 (activations quantized per 32 values); every other AllowA8 call
- * (decode, speculative verify of any width) keeps the A16 routes. AllowA4 permits private
+ * one inside a prefill (ops::prefill_routes_active) its int8 tiers; every other call keeps the
+ * shape's A16 kernels. NVFP4 uses A16 under A16Only. Under AllowA8 (A8 without A4) a call inside a
+ * prefill (ops::prefill_routes_active) computes both parts on the generic path's int8 W4A8
+ * (activations quantized per 32 values); every other AllowA8 call (decode, speculative verify of
+ * any width) keeps the A16 routes. AllowA4 permits private
  * activation quantization at every positive T. FP8 accepts all policies; AllowA8/AllowA4
  * selects A16 through T=7 and private activation quantization followed by A8 Tensor Core
  * contraction at every T>=8. Every route writes the two independent final allocations directly.

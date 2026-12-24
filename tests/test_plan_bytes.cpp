@@ -682,9 +682,11 @@ void test_attention_width() {
             check(family_attention_ignores_width(StateFamily::Qwen35, storage, arch) ==
                       (storage == KvCacheStorage::Int8Group64 && arch >= 80),
                   name + " (Qwen 3.5)");
-            check(family_attention_ignores_width(StateFamily::Gemma4, storage, arch) &&
-                      family_attention_ignores_width(StateFamily::DenseDecoder, storage, arch),
-                  name + " (Gemma 4, dense)");
+            check(family_attention_ignores_width(StateFamily::Gemma4, storage, arch) !=
+                      (storage == KvCacheStorage::Fp8E4M3Row256 && arch >= 89),
+                  name + " (Gemma 4)");
+            check(family_attention_ignores_width(StateFamily::DenseDecoder, storage, arch),
+                  name + " (dense)");
             for (const auto family :
                  {StateFamily::NemotronH, StateFamily::Inkling2, StateFamily::Qwen4})
                 check(!family_attention_ignores_width(family, storage, arch), name);

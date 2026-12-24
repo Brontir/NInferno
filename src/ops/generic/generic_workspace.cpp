@@ -6,6 +6,8 @@
 // generic_select_internal.h.
 #include "core/format_facts.h"
 #include "core/layout.h"
+#include "core/per_device.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/generic_fp8_block.h"
@@ -13,13 +15,21 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/route_pins.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace ninferno::ops::detail::generic {
 
@@ -88,6 +98,8 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qt
     case Family::RingMma:
         return ring_workspace_bytes(route.schedule, *format_facts(qtype).codec, k, rows, epilogue,
                                     tokens);
+    case Family::WideMma:
+        return wide_workspace_bytes(k, rows, epilogue, tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:
@@ -129,9 +141,10 @@ std::size_t rmma_group_sums_bytes(WeightCodec codec, std::int32_t k, std::int32_
 namespace {
 // Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
 // weight itself (no FP16 copy): a format it reads, whole K runs, and the speed profile's widths
-// (volta_hmma_max_tokens; inside a prefill a call of 17 tokens or more takes the tiled route).
+// (volta_hmma_max_tokens; inside a prefill every call takes the tiled route, prefill_route_tokens).
 bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
-    if (max_tokens > volta_hmma_max_tokens() || current_features().mma_tensor) return false;
+    if (prefill_route_tokens(max_tokens) > volta_hmma_max_tokens() || current_features().mma_tensor)
+        return false;
     Weight w{};
     w.qtype = qtype;
     try {
@@ -143,7 +156,8 @@ bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
 
 std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows, std::int32_t k,
                                           std::int32_t max_tokens, bool swiglu) {
-    if (max_tokens < kPrefillBandMinTokens || volta_hmma_interval(qtype, k, max_tokens) ||
+    if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens ||
+        volta_hmma_interval(qtype, k, max_tokens) ||
         !volta_cutlass_runs(volta_cutlass_only_qtype(qtype), max_tokens) ||
         !volta_cutlass_qtype(qtype))
         return 0;
@@ -158,14 +172,103 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
 // The route planes, and a prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): its
 // activation codes and scales (Fp8BlockMma's planes), sized wherever its rule can act. Under
 // --prefill-route a16 the pinned walk never reaches that rule: no planes are reserved for it.
-std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
-                                     std::int32_t min_tokens, std::int32_t max_tokens) {
+std::size_t laid_out_capacity_bytes(const Problem& problem, const Weight* weight,
+                                    std::int32_t min_tokens, std::int32_t max_tokens) {
     const std::size_t planes = route_planes_capacity_bytes(problem, weight, min_tokens, max_tokens);
     if (ops::route_pins().prefill == PrefillRoute::A16 ||
         !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens))
         return planes;
     return std::max(planes,
                     route_workspace_bytes(Route{Family::Fp8BlockMma, 0}, problem.k, max_tokens));
+}
+
+namespace {
+
+// The capacities of one board's token intervals. A plan asks for the same few shapes at every
+// layer, kind of round and rung, and an answer goes through all widths of the interval and asks the
+// CUDA runtime at each which board it is for.
+struct CapacityMemo {
+    // What an answer is read from beside the board and the weight: the problem, the interval, the
+    // calling thread's route profile and probe, and the process's pins and policy.
+    using Ask = std::array<std::int32_t, 18>;
+
+    std::mutex mutex;
+    std::map<Ask, std::vector<std::pair<Weight, std::size_t>>> answers;
+};
+
+CapacityMemo::Ask capacity_ask(const Problem& p, bool bound, std::int32_t min_tokens,
+                               std::int32_t max_tokens) {
+    const RoutePins pins = route_pins();
+    return {static_cast<std::int32_t>(p.qtype),
+            static_cast<std::int32_t>(p.policy),
+            static_cast<std::int32_t>(p.epilogue),
+            p.n,
+            p.k,
+            min_tokens,
+            max_tokens,
+            bound,
+            prefill_routes_active(),
+            invariant_routes_active(),
+            round_lanes(),
+            static_cast<std::int32_t>(pins.prefill),
+            static_cast<std::int32_t>(pins.decode),
+            static_cast<std::int32_t>(pins.moe),
+            static_cast<std::int32_t>(route_policy()),
+            route_probe_state.tokens_as,
+            route_probe_state.quantized_act,
+            group_sums_plane_enabled()};
+}
+
+// What an admission reads of a weight: its format, shape and layout, of its planes which there are
+// and where they start on 256 bytes, and whether it has a divisor for four-bit activations.
+bool same_weight(const Weight& a, const Weight& b) {
+    const auto place = [](const void* p) {
+        const auto at = reinterpret_cast<std::uintptr_t>(p);
+        return at == 0 ? 0 : 256 + at % 256;
+    };
+    const auto divides = [](const Weight& w) {
+        return std::isfinite(w.input_scale_divisor) && w.input_scale_divisor > 0;
+    };
+    return a.qtype == b.qtype && a.layout == b.layout && a.n == b.n && a.k == b.k &&
+           a.group == b.group && a.group_size == b.group_size && a.ndim == b.ndim &&
+           std::ranges::equal(a.shape, b.shape) &&
+           std::ranges::equal(a.padded_shape, b.padded_shape) && a.scale_dtype == b.scale_dtype &&
+           std::ranges::equal(a.scale_ne, b.scale_ne) &&
+           std::ranges::equal(a.scale_nb, b.scale_nb) && place(a.qdata) == place(b.qdata) &&
+           place(a.qhigh) == place(b.qhigh) && place(a.scales) == place(b.scales) &&
+           place(a.k_order) == place(b.k_order) && divides(a) == divides(b);
+}
+
+} // namespace
+
+std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
+                                     std::int32_t min_tokens, std::int32_t max_tokens) {
+    const auto anew = [&] {
+        return laid_out_capacity_bytes(problem, weight, min_tokens, max_tokens);
+    };
+    if (min_tokens == max_tokens) return anew(); // a call's own width: no interval to go through
+    static PerDevice<std::shared_ptr<CapacityMemo>> memos;
+    std::shared_ptr<CapacityMemo> memo;
+    try {
+        memo = memos.get([](int) { return std::make_shared<CapacityMemo>(); });
+    } catch (const std::exception&) { return anew(); } // no board to keep it for
+    const auto ask  = capacity_ask(problem, weight != nullptr, min_tokens, max_tokens);
+    const Weight of = weight != nullptr ? *weight : Weight{};
+    const auto kept = [&]() -> const std::size_t* {
+        const auto same = memo->answers.find(ask);
+        if (same == memo->answers.end()) return nullptr;
+        const auto it = std::ranges::find_if(
+            same->second, [&](const auto& a) { return same_weight(a.first, of); });
+        return it == same->second.end() ? nullptr : &it->second;
+    };
+    {
+        const std::lock_guard<std::mutex> lock(memo->mutex);
+        if (const std::size_t* bytes = kept()) return *bytes;
+    }
+    const std::size_t bytes = anew();
+    const std::lock_guard<std::mutex> lock(memo->mutex);
+    if (kept() == nullptr) memo->answers[ask].emplace_back(of, bytes);
+    return bytes;
 }
 
 namespace {
@@ -196,10 +299,11 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     // The W4A4 plane grows with T; any W4A4 route in the interval is bounded by the largest T.
     // A build without the W4A4 kernels (sm_89, sm_86) runs those calls on W4A8 (below).
     const std::int8_t forced = route_probe_state.quantized_act;
+    const bool band          = prefill_route_tokens(max_tokens) >= kPrefillBandMinTokens;
     const bool a4            = problem.qtype == QType::NVFP4 && w4a4_schedule_count() > 0 &&
                     allows_a4(problem.policy) &&
                     (weight == nullptr || allows_w4a4(*weight, problem.policy)) && forced != 0 &&
-                    (max_tokens >= kPrefillBandMinTokens || forced == 1);
+                    (band || forced == 1);
     if (a4) {
         return with_gather(route_workspace_bytes(Route{Family::W4a4Mma, 0}, problem.k, max_tokens));
     }
@@ -210,7 +314,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     const bool a8          = w4a8_supports(problem.qtype) && allows_a8(problem.policy) &&
                     w4a8_k_admits(problem.qtype, problem.k) &&
                     (weight == nullptr || allows_w4a8(*weight, problem.policy)) && forced != 0 &&
-                    ((max_tokens >= kPrefillBandMinTokens && !volta_tiled) || forced == 1);
+                    ((band && !volta_tiled) || forced == 1);
     // R8 at verify widths reads the same planes (the activation quantized once per call). Every
     // format with the pre-quantized form: the dense tuner may give it R8 at verify widths.
     const bool r8_verify = r8_verify_compiled(problem.qtype) && allows_a8(problem.policy) &&
@@ -227,7 +331,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
         const std::int32_t hi = prefill ? max_tokens : std::min(max_tokens, kMmqMaxTokens);
         const std::int32_t t  = std::min(max_tokens, prefill ? kMmqPrefillSlice : kMmqMaxTokens);
         if (ggml_mmq_format(problem.qtype) && allows_a8(problem.policy) && forced != 0 &&
-            hi >= std::max(min_tokens, kMmqMinTokens) &&
+            prefill_route_tokens(hi) >= std::max(min_tokens, kMmqMinTokens) &&
             (problem.n % ggml_mmq::kRowMultiple) == 0 && (problem.k % ggml_mmq::kKMultiple) == 0 &&
             ggml_mmq::device_supported()) {
             const std::int32_t plane_rows =
@@ -250,6 +354,10 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
             forced != 0 ? ring_capacity_bytes(problem, weight, min_tokens, max_tokens) : 0;
         ring > 0) {
         mmq = std::max(mmq, ring + kGgmlArenaSlack);
+    }
+    // The wide tile of the prefill profile; a route probe answers before it.
+    if (forced < 0) {
+        mmq = std::max(mmq, wide_capacity_bytes(problem, weight, min_tokens, max_tokens));
     }
     // Volta's tiled route decodes into FP16 rows for CUTLASS (volta_cutlass_runs).
     const bool only = weight != nullptr ? volta_cutlass_only(codec_of(*weight))

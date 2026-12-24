@@ -414,6 +414,50 @@ void check_crowded(const DeviceContext& device) {
     expect(first.kernel_nodes() == 1, "a graph without a companion gets no end node");
 }
 
+// The SM of each CTA. With all of an SM's shared memory it finds no room beside a companion.
+__global__ void where_kernel(int* sms) {
+    extern __shared__ int whole[];
+    unsigned sm = 0;
+    asm volatile("mov.u32 %0, %%smid;\n" : "=r"(sm));
+    if (threadIdx.x == 0) sms[blockIdx.x] = whole[0] = static_cast<int>(sm);
+}
+
+// The companion sits on the board's last SMs. The hardware starts a small kernel on the first free
+// ones, and those of a round run where no companion is.
+void check_places(const DeviceContext& device) {
+    int sms = 0, shared = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
+    CUDA_CHECK(cudaDeviceGetAttribute(&shared, cudaDevAttrMaxSharedMemoryPerBlockOptin, 0));
+    CUDA_CHECK(
+        cudaFuncSetAttribute(where_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared));
+    constexpr int kWarps = 4;
+    const int blocks = std::max(sms / 2, 1), free = sms - blocks;
+    WeightWalk walk(WeightWalkShape{.blocks = blocks, .warps = kWarps, .ahead_bytes = 1});
+    const SmallCall waiting(2 * blocks * kWarps, blocks * kWarps);
+    DeviceBuffer on(static_cast<std::size_t>(free) * sizeof(int));
+    DecodeGraphDefinition definition;
+    definition.capture(
+        device.stream,
+        [&] {
+            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
+            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(device.stream, waiting.call); }
+            where_kernel<<<static_cast<unsigned>(free), 32, static_cast<std::size_t>(shared),
+                           device.stream>>>(static_cast<int*>(on.p));
+            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
+        },
+        &walk);
+    DecodeGraphExecutable graph;
+    graph.instantiate(definition);
+    graph.launch(device.stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    std::vector<int> found(static_cast<std::size_t>(free));
+    on.copy_to_host(found.data(), on.bytes);
+    const int last = *std::max_element(found.begin(), found.end());
+    expect(last < free, "a kernel beside a companion on the last " + std::to_string(blocks) +
+                            " SMs of " + std::to_string(sms) + " ran on SM " +
+                            std::to_string(last));
+}
+
 // What another kernel reads counts as still to come until the next followed call begins: where it
 // comes to more than two windows the companion reads nothing past it. Neither call ever begins
 // here, so what is read is what the window holds from the graph's start.
@@ -589,6 +633,13 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
+    // A 16-bit tile wider than a pass of 8-bit columns, of 256 threads, writes no marks in any
+    // build: its registers leave a companion no room (generic_ring_shape.h ring_marks).
+    expect(!generic::ring_marks(generic::RingTile{96, 128, 1, 2}) &&
+               generic::ring_marks(generic::RingTile{96, 64, 1, 2}) == generic::kRingMarks &&
+               generic::ring_marks(generic::RingTile{64, 128, 1, 2}) == generic::kRingMarks &&
+               generic::ring_marks(generic::RingTile{64, 128, 1, 1}) == generic::kRingMarks,
+           "the marks of a build, but for the wide 16-bit tiles of 256 threads");
 }
 
 } // namespace
@@ -610,6 +661,7 @@ int main() {
         for (const int tokens : {6, 12, 32}) check_graph(device, tokens);
         check_abandoned(device);
         check_behind(device);
+        check_places(device);
         check_trial(device);
         check_trials_apart(device);
         check_last(device);

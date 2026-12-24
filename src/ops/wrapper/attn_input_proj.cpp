@@ -187,7 +187,7 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& q, Te
         stream);
 }
 
-// Int8 prefill activations (prefill_a8_policy, generic_gemm.h): inside a prefill a call of 17 columns or more of the
+// Int8 prefill activations (prefill_a8_policy, generic_gemm.h): inside a prefill a call of the
 // Q4/Q5 pair takes the generic path's int8 tiers, one call per parent writing its two parts, as
 // linear and the Q4/Q5 GDN input do. Off unless the option asks for it.
 constexpr std::int32_t kPairHidden = 5120;
@@ -314,7 +314,8 @@ std::size_t attn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::in
             {input_rows, 4096, 512, parent_rows, input_rows, min_tokens});
         (void)detail::q8_attn_input_resolve_plan(
             {input_rows, 4096, 512, parent_rows, input_rows, max_tokens});
-        if (allows_a8(policy) && max_tokens >= detail::generic::kQ8PrefillA8Tokens) {
+        if (allows_a8(policy) &&
+            prefill_route_tokens(max_tokens) >= detail::generic::kQ8PrefillA8Tokens) {
             return detail::generic::workspace_capacity_bytes(
                 {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
                 nullptr, min_tokens, max_tokens);
@@ -332,14 +333,17 @@ std::size_t attn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::in
     throw std::invalid_argument("attn_input_proj workspace: unsupported parent qtype");
 }
 
-// Without tensor mma.sync (Volta) a call of 17 tokens or more that the tiled tensor-core route
-// takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run on FP32 FMAs on
-// that GPU. One generic call per parent weight, its rows written segment by segment.
+// Without tensor mma.sync (Volta) a call of 17 tokens or more, and any of a prefill, that the tiled
+// tensor-core route takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run
+// on FP32 FMAs on that GPU. One generic call per parent weight, its rows written segment by
+// segment.
 static bool volta_tiled_parent(const Tensor& x, const Weight& weight,
                                std::initializer_list<Tensor*> outs,
                                std::initializer_list<std::int32_t> rows, WorkspaceArena* workspace,
                                cudaStream_t stream) {
-    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only, x.ne[1])) return false;
+    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only,
+                                             prefill_route_tokens(x.ne[1])))
+        return false;
     detail::generic::Call call;
     call.x      = &x;
     call.weight = &weight;
@@ -385,8 +389,9 @@ void attn_input_proj(const Tensor& x, const Weight& query_key_weight,
     if (pair_prefill_a8(x, query_key_weight, gate_value_weight, q, gate, k, v, workspace, stream)) {
         return;
     }
-    if (detail::generic::volta_generic_owns(query_key_weight, LinearPolicy::A16Only, cols) &&
-        detail::generic::volta_generic_owns(gate_value_weight, LinearPolicy::A16Only, cols)) {
+    const std::int32_t route_cols = prefill_route_tokens(cols);
+    if (detail::generic::volta_generic_owns(query_key_weight, LinearPolicy::A16Only, route_cols) &&
+        detail::generic::volta_generic_owns(gate_value_weight, LinearPolicy::A16Only, route_cols)) {
         volta_tiled_parent(x, query_key_weight, {&q, &k}, {kQRows, kKvRows}, workspace, stream);
         volta_tiled_parent(x, gate_value_weight, {&gate, &v}, {kQRows, kKvRows}, workspace, stream);
         return;

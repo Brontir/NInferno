@@ -1,0 +1,432 @@
+// The exact mode's promise on a small Qwen4 (ActivationMode::Exact, #1652): a token gets the same
+// bytes whatever call carries it. The model is made here, as a llama.cpp GGUF of random weights
+// that ninferno-convert's library converts: the published kernel geometry at a quarter of the
+// hidden width, three GatedDeltaNet layers (one with the n-gram table) and one of sparse attention,
+// the MTP block. No file, no network.
+//   - score_tokens: targets that see more keys than a row selects, in a prompt's chunks and 1, 6,
+//     17, 64 and 128 tokens a call, and in chunks of 128: the same log-probabilities;
+//   - generate: eight prompts alone, four and eight at once, plain and with MTP: the same tokens
+//     and log-probabilities.
+
+#include "convert/convert.h"
+#include "convert_native/gguf_writer.h"
+#include "ninferno/engine.h"
+#include "support/engine_options.h"
+
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <unistd.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+using ninferno::TokenId;
+
+constexpr int H = 512, kLayers = 4;
+constexpr int kVocab = 512, kPlain = 508; // the last four are control tokens
+constexpr int kHeads = 16, kKvHeads = 2, kHeadDim = 256;
+constexpr int kKeyHeads = 16, kKeyDim = 128, kValueHeads = 32, kValueDim = 128, kTaps = 4;
+constexpr int kExperts = 8, kTopExperts = 2, kFfn = 512;
+constexpr int kStreams = 4, kRank = 256, HC = kStreams * H;
+constexpr int kIndexHeads = 4, kIndexDim = 128, kCompress = 4;
+constexpr int kPleHeads = 16, kPleDim = H / kPleHeads, kPleRows = 25, kPleTaps = 4;
+
+int failures = 0;
+
+void check(bool condition, const std::string& message) {
+    std::cout << (condition ? "ok: " : "FAIL: ") << message << '\n';
+    failures += condition ? 0 : 1;
+}
+
+// The GGUF's tensors: uniform random values, or random Q8_0 / Q4_K blocks, of a given size.
+class Model {
+public:
+    ninferno::convert::testing::GgufWriter gguf;
+
+    void f32(const std::string& name, std::vector<std::uint64_t> ne, float low, float high) {
+        std::vector<std::uint8_t> bytes(count(ne) * 4);
+        for (std::size_t i = 0; i < bytes.size(); i += 4) { put(bytes, i, uniform(low, high)); }
+        gguf.tensor(name, ne, 0, bytes);
+    }
+
+    void f16(const std::string& name, std::vector<std::uint64_t> ne, float low, float high) {
+        std::vector<std::uint8_t> bytes(count(ne) * 2);
+        for (std::size_t i = 0; i < bytes.size(); i += 2) {
+            put(bytes, i, half(uniform(low, high)));
+        }
+        gguf.tensor(name, ne, 1, bytes);
+    }
+
+    void bf16(const std::string& name, std::vector<std::uint64_t> ne, float size) {
+        std::vector<std::uint8_t> bytes(count(ne) * 2);
+        for (std::size_t i = 0; i < bytes.size(); i += 2) {
+            put(bytes, i,
+                static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(uniform(-size, size)) >>
+                                           16));
+        }
+        gguf.tensor(name, ne, 30, bytes);
+    }
+
+    // Codes -127..127, one of them at the end of the range, as ggml's quantizer leaves a block.
+    void q8(const std::string& name, std::vector<std::uint64_t> ne, float size) {
+        std::vector<std::uint8_t> bytes(count(ne) / 32 * 34);
+        for (std::size_t i = 0; i < bytes.size(); i += 34) {
+            put(bytes, i, half(size / 127.0F * uniform(0.7F, 1.0F)));
+            for (int j = 0; j < 32; ++j) {
+                bytes[i + 2 + j] =
+                    static_cast<std::uint8_t>(j == 5 ? 127 : int(next() % 255) - 127);
+            }
+        }
+        gguf.tensor(name, ne, 8, bytes);
+    }
+
+    // d and dmin such that the sixteen codes lie about zero.
+    void q4k(const std::string& name, std::vector<std::uint64_t> ne, float size) {
+        std::vector<std::uint8_t> bytes(count(ne) / 256 * 144);
+        for (std::size_t i = 0; i < bytes.size(); i += 144) {
+            const float d = size / 500.0F * uniform(0.7F, 1.0F);
+            put(bytes, i, half(d));
+            put(bytes, i + 2, half(7.5F * d));
+            for (int j = 4; j < 144; ++j) { bytes[i + j] = static_cast<std::uint8_t>(next()); }
+        }
+        gguf.tensor(name, ne, 12, bytes);
+    }
+
+    std::uint32_t next() {
+        state_ ^= state_ << 13;
+        state_ ^= state_ >> 17;
+        state_ ^= state_ << 5;
+        return state_ >> 7;
+    }
+
+private:
+    static std::size_t count(const std::vector<std::uint64_t>& ne) {
+        std::size_t n = 1;
+        for (const auto v : ne) { n *= v; }
+        return n;
+    }
+
+    template <typename T>
+    static void put(std::vector<std::uint8_t>& bytes, std::size_t at, T value) {
+        std::memcpy(bytes.data() + at, &value, sizeof(T));
+    }
+
+    float uniform(float low, float high) {
+        return low + (high - low) * static_cast<float>(next() & 0xFFFFFF) / 16777216.0F;
+    }
+
+    // Binary16 of a value whose magnitude is a normal of it, or below: zero.
+    static std::uint16_t half(float value) {
+        const auto bits = std::bit_cast<std::uint32_t>(value);
+        const int e     = static_cast<int>(bits >> 23 & 0xFF) - 112;
+        const auto sign = static_cast<std::uint16_t>(bits >> 16 & 0x8000);
+        if (e <= 0) { return sign; }
+        return static_cast<std::uint16_t>(sign | e << 10 | (bits >> 13 & 0x3FF));
+    }
+
+    std::uint32_t state_ = 2463534242U;
+};
+
+void mixer(Model& m, const std::string& site) {
+    m.f32(site + "_norm.weight", {HC}, 0.8F, 1.2F);
+    m.q8(site + "_down_inject.weight", {HC, kRank + kStreams}, 0.15F);
+    m.q8(site + "_up.weight", {kRank, HC}, 0.2F);
+}
+
+void block(Model& m, int index, bool attends, bool ple) {
+    const std::string s = "blk." + std::to_string(index) + ".";
+    mixer(m, s + "hc_attn");
+    mixer(m, s + "hc_ffn");
+    if (attends) {
+        m.q4k(s + "attn_q.weight", {H, 2 * kHeads * kHeadDim}, 0.08F);
+        m.q4k(s + "attn_k.weight", {H, kKvHeads * kHeadDim}, 0.08F);
+        m.q4k(s + "attn_v.weight", {H, kKvHeads * kHeadDim}, 0.08F);
+        m.q4k(s + "attn_output.weight", {kHeads * kHeadDim, H}, 0.05F);
+        m.f32(s + "attn_q_norm.weight", {kHeadDim}, 0.8F, 1.2F);
+        m.f32(s + "attn_k_norm.weight", {kHeadDim}, 0.8F, 1.2F);
+        m.q8(s + "indexer.q_proj.weight", {H, kIndexHeads * kIndexDim}, 0.08F);
+        m.q8(s + "indexer.k_proj.weight", {H, kIndexDim}, 0.08F);
+        m.f32(s + "indexer.q_norm.weight", {kIndexDim}, 0.8F, 1.2F);
+        m.f32(s + "indexer.k_norm.weight", {kIndexDim}, 0.8F, 1.2F);
+    } else {
+        constexpr int keys = kKeyHeads * kKeyDim, values = kValueHeads * kValueDim;
+        m.q4k(s + "attn_qkv_gate.weight", {H, 2 * keys + 2 * values}, 0.08F);
+        m.q8(s + "ssm_beta_alpha.weight", {H, 2 * kValueHeads}, 0.08F);
+        m.q4k(s + "ssm_out.weight", {values, H}, 0.05F);
+        m.f32(s + "ssm_norm.weight", {kValueDim}, 0.8F, 1.2F);
+        m.f32(s + "ssm_conv1d.weight", {kTaps, 2 * keys + values}, -0.6F, 0.6F);
+        m.f32(s + "ssm_a", {kValueHeads}, -8.0F, -1.0F);
+        m.f32(s + "ssm_dt.bias", {kValueHeads}, -4.0F, -1.0F);
+    }
+    if (ple) {
+        m.q8(s + "ple_key.weight", {H, HC}, 0.08F);
+        m.q8(s + "ple_value.weight", {H, H}, 0.08F);
+        for (const char* norm : {"key", "query", "conv"}) {
+            m.f32(s + "ple_norm_" + norm + ".weight", {HC}, 0.8F, 1.2F);
+        }
+        m.f16(s + "ple_conv1d.weight", {kPleTaps, HC}, -0.5F, 0.5F);
+    }
+    m.bf16(s + "ffn_gate_inp.weight", {H, kExperts}, 0.2F);
+    m.f32(s + "ffn_gate_inp_shexp.weight", {H}, -0.1F, 0.1F);
+    for (const char* role : {"gate", "up", "down"}) {
+        m.q4k(s + "ffn_" + role + "_shexp.weight", {H, kFfn}, 0.08F);
+        m.q4k(s + "ffn_" + role + "_exps.weight", {H, kFfn, kExperts}, 0.08F);
+    }
+}
+
+void write_model(const fs::path& path) {
+    static_assert(H == kFfn); // a down projection's shape is a gate's
+    Model m;
+    auto& g             = m.gguf;
+    const std::string a = "qwen4exp.";
+    g.kv_str("general.architecture", "qwen4exp");
+    const std::pair<const char*, std::uint32_t> numbers[] = {
+        {"block_count", kLayers + 1},
+        {"context_length", 65536},
+        {"embedding_length", H},
+        {"attention.head_count", kHeads},
+        {"attention.head_count_kv", kKvHeads},
+        {"attention.key_length", kHeadDim},
+        {"attention.value_length", kHeadDim},
+        {"expert_count", kExperts},
+        {"expert_used_count", kTopExperts},
+        {"expert_feed_forward_length", kFfn},
+        {"expert_shared_feed_forward_length", kFfn},
+        {"nextn_predict_layers", 1},
+        {"ssm.conv_kernel", kTaps},
+        {"ssm.state_size", kKeyDim},
+        {"ssm.group_count", kKeyHeads},
+        {"ssm.time_step_rank", kValueHeads},
+        {"ssm.inner_size", kValueHeads * kValueDim},
+        {"full_attention_interval", kLayers},
+        {"rope.dimension_count", kHeadDim / 4},
+        {"hyper_connection.count", kStreams},
+        {"hyper_connection.low_rank", kRank},
+        {"attention.indexer.head_count", kIndexHeads},
+        {"attention.indexer.key_length", kIndexDim},
+        {"attention.indexer.top_k", 2048},
+        {"ple.ngram_size", 3},
+        {"ple.heads_per_ngram", kPleHeads / 2},
+        {"ple.conv_kernel", kPleTaps},
+        {"ple.eos_token_id", kPlain},
+        {"ple.image_token_id", kPlain + 3},
+        {"embedding_length_per_layer_input", kPleDim}};
+    for (const auto& [key, value] : numbers) { g.kv_u32(a + key, value); }
+    g.kv_f32(a + "rope.freq_base", 10000000.0F);
+    g.kv_f32(a + "attention.layer_norm_rms_epsilon", 1e-6F);
+    g.kv_arr_i32(a + "rope.dimension_sections", {11, 11, 10, 0});
+    g.kv_arr_bool(a + "attention.recurrent_layers", {true, true, true, false, false});
+    g.kv_arr_i32(a + "attention.compress_ratios", {0, 0, 0, kCompress, kCompress});
+    g.kv_arr_i32(a + "ple.layers", {1});
+    g.kv_arr_i32(a + "ple.layer_multipliers", {1, 1000003, 999999937});
+    std::vector<std::int32_t> offsets;
+    for (int h = 0; h < kPleHeads; ++h) { offsets.push_back(kPleRows * h); }
+    g.kv_arr_i32(a + "ple.head_offsets", offsets);
+    g.kv_arr_i32(a + "ple.head_vocab_sizes", std::vector<std::int32_t>(kPleHeads, kPleRows));
+
+    // GPT-2's byte pieces, two merges, unused words and, past them, the control tokens.
+    std::vector<std::string> tokens;
+    for (int byte = 0, next = 256; byte < 256; ++byte) {
+        const bool printable =
+            (byte >= 33 && byte <= 126) || (byte >= 161 && byte <= 172) || byte >= 174;
+        const int code = printable ? byte : next++;
+        std::string piece;
+        if (code < 128) {
+            piece = static_cast<char>(code);
+        } else {
+            piece += static_cast<char>(0xC0 | code >> 6);
+            piece += static_cast<char>(0x80 | (code & 63));
+        }
+        tokens.push_back(piece);
+    }
+    tokens.insert(tokens.end(), {"he", "th"});
+    while (tokens.size() < kPlain) { tokens.push_back("word" + std::to_string(tokens.size())); }
+    tokens.insert(tokens.end(), {"<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|image_pad|>"});
+    std::vector<std::int32_t> types(kPlain, 1);
+    types.insert(types.end(), kVocab - kPlain, 3);
+    g.kv_str("tokenizer.ggml.model", "gpt2");
+    g.kv_str("tokenizer.ggml.pre", "qwen4");
+    g.kv_arr_str("tokenizer.ggml.tokens", tokens);
+    g.kv_arr_i32("tokenizer.ggml.token_type", types);
+    g.kv_arr_str("tokenizer.ggml.merges", {"h e", "t h"});
+    g.kv_u32("tokenizer.ggml.bos_token_id", kPlain);
+    g.kv_u32("tokenizer.ggml.eos_token_id", kPlain + 2);
+    g.kv_u32("tokenizer.ggml.padding_token_id", kPlain);
+    g.kv_str("tokenizer.chat_template", "{% for m in messages %}<|im_start|>{{ m['content'] }}"
+                                        "<|im_end|>{% endfor %}\n");
+
+    m.bf16("token_embd.weight", {H, kVocab}, 1.0F);
+    m.q8("output.weight", {H, kVocab}, 0.3F);
+    m.f32("output_hc_norm.weight", {HC}, 0.8F, 1.2F);
+    m.q8("output_hc_down.weight", {HC, kRank}, 0.15F);
+    m.q8("output_hc_up.weight", {kRank, HC}, 0.2F);
+    m.q8("per_layer_token_embd.weight", {kPleDim, kPleHeads * kPleRows}, 1.0F);
+    for (int i = 0; i < kLayers; ++i) { block(m, i, i == kLayers - 1, i == 1); }
+    block(m, kLayers, true, false);
+    const std::string mtp = "blk." + std::to_string(kLayers) + ".nextn.";
+    m.q8(mtp + "eh_proj.weight", {2 * H, H}, 0.06F);
+    m.f32(mtp + "enorm.weight", {H}, 0.8F, 1.2F);
+    m.f32(mtp + "hnorm.weight", {HC}, 0.8F, 1.2F);
+    m.f32(mtp + "hc_head_norm.weight", {HC}, 0.8F, 1.2F);
+    m.q8(mtp + "hc_head_down.weight", {HC, kRank}, 0.15F);
+    m.q8(mtp + "hc_head_up.weight", {kRank, HC}, 0.2F);
+
+    const auto bytes = g.finish();
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    if (!out) { throw std::runtime_error("cannot write " + path.string()); }
+}
+
+ninferno::EngineOptions exact(const fs::path& artifact, std::uint32_t streams,
+                              ninferno::KvCacheStorage keys) {
+    ninferno::EngineOptions options = ninferno::test::engine_options();
+    options.artifact_path           = artifact.string();
+    options.activations             = ninferno::ActivationMode::Exact;
+    options.kv_cache                = keys;
+    options.max_context             = 4096;
+    options.kv_capacity          = ninferno::KvCapacityPolicy::explicit_capacity(4096ULL * streams);
+    options.max_concurrency      = streams;
+    options.max_pending_requests = 16;
+    options.context_cache.host_state_slots       = 0;
+    options.context_cache.host_kv_capacity_bytes = 0;
+    return options;
+}
+
+std::vector<TokenId> random_tokens(Model& m, int count) {
+    std::vector<TokenId> tokens;
+    for (int i = 0; i < count; ++i) { tokens.push_back(static_cast<TokenId>(m.next() % kPlain)); }
+    return tokens;
+}
+
+void scores(const fs::path& artifact, ninferno::KvCacheStorage keys, const std::string& name) {
+    Model random;
+    const auto tokens             = random_tokens(random, 2600);
+    constexpr std::uint32_t first = 2200; // past the 513 blocks of four keys a row selects
+    std::vector<float> reference;
+    for (const std::uint32_t chunk : {1024U, 128U}) {
+        auto options          = exact(artifact, 1, keys);
+        options.purpose       = ninferno::EnginePurpose::CausalScoring;
+        options.prefill_chunk = chunk;
+        ninferno::Engine engine(options);
+        for (const std::uint32_t step : {0U, 1U, 6U, 17U, 64U, 128U}) {
+            ninferno::ScoreDetailRequest request;
+            request.step_tokens = step;
+            ninferno::ScoreDetail detail;
+            const auto got = engine.score_tokens(tokens, first, request, detail);
+            if (reference.empty()) { reference = got; }
+            std::size_t same = 0;
+            for (std::size_t i = 0; i < reference.size() && i < got.size(); ++i) {
+                same += std::bit_cast<std::uint32_t>(got[i]) ==
+                        std::bit_cast<std::uint32_t>(reference[i]);
+            }
+            check(got.size() == tokens.size() - first && same == got.size(),
+                  name + " keys, scored in chunks of " + std::to_string(chunk) + ", " +
+                      (step == 0 ? "the targets too"
+                                 : "the targets " + std::to_string(step) + " a call") +
+                      ": " + std::to_string(same) + " of " + std::to_string(got.size()) +
+                      " log-probabilities as in the first run");
+            if (chunk == 128 && step == 6) { break; }
+        }
+    }
+}
+
+struct Answer {
+    std::vector<TokenId> tokens;
+    std::vector<std::uint32_t> logprobs; // their bits
+
+    bool operator==(const Answer&) const = default;
+};
+
+std::vector<Answer> answers(ninferno::Engine& engine,
+                            const std::vector<std::vector<TokenId>>& prompts, std::size_t streams) {
+    ninferno::RequestOptions request;
+    request.execution.requested_output_tokens = 24;
+    request.execution.allow_prefix_reuse      = false;
+    request.execution.sampling.temperature    = 0.0F;
+    request.execution.sampling.logprobs       = 0;
+    std::vector<Answer> out;
+    for (std::size_t first = 0; first < prompts.size(); first += streams) {
+        std::vector<ninferno::GenerationHandle> handles;
+        for (std::size_t i = first; i < first + streams && i < prompts.size(); ++i) {
+            handles.push_back(engine.submit(engine.prepare_tokens(prompts[i]), request));
+        }
+        for (auto& handle : handles) {
+            const ninferno::GenerationResult result = handle.wait();
+            Answer answer;
+            answer.tokens.assign(result.generated_token_ids.begin(),
+                                 result.generated_token_ids.end());
+            for (const auto& entry : result.logprobs) {
+                answer.logprobs.push_back(std::bit_cast<std::uint32_t>(entry.logprob));
+            }
+            out.push_back(std::move(answer));
+        }
+    }
+    return out;
+}
+
+void conversations(const fs::path& artifact) {
+    Model random;
+    std::vector<std::vector<TokenId>> prompts;
+    for (int i = 0; i < 8; ++i) { prompts.push_back(random_tokens(random, 2100 + 61 * i)); }
+    std::vector<Answer> reference;
+    for (const std::uint32_t draft : {0U, 3U}) {
+        auto options = exact(artifact, 8, ninferno::KvCacheStorage::Int8Group64);
+        if (draft > 0) {
+            options.speculative.backend       = ninferno::SpeculativeBackend::Mtp;
+            options.speculative.draft_tokens  = draft;
+            options.speculative.proposal_head = ninferno::ProposalHead::Full;
+        }
+        ninferno::Engine engine(options);
+        for (const std::size_t streams : {1U, 4U, 8U}) {
+            const auto got = answers(engine, prompts, streams);
+            if (reference.empty()) {
+                reference          = got;
+                std::size_t tokens = 0;
+                for (const auto& a : got) { tokens += a.tokens.size(); }
+                check(tokens > 100, "eight prompts alone: " + std::to_string(tokens) + " tokens");
+            }
+            std::size_t same = 0;
+            for (std::size_t i = 0; i < got.size(); ++i) { same += got[i] == reference[i]; }
+            check(same == prompts.size(),
+                  std::to_string(streams) + " at once" + (draft > 0 ? " with mtp:3" : "") + ": " +
+                      std::to_string(same) + " of 8 answers as alone, log-probabilities included");
+        }
+    }
+}
+
+} // namespace
+
+int main() {
+    const fs::path root =
+        fs::temp_directory_path() / ("ninferno-qwen4-exact-" + std::to_string(::getpid()));
+    int result = 1;
+    try {
+        fs::create_directories(root);
+        write_model(root / "small.gguf");
+        ninferno::convert::ConvertOptions options;
+        options.model      = root / "small.gguf";
+        options.recipe     = "qwen4_published";
+        options.components = "text,mtp";
+        options.out        = root / "small.ninferno";
+        options.threads    = 4;
+        (void)ninferno::convert::convert(options);
+        scores(options.out, ninferno::KvCacheStorage::Int8Group64, "INT8");
+        scores(options.out, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
+        conversations(options.out);
+        result = failures == 0 ? 0 : 1;
+    } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    std::cout << (result == 0 ? "PASS" : "FAILED") << '\n';
+    return result;
+}
