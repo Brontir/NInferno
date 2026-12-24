@@ -65,7 +65,6 @@ constexpr std::array<std::string_view, 28> kNonDecisionVariables{
     "NINFERNO_CATALOG_URL",
     "NINFERNO_HUB_REVISION_TTL",
     "NINFERNO_UPDATER",
-    "NINFERNO_WARMUP_CACHE",
     "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's workspace memo, aborts on a difference
 };
 

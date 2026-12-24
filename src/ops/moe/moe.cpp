@@ -6,6 +6,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/ggml_frag.h"
+#include "core/kernel_recording.h"
 #include "core/layout.h"
 #include "core/moe_w4a8_blocks.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -1607,8 +1608,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (MoePrestage* pre = w.prestage; pre != nullptr) {
                 cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
                 CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-                const bool wide = capture == cudaStreamCaptureStatusNone &&
-                                  a >= pre->min_assignments_per_expert * g.experts;
+                // The kernel warm-up records an eager call: its kernels are that call's.
+                const bool wide =
+                    (capture == cudaStreamCaptureStatusNone || KernelRecording::on(stream)) &&
+                    a >= pre->min_assignments_per_expert * g.experts;
                 if (pre->pending != nullptr) {
                     // Copies into the bank (this call's or, never taken, another layer's): no
                     // staging writes it before they have landed.
