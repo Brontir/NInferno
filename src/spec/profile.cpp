@@ -714,16 +714,10 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
 }
 
 double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
-    constexpr std::int32_t kDepth = 5;
-    constexpr double kShare[]     = {0.0,   0.198, 0.328, 0.400, 0.466, 0.524,
-                                     0.555, 0.570, 0.593, 0.614, 0.630};
-    constexpr std::size_t kLast   = std::size(kShare) - 1;
-    if (sides <= 0 || depth <= 0) { return 0.0; }
-    const double at   = double(kDepth) * double(sides) / double(depth);
-    const auto below  = std::min(static_cast<std::size_t>(at), kLast);
-    const auto above  = std::min(below + 1, kLast);
-    const double part = std::min(at, double(kLast)) - double(below);
-    return kShare[below] + part * (kShare[above] - kShare[below]);
+    if (sides < 0 || depth <= 0) { return 0.0; }
+    const double k      = depth;
+    const double places = 1.0 + 0.047 * std::pow(k - 1.0, 1.5) + (0.11 + 0.89 / k) * double(sides);
+    return 1.0 - std::pow(places, -0.69);
 }
 
 std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
