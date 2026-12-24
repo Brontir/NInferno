@@ -536,7 +536,8 @@ json task_json(const Task& t) {
                 {"prompt", t.prompt},
                 {"answer", t.answer},
                 {"accuracy_weight", t.accuracy_weight},
-                {"first_step", t.first_step}};
+                {"first_step", t.first_step},
+                {"pool_pinned", t.pool_pinned}};
 }
 
 Task task_of(const json& j) {
@@ -547,7 +548,8 @@ Task task_of(const json& j) {
     t.prompt          = unsigned_of<std::uint32_t>(j.at("prompt"));
     t.answer          = unsigned_of<std::uint32_t>(j.at("answer"));
     read(t.accuracy_weight, j.at("accuracy_weight"));
-    t.first_step = j.at("first_step").get<bool>();
+    t.first_step  = j.at("first_step").get<bool>();
+    t.pool_pinned = j.at("pool_pinned").get<bool>();
     return t;
 }
 

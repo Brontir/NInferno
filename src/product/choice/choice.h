@@ -420,6 +420,10 @@ struct Task {
     // goes on to a shorter one a drafter holds (choose()); the quantization rule compares its rows
     // by the longest step each reaches.
     bool first_step = false;
+    // The streams share a pool the user pinned: no shorter context makes room beside it, and a
+    // start without a choice is refused, so where nothing holds its context plain decode is taken
+    // on its survival rung like a drafter is.
+    bool pool_pinned = false;
 
     // The context the worth is priced at: the largest asked (choose() scores every candidate at
     // it, and again at a step it settles on below it).

@@ -792,6 +792,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         choice::allowed_axes(model, storage ? storage->kv : KvCacheStorage::BFloat16);
     out.task.contexts       = steps;
     out.task.first_step     = row_tier;
+    out.task.pool_pinned    = shares_pinned_pool(o);
     out.allowed_activations = allowed.activations;
     out.kv_options          = kv_options(facts, inputs.device.compute_capability);
     // A mode the family does not run (int8 outside Qwen): the start refuses it, so there is no

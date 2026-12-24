@@ -2941,7 +2941,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         // here served RTX 5070 Ti Qwen3.8-27B UD-IQ4_XS at 57 / 199 / 279 tok/s (C1 / C4 / C8)
         // where mtp:5 on its survival rung ran 113 / 322 / 463 (its default_drafter was 0: the
         // axis's base plans no drafter there, while the start serves the profile's).
-        if (!chosen && model.drafters.empty()) {
+        // Beside a pinned pool nothing smaller can be fitted afterwards (Task::pool_pinned).
+        if (!chosen && (model.drafters.empty() || task.pool_pinned)) {
             chosen = pick([](const Scored&) { return true; });
         }
         if (chosen) {

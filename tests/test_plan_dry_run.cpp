@@ -1460,8 +1460,8 @@ void test_start_attaches_only_drafters_it_runs() {
 // What an automatic start serves beside a drafter (DECISIONS 188), on real plans of Qwen3.8-27B
 // GGUF. One request on a 16 GB board: at the usual prefill chunk MTP leaves a third of plain
 // decode's context, at a narrower one more than half, and the start is given that chunk. A pool
-// pinned beside an automatic context: whatever its size, the start takes a candidate whose plan
-// fits beside it while there is one.
+// pinned beside an automatic context: whatever its size, the start comes up where one with a named
+// KV codec does.
 void test_automatic_start_keeps_the_drafter() {
     const auto start_of = [](const char* board, const char* quant, std::uint64_t weights,
                              std::uint32_t streams, std::optional<std::uint32_t> pool) {
@@ -1469,6 +1469,8 @@ void test_automatic_start_keeps_the_drafter() {
             std::optional<pr::ServedChoice> served;
             pr::PlannedSpeculation planned;
             pr::StartAxes axes;
+            // Whether plain decode over a KV codec the user names fits beside the pool.
+            bool comes_up_named = false;
         } out;
         std::string error;
         const auto device = pr::plan_device_of_board(board, &error);
@@ -1499,6 +1501,17 @@ void test_automatic_start_keeps_the_drafter() {
         inputs.ask     = o.ask;
         inputs.subject = &subject;
         out.served     = pr::choose_at_weights(facts, inputs, inputs.pins, quant);
+        for (const char* kv : {"int8", "k8v4", "nvfp4"}) {
+            if (!pool || out.comes_up_named) { break; }
+            pr::DryRunInputs named = inputs;
+            const pr::LaunchPlanOptions by_name =
+                pr::launch_options({.max_concurrency = streams, .kv_dtype = kv, .spec = "none"});
+            named.options             = by_name.options;
+            named.options.kv_capacity = o.options.kv_capacity;
+            named.ask                 = by_name.ask;
+            named.pins.kv             = true;
+            out.comes_up_named        = pr::plan_model(facts, named).plan.fits;
+        }
         check(out.served.has_value(), std::string(board) + ": a choice");
         if (!out.served) { return out; }
         out.axes                  = pr::start_axes(*out.served, inputs.pins);
@@ -1542,22 +1555,17 @@ void test_automatic_start_keeps_the_drafter() {
     check(wide && narrow, "a drafter at the usual chunk and at a narrower one");
     bool drafted = false, plain = false, refused = false;
     for (const std::uint32_t streams : {4U, 8U}) {
-        for (const std::uint32_t pool : {65536U, 131072U, 150016U, 200000U, 524288U}) {
+        for (std::uint32_t pool = 65536; pool <= 294912; pool += 16384) {
             const auto start = start_of("RTX 5070 Ti", "UD-IQ3_XXS", 10934860704ULL, streams, pool);
             if (!start.served) { continue; }
             const std::string what = "a pool of " + std::to_string(pool) + " for " +
                                      std::to_string(streams) + " requests: ";
-            const auto& scored = start.served->choice.scored;
-            const bool any     = std::any_of(scored.begin(), scored.end(),
-                                             [](const auto& s) { return s.own_context != 0; });
-            check(!any || (start.served->choice.chosen && start.planned.plan.fits),
-                  what + "a candidate that fits beside it is served");
-            if (any) {
+            check(!start.comes_up_named || (start.served->choice.chosen && start.planned.plan.fits),
+                  what + "the automatic start comes up where one with a named KV codec does");
+            if (start.planned.plan.fits) {
                 (drafts(start.planned) ? drafted : plain) = true;
             } else {
                 refused = true;
-                check(!start.planned.plan.fits || start.planned.plan.chosen()->rung.survival,
-                      what + "none fits");
             }
         }
     }
