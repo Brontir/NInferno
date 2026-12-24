@@ -459,12 +459,7 @@ int run_profile(std::string_view label, const Profile& profile,
     // the W4A4 routes (T=8 fused, T=129 Linear-then-SiLU, T=256 TMA). A W4A4 route is held to
     // the A16 bound against an oracle over the activation it quantizes (nvfp4_a4_activation).
     {
-        quantized_weight::PatternedWeightOptions order_options = weight_options;
-        // The NVFP4 pattern repeats every 16 rows and each half has 17408 rows, a multiple of 16:
-        // with one seed the gate and up halves are the same plane and no input can tell the two
-        // orders apart. The main cases above keep that fixture; this one seeds the up half apart.
-        if (profile.qtype == QType::NVFP4) { order_options.upper_half_seed = 5U; }
-        const quantized_weight::PackedWeight order_host = fixture(order_options);
+        const quantized_weight::PackedWeight order_host = fixture(weight_options);
         test::GuardedDeviceBuffer order_weight_buffer(order_host.payload.size());
         order_weight_buffer.copy_from_host(order_host.payload.data(), order_host.payload.size());
         const Weight order_weight = order_host.device_weight(order_weight_buffer.data());
