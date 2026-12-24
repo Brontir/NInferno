@@ -4,9 +4,10 @@
 // added and gated, on a shape of the generic path with tiles for a part of the board and on one
 // with more than it holds at once.
 //
-// ggml's matrix kernel is the exception: it splits K by the tiles of the piece it runs
-// (route_is_token_invariant). A narrow call is a tile the board may fill with more columns, and its
-// tokens have the bytes of the call that fills it.
+// Two kernels are the exception, for they split K by the call (route_is_token_invariant): ggml's
+// matrix kernel by the tiles of the piece it runs, and the ring tile, which takes the calls that
+// one pass of it holds, by its columns, eight at least. A narrow call is a tile the board may fill
+// with more columns, and its tokens have the bytes of the call that fills it.
 //
 // Then the shapes with kernels of their own, the fused input projections among them: their plans
 // choose the arithmetic by prefill_route_tokens and must size their workspace by the same width.
@@ -26,6 +27,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
 #include "ops/linear/fp8/fp8_policy.h"
@@ -154,10 +156,8 @@ std::vector<std::uint16_t> activation(std::int32_t rows, std::int32_t tokens, st
 
 using Outputs = std::vector<std::vector<std::uint16_t>>;
 
-// The columns the activations here hold, those of a wide call; and those of one the ring tile takes
-// where it takes a narrow one.
+// The columns the activations here hold, and those of a wide call.
 constexpr std::int32_t kWide = 300;
-constexpr std::int32_t kRing = 48;
 
 // One layer. `run` makes a call of its own of the columns [offset, offset + tokens), in the
 // workspace the op asks for a call of that width.
@@ -171,11 +171,13 @@ struct Layer {
     bool same_bytes = true;
 };
 
-// A whole column tile of ggml's matrix kernel, a pass of the ring's; of the other routes any call.
+// A whole column tile of ggml's matrix kernel or of the ring's; of the other routes any call.
 std::int32_t reference_tokens(const generic::Problem& problem, const Weight& weight,
                               std::int32_t tokens) {
     const generic::Route route = generic::select_route(problem, weight, tokens, true);
-    if (route.family == generic::Family::RingMma) return kRing;
+    if (route.family == generic::Family::RingMma) {
+        return generic::ring_columns(route.schedule, tokens);
+    }
     if (route.family != generic::Family::GgmlMmq) return kWide;
     return generic::mmq_column_width(device_class(), problem, tokens);
 }
