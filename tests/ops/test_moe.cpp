@@ -44,6 +44,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -316,6 +317,22 @@ double act(const ops::MoeConfig& c, double g, double u) {
     return g / (1.0 + std::exp(-g)) * u;
 }
 
+// fn(0) .. fn(n - 1) on the host's threads: the oracle's products are most of this test's time, and
+// the device waits for them.
+template <class Fn>
+void parallel_for(int n, const Fn& fn) {
+    const int threads =
+        std::min(n, static_cast<int>(std::max(1U, std::thread::hardware_concurrency())));
+    std::atomic<int> next{0};
+    const auto work = [&] {
+        for (int i = next++; i < n; i = next++) fn(i);
+    };
+    std::vector<std::thread> others;
+    for (int i = 1; i < threads; ++i) others.emplace_back(work);
+    work();
+    for (std::thread& t : others) t.join();
+}
+
 double dot(const Matrix& m, std::int32_t row, const std::vector<double>& x) {
     double s = 0.0;
     for (std::int32_t c = 0; c < m.k; ++c) s += m.at(row, c) * x[static_cast<std::size_t>(c)];
@@ -437,12 +454,9 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
     for (int k = 0; k < c.top_k; ++k) sum += score[order[k]];
     r.assign(static_cast<std::size_t>(H), 0.0);
     const bool interleaved = c.config.gate_up_layout == ops::MoeGateUpLayout::Interleaved;
-    for (int k = 0; k < c.top_k; ++k) {
+    std::vector<std::vector<double>> expert(static_cast<std::size_t>(c.top_k));
+    parallel_for(c.top_k, [&](int k) {
         const int e = order[k];
-        double w    = c.config.renormalize ? score[e] / sum : score[e];
-        w *= c.config.routed_scale;
-        if (l.has_expert_scale) w *= l.expert_scale.values[e];
-        w = static_cast<double>(static_cast<float>(w));
         std::vector<double> mid(F);
         for (int i = 0; i < F; ++i) {
             if (relu2(c)) {
@@ -458,11 +472,20 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
             mid[i] = round_bf16(act(c.config, g, u));
         }
         if (a8.down) mid = quantized_a8(mid, a8.mx);
+        expert[k].resize(static_cast<std::size_t>(H));
         for (int h = 0; h < H; ++h) {
             const int row = e * H + h;
             const double y = dot(l.down, row, mid) + (l.has_expert_bias ? l.down_bias.values[row] : 0.0);
-            r[h] += w * round_bf16(y);
+            expert[k][h]   = round_bf16(y);
         }
+    });
+    for (int k = 0; k < c.top_k; ++k) {
+        const int e = order[k];
+        double w    = c.config.renormalize ? score[e] / sum : score[e];
+        w *= c.config.routed_scale;
+        if (l.has_expert_scale) w *= l.expert_scale.values[e];
+        w = static_cast<double>(static_cast<float>(w));
+        for (int h = 0; h < H; ++h) r[h] += w * expert[k][h];
     }
     if (l.has_shared) {
         const int Fs = c.shared_inter;
@@ -583,17 +606,27 @@ int compare_run(const Case& c, const Layer& l, const std::vector<std::uint16_t>&
     }
     double err2 = 0.0, ref2 = 0.0, worst = 0.0, scale = 0.0;
     int compared = 0, ties = 0;
-    std::vector<double> xs(c.hidden), r;
+    // Sample: every token of a small call, 12 spread over a large one.
+    std::vector<std::int32_t> sample;
     for (std::int32_t token = 0; token < t; ++token) {
-        // Sample: every token of a small call, 12 spread over a large one.
-        if (t > 24 && token % (t / 12) != 0) continue;
-        const std::size_t base = static_cast<std::size_t>(offset + token) * c.hidden;
+        if (t <= 24 || token % (t / 12) == 0) sample.push_back(token);
+    }
+    std::vector<std::vector<double>> reference(sample.size()); // empty: a near-tie selection
+    parallel_for(static_cast<int>(sample.size()), [&](int i) {
+        const std::size_t base = static_cast<std::size_t>(offset + sample[i]) * c.hidden;
+        std::vector<double> xs(c.hidden), r;
         for (int h = 0; h < c.hidden; ++h) xs[h] = from_bf16(x[base + h]);
-        if (!reference_token(c, l, xs, r, a8)) {
+        if (reference_token(c, l, xs, r, a8)) reference[i] = std::move(r);
+    });
+    for (std::size_t i = 0; i < sample.size(); ++i) {
+        const std::int32_t token     = sample[i];
+        const std::vector<double>& r = reference[i];
+        if (r.empty()) {
             ++ties;
             continue;
         }
         ++compared;
+        const std::size_t base = static_cast<std::size_t>(offset + token) * c.hidden;
         for (int h = 0; h < c.hidden; ++h) {
             double ref = r[h];
             if (c.epilogue == ops::MoeEpilogue::AddResidual) ref += from_bf16(residual[base + h]);
@@ -1616,17 +1649,16 @@ int check_tuner() {
     return failures;
 }
 
-// The fused selection and plan of a decode call (at most 32 assignments: one warp's plan) against
-// the separate selection and the CTA plan: the same ids, weights, slots and job list, bit for bit.
-// Ties included (logits from a few levels), narrow jobs included (an expert's run cut in several).
-int check_warp_plan() {
+// The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
+// select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
+// weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
+// among the logits, and narrow jobs (an expert's run cut in several) included.
+int check_short_plan() {
     if (filtering()) return 0;
     namespace mo = ops::detail::moe;
     int failures = 0;
     std::mt19937 rng(20261001U);
-    // Up to 128 assignments: past 32 the fused kernel is select_plan_kernel (one warp a token),
-    // within 32 select_plan_warp_kernel.
-    constexpr int kMaxA = 128, kMaxT = 16;
+    constexpr int kMaxT = 16, kMaxA = kMaxT * 8;
     float* logits = nullptr;
     int* ints     = nullptr;
     float* w      = nullptr;
@@ -1645,18 +1677,28 @@ int check_warp_plan() {
               "copy bias");
     }
     int cases = 0;
-    for (const int experts : {8, 64, 128, 256, 512}) {
+    for (const int experts : {8, 37, 64, 128, 200, 256, 512}) {
         for (const int top_k : {1, 2, 4, 6, 8}) {
             if (top_k > experts) continue;
             for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
                 for (const int columns : {mo::kJobColumns, 2, 1}) {
                     for (const int scoring : {0, 1, 2})
-                        for (const bool ties : {false, true}) {
+                        for (const char* kind : {"plain", "ties", "special"}) {
                             std::vector<float> host(static_cast<std::size_t>(tokens) * experts);
                             std::uniform_int_distribution<int> level(0, 3);
                             std::normal_distribution<float> normal(0.0F, 2.0F);
                             for (auto& v : host)
-                                v = ties ? 0.5F * static_cast<float>(level(rng)) : normal(rng);
+                                v = kind[0] == 't' ? 0.5F * static_cast<float>(level(rng))
+                                                   : normal(rng);
+                            if (kind[0] == 's') {
+                                constexpr float kInf  = std::numeric_limits<float>::infinity();
+                                const float special[] = {std::numeric_limits<float>::quiet_NaN(),
+                                                         -kInf, kInf};
+                                for (std::size_t i = rng() % 7; i < host.size();
+                                     i += 1 + rng() % 40) {
+                                    host[i] = special[rng() % 3];
+                                }
+                            }
                             check(cudaMemcpy(logits, host.data(), sizeof(float) * host.size(),
                                              cudaMemcpyHostToDevice),
                                   "copy logits");
@@ -1703,11 +1745,17 @@ int check_warp_plan() {
                                       "copy weights");
                             }
                             ++cases;
+                            // A NaN weight's bits are the arithmetic's own.
+                            for (auto& o : out) {
+                                for (int i = kInts; i < kInts + kMaxA; ++i) {
+                                    if ((o[i] & 0x7fffffff) > 0x7f800000) o[i] = 0x7fc00000;
+                                }
+                            }
                             if (out[0] != out[1]) {
                                 ++failures;
-                                std::cout << "FAIL warp plan E" << experts << " k" << top_k << " T"
+                                std::cout << "FAIL short plan E" << experts << " k" << top_k << " T"
                                           << tokens << " columns " << columns << " scoring "
-                                          << scoring << (ties ? " ties" : "") << '\n';
+                                          << scoring << ' ' << kind << '\n';
                             }
                         }
                 }
@@ -1718,7 +1766,7 @@ int check_warp_plan() {
     check(cudaFree(ints), "free");
     check(cudaFree(w), "free");
     check(cudaFree(bias), "free");
-    std::cout << "warp plan: " << cases << " cases, " << failures << " failures\n";
+    std::cout << "short plan: " << cases << " cases, " << failures << " failures\n";
     return failures;
 }
 
@@ -1768,9 +1816,8 @@ int check_router_route() {
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
         for (const int ties : {0, 1, 2}) {
-            // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a warp's
-            // slice); 2, row e repeats row e % 64 (ties between the warps' 64-expert slices: the
-            // merge must break them by the lower id, not by the lane).
+            // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a lane's
+            // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id).
             std::normal_distribution<float> normal(0.0F, 0.08F);
             std::vector<std::uint16_t> rows(static_cast<std::size_t>(experts) * H);
             for (int e = 0; e < experts; ++e) {
@@ -2590,7 +2637,8 @@ int check_concurrent_streams() {
                                                         side.t) == mo::MoeRouterKernel::Simt;
                 std::cout << label << ": plan " << mo::plan_name(plan) << ", SIMT router "
                           << (simt ? "yes" : "no") << ", routes in the router "
-                          << (simt && side.t <= mo::kRouterSimtWarps && side.t * side.c.top_k <= 32
+                          << (simt && side.t <= mo::kRouterSimtWarps &&
+                                      mo::short_route(side.c.experts, side.c.top_k)
                                   ? "yes"
                                   : "no")
                           << ", fused combine "
@@ -2736,7 +2784,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     std::mt19937 rng(20260925U);
     try {
-        if (runs("layers")) failures += check_warp_plan();
+        if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.
         const QType formats[] = {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,

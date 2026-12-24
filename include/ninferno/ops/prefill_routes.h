@@ -156,19 +156,24 @@ private:
  * tests, capacity queries) leaves them to decide by width alone. Read when an op resolves its
  * route, so it applies to eager launches and to graph captures, whose profiles already differ by
  * batch size.
+ *
+ * round_tokens(): the tokens of each of them, one in a plain round and those the target verifies
+ * where the model speculates. No op chooses by it. It tells apart the rounds a start records, since
+ * a drafter's block can be wider than the verify. 0 where the scope names none.
  */
 [[nodiscard]] int round_lanes() noexcept;
+[[nodiscard]] int round_tokens() noexcept;
 
 class ScopedRoundLanes {
 public:
-    explicit ScopedRoundLanes(int lanes) noexcept;
+    explicit ScopedRoundLanes(int lanes, int tokens = round_tokens()) noexcept;
     ~ScopedRoundLanes();
 
     ScopedRoundLanes(const ScopedRoundLanes&)            = delete;
     ScopedRoundLanes& operator=(const ScopedRoundLanes&) = delete;
 
 private:
-    int previous_;
+    int previous_lanes_, previous_tokens_;
 };
 
 } // namespace ninferno::ops

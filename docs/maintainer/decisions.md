@@ -5536,6 +5536,95 @@ The server before differs from itself by as much between the widths.
 
 **What would reverse it.** A model's round 1 % slower than before on a measured board, twice, with an expert stage as its cause; or a down split that beats six steps by 1 % on the cells of `down_steps.py`.
 
+## 137. Beside its companion a round gives the ring tile all the calls that can take it or none, and a start asks the rounds before it holds duels (24.12, rounds of five models on four boards, A/B on seven boards)
+
+**Question.** The companion of [132](#132-a-companion-kernel-reads-the-next-weights-into-the-l2-while-a-rounds-light-kernels-run-2412-ab-on-eight-boards)
+reads the ring tile's next weight ahead. From five tokens on a rule gives the tile most calls. Below that
+[the duels of a start](route-regret.md#the-duel) decided, a call at a time, each kernel in a row of its own launches. On an RTX 5090
+their winners made the rounds of Gemma 4 E4B at one sequence 3.3 % longer than the ranking's kernels did. What does a row not see, and
+who should decide?
+
+**What the calls of a round do to one another.** E4B Q4_K_M on an RTX 5090, us a round without the companion and beside it, the better of
+two runs. The tile took the calls the duels had timed, eight at one sequence and five at two:
+
+| The ring tile runs | 1 sequence | 2 sequences |
+|---|---:|---:|
+| none of the calls | 2,812 / - | 2,935 / - |
+| the gate and up alone | 2,783 / 2,640 | 2,958 / 3,196 |
+| one of the others alone | 2,809 to 2,875 / 2,750 to 2,875 | 2,917 to 2,949 / 3,185 to 3,345 |
+| all of them | 2,866 / 2,397 | 2,917 / 2,559 |
+
+For one call the tile gains little or loses, and for all of them it takes 13 to 15 % off the round. What costs is the companion's place
+on its SMs, not what it reads: one that sits there and reads nothing makes the rounds of the middle rows at two sequences 3,210 to 3,357
+us. By kernels (`nsys`, graph nodes) a register MMA took 0.96 us longer a launch beside it, for some of its CTAs find their SM taken and
+run in a second wave. What it reads takes 456 us off a round whose calls all follow. It cannot leave before a kernel it does not serve
+and come back: a CTA does not get its SM again, so each return would be one more launch, for pauses of 3 to 8 us.
+
+**What else a row did not see: its neighbours.** The row's norm held the next kernel back, and the round's lets it start. R8 reads its
+weight under the norm, and ggml's vector kernel waits for its own quantizer. In a round it lost 1.9 to 2.8 us a launch of the gate and
+up, in the rows it led by 0.3. The rows have the round's neighbours now, and say 0.5 to 2.0 us against it.
+
+**Decision.**
+- *The rounds decide, for all their calls at once* (`rounds_tile`, `give_tiles` in `route_duel.h`). Before the duels a start captures
+  each kind of round, by its sequences and the tokens of each, that has calls of up to eight tokens no rule gives to the tile. It does
+  so twice, as the round is and with the tile for all of them, and replays both. The tile stays where the round is 0.5 % quicker.
+- *A kind of round, not a width.* One sequence of five tokens and five of one make the same calls among other kernels.
+- *From one token on.* No duel had set the tile against others there. That is where it brings most.
+- *Also for the calls that a kernel made for their shape runs* (`DuelCall::own`), which stand among the others.
+- *No duel sets the tile against another kernel beside a companion.* Nor does one where the rule gives the tile the call. In four
+  first starts of E4B on the RTX 5090 the duels of five to eight tokens gave four to six such calls a start to another kernel, and each
+  made its round 0.3 to 1.6 % longer.
+- *Without a companion nothing changes*: the rows decide. There they stand for the rounds. On an RTX 3060 the rounds of two models were
+  replayed with one winner of the duels after another, 19 of 67 calls of E4B and 2 of 12 of Gemma 4 12B: none made its round more than
+  0.2 % longer, and those of the large matrices made it 0.3 to 0.9 % shorter.
+- *A second is the bound*, before the three of the duels. A call that no timed round has takes the word on its matrix at the nearest
+  width, and the next start times what is left.
+
+**Tried and dropped.** Every winner of the duels before the rounds, one after another, then the tile: 0.3 to 2.7 s more a start, for the
+same kernels but for differences of 0.3 % of a round. And the tile only for the calls whose duels seemed worth their time: at two to four
+tokens that left six of the eleven matrices on kernels the companion slows, and cost 4 to 5 % of the tokens on the RTX 5090.
+
+**Exam.** Rounds of E4B at a first start, without the tile and with it for its eleven matrices, us:
+
+| Board | 1 sequence | 2 | 3 | 4 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 2,813 / 2,436 (-13.4 %) | 3,054 / 2,624 (-14.1 %) | 3,047 / 2,512 (-17.6 %) | 2,955 / 2,554 (-13.6 %) |
+| RTX 4090 | 4,265 / 3,674 (-13.9 %) | 4,512 / 3,702 (-18.0 %) | 4,530 / 3,726 (-17.7 %) | 4,498 / 3,740 (-16.9 %) |
+| RTX 4070 Ti | 7,201 / 6,694 (-7.0 %) | 7,602 / 6,733 (-11.4 %) | 7,575 / 6,761 (-10.7 %) | 7,587 / 6,778 (-10.7 %) |
+| RTX 4060 Ti | 11,728 / 10,993 (-6.3 %) | 12,086 / 11,034 (-8.7 %) | 12,045 / 11,078 (-8.0 %) | 12,065 / 11,113 (-7.9 %) |
+
+Larger models have less to win, for a rule gives the tile their verify rounds already. At one sequence of one token Qwen3.5 9B Q4_K_M
+gains 6.3 % on an RTX 5090, Muse Glimmer 1.5 30B 4.4 % there and 1.7 % on an RTX 4090, Qwen3.8 27B 4.0 %. The latter's round of five
+tokens takes 1.5 % longer with the tile and keeps its kernels.
+
+E4B served, tok/s before and after, starts in turns (A B B A A B), zero under 0.5 %:
+
+| Board | 1 request | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 329.7 / 392.3 (+19.0 %) | 720.2 / 755.4 (+4.9 %) | 1,352 / 1,405 (+3.9 %) | 2,432 / 2,433 (zero) |
+| RTX 4090 | 230.4 / 264.1 (+14.7 %) | 501.3 / 514.0 (+2.5 %) | 954.4 / 969.3 (+1.6 %) | 1,768 / 1,764 (zero) |
+| RTX 5070 Ti | 215.8 / 235.4 (+9.1 %) | 439.3 / 455.6 (+3.7 %) | 817.1 / 839.5 (+2.7 %) | 1,484 / 1,478 (zero) |
+| RTX 4070 Ti | 137.4 / 147.1 (+7.0 %) | 277.5 / 286.2 (+3.1 %) | 531.2 / 545.8 (+2.8 %) | 1,013 / 1,015 (zero) |
+| RTX 4060 Ti | 84.8 / 90.0 (+6.2 %) | 172.8 / 175.2 (+1.4 %) | 331.7 / 334.8 (+0.9 %) | 624.0 / 625.9 (zero) |
+| RTX 3060, no companion | 95.9 / 95.8 (zero) | 185.3 / 184.5 (zero) | 348.3 / 348.1 (zero) | 645.3 / 641.2 (-0.6 %) |
+
+Gemma 4 12B with its drafter is within 0.7 % at one, two and four requests on these boards but the RTX 4060 Ti, and on an RTX 2080 Ti.
+
+**What it costs.** One to six rounds take 0.1 to 0.8 s of a first start. The duels of the calls that are left take 0.3 to 0.5 s, those of
+all took 0.5 to 1.2. From the launch of a server to its first answer, s, before / after: E4B 15.0 / 13.7 on an RTX 4090 and 16.4 / 16.1 on
+an RTX 5070 Ti, 12B 23.4 / 23.0 and 27.8 / 27.2, Qwen3.8 27B 35.0 / 34.6 on the RTX 4090, Qwen3.5 9B 20.9 / 21.6 on the RTX 5070 Ti. A
+second start times nothing.
+
+**Tried and left: warm code.** The rows run every kernel with its code read from memory, for in a round other kernels take its place on
+the SMs. That is not so for a kernel that the round's other calls run too. On the RTX 3060 the attention's output matrix of E4B
+(2560x2048) goes to the register MMA at two to eight tokens, for 0.4 us a launch. With its code left on the SMs the ring tile is 0.4 to
+0.6 us ahead, and at eight requests this call is all that differs in the table's last row. Timed at every place of a round, for one, four
+and eight requests, the picks of cold rows cost 0.52, 0.15 and 0.15 % of it over the best kernel everywhere on the RTX 3060 and those of
+warm rows 0.13, 0.11 and 0.01, on an RTX 2080 Ti 0.23, 0.01 and 0.01 against 0.17, 0.01 and 0.01. At most 0.39 % of a round does not pay
+for a second kind of row.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--start-timing off`, twice, or a board whose rounds with the
+tile for some of the calls are quicker than with it for all.
 
 ## 138. A prefill chunk is one call of a sliding layer of Gemma 4, over the ring and its own rows (24.12, byte tests on five architectures, prompts on four boards)
 
@@ -6186,6 +6275,99 @@ shorten below a thousand keys only. No board of sm_80, sm_90 or sm_100 was at ha
 BF16 kernels now holds more than 10 MB of device code, and nvcc compresses only what is larger. The INT8 file compiles in 121 s for 117.
 
 **What would reverse it.** A board on which the other tile serves a window of up to 2000 keys faster.
+
+## 148. A short expert call routes by counting, in code an SM holds when the kernel starts (24.12, a layer's times on seven boards, a model's rounds on three)
+
+**Question.** Between the router's last logit and the first expert's weights a MoE call picks the top-k experts of each token and writes the job list, and the memory waits. On an RTX 4090 that took 9.5 us of a call of 105 us at five tokens (Qwen 35B, Q4_K_M). Why so long?
+
+**Two causes, neither of them the work.**
+
+- *A chain.* `select_token` takes a warp's maximum once a pick, `plan_body` scans the experts twice, and a warp mostly waits for the step before. Eight tokens, 256 experts: 9 to 10 thousand clocks on every board, with the code on the SM.
+- *Code the SM did not have.* A launch brings the first 64 KB of a kernel's code to the SM (32 KB on Turing), whatever ran there before. The rest comes as the warps reach it. A KB of straight code, 64 instructions, takes 95 to 190 clocks on the SM, 280 to 370 from the L2, 670 to 840 from the DRAM (RTX 3060 to 5090). `select_plan_kernel` held three selections by the number of experts and two plans, 105 KB of code on Blackwell and 156 to 165 on Ada and Ampere, and between two calls a layer's weights push it out of the L2.
+
+Clocks from the first instruction to the finished plan, eight tokens, 256 experts, top-8, in thousands (a harness over the tree's own headers):
+
+| Board | before: code in the DRAM, as in a layer | code in the L2 | logits in the DRAM only | run again at once | now: as in a layer | run again |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | 21.7 | 13.9 | 20.7 | 13.3 | 5.5 | 5.4 |
+| RTX 3060 | 20.5 | 11.6 | 10.7 | 10.0 | 4.9 | 4.8 |
+| RTX 3090 | 21.8 | 12.7 | 10.7 | 10.1 | 5.2 | 4.9 |
+| RTX 4060 Ti | 25.1 | 13.0 | 11.1 | 10.3 | 5.2 | 5.0 |
+| RTX 4090 | 24.7 | 13.5 | 11.0 | 10.3 | 5.2 | 4.9 |
+| RTX 5070 Ti | 15.0 | 10.6 | 9.9 | 9.4 | 5.4 | 5.0 |
+| RTX 5090 | 16.2 | 10.7 | 10.0 | 9.4 | 5.5 | 5.0 |
+
+On the RTX 2080 Ti flushing the L2 takes the SM's copy of the code too, so its third column is the first again.
+
+**What runs now** (`moe_route_short.cuh`, at most 256 experts and top-k 8).
+
+- *A rank is a count.* An expert that fewer than k others precede is a pick, and how many precede it is its place. The sign of a difference, collected by a funnel shift, says who precedes whom: two instructions a comparison, no predicate, and the comparisons of a lane go side by side. All pairs of 256 experts would be 2048 comparisons a lane, so groups go first: 32 heads of eight consecutive experts (four up to 128), of the eight groups left 32 heads of pairs, of the eight pairs left 16 experts. Equal values go by the lower id at each step, as before.
+- *A slot is a population count.* Ballots give the 32 lanes' expert ids bit by bit, so a lane compares its expert with 32 others at once. The assignments of lower experts and its own expert's earlier ones are its slot, the lower experts' jobs its job.
+- *Where.* Up to four tokens in the router's last CTA, a warp a token. From five to sixteen in a launch of its own, 16 warps, a dependent launch on Blackwell. A kernel for each group size, 21 to 32 KB of code; the routers that select stay at 64 KB or below. No board is named.
+
+**Exact.** The ids, weights, slots and job lists are those of the old form bit for bit: 9600 cases on each of the seven boards (1 to 16 tokens, 32 to 256 experts, k 1 to 8, both scorings, bias, scale, ties, NaN and infinities), `check_short_plan` and `check_router_route` in the tests, and the output of every layer below.
+
+**Forecast.** The clocks saved over the board's clock: 7.5 us a call at five to eight tokens on the RTX 4090, 8.5 on the RTX 3090, 4.0 on the RTX 5090. The measured times below are within 15 % of it.
+
+**Measured, a layer.** The whole call of `moe_bench` (`--a8 1 --graph 1 --waits 1`, L2 flushed), after less before, us and %; medians of four processes:
+
+| Qwen 35B, Q4_K_M (256 experts) | 1 token | 2 tokens | 4 tokens | 5 tokens | 8 tokens | 16 tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | -3.5 (-6.0) | -3.5 (-4.0) | -3.3 (-2.3) | -8.5 (-4.9) | -8.6 (-3.8) | -8.3 (-2.2) |
+| RTX 3060 | -1.8 (-2.6) | -2.0 (-1.7) | -1.4 (-0.7) | -9.0 (-3.4) | -9.6 (-2.7) | -8.6 (-1.4) |
+| RTX 3090 | -2.1 (-5.8) | -1.8 (-3.2) | -1.6 (-1.7) | -8.3 (-7.1) | -8.3 (-5.4) | -7.9 (-3.2) |
+| RTX 4060 Ti | -0.9 (-1.2) | -1.9 (-1.4) | -1.3 (-0.5) | -7.5 (-2.4) | -8.1 (-1.9) | -6.9 (-0.9) |
+| RTX 4090 | -1.4 (-4.5) | -1.4 (-2.8) | -1.1 (-1.4) | -7.8 (-7.4) | -8.1 (-5.8) | -6.9 (-3.1) |
+| RTX 5070 Ti | -1.8 (-5.4) | -2.1 (-4.0) | -1.6 (-1.7) | -3.4 (-3.1) | -4.0 (-2.7) | -3.8 (-1.5) |
+| RTX 5090 | -1.4 (-6.2) | -1.4 (-4.0) | -2.0 (-3.7) | -3.6 (-5.6) | -4.0 (-4.8) | -3.8 (-2.8) |
+
+| Gemma 26B (128 experts) | 1 token | 2 tokens | 4 tokens | 5 tokens | 8 tokens | 16 tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | -5.6 (-6.3) | -5.2 (-3.6) | -4.5 (-1.8) | -6.8 (-2.2) | -6.6 (-1.5) | -5.5 (-0.8) |
+| RTX 3060 | -1.9 (-1.5) | -2.0 (-0.9) | -1.9 (-0.5) | -7.6 (-1.5) | -7.0 (-1.0) | -5.3 (-0.5) |
+| RTX 3090 | -2.1 (-3.5) | -2.7 (-2.8) | -2.2 (-1.3) | -7.2 (-3.4) | -7.3 (-2.5) | -4.9 (-1.1) |
+| RTX 4060 Ti | -1.4 (-1.0) | -1.4 (-0.6) | -1.3 (-0.3) | -5.8 (-1.0) | -5.6 (-0.7) | -4.7 (-0.3) |
+| RTX 4090 | -1.3 (-2.6) | -1.4 (-1.7) | -1.3 (-0.9) | -5.9 (-3.1) | -5.5 (-2.1) | -4.3 (-1.0) |
+| RTX 5070 Ti | -0.9 (-1.7) | -1.2 (-1.3) | -1.3 (-0.8) | -3.2 (-1.6) | -3.4 (-1.2) | -3.2 (-0.7) |
+| RTX 5090 | -1.9 (-5.4) | -1.0 (-1.9) | -0.6 (-0.7) | -4.2 (-3.8) | -4.1 (-2.7) | -3.3 (-1.3) |
+
+**Measured, a model.** Tokens a second of all requests together and milliseconds a round, servers in the order before, after, after, before (the mean of the two passes; 20 to 80 chats of 192 tokens a pass, drafts as the server chooses them for Qwen 35B, four by MTP for Gemma 26B):
+
+| Board, file | requests | tok/s before | after | | ms a round before | after | |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090, Qwen 35B UD-IQ3_XXS | 1 | 493 | 499 | +1.2 % | 4.68 | 4.62 | -1.2 % |
+|  | 2 | 783 | 800 | +2.1 % | 5.72 | 5.60 | -2.1 % |
+|  | 4 | 1067 | 1091 | +2.2 % | 5.93 | 5.79 | -2.3 % |
+|  | 8 | 1408 | 1410 | +0.1 % | 11.80 | 11.83 | +0.2 % |
+| RTX 4060 Ti, Qwen 35B UD-IQ3_XXS | 1 | 171 | 170 | -0.5 % | 14.39 | 14.41 | +0.1 % |
+|  | 2 | 256 | 263 | +2.7 % | 18.52 | 18.16 | -2.0 % |
+|  | 4 | 364 | 362 | -0.6 % | 25.42 | 25.45 | +0.1 % |
+|  | 8 | 468 | 467 | -0.2 % | 37.77 | 37.90 | +0.4 % |
+| RTX 5090, Gemma 26B UD-Q4_K_XL | 1 | 557 | 567 | +1.8 % | 5.09 | 4.99 | -1.9 % |
+|  | 2 | 833 | 844 | +1.4 % | 6.58 | 6.48 | -1.5 % |
+|  | 4 | 1243 | 1246 | +0.3 % | 8.50 | 8.49 | -0.1 % |
+|  | 8 | 1634 | 1638 | +0.3 % | 12.65 | 12.62 | -0.2 % |
+| RTX 3090, Gemma 26B UD-Q4_K_XL | 1 | 298 | 299 | +0.1 % | 9.63 | 9.62 | -0.2 % |
+|  | 2 | 420 | 423 | +0.7 % | 13.35 | 13.26 | -0.7 % |
+|  | 4 | 579 | 580 | +0.3 % | 18.23 | 18.13 | -0.5 % |
+|  | 8 | 756 | 756 | +0.1 % | 27.63 | 27.52 | -0.4 % |
+
+- Calls of more than 16 tokens keep their two launches: eight requests of Qwen 35B, four and eight of Gemma 26B.
+- *Gemma 26B on an RTX 3090 gains nothing*, though its experts start 16 us sooner. A trace of 21,456 layers before and as many after: 222.8 and 222.9 us a layer. Its dense MLP runs beside the router, on a stream of its own, and while the route was late the SMs worked on that. Now the experts' first stage takes the SMs at 17 us, not at 33, and the MLP's second matrix waits behind it, at 78 us and not at 22. The board has more work than SMs either way.
+- On the RTX 4060 Ti two requests (eight tokens a call) gain 2 %; one and four are within the spread of the passes.
+- From the start of the server to its first answer, Qwen 35B, seconds: 45.5 and 45.9 before, 44.5 and 44.0 after on the RTX 5090; 25.9, 26.7 and 34.7 before, 25.9 and 27.7 after on the RTX 4060 Ti (the file in the host's memory).
+
+**What went.** `select_warps`, `plan_warp` and `select_plan_warp_kernel`: the selection on four warps a token of #1403 and the plan of one warp. A layer of more than 256 experts or a larger k keeps `select_plan_kernel`, with the counted plan up to 128 assignments.
+
+**Tried and left out.**
+
+- Every expert against every other by 31 rotations of the warp: three dependent instructions a comparison. RTX 4060 Ti, one token: 4.5 thousand clocks at 128 experts and 11.4 at 256, the chain before 2.4.
+- The old code in the router at five to eight tokens, two tokens a warp (#1558): RTX 5090 1.0 % fewer tokens a second at five.
+- The new code there, two tokens a warp: its code lay behind the router's own, past the first 64 KB. RTX 3090, 256 experts, 4.5 to 6.6 us a call; 128 experts 0.0 to 0.5. In a launch of its own 8.3 to 9.1 and 7.2.
+- Relocatable against whole-program compilation of the same code: the same clocks.
+- Spare drafts beside the chain (decision 127) for a mixture of experts, now that five to eight tokens cost less: from four to nine tokens a layer grows by 72 to 75 us on an RTX 3090, 3 ms on a round of 9.6, for 14 % more tokens a round. They pay below 1.3 ms.
+
+**What would reverse it.** A board on which a layer of `moe_bench` takes 1 % longer than with `select_plan_kernel` at any width to sixteen tokens.
 
 ## 151. The rounds of the Qwen family verify side drafts too (24.12, two models, servers on three boards)
 

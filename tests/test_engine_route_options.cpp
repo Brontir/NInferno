@@ -77,6 +77,14 @@ int main() {
             check(false, std::string("readable route options were refused: ") + error.what());
         }
     }
+    {
+        // One kernel a problem at every width: neither the duels of a start nor the rounds timed
+        // before them may give an exact engine another, or a file of theirs a fast one left.
+        auto o = options;
+        check(ninferno::runtime::takes_route_duels(o), "a fast engine held no duels");
+        o.activations = ninferno::ActivationMode::Exact;
+        check(!ninferno::runtime::takes_route_duels(o), "an exact engine took a duel's winners");
+    }
     std::cout << (failures ? "FAIL" : "OK") << " engine_route_options\n";
     return failures ? 1 : 0;
 }

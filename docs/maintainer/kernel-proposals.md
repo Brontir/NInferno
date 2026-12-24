@@ -636,8 +636,18 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 
     A partition with other splits (FP8's speculative widths keep one CTA a SM) is decided by the
     same law with its own capacity. Wider grids keep their 256-column launches.
-  - The geometries whose schedule is already 64 columns (KV heads other than 4) keep their grid
-    and get the staged loop.
+  - The geometries whose schedule was already 64 columns (INT8 and FP8 with two KV heads) kept
+    their grid and got the staged loop. Since 24.12 the law picks their columns too: 64 of them
+    cost up to eight sequences four times the CTAs, each with its fixed work. One INT8 call with
+    its merge, 16 and 8 heads over 2, 1 to 16 columns, 128 to 8000 keys, the law's time against 64
+    columns (900 cells, none slower by 3 % and a step of the timer):
+
+    | Sequences | RTX 3060 | RTX 3090 | RTX 5070 Ti | RTX 5090 |
+    |---|---|---|---|---|
+    | 1 | -11 % | -4 % | -4 % | -2 % |
+    | 2 | -19 % | -10 % | -9 % | -4 % |
+    | 4 | -23 % | -19 % | -13 % | -7 % |
+    | 8 | -26 % | -23 % | -18 % | -12 % |
   - No W > 1 cell is predicted here.
 - Prototype:
   - `ninferno_kv_decode_attention_bench --codec <c> --context 7843,21961 --layers 8` on master
@@ -1656,6 +1666,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on the four
   cards below 170 SMs and neutral on the RTX 5090. The missed auto predictions are recorded here; the router's share at verify widths is
   the next term to count before another router variant.
+- **Superseded (24.12).** `select_warps` is gone: a short call routes by counting, in code an SM
+  holds when the kernel starts (`moe_route_short.cuh`, DECISIONS 148).
 
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device

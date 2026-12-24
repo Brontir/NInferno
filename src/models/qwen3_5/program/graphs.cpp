@@ -2,6 +2,7 @@
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "core/nvtx.h"
 #include "core/device.h"
 
@@ -161,13 +162,54 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
     }
 }
 
+// What a replay of the graph takes in microseconds, by the device's clock, on representative inputs
+// (`prepare`).
+template <class Prepare>
+double replay_us(const DecodeGraphDefinition& definition, DeviceContext& device,
+                 Prepare&& prepare) {
+    struct Event {
+        cudaEvent_t event = nullptr;
+
+        Event() { CUDA_CHECK(cudaEventCreate(&event)); }
+
+        ~Event() { (void)cudaEventDestroy(event); }
+    } from, to;
+
+    DecodeGraphExecutable executable;
+    executable.instantiate(definition);
+    executable.upload(device.stream);
+    const auto replay = [&] {
+        prepare();
+        device.synchronize();
+        CUDA_CHECK(cudaEventRecord(from.event, device.stream));
+        executable.launch(device.stream);
+        CUDA_CHECK(cudaEventRecord(to.event, device.stream));
+        device.synchronize();
+        float ms = 0;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, from.event, to.event));
+        return ms * 1e3;
+    };
+    (void)replay(); // brings the kernels' code in
+    // Other work on the board only makes a replay longer: the quickest counts, once another agrees.
+    constexpr double kAgree = 1.0025;
+    constexpr int kMost     = 4;
+    std::array<double, 2> us{replay(), replay()};
+    std::ranges::sort(us);
+    for (int n = 2; n < kMost && us[1] > us[0] * kAgree; ++n) {
+        us[1] = std::min(us[1], replay());
+        std::ranges::sort(us);
+    }
+    return us[0];
+}
+
 } // namespace
 
-void ProgramImpl::prepare_graphs() {
+void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     if (!use_cuda_graph) { return; }
     if (auto shape = weight_walk_rule(device.device_class());
         shape && weight_walk_mode != WeightWalkMode::Off) {
-        if (weight_walk_mode == WeightWalkMode::On) { shape->trial = 0; }
+        // Nor does a round timed for a trial of its kernels run a trial of its companion.
+        if (weight_walk_mode == WeightWalkMode::On || trial) { shape->trial = 0; }
         weight_walk = std::make_unique<WeightWalk>(*shape);
     }
     nvtx::ScopedRange prepare_range(nvtx::Name::CudaGraphPrepare, nvtx::Category::Graph);
@@ -382,26 +424,132 @@ void ProgramImpl::prepare_graphs() {
         };
     };
 
-    // Plain decode graphs in every generation engine: a speculative engine decodes a request
-    // whose acceptance watchdog tripped with them, beside its speculative launch.
-    {
-        const auto ordinary_profiles = ordinary_graph_profiles(capacity);
-        validate_graph_profiles(ordinary_profiles, capacity - 1, "ordinary");
-        const std::uint32_t ordinary_batch_limit = max_concurrency;
-        execution::OrdinaryBatchContext ordinary_state{
-            execution_core(replay_records ? &*replay_records : nullptr),
-            decoder->text_kv,
-            *io.ordinary,
-            *ordinary_host_ingress,
-            *ordinary_host_egress,
-            state_images->continuation_hidden_store()};
-        const GraphExecutionProfile code_warm = ordinary_profiles.front();
-        prepare_representative(code_warm.min, 1, draft_window);
+    const auto ordinary_profiles = ordinary_graph_profiles(capacity);
+    validate_graph_profiles(ordinary_profiles, capacity - 1, "ordinary");
+    execution::OrdinaryBatchContext ordinary_state{
+        execution_core(replay_records ? &*replay_records : nullptr),
+        decoder->text_kv,
+        *io.ordinary,
+        *ordinary_host_ingress,
+        *ordinary_host_egress,
+        state_images->continuation_hidden_store()};
+    // The step outside a graph: it loads the kernels' code.
+    const auto warm_ordinary = [&] {
+        const GraphExecutionProfile first = ordinary_profiles.front();
+        prepare_representative(first.min, 1, draft_window);
         device.synchronize();
-        model.ordinary_decode_batch(ordinary_state, 1, {code_warm.min + 1, code_warm.max + 1},
-                                    nullptr);
+        model.ordinary_decode_batch(ordinary_state, 1, {first.min + 1, first.max + 1}, nullptr);
         device.synchronize();
+    };
+    const auto capture_ordinary = [&](std::uint32_t batch_size,
+                                      const GraphExecutionProfile& planned,
+                                      DecodeGraphDefinition& definition) {
+        const ops::CausalAttentionExecutionEnvelope envelope{planned.min + 1, planned.max + 1};
+        const auto batch = static_cast<std::int32_t>(batch_size);
+        const ops::ScopedRoundLanes round(batch, 1);
+        model.capture_ordinary_decode_batch(ordinary_state, batch, envelope, definition);
+    };
 
+    // The same of a launch window, over its narrowed frame and records.
+    const auto window_profiles = [&](const LaunchWindow& window, std::uint32_t batch_size) {
+        const bool mtp = speculative_backend == SpeculativeBackend::Mtp;
+        auto planned =
+            mtp ? mtp_graph_profiles(capacity, window.drafts)
+                : dflash_graph_profiles(speculative_backend, capacity, window.drafts, batch_size);
+        validate_graph_profiles(planned, capacity - 1, mtp ? "MTP" : "DFlash");
+        return planned;
+    };
+    const auto mtp_state = [&](LaunchWindow& window) {
+        return execution::MtpBatchContext{
+            execution_core(window.records ? &*window.records : nullptr),
+            decoder->text_kv,
+            decoder->mtp_cache(),
+            *window.mtp,
+            *mtp_host_ingress,
+            *mtp_host_egress,
+            state_images->continuation_hidden_store(),
+            window.depth,
+            side_drafts};
+    };
+    const auto dflash_state = [&](LaunchWindow& window) {
+        return execution::DFlashBatchContext{
+            execution_core(window.records ? &*window.records : nullptr),
+            decoder->text_kv,
+            *dflash,
+            *window.dflash,
+            *dflash_host_ingress,
+            *dflash_host_egress,
+            state_images->continuation_hidden_store()};
+    };
+    const auto dflash_target_envelope = [&](std::uint32_t frontier, std::uint32_t drafts) {
+        return ops::CausalAttentionExecutionEnvelope{
+            1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                   capacity, static_cast<std::uint64_t>(frontier) + drafts + 1ULL))};
+    };
+    const auto warm_window = [&](LaunchWindow& window) {
+        const std::uint32_t k             = window.drafts;
+        const GraphExecutionProfile first = window_profiles(window, 1).front();
+        prepare_representative(first.min, 1, k);
+        device.synchronize();
+        if (speculative_backend == SpeculativeBackend::Mtp) {
+            auto state = mtp_state(window);
+            model.mtp_decode_batch(state, 1, k,
+                                   mtp_causal_attention_envelopes(first.max, k, capacity), nullptr);
+        } else {
+            auto state = dflash_state(window);
+            model.dflash_decode_batch(state, 1, k, dflash_envelopes(first.max, k),
+                                      dflash_target_envelope(first.max, k), nullptr);
+        }
+        device.synchronize();
+    };
+    const auto capture_window = [&](LaunchWindow& window, std::uint32_t batch_size,
+                                    const GraphExecutionProfile& planned,
+                                    DecodeGraphDefinition& definition) {
+        const std::uint32_t k = window.drafts;
+        const auto batch      = static_cast<std::int32_t>(batch_size);
+        const ops::ScopedRoundLanes round(batch, static_cast<int>(k) + 1);
+        if (speculative_backend == SpeculativeBackend::Mtp) {
+            auto state = mtp_state(window);
+            model.capture_mtp_decode_batch(state, batch, k,
+                                           mtp_causal_attention_envelopes(planned.max, k, capacity),
+                                           definition);
+        } else {
+            auto state = dflash_state(window);
+            model.capture_dflash_decode_batch(state, batch, k, dflash_envelopes(planned.max, k),
+                                              dflash_target_envelope(planned.max, k), definition);
+        }
+    };
+    const bool speculates = speculative_backend == SpeculativeBackend::Mtp ||
+                            is_masked_draft_backend(speculative_backend);
+
+    if (trial) {
+        trial([&](int lanes, int tokens) {
+            const auto batch     = static_cast<std::uint32_t>(lanes);
+            const auto drafts    = static_cast<std::uint32_t>(tokens - 1);
+            const auto speculate = std::ranges::find_if(launch_windows, [&](const auto& w) {
+                return drafts > 0 && w.drafts == drafts && window_runs_batch(w.batches, batch);
+            });
+            if (drafts > 0 && speculate == launch_windows.end()) {
+                throw std::invalid_argument("no round of " + std::to_string(lanes) + " x " +
+                                            std::to_string(tokens) + " tokens");
+            }
+            DecodeGraphDefinition definition;
+            const auto first = drafts == 0 ? ordinary_profiles.front()
+                                           : window_profiles(*speculate, batch).front();
+            if (drafts == 0) {
+                capture_ordinary(batch, first, definition);
+            } else {
+                capture_window(*speculate, batch, first, definition);
+            }
+            return replay_us(definition, device, [&] {
+                prepare_representative(first.min, batch, drafts == 0 ? draft_window : drafts);
+            });
+        });
+    } else {
+        // Plain decode graphs in every generation engine: a speculative engine decodes a request
+        // whose acceptance watchdog tripped with them, beside its speculative launch.
+        warm_ordinary();
+        const std::uint32_t ordinary_batch_limit = max_concurrency;
         ordinary_graphs.profiles.reserve(ordinary_profiles.size() * ordinary_batch_limit);
         for (std::uint32_t batch_size = 1; batch_size <= ordinary_batch_limit; ++batch_size) {
             for (const GraphExecutionProfile planned : ordinary_profiles) {
@@ -412,48 +560,18 @@ void ProgramImpl::prepare_graphs() {
                 profile.max_execution_frontier = planned.max;
                 profile.topology_class =
                     planned.topology_class * ordinary_batch_limit + (batch_size - 1U);
-                const ops::CausalAttentionExecutionEnvelope envelope{planned.min + 1,
-                                                                     planned.max + 1};
-                model.capture_ordinary_decode_batch(ordinary_state,
-                                                    static_cast<std::int32_t>(batch_size), envelope,
-                                                    profile.definition);
+                capture_ordinary(batch_size, planned, profile.definition);
             }
         }
-    }
-
-    // One set of speculative graphs per launch window, each over its narrowed frame and records,
-    // for the speculative batches the window runs under the load bounds (LaunchWindow::batches).
-    for (LaunchWindow& window : launch_windows) {
-        const std::uint32_t k           = window.drafts;
-        const std::uint32_t first_batch = window.min_batch;
-        const std::uint32_t last_batch  = speculative_batch_limit;
-        if (window.batches == 0) { continue; } // no batch runs it
-        const execution::ExecutionCore window_core =
-            execution_core(window.records ? &*window.records : nullptr);
-        if (speculative_backend == SpeculativeBackend::Mtp) {
-            const auto planned_profiles = mtp_graph_profiles(capacity, k);
-            validate_graph_profiles(planned_profiles, capacity - 1, "MTP");
-            execution::MtpBatchContext mtp_state{window_core,
-                                                 decoder->text_kv,
-                                                 decoder->mtp_cache(),
-                                                 *window.mtp,
-                                                 *mtp_host_ingress,
-                                                 *mtp_host_egress,
-                                                 state_images->continuation_hidden_store(),
-                                                 window.depth,
-                                                 side_drafts};
-            const GraphExecutionProfile code_warm = planned_profiles.front();
-            prepare_representative(code_warm.min, 1, k);
-            device.synchronize();
-            model.mtp_decode_batch(mtp_state, 1, k,
-                                   mtp_causal_attention_envelopes(code_warm.max, k, capacity),
-                                   nullptr);
-            device.synchronize();
-
-            window.graphs.profiles.reserve(planned_profiles.size() * max_concurrency);
-            for (std::uint32_t batch_size = first_batch; batch_size <= last_batch; ++batch_size) {
+        // One set of speculative graphs per launch window, for the speculative batches the window
+        // runs under the load bounds (LaunchWindow::batches).
+        for (LaunchWindow& window : launch_windows) {
+            if (window.batches == 0 || !speculates) { continue; } // no batch runs it
+            warm_window(window);
+            for (std::uint32_t batch_size = window.min_batch; batch_size <= speculative_batch_limit;
+                 ++batch_size) {
                 if (!window_runs_batch(window.batches, batch_size)) { continue; }
-                for (const GraphExecutionProfile planned : planned_profiles) {
+                for (const GraphExecutionProfile planned : window_profiles(window, batch_size)) {
                     window.graphs.profiles.emplace_back();
                     DecodeGraphProfile& profile    = window.graphs.profiles.back();
                     profile.batch_size             = batch_size;
@@ -461,71 +579,19 @@ void ProgramImpl::prepare_graphs() {
                     profile.max_execution_frontier = planned.max;
                     profile.topology_class =
                         planned.topology_class * max_concurrency + (batch_size - 1U);
-                    model.capture_mtp_decode_batch(
-                        mtp_state, static_cast<std::int32_t>(batch_size), k,
-                        mtp_causal_attention_envelopes(planned.max, k, capacity),
-                        profile.definition);
+                    capture_window(window, batch_size, planned, profile.definition);
                 }
             }
         }
-        if (is_masked_draft_backend(speculative_backend)) {
-            const auto batch_one_profiles =
-                dflash_graph_profiles(speculative_backend, capacity, k, 1);
-            validate_graph_profiles(batch_one_profiles, capacity - 1, "DFlash");
-            execution::DFlashBatchContext dflash_state{window_core,
-                                                       decoder->text_kv,
-                                                       *dflash,
-                                                       *window.dflash,
-                                                       *dflash_host_ingress,
-                                                       *dflash_host_egress,
-                                                       state_images->continuation_hidden_store()};
-            const GraphExecutionProfile code_warm = batch_one_profiles.front();
-            const ops::CausalAttentionExecutionEnvelope code_warm_target{
-                1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                       capacity, static_cast<std::uint64_t>(code_warm.max) + k + 1ULL))};
-            prepare_representative(code_warm.min, 1, k);
-            device.synchronize();
-            model.dflash_decode_batch(dflash_state, 1, k, dflash_envelopes(code_warm.max, k),
-                                      code_warm_target, nullptr);
-            device.synchronize();
 
-            window.graphs.profiles.reserve(batch_one_profiles.size() * max_concurrency);
-            for (std::uint32_t batch_size = first_batch; batch_size <= last_batch; ++batch_size) {
-                if (!window_runs_batch(window.batches, batch_size)) { continue; }
-                const auto planned_profiles =
-                    batch_size == 1
-                        ? batch_one_profiles
-                        : dflash_graph_profiles(speculative_backend, capacity, k, batch_size);
-                validate_graph_profiles(planned_profiles, capacity - 1, "DFlash");
-                for (const GraphExecutionProfile planned : planned_profiles) {
-                    window.graphs.profiles.emplace_back();
-                    DecodeGraphProfile& profile    = window.graphs.profiles.back();
-                    profile.batch_size             = batch_size;
-                    profile.min_execution_frontier = planned.min;
-                    profile.max_execution_frontier = planned.max;
-                    profile.topology_class =
-                        planned.topology_class * max_concurrency + (batch_size - 1U);
-                    const ops::CausalAttentionExecutionEnvelope target_envelope{
-                        1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                               capacity, static_cast<std::uint64_t>(planned.max) + k + 1ULL))};
-
-                    model.capture_dflash_decode_batch(
-                        dflash_state, static_cast<std::int32_t>(batch_size), k,
-                        dflash_envelopes(planned.max, k), target_envelope, profile.definition);
-                }
-            }
-        }
-    }
-
-    if (!ordinary_graphs.profiles.empty()) {
         instantiate_graph_family(ordinary_graphs, "ordinary", device,
                                  representative_for(draft_window));
-    }
-    for (LaunchWindow& window : launch_windows) {
-        if (window.graphs.profiles.empty()) { continue; } // no batch runs this window
-        instantiate_graph_family(window.graphs,
-                                 speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash",
-                                 device, representative_for(window.drafts));
+        for (LaunchWindow& window : launch_windows) {
+            if (window.graphs.profiles.empty()) { continue; } // no batch runs this window
+            instantiate_graph_family(
+                window.graphs, speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash",
+                device, representative_for(window.drafts));
+        }
     }
 
     clear_stable_controls();

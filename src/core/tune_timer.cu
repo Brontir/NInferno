@@ -29,9 +29,9 @@ __device__ void hold(unsigned long long ns) {
     do { asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); } while (t - t0 < ns);
 }
 
-// One thread holding the stream: outside the timed window the host enqueues a sample's calls
+// One thread holding the stream, outside the timed window: the host enqueues a sample's calls
 // meanwhile (TuneTimer::set_lead_us).
-__global__ void wait_kernel(unsigned long long ns) { hold(ns); }
+__global__ void lead_kernel(unsigned long long ns) { hold(ns); }
 
 // N times four independent multiply-adds, each with constants of its own: 64 bytes of code a step.
 template <int Kernel, int N>
@@ -58,16 +58,27 @@ __global__ void foreign_code_kernel(float seed, float* never) {
     if (v[0] + v[1] + v[2] + v[3] == 12345.0F) *never = v[0];
 }
 
-template <bool Late>
-__global__ void write_activations_kernel(uint4* x, std::size_t n, unsigned long long ns) {
-    if constexpr (Late) {
-        if (threadIdx.x == 0) pdl::trigger_dependents();
-        pdl::wait_for_dependencies();
-        hold(ns);
+constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
+
+// Four reads of a thread are under way at a time: 32 KB an SM, three times what the memory's
+// latency holds of an RTX 5090's share of its rate.
+__global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, std::size_t words,
+                                  bool release) {
+    if (release && threadIdx.x == 0) pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const std::size_t step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+    unsigned acc           = 0;
+    for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x;
+         i + 3 * step < words; i += 4 * step) {
+        const uint4 a = weight[i], b = weight[i + step], c = weight[i + 2 * step],
+                    d = weight[i + 3 * step];
+        acc ^= a.x ^ b.y ^ c.z ^ d.w;
     }
-    constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
+    __syncthreads();
+    // The buffer is zeros: the store happens, and the loads cannot be dropped.
+    if (acc == 0x9e3779b9U) return;
     for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x; i < n;
-         i += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+         i += step) {
         x[i] = make_uint4(kTwoValues, kTwoValues, kTwoValues, kTwoValues);
     }
 }
@@ -130,31 +141,21 @@ void TuneTimer::evict(int i) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-void TuneTimer::write(void* x, std::size_t bytes) {
-    const std::size_t words = bytes / 16;
-    const auto blocks = std::clamp<std::size_t>((words + 255) / 256, 1, multiprocessors() * 4);
-    write_activations_kernel<false>
-        <<<static_cast<unsigned>(blocks), 256, 0, stream_>>>(static_cast<uint4*>(x), words, 0);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void TuneTimer::write_late(void* x, std::size_t bytes, double us) {
-    CUDA_CHECK(pdl::launch_dependent({dim3(multiprocessors()), dim3(256), 0, stream_},
-                                     write_activations_kernel<true>, static_cast<uint4*>(x),
-                                     bytes / 16, static_cast<unsigned long long>(us * 1000.0)));
-}
-
-void TuneTimer::wait(double us) {
-    // Under a split of the whole shared memory. A kernel that comes to this one's SM and stays
-    // there keeps the split it came under, and beside it none that needs more finds room.
-    CUDA_CHECK(
-        cudaFuncSetAttribute(wait_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
-    wait_kernel<<<1, 1, 0, stream_>>>(static_cast<unsigned long long>(us * 1000.0));
-    CUDA_CHECK(cudaGetLastError());
+void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i, bool release) {
+    CUDA_CHECK(cudaFuncSetAttribute(projection_kernel,
+                                    cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+    const std::size_t half = flush_.bytes / 2;
+    const auto* weight     = static_cast<const std::byte*>(flush_.p) + ((i + 1) % 2) * half;
+    CUDA_CHECK(pdl::launch_dependent({dim3(2 * multiprocessors()), dim3(256), 0, stream_},
+                                     projection_kernel, static_cast<uint4*>(x), bytes / 16,
+                                     reinterpret_cast<const uint4*>(weight),
+                                     std::min(read, half) / 16, release));
 }
 
 void TuneTimer::lead() {
-    if (lead_us_ > 0.0) { wait(lead_us_); }
+    if (lead_us_ <= 0.0) { return; }
+    lead_kernel<<<1, 1, 0, stream_>>>(static_cast<unsigned long long>(lead_us_ * 1000.0));
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void TuneTimer::record(cudaEvent_t event) { CUDA_CHECK(cudaEventRecord(event, stream_)); }

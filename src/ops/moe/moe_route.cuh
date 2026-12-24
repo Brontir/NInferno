@@ -101,10 +101,9 @@ __device__ __forceinline__ unsigned long long warp_max64(unsigned long long v) {
 // softmax sum and the weights are those of the published order: each weight is its score over
 // the warp's sum, the picked scores summed in pick order. Every load (logits, selection bias,
 // expert scale) is issued up front: beside a streaming GEMV each dependent L2 round trip waits
-// behind its loads. ids_shared (non-null): the ids also go to [token * k + rank] there.
+// behind its loads.
 template <int PerLane>
-__device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane,
-                                                   int* ids_shared) {
+__device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane) {
     const float* logits = a.logits + static_cast<std::int64_t>(token) * a.experts;
     const float NegInf  = -CUDART_INF_F;
     float l[PerLane], bias[PerLane], escale[PerLane];
@@ -246,20 +245,18 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
         if (a.expert_scale != nullptr) w *= my_scale;
         a.ids[static_cast<std::int64_t>(token) * a.top_k + lane]     = my_id;
         a.weights[static_cast<std::int64_t>(token) * a.top_k + lane] = w;
-        if (ids_shared != nullptr) ids_shared[token * a.top_k + lane] = my_id;
     }
 }
 
 // The lanes' arrays sized to the call's experts (a bound of 32 a lane kept them in registers but
 // cost twice the time at 256 experts).
-__device__ __forceinline__ void select_token(const SelectArgs& a, int token, int lane,
-                                             int* ids_shared = nullptr) {
+__device__ __forceinline__ void select_token(const SelectArgs& a, int token, int lane) {
     if (a.experts <= 128) {
-        select_token_lanes<4>(a, token, lane, ids_shared);
+        select_token_lanes<4>(a, token, lane);
     } else if (a.experts <= 256) {
-        select_token_lanes<8>(a, token, lane, ids_shared);
+        select_token_lanes<8>(a, token, lane);
     } else {
-        select_token_lanes<kPerLane>(a, token, lane, ids_shared);
+        select_token_lanes<kPerLane>(a, token, lane);
     }
 }
 
@@ -358,225 +355,6 @@ __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
         if (valid) {
             a.packed_token[slot] = x / a.top_k;
             a.slot_of[x]         = slot;
-        }
-    }
-}
-
-// The same plan for at most 32 assignments (decode: up to four tokens of top-8), by one warp with
-// assignment x in lane x: no per-expert counters to clear and scan, no barrier. The slot of x
-// counts the assignments of lower experts and of its own expert before it, which is plan_body's
-// expert-major, assignment order: one ballot per bit of the expert id, from the top, counts the
-// lanes that first differ below x and narrows `same` to x's expert. An expert's first lane holds
-// its jobs at its first slot in `jobs_at`; the exclusive scan over the 32 slots starts them after
-// the jobs of all lower experts. The ids come from `ids` (the selection's shared copy).
-// jobs_at is 32 ints of the caller's shared memory (no function-local __shared__ in a header
-// many TUs include).
-__device__ __forceinline__ void plan_warp(const PlanArgs& a, int lane, const int* ids,
-                                          int* jobs_at) {
-    // The call's fused-combine tickets start at zero (PlanArgs::zero_tickets).
-    for (int i = lane; i < a.zero_count; i += 32) a.zero_tickets[i] = 0;
-    const int A          = a.assignments;
-    const bool valid     = lane < A;
-    const int e          = valid ? ids[lane] : 0;
-    const unsigned below = (1U << lane) - 1U;
-    unsigned same        = __ballot_sync(0xffffffffU, valid);
-    int lower            = 0;
-    for (int b = 31 - __clz(max(a.experts - 1, 1)); b >= 0; --b) {
-        const bool bit     = ((e >> b) & 1) != 0;
-        const unsigned set = __ballot_sync(0xffffffffU, valid && bit);
-        if (bit) lower += __popc(same & ~set);
-        same &= bit ? set : ~set;
-    }
-    const int slot   = lower + __popc(same & below);
-    const bool first = valid && (same & below) == 0;
-    const int count  = __popc(same);
-    const int width  = a.job_columns;
-    const int jobs   = first ? (count + width - 1) / width : 0;
-    jobs_at[lane]    = 0;
-    __syncwarp();
-    if (first) jobs_at[slot] = jobs;
-    __syncwarp();
-    const int mine = jobs_at[lane];
-    int scan       = mine;
-    for (int o = 1; o < 32; o <<= 1) {
-        const int s = __shfl_up_sync(0xffffffffU, scan, o);
-        if (lane >= o) scan += s;
-    }
-    const int job_total = __shfl_sync(0xffffffffU, scan, 31);
-    __syncwarp();
-    jobs_at[lane] = scan - mine;
-    __syncwarp();
-    const int job_at = first ? jobs_at[slot] : 0;
-    if (valid) {
-        a.packed_token[slot] = lane / a.top_k;
-        a.slot_of[lane]      = slot;
-    }
-    for (int j = 0; j < jobs; ++j) {
-        a.job_expert[job_at + j] = e;
-        a.job_begin[job_at + j]  = slot + j * width;
-        a.job_count[job_at + j]  = min(width, count - j * width);
-    }
-    if (lane == 0) *a.job_total = job_total;
-}
-
-// The selection of select_token on several warps a token, for at most kRouterRouteExperts experts
-// and top-k <= kRouterRouteTopK: select_token's picks, their order, scores and weights bit for bit,
-// written to a.ids and a.weights (and ids_shared, when given). One warp walking a token's 256
-// experts (sort eight candidates a lane, eight rounds of the warp's 64-bit maximum) runs ~1600
-// dependent instructions, and its generic form held the routing router at 250 registers: 3.4 us of
-// the router's 7.4 in the Qwen3.6-35B decode on the RTX 4090, 5.3 of 14.4 on the RTX 3060 (phase
-// stamps); the standalone select-and-plan kernel took 11.7 us at T = 8 on the RTX 3060.
-//
-// Warp t computes token t's scores as select_token_lanes does (the same lanes, sums and
-// butterflies, so the same softmax sum) into shared memory; each of the token's Wpt warps takes the
-// top-k of its slice of the experts, C = 8 / Wpt candidates a lane, and warp t takes the top-k of
-// those Wpt x k. The order (key, then the lower id) is total, so the picks are select_token's.
-// Every thread of the CTA calls it (it holds barriers); the CTA has at least a.tokens x Wpt warps;
-// `smem` holds select_warps_smem_bytes(a.tokens, Wpt), 8-byte aligned.
-[[nodiscard]] constexpr std::size_t select_warps_smem_bytes(int tokens, int warps_per_token) {
-    return static_cast<std::size_t>(tokens) * kRouterRouteExperts * 12 +
-           static_cast<std::size_t>(tokens) * warps_per_token * kRouterRouteTopK * 8;
-}
-
-template <int C>
-__device__ __forceinline__ void sort_desc(unsigned long long (&c)[C]) {
-    const auto cas = [&](int i, int j) {
-        const unsigned long long hi = c[i] > c[j] ? c[i] : c[j];
-        const unsigned long long lo = c[i] > c[j] ? c[j] : c[i];
-        c[i]                        = hi;
-        c[j]                        = lo;
-    };
-    if constexpr (C == 2) {
-        cas(0, 1);
-    } else if constexpr (C == 4) {
-        cas(0, 1);
-        cas(2, 3);
-        cas(0, 2);
-        cas(1, 3);
-        cas(1, 2);
-    } else if constexpr (C == 8) {
-        // The 19-comparator network of depth 6.
-        cas(0, 2), cas(1, 3), cas(4, 6), cas(5, 7);
-        cas(0, 4), cas(1, 5), cas(2, 6), cas(3, 7);
-        cas(0, 1), cas(2, 3), cas(4, 5), cas(6, 7);
-        cas(2, 4), cas(3, 5);
-        cas(1, 4), cas(3, 6);
-        cas(1, 2), cas(3, 4), cas(5, 6);
-    } else {
-        static_assert(C == 1);
-    }
-}
-
-template <int Wpt>
-__device__ __forceinline__ void select_warps(const SelectArgs& a, int warp, int lane,
-                                             unsigned char* smem, int* ids_shared) {
-    constexpr int E = kRouterRouteExperts;
-    constexpr int K = kRouterRouteTopK;
-    constexpr int C = K / Wpt; // candidates a lane: Wpt x 32 x C = 256 experts
-    static_assert(Wpt * 32 * C == E);
-    const int tokens   = a.tokens;
-    auto* score_s      = reinterpret_cast<float*>(smem);
-    auto* escale_s     = score_s + tokens * E;
-    auto* key_s        = reinterpret_cast<unsigned*>(escale_s + tokens * E);
-    auto* picks        = reinterpret_cast<unsigned long long*>(key_s + tokens * E);
-    const float NegInf = -CUDART_INF_F;
-    // 1. Token `warp`'s scores and keys, select_token_lanes' arithmetic in its lane order.
-    float z = 0.0F;
-    if (warp < tokens) {
-        const float* logits = a.logits + static_cast<std::int64_t>(warp) * a.experts;
-        float l[8], bias[8], escale[8];
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int e   = lane + 32 * i;
-            const bool in = e < a.experts;
-            l[i]          = in ? logits[e] : NegInf;
-            bias[i]       = in && a.selection_bias != nullptr ? a.selection_bias[e] : 0.0F;
-            escale[i]     = in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
-        }
-        float m = NegInf;
-        if (!a.sigmoid) {
-#pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                if (lane + 32 * i < a.experts) m = fmaxf(m, l[i]);
-            }
-            for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffU, m, o));
-        }
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int e  = lane + 32 * i;
-            float score  = 0.0F;
-            unsigned key = 0U;
-            if (e < a.experts) {
-                score = a.sigmoid ? 1.0F / (1.0F + expf(-l[i])) : expf(l[i] - m);
-                z += a.sigmoid ? 0.0F : score;
-                const float r = score + bias[i];
-                key           = rank_key(r != r ? NegInf : r);
-            }
-            score_s[warp * E + e]  = score;
-            escale_s[warp * E + e] = escale[i];
-            key_s[warp * E + e]    = key;
-        }
-        if (!a.sigmoid) {
-            for (int o = 16; o > 0; o >>= 1) z += __shfl_xor_sync(0xffffffffU, z, o);
-        }
-    }
-    __syncthreads();
-    // 2. Each warp's top-k of its token's slice: C candidates a lane as (key, ~id), 0 absent. With
-    // one warp a token these are the token's picks.
-    int my_id = 0;
-    if (warp < tokens * Wpt) {
-        const int token = warp / Wpt;
-        const int base  = (warp % Wpt) * 32 * C;
-        unsigned long long c[C];
-#pragma unroll
-        for (int j = 0; j < C; ++j) {
-            const int e      = base + 32 * j + lane;
-            const unsigned k = key_s[token * E + e];
-            c[j]             = k == 0U ? 0ULL
-                                       : (static_cast<unsigned long long>(k) << 32) | static_cast<unsigned>(~e);
-        }
-        sort_desc(c);
-        unsigned long long mine = 0ULL;
-        for (int k = 0; k < a.top_k; ++k) {
-            const unsigned long long top = warp_max64(c[0]);
-            if (c[0] == top) {
-#pragma unroll
-                for (int j = 0; j + 1 < C; ++j) c[j] = c[j + 1];
-                c[C - 1] = 0ULL;
-            }
-            if (lane == k) mine = top;
-        }
-        if constexpr (Wpt == 1) {
-            if (lane < a.top_k) my_id = static_cast<int>(~static_cast<unsigned>(mine));
-        } else if (lane < K) {
-            picks[warp * K + lane] = mine;
-        }
-    }
-    // 3. Token `warp`'s top-k of its warps' picks, then select_token_lanes' weights.
-    if constexpr (Wpt > 1) {
-        __syncthreads();
-        if (warp < tokens) {
-            unsigned long long v = lane < Wpt * K ? picks[warp * Wpt * K + lane] : 0ULL;
-            for (int k = 0; k < a.top_k; ++k) {
-                const unsigned long long top = warp_max64(v);
-                if (v == top) v = 0ULL;
-                if (lane == k) my_id = static_cast<int>(~static_cast<unsigned>(top));
-            }
-        }
-    }
-    if (warp < tokens) {
-        float my_score       = score_s[warp * E + my_id];
-        const float my_scale = escale_s[warp * E + my_id];
-        if (!a.sigmoid) my_score /= z;
-        float picked_sum = 0.0F;
-        for (int k = 0; k < a.top_k; ++k) picked_sum += __shfl_sync(0xffffffffU, my_score, k);
-        if (lane < a.top_k) {
-            float w = a.renormalize ? my_score / picked_sum : my_score;
-            w *= a.routed_scale;
-            if (a.expert_scale != nullptr) w *= my_scale;
-            a.ids[static_cast<std::int64_t>(warp) * a.top_k + lane]     = my_id;
-            a.weights[static_cast<std::int64_t>(warp) * a.top_k + lane] = w;
-            if (ids_shared != nullptr) ids_shared[warp * a.top_k + lane] = my_id;
         }
     }
 }
