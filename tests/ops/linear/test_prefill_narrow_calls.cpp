@@ -317,11 +317,24 @@ constexpr Registered kRegistered[] = {
     {QType::BF16, {5120, 6144}, Op::Add},
 };
 
+constexpr std::int32_t kProjectionTokens = 48;
+
+// The tokens of the call whose bytes a token of a call of `tokens` has: the ring's tile filled, or
+// all the columns the test has.
+std::int32_t projection_reference(const Weight& weight, ops::LinearPolicy policy,
+                                  std::int32_t tokens) {
+    const generic::Route route = generic::select_route(
+        {weight.qtype, policy, weight.n, weight.k, generic::Epilogue::Store}, weight, tokens, true);
+    return route.family == generic::Family::RingMma ? generic::ring_columns(route.schedule, tokens)
+                                                    : kProjectionTokens;
+}
+
 // A fused input projection: every output of a call, one after another.
 struct Projection {
     std::string label;
     std::int32_t hidden;
     std::vector<std::int32_t> outputs; // the rows of each
+    std::function<std::int32_t(std::int32_t)> reference; // projection_reference
     std::function<std::size_t(std::int32_t)> workspace_bytes;
     std::function<void(const Tensor&, std::vector<Tensor>&, WorkspaceArena&)> launch;
 
@@ -353,18 +366,23 @@ struct Projection {
 };
 
 int check(const Projection& p, bool same_bytes) {
-    constexpr std::int32_t kWide = 48;
-    const auto x_host            = activation(p.hidden, kWide, 17);
+    const auto x_host = activation(p.hidden, kProjectionTokens, 17);
     DeviceBuffer x(x_host.size() * 2);
     x.copy_from_host(x_host.data(), x.bytes);
-    int failures         = 0;
-    const auto reference = p.run(x, 0, kWide);
-    const auto compare   = [&](std::int32_t offset, std::int32_t tokens) {
+    int failures = 0;
+    // The columns [begin, begin + width) as one call, by begin and width.
+    std::map<std::pair<std::int32_t, std::int32_t>, std::vector<std::vector<std::uint16_t>>> whole;
+    const auto compare = [&](std::int32_t offset, std::int32_t tokens) {
         const auto got = p.run(x, offset, tokens);
         if (!same_bytes) return;
+        const std::int32_t width = p.reference(tokens);
+        const std::int32_t begin = offset / width * width;
+        auto& reference          = whole[{begin, width}];
+        if (reference.empty()) reference = p.run(x, begin, width);
         for (std::size_t i = 0; i < p.outputs.size(); ++i) {
             const auto row = static_cast<std::ptrdiff_t>(p.outputs[i]);
-            if (std::equal(got[i].begin(), got[i].end(), reference[i].begin() + offset * row))
+            if (std::equal(got[i].begin(), got[i].end(),
+                           reference[i].begin() + (offset - begin) * row))
                 continue;
             std::cerr << "DIFFERS " << p.label << ": " << tokens << " tokens at " << offset
                       << ", output " << i << '\n';
@@ -374,11 +392,11 @@ int check(const Projection& p, bool same_bytes) {
     };
     for (const std::int32_t tokens : {1, 2, 4, 7, 12, 16, 17}) compare(0, tokens);
     compare(5, 3);
-    compare(31, 7);
+    compare(33, 7);
     if (failures == 0) {
         std::cout << p.label
-                  << (same_bytes ? ": 1 to 17 tokens as in " : ": 1 to 17 tokens beside ") << kWide
-                  << '\n';
+                  << (same_bytes ? ": 1 to 17 tokens as in a call of " : ": 1 to 17 tokens beside ")
+                  << p.reference(1) << '\n';
     }
     return failures;
 }
@@ -424,6 +442,7 @@ int check_projections(int& cases) {
                 {.label   = format + ' ' + name + " attention input",
                  .hidden  = hidden,
                  .outputs = {head, head, small, small},
+.reference = [&, policy](std::int32_t t) { return projection_reference(attn.weight, policy, t); },
                  .workspace_bytes =
                      [&, policy](std::int32_t t) {
                          return ops::attn_input_proj_workspace_capacity_bytes(qtype, attn_n, hidden,
@@ -441,6 +460,7 @@ int check_projections(int& cases) {
                 {.label   = format + ' ' + name + " GDN input",
                  .hidden  = hidden,
                  .outputs = {gdn_n - head, head},
+.reference = [&, policy](std::int32_t t) { return projection_reference(gdn.weight, policy, t); },
                  .workspace_bytes =
                      [&, policy](std::int32_t t) {
                          return ops::gdn_input_proj_workspace_capacity_bytes(qtype, gdn_n, hidden,
@@ -459,6 +479,7 @@ int check_projections(int& cases) {
     run_check({.label   = "q4, q5 attention input",
                .hidden  = 5120,
                .outputs = {6144, 6144, 1024, 1024},
+.reference = [](std::int32_t) { return kProjectionTokens; },
                .workspace_bytes =
                    [](std::int32_t t) {
                        return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t);
@@ -475,6 +496,7 @@ int check_projections(int& cases) {
         {.label   = "q4, q5 GDN input",
          .hidden  = 5120,
          .outputs = {10240, 6144},
+.reference = [](std::int32_t) { return kProjectionTokens; },
          .workspace_bytes =
              [](std::int32_t t) { return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t); },
          .launch =
