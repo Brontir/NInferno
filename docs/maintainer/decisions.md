@@ -6686,9 +6686,7 @@ Against that rule the same columns bring, with two and with four more: Qwen3.8 2
 
   It gives the tokens of a round within 0.7 % (rms) over all the records, depths to ten and columns to fifteen, where one drafter differs from
   the mean of the others by 0.8.
-- *Depth and columns are priced together.* The load table took the depth by the whole chain's price and the columns after it. At eight columns
-  a row seven DFlash2 drafts bring 3.33 tokens and five with two beside them 3.22, so the depth is now ranked with the columns that pay
-  beside it (`spec::facts_load`, `priced_columns`).
+- *The load table stays the whole chain's* (`spec::facts_load`), and the columns are counted after it. See below.
 - *A published profile's choices are enough.* The count needed the pair's sections, and a profile of the registry keeps a choice's tokens a round
   alone, so those models had no side drafts at all (Qwen3.8 27B on an RTX 5070 Ti among them). The choice's own number serves now.
 
@@ -6712,14 +6710,16 @@ heavy, and the round goes from 18.96 to 19.96 ms where the price says 0.5 %. The
 
 **Tried and left out.**
 
+- *Depth and columns priced together.* By the law, a deeper chain has more places worth a column, so a table weighed by the chosen columns asked
+  for deeper chains at several requests. The boards say no, on two models: Qwen3.5 9B Q4_K_M on an RTX 4070 Ti SUPER at eight requests 1,258
+  tokens a second at depth 3 and 1,195 at the depth 5 it asked for, at seven 1,103 and 1,061; Qwen3.8 27B UD-Q4_K_S on an RTX 3090 at five
+  367.7 at depth 4 and 353.0 at 5. Choosing the columns brought the same 4 % at either depth of the first. The rounds the profiles hold are
+  half reasoning about mathematics, whose drafts hold more often than a chat's (0.66 against 0.58 at depth 5), and that error grows with depth.
 - *A deeper DFlash2 block, verified in part.* With fifteen drafts and seven columns 3.25 tokens a round, with seven drafts 3.33: a longer block
   makes the first drafts worse, and a round of `c` columns cannot use a place deeper than `c`.
 - *An exponent for every drafter.* 0.8 % at most, and a number to fit for each new one.
 - *The probabilities as the drafter gives them*, without the law: 0.5 % more tokens for Qwen3.5 9B, 0.4 to 1.5 % fewer for the others and
   1.3 to 1.8 fewer behind DFlash2.
-
-**Left as it is.** Under `--activations exact` every row verifies its chain, while the load table, one for both profiles, is still priced with
-the columns.
 
 **What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol, or a drafter whose own
 law gains 2 % over the one here.
