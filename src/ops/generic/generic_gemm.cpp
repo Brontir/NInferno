@@ -479,12 +479,13 @@ std::size_t fixed_parents_prefill_a8_workspace_bytes(std::initializer_list<Fixed
     for (const FixedParent& parent : parents) {
         const LinearPolicy policy = fixed_parent_prefill_a8_policy(parent.qtype);
         if (!prefill_a8_format(parent.qtype) || !allows_a8(policy) ||
-            max_tokens < kQ8PrefillA8Tokens) {
+            prefill_route_tokens(max_tokens) < kQ8PrefillA8Tokens) {
             return 0;
         }
+        const std::int32_t first = std::min(std::max(min_tokens, kQ8PrefillA8Tokens), max_tokens);
         bytes = std::max(bytes, workspace_capacity_bytes(
                                     {parent.qtype, policy, parent.rows, k, Epilogue::Store},
-                                    nullptr, std::max(min_tokens, kQ8PrefillA8Tokens), max_tokens));
+                                    nullptr, first, max_tokens));
     }
     return bytes;
 }

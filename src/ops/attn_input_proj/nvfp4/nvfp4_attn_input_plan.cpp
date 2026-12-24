@@ -74,7 +74,7 @@ std::size_t nvfp4_attn_input_workspace_capacity_bytes(LinearPolicy policy, std::
         return generic::workspace_capacity_bytes(
             {QType::NVFP4, policy, Nvfp4N14336K5120::kOutputRows, Nvfp4N14336K5120::kInputRows,
              generic::Epilogue::Store},
-            nullptr, std::max(min_tokens, 17), max_tokens);
+            nullptr, std::min(std::max(min_tokens, 17), max_tokens), max_tokens);
     }
     return route == Nvfp4AttnInputRoute::A4
                ? nvfp4_a4_workspace_capacity_bytes(max_tokens, Nvfp4N14336K5120::kInputRows)
