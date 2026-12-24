@@ -1,8 +1,8 @@
 // The kernel warm-up of an Engine of NINFERNO_TEST_ARTIFACT (any family) finds a prompt's kernels
 // without running them (core/kernel_recording.h): once the Engine stands, a prompt of every width
 // class the warm-up covered, with its rounds, takes no more Device memory and leaves the stack
-// limit, which is within the plan's (plan_frame_bytes). The start selects the dry run's rung, serves
-// it or a higher one, and launches every graph it uploads. Prints what the prompts took.
+// limit, which is within the plan's (plan_frame_bytes). The start selects the dry run's rung,
+// serves it or a higher one, and launches every graph it uploads. Prints what the prompts took.
 // Env: NINFERNO_TEST_ARTIFACT (else skip 77); NINFERNO_TEST_SPEC ("mtp:5", "dflash2:7", "dflash:3";
 // unset: plain decode), NINFERNO_TEST_DRAFTER (a drafter in a file of its own) and
 // NINFERNO_TEST_EXPERT_CACHE (the routed experts stay on the host, with a Device cache of so many
