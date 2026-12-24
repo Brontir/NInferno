@@ -5631,7 +5631,9 @@ mode keeps its form by width. One mix of the exact mode, us, before -> now:
 | RTX 4060 Ti, UD-IQ2_XXS | default | +6.2 % | +8.3 % | +1.7 % |
 
 Several conversations in the exact mode with MTP, 512 tokens each: the RTX 5090 goes from 715 to 723 tokens a second at four and from 857 to
-898 at eight, a round from 17.5 to 16.8 ms and from 27.5 to 26.4.
+898 at eight, a round from 17.5 to 16.8 ms and from 27.5 to 26.4; the RTX 4090's rounds from 22.3 to 21.8 and from 34.6 to 34.0. From the
+server's launch to its first answer nothing moves: 35.6 s and 35.9 on the RTX 5090 at an install's first two starts, 20.0 and 19.9 from the
+third; 134 and 133 on the RTX 4060 Ti, 75 and 72.
 
 **What got slower.** A prompt's last piece of 17 to about 150 tokens in the exact mode, by its mixes; a prompt has one such call or none.
 After 2048 tokens, ms, before -> now:
@@ -5643,10 +5645,10 @@ After 2048 tokens, ms, before -> now:
 
 The bytes, on the RTX 5070 Ti in the exact mode: 64 tokens after 2100, scored 1, 6, 17, 64, 128 to a call and in a prompt's chunk, have the
 same 545 intermediates of every layer; two to eight conversations at once, greedy and sampled, with MTP, 70 answers of up to 96 tokens, are
-those each gives alone. The default mode's KLD against the exact one over FP8 keys, 261 161 tokens: 0.006113 -> 0.006112.
-`ninferno_qwen4_exact_calls_test` holds the promise on a small Qwen4 of random weights that it makes and converts: the same
-log-probabilities at six widths over INT8 and FP8 keys, and the same answers alone, four and eight at once, plain and with MTP. The exact
-mode refuses BF16 keys, as before.
+those each gives alone. KLD against the exact mode over FP8 keys, 261 161 tokens: the default mode over INT8 keys 0.0061 before and after,
+the exact one 0.0041 before and 0.0040 after. `ninferno_qwen4_exact_calls_test` holds the promise on a small Qwen4 of random weights that it
+makes and converts: the same log-probabilities at six widths over INT8 and FP8 keys, and the same answers alone, four and eight at once,
+plain and with MTP. The exact mode refuses BF16 keys, as before.
 
 **The forecast and the model.** The attention call of a layer in the default mode, us, before -> now: the median over the ten sparse layers
 of a real Qwen4 (nsys, a prompt of 22 528 tokens in chunks of 1024, then 48 steps). The last column is the time the whole prompt lost: as
