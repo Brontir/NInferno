@@ -709,6 +709,12 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         }
         qwen3_5::DFlashDecodeState& frame = state.frame;
         const std::int32_t width          = static_cast<std::int32_t>(k) + 1;
+        // The target verifies the chain's columns and the window's side drafts beside them.
+        const std::int32_t verify = frame.verify_ids.ne[0];
+        const bool side_drafts    = verify > width;
+        if (verify < width || (side_drafts && frame.candidate_ids.data == nullptr)) {
+            throw std::logic_error("DFlash decode frame does not match its launch window");
+        }
         CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &state.host_ingress,
                                    sizeof(qwen3_5::DFlashDecodeIngress), cudaMemcpyHostToDevice,
                                    state.execution.device.stream));
@@ -749,8 +755,25 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                             state_destinations, dflash_rows, envelopes.append);
 
         propose_batch_impl(state, frame, batch_size, k, envelopes);
-        ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
-                                               target_positions, state.execution.device.stream);
+        const ops::SpeculativeSideDrafts sides{
+            .valid_columns = frame.verify_valid_columns.slice(0, 0, batch_size),
+            .places        = frame.verify_places.slice(1, 0, batch_size),
+            .last_columns  = frame.last_columns.slice(0, 0, batch_size),
+            .moved_from    = frame.moved_from.slice(0, 0, batch_size),
+            .moved_to      = frame.moved_to.slice(0, 0, batch_size)};
+        Tensor verify_drafts = frame.verify_drafts.slice(1, 0, batch_size);
+        if (side_drafts) {
+            Tensor places  = sides.places;
+            Tensor columns = sides.valid_columns;
+            ops::speculative_prepare_side_draft_inputs(
+                frame.candidate_ids.slice(2, 0, batch_size),
+                frame.proposal_q.slice(2, 0, batch_size), anchors, drafts, frontiers, extents,
+                frame.side_room.slice(0, 0, batch_size), verify_ids, verify_drafts,
+                target_positions, places, target_rope, columns, state.execution.device.stream);
+        } else {
+            ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
+                                                   target_positions, state.execution.device.stream);
+        }
         // The drafts reach the host now, stamped with the round's epoch, so the host computes a
         // constrained row's verify masks along them while the target verifies.
         ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
@@ -765,25 +788,26 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                          state.execution.io, state.execution.prefill_hidden,
                          state.execution.prefill_chunk, 0, {}, &state.text_cache);
         card.bind_qwen4_state(state.execution.qwen4_state);
+        const Tensor& verified = side_drafts ? sides.valid_columns : valid_columns;
         DFlashFeatureSink sink =
-            batch_feature_sink_impl(state, active_lanes, valid_columns, width, batch_size);
+            batch_feature_sink_impl(state, active_lanes, verified, verify, batch_size);
         {
             nvtx::ScopedRange target_range(nvtx::Name::DecodeDFlashTarget, nvtx::Category::DFlash,
-                                           static_cast<std::uint64_t>(width) * batch_size);
+                                           static_cast<std::uint64_t>(verify) * batch_size);
             target_verify_accept(
                 state.execution, state.continuation_hidden_store, card,
                 TargetVerifyFrameView{
                     .ids                     = verify_ids,
                     .cache_positions         = target_positions,
                     .rope_positions          = target_rope,
-                    .valid_columns           = valid_columns,
+                    .valid_columns           = verified,
                     .kv_table_rows           = text_rows,
                     .state_source_slots      = state_sources,
                     .state_destination_slots = state_destinations,
                     .target_hidden           = target_hidden,
                     .target_logits           = target_logits,
                     .target_tokens           = target_tokens,
-                    .drafts                  = drafts,
+                    .drafts                  = side_drafts ? verify_drafts : drafts,
                     .current_extents         = extents,
                     .candidate_ids           = frame.candidate_ids.data
                                                    ? frame.candidate_ids.slice(2, 0, batch_size)
@@ -799,6 +823,8 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                     .replay_records  = state.execution.replay_records,
                     .sampling        = frame.sampling,
                     .feature_sink    = &sink,
+                    .side_drafts     = side_drafts ? &sides : nullptr,
+                    .chain_columns   = frame.chain_columns.slice(0, 0, batch_size),
                 },
                 target_envelope);
         }

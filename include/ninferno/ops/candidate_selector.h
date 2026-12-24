@@ -35,8 +35,9 @@ namespace ninferno::ops {
  *                   * successor_codebook[r,candidate_ids[c,i,b]].
  *
  * A row with configs[b].temperature<=0 selects the lowest candidate rank attaining max(edge) and
- * writes its exact one-hot distribution. A positive-temperature row writes the FP32 softmax of
- * edge/temperature, then draws a candidate with counter key
+ * writes the FP32 softmax of edge, what the drafter thinks of each candidate (its draft is not a
+ * draw from it, and the accept of a greedy row does not read it). A positive-temperature row
+ * writes the FP32 softmax of edge/temperature, then draws a candidate with counter key
  * (configs[b].seed,base_positions[b]+i,kSamplePurposeDFlash2Proposal). The selected global id is
  * written to drafts[i,b] and becomes the next predecessor. The Op ignores all other
  * SamplingConfig fields and never updates token_counts.

@@ -13,21 +13,21 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
         throw std::logic_error("speculative target verify has no ReplaySSM record storage");
     }
     card.set_gdn_state_action(GdnStateAction::RecordForReplay, frame.replay_records);
+    ops::GdnSideColumns columns;
+    if (frame.side_drafts != nullptr) {
+        columns = {.places = frame.side_drafts->places, .chain_columns = frame.chain_columns};
+    }
+    const ops::GdnSideColumns* beside = frame.side_drafts != nullptr ? &columns : nullptr;
     if (frame.feature_sink != nullptr) {
         card.target_verify_batch(frame.ids, frame.cache_positions, frame.rope_positions,
                                  frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
                                  envelope, frame.target_hidden, frame.target_logits,
-                                 frame.target_tokens, *frame.feature_sink);
+                                 frame.target_tokens, *frame.feature_sink, beside);
     } else {
-        ops::GdnSideColumns columns;
-        if (frame.side_drafts != nullptr) {
-            columns = {.places = frame.side_drafts->places, .chain_columns = frame.chain_columns};
-        }
         card.target_verify_batch(frame.ids, frame.cache_positions, frame.rope_positions,
                                  frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
                                  envelope, frame.target_hidden, frame.target_logits,
-                                 frame.target_tokens,
-                                 frame.side_drafts != nullptr ? &columns : nullptr);
+                                 frame.target_tokens, beside);
     }
     if (frame.proposal_q.data != nullptr) {
         ops::speculative_accept_sparse_drafts(
@@ -36,7 +36,7 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
             frame.licensed_tokens, frame.licensed_counts, frame.accepted_drafts,
             dimension(
                 qwen3_5::detail::qwen_parameters(execution).model.resources().public_token_count),
-            frame.sampling, {false}, execution.work, execution.device.stream);
+            frame.sampling, {false}, execution.work, execution.device.stream, frame.side_drafts);
     } else {
         ops::speculative_accept_greedy_drafts(
             frame.target_tokens, frame.target_logits, frame.drafts, frame.current_extents,
@@ -52,6 +52,11 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
         ops::speculative_place_side_drafts(frame.ids, frame.target_hidden, frame.accepted_drafts,
                                            frame.side_drafts->last_columns,
                                            execution.device.stream);
+        if (frame.feature_sink != nullptr) {
+            ops::speculative_place_side_columns(
+                *frame.feature_sink->batch_features, *frame.feature_sink->batch_lanes,
+                frame.accepted_drafts, frame.side_drafts->last_columns, execution.device.stream);
+        }
         card.move_text_keys(frame.kv_table_rows, frame.side_drafts->moved_from,
                             frame.side_drafts->moved_to);
     }

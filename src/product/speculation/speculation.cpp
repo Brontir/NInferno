@@ -440,10 +440,12 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
-    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds and side drafts ride MTP
+    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds ride MTP
         picked.ngram_draft_tokens = given.ngram_draft_tokens;
         picked.ngram_min_match    = given.ngram_min_match;
-        picked.side_draft_tokens  = given.side_draft_tokens;
+    }
+    if (drafts_beside_chains(picked.backend)) {
+        picked.side_draft_tokens = given.side_draft_tokens;
     }
     return picked;
 }
@@ -1540,10 +1542,12 @@ bool snap_load_to_captured(SpeculativeOptions& options, std::uint32_t max_concur
 std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                            const spec::Profile& priced) {
     std::vector<SideDrafts> out;
-    if (options.backend != SpeculativeBackend::Mtp) { return out; }
+    if (!drafts_beside_chains(options.backend)) { return out; }
+    const spec::Mode mode =
+        options.backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2 : spec::Mode::Mtp;
     const std::uint32_t window = speculative_window(options);
     for (std::uint32_t depth = 1; depth <= window; ++depth) {
-        const spec::SpecConfig config{.mode = spec::Mode::Mtp,
+        const spec::SpecConfig config{.mode = mode,
                                       .k    = static_cast<std::int32_t>(depth),
                                       .proposal_head =
                                           options.proposal_head == ProposalHead::Optimized};

@@ -250,10 +250,10 @@ void ProgramImpl::prepare_graphs() {
             }
             cache.page_pool().zero_pages(pages, device.stream);
         };
-    // Representative inputs for a launch at `drafts` (the speculative ingress rows are strided by
-    // the launch's window).
+    // Representative inputs for a launch at `drafts`, `sides` of them side drafts (the speculative
+    // ingress rows are strided by the launch's window).
     const auto prepare_representative = [&](std::uint32_t frontier, std::uint32_t batch_size,
-                                            std::uint32_t drafts) {
+                                            std::uint32_t drafts, std::uint32_t sides = 0) {
         if (batch_size == 0 || batch_size > max_concurrency) {
             throw std::logic_error("CUDA Graph representative batch is invalid");
         }
@@ -286,7 +286,8 @@ void ProgramImpl::prepare_graphs() {
         if (io.dflash_decode) {
             *dflash_host_ingress       = {};
             *dflash_host_egress        = {};
-            const std::uint32_t extent = std::min(drafts, capacity - frontier - 1U);
+            const std::uint32_t chain  = drafts - sides;
+            const std::uint32_t extent = std::min(chain, capacity - frontier - 1U);
             const std::uint32_t width  = drafts + 1U;
             for (std::uint32_t row = 0; row < batch_size; ++row) {
                 dflash_host_ingress->anchors[row] = 0;
@@ -294,10 +295,14 @@ void ProgramImpl::prepare_graphs() {
                     checked_i32(frontier, "graph representative DFlash frontier");
                 dflash_host_ingress->context_frontiers[row] =
                     checked_i32(frontier, "graph representative DFlash context frontier");
-                dflash_host_ingress->proposal_valid_columns[row] = static_cast<std::int32_t>(width);
+                dflash_host_ingress->proposal_valid_columns[row] =
+                    static_cast<std::int32_t>(chain + 1U);
                 dflash_host_ingress->proposal_extents[row] = static_cast<std::int32_t>(extent);
                 dflash_host_ingress->target_valid_columns[row] =
                     static_cast<std::int32_t>(extent + 1U);
+                dflash_host_ingress->chain_columns[row] = static_cast<std::int32_t>(extent + 1U);
+                dflash_host_ingress->side_room[row] =
+                    static_cast<std::int32_t>(side_draft_room(drafts, extent, frontier, capacity));
                 for (std::uint32_t column = 0; column < width; ++column) {
                     dflash_host_ingress->target_rope_positions[row * width + column] =
                         checked_i32(frontier + std::min(column, extent),
@@ -376,9 +381,9 @@ void ProgramImpl::prepare_graphs() {
                                         qwen4_state.get(),
                                         weight_walk.get()};
     };
-    const auto representative_for = [&](std::uint32_t drafts) {
-        return [&, drafts](std::uint32_t frontier, std::uint32_t batch_size) {
-            prepare_representative(frontier, batch_size, drafts);
+    const auto representative_for = [&](std::uint32_t drafts, std::uint32_t sides = 0) {
+        return [&, drafts, sides](std::uint32_t frontier, std::uint32_t batch_size) {
+            prepare_representative(frontier, batch_size, drafts, sides);
         };
     };
 
@@ -469,8 +474,10 @@ void ProgramImpl::prepare_graphs() {
             }
         }
         if (is_masked_draft_backend(speculative_backend)) {
+            // The rounds draft `chain` tokens and verify `k`.
+            const std::uint32_t chain = window_chain(window);
             const auto batch_one_profiles =
-                dflash_graph_profiles(speculative_backend, capacity, k, 1);
+                dflash_graph_profiles(speculative_backend, capacity, chain, 1);
             validate_graph_profiles(batch_one_profiles, capacity - 1, "DFlash");
             execution::DFlashBatchContext dflash_state{window_core,
                                                        decoder->text_kv,
@@ -483,10 +490,11 @@ void ProgramImpl::prepare_graphs() {
             const ops::CausalAttentionExecutionEnvelope code_warm_target{
                 1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
                        capacity, static_cast<std::uint64_t>(code_warm.max) + k + 1ULL))};
-            prepare_representative(code_warm.min, 1, k);
+            prepare_representative(code_warm.min, 1, k, window.sides);
             device.synchronize();
-            model.dflash_decode_batch(dflash_state, 1, k, dflash_envelopes(code_warm.max, k),
-                                      code_warm_target, nullptr);
+            model.dflash_decode_batch(dflash_state, 1, chain,
+                                      dflash_envelopes(code_warm.max, chain), code_warm_target,
+                                      nullptr);
             device.synchronize();
 
             window.graphs.profiles.reserve(batch_one_profiles.size() * max_concurrency);
@@ -495,7 +503,7 @@ void ProgramImpl::prepare_graphs() {
                 const auto planned_profiles =
                     batch_size == 1
                         ? batch_one_profiles
-                        : dflash_graph_profiles(speculative_backend, capacity, k, batch_size);
+                        : dflash_graph_profiles(speculative_backend, capacity, chain, batch_size);
                 validate_graph_profiles(planned_profiles, capacity - 1, "DFlash");
                 for (const GraphExecutionProfile planned : planned_profiles) {
                     window.graphs.profiles.emplace_back();
@@ -510,8 +518,8 @@ void ProgramImpl::prepare_graphs() {
                                capacity, static_cast<std::uint64_t>(planned.max) + k + 1ULL))};
 
                     model.capture_dflash_decode_batch(
-                        dflash_state, static_cast<std::int32_t>(batch_size), k,
-                        dflash_envelopes(planned.max, k), target_envelope, profile.definition);
+                        dflash_state, static_cast<std::int32_t>(batch_size), chain,
+                        dflash_envelopes(planned.max, chain), target_envelope, profile.definition);
                 }
             }
         }
@@ -523,9 +531,11 @@ void ProgramImpl::prepare_graphs() {
     }
     for (LaunchWindow& window : launch_windows) {
         if (window.graphs.profiles.empty()) { continue; } // no batch runs this window
-        instantiate_graph_family(window.graphs,
-                                 speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash",
-                                 device, representative_for(window.drafts));
+        instantiate_graph_family(
+            window.graphs, speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash",
+            device,
+            representative_for(window.drafts,
+                               speculative_backend == SpeculativeBackend::Mtp ? 0U : window.sides));
     }
 
     clear_stable_controls();

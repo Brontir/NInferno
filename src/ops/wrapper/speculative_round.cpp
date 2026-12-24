@@ -71,6 +71,15 @@ void require_tensor3(const Tensor& t, DType dtype, std::int32_t n0, std::int32_t
     }
 }
 
+void require_sides(const SpeculativeSideDrafts& sides, std::int32_t columns, std::int32_t batch,
+                   const char* op) {
+    require_vector(sides.valid_columns, DType::I32, batch, op, "side drafts' valid_columns");
+    require_matrix(sides.places, DType::I32, columns, batch, op, "side drafts' places");
+    require_vector(sides.last_columns, DType::I32, batch, op, "side drafts' last_columns");
+    require_vector(sides.moved_from, DType::I32, batch, op, "side drafts' moved_from");
+    require_vector(sides.moved_to, DType::I32, batch, op, "side drafts' moved_to");
+}
+
 } // namespace
 
 namespace {
@@ -186,13 +195,7 @@ void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor&
     if (configs == nullptr) {
         throw std::invalid_argument("speculative_accept_greedy_drafts: configs must be non-null");
     }
-    if (sides != nullptr) {
-        require_vector(sides->valid_columns, DType::I32, batch, op, "side drafts' valid_columns");
-        require_matrix(sides->places, DType::I32, k + 1, batch, op, "side drafts' places");
-        require_vector(sides->last_columns, DType::I32, batch, op, "side drafts' last_columns");
-        require_vector(sides->moved_from, DType::I32, batch, op, "side drafts' moved_from");
-        require_vector(sides->moved_to, DType::I32, batch, op, "side drafts' moved_to");
-    }
+    if (sides != nullptr) { require_sides(*sides, k + 1, batch, op); }
     auto scratch_scope = workspace.scope();
     const std::size_t bytes =
         speculative_accept_greedy_drafts_workspace_capacity_bytes(token_domain, k, k, batch, batch);
@@ -207,7 +210,8 @@ void speculative_accept_sparse_drafts(
     const Tensor& candidate_ids, const Tensor& proposal_q, const Tensor& current_extents,
     Tensor& round_lengths, Tensor& round_anchors, Tensor& licensed_tokens, Tensor& licensed_counts,
     Tensor& accepted_drafts, std::int32_t token_domain, const SamplingConfig* configs,
-    SpeculativeAcceptExecutionEnvelope envelope, WorkspaceArena& workspace, cudaStream_t stream) {
+    SpeculativeAcceptExecutionEnvelope envelope, WorkspaceArena& workspace, cudaStream_t stream,
+    const SpeculativeSideDrafts* sides) {
     constexpr const char* op = "speculative_accept_sparse_drafts";
     const SparseDomain* domain = sparse_domain(token_domain);
     if (domain == nullptr) {
@@ -225,8 +229,15 @@ void speculative_accept_sparse_drafts(
     require_matrix(target_tokens, DType::I32, columns, batch, op, "target_tokens");
     require_tensor3(logits, DType::BF16, domain->physical_rows, columns, batch, op, "logits");
     require_matrix(drafts, DType::I32, k, batch, op, "drafts");
-    require_tensor3(candidate_ids, DType::I32, kSparseCandidates, k, batch, op, "candidate_ids");
-    require_tensor3(proposal_q, DType::FP32, kSparseCandidates, k, batch, op, "proposal_q");
+    // The places a row's chain may have: with side drafts, fewer than the drafts verified.
+    const std::int32_t places = sides == nullptr ? k : candidate_ids.ne[1];
+    if (places > k) {
+        throw std::invalid_argument(
+            "speculative_accept_sparse_drafts: more places proposed than drafts verified");
+    }
+    require_tensor3(candidate_ids, DType::I32, kSparseCandidates, places, batch, op,
+                    "candidate_ids");
+    require_tensor3(proposal_q, DType::FP32, kSparseCandidates, places, batch, op, "proposal_q");
     require_vector(current_extents, DType::I32, batch, op, "current_extents");
     require_vector(round_lengths, DType::I32, batch, op, "round_lengths");
     require_vector(round_anchors, DType::I32, batch, op, "round_anchors");
@@ -236,6 +247,7 @@ void speculative_accept_sparse_drafts(
     if (configs == nullptr) {
         throw std::invalid_argument("speculative_accept_sparse_drafts: configs must be non-null");
     }
+    if (sides != nullptr) { require_sides(*sides, columns, batch, op); }
 
     auto scratch_scope      = workspace.scope();
     const std::size_t bytes = speculative_accept_sparse_drafts_workspace_capacity_bytes(
@@ -244,7 +256,39 @@ void speculative_accept_sparse_drafts(
     detail::speculative_accept_sparse_drafts_launch(
         target_tokens, logits, drafts, candidate_ids, proposal_q, current_extents, round_lengths,
         round_anchors, licensed_tokens, licensed_counts, accepted_drafts, token_domain, configs,
-        envelope.all_rows_greedy_without_penalties, scratch, stream);
+        envelope.all_rows_greedy_without_penalties, scratch, stream, sides);
+}
+
+void speculative_prepare_side_draft_inputs(
+    const Tensor& choices, const Tensor& probabilities, const Tensor& anchors, const Tensor& drafts,
+    const Tensor& base_positions, const Tensor& current_extents, const Tensor& room,
+    Tensor& verify_ids, Tensor& verify_drafts, Tensor& positions, Tensor& places,
+    Tensor& rope_positions, Tensor& valid_columns, cudaStream_t stream) {
+    constexpr const char* op   = "speculative_prepare_side_draft_inputs";
+    const std::int32_t ranks   = choices.ne[0];
+    const std::int32_t k       = drafts.ne[0];
+    const std::int32_t batch   = drafts.ne[1];
+    const std::int32_t columns = verify_ids.ne[0];
+    if (ranks < 2 || ranks > 16 || k < 1 || k > 15 || batch < 1 || columns <= k || columns > 16) {
+        throw std::invalid_argument("speculative_prepare_side_draft_inputs: choices [2..16,K,B], "
+                                    "drafts [K,B], K 1..15 and K+1..16 columns expected");
+    }
+    require_tensor3(choices, DType::I32, ranks, k, batch, op, "choices");
+    require_tensor3(probabilities, DType::FP32, ranks, k, batch, op, "probabilities");
+    require_vector(anchors, DType::I32, batch, op, "anchors");
+    require_matrix(drafts, DType::I32, k, batch, op, "drafts");
+    require_vector(base_positions, DType::I32, batch, op, "base_positions");
+    require_vector(current_extents, DType::I32, batch, op, "current_extents");
+    require_vector(room, DType::I32, batch, op, "room");
+    require_matrix(verify_ids, DType::I32, columns, batch, op, "verify_ids");
+    require_matrix(verify_drafts, DType::I32, columns - 1, batch, op, "verify_drafts");
+    require_matrix(positions, DType::I32, columns, batch, op, "positions");
+    require_matrix(places, DType::I32, columns, batch, op, "places");
+    require_matrix(rope_positions, DType::I32, columns, batch, op, "rope_positions");
+    require_vector(valid_columns, DType::I32, batch, op, "valid_columns");
+    detail::speculative_side_draft_inputs_launch(
+        choices, probabilities, anchors, drafts, base_positions, current_extents, room, verify_ids,
+        verify_drafts, positions, places, rope_positions, valid_columns, stream);
 }
 
 void speculative_select_accepted_hidden(const Tensor& hidden, const Tensor& selectors, Tensor& out,
@@ -280,6 +324,29 @@ void speculative_place_side_drafts(Tensor& verify_ids, Tensor& hidden,
     require_vector(last_columns, DType::I32, hidden.ne[2], op, "last_columns");
     detail::speculative_place_side_drafts_launch(verify_ids, hidden, accepted_drafts, last_columns,
                                                  stream);
+}
+
+void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
+                                    const Tensor& accepted_drafts, const Tensor& last_columns,
+                                    cudaStream_t stream) {
+    constexpr const char* op = "speculative_place_side_columns";
+    if (columns.data == nullptr || columns.dtype != DType::BF16 || columns.ne[0] <= 0 ||
+        columns.ne[1] <= 0 || columns.ne[2] <= 0 || columns.ne[3] != 1 ||
+        columns.nb[0] != static_cast<std::int64_t>(sizeof(std::uint16_t)) ||
+        columns.nb[1] != columns.nb[0] * columns.ne[0] ||
+        columns.nb[2] < columns.nb[1] * columns.ne[1]) {
+        throw std::invalid_argument(
+            "speculative_place_side_columns: columns must be BF16 [D,T,L], contiguous in a lane");
+    }
+    const std::int32_t batch = lanes.ne[0];
+    require_vector(lanes, DType::I32, batch, op, "lanes");
+    if (batch > columns.ne[2]) {
+        throw std::invalid_argument("speculative_place_side_columns: more rows than lanes");
+    }
+    require_vector(accepted_drafts, DType::I32, batch, op, "accepted_drafts");
+    require_vector(last_columns, DType::I32, batch, op, "last_columns");
+    detail::speculative_place_side_columns_launch(columns, lanes, accepted_drafts, last_columns,
+                                                  stream);
 }
 
 void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_map, std::int32_t n,

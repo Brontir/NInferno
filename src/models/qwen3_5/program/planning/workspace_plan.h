@@ -81,6 +81,7 @@ struct WorkspacePlanKey {
     std::uint32_t max_concurrency = 0;
     std::uint32_t prefill_chunk   = 0;
     std::uint32_t draft_window    = 0;
+    std::uint32_t draft_chain     = 0; // a masked drafter's deepest chain (launch_window_shapes)
     std::vector<std::uint32_t> launch_windows;
     std::vector<std::uint32_t> launch_window_batches;
     bool side_drafts                       = false;

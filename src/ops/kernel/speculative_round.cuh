@@ -78,6 +78,16 @@ struct SpeculativeSides {
         return places[row * cols + column] - places[row * cols] - 1;
     }
 
+    // What the row's accept says of side column `side` (-1: none) after `accepted_count` drafts of
+    // its chain, `length` the row's length before the round. One thread calls.
+    __device__ __forceinline__ void record(int row, int length, int accepted_count,
+                                           int side) const {
+        if (last_columns == nullptr) { return; }
+        last_columns[row] = side >= 0 ? side : accepted_count;
+        moved_from[row]   = side >= 0 ? length + side : -1;
+        moved_to[row]     = side >= 0 ? length + accepted_count + 1 : -1;
+    }
+
     // The side column that holds `token` right after the chain's column `a`, or -1. Only a chain
     // that broke there (a < extent) has one: a side draft is never the token after its end.
     __device__ __forceinline__ int column_of(const std::int32_t* row_drafts, int row, int cols,
@@ -102,12 +112,7 @@ __device__ __forceinline__ void speculative_store_accept_result(
     for (int i = 0; i <= k; ++i) { row_tokens[i] = 0; }
     for (int i = 0; i < accepted_count; ++i) { row_tokens[i] = row_drafts[i]; }
     row_tokens[accepted_count] = terminal_token;
-    if (sides.last_columns != nullptr) {
-        const int place         = lengths[row] + accepted_count + 1;
-        sides.last_columns[row] = side >= 0 ? side : accepted_count;
-        sides.moved_from[row]   = side >= 0 ? lengths[row] + side : -1;
-        sides.moved_to[row]     = side >= 0 ? place : -1;
-    }
+    sides.record(row, lengths[row], accepted_count, side);
     if (side >= 0) {
         terminal_token               = next_token;
         row_tokens[++accepted_count] = next_token;
@@ -143,21 +148,25 @@ __device__ __forceinline__ float speculative_sparse_probability(const std::int32
 
 // One warp owns a request. Each draft's acceptance event is independent given the provided
 // path and its conditional p/q distributions; the first failed event determines the prefix.
-__device__ __forceinline__ void speculative_sparse_warp_store(const int* drafts, int k, int row,
-                                                              int accepted_count, int terminal,
-                                                              int* lengths, int* anchors,
-                                                              int* licensed_tokens,
-                                                              int* licensed_counts, int* accepted) {
+// `side`, `next`: as speculative_store_accept_result's side and next_token.
+__device__ __forceinline__ void
+speculative_sparse_warp_store(const int* drafts, int k, int row, int accepted_count, int terminal,
+                              int* lengths, int* anchors, int* licensed_tokens,
+                              int* licensed_counts, int* accepted, const SpeculativeSides& sides,
+                              int side, int next) {
     const int lane = threadIdx.x & 31;
+    const int last = accepted_count + (side >= 0 ? 1 : 0); // the place of the row's last token
     if (lane <= k)
         licensed_tokens[row * (k + 1) + lane] = lane < accepted_count    ? drafts[row * k + lane]
                                                 : lane == accepted_count ? terminal
+                                                : lane == last           ? next
                                                                          : 0;
     if (lane == 0) {
-        licensed_counts[row] = accepted_count + 1;
-        accepted[row]        = accepted_count;
-        anchors[row]         = terminal;
-        lengths[row] += accepted_count + 1;
+        sides.record(row, lengths[row], accepted_count, side);
+        licensed_counts[row] = last + 1;
+        accepted[row]        = last;
+        anchors[row]         = side >= 0 ? next : terminal;
+        lengths[row] += last + 1;
     }
 }
 
@@ -165,30 +174,69 @@ __device__ __forceinline__ void speculative_sparse_warp_greedy(const int* target
                                                                const int* drafts, int* lengths,
                                                                int* anchors, int* licensed_tokens,
                                                                int* licensed_counts, int* accepted,
-                                                               int row, int extent, int k) {
+                                                               int row, int extent, int k,
+                                                               const SpeculativeSides& sides) {
     const int lane = threadIdx.x & 31;
     const bool reject =
         lane < extent && target_tokens[row * (k + 1) + lane] != drafts[row * k + lane];
     const unsigned mask = __ballot_sync(0xffffffffU, reject);
     const int a         = mask ? __ffs(mask) - 1 : extent;
     const int terminal  = target_tokens[row * (k + 1) + a];
+    const int side      = sides.column_of(drafts + row * k, row, k + 1, extent, a, terminal);
+    const int next      = side >= 0 ? target_tokens[row * (k + 1) + side] : 0;
     speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
-                                  licensed_counts, accepted);
+                                  licensed_counts, accepted, sides, side, next);
 }
 
 __global__ __launch_bounds__(256) void speculative_accept_sparse_warp_greedy_kernel(
     const int* target_tokens, const int* drafts, const int* current_extents, int* lengths,
-    int* anchors, int* licensed_tokens, int* licensed_counts, int* accepted, int k) {
+    int* anchors, int* licensed_tokens, int* licensed_counts, int* accepted, int k,
+    const SpeculativeSides sides) {
     const int row    = threadIdx.x / 32;
     const int extent = min(k, max(0, current_extents[row]));
     speculative_sparse_warp_greedy(target_tokens, drafts, lengths, anchors, licensed_tokens,
-                                   licensed_counts, accepted, row, extent, k);
+                                   licensed_counts, accepted, row, extent, k, sides);
 }
 
-__device__ __forceinline__ void speculative_sparse_warp_accept(
-    SamplingWorkspace workspace, const int* drafts, const int* candidate_ids,
-    const float* proposal_q, const SamplingConfig& cfg, int k, int row, int extent, bool greedy,
-    int* lengths, int* anchors, int* licensed_tokens, int* licensed_counts, int* accepted) {
+// A draw from column `column`'s support, each weight less `without`(token): one warp calls, every
+// lane gets the token.
+template <class Without>
+__device__ __forceinline__ int
+speculative_sparse_warp_draw(const SamplingWorkspace& workspace, int column, const Without& without,
+                             const SamplingConfig& cfg, int position, int purpose) {
+    const int lane = threadIdx.x & 31;
+    const int n    = workspace.dist_support[column];
+    int token      = 0;
+    float weight   = 0.0f;
+    if (lane < n) {
+        const int at = sampling_dist_offset(column, lane);
+        token        = workspace.dist_idx[at];
+        weight       = fmaxf(workspace.dist_prob[at] - without(token), 0.0f);
+    }
+    float cdf = weight;
+#pragma unroll
+    for (int offset = 1; offset < 32; offset *= 2) {
+        const float earlier = __shfl_up_sync(0xffffffffU, cdf, offset);
+        if (lane >= offset) cdf += earlier;
+    }
+    const float mass          = __shfl_sync(0xffffffffU, cdf, 31);
+    const float goal          = sampling_uniform(cfg.seed, position, purpose, 0) * mass;
+    const unsigned positive   = __ballot_sync(0xffffffffU, lane < n && weight > 0.0f);
+    const unsigned candidates = __ballot_sync(0xffffffffU, lane < n && weight > 0.0f && goal < cdf);
+    const int selected        = !(mass > 0.0f) ? 0
+                                : candidates   ? __ffs(candidates) - 1
+                                : positive     ? 31 - __clz(positive)
+                                               : 0;
+    return __shfl_sync(0xffffffffU, token, selected);
+}
+
+// `q_steps`: the drafts candidate_ids and proposal_q hold a row (k less the side drafts).
+__device__ __forceinline__ void
+speculative_sparse_warp_accept(SamplingWorkspace workspace, const int* drafts,
+                               const int* candidate_ids, const float* proposal_q,
+                               const SamplingConfig& cfg, int k, int q_steps, int row, int extent,
+                               bool greedy, int* lengths, int* anchors, int* licensed_tokens,
+                               int* licensed_counts, int* accepted, const SpeculativeSides& sides) {
     const int lane       = threadIdx.x & 31;
     const int old_length = lengths[row];
     bool reject          = false;
@@ -206,7 +254,7 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
                     break;
                 }
             }
-            const int at   = (row * k + lane) * kSparseSpeculativeCandidates;
+            const int at   = (row * q_steps + lane) * kSparseSpeculativeCandidates;
             const float qd = speculative_sparse_probability(candidate_ids + at, proposal_q + at, d);
             const float u  = sampling_uniform(cfg.seed, old_length + lane + 1,
                                               kSamplePurposeSpeculativeAccept, 0);
@@ -221,42 +269,25 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
     if (greedy)
         terminal = workspace.dist_idx[sampling_dist_offset(a, 0)];
     else {
-        const int n  = workspace.dist_support[a];
-        int token    = 0;
-        float weight = 0.0f;
-        if (lane < n) {
-            const int at = sampling_dist_offset(a, lane);
-            token        = workspace.dist_idx[at];
-            weight       = workspace.dist_prob[at];
-            if (a < extent) {
-                const int q_at = (row * k + a) * kSparseSpeculativeCandidates;
-                weight         = fmaxf(weight - speculative_sparse_probability(candidate_ids + q_at,
-                                                                               proposal_q + q_at, token),
-                                       0.0f);
-            }
-        }
-        float cdf = weight;
-#pragma unroll
-        for (int offset = 1; offset < 32; offset *= 2) {
-            const float earlier = __shfl_up_sync(0xffffffffU, cdf, offset);
-            if (lane >= offset) cdf += earlier;
-        }
-        const float mass = __shfl_sync(0xffffffffU, cdf, 31);
-        const int purpose =
-            a < extent ? kSamplePurposeSpeculativeCorrection : kSamplePurposeSpeculativeBonus;
-        const float u           = sampling_uniform(cfg.seed, old_length + a + 1, purpose, 0);
-        const float goal        = u * mass;
-        const unsigned positive = __ballot_sync(0xffffffffU, lane < n && weight > 0.0f);
-        const unsigned candidates =
-            __ballot_sync(0xffffffffU, lane < n && weight > 0.0f && goal < cdf);
-        const int selected = !(mass > 0.0f) ? 0
-                             : candidates   ? __ffs(candidates) - 1
-                             : positive     ? 31 - __clz(positive)
-                                            : 0;
-        terminal           = __shfl_sync(0xffffffffU, token, selected);
+        const auto proposed = [&](int token) {
+            if (a >= extent) return 0.0f;
+            const int at = (row * q_steps + a) * kSparseSpeculativeCandidates;
+            return speculative_sparse_probability(candidate_ids + at, proposal_q + at, token);
+        };
+        terminal = speculative_sparse_warp_draw(workspace, a, proposed, cfg, old_length + a + 1,
+                                                a < extent ? kSamplePurposeSpeculativeCorrection
+                                                           : kSamplePurposeSpeculativeBonus);
     }
+    // The token after a side draft: its own column's argmax, or a fresh draw from it.
+    const int side = sides.column_of(drafts + row * k, row, k + 1, extent, a, terminal);
+    int next       = 0;
+    if (side >= 0)
+        next = greedy ? workspace.dist_idx[sampling_dist_offset(side, 0)]
+                      : speculative_sparse_warp_draw(
+                            workspace, side, [](int) { return 0.0f; }, cfg, old_length + a + 2,
+                            kSamplePurposeSpeculativeBonus);
     speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
-                                  licensed_counts, accepted);
+                                  licensed_counts, accepted, sides, side, next);
 }
 
 // Commits the round's accepted tokens plus one correction/bonus token, then
@@ -553,7 +584,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     const std::int32_t* candidate_ids, const float* proposal_q, const std::int32_t* current_extents,
     std::int32_t* lengths, std::int32_t* anchors, std::int32_t* licensed_tokens,
     std::int32_t* licensed_counts, std::int32_t* accepted, const SamplingConfig* configs,
-    std::int32_t token_domain, std::int32_t cols, std::int32_t partial_blocks,
+    std::int32_t token_domain, std::int32_t cols, std::int32_t q_steps, std::int32_t partial_blocks,
     std::int32_t group_count, SamplingWorkspace workspace, std::size_t workspace_row_stride,
     const SpeculativeSides sides) {
     const int row   = static_cast<int>(blockIdx.z);
@@ -578,7 +609,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
             if (tid < 32 && col == 0 && group == 0)
                 speculative_sparse_warp_greedy(target_tokens, drafts, lengths, anchors,
                                                licensed_tokens, licensed_counts, accepted, row,
-                                               extent, k);
+                                               extent, k, sides);
         } else {
 
             if (tid == 0 && col == 0 && group == 0) {
@@ -668,13 +699,13 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
                 workspace.dist_idx[sampling_dist_offset(col, 0)] = cand_idx[0];
                 workspace.group_done[col]                        = 0;
                 __threadfence();
-                last_column = atomicAdd(workspace.speculative_finalize_count, 1) + 1 == extent + 1;
+                last_column = atomicAdd(workspace.speculative_finalize_count, 1) + 1 == end;
             }
             __syncthreads();
             if (last_column && tid < 32)
                 speculative_sparse_warp_accept(workspace, drafts, candidate_ids, proposal_q, cfg, k,
-                                               row, extent, true, lengths, anchors, licensed_tokens,
-                                               licensed_counts, accepted);
+                                               q_steps, row, extent, true, lengths, anchors,
+                                               licensed_tokens, licensed_counts, accepted, sides);
             if (last_column && tid == 0) *workspace.speculative_finalize_count = 0;
             return;
         }
@@ -688,13 +719,13 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
             }
             workspace.group_done[col] = 0;
             __threadfence();
-            last_column = atomicAdd(workspace.speculative_finalize_count, 1) + 1 == extent + 1;
+            last_column = atomicAdd(workspace.speculative_finalize_count, 1) + 1 == end;
         }
         __syncthreads();
         if (last_column && tid < 32)
             speculative_sparse_warp_accept(workspace, drafts, candidate_ids, proposal_q, cfg, k,
-                                           row, extent, false, lengths, anchors, licensed_tokens,
-                                           licensed_counts, accepted);
+                                           q_steps, row, extent, false, lengths, anchors,
+                                           licensed_tokens, licensed_counts, accepted, sides);
         if (last_column && tid == 0) *workspace.speculative_finalize_count = 0;
         return;
     } else {
@@ -820,6 +851,107 @@ __global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids,
     if (row == 0) { verify_ids[batch * cols + to] = verify_ids[batch * cols + from]; }
     const std::int64_t first          = static_cast<std::int64_t>(batch) * cols;
     hidden[(first + to) * rows + row] = hidden[(first + from) * rows + row];
+}
+
+// One warp a row. The order of the choices is choose_side_drafts' (qwen3_5/program/planning/
+// side_drafts.h): the likeliest next, ties to the earlier place, then to the lower rank.
+__global__ __launch_bounds__(32) void speculative_side_draft_inputs_kernel(
+    const std::int32_t* choices, const float* probabilities, const std::int32_t* anchors,
+    const std::int32_t* drafts, const std::int32_t* base_positions,
+    const std::int32_t* current_extents, const std::int32_t* room, std::int32_t* verify_ids,
+    std::int32_t* side_drafts, std::int32_t* positions, std::int32_t* places,
+    std::int32_t* rope_positions, std::int32_t* valid_columns, int ranks, int k, int cols) {
+    constexpr int kPlaces = 16;
+    __shared__ float chance[kPlaces]; // that the row's chain holds up to a place
+    __shared__ float value[kPlaces * kPlaces];
+    __shared__ int taken_place[kPlaces], taken_token[kPlaces];
+    const int lane = threadIdx.x, row = blockIdx.x;
+    const int extent = min(k, max(0, current_extents[row]));
+    const int count  = min(cols - 1 - extent, max(0, room[row]));
+    const int first  = row * k;
+    if (lane < extent) {
+        float held = 0.0f;
+#pragma unroll 1
+        for (int r = 0; r < ranks; ++r)
+            if (choices[(first + lane) * ranks + r] == drafts[first + lane])
+                held = probabilities[(first + lane) * ranks + r];
+        chance[lane] = held * held * held;
+    }
+    __syncthreads();
+    if (lane == 0) {
+        float chain = 1.0f;
+#pragma unroll 1
+        for (int i = 0; i < extent; ++i) {
+            const float held = chance[i];
+            chance[i]        = chain;
+            chain *= held;
+        }
+    }
+    __syncthreads();
+    const int values = extent * ranks;
+    for (int v = lane; v < values; v += 32) {
+        const int place = v / ranks;
+        value[v]        = choices[first * ranks + v] == drafts[first + place]
+                              ? 0.0f
+                              : chance[place] * probabilities[first * ranks + v];
+    }
+    __syncthreads();
+    int taken = 0;
+#pragma unroll 1
+    for (; taken < count; ++taken) {
+        float best = 0.0f;
+        int at     = values;
+        for (int v = lane; v < values; v += 32)
+            if (value[v] > best) { // no NaN, nothing impossible
+                best = value[v];
+                at   = v;
+            }
+        const float most = warp_max(best);
+        if (!(most > 0.0f)) { break; }
+        at = best == most ? at : values;
+#pragma unroll
+        for (int offset = 16; offset > 0; offset /= 2)
+            at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
+        if (lane == 0) {
+            taken_place[taken] = at / ranks;
+            taken_token[taken] = choices[first * ranks + at];
+            value[at]          = 0.0f;
+        }
+        __syncthreads();
+    }
+    if (lane < cols) {
+        const int last   = extent + taken;
+        const int column = min(lane, last);
+        const int place  = column <= extent ? column : taken_place[column - extent - 1] + 1;
+        const int token  = lane > last || lane == 0 ? anchors[row]
+                           : lane <= extent         ? drafts[first + lane - 1]
+                                                    : taken_token[lane - extent - 1];
+        const int out    = row * cols + lane;
+        const int rope   = rope_positions[row * cols];
+        __syncthreads();
+        verify_ids[out] = token;
+        if (lane > 0) side_drafts[row * (cols - 1) + lane - 1] = token;
+        positions[out]      = base_positions[row] + column;
+        places[out]         = base_positions[row] + place;
+        rope_positions[out] = rope + place;
+        if (lane == 0) valid_columns[row] = last + 1;
+    } else {
+        __syncthreads();
+    }
+}
+
+__global__ void speculative_place_side_columns_kernel(__nv_bfloat16* columns,
+                                                      const std::int32_t* lanes,
+                                                      const std::int32_t* accepted,
+                                                      const std::int32_t* last_columns,
+                                                      std::int32_t rows, std::int64_t lane_stride) {
+    const int batch = static_cast<int>(blockIdx.y);
+    const int row   = blockIdx.x * blockDim.x + threadIdx.x;
+    const int to = accepted[batch], from = last_columns[batch];
+    if (from == to || row >= rows) { return; }
+    __nv_bfloat16* own = columns + lanes[batch] * lane_stride;
+    own[static_cast<std::int64_t>(to) * rows + row] =
+        own[static_cast<std::int64_t>(from) * rows + row];
 }
 
 __global__ void proposal_remap_token_ids_kernel(std::int32_t* proposal_tokens,

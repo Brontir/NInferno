@@ -422,7 +422,7 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
             } else {
                 p.round_price_one[config.label()] = one_price;
             }
-            if (config.mode != Mode::Mtp) { continue; }
+            if (!drafts_beside_chains(config.mode)) { continue; }
             // The same rounds with columns beside the chains, over the chains' alone.
             const auto cost = [&](std::int32_t streams, std::int32_t sides) {
                 const bool widens =

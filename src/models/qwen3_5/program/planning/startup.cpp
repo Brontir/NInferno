@@ -127,7 +127,7 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
                               std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds,
-                              bool mtp_side_drafts) {
+                              bool side_drafts) {
     if (maximum_mtp_draft_tokens > kMtpDecodeMaximumDrafts) {
         throw std::logic_error("a family's MTP depth exceeds the Program's MTP round domain");
     }
@@ -201,11 +201,11 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
     }
     if (options.speculative.side_draft_tokens != 0 &&
         options.speculative.side_draft_tokens != SpeculativeOptions::kSideDraftsAuto &&
-        (options.speculative.backend != SpeculativeBackend::Mtp || !mtp_side_drafts ||
+        (!drafts_beside_chains(options.speculative.backend) || !side_drafts ||
          options.activations == ActivationMode::Exact)) {
         throw std::invalid_argument(
-            "side drafts (--side-drafts) need MTP speculation on a model whose verify runs them "
-            "(Qwen 3.5/3.6/3.8, Gemma 4), without --activations exact");
+            "side drafts (--side-drafts) need MTP or DFlash2 speculation on a model whose verify "
+            "runs them (Qwen 3.5/3.6/3.8, Gemma 4), without --activations exact");
     }
     if (!speculation_load_valid(options.speculative)) {
         throw std::invalid_argument(

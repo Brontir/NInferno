@@ -381,7 +381,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             w < plan.launch_window_graph_bytes.size() ? plan.launch_window_graph_bytes[w] : 0;
         if (io.mtp_decode) { window.mtp = io.mtp_decode->narrowed(drafts); }
         if (io.dflash_decode) {
-            window.dflash = io.dflash_decode->narrowed(drafts);
+            window.dflash = io.dflash_decode->narrowed(drafts, window_chain(shape));
             window.dflash->pending_features =
                 dflash->pending_features.slice(1, 0, static_cast<std::int32_t>(drafts) + 1);
         }

@@ -40,7 +40,8 @@ template <bool Generic> struct alignas(16) SelectorShared {
     unsigned long long seed;
 };
 
-// The probabilities written here are the same FP32 values consumed by the draw.
+// The probabilities written here are the same FP32 values consumed by the draw; a greedy row,
+// which draws nothing, reports those of temperature 1.
 __device__ int draw_rank(float edge, float temperature, unsigned long long seed, int position,
                          float* q) {
     const int lane      = threadIdx.x & 31;
@@ -48,9 +49,10 @@ __device__ int draw_rank(float edge, float temperature, unsigned long long seed,
     if (temperature <= 0.0F) {
         const unsigned winners =
             __ballot_sync(kFullWarpMask, lane < kCandidates && edge == maximum);
-        const int selected = winners == 0 ? 0 : __ffs(winners) - 1;
-        if (lane < kCandidates) q[lane] = lane == selected ? 1.0F : 0.0F;
-        return selected;
+        const float weight = lane < kCandidates ? __expf(edge - maximum) : 0.0F;
+        const float sum    = warp_sum(weight);
+        if (lane < kCandidates) q[lane] = weight / sum;
+        return winners == 0 ? 0 : __ffs(winners) - 1;
     }
     const float weight      = lane < kCandidates ? __expf((edge - maximum) / temperature) : 0.0F;
     const float probability = weight / warp_sum(weight);
