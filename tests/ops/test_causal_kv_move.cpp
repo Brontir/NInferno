@@ -120,7 +120,8 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
                 }
                 const std::string name = label + ", pass " + std::to_string(pass) + ", layer " +
                                          std::to_string(i) + ", plane " + std::to_string(p);
-                if (from_device<std::uint8_t>(plane.device.data(), plane.host.size()) != plane.host) {
+                if (from_device<std::uint8_t>(plane.device.data(), plane.host.size()) !=
+                    plane.host) {
                     std::cerr << name << " differs\n";
                     ++failures;
                 }

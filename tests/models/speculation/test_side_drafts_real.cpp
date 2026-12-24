@@ -87,19 +87,19 @@ void compare_near(const std::vector<TokenId>& prompt, const std::vector<TokenId>
 }
 
 ninferno::EngineOptions options_for(const Subject& subject, std::uint32_t sides) {
-    ninferno::EngineOptions options        = ninferno::test::engine_options();
-    options.artifact_path                  = subject.artifact;
-    options.max_context                    = 4096;
-    options.kv_capacity                    = ninferno::KvCapacityPolicy::explicit_capacity(4096);
-    options.prefill_chunk                  = 512;
-    options.max_concurrency                = 1;
-    options.speculative.backend            = ninferno::SpeculativeBackend::Mtp;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
+    options.artifact_path           = subject.artifact;
+    options.max_context             = 4096;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(4096);
+    options.prefill_chunk           = 512;
+    options.max_concurrency         = 1;
+    options.speculative.backend     = ninferno::SpeculativeBackend::Mtp;
     if (subject.drafter != nullptr) { options.speculative.drafter = subject.drafter; }
-    options.speculative.draft_tokens       = kDepth;
-    options.speculative.side_draft_tokens  = sides;
-    options.speculative.ngram_draft_tokens = 0;
-    options.context_cache.enabled          = false;
-    options.context_cache.host_state_slots = 0;
+    options.speculative.draft_tokens             = kDepth;
+    options.speculative.side_draft_tokens        = sides;
+    options.speculative.ngram_draft_tokens       = 0;
+    options.context_cache.enabled                = false;
+    options.context_cache.host_state_slots       = 0;
     options.context_cache.host_kv_capacity_bytes = 0;
     return options;
 }
@@ -162,8 +162,8 @@ struct Reference {
 
 // One request at a time: `sides` side drafts against the chains' texts, then against itself.
 void alone(const Subject& subject, std::uint32_t sides, const std::vector<Reference>& references) {
-    const std::string name = std::string(subject.name) + ", " + std::to_string(sides) +
-                             " side drafts";
+    const std::string name =
+        std::string(subject.name) + ", " + std::to_string(sides) + " side drafts";
     ninferno::Engine engine(options_for(subject, sides));
     std::uint64_t rounds = 0, chains = 0, mended = 0;
     std::vector<TokenId> own; // the first prompt's text here
@@ -351,7 +351,7 @@ void run(const Subject& subject) {
 
 int main() {
     std::cout.setf(std::ios::unitbuf); // progress survives an abort
-    const char* assistant = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_DRAFTER");
+    const char* assistant    = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_DRAFTER");
     const Subject subjects[] = {
         {.name     = "Gemma 4",
          .artifact = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT"),
