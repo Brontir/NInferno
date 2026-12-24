@@ -5,6 +5,7 @@
 #include "core/device.h"
 #include "core/decode_graph.h"
 #include "ninferno/ops/linear_swiglu.h"
+#include "ops/linear_swiglu/q4/q4_linear_swiglu_plan.h"
 #include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
@@ -45,6 +46,30 @@ constexpr ReductionCriterion tolerance_for(ActivationCompute activation_compute)
         return {1.6e-1, 1.0e-2, 1.6e-1};
     }
     throw std::invalid_argument("linear_swiglu test: unknown activation compute profile");
+}
+
+// Whether a case rounds to BF16 five times instead of three, as Q4 over the wide tile of the
+// projection does: the scaled weights of both planes (q4_a16_mma.cuh, from 64 tokens on), both
+// planes, and their product. The other routes have either the weights or the planes.
+bool rounds_five_times(const Profile& profile, std::int32_t tokens) {
+    using namespace ops::detail;
+    return profile.qtype == QType::Q4_G64_FP16 && tokens >= 64 &&
+           q4_linear_swiglu_resolve_plan({profile.gate_up_rows, profile.output_rows,
+                                          profile.input_rows, profile.input_rows, tokens})
+                   .schedule == Q4LinearSwiGluScheduleId::Materialized;
+}
+
+// The A16 limit is that of three roundings. Their errors, 1.65e-3 each, are independent and add as
+// squares: 2.9e-3 of three, 3.7e-3 of five (measured 3.9e-3, the limit 4.3e-3).
+ReductionCriterion case_tolerance(const Profile& profile, std::int32_t tokens) {
+    ReductionCriterion limit = tolerance_for(profile.activation_compute);
+    if (rounds_five_times(profile, tokens)) {
+        const double more = std::sqrt(5.0 / 3.0);
+        limit.relative_l2 *= more;
+        limit.gross_absolute *= more;
+        limit.gross_relative_to_max_reference *= more;
+    }
+    return limit;
 }
 
 bool cuda_available() { return !test::cuda_unavailable(); }
@@ -244,14 +269,14 @@ std::vector<double> read_bf16_output(const test::GuardedDeviceBuffer& output,
 }
 
 int compare_output(std::string_view label, const std::vector<double>& actual,
-                   const double* reference, ActivationCompute activation_compute) {
+                   const double* reference, const ReductionCriterion& limit) {
     if (actual.empty() || reference == nullptr) {
         std::cerr << label << ": invalid numerical comparison\n";
         return 1;
     }
 
     return verify_reduction(label, actual, std::span<const double>(reference, actual.size()),
-                            tolerance_for(activation_compute));
+                            limit);
 }
 
 int verify_unchanged(std::string_view label, const test::GuardedDeviceBuffer& device,
@@ -414,8 +439,8 @@ int run_profile(std::string_view label, const Profile& profile,
                 }
                 failures += output.verify_guards(label_case);
                 const auto actual = read_bf16_output(output, elements);
-                failures +=
-                    compare_output(label_case, actual, expected.data(), profile.activation_compute);
+                failures += compare_output(label_case, actual, expected.data(),
+                                           case_tolerance(profile, tokens));
                 if (!replay) {
                     // How far silu(up) * gate is from this case's output. Reported only: with
                     // the fixture's small projections the two orders can agree to within a
@@ -425,7 +450,7 @@ int run_profile(std::string_view label, const Profile& profile,
                                                 static_cast<std::int64_t>(actual.size()));
                     const bool passes =
                         reduction_passes(control, static_cast<std::int64_t>(actual.size()),
-                                         tolerance_for(profile.activation_compute));
+                                         case_tolerance(profile, tokens));
                     std::printf("  SWAP %s silu(up)*gate: rel_l2 vs output=%.4e %s\n",
                                 label_case.c_str(), control.relative_l2,
                                 passes ? "(within the bound: this case cannot see the order)"
@@ -525,8 +550,8 @@ int run_profile(std::string_view label, const Profile& profile,
                 swapped_reference_t.insert(swapped_reference_t.end(), one_swapped.begin(),
                                            one_swapped.end());
             }
-            const ActivationCompute bound =
-                quantized ? ActivationCompute::A16 : profile.activation_compute;
+            const ReductionCriterion bound =
+                tolerance_for(quantized ? ActivationCompute::A16 : profile.activation_compute);
             const std::string tag = std::string(label) + " order case T=" + std::to_string(tokens) +
                                     " (gate RMS " + std::to_string(rms * factor) +
                                     (quantized ? ", oracle over the A4-quantized input" : "") + ")";
@@ -535,8 +560,8 @@ int run_profile(std::string_view label, const Profile& profile,
                 actual.data(), swapped_reference_t.data(), static_cast<std::int64_t>(elements));
             const ReductionStats direct = compute_reduction_stats(
                 actual.data(), direct_reference.data(), static_cast<std::int64_t>(elements));
-            const bool passes = reduction_passes(control, static_cast<std::int64_t>(elements),
-                                                 tolerance_for(bound));
+            const bool passes =
+                reduction_passes(control, static_cast<std::int64_t>(elements), bound);
             std::printf("  ORDER %s: rel_l2 vs silu(gate)*up=%.4e, vs silu(up)*gate=%.4e %s\n",
                         tag.c_str(), direct.relative_l2, control.relative_l2,
                         passes ? "CONTROL PASSED - the bound cannot see a swapped plane"
