@@ -5072,7 +5072,7 @@ ring's CTAs leave a mark for every unit of work they begin, and the companion re
 turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
 - **Boards:** an L2 of 32 MiB or more on compute capability 8.9 and up. On an RTX 3090 (6 MiB) one call's weight does not fit, and
   the lab's round grew. The tiles of a build for an earlier architecture leave no marks: there they took registers of a unit.
-- **Shape:** one CTA an SM on 9/16 of the SMs, four warps each, one per register partition.
+- **Shape:** one CTA an SM on 9/16 of the SMs, the last by their numbers, four warps each, one per register partition.
 - **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it. Graphs
   of 28 and 32 tokens make the same calls among as many kernels, and have a trial each.
   Tiles heavy in instructions wait for their SMs more than for the DRAM: Qwen3.8-27B UD-IQ3_XXS on an RTX 4070 Ti SUPER, one
@@ -5095,12 +5095,28 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
   of a round; at 128 or fewer it gains 5 %.
 - One CTA an SM, by its own count (`take_place`). The hardware put several on one SM beside a fold kernel, and Qwen3.8-27B took 28 %
   longer a round on an RTX 4090.
+- The board's last SMs. The hardware gives a kernel the free SMs in the order of their numbers, and the CTAs left over to the first
+  SMs again, a companion there or not. There they wait behind its loads: 39 CTAs that read the L2 took 23 us on the 70 SMs of an RTX
+  5070 Ti with a reader on the last 39, where none of them met it, and 165 us with it on the first or spread evenly, where four to
+  eight did. At first the companion took the SMs it came to, others each time, and a third to a half of the rounds of Gemma 4 E4B on
+  an RTX 5090 were 3 to 12 % longer than the rest: an RTX 50 fills one GPC after another, and the more companions sat in the first,
+  the longer the round (correlation 0.60 over 114 rounds). On the last SMs no round is. The mean replay at 1 to 8 sequences, its
+  calls on the ring tile, us on the SMs it came to / on the last: 2,491 / 2,471, 2,676 / 2,637, 2,788 / 2,725, 2,842 / 2,763,
+  2,639 / 2,571, 2,765 / 2,623, 2,854 / 2,721, 2,888 / 2,806. An RTX 40 spreads a small kernel over the whole chip. There the place
+  changes a round by 0.3 % at most.
 - To begin with its graph, by an event. Launched behind the graph it found the SMs taken.
 - The whole of an SM's split as shared memory. A kernel starts on an SM another one holds only if its CTAs there fit the split
   already set. With the driver's own split no kernel with shared memory started beside the companion.
 - Idle SMs to come to. Beside a kernel under a smaller split it keeps that split as long as it stays. A duel's rows first let it
   come beside a small waiting kernel: two of the 66 SMs of an RTX 4070 Ti SUPER were closed to the ring tile so, and an IQ3_S
   17408x5120 call of eight tokens took 94 us instead of 69.
+- The split of an SM's memory stays as it is, the companion at 100 % shared: on an RTX 5070 Ti (Qwen3.5-9B UD-Q4_K_XL, the companion
+  on the last SMs, a round of 10.02 ms) 50 and 10 % for the companion change a round by +0.2 and -0.1 %; a preference of 10 or 25 %
+  shared for every kernel but the tiles over weights costs 4.4 and 0.8 %, of 10 % for the recurrent record, the norms and the
+  quantizer alone 3.0 %.
+- A nap of a microsecond between two looks at the marks. Without it a companion that waits holds up the loads of the others on its
+  SM all the same. With it the rounds of Gemma 4 E4B are 0.1 to 0.8 % shorter on an RTX 5090 and 0.1 to 0.3 % on a 4070 Ti, those of
+  12B 0.7 % on a 4090 and up to 0.4 % on a 5070 Ti. Naps of 0.5 and 2 us came within 0.4 % of that.
 - Real loads. An SM drops up to a third of `prefetch.global.L2` instructions that follow one another closely.
 - Marks that take no registers where the ring's tile has none left. Written ahead of a unit's loads they left the 16-bit tile of 64
   columns none for the loads' addresses, and eight of them came from local memory a unit (sm_89, Q4_K): calls of 30 and 32 tokens
