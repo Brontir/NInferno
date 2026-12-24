@@ -219,14 +219,17 @@ set_tests_properties(
 
 # Measurement tool for prefill chunk invariance (not registered as a test).
 add_executable(ninferno_qwen3_5_chunk_probe "${CMAKE_CURRENT_LIST_DIR}/chunk_probe.cpp")
+ninferno_test_includes(ninferno_qwen3_5_chunk_probe)
 target_link_libraries(ninferno_qwen3_5_chunk_probe PRIVATE ninferno_engine)
 
 # Measurement tool for batched speculative verify A/B (not registered as a test).
 add_executable(ninferno_qwen3_5_spec_probe "${CMAKE_CURRENT_LIST_DIR}/spec_probe.cpp")
+ninferno_test_includes(ninferno_qwen3_5_spec_probe)
 target_link_libraries(ninferno_qwen3_5_spec_probe PRIVATE ninferno_engine)
 
 # Measurement tool for prefix-reuse identity (not registered as a test).
 add_executable(ninferno_qwen3_5_prefix_probe "${CMAKE_CURRENT_LIST_DIR}/prefix_probe.cpp")
+ninferno_test_includes(ninferno_qwen3_5_prefix_probe)
 target_link_libraries(ninferno_qwen3_5_prefix_probe PRIVATE ninferno_engine ninferno::json)
 
 # Two Engines (two Programs) of NINFERNO_TEST_ARTIFACT in one process, interleaved: each one's
