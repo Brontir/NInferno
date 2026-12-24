@@ -471,11 +471,14 @@ int main(int argc, char** argv) {
                 const char* where = !d.decl.repo.empty() ? d.decl.repo.c_str()
                                     : given              ? "(given)"
                                                          : "(in the checkpoint)";
-                std::printf("drafter %-10s %-17s %-44s %s\n", d.decl.name.c_str(),
+                // Of a drafter an earlier one serves in place of: what became of it.
+                const std::string& status = d.waiting ? d.waiting_status : d.status;
+                std::printf("drafter %-10s %-17s %-44s %s%s\n", d.decl.name.c_str(),
                             d.decl.kind.c_str(), where,
-                            d.status.empty() ? (d.compatible ? "ok" : d.reason.c_str())
-                                             : d.status.c_str());
-                failed += d.status.starts_with("failed") || d.status.starts_with("incompatible");
+                            status.empty() ? (d.compatible ? "ok" : d.reason.c_str())
+                                           : status.c_str(),
+                            d.waiting ? "; the one attached before serves" : "");
+                failed += status.starts_with("failed") || status.starts_with("incompatible");
             }
             for (const auto& note : plan.notes) { std::printf("note: %s\n", note.c_str()); }
             // A target converted wrong takes no drafter: a failure, even with none planned.

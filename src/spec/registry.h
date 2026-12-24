@@ -170,6 +170,9 @@ private:
 [[nodiscard]] ModelEntry parse_model_entry(const nlohmann::json& item);
 [[nodiscard]] nlohmann::json drafter_json(const DrafterDecl& d);
 [[nodiscard]] DrafterDecl parse_drafter(const nlohmann::json& d);
+// Whether two declarations convert to the same drafter file: the same checkpoint, recipe,
+// quantization and shortlist.
+[[nodiscard]] bool same_conversion(const DrafterDecl& a, const DrafterDecl& b);
 
 
 } // namespace ninferno::spec
