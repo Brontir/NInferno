@@ -138,6 +138,17 @@ set_tests_properties(
   ninferno_qwen3_5_context_store_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+# What the turns of a conversation compute on a server with few states: the next turn, the same
+# question again, an edited one, two people in turns, a new chat behind a long system prompt. The
+# whole engine over a model that is nothing but its state; no artifact.
+ninferno_add_test(ninferno_qwen3_5_engine_conversations_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_conversations.cpp"
+  LIBRARIES ninferno_engine ninferno_core)
+
+set_tests_properties(
+  ninferno_qwen3_5_engine_conversations_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_prefix_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_prefix_real.cpp"
   LIBRARIES ninferno_engine ninferno_artifact)
