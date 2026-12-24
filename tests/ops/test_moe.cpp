@@ -1025,8 +1025,9 @@ int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     Case c          = base;
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l   = make_layer(c, seed);
-    const auto narrow =
-        static_cast<std::int32_t>(moe::kMoeNarrowMeanSlots * c.experts / c.config.top_k);
+    const std::int32_t narrow =
+        std::max(moe::kJobColumns - 1,
+                 static_cast<int>(moe::kMoeNarrowMeanSlots * c.experts / c.config.top_k));
     const std::int32_t wide = narrow + 1;
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);

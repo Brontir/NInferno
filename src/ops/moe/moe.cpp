@@ -421,10 +421,12 @@ int down_schedule_of(const MoeWeights& w, const Geometry& g) {
 }
 
 // Whether a call takes the tiles of kJobColumns slots: a prefill call from the band edge, so that
-// every width of it does, and one of the speed profile where its experts fill them.
+// every width of it does, and one of the speed profile where its experts fill them (a call of fewer
+// tokens fills no tile, whatever the experts it goes to).
 bool wide_call(const Geometry& g, std::int32_t top_k, std::int32_t tokens, bool prefill) {
     if (prefill) { return tokens >= kMoeBandEdgeTokens; }
-    return static_cast<double>(tokens) * top_k > kMoeNarrowMeanSlots * g.experts;
+    return tokens >= kJobColumns &&
+           static_cast<double>(tokens) * top_k > kMoeNarrowMeanSlots * g.experts;
 }
 
 MoePlan plan_for(const MoeWeights& w, const Geometry& g, bool wide) {

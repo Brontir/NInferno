@@ -589,9 +589,9 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 inline constexpr int kMoeW4a8BlockM = 64; // slots per CTA (divides kJobColumns)
 // Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call of
 // the speed profile (decode, verify) keeps the streaming tiles of eight columns, and past which it
-// takes the prefill's of 64 (moe.cpp wide_call). A wide tile reads an expert once and multiplies
-// its 64 columns whatever it has: at 64 tokens, eight requests of eight columns, an expert of 256
-// has two. One layer, us, the wide tiles > the streaming ones:
+// takes the prefill's of 64, if it has as many tokens (moe.cpp wide_call). A wide tile reads an
+// expert once and multiplies its 64 columns whatever it has: at 64 tokens, eight requests of eight
+// columns, an expert of 256 has two. One layer, us, the wide tiles > the streaming ones:
 //                             tokens  slots    RTX 5090        4090         3090      4060 Ti
 //   IQ2_XXS Qwen 35B-A3B        64      2     477 > 193   632 > 262  1266 >  494  2092 >  871
 //   IQ3_XXS Qwen 35B-A3B       256      8     770 > 391   961 > 519  2215 >  978  3318 > 1872

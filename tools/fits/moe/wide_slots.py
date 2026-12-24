@@ -7,7 +7,8 @@ expert's weights once and multiplies its 64 columns whatever it has; the streami
 eight slots, the gate/up on R8 or on the register MMA by r8_mean_slots) read them again for each
 eight. Prints, for each limit of slots, the mean and the worst loss of a call against the better of
 the two, and how much slower than the wide tiles the calls below the limit are at most; and for each
-board the limit the other boards choose with its loss there.
+board the limit the other boards choose with its loss there. A call of fewer tokens than a wide tile
+has columns stays on the streaming tiles (wide_call, src/ops/moe/moe.cpp).
 
 Rows (data/moe/wide_slots.csv): the median microseconds of a call of moe_bench (one layer, --graph 1,
 L2 flushed, --plans widths; a8 1: under an A8 expert policy): the plan of a prefill call, and the
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 FORMATS = {"q4_0": "kR8MeanSlotsCheap", "q4_k": "kR8MeanSlotsDear", "q5_k": "kR8MeanSlotsDear",
            "q5_1": "kR8MeanSlotsDear"}
 LIMITS = [x / 2 for x in range(0, 65)]
+TILE = 64  # kJobColumns
 
 
 def shipped(name):
@@ -37,7 +39,8 @@ def cells():
             slots = int(r["tokens"]) * int(r["top_k"]) / int(r["experts"])
             r8 = r["r8"] and slots <= limit[FORMATS.get(r["gate_up"], "kR8MeanSlots")]
             narrow, wide = float(r["r8"] if r8 else r["rmma"]), float(r["wide"])
-            yield {"board": r["board"], "slots": slots, "narrow": narrow / min(narrow, wide) * 100 - 100,
+            yield {"board": r["board"], "slots": slots if int(r["tokens"]) >= TILE else 0,
+                   "narrow": narrow / min(narrow, wide) * 100 - 100,
                    "wide": wide / min(narrow, wide) * 100 - 100, "ratio": narrow / wide * 100 - 100}
 
 
