@@ -218,25 +218,35 @@ struct Counters {
     unsigned long long places; // graph << 32 | the CTAs that have taken their place beside it
 };
 
-// The place of this CTA among the graph's companions, `places` or more for one too many: another of
-// them has this SM already, or there are enough. Where the kernel starts beside others the hardware
-// may put several of its CTAs on one SM. There they would stay for the whole graph, with too few
-// registers left for the CTAs of its dense calls, and Qwen3.8-27B took 28 % longer a round on an
-// RTX 4090.
+// The place of this CTA among the graph's companions, or `places` for one too many: there is one on
+// each of the board's last `places` SMs.
+//
+// The last, for the light kernels' sake. The hardware gives a kernel the free SMs in the order of
+// their numbers, and the CTAs left over to the first SMs again, whoever is there. Beside a
+// companion a CTA waits behind its loads: 39 CTAs that read the L2 took 23 us on an RTX 5070 Ti
+// with a reader on its last 39 SMs of 70, and 165 us with one on the first. Where the companion
+// took the SMs it came to first, a third to a half of the rounds of Gemma 4 E4B were 3 to 12 %
+// longer on an RTX 5090.
+//
+// One, because the hardware may put several of the kernel's CTAs on one SM where it starts beside
+// others. There they would stay for the whole graph, with too few registers left for the CTAs of
+// its dense calls, and Qwen3.8-27B took 28 % longer a round on an RTX 4090.
 __device__ __forceinline__ int take_place(std::int32_t* words, Counters* counters, int graph,
-                                          int places) {
+                                          int places, int sms) {
     unsigned sm = 0;
     asm volatile("mov.u32 %0, %%smid;\n" : "=r"(sm));
     if (atomicExch(words + kSmWords + sm % kMostSms, graph) == graph) return places;
     const unsigned long long first = static_cast<unsigned long long>(graph) << 32;
     atomicMax(&counters->places, first);
-    return static_cast<int>(atomicAdd(&counters->places, 1ULL) - first);
+    atomicAdd(&counters->places, 1ULL);
+    const int place = static_cast<int>(sm) - (sms - places);
+    return place < 0 ? places : place;
 }
 
 __global__ void weight_walk_kernel(const Followed* calls, int count, std::int32_t* words, int graph,
-                                   int blocks, float ahead, Counters* counters) {
+                                   int blocks, int sms, float ahead, Counters* counters) {
     __shared__ int place;
-    if (threadIdx.x == 0) place = take_place(words, counters, graph, blocks);
+    if (threadIdx.x == 0) place = take_place(words, counters, graph, blocks, sms);
     __syncthreads();
     if (place >= blocks) return;
     const int warps = blockDim.x / 32;
@@ -526,7 +536,8 @@ void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
     const auto grid = static_cast<unsigned>(std::max(impl_->shape.blocks, impl_->sms));
     weight_walk_kernel<<<grid, static_cast<unsigned>(32 * impl_->shape.warps), 0, impl_->stream>>>(
         static_cast<const Followed*>(plan.table), static_cast<int>(plan.calls.size()), impl_->words,
-        graph, impl_->shape.blocks, static_cast<float>(impl_->shape.ahead_bytes), impl_->counters);
+        graph, impl_->shape.blocks, impl_->sms, static_cast<float>(impl_->shape.ahead_bytes),
+        impl_->counters);
     CUDA_CHECK(cudaGetLastError());
 }
 
