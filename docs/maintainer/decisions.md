@@ -5035,9 +5035,13 @@ register file, so its tiles kept values in local memory inside their loops. Whol
 **What stays.** Whole, the projections' and the mixtures' 14 000 kernels keep their loops within 1 % by the median and their times: the
 best decode route of a cell on an RTX 4070 Ti -0.3 to +2.4 %, by the median 0.0, the ring tile within 0.4 %. A prompt's was slower on
 Ada and Ampere when the 120a build was chosen (`ninferno_cuda_archive`). Their compiled facts, route grids and fits are read from
-relocatable code, and would all be read again. Gemma 4's attention: -1.6 to +0.8 %. Volta decodes FP8, K8V4 and NVFP4 keys in
-software: whole, its prompts over them took 46, 51 and 22 % longer, and calls of 1 to 64 tokens over NVFP4 keys 21 %. On sm_70 these
-three codecs' kernels stay relocatable.
+relocatable code, and would all be read again. Gemma 4's attention: -1.6 to +0.8 %.
+
+**Volta's exception.** There prompts over FP8, K8V4 and NVFP4 keys took 46, 51 and 22 % longer whole, and calls of 1 to 64 tokens over
+NVFP4 keys 21 %, so on sm_70 these three codecs' kernels stay relocatable. The compiled code does not say why. A warp's shuffle is a call
+there in both modes, 301 in the loop of the FP8 prompt tile; whole, that loop has the same 253 registers, 2 % fewer instructions, 137
+accesses to local memory for 489 and 13 % fewer cycles in its schedule. What differs is the called routine: the relocatable one yields
+before the warp waits for its lanes, the whole one does not. No profile was taken.
 
 **Exam.** The time of a call whole against relocatable, per cent: the median over the cells, and the least and the most. Prompts of 512
 to 2048 tokens after 0 to 32K, verify calls of 1 to 64 over 1K to 32K, 16 heads over 4 and over 2:

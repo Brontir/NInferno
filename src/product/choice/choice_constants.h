@@ -955,9 +955,9 @@ struct KvSmRate {
 
 inline constexpr KvSmRate kKvSmRate[] = {
     // Volta decodes these to FP16 in software, at a tenth to a twenty-fifth of INT8's rate.
-    {"volta", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 0.512, 1},
-    {"volta", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 0.397, 1},
-    {"volta", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 0.206, 1},
+    {"volta", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 0.540, 1},
+    {"volta", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 0.425, 1},
+    {"volta", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 0.247, 1},
     {"turing", "qwen3_5_text", KvCacheStorage::Int8Group64, 256, 16, 4, 3.98, 1},
     {"turing", "qwen3_5_text", KvCacheStorage::BFloat16, 256, 16, 4, 4.14, 1},
     {"turing", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 2.34, 1},
