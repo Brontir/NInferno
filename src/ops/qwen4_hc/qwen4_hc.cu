@@ -235,15 +235,44 @@ struct DownParams {
     float* lo                  = nullptr; // [T][256]
     float* inject              = nullptr; // [T][4]
     float* rstd                = nullptr; // [T][4]
+
+    // The columns of the CTA's pass: a call past 16 runs its passes side by side (grid z), each
+    // with its own partials and tickets.
+    template <int TB>
+    __device__ __forceinline__ void take_pass(int rows) {
+        if constexpr (TB == kQwen4HcFusedMaxTokens) {
+            const long long pass = blockIdx.z, first = pass * TB, K = S * hidden;
+            const long long slices = pass * gridDim.x * gridDim.y;
+            tokens                 = min(tokens - static_cast<int>(first), TB);
+            res_in += first * K;
+            block += first * (entry == static_cast<int>(Qwen4HcEntry::Widen) ? K : hidden);
+            inj_in += first * S;
+            if (res_out != nullptr) { res_out += first * K; }
+            part += slices * rows * TB;
+            ss_part += slices * TB;
+            tickets += pass * kMaxRowGroups;
+            lo += first * L;
+            inject += first * S;
+            rstd += first * S;
+        }
+    }
 };
 
-// Sums N values (a power of two <= 32) over the warp, one result a lane: lane l returns the warp
-// sum of v[l & (N - 1)] (recursive halving: N - 1 shuffles, then log2(32 / N) for the rest).
+// Sums N values (a power of two <= 32) over the warp: lane l returns the sum of v[l >> kOwner<N>]
+// (recursive halving: N - 1 shuffles, then log2(32 / N) for the rest). The lanes are added in one
+// order whatever N, the warp's halves first, so a column's sum does not follow the call's width.
+template <int N>
+constexpr int kOwner = N == 1    ? 5
+                       : N == 2  ? 4
+                       : N == 4  ? 3
+                       : N == 8  ? 2
+                       : N == 16 ? 1
+                                 : 0;
+
 template <int N>
 __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
 #pragma unroll
-    for (int c = N; c > 1; c >>= 1) {
-        const int o      = c >> 1;
+    for (int c = N, o = 16; c > 1; c >>= 1, o >>= 1) {
         const bool upper = (lane & o) != 0;
 #pragma unroll
         for (int i = 0; i < c / 2; ++i) {
@@ -253,8 +282,14 @@ __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
         }
     }
 #pragma unroll
-    for (int o = N; o < 32; o <<= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
+    for (int o = 16 / N; o > 0; o >>= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
     return v[0];
+}
+
+// Whether the lane is the one that stores its reduce_scatter<N> value.
+template <int N>
+__device__ __forceinline__ bool stores(int lane) {
+    return (lane & ((1 << kOwner<N>)-1)) == 0;
 }
 
 // The entry update of the two consecutive values k, k + 1 (k even, one stream) of every column
@@ -299,6 +334,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
     const int k_base = split * kDownSlice;
     const int row0   = rg * kDownRows;
     const int K      = S * p.hidden;
+    p.take_pass<TB>(kDownRows);
 
     // The weight loads first: they depend on nothing the previous kernel writes.
     Raw<F> raw[kDownSteps];
@@ -346,7 +382,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
     }
     {
         const float v = reduce_scatter<TB>(ss, lane);
-        if (lane < TB) { warp_ss[warp][lane] = v; }
+        if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
     if (tid < TB) {
@@ -379,7 +415,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
             acc[t]          = fmaf(v[7], a1.w, d);
         }
         const float sum = reduce_scatter<TB>(acc, lane);
-        if (lane < TB) { red[rr][half][lane] = sum; }
+        if (stores<TB>(lane)) { red[rr][half][lane >> kOwner<TB>] = sum; }
     }
     __syncthreads();
     for (int idx = tid; idx < kDownRows * TB; idx += kThreads) {
@@ -432,10 +468,23 @@ struct UpParams {
     const float* res   = nullptr;
     const float* gamma = nullptr;
     __nv_bfloat16* out = nullptr;
+
+    template <int TB>
+    __device__ __forceinline__ void take_pass() { // DownParams::take_pass
+        if constexpr (TB == kQwen4HcFusedMaxTokens) {
+            const long long first = static_cast<long long>(blockIdx.z) * TB;
+            tokens                = min(tokens - static_cast<int>(first), TB);
+            lo += first * L;
+            rstd += first * S;
+            res += first * S * hidden;
+            out += first * hidden;
+        }
+    }
 };
 
-// A warp a channel c: value j = s * TB + t of the warp is gate row s * H + c at column t. With
-// N = 4 TB values, a lane ends up owning value (lane & 31) + 32 h for h < N / 32 (or lane & (N-1)).
+// A warp a channel c: value j = s * TB + t of the warp is gate row s * H + c at column t. Of the
+// N = 4 TB values a lane ends up with (lane >> kOwner<NC>) + NC h, h < N / NC: the lanes' two upper
+// bits are the stream's, or with 16 columns the upper one and h.
 template <Fmt F, int TB>
 __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
     constexpr int N  = S * TB;
@@ -445,6 +494,7 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int c = blockIdx.x * kUpChannels + warp;
     const int K = S * p.hidden;
+    p.take_pass<TB>();
     Raw<F> raw[S];
 #pragma unroll
     for (int s = 0; s < S; ++s) { raw[s] = load_raw<F>(p.w, s * p.hidden + c, lane * 8); }
@@ -461,7 +511,7 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
     float xn[CH];
 #pragma unroll
     for (int h = 0; h < CH; ++h) {
-        const int j = (lane & (NC - 1)) + NC * h;
+        const int j = (lane >> kOwner<NC>)+NC * h;
         const int s = j / TB, t = min(j % TB, p.tokens - 1);
         const int k = s * p.hidden + c;
         xn[h] = __ldcg(p.res + static_cast<long long>(t) * K + k) * __ldcg(p.rstd + t * S + s) *
@@ -490,19 +540,21 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
             acc[s * TB + t] = fmaf(v[7], a1.w, d);
         }
     }
+    // The streams' sum in one order at any width: (0 + 1) + (2 + 3).
     float m = 0.0F;
 #pragma unroll
     for (int h = 0; h < CH; ++h) {
         float chunk[NC];
 #pragma unroll
         for (int i = 0; i < NC; ++i) { chunk[i] = acc[h * NC + i]; }
-        m += xn[h] * sigmoidf_(reduce_scatter<NC>(chunk, lane));
+        float pair = xn[h] * sigmoidf_(reduce_scatter<NC>(chunk, lane));
+        pair += __shfl_xor_sync(0xffffffffU, pair, CH == 1 ? 8 : 16);
+        m = h == 0 ? pair : m + pair;
     }
-    // The stream sum: the lanes of one column differ in the value's stream bits.
-#pragma unroll
-    for (int o = TB; o < NC; o <<= 1) { m += __shfl_xor_sync(0xffffffffU, m, o); }
-    if (lane < TB && lane < p.tokens) {
-        p.out[static_cast<long long>(lane) * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
+    if constexpr (CH == 1) { m += __shfl_xor_sync(0xffffffffU, m, 16); }
+    const int t = lane >> kOwner<NC>;
+    if (stores<NC>(lane) && t < TB && t < p.tokens) {
+        p.out[static_cast<long long>(t) * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
     }
 }
 
@@ -773,6 +825,7 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
     const int k_base = split * kMSlice;
     const int row0   = rg * kMRows;
     const int K      = S * p.hidden;
+    p.take_pass<TB>(kMRows);
     const int mt = warp & 1, kq = warp >> 1;
     const int ra = min(row0 + mt * 16 + g, p.n - 1), rb = min(row0 + mt * 16 + g + 8, p.n - 1);
 
@@ -841,7 +894,7 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
     }
     {
         const float v = reduce_scatter<TB>(ss, lane);
-        if (lane < TB) { warp_ss[warp][lane] = v; }
+        if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
     if (tid < NB) {
@@ -976,6 +1029,7 @@ __global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_
     const int c  = blockIdx.x * kUpMChans + warp * 4 + (g & 3);
     const int sa = g >> 2, sb = sa + 2;
     const int ra = sa * p.hidden + c, rb = sb * p.hidden + c;
+    p.take_pass<TB>();
     const MHead<F> ha = load_mhead<F>(p.w, ra, 0);
     const MHead<F> hb = load_mhead<F>(p.w, rb, 0);
     MChunk<F> ca[kUpChunks], cb[kUpChunks];
@@ -1464,15 +1518,20 @@ struct DecodeSizes {
     std::size_t part, ss, lo, rstd, tickets;
 };
 
+int fused_passes(int tokens) {
+    return (tokens + kQwen4HcFusedMaxTokens - 1) / kQwen4HcFusedMaxTokens;
+}
+
 DecodeSizes decode_sizes(int hidden, int n, int tokens) {
-    const int tb = token_bucket(tokens), splits = S * hidden / kDownSlice;
+    const int splits     = S * hidden / kDownSlice;
+    const std::size_t tb = static_cast<std::size_t>(token_bucket(tokens)) * fused_passes(tokens);
     // the partials of either geometry: 20-row groups (FMA form) or 32-row groups (MMA form)
     const int rows =
         std::max((n + kDownRows - 1) / kDownRows * kDownRows, (n + kMRows - 1) / kMRows * kMRows);
     return {round256(sizeof(float) * rows * splits * tb),
             round256(sizeof(float) * ((n + kDownRows - 1) / kDownRows) * splits * tb),
             round256(sizeof(float) * L * tokens), round256(sizeof(float) * S * tokens),
-            round256(sizeof(int) * kMaxRowGroups)};
+            round256(sizeof(int) * kMaxRowGroups * fused_passes(tokens))};
 }
 
 struct PrefillSizes {
@@ -1555,10 +1614,9 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     need(hidden > 0 && hidden % kDownSlice == 0 && max_tokens > 0, "qwen4_hc_mix_workspace_bytes",
          "H must be a positive multiple of 512 and max_tokens positive");
     const int n = down.n;
-    // Every decode carve grows with T, so the widest fused call bounds them.
-    const DecodeSizes d =
-        decode_sizes(hidden, n, std::min<int>(max_tokens, kQwen4HcFusedMaxTokens));
-    std::size_t bytes = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
+    // Every decode carve grows with T, so the widest call bounds them.
+    const DecodeSizes d = decode_sizes(hidden, n, max_tokens);
+    std::size_t bytes   = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
     {
         // the unfused form at any width (detail::qwen4_hc_form decides it per width)
         const PrefillSizes p  = prefill_sizes(hidden, n, up.k, max_tokens);
@@ -1588,8 +1646,6 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     const auto* gamma  = static_cast<const float*>(weights.gamma.data);
     auto scope         = workspace.scope();
 
-    need(form == Qwen4HcForm::Unfused || tokens <= kQwen4HcFusedMaxTokens, "qwen4_hc_mix",
-         "the fused form takes at most 16 columns");
     need(form == Qwen4HcForm::Unfused || qwen4_hc_fusable(weights), "qwen4_hc_mix",
          "the fused form takes rank 256 with the inject rows merged into down");
     if (form == Qwen4HcForm::Fused) {
@@ -1597,6 +1653,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         const int tb        = token_bucket(tokens);
         const int rgs       = (weights.down.n + kDownRows - 1) / kDownRows;
         const int splits    = K / kDownSlice;
+        const int passes    = fused_passes(tokens);
         DownParams d;
         d.w       = weight_ref(weights.down, fd);
         d.n       = weights.down.n;
@@ -1614,7 +1671,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         d.lo      = static_cast<float*>(workspace.alloc_bytes(z.lo).data);
         d.rstd    = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
         d.inject  = inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr;
-        if (int* page = workspace.ticket_page(); page != nullptr) {
+        if (int* page = workspace.ticket_page(); page != nullptr && passes == 1) {
             d.tickets = page + arena_tickets::kQwen4Hc;
         } else {
             d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
@@ -1627,9 +1684,11 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
             const bool cl =
                 device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
             if (!cl) { fn = down_mma_for<false>(fd, tb); }
-            launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
+            launch_decode(fn, dim3(mrgs, splits, passes), dim3(kThreads), cl ? kMCluster : 0,
+                          stream, d);
         } else {
-            launch_decode(down_kernel_for(fd, tb), dim3(rgs, splits), dim3(kThreads), 0, stream, d);
+            launch_decode(down_kernel_for(fd, tb), dim3(rgs, splits, passes), dim3(kThreads), 0,
+                          stream, d);
         }
         UpParams u;
         u.w      = weight_ref(weights.up, fu);
@@ -1641,11 +1700,11 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
         if (mma) {
-            launch_decode(up_mma_for(fu, tb), dim3(hidden / kUpMChans), dim3(kUpThreads), 0, stream,
-                          u);
+            launch_decode(up_mma_for(fu, tb), dim3(hidden / kUpMChans, 1, passes), dim3(kUpThreads),
+                          0, stream, u);
         } else {
-            launch_decode(up_kernel_for(fu, tb), dim3(hidden / kUpChannels), dim3(kThreads), 0,
-                          stream, u);
+            launch_decode(up_kernel_for(fu, tb), dim3(hidden / kUpChannels, 1, passes),
+                          dim3(kThreads), 0, stream, u);
         }
         return;
     }
@@ -1710,7 +1769,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // The forms round differently (the unfused one passes BF16 between its steps), so the invariant
 // profile runs the one that takes every width: a token's bytes then follow no other token's call.
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
-    if (invariant_routes_active()) { return Qwen4HcForm::Unfused; }
+    if (invariant_routes_active()) { return Qwen4HcForm::Fused; }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
     const DeviceClass& dc   = device_class();
     int fused_max           = kQwen4HcFusedMaxTokens;
