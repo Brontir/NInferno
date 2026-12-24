@@ -61,7 +61,8 @@ iq3s p1 swiglu 128x2048 invariant T=1..2048 ring.exact ws=0
 iq3s p0 store 1024x4096 speed T=1..4 rmma.m1.n1.w1x16 ws=0
 iq3s p0 store 1024x4096 speed T=5..8 ring.exact ws=0
 iq3s p0 store 1024x4096 speed T=9..16 rmma.m1.n1.w1x16 ws=0
-iq3s p0 store 1024x4096 speed T=17..32 rmma.m1.n1.w1x8 ws=0
+iq3s p0 store 1024x4096 speed T=17..24 rmma.m1.n1.w1x8 ws=0
+iq3s p0 store 1024x4096 speed T=32 ring.exact ws=0
 iq3s p0 store 1024x4096 speed T=48..128 rmma.m1.n4.w1x8 ws=0
 iq3s p0 store 1024x4096 speed T=192..512 rmma.m1.n4.w1x4 ws=0
 iq3s p0 store 1024x4096 speed T=1024..2048 rmma.m1.n8.w4x1 ws=0
@@ -71,7 +72,8 @@ iq3s p0 store 1024x4096 invariant T=1..2048 ring.exact ws=0
 iq3s p0 add 1024x4096 speed T=1..4 rmma.m1.n1.w1x16 ws=0
 iq3s p0 add 1024x4096 speed T=5..8 ring.exact ws=0
 iq3s p0 add 1024x4096 speed T=9..16 rmma.m1.n1.w1x16 ws=0
-iq3s p0 add 1024x4096 speed T=17..32 rmma.m1.n1.w1x8 ws=0
+iq3s p0 add 1024x4096 speed T=17..24 rmma.m1.n1.w1x8 ws=0
+iq3s p0 add 1024x4096 speed T=32 ring.exact ws=0
 iq3s p0 add 1024x4096 speed T=48..128 rmma.m1.n4.w1x8 ws=0
 iq3s p0 add 1024x4096 speed T=192..512 rmma.m1.n4.w1x4 ws=0
 iq3s p0 add 1024x4096 speed T=1024..2048 rmma.m1.n8.w4x1 ws=0
@@ -81,7 +83,9 @@ iq3s p0 add 1024x4096 invariant T=1..2048 ring.exact ws=0
 iq3s p0 swiglu 512x4096 speed T=1..4 rmma.m1.n1.w1x16 ws=0
 iq3s p0 swiglu 512x4096 speed T=5..8 ring.exact ws=0
 iq3s p0 swiglu 512x4096 speed T=9..16 rmma.m1.n1.w1x16 ws=0
-iq3s p0 swiglu 512x4096 speed T=17..64 rmma.m1.n1.w1x8 ws=0
+iq3s p0 swiglu 512x4096 speed T=17..24 rmma.m1.n1.w1x8 ws=0
+iq3s p0 swiglu 512x4096 speed T=32 ring.exact ws=0
+iq3s p0 swiglu 512x4096 speed T=48..64 rmma.m1.n1.w1x8 ws=0
 iq3s p0 swiglu 512x4096 speed T=96..256 rmma.m1.n4.w1x8 ws=0
 iq3s p0 swiglu 512x4096 speed T=512..1024 rmma.m1.n4.w1x4 ws=0
 iq3s p0 swiglu 512x4096 speed T=2048 rmma.m1.n8.w4x1 ws=0

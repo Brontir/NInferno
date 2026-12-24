@@ -300,7 +300,7 @@ q5k p0 store 4096x4096 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q5k p0 store 4096x4096 speed T=5..8 ring.exact ws=0
 q5k p0 store 4096x4096 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q5k p0 store 4096x4096 speed T=17..24 rmma.m1.n1.w1x8 ws=0
-q5k p0 store 4096x4096 speed T=32 rmma.m1.n4.w1x8 ws=0
+q5k p0 store 4096x4096 speed T=32 ring.exact ws=0
 q5k p0 store 4096x4096 speed T=48 rmma.m1.n2.w1x4 ws=0
 q5k p0 store 4096x4096 speed T=64..256 rmma.m1.n4.w1x4 ws=0
 q5k p0 store 4096x4096 speed T=512..1024 tiled.128x128 ws=0
@@ -311,7 +311,7 @@ q5k p0 add 4096x4096 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q5k p0 add 4096x4096 speed T=5..8 ring.exact ws=0
 q5k p0 add 4096x4096 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q5k p0 add 4096x4096 speed T=17..24 rmma.m1.n1.w1x8 ws=0
-q5k p0 add 4096x4096 speed T=32 rmma.m1.n4.w1x8 ws=0
+q5k p0 add 4096x4096 speed T=32 ring.exact ws=0
 q5k p0 add 4096x4096 speed T=48 rmma.m1.n2.w1x4 ws=0
 q5k p0 add 4096x4096 speed T=64..256 rmma.m1.n4.w1x4 ws=0
 q5k p0 add 4096x4096 speed T=512..1024 tiled.128x128 ws=0
@@ -321,7 +321,8 @@ q5k p0 add 4096x4096 invariant T=1..2048 ring.exact ws=0
 q5k p0 swiglu 2048x4096 speed T=1..4 rmma.m1.n1.w1x16 ws=0
 q5k p0 swiglu 2048x4096 speed T=5..8 ring.exact ws=0
 q5k p0 swiglu 2048x4096 speed T=9..16 rmma.m1.n1.w1x16 ws=0
-q5k p0 swiglu 2048x4096 speed T=17..32 rmma.m1.n1.w1x8 ws=0
+q5k p0 swiglu 2048x4096 speed T=17..24 rmma.m1.n1.w1x8 ws=0
+q5k p0 swiglu 2048x4096 speed T=32 ring.exact ws=0
 q5k p0 swiglu 2048x4096 speed T=48..64 rmma.m1.n2.w1x4 ws=0
 q5k p0 swiglu 2048x4096 speed T=96..256 rmma.m1.n4.w1x4 ws=0
 q5k p0 swiglu 2048x4096 speed T=512..1024 tiled.128x128 ws=0

@@ -140,9 +140,14 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
 
 bool ring_verify_takes(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                        Epilogue epilogue, std::int32_t tokens) {
+    // The board's own tile, whatever build asks, as heuristic_ring does: a rule's answer for a
+    // board is one in every build (a golden set serves several).
+    const DeviceClass& device = device_class();
+    RingBoard board           = ring_board(device);
+    board.arch                = device.compute_capability();
     return ring_verify_pays(ring_codec(codec), ring_work(codec), schedule,
                             epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, tokens,
-                            ring_board(device_class()));
+                            board);
 }
 
 RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {

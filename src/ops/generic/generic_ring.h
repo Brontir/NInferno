@@ -65,7 +65,7 @@ struct RingLaunch {
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
 
 // Whether the schedule's tile takes a verify of the width whole on the current device
-// (ring_verify_pays): enough work for its CTAs.
+// (ring_verify_pays): enough work for its CTAs, those of the tile its architecture compiles.
 [[nodiscard]] bool ring_verify_takes(int schedule, WeightCodec codec, std::int32_t k,
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
 
