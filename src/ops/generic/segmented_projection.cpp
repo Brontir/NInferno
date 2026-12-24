@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -383,16 +384,17 @@ std::size_t segmented_gdn_norm_gating_workspace_capacity_bytes(
             "segmented GDN control workspace: invalid token interval");
     WorkspaceLayoutBuilder layout;
     (void)layout.alloc(DType::BF16, {weights.rows(), max_tokens});
-    const std::size_t projection = projection_capacity(weights, min_tokens, max_tokens);
-    if (projection != 0) (void)layout.alloc_bytes(projection);
-    // The fused kernel split in K, at the widest call that may take it.
-    const std::int32_t heads = weights.rows() / 2, d = weights.columns(),
-                       widest = std::min(max_tokens, kSegmentedFusedControlMaxTokens);
-    if (widest >= min_tokens && detail::gdn_split::takes(d, heads, widest)) {
-        return std::max(layout.peak_bytes(1),
-                        generic::gdn_norm_gating_split_k_workspace_bytes(d, heads, widest));
+    std::size_t projection = projection_capacity(weights, min_tokens, max_tokens);
+    {
+        const ScopedInvariantRoutes prompt; // a prefill's
+        projection = std::max(projection, projection_capacity(weights, min_tokens, max_tokens));
     }
-    return layout.peak_bytes(1);
+    if (projection != 0) (void)layout.alloc_bytes(projection);
+    // The fused kernel split in K: a prefill's calls of any width.
+    const std::int32_t heads = weights.rows() / 2, d = weights.columns();
+    if (!detail::gdn_split::reads(d, heads)) return layout.peak_bytes(1);
+    return std::max(layout.peak_bytes(1),
+                    generic::gdn_norm_gating_split_k_workspace_bytes(d, heads, max_tokens));
 }
 
 namespace {
@@ -438,7 +440,7 @@ generic::GdnControlRows control_bank_rows(const SegmentedProjectionWeights& w, s
 
 std::int32_t segmented_fused_control_max_tokens() noexcept {
     if (invariant_routes_active()) return 0;
-    return prefill_routes_active() ? kSegmentedFusedControlPrefillMaxTokens
+    return prefill_routes_active() ? std::numeric_limits<std::int32_t>::max()
                                    : kSegmentedFusedControlMaxTokens;
 }
 
@@ -453,14 +455,15 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
     require(g.ne[0] == heads && beta.ne[0] == heads && A_log.ne[0] == heads &&
                 dt_bias.ne[0] == heads,
             "segmented GDN control: head count differs");
-    // Decode and verify widths with BF16 or Q8 a/b (a GGUF model's Q8_0 control): the norm, both
-    // projections and the gates in one kernel, in the form that suits the call and the board
-    // (gdn_control_splits). The composed form below costs four dependent launches and runs each
-    // projection on heads / 16 CTAs. Q8 rows are read at 16-bit activations (the composed form's
-    // routes may quantize h to int8). The fused forms sum K in orders of their own, so they stay
-    // out of the invariant route profile, and out of the chunks past 16 tokens under the prefill
-    // one.
+    // BF16 or Q8 a/b (a GGUF model's Q8_0 control): the norm, both projections and the gates in one
+    // kernel. A decode or verify call takes the form that suits it and the board
+    // (gdn_control_splits), a prefill's the one split in K whatever its width, for a token's bytes
+    // there are the same in a call of any. The composed form below costs four dependent launches.
+    // Q8 rows are read at 16-bit activations (the composed form's routes may quantize h to int8).
+    // The fused forms sum K in orders of their own, so they stay out of the invariant route
+    // profile.
     const std::int32_t d = x.ne[0];
+    const bool prompt    = prefill_routes_active();
     if (tokens <= segmented_fused_control_max_tokens() && d % 8 == 0 && weights.columns() == d &&
         aligned16(x.data) && aligned16(norm_weight.data) && aligned16(h.data)) {
         const generic::GdnControlRows a = control_bank_rows(weights, 0, heads);
@@ -471,23 +474,32 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
             Tensor h_matrix    = as_matrix(h);
             Tensor g_matrix    = as_matrix(g);
             Tensor beta_matrix = as_matrix(beta);
-            if (generic::gdn_norm_gating_splits(d, heads, tokens)) {
+            if (prompt ? detail::gdn_split::reads(d, heads)
+                       : generic::gdn_norm_gating_splits(d, heads, tokens)) {
                 generic::launch_gdn_norm_gating_split_k(x_matrix, norm_weight, eps, a, b, A_log,
                                                         dt_bias, workspace, h_matrix, g_matrix,
                                                         beta_matrix, stream);
-            } else {
+                return;
+            }
+            if (!prompt) {
                 generic::launch_gdn_norm_gating_simt(x_matrix, norm_weight, eps, a, b, A_log,
                                                      dt_bias, h_matrix, g_matrix, beta_matrix,
                                                      stream);
+                return;
             }
-            return;
         }
     }
     rmsnorm(x, norm_weight, eps, true, h, stream);
     auto scope = workspace.scope();
     Tensor ab  = workspace.alloc(DType::BF16, {2 * heads, tokens});
     const ProjectionOutput outputs[] = {{&ab, 0, 2 * heads}};
-    project(as_matrix(h), weights, outputs, workspace, stream);
+    {
+        // A prefill's calls take the exact profile's routes: K split among a CTA's warps, the same
+        // sums at every width. The prefill profile's own tiles hold 128 rows and more and go
+        // through K in one chain, which these few rows wait for in a call of any width.
+        const ScopedInvariantRoutes prompt(invariant_routes_active() || prefill_routes_active());
+        project(as_matrix(h), weights, outputs, workspace, stream);
+    }
     Tensor g_matrix    = as_matrix(g);
     Tensor beta_matrix = as_matrix(beta);
     generic::launch_gdn_gating_runtime(ab, A_log, dt_bias, g_matrix, beta_matrix, stream);
