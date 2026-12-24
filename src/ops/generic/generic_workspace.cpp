@@ -258,7 +258,9 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
         mmq = std::max(mmq, ring + kGgmlArenaSlack);
     }
     // The wide tile of the prefill profile; a route probe answers before it.
-    if (forced < 0) mmq = std::max(mmq, wide_capacity_bytes(problem, weight, max_tokens));
+    if (forced < 0) {
+        mmq = std::max(mmq, wide_capacity_bytes(problem, weight, min_tokens, max_tokens));
+    }
     // Volta's tiled route decodes into FP16 rows for CUTLASS (volta_cutlass_runs).
     const bool only = weight != nullptr ? volta_cutlass_only(codec_of(*weight))
                                         : volta_cutlass_only_qtype(problem.qtype);

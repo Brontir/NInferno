@@ -42,10 +42,10 @@ namespace ninferno::ops::detail::generic {
 // What a call of `tokens` tokens takes of the workspace, in bytes: its widest pass.
 [[nodiscard]] std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                                                std::int32_t tokens);
-// The most a call of up to `max_tokens` takes where the prefill profile gives it the tile
+// The most a call of `min_tokens` to `max_tokens` takes where the prefill profile gives it the tile
 // (wide_prefill_route); 0 where it gives none (`weight` null: the format and K decide).
 [[nodiscard]] std::size_t wide_capacity_bytes(const Problem& problem, const Weight* weight,
-                                              std::int32_t max_tokens);
+                                              std::int32_t min_tokens, std::int32_t max_tokens);
 
 // The tile for a call of the prefill profile, where it takes the weight. The ring tile's rule comes
 // first (ring_prefill_route) and takes the calls one pass of it holds; `tokens` is what the profile

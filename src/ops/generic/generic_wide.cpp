@@ -92,17 +92,24 @@ std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epi
     return rest > 0 ? std::max(most, pass_bytes(k, rows, epilogue, rest)) : most;
 }
 
-std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t max_tokens) {
+std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
+                                std::int32_t max_tokens) {
     if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
     const bool takes = weight != nullptr
                            ? wide_refusal(0, *weight) == ScheduleRefusal::None
                            : wide_supports(p.qtype) && wide_extent(p.n, p.k) && wide_on_device();
     if (!takes) return 0;
+    if (min_tokens == max_tokens) {
+        return wide_workspace_bytes(p.k, p.n, p.epilogue, max_tokens);
+    }
     // By steps of the units' columns: what the CTAs leave one another need not grow with the call.
+    // What a call of more than a pass leaves for its last one can be of any width.
+    std::int32_t t   = max_tokens > kWidePassTokens ? 1 : min_tokens;
     std::size_t most = 0;
-    for (std::int32_t t = kWideColumnStep;; t += kWideColumnStep) {
-        most = std::max(most, pass_bytes(p.k, p.n, p.epilogue, t));
-        if (t >= std::min(max_tokens, kWidePassTokens)) return most;
+    for (;; t += kWideColumnStep) {
+        const std::int32_t step = (t + kWideColumnStep - 1) / kWideColumnStep * kWideColumnStep;
+        most                    = std::max(most, pass_bytes(p.k, p.n, p.epilogue, step));
+        if (step >= std::min(max_tokens, kWidePassTokens)) return most;
     }
 }
 
