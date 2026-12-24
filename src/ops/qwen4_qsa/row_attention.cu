@@ -2,7 +2,6 @@
 #include "ops/qwen4_qsa/row_attention.h"
 
 #include "core/device.h"
-#include "core/per_device.h"
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
 #    include "ops/qwen4_qsa/row_attention.cuh"
