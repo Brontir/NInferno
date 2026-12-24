@@ -858,6 +858,7 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
         state, call, split_frontier, last, traits_.public_tokens,
         [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
     if (is_last && state.mtp_proposal_extent != 0) {
+        const ops::ScopedPrefillRoutes speed_routes(false); // a drafter's step, as in a round
         propose_one(core, layers, core.io.token, last, static_cast<std::int32_t>(base + len),
                     state.mtp_proposal_extent);
     }

@@ -1318,11 +1318,14 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
                               ? state_.recurrent_slot(layer, linear_state_destination_slot_)
                               : passed_states_->recurrent_slot(layer, piece.state);
             Tensor out  = part(o, 2);
+            // The launch before a later part's wrote the state it reads.
+            DeviceExecutionView execution = ctx_.execution_view();
+            execution.state_loads_early   = begin == 0;
             ops::gated_delta_net(
                 part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2), part(g, 1), part(beta, 1),
                 static_cast<float>(
                     1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                /*normalize_qk=*/true, work_, state, next, out, ctx_.execution_view());
+                /*normalize_qk=*/true, work_, state, next, out, execution);
             state = next;
             begin = piece.end;
         }
@@ -2369,6 +2372,8 @@ PrefillChunkResult TextContext::prefill_chunk(const qwen3_5::PreparedPromptData&
     return prefill_impl(tokens.subspan(begin, nominal_length), nullptr, &multimodal, sink,
                         finalize_at_end);
 }
+
+bool debug_prefill_cuts_set() { return !prefill_cuts()->empty(); }
 
 void set_debug_prefill_cuts(const std::vector<std::uint64_t>& cuts) {
     std::vector<long long> sorted;

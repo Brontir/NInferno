@@ -297,9 +297,9 @@ bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int*
  * values as the generic path's R8 does: the oracle takes that quantization, and the criterion is
  * the A16 one.
  *
- * Token invariance: under the prefill route profile (ops::ScopedPrefillRoutes) every call of 17
- * tokens or more sums every dot product in one fixed order and the experts in rank order, so a
- * column's bytes do not depend on T or on its position in the call.
+ * Token invariance: under the prefill route profile (ops::ScopedPrefillRoutes) every call sums
+ * every dot product in one fixed order and the experts in rank order, so a column's bytes do not
+ * depend on T or on its position in the call.
  *
  * Effects: out is the only observable mutation. x, out, every weight plane and live workspace are
  * pairwise non-overlapping. Stream-ordered, no host synchronisation, CUDA-graph capturable; the

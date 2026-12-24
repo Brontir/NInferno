@@ -10,8 +10,8 @@ namespace ninferno::ops {
  * A prefill chunk's size is decided by where a request was cut (the chunk size, a cache frontier,
  * a restore base), not by the model, so a token's prefill result must not depend on the size of
  * the call that carries it. Inside a ScopedPrefillRoutes the ops whose route tables change with T
- * take only routes that give a column the same bytes in every call (one of fewer than 17 tokens
- * asks for its routes as one of 17: prefill_route_tokens). One exception
+ * take only routes that give a column the same bytes in every call, and one of fewer than 17 tokens
+ * asks for its routes as one of 17 (prefill_route_tokens). One exception
  * (route_is_token_invariant): ggml's int8 matrix kernel (Family::GgmlMmq, the GGUF block formats
  * under int8 activations) runs a call in kMmqPrefillSlice-token slices and, when a slice's tiles
  * leave the last wave under 90 % full, splits K across SMs by the slice's tile count (stream-k). A
@@ -19,8 +19,13 @@ namespace ninferno::ops {
  * another point of a prompt can differ in the last bits (#492). Stream-k stays: it is the kernel's
  * speed choice, and byte invariance at any cut is what BF16 (exact) activations give.
  * The other int8 routes (W4A8, I8, R8, the vector kernel) are token-invariant.
+ * What quantizes no activation keeps the kernels of the call's own width, the faster ones, and
+ * there a token's last bits follow the width: up to 16 tokens Qwen's attention, the Gated
+ * DeltaNet's control (segmented_projection.h) and the router of the fused NVFP4 MoE, and at any
+ * width the registered BF16 shapes and the row-scaled FP8 ones without FP8 tensor cores.
  * Outside it (decode, speculative verify, drafters, other models) they keep their speed-tuned
- * tables: a verify pass is compared against its own draft and needs no invariance.
+ * tables: a verify pass is compared against its own draft and needs no invariance. So do the one
+ * column of a prompt's head and the drafts it starts.
  *
  * The profile is a host-side, per-thread choice read when an op resolves its route, so it applies
  * to eager launches and to captures alike. Workspace capacity queries cover both profiles.
@@ -31,7 +36,8 @@ namespace ninferno::ops {
  * The width a call of `tokens` tokens takes its routes at: its own, but inside the prefill profile
  * (and outside the invariant one, which has one way for every width) at least 17. What is left of a
  * prompt for a last call can be of any width, and a narrow one computes its tokens as the wide one
- * would have that held them too. The kernels run at the call's own width.
+ * would have that held them too. The kernels run at the call's own width, and so do the queries of
+ * their workspace: the route by this width, the planes by the call's.
  */
 [[nodiscard]] std::int32_t prefill_route_tokens(std::int32_t tokens) noexcept;
 

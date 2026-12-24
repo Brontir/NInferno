@@ -2003,10 +2003,9 @@ not take at startup.
   can split each sum across SMs by how many tokens that piece has (stream-k), so a token in a piece
   of another size or start can get other last bits. Two cold prefills of the same prompt with the
   same `--prefill-chunk` cut it alike; a prefill resumed from the cache at another point (a turn
-  boundary, a long anchor, the end of an earlier answer) does not, and a resumed piece under 17
-  tokens takes the decode kernels for every format. In our checks the chosen tokens stayed the
-  same and the logprobs moved by up to 0.13 (#492). `--activations exact` gives the same bytes at
-  any cut.
+  boundary, a long anchor, the end of an earlier answer) does not. In our checks the chosen tokens
+  stayed the same and the logprobs moved by up to 0.13 (#492). `--activations exact` gives the same
+  bytes at any cut.
 - `int8` (Qwen; other families refuse it at startup): eight bits. Every quantized linear may take
   int8 activations where its route has them and none takes four, whatever the artifact recorded:
   the sites it kept BF16 (heads and embeddings recorded BF16 excepted) and the NVFP4 weights

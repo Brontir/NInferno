@@ -1432,7 +1432,14 @@ ProgramImpl::prefill_boundaries(const PreparedPromptData& prompt, std::uint32_t 
                                 std::span<const CaptureGroup> captures) const {
     std::vector<std::uint32_t> out;
     for (const CaptureGroup& capture : captures) { out.push_back(capture.frontier); }
-    const bool joins = model.traits().joined_prefill && prompt.vision_items.empty();
+    // An image still to be read keeps a call to each boundary (ProgramImpl's prefill step).
+    const auto unread = [&](const VisionItem& item) {
+        return std::any_of(item.token_spans.begin(), item.token_spans.end(),
+                           [&](const TokenSpan& span) { return span.begin + span.count > begin; });
+    };
+    const bool joins =
+        model.traits().joined_prefill &&
+        std::none_of(prompt.vision_items.begin(), prompt.vision_items.end(), unread);
     if (!joins) {
         const auto& frontiers = prompt.identity.rewrite_execution_frontiers;
         out.insert(out.end(), frontiers.begin(), frontiers.end());
