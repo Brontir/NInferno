@@ -139,9 +139,14 @@ std::size_t gemma4_prompt_scratch(std::int32_t head_dim, std::int32_t q_heads,
            kScratchSlack;
 }
 
-void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch, std::int32_t keys,
-                          WorkspaceArena& workspace, cudaStream_t stream) {
-    if constexpr (built(kGemma4BuildArch)) {
+namespace {
+
+// The launches are templates of the build's architecture: an untaken `if constexpr` of a plain
+// function still compiles its kernels.
+template <int Arch>
+void prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch, std::int32_t keys,
+                   WorkspaceArena& workspace, cudaStream_t stream) {
+    if constexpr (built(Arch)) {
         const Gemma4AttentionArgs args = gemma4_attention_args(call);
         const auto launch_in           = [&]<int D>() {
             const auto schedule =
@@ -159,6 +164,13 @@ void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch,
             launch_in.template operator()<256>();
         }
     }
+}
+
+} // namespace
+
+void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch, std::int32_t keys,
+                          WorkspaceArena& workspace, cudaStream_t stream) {
+    prompt_launch<kGemma4BuildArch>(call, batch, keys, workspace, stream);
 }
 
 bool gemma4_step_takes(int arch, std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
@@ -182,9 +194,12 @@ Gemma4DecodePlan gemma4_step_plan(std::int32_t q_heads, std::int32_t kv_heads, s
     return plan;
 }
 
-void gemma4_step_launch(const Gemma4AttentionArgs& args, std::int32_t head_dim, dim3 grid,
-                        cudaStream_t stream) {
-    if constexpr (kGemma4RowsTurned) {
+namespace {
+
+template <int Arch>
+void step_launch(const Gemma4AttentionArgs& args, std::int32_t head_dim, dim3 grid,
+                 cudaStream_t stream) {
+    if constexpr (gemma4_rows_turned_on(Arch)) {
         const auto launch_in = [&]<int D>() {
             using Tile        = Gemma4Int8PromptTile<D, kGemma4PromptNarrowRows>;
             const auto kernel = gemma4_int8_prompt_line_kernel<D, true>;
@@ -199,6 +214,13 @@ void gemma4_step_launch(const Gemma4AttentionArgs& args, std::int32_t head_dim, 
             launch_in.template operator()<256>();
         }
     }
+}
+
+} // namespace
+
+void gemma4_step_launch(const Gemma4AttentionArgs& args, std::int32_t head_dim, dim3 grid,
+                        cudaStream_t stream) {
+    step_launch<kGemma4BuildArch>(args, head_dim, grid, stream);
 }
 
 } // namespace ninferno::ops::detail

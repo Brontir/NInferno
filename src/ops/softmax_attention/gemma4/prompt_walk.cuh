@@ -300,7 +300,12 @@ struct Gemma4PromptWalk {
 
     // Whether every row of the warp sees all of a tile's keys.
     __device__ __forceinline__ bool clear(int tile) const {
-        const int key = key_of(tile);
+        int key = 0; // (as in find)
+        if constexpr (kGemma4RowInt8) {
+            key = key_of(tile);
+        } else {
+            key = tile * Shape::Keys;
+        }
         return key >= clear_lo && key + Shape::Keys - 1 <= clear_hi;
     }
 
@@ -337,7 +342,16 @@ struct Gemma4PromptWalk {
 
     // The row of the key of `tile` whose chunks the thread copies.
     __device__ __forceinline__ Gemma4PromptRow find(int tile) const {
-        const int key = key_of(tile) + my_key;
+        // nvcc 13.4 orders a kernel's instructions by how the key is written, here and in clear.
+        // Over E4M3 rows a sliding layer's call takes 3 to 7 % longer through key_of (RTX 4060 Ti
+        // and 4090), over int8 rows a full layer's takes 0.4 to 0.9 % longer without it (RTX 3060
+        // and 3090).
+        int key = 0;
+        if constexpr (kGemma4RowInt8) {
+            key = key_of(tile) + my_key;
+        } else {
+            key = tile * Shape::Keys + my_key;
+        }
         Gemma4PromptRow row;
         row.own  = !Shape::Cuts && key >= own_from;
         row.seen = key >= seen_lo && key <= seen_hi;
