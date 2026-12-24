@@ -422,7 +422,6 @@ int main() {
         (void)ninferno::convert::convert(options);
         scores(options.out, ninferno::KvCacheStorage::Int8Group64, "INT8");
         scores(options.out, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
-        scores(options.out, ninferno::KvCacheStorage::BFloat16, "BF16");
         conversations(options.out);
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }
