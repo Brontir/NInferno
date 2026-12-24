@@ -94,10 +94,14 @@ struct PlanArgs {
 // call's.
 inline constexpr int kRouterSimtWarps     = 4;
 inline constexpr int kRouterSimtMaxTokens = 8;
-// A routing router's last CTA selects for at most this many experts and top-k (its warps' fast
-// selection, moe_router_simt.cu); a wider layer selects in its own launch.
-inline constexpr int kRouterRouteExperts = 256;
-inline constexpr int kRouterRouteTopK    = 8;
+// The layers a short call routes by counting (moe_route_short.cuh): up to kRouterSimtWarps tokens
+// on the router's last CTA, up to kPlanWarps in a launch of their own.
+inline constexpr int kShortRouteExperts = 256;
+inline constexpr int kShortRouteTopK    = 8;
+
+[[nodiscard]] constexpr bool short_route(int experts, int top_k) {
+    return experts <= kShortRouteExperts && top_k <= kShortRouteTopK;
+}
 
 [[nodiscard]] constexpr std::size_t router_simt_smem_bytes(int tokens, int k) {
     return static_cast<std::size_t>(tokens) * static_cast<std::size_t>(k) * 2;
@@ -734,8 +738,10 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
 void launch_select(const SelectArgs& args, cudaStream_t stream);
 
 void launch_plan(const PlanArgs& args, cudaStream_t stream);
-// Both in one launch, for a call of at most kPlanWarps tokens (the same results).
-void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream);
+// Both in one launch, for a call of at most kPlanWarps tokens (the same results); pdl: a
+// programmatic dependent of the router, where short_route.
+void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
+                        bool pdl = false);
 
 void launch_combine(const CombineArgs& args, cudaStream_t stream);
 // The most run tickets of the fused combine (GemmArgs::combine_tickets) a down grid takes: one of
@@ -746,8 +752,9 @@ inline constexpr int kCombineTickets = 1024;
 static_assert(arena_tickets::kMoeCombine + kCombineTickets <= kArenaTicketInts,
               "the fused combine's tickets fit the arena's ticket page");
 // The BF16 router at 1..kRouterSimtMaxTokens tokens, one warp per expert (GemmArgs of the
-// register-MMA router: weights, x, bias, logits and xq). With select and plan (at most 32
-// assignments) its last CTA also selects and plans: launch_select_plan's results. The CTAs then
+// register-MMA router: weights, x, bias, logits and xq). With select and plan (at most
+// kRouterSimtWarps tokens of a short_route layer) its last CTA also selects and plans:
+// launch_select_plan's results. The CTAs then
 // count themselves in on route_ticket, one int of the arena's ticket page (#889) or of the call's
 // workspace, zero in stream order when the router starts (#882); the last CTA sets it back to
 // zero.
