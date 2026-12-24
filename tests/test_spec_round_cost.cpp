@@ -821,7 +821,12 @@ int main() {
             }
         }
         const sp::SpecConfig mtp5 = sp::SpecConfig::parse("mtp:5");
+        const auto sides_of       = [](const sp::Profile& profile, const sp::SpecConfig& config,
+                                 std::int32_t streams) {
+            return sp::priced_columns(profile, config, streams).sides;
+        };
         sp::Profile p;
+        p.chooses_columns = true;
         sp::Measurement m;
         m.config       = mtp5;
         m.family       = "math";
@@ -837,16 +842,16 @@ int main() {
                             {3, {1.2, 1.2, 1.4}}}},
                           {"mtp:3", {{1, {1.0, 1.0}}}},
                           {"mtp:4+head", {{1, {1.0}}}}};
-        expect(sp::priced_side_drafts(p, mtp5, 1) == 10, "columns that cost nothing are all taken");
-        expect(sp::priced_side_drafts(p, mtp5, 2) == 2,
+        expect(sides_of(p, mtp5, 1) == 10, "columns that cost nothing are all taken");
+        expect(sides_of(p, mtp5, 2) == 2,
                "the count stops where the next column costs more than it mends");
-        expect(sp::priced_side_drafts(p, mtp5, 3) == 0, "none where every count costs more");
-        expect(sp::priced_side_drafts(p, mtp5, 4) == 0, "none at a count of streams not priced");
-        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:3"), 1) == 2,
+        expect(sides_of(p, mtp5, 3) == 0, "none where every count costs more");
+        expect(sides_of(p, mtp5, 4) == 0, "none at a count of streams not priced");
+        expect(sides_of(p, sp::SpecConfig::parse("mtp:3"), 1) == 2,
                "a depth not measured reads the nearest one's acceptance");
-        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:4+head"), 1) == 0,
+        expect(sides_of(p, sp::SpecConfig::parse("mtp:4+head"), 1) == 0,
                "none where its drafter was not measured");
-        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
+        expect(sides_of(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
                "none where the depth is not priced");
         // Two sections of as many tokens: the hard one holds twice the time and most of the breaks,
         // so two side drafts save the mix 4.7 % of its rounds, and 3.7 % of the pooled round's.
@@ -861,8 +866,54 @@ int main() {
         hard.accepted        = 560;
         p.measurements       = {m, hard};
         p.side_price         = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
-        expect(sp::priced_side_drafts(p, mtp5, 1) == 2 && sp::priced_side_drafts(p, mtp5, 2) == 0,
+        expect(sides_of(p, mtp5, 1) == 2 && sides_of(p, mtp5, 2) == 0,
                "the breaks weigh by the time their section takes");
+        // A token's time: with the count that pays, else with none, whose columns bring a share of
+        // the breaks back all the same; the hard section alone gains more than the mix.
+        const auto over = [&](std::int32_t streams, std::optional<bool> thinking = std::nullopt) {
+            return sp::priced_columns(p, mtp5, streams, thinking).time;
+        };
+        const double none = over(2);
+        expect(none < 0.98 && none > 0.95 && over(1) < none && over(3) == none,
+               "the chosen columns shorten a token's time with side drafts and without");
+        expect(over(1, false) == over(1) && over(1, true) == 1.0,
+               "the sections asked for: these two are answers");
+        p.measurements = {hard};
+        expect(over(1) < none, "the hard section gains more than the mix");
+        p.chooses_columns = false;
+        expect(over(1) == 1.0 && sides_of(p, mtp5, 1) == 0,
+               "a family whose rounds verify whole chains");
+        // The depth at several streams, by the whole chain's price and with the chosen columns:
+        // three streams have room for ten drafts a row for next to nothing at depth 3 and none at
+        // depth 5, whose chain alone is worth 3 % more there.
+        p.measurements        = {m, hard};
+        sp::Measurement plain = m;
+        plain.config          = sp::SpecConfig{};
+        plain.rounds = plain.drafted = plain.accepted = 0;
+        plain.tokens                                  = 1000;
+        plain.seconds                                 = 30;
+        p.measurements.push_back(plain);
+        plain.family = "prose";
+        p.measurements.push_back(plain);
+        p.overall.config      = mtp5;
+        p.overall.tok_s       = 2.0;
+        p.overall.plain_tok_s = 1.0;
+        p.round_price_one     = {{"mtp:3", 0.9}, {"mtp:5", 1.0}};
+        const auto shallow    = sp::priced_gain(p, sp::SpecConfig::parse("mtp:3"), std::nullopt);
+        expect(shallow.has_value(), "a shallower depth's gain from the deeper one's");
+        p.joint_scale = {{"mtp:3", {{3, 0.8 * 2.0 / *shallow}}}, {"mtp:5", {{3, 0.8 * 1.03}}}};
+        p.side_price  = {{"mtp:3", {{3, std::vector<double>(10, 1.01)}}},
+                         {"mtp:5", {{3, std::vector<double>(10, 1.5)}}}};
+        for (const bool chooses : {false, true}) {
+            p.chooses_columns         = chooses;
+            p.joint_scale["mtp:3"][2] = p.joint_scale["mtp:3"][3];
+            p.joint_scale["mtp:5"][2] = p.joint_scale["mtp:5"][3];
+            p.side_price["mtp:3"][2]  = p.side_price["mtp:3"][3];
+            p.side_price["mtp:5"][2]  = p.side_price["mtp:5"][3];
+            const std::string load    = sp::load_label(sp::facts_load(p));
+            expect(load == (chooses ? "2:3,4:0" : "2:5,4:0"),
+                   "the depth under load with the columns it leaves room for: " + load);
+        }
     }
     // Under the generation median the profile is selected on the record that measured the most
     // configurations, which may be another card's. A card with a lab record of its own is priced

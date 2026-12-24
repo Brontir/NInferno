@@ -519,8 +519,8 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                                     : std::nullopt;
             given.draft_tokens = depth.value_or(default_draft_tokens(given.backend));
         }
-        if (subject != nullptr && given.backend == SpeculativeBackend::Mtp) {
-            given.side_drafts = priced_side_drafts(given, head_priced_profile(*subject));
+        if (subject != nullptr && drafts_beside_chains(given.backend)) {
+            given.side_drafts = priced_side_drafts(given, *subject);
         }
         const bool drafts        = given.backend != SpeculativeBackend::None;
         r.ask                    = drafts ? label_of(given) : "none";

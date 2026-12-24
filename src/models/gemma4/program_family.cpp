@@ -286,11 +286,13 @@ public:
                                         "E4B) are not supported; serve it without --vision");
         }
         // spec/engine_support.h tells the products this family runs MTP only, up to its own
-        // window and without the proposal head; it must say so.
+        // window, without the proposal head and choosing a round's verify columns; it must say so.
         static_assert(spec::engine_support("gemma4_text").mtp_depth ==
                           static_cast<std::int32_t>(gemma4::kMaximumMtpDraftTokens) &&
                       spec::engine_support("gemma4_text").dflash_depth == 0 &&
-                      !spec::engine_support("gemma4_text").proposal_head);
+                      !spec::engine_support("gemma4_text").proposal_head &&
+                      spec::engine_support("gemma4_text").chooses_columns ==
+                          qwen3_5::detail::family_side_drafts(StateFamily::Gemma4));
         if (options.speculative.backend !=
             (drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None)) {
             throw std::invalid_argument(

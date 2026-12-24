@@ -720,12 +720,9 @@ double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
     return 1.0 - std::pow(places, -0.69);
 }
 
-std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
-                                std::int32_t streams) {
-    const auto priced = profile.side_price.find(config.label());
-    if (priced == profile.side_price.end()) { return 0; }
-    const auto prices = priced->second.find(streams);
-    if (prices == priced->second.end()) { return 0; }
+PricedColumns priced_columns(const Profile& profile, const SpecConfig& config, std::int32_t streams,
+                             std::optional<bool> thinking) {
+    if (!profile.chooses_columns) { return {}; }
     // The measured depth nearest to this one, the shallower of two as near.
     SpecConfig nearest;
     for (const Measurement& m : profile.measurements) {
@@ -738,10 +735,11 @@ std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config
             nearest = m.config;
         }
     }
-    if (!nearest.enabled()) { return 0; }
+    if (!nearest.enabled()) { return {}; }
 
     struct Section {
         double weight, chain, breaks;
+        bool asked; // of the sections `thinking` names
     };
 
     std::vector<Section> mix;
@@ -753,27 +751,40 @@ std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config
         const double rate = geometric_rate(tokens, nearest.k);
         mix.push_back({.weight = weight,
                        .chain  = geometric_tokens(rate, config.k),
-                       .breaks = 1.0 - std::pow(rate, double(config.k))});
+                       .breaks = 1.0 - std::pow(rate, double(config.k)),
+                       .asked  = !thinking || *thinking == (key.second == "thinking")});
     }
-    // The rounds of the mix's tokens, each at `price` of the chain's alone.
-    const auto time = [&](std::int32_t sides, double price) {
-        double rounds = 0;
+    // The rounds of the mix's tokens where columns bring `share` of the chain's breaks back.
+    const auto rounds = [&](double share, bool asked_alone) {
+        double sum = 0;
         for (const Section& s : mix) {
-            rounds += s.weight / (s.chain + s.breaks * mended_share(sides, config.k));
+            if (asked_alone && !s.asked) { continue; }
+            sum += s.weight / (s.chain + s.breaks * share);
         }
-        return rounds * price;
+        return sum;
     };
-    std::int32_t best = 0;
-    double least      = time(0, 1.0);
-    for (std::size_t i = 0; i < prices->second.size(); ++i) {
+    PricedColumns out;
+    double price       = 1.0; // of a round with out.sides more columns over the chain's alone
+    double least       = rounds(mended_share(0, config.k), false);
+    const auto entry   = profile.side_price.find(config.label());
+    const auto* prices = [&]() -> const std::vector<double>* {
+        if (entry == profile.side_price.end()) { return nullptr; }
+        const auto at = entry->second.find(streams);
+        return at == entry->second.end() ? nullptr : &at->second;
+    }();
+    for (std::size_t i = 0; prices != nullptr && i < prices->size(); ++i) {
         const auto sides  = static_cast<std::int32_t>(i) + 1;
-        const double with = time(sides, prices->second[i]);
-        if (prices->second[i] > 0 && with < least) {
-            least = with;
-            best  = sides;
+        const double over = (*prices)[i];
+        const double with = rounds(mended_share(sides, config.k), false) * over;
+        if (over > 0 && with < least) {
+            least     = with;
+            price     = over;
+            out.sides = sides;
         }
     }
-    return best;
+    const double alone = rounds(0.0, true);
+    if (alone > 0) { out.time = rounds(mended_share(out.sides, config.k), true) * price / alone; }
+    return out;
 }
 
 bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {

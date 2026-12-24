@@ -1145,8 +1145,8 @@ struct LoadEntry {
 
 std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>& entries) {
     // An entry's gain at C streams under a bound of `bound`: its choice runs min(bound, its own
-    // depth), at that depth's one-request gain times R_1 / R_C there; nullopt where either is
-    // unknown.
+    // depth), at that depth's one-request gain times R_1 / R_C there, with the verify columns that
+    // pay beside it (priced_columns); nullopt where either is unknown.
     const auto gain_under = [&](const LoadEntry& e, std::int32_t bound,
                                 std::int32_t streams) -> std::optional<double> {
         const Choice& c   = *e.choice;
@@ -1159,7 +1159,9 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         const auto gain = e.own_gain && at.k == c.config.k ? std::optional<double>(c.speedup())
                                                            : priced_gain(p, at, e.sections);
         if (!gain) { return std::nullopt; }
-        return *gain * scale->second;
+        // The measured gain and the joint verify's price are the whole chain's; the columns a
+        // round chooses beside it are worth more at one depth than at another.
+        return *gain * scale->second / priced_columns(p, at, streams, e.sections).time;
     };
     std::int32_t deepest = 0;
     for (const LoadEntry& e : entries) { deepest = std::max(deepest, e.choice->config.k); }
