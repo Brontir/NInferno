@@ -3,6 +3,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/tensor.h"
+#include "ninferno/ops/gated_rmsnorm.h" // GateActivation
 
 #include <cuda_runtime.h>
 
@@ -102,31 +103,54 @@ struct GdnSideColumns {
 };
 
 /**
- * Op: gated_delta_net_replay_record
+ * Op: gated_delta_net_mix_record
  *
- * Evaluates B independent normalized Gated DeltaNet recurrences from absolute state-pool slots
- * without modifying any state. q/k are BF16 [128,Hq,T,B], v/out are BF16 [128,Hv,T,B], g/beta
- * are FP32 [Hv,T,B], and ssm_states is FP32 [128,128,Hv,S]. The ReplaySSM execution domain is
- * B=1..8 and T=2..16, with Hq=16 and Hv in {32,48}. scale is 1/sqrt(128).
+ * What follows the input projection of a verify call's Gated DeltaNet layer, in one launch that
+ * modifies no state: for B = 1..8 rows of T = 2..16 columns, or one row of up to 64,
+ *   - the width-four causal convolution of the projected rows and its SiLU, from the history in
+ *     the row's slot, which give the queries, keys and values;
+ *   - the normalized recurrence over them, from the state in the row's slot;
+ *   - gated_rmsnorm of its output, gated_rmsnorm_regrouped where `groups` is over 0.
  *
- * valid_columns is empty for dense rows or device I32 [B], with every caller-supplied extent in
- * [1,T]. initial_state_slots is device I32 [B] containing absolute slots in [0,S). For each valid
- * transition, key_record BF16 [128,Hq,T,B], value_record BF16 [128,Hv,T,B], and gate_record FP32
- * [2,Hv,T,B] receive bit-preserving copies of raw k, v, and {g,beta}. The invalid record suffix is
- * unchanged, while the invalid out suffix is exact BF16 zero. Inputs, state, records, and out are
- * pairwise non-overlapping. Valid outputs must be bit-identical to the normalized recurrent
- * execution from the same FP32 initial state and represented inputs; no independent FP64
- * comparison is needed to establish this record/snapshot equivalence.
+ * valid_columns counts each row's columns in use, in [1,T]; empty: all of them. Of those the raw
+ * k, v and {g,beta} are recorded bit for bit: with `projected` all that the fold (gdn_replay.h)
+ * needs for the state after any of them. The records past them keep what they held, and `out`
+ * there is the norm of zeros.
  *
- * With `sides`, which needs valid_columns, a side column's transition starts from the state after
- * its parent and its output is the one it would have as the chain's next column, bit for bit; the
- * chain's outputs are those of a call without the side columns.
+ * A column's output is, bit for bit, the one of causal_conv1d_silu, gated_delta_net (a transition a
+ * token, its route under the invariant profile) and gated_rmsnorm over its text alone: the row's
+ * columns up to it, or, for one of `sides` (which needs valid_columns), the chain's up to its
+ * parent and itself.
+ *
+ * The inputs, the state, the outputs and the scratch are pairwise non-overlapping.
  */
-void gated_delta_net_replay_record(const Tensor& q, const Tensor& k, const Tensor& v,
-                                   const Tensor& g, const Tensor& beta, float scale,
-                                   const Tensor& ssm_states, const Tensor& valid_columns,
-                                   const Tensor& initial_state_slots, Tensor& key_record,
-                                   Tensor& value_record, Tensor& gate_record, Tensor& out,
-                                   cudaStream_t stream, const GdnSideColumns* sides = nullptr);
+struct GdnMixRecord {
+    Tensor projected;           // BF16 [C,T,B], the q, k and v rows: C = 256 Hq + 128 Hv
+    Tensor conv_weight;         // BF16 [C,4]
+    Tensor conv_states;         // BF16 [C,3,S]
+    Tensor g, beta;             // FP32 [Hv,T,B]
+    Tensor ssm_states;          // FP32, FP16 or BF16 [128,128,Hv,S]
+    Tensor valid_columns;       // I32 [B], or empty: T of every row
+    Tensor initial_state_slots; // I32 [B]
+    const GdnSideColumns* sides = nullptr;
+    Tensor norm;                      // BF16 [128], the gated norm's weight
+    Tensor gate;                      // BF16 [128,Hv,T,B], its z
+    float scale               = 0.0F; // 1 / sqrt(128)
+    float eps                 = 0.0F; // of the norm
+    std::int32_t groups       = 0;
+    GateActivation activation = GateActivation::Silu;
+
+    Tensor key_record;   // BF16 [128,Hq,T,B]
+    Tensor value_record; // BF16 [128,Hv,T,B]
+    Tensor gate_record;  // FP32 [2,Hv,T,B]
+    Tensor out;          // BF16 [128,Hv,T,B]
+
+    // The call's own memory, a layer's q, k, v and recurrent output: contents undefined after it.
+    Tensor query, key;       // BF16 [128,Hq,T,B]
+    Tensor value, recurrent; // BF16 [128,Hv,T,B]
+};
+
+void gated_delta_net_mix_record(const GdnMixRecord& call, WorkspaceArena& workspace,
+                                cudaStream_t stream);
 
 } // namespace ninferno::ops

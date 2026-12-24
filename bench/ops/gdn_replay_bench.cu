@@ -1,4 +1,5 @@
-// ReplaySSM recurrent-Record and all-layer Fold benchmark.
+// ReplaySSM benchmark: a verify's Gated DeltaNet layer past its projection, recorded, and the
+// all-layer Fold.
 //
 // Each timed GPU body is exactly one public Op call. Row-control construction, buffer
 // initialization, and L2 eviction are outside the timed interval. Fold deliberately uses an
@@ -393,45 +394,62 @@ public:
     RecurrentResources(const Profile& profile, std::int32_t width, std::int32_t batch,
                        ValidSelection valid)
         : profile_(profile), width_(width), batch_(batch), valid_policy_(valid),
-          q_(bench::make_bf16(qk_elements(), 101U)), k_(bench::make_bf16(qk_elements(), 103U)),
-          v_(bench::make_bf16(value_elements(), 105U)),
+          projected_(bench::make_bf16(channels() * width * batch, 101U)),
+          conv_weight_(bench::make_bf16(channels() * 4, 103U)),
+          conv_states_(bench::make_bf16(channels() * 3 * batch, 105U)),
           g_(bench::make_f32(gate_elements(), 211U, -1.5F, -.1F)),
           beta_(bench::make_f32(gate_elements(), 213U, .1F, .9F)),
+          norm_(bench::make_bf16(kStateDim, 107U)), gate_(bench::make_bf16(value_elements(), 109U)),
           record_states_(record_state_elements() * sizeof(float)),
           record_initial_(make_i32(record_initial_slots())), valid_(make_valid()),
-          record_out_(value_elements() * sizeof(std::uint16_t)),
-          key_record_(qk_elements() * sizeof(std::uint16_t)),
-          value_record_(value_elements() * sizeof(std::uint16_t)),
-          gate_record_(gate_elements() * 2 * sizeof(float)) {
+          out_(value_elements() * 2), key_record_(qk_elements() * 2),
+          value_record_(value_elements() * 2), gate_record_(gate_elements() * 2 * sizeof(float)),
+          q_(qk_elements() * 2), k_(qk_elements() * 2), v_(value_elements() * 2),
+          recurrent_(value_elements() * 2) {
         CUDA_CHECK(bench::fixture::fill_values(static_cast<float*>(record_states_.p),
                                                record_state_elements(), 217U, -.02F, .02F));
         CUDA_CHECK(cudaDeviceSynchronize());
-        record_out_.fill(0);
-        key_record_.fill(0);
-        value_record_.fill(0);
-        gate_record_.fill(0);
     }
 
     void launch_record(cudaStream_t stream) {
-        Tensor q(q_.p, DType::BF16, {kStateDim, kQkHeads, width_, batch_});
-        Tensor k(k_.p, DType::BF16, {kStateDim, kQkHeads, width_, batch_});
-        Tensor v(v_.p, DType::BF16, {kStateDim, profile_.value_heads, width_, batch_});
-        Tensor g(g_.p, DType::FP32, {profile_.value_heads, width_, batch_});
-        Tensor beta(beta_.p, DType::FP32, {profile_.value_heads, width_, batch_});
-        Tensor states(record_states_.p, DType::FP32,
-                      {kStateDim, kStateDim, profile_.value_heads, batch_});
-        Tensor valid = valid_tensor();
-        Tensor initial(record_initial_.p, DType::I32, {batch_});
-        Tensor key_record(key_record_.p, DType::BF16, {kStateDim, kQkHeads, width_, batch_});
-        Tensor value_record(value_record_.p, DType::BF16,
-                            {kStateDim, profile_.value_heads, width_, batch_});
-        Tensor gate_record(gate_record_.p, DType::FP32, {2, profile_.value_heads, width_, batch_});
-        Tensor out(record_out_.p, DType::BF16, {kStateDim, profile_.value_heads, width_, batch_});
-        ops::gated_delta_net_replay_record(q, k, v, g, beta, scale(), states, valid, initial,
-                                           key_record, value_record, gate_record, out, stream);
+        const auto heads = [&](const DeviceBuffer& b, std::int32_t count) {
+            return Tensor(b.p, DType::BF16, {kStateDim, count, width_, batch_});
+        };
+        const auto control = [&](const DeviceBuffer& b) {
+            return Tensor(b.p, DType::FP32, {profile_.value_heads, width_, batch_});
+        };
+        const std::int32_t rows = profile_.conv_channels, value_heads = profile_.value_heads;
+        ops::GdnMixRecord r;
+        r.projected   = Tensor(projected_.p, DType::BF16, {rows, width_, batch_});
+        r.conv_weight = Tensor(conv_weight_.p, DType::BF16, {rows, 4});
+        r.conv_states = Tensor(conv_states_.p, DType::BF16, {rows, 3, batch_});
+        r.g           = control(g_);
+        r.beta        = control(beta_);
+        r.ssm_states =
+            Tensor(record_states_.p, DType::FP32, {kStateDim, kStateDim, value_heads, batch_});
+        r.valid_columns       = valid_tensor();
+        r.initial_state_slots = Tensor(record_initial_.p, DType::I32, {batch_});
+        r.norm                = Tensor(norm_.p, DType::BF16, {kStateDim});
+        r.gate                = heads(gate_, value_heads);
+        r.scale               = scale();
+        r.eps                 = 1.0e-6F;
+        r.groups              = kQkHeads;
+        r.key_record          = heads(key_record_, kQkHeads);
+        r.value_record        = heads(value_record_, value_heads);
+        r.gate_record = Tensor(gate_record_.p, DType::FP32, {2, value_heads, width_, batch_});
+        r.out         = heads(out_, value_heads);
+        r.query       = heads(q_, kQkHeads);
+        r.key         = heads(k_, kQkHeads);
+        r.value       = heads(v_, value_heads);
+        r.recurrent   = heads(recurrent_, value_heads);
+        ops::gated_delta_net_mix_record(r, workspace_, stream);
     }
 
 private:
+    [[nodiscard]] std::size_t channels() const {
+        return static_cast<std::size_t>(profile_.conv_channels);
+    }
+
     [[nodiscard]] static float scale() { return 1.0F / std::sqrt(128.0F); }
 
     [[nodiscard]] std::size_t qk_elements() const {
@@ -478,18 +496,25 @@ private:
     std::int32_t width_;
     std::int32_t batch_;
     ValidSelection valid_policy_;
-    DeviceBuffer q_;
-    DeviceBuffer k_;
-    DeviceBuffer v_;
+    DeviceBuffer projected_;
+    DeviceBuffer conv_weight_;
+    DeviceBuffer conv_states_;
     DeviceBuffer g_;
     DeviceBuffer beta_;
+    DeviceBuffer norm_;
+    DeviceBuffer gate_;
     DeviceBuffer record_states_;
     DeviceBuffer record_initial_;
     DeviceBuffer valid_;
-    DeviceBuffer record_out_;
+    DeviceBuffer out_;
     DeviceBuffer key_record_;
     DeviceBuffer value_record_;
     DeviceBuffer gate_record_;
+    DeviceBuffer q_;
+    DeviceBuffer k_;
+    DeviceBuffer v_;
+    DeviceBuffer recurrent_;
+    WorkspaceArena workspace_{256};
 };
 
 Measurement measure_fold(const FoldResources& resources,

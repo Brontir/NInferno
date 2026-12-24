@@ -274,7 +274,6 @@ enum CapacitySite : int {
     kAttentionProjection,
     kGdnControl,
     kGdnSnapshot,
-    kGdnRecord,
     kGdnProjection,
     kFfn,
     kMtpFfn,
@@ -523,14 +522,10 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                                 return execution::gdn_snapshot_workspace_bytes(
                                     gdn, *config.gdn, batch_size, min_width, max_width);
                             }));
-                    } else if (path == GdnWorkspacePath::ReplayRecord) {
-                        scratch(layout,
-                                remembered(kGdnRecord, &gdn, batch_size, min_width, max_width, [&] {
-                                    return execution::gdn_record_workspace_bytes(
-                                        gdn, *config.gdn, batch_size, min_width, max_width);
-                                }));
                     } else {
-                        (void)workspace::gdn_prefill_conv(layout, config, last);
+                        if (path == GdnWorkspacePath::Prefill) {
+                            (void)workspace::gdn_prefill_conv(layout, config, last);
+                        }
                         scratch(layout, remembered(kGdnProjection, &gdn, first, last, 0, [&] {
                                     return execution::gdn_projection_workspace_bytes(gdn, first,
                                                                                      last);
