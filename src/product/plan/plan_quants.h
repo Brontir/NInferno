@@ -108,11 +108,11 @@ struct QuantListing {
     std::uint64_t last_part_bytes = 0;
 };
 
-
 // The weights and the state of the drafters a start attaches beside the target (the subject's
-// attached_drafters, as the converter's drafter plan takes them): a GGUF drafter file's size from
-// the target's own `listing`, a drafter repository's from its listing at the declared revision
-// (the hub's default branch may move) as the converter stores it beside a target of
+// attached_drafters, as the converter's drafter plan takes them): of one converted here, its file's
+// (supplied_drafter_memory: the file the subject's speculation names); else a GGUF drafter file's
+// size from the target's own `listing`, a drafter repository's from its listing at the declared
+// revision (the hub's default branch may move) as the converter stores it beside a target of
 // `target_model_type` (convert::companion_drafter_bytes: a Qwen DFlash companion's projections at
 // Q8), a DFlash drafter's state from that revision's config.json.
 // One code for every plan of a model not converted yet: ninferno-serve --plan --no-load and its

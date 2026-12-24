@@ -813,22 +813,25 @@ inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"volta", 615, 805, 1}};
 
 // Gemma 4's prompt kernel over FP8 rows (gemma4/prompt.cuh, from sm_89 on, fast activations;
-// DECISIONS 139 and 155), its CTAs dealt as the launch deals them (gemma4/prompt_cut.h). An SM of
-// full work gives each of its CTAs `start` SM-clocks and `key` a key, for the heads of 256
+// DECISIONS 139, 155 and 170), its CTAs dealt as the launch deals them (gemma4/prompt_cut.h). An SM
+// of full work gives each of its CTAs `start` SM-clocks and `key` a key, for the heads of 256
 // (sliding) and of 512 (full). A CTA of the first fills half of an SM and takes `lone` times that
 // with nothing beside it. Of the second a sweep takes `turn` more for every key block after its
-// first, and a CTA of 16 rows `narrow` times that of 64. fit_gemma_prompt.py.
+// first. A CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. No
+// call is shorter than the reads of its keys and values, once each at kGemmaPromptDramShare of the
+// DRAM's rate: a few tokens over many KV heads are. fit_gemma_prompt.py.
 struct GemmaPromptCost {
     std::string_view generation;
-    double sliding_start, sliding_key, sliding_lone;
+    double sliding_start, sliding_key, sliding_lone, sliding_narrow;
     double full_start, full_key, full_turn, full_narrow;
     int cards;
 };
 
 inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
+inline constexpr double kGemmaPromptDramShare       = 0.9;
 inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
-    {"ada", 12200, 79.9, 1.28, 21660, 152.1, 35100, 0.560, 3},
-    {"gb20x", 14880, 51.8, 1.23, 16030, 120.3, 45000, 0.499, 2}};
+    {"ada", 13350, 75.8, 1.25, 0.354, 19930, 153.3, 31470, 0.355, 3},
+    {"gb20x", 14860, 57.9, 1.34, 0.410, 16490, 126.0, 41880, 0.411, 2}};
 
 // The attention a prefill runs over its prompt (choice.cpp attention_seconds: the full layers over
 // every earlier token, the sliding ones over the window) reaches this share of the BF16 tensor peak

@@ -2559,8 +2559,8 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 160 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
-          "Gemma 4's prompt kernel by its CTAs: 5 % in the root mean square, no call off by 16 %");
+    check(calls == 190 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
+          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
 }
 
 void contradictory_pins(const json& fixture) {

@@ -417,15 +417,22 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "DECISIONS 68")},
     {kChoice, "kGemmaPromptCost",
      Holdout::checked(
-         "160 calls of Gemma 4's prompt kernel over FP8 rows: 32 sets of layer, tokens and prefix "
-         "on "
-         "the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards together",
+         "190 calls of Gemma 4's prompt kernel over FP8 rows: 38 sets of layer, tokens and prefix "
+         "on the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards "
+         "together",
          "each board by the fit of its generation's others", "relative error of a call's time",
-         "6.3 % rms, -17 .. +24 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 155)")},
+         "7.3 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 170)")},
     {kChoice, "kGemmaPromptLaunchSeconds",
      Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
                    "3 and 5 give the smallest error of both generations together; none left out",
                    "choice_constants.h at GemmaPromptCost")},
+    {kChoice, "kGemmaPromptDramShare",
+     Holdout::none(
+         "not fitted: the share a merge's reads reach (kAttentionMergeDramShare)",
+         "none left out; 1,164 other calls of 1 to 16 tokens after 1,000 and more on the RTX 4060 "
+         "Ti, 4070 Ti SUPER and 5070 Ti are off by 13, 11 and 12 % rms with it, by 29, 17 and 15 % "
+         "without",
+         "choice_constants.h at GemmaPromptCost (DECISIONS 170)")},
     {kChoice, "kPrefillAttentionEta",
      Holdout::none(
          "fit_prefill.py's points (the same 82 as kPrefillEta); Turing's row the census of the RTX "

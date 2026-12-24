@@ -464,6 +464,7 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
         options.sliding_kv_cache                     = kv_storage(sliding_dtype);
         options.context_cache.disable();
         options.speculative                          = speculative;
+        options.speculative.side_draft_tokens        = 0; // as the pair's own measurements below
         // The bound is a launch window from 2 lanes on (the table's own); not one of a single row,
         // which a server with this table does not capture either.
         for (const spec::LoadBound& b : spec::load_cell_table(static_cast<std::int32_t>(bound),
@@ -1010,6 +1011,9 @@ int run_spec_tune(int argc, char** argv) {
         if (config.enabled()) {
             options.speculative.backend       = product::backend_of(config.mode);
             options.speculative.draft_tokens  = static_cast<std::uint32_t>(config.k);
+            // A profile holds what whole chains bring: the price of side drafts builds on it
+            // (spec::priced_side_drafts).
+            options.speculative.side_draft_tokens = 0;
             options.speculative.proposal_head =
                 config.proposal_head ? ProposalHead::Optimized : ProposalHead::Full;
             if (const auto it = separate.find(spec::mode_name(config.mode)); it != separate.end()) {

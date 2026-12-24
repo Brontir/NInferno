@@ -925,8 +925,10 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         // commit below.
         (void)cudaStreamQuery(device.stream);
 
-        // Sparse acceptance reads counts. Publish only the prefix licensed by the Frontend.
-        if (speculative_backend == SpeculativeBackend::DFlash2) {
+        // The accept of drawn drafts reads the counts: publish only the prefix licensed by the
+        // Frontend. The accept of a round with side drafts, whose drafts are not drawn, adds its
+        // tokens itself.
+        if (speculative_backend == SpeculativeBackend::DFlash2 && !side_drafts) {
             for (std::size_t row = 0; row < lanes.size(); ++row) {
                 if (cancelled[row] || !requests[lanes[row]].sampling_host.token_counts) {
                     continue;

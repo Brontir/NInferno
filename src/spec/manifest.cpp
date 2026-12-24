@@ -193,6 +193,67 @@ std::filesystem::path manifest_path(const std::filesystem::path& artifact) {
     return std::filesystem::path(artifact.string() + ".speculation.json");
 }
 
+namespace {
+
+std::string text_of(const std::string& path) {
+    std::ifstream stream(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
+
+// The id of a converted file that is the one its conversion report describes, else "".
+std::string converted_id(const std::string& path) {
+    try {
+        const auto id = artifact_id_hex(path);
+        return json_text(Json::parse(text_of(path + ".conversion.json")), "artifact_id") == id
+                   ? id
+                   : std::string();
+    } catch (const std::exception&) { return {}; }
+}
+
+} // namespace
+
+const DrafterDecl* declared_drafter(const Json& manifest, const Json& drafter) {
+    if (json_text(manifest, "matched_by") == "declaration" || drafter.contains("origin") ||
+        json_text(drafter, "status") == "attached") {
+        return nullptr;
+    }
+    const auto* model = Registry::builtin().by_id(json_text(manifest, "entry"));
+    if (model == nullptr) { return nullptr; }
+    const auto name = json_text(drafter, "name");
+    const auto it   = std::find_if(model->drafters.begin(), model->drafters.end(),
+                                   [&](const DrafterDecl& d) { return d.name == name; });
+    return it == model->drafters.end() ? nullptr : &*it;
+}
+
+Json served_drafter(const Json& manifest, const Json& drafter) {
+    const auto status    = json_text(drafter, "status");
+    const auto file      = json_text(drafter, "artifact");
+    const auto* declared = declared_drafter(manifest, drafter);
+    if (declared == nullptr || file.empty() || (status != "converted" && status != "cached")) {
+        return drafter;
+    }
+    auto out        = drafter;
+    const auto last = parse_drafter(drafter);
+    if (!same_conversion(last, *declared)) {
+        auto own        = last;
+        own.quant       = declared->quant;
+        const auto tail = drafter_file_tail(last.recipe, last.quant, last.proposal_rows);
+        if (!same_conversion(own, *declared) || !file.ends_with(tail)) { return drafter; }
+        const auto path = file.substr(0, file.size() - tail.size()) +
+                          drafter_file_tail(own.recipe, own.quant, own.proposal_rows);
+        const auto id = converted_id(path);
+        // The options its name does not carry (convert::drafter_content_identity), as recorded.
+        if (id.empty() || text_of(path + ".options") != text_of(file + ".options")) {
+            return drafter;
+        }
+        out["quant"]       = own.quant;
+        out["artifact"]    = path;
+        out["artifact_id"] = id;
+    }
+    out.erase("waiting");
+    return out;
+}
+
 SpeculationManifest manifest_from_json(const Json& doc) {
     if (doc.value("schema", 0) != 1) { throw std::runtime_error("speculation manifest: unknown schema"); }
     SpeculationManifest m;
@@ -206,7 +267,8 @@ SpeculationManifest manifest_from_json(const Json& doc) {
     m.matched_by         = json_text(doc, "matched_by");
     m.fallback           = json_text(doc, "fallback");
     m.base_model         = json_text(doc, "base_model");
-    for (const auto& d : doc.value("drafters", Json::array())) {
+    for (const auto& entry : doc.value("drafters", Json::array())) {
+        const auto d = served_drafter(doc, entry);
         ManifestDrafter x;
         x.name        = json_text(d, "name");
         x.kind        = json_text(d, "kind");

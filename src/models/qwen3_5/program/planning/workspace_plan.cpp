@@ -322,6 +322,20 @@ ScopedCapacityMemo::ScopedCapacityMemo(CapacityMemo& memo) noexcept : previous_(
 
 ScopedCapacityMemo::~ScopedCapacityMemo() { t_capacity_memo = previous_; }
 
+namespace {
+
+// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts.
+std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) {
+    if (!plan.features.masked_draft()) { return 0; }
+    std::uint32_t out = 0;
+    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
+        out = std::max(out, window_chain(window));
+    }
+    return out == 0 ? plan.draft_window : out;
+}
+
+} // namespace
+
 WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
     // Every member by name: one added to SequencePlanImpl breaks this binding until it is placed
     // in the key (the planner reads it) or among the members the planner leaves (the rest).
@@ -341,6 +355,7 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
             .max_concurrency         = max_concurrency,
             .prefill_chunk           = prefill_chunk,
             .draft_window            = draft_window,
+            .draft_chain             = masked_draft_chain(plan),
             .launch_windows          = launch_windows,
             .launch_window_batches   = launch_window_batches,
             .side_drafts             = side_drafts,
@@ -430,8 +445,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             std::size_t mix_bytes  = 0;
             const auto mix_scratch = [&](const execution::Qwen4HcMixParameters& m) {
                 mix_bytes = std::max(mix_bytes, remembered(kHcMix, &m, h, last, 0, [&] {
-                                         return ops::qwen4_hc_mix_workspace_bytes(
-                                             h, m.weights.down, m.weights.up, m.policy, last);
+                                         return ops::qwen4_hc_mix_workspace_bytes(h, m.weights,
+                                                                                  m.policy, last);
                                      }));
             };
             mix_scratch(inputs.qwen4->head);
@@ -663,8 +678,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             matrix(causal_score, DType::BF16, dimension(config.hidden_size), tile);
             const auto& head = inputs.qwen4->head;
             (void)causal_score.alloc_bytes(
-                ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size), head.weights.down,
-                                                  head.weights.up, head.policy, tile) +
+                ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size), head.weights,
+                                                  head.policy, tile) +
                 (std::size_t(4) << 20));
         }
         linear_scratch(causal_score, inputs.text.output_head, 1, kCausalScoreTile);
@@ -821,7 +836,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
 
     if (plan.features.masked_draft()) {
         {
-            const auto* draft                  = inputs.draft_config;
+            const auto* draft = inputs.draft_config;
+            // The drafter's rounds are its chain wide; the target verifies side drafts beside it.
+            const auto chain = static_cast<std::int32_t>(masked_draft_chain(plan));
             const auto dflash_context_capacity = [&](std::int32_t width, std::int32_t batch,
                                                      bool compact_input) {
                 const auto tokens = width * batch;
@@ -856,8 +873,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                 }
                 return finish(layout);
             };
-            const auto dflash_proposal_capacity = [&](std::int32_t width, std::int32_t batch) {
+            const auto dflash_proposal_capacity = [&](std::int32_t batch) {
                 WorkspaceLayoutBuilder layout;
+                const std::int32_t width  = chain + 1;
                 const std::int32_t tokens = width * batch;
                 matrix(layout, DType::BF16, dimension(config.hidden_size), tokens);
                 if (draft->dflash2.has_value()) {
@@ -923,7 +941,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                         }
                         scratch(layout, mlp_add);
                     }
-                    const auto mask_columns = drafts * batch;
+                    const auto mask_columns = chain * batch;
                     matrix(layout, DType::BF16, dimension(config.hidden_size), mask_columns);
                     matrix(layout, DType::FP32, dimension(draft->dflash2->selector_top_k),
                            mask_columns);
@@ -938,7 +956,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                     linear_scratch(layout, inputs.draft->selector->hidden_projection, mask_columns,
                                    mask_columns);
                     scratch(layout, ops::candidate_selector_path_workspace_capacity_bytes(
-                                        drafts, drafts, batch, batch));
+                                        chain, chain, batch, batch));
                     return finish(layout);
                 }
                 {
@@ -985,17 +1003,17 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                         add_scratch(layout, block.mlp.down, tokens, tokens);
                     }
                 }
-                matrix(layout, DType::BF16, dimension(config.hidden_size), drafts * batch);
-                matrix(layout, DType::BF16, dimension(config.hidden_size), drafts * batch);
+                matrix(layout, DType::BF16, dimension(config.hidden_size), chain * batch);
+                matrix(layout, DType::BF16, dimension(config.hidden_size), chain * batch);
                 if (plan.proposal_head == ProposalHead::Optimized) {
-                    matrix(layout, DType::BF16, dimension(inputs.proposal->rows), drafts * batch);
+                    matrix(layout, DType::BF16, dimension(inputs.proposal->rows), chain * batch);
                 } else {
-                    matrix(layout, DType::BF16, dimension(config.vocab_size), drafts * batch);
+                    matrix(layout, DType::BF16, dimension(config.vocab_size), chain * batch);
                 }
                 const auto& head = plan.proposal_head == ProposalHead::Optimized
                                        ? inputs.proposal->head
                                        : inputs.draft->output_head;
-                linear_scratch(layout, head, drafts * batch, drafts * batch);
+                linear_scratch(layout, head, chain * batch, chain * batch);
                 return finish(layout);
             };
 
@@ -1008,12 +1026,13 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                 target_body(target, aggregate, aggregate, qwen3_5::TextPhase::Verify,
                             GdnWorkspacePath::ReplayRecord, batch, verify, verify, text_envelope);
                 const std::size_t accept =
-                    draft->dflash2.has_value()
+                    draft->dflash2.has_value() && !plan.side_drafts
                         ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
                               inputs.public_tokens, {false}, drafts, drafts, batch, batch)
                         : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                               inputs.public_tokens, drafts, drafts, batch, batch);
-                const std::size_t proposal = dflash_proposal_capacity(verify, batch);
+                const std::size_t proposal = dflash_proposal_capacity(batch);
+                // The append after a round reads every column it verified, side drafts included.
                 const std::size_t append   = dflash_context_capacity(verify, batch, true);
                 out.dflash_round_append    = std::max(out.dflash_round_append, append);
                 out.dflash_round =

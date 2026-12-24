@@ -422,7 +422,7 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
             } else {
                 p.round_price_one[config.label()] = one_price;
             }
-            if (config.mode != Mode::Mtp) { continue; }
+            if (!drafts_beside_chains(config.mode)) { continue; }
             // The same rounds with columns beside the chains, over the chains' alone.
             const auto cost = [&](std::int32_t streams, std::int32_t sides) {
                 const bool widens =
@@ -1146,7 +1146,9 @@ struct LoadEntry {
 std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>& entries) {
     // An entry's gain at C streams under a bound of `bound`: its choice runs min(bound, its own
     // depth), at that depth's one-request gain times R_1 / R_C there; nullopt where either is
-    // unknown.
+    // unknown. Both are the whole chain's: a round gives its columns to the likeliest places at
+    // every depth, and weighing what that is worth at each (priced_side_drafts) chose depths 4 to
+    // 5 % slower on two boards (DECISIONS 156).
     const auto gain_under = [&](const LoadEntry& e, std::int32_t bound,
                                 std::int32_t streams) -> std::optional<double> {
         const Choice& c   = *e.choice;
