@@ -931,13 +931,13 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     //            262144x3840 at 32 tokens.
     //   and one that quantizes at a unit's end, where fewer of them spill than without marks:
     //            69.0 us for 76.2, 3840x15360 at 28 tokens.
-    const auto mark = [&](int unit) {
+    [[maybe_unused]] const auto mark = [&](int unit) {
         if (grid.marks == nullptr || thread != 0) return;
         const int begun = unit < end ? unit - first : 0xffff;
         asm volatile("st.relaxed.gpu.global.u32 [%0], %1;\n" ::"l"(grid.marks + mine),
                      "r"(grid.call << 16 | begun));
     };
-    if constexpr (Planes == 2 && Direct) mark(first);
+    if constexpr (Planes == 2 && Direct && ring_marks()) mark(first);
 
     int closing = -1; // the tile to close
     for (int unit = first;; ++unit) {
@@ -947,14 +947,14 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         const int next_tile = tile_ends ? tile + 1 : tile, next_step = tile_ends ? 0 : step + 1;
         copies.wait();
         __syncthreads(); // both halves of a pair: a row's 512 values leave DRAM together
-        if constexpr (Planes == 1) mark(unit);
+        if constexpr (Planes == 1 && ring_marks()) mark(unit);
         if (unit + 1 < end) {
             load_weight(next_tile, next_step, slot ^ 1);
             load_activation(next_step, slot ^ 1);
         }
         copies.commit();
         if (unit + 1 < end) read_ahead(unit + 1, next_tile, next_step);
-        if constexpr (Planes == 2 && !Direct) mark(unit);
+        if constexpr (Planes == 2 && !Direct && ring_marks()) mark(unit);
         // Not after the wait above, where the other dense kernels let the next one start: Gemma 4
         // 12B Q4_K_M on an RTX 5090, ms a round of 1 / 2 / 4 / 8 sequences: here 7.18 / 7.60 / 9.50
         // / 12.94, there 7.39 / 7.86 / 10.40 / 12.94.
@@ -996,7 +996,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
             }
             closing = tile;
         }
-        if constexpr (Planes == 2 && Direct) mark(unit + 1);
+        if constexpr (Planes == 2 && Direct && ring_marks()) mark(unit + 1);
         tile = next_tile;
         step = next_step;
     }

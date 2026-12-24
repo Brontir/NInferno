@@ -603,6 +603,10 @@ int main() {
             std::cout << "the board has no ring tile: only the rule was checked\n";
             return failures == 0 ? 0 : 1;
         }
+        if (!generic::ring_marks()) {
+            std::cout << "the build's ring tiles leave no marks: only the rule was checked\n";
+            return failures == 0 ? 0 : 1;
+        }
         for (const int tokens : {6, 12, 32}) check_graph(device, tokens);
         check_abandoned(device);
         check_behind(device);

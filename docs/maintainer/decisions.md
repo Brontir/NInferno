@@ -5014,7 +5014,7 @@ Eight boards, RTX 3060 to RTX 5090. Two an SM lose 7.8 % at 30 to 64 tokens, fou
 ring's CTAs leave a mark for every unit of work they begin, and the companion reads the units they will come to, of each CTA in
 turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
 - **Boards:** an L2 of 32 MiB or more on compute capability 8.9 and up. On an RTX 3090 (6 MiB) one call's weight does not fit, and
-  the lab's round grew.
+  the lab's round grew. The tiles of a build for an earlier architecture leave no marks: there they took registers of a unit.
 - **Shape:** one CTA an SM on 9/16 of the SMs, four warps each, one per register partition.
 - **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it. Graphs
   of 28 and 32 tokens make the same calls among as many kernels, and have a trial each.
