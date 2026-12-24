@@ -123,6 +123,10 @@ constexpr Known kKnown[] = {
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
+    {"l5090 Q4_K_M fast start rounds C4 table",
+     "the least gains of depths 3 and 5 are 0.35 % apart by the price, and the table takes the "
+     "least gain's depth: a tie of a hundredth meets this cell and opens five others (RTX 4070 Ti "
+     "SUPER dflash C2, the RTX 3090's 35B-A3B C6-C8)"},
     {"l3060 Q4_K_M mtp pr1471 mtp:3+head C2 R1/RC",
      "the stand's plain step at C2 (1.12 one-request steps) above its C3's (1.11): R_1 / R_C 1.03 "
      "measured, a noisy cell"},

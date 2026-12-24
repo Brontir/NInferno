@@ -14,7 +14,10 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace ninferno::spec {
@@ -23,23 +26,54 @@ namespace {
 namespace generic = ops::detail::generic;
 namespace ra      = ops::route_analyzer;
 
-// The card's board as the dispatch reads it.
+// The card's board as the dispatch reads it: a class of no device of this process, whose duels are
+// that device's.
 DeviceClass board_of(const CardRates& card) {
     constexpr int kBusBits = 256; // of a rate the card gives whole
-    return board_class(
+    auto board             = board_class(
         {.major  = card.compute_capability / 10,
-         .minor  = card.compute_capability % 10,
-         .sms    = card.sms,
-         .driver = BoardDriverView{
-             .l2_bytes         = static_cast<std::size_t>(card.l2_bytes),
-             .sm_clock_khz     = static_cast<int>(card.clock_hz * 1e-3),
-             .memory_clock_khz = static_cast<int>(card.dram_bytes_per_s / (kBusBits / 4) * 1e-3),
-             .memory_bus_bits  = kBusBits}});
+                     .minor  = card.compute_capability % 10,
+                     .sms    = card.sms,
+                     .driver = BoardDriverView{
+                         .l2_bytes         = static_cast<std::size_t>(card.l2_bytes),
+                         .sm_clock_khz     = static_cast<int>(card.clock_hz * 1e-3),
+                         .memory_clock_khz = static_cast<int>(card.dram_bytes_per_s / (kBusBits / 4) * 1e-3),
+                         .memory_bus_bits  = kBusBits}});
+    board.device = -1;
+    return board;
+}
+
+// The selector's route (route_query). A question takes it a millisecond, and a start prices up to
+// 64 widths of every linear several times over: each is asked once, past eight tokens for the
+// tile's whole eight columns.
+std::optional<generic::Route> selected_route(const CardRates& card, const DeviceClass& board,
+                                             const generic::Problem& problem, std::int32_t tokens) {
+    constexpr std::int32_t kTile = 8;
+    if (tokens > kTile) { tokens = (tokens + kTile - 1) / kTile * kTile; }
+    using Asked = std::tuple<int, int, double, double, double, QType, ops::LinearPolicy,
+                             generic::Epilogue, std::int32_t, std::int32_t, std::int32_t>;
+    static std::mutex mutex;
+    static std::map<Asked, std::optional<generic::Route>> answers;
+    const Asked asked{card.compute_capability,
+                      card.sms,
+                      card.clock_hz,
+                      card.dram_bytes_per_s,
+                      static_cast<double>(card.l2_bytes),
+                      problem.qtype,
+                      problem.policy,
+                      problem.epilogue,
+                      problem.n,
+                      problem.k,
+                      tokens};
+    const std::lock_guard lock(mutex);
+    if (const auto at = answers.find(asked); at != answers.end()) { return at->second; }
+    return answers[asked] = generic::route_query(board, problem.qtype, problem.policy,
+                                                 problem.epilogue, problem.n, problem.k, tokens);
 }
 
 // The route the dispatch gives a call on the card's board, asked of its own rules: the ring tile's
 // where it takes the call (ring_dispatched), else under the exact profile the register MMA's one
-// schedule, else the selector's (route_query).
+// schedule, else the selector's.
 std::optional<generic::Route>
 dispatched_route(const CardRates& card, const generic::Problem& problem, std::int32_t tokens) {
     const auto device = board_of(card);
@@ -57,8 +91,7 @@ dispatched_route(const CardRates& card, const generic::Problem& problem, std::in
             generic::Family::RegisterMma,
             static_cast<std::uint8_t>(generic::invariant_rmma(problem.k, tokens))};
     }
-    return generic::route_query(device, problem.qtype, problem.policy, problem.epilogue, problem.n,
-                                problem.k, tokens);
+    return selected_route(card, device, problem, tokens);
 }
 
 // The cheapest route ranked for a call that `policy` admits: without eight-bit activations the
