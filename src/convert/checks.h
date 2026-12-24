@@ -110,6 +110,9 @@ struct PlannedProposal {
     std::uint64_t bytes = 0;
     bool mtp            = false; // MTP asks rows (the head serves it)
     bool dflash         = false; // DFlash asks rows
+    // The rows each reads, by speculation mode, as the converted artifact records them
+    // (DefaultProposal::drafter_rows, spec::artifact_proposal_rows).
+    spec::ProposalRows rows;
 };
 // `mtp_read`: what an MTP pass reads (a MoE MTP layer's routed experts at one row's share;
 // negative: `mtp_bytes`), `mtp_bytes` what the MTP layers store (out of the target's pass).
