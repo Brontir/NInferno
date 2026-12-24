@@ -2149,6 +2149,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - Served, one stream at depth 5 (six tokens), ms a round, the ring from nine tokens and from five:
     Gemma 4 12B Q4_K_M RTX 3060 29.76 and 29.48, RTX 4090 11.28 and 11.07, RTX 5070 Ti 12.53 and 12.12,
     RTX 5090 7.03 and 6.86; Qwen3.8 27B UD-Q4_K_S RTX 4090 23.23 and 22.58, RTX 5090 14.67 and 14.18.
+- **Measured, the small formats** (DECISIONS 153). The tile's time against the best other int8 route's,
+  one call after an L2 flush, 3840×3840, 3840×15360 and 15360×3840 summed, percent at 9 / 16 / 32 tokens:
+
+  | | Q2_K | IQ2_XXS | IQ2_XS | IQ2_S | IQ1_S | IQ1_M | Q4_0 | Q8_0 |
+  |---|---|---|---|---|---|---|---|---|
+  | RTX 3060 | -39 / -35 / -28 | -40 / -39 / -32 | -25 / -25 / -18 | -22 / -24 / -22 | -33 / -39 / -39 | -24 / -28 / -45 | -30 / -30 / -38 | -14 / -16 / -20 |
+  | RTX 3090 | -39 / -35 / -32 | -38 / -38 / -35 | -22 / -24 / -22 | -17 / -19 / -23 | -28 / -33 / -38 | -21 / -24 / -40 | -17 / -26 / -36 | -6 / -10 / -9 |
+  | RTX 4060 Ti | -24 / -23 / -34 | -35 / -35 / -31 | -30 / -27 / -28 | -31 / -30 / -30 | -29 / -35 / -38 | -36 / -38 / -43 | -7 / -8 / -13 | |
+  | RTX 4070 Ti | -29 / -28 / -35 | -35 / -38 / -39 | -29 / -26 / -28 | -34 / -31 / -33 | -21 / -28 / -39 | -37 / -37 / -48 | -10 / -10 / -15 | -2 / -2 / -4 |
+  | RTX 4070 Ti SUPER | -33 / -30 / -36 | -35 / -35 / -32 | -28 / -25 / -26 | -34 / -31 / -29 | -29 / -35 / -39 | -38 / -39 / -49 | -13 / -14 / -24 | -3 / -3 / -8 |
+  | RTX 4090 | -24 / -23 / -35 | -35 / -35 / -38 | -39 / -41 / -37 | -29 / -32 / -37 | -37 / -39 / -38 | -36 / -38 / -51 | -8 / -13 / -21 | -13 / -15 / -23 |
+  | RTX 5070 Ti | -41 / -36 / -40 | -38 / -38 / -37 | -29 / -27 / -23 | -33 / -30 / -30 | -40 / -41 / -39 | -38 / -39 / -49 | -18 / -21 / -29 | -16 / -17 / -22 |
+  | RTX 5090 | -39 / -33 / -38 | -40 / -37 / -36 | -26 / -25 / -24 | -27 / -26 / -28 | -37 / -34 / -36 | -30 / -37 / -56 | -21 / -24 / -31 | -19 / -23 / -36 |
+
+  - The worst cells: Q4_0 +8.6 % and Q8_0 +4.4 %, both a 3840×3840 matrix on the RTX 4090; of the 1- and
+    2-bit formats -4.5 %.
+  - At 5 to 8 tokens a small matrix loses: 1024×3840 on an RTX 5090 up to 57 % (IQ1_M). These formats ask
+    the tile's work there too (`ring_verify_by_work`).
 - **Measured, the quantizer.** The tile quantizes its own activation at 8 columns where the read hides it
   (`ring_hides_quantizer`), else a launch before it does. At 16 columns its own costs what the launch
   does. The projections of Gemma 4 12B at 12 and 16 tokens, own against launch: RTX 4090 -2.8 and
@@ -2160,8 +2178,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (`ring_past_l1`). Rounds of 42 and 48 tokens: RTX 4090 -6 %, RTX 4070 Ti -3, RTX 4070 Ti SUPER -1
   and with IQ3_XXS -4 to -5, RTX 5090 and 5070 Ti -1 to -2. What was tried beside it: DECISIONS 131.
 - **Decision.** Kept.
-  - The dispatch gives it the K-quants and the codebook formats from five tokens (`ring_verify`,
-    `format_rules.h`) and every format it reads at every width under the exact profile. To eight tokens
+  - The dispatch gives it every format of a GGUF file it reads from five tokens (`ring_verify`,
+    `format_rules.h`), the 1- and 2-bit ones, Q4_0 and Q8_0 where an SM gets work enough
+    (`ring_verify_by_work`), and every format at every width under the exact profile. To eight tokens
     a duel of the board can take the call from the rule.
   - A prompt's call of up to 64 tokens, in every format it reads, under `fast` and `int8` (DECISIONS 135).
   - The round's price follows the dispatch: past eight rows the same rule, then the tile's own law
