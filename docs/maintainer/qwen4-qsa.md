@@ -212,9 +212,10 @@ follows neither the context nor the overlap.
   the rule below.
 - The FP8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
   `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
-  profile. With N the envelope's max visible keys it takes the dense kernel for W >= 64 unless
-  2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the union-sparse kernel's cost for rows
-  choosing independently against the dense kernel's; from N of about 30K on with W = 2048).
+  profile. With N the envelope's max visible keys it takes the dense kernel while its products of a
+  row and a key, max(W, 64) x (N - W / 2), are at most 1.5 times the union-sparse kernel's, W in
+  groups of 8 rows x N (1 - (1 - min(N, 2052) / N)^8) for rows that choose independently: never up
+  to 40 rows, to 8.6K keys at 48 and to 16K from 57 rows on (17.6K at 2048).
 - Rows with r + 1 <= 2051 select every key, and the plain `causal_softmax_attention` serves them
   with any storage. Over INT8 keys a prompt's call that passes that length is cut there in the
   attention alone (`TextContext::qwen4_dense_rows`): a row's kernel follows its place in the
