@@ -2,12 +2,15 @@
 // causal_domain_refusal), no GPU: each refusal names its reason and its kind (not a call, the
 // execution contract, not compiled), and the plans' admission and the workspace query agree on
 // every row count, width and envelope at the boundaries for every KV storage. And the INT8 plan of
-// a decode graph on the boards' SM counts: one CTA an SM where they fill the card once; and the
-// time of a prompt call's CTAs, against each of them dealt in turn.
+// a decode graph on the boards' SM counts: one CTA an SM where they fill the card once; the time of
+// a prompt call's CTAs, against each of them dealt in turn; and the calls of the invariant route
+// profile that take the narrow split's kernel.
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ops/common/companion_room.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/softmax_attention/common/causal_geometry.h"
+#include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_layout.h"
 #include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
@@ -111,11 +114,53 @@ void check_int8_prompt_makespan() {
     }
 }
 
+// The narrow split's kernel under the invariant route profile (causal_narrow_split_tiles): one row
+// tile at any depth, and in a short window any verify, none past a verify's widths and none of
+// another profile.
+template <class Plan>
+void check_narrow_split(const char* dtype,
+                        Plan (*make)(int, int, int, int, CausalAttentionExecutionEnvelope, int)) {
+    for (const detail::CausalHeadPair p : detail::kCausalHeadPairs) {
+        for (const int sms : {170, 128, 82, 70, 66, 60, 34, 28}) {
+            for (const int batch : {1, 2, 8}) {
+                for (int width = 1; width <= (batch == 1 ? 65 : detail::kCausalMaxBatchedWidth);
+                     ++width) {
+                    for (const std::uint32_t keys : {512u, 4096u, 32768u, 262144u}) {
+                        const auto plan_of = [&] {
+                            return make(p.query_heads, p.kv_heads, width, batch, {1, keys}, sms);
+                        };
+                        const std::string cell =
+                            std::string(dtype) + " " + std::to_string(p.query_heads) + "/" +
+                            std::to_string(p.kv_heads) + " heads, " + std::to_string(batch) +
+                            " x " + std::to_string(width) + " tokens, " + std::to_string(keys) +
+                            " keys, " + std::to_string(sms) + " SMs";
+                        expect(!plan_of().narrow_split, "outside the profile: " + cell);
+                        const ninferno::ops::ScopedInvariantRoutes invariant;
+                        const Plan plan     = plan_of();
+                        const int row_tiles = (width * (p.query_heads / p.kv_heads) + 15) / 16;
+                        const bool verify =
+                            NINFERNO_BUILD_ARCH >= 80 && width <= detail::kCausalMaxBatchedWidth;
+                        expect(!plan.narrow_split || (verify && plan.partition.aligned &&
+                                                      plan.launch_columns == width),
+                               "not a verify's call: " + cell);
+                        expect(!verify || plan.narrow_split || row_tiles > 1,
+                               "a narrow call on the other tile: " + cell);
+                        expect(!verify || plan.narrow_split || keys > 512 || batch * width > 8,
+                               "a short window on the other tile: " + cell);
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     check_int8_decode_wave();
     check_int8_prompt_makespan();
+    check_narrow_split("INT8", detail::make_int8_kv_causal_plan);
+    check_narrow_split("BF16", detail::make_bf16_kv_causal_plan);
     const CausalAttentionExecutionEnvelope ok{1, 4096};
     // Admitted at the boundaries: 8 rows of 16 columns, one row of any width, every pair.
     for (const detail::CausalHeadPair p : detail::kCausalHeadPairs) {

@@ -2,6 +2,7 @@
 #include "core/per_device.h"
 #include "ops/softmax_attention/common/causal_column_chunks.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/instances.h"
+#include "ops/softmax_attention/dense/causal_cache/int8/narrow_split.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_launch.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/template_launch.cuh"
@@ -88,14 +89,24 @@ void execute_grouped(const Tensor& q, const Tensor& positions, float scale,
     });
 }
 
-template <class G, int Tokens>
-void parallel_grouped(const CausalAttentionOperands& p, Int8KvReadView cache,
-                      CausalKvPartition partition, CausalPartialView partial, cudaStream_t stream) {
-    using Instance    = Int8KvGroupedInstance<G, Tokens>;
-    const auto invoke = [&]<bool MultiBatch, bool Masked>() {
-        launch_int8_kv_grouped_mma<G, typename Instance::Schedule, MultiBatch, Masked, false,
-                                   CausalCachedInput, true>(p, cache, {}, partition, partial,
-                                                            stream);
+template <class G, int Tokens, bool Writable, class Input>
+void parallel_grouped(const CausalAttentionOperands& p, Int8KvCacheView<Writable> cache,
+                      Input input, const Int8KvCausalPlan& plan, CausalPartialView partial,
+                      cudaStream_t stream) {
+    using Instance                    = Int8KvGroupedInstance<G, Tokens>;
+    const CausalKvPartition partition = plan.partition;
+    const auto invoke                 = [&]<bool MultiBatch, bool Masked>() {
+#if NINFERNO_BUILD_ARCH >= 80
+        if (plan.narrow_split)
+            launch_causal_narrow_split<Int8NarrowSplit<G>, MultiBatch, Masked, Writable>(
+                p, cache, input, partition.capacity, partial, stream);
+#endif
+        if constexpr (!Writable) {
+            if (!plan.narrow_split)
+                launch_int8_kv_grouped_mma<G, typename Instance::Schedule, MultiBatch, Masked,
+                                           false, CausalCachedInput, true>(
+                    p, cache, input, partition, partial, stream);
+        }
         launch_causal_natural_merge<G, typename Instance::Merge, MultiBatch, Masked, false, true>(
             p, cache.valid_columns, partition, partial, stream);
     };
@@ -112,8 +123,9 @@ void parallel_grouped(const CausalAttentionOperands& p, Int8KvReadView cache,
     }
 }
 
-void execute_parallel(const CausalAttentionOperands& p, Int8KvReadView cache,
-                      const Int8KvCausalPlan& plan, WorkspaceArena& workspace,
+template <bool Writable, class Input>
+void execute_parallel(const CausalAttentionOperands& p, Int8KvCacheView<Writable> cache,
+                      Input input, const Int8KvCausalPlan& plan, WorkspaceArena& workspace,
                       cudaStream_t stream) {
     auto scope         = workspace.scope();
     const auto partial = allocate_causal_partials(workspace, plan.query_heads, plan.launch_columns,
@@ -124,7 +136,7 @@ void execute_parallel(const CausalAttentionOperands& p, Int8KvReadView cache,
             auto view          = cache;
             view.valid_columns = valid;
             with_causal_geometry(plan.query_heads, plan.kv_heads, [&]<class G>() {
-                parallel_grouped<G, Int8KvCausalPlan::kTokenTile>(part, view, plan.partition,
+                parallel_grouped<G, Int8KvCausalPlan::kTokenTile>(part, view, input, plan,
                                                                   partial.view(), stream);
             });
         });
@@ -251,6 +263,17 @@ bool int8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
     const auto* gate_data = gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr;
     const auto plan       = make_int8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3],
                                                      envelope, execution.multiprocessor_count);
+    const CausalAppendInput fresh{static_cast<const __nv_bfloat16*>(k.data),
+                                  static_cast<const __nv_bfloat16*>(v.data)};
+    if (plan.narrow_split) {
+        auto p = make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                      cache.num_kv_heads);
+        p.gate = gate_data;
+        execute_parallel(
+            p, make_quantized_causal_cache_view<Int8KvCacheView<true>>(cache, &valid, &rows), fresh,
+            plan, workspace, stream);
+        return true;
+    }
     if (plan.family != Int8KvFamily::Grouped || key_major_takes()) {
         kv_cache_append_batch_launch(k, v, positions, valid, rows, cache, stream);
         auto p = make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
@@ -273,13 +296,11 @@ bool int8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
         if (key_major_takes())
             execute_key_major(p, view, plan, workspace, stream);
         else
-            execute_parallel(p, view, plan, workspace, stream);
+            execute_parallel(p, view, CausalCachedInput{}, plan, workspace, stream);
         return true;
     }
-    execute_grouped(q, positions, scale, cache, &valid, &rows,
-                    CausalAppendInput{static_cast<const __nv_bfloat16*>(k.data),
-                                      static_cast<const __nv_bfloat16*>(v.data)},
-                    plan, workspace, out, stream, gate_data);
+    execute_grouped(q, positions, scale, cache, &valid, &rows, fresh, plan, workspace, out, stream,
+                    gate_data);
     return true;
 }
 
@@ -304,8 +325,8 @@ void int8_kv_cached_attention(const Tensor& q, const Tensor& positions, float sc
     else if (plan.family == Int8KvFamily::ParallelGrouped)
         execute_parallel(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                               cache.num_kv_heads),
-                         make_quantized_causal_cache_view<Int8KvCacheView<false>>(view), plan,
-                         workspace, stream);
+                         make_quantized_causal_cache_view<Int8KvCacheView<false>>(view),
+                         CausalCachedInput{}, plan, workspace, stream);
     else
         execute_grouped(q, positions, scale, view, nullptr, nullptr, CausalCachedInput{}, plan,
                         workspace, out, stream);

@@ -991,6 +991,13 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the same measurement of the 128-row tiles (Qwen3.5 group 8)",
                    "the comment names no board or timing: none left out",
                    "causal_cache/bf16/plan.cpp at kTiled128MinWidth")},
+    {kBf16CausalPlan, "kNarrowSplitMaxTurns",
+     Holdout::none(
+         "four boards of sm_89, four geometries, 3 to 16 tokens, windows of 1 to 28K keys, "
+         "one to eight sequences (the causal attention bench)",
+         "the RTX 4060 Ti alone needs it, so none left out: 7 % without, 3 % with it; four "
+         "boards of sm_86 and sm_120 take no limit",
+         "causal_cache/bf16/plan.cpp at kNarrowSplitMaxTurns")},
     {kBf16CausalPlan, "kLongCtaSmDivisor",
      Holdout::none("upstream's tuning on the RTX 5090: 85 CTAs per tile on 170 SMs",
                    "one board: none left out; every board takes half its SMs",
@@ -1010,6 +1017,14 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "both boards of sm_86 at hand fitted it: none left out; the turns they gave are "
                    "beside it",
                    "causal_cache/int8/plan.cpp at kOneCtaKeyTiles")},
+    {kInt8CausalPlan, "kNarrowSplitHalfTurns",
+     Holdout::none(
+         "eight boards of sm_86, sm_89 and sm_120, four geometries, 3 to 16 tokens, "
+         "windows of 1 to 28K keys (the causal attention bench)",
+         "each board left out in turn gives the same value, but 5 for 4.5 without the RTX "
+         "4070 Ti SUPER, one call of which is then 6 % slower than with the other tile; "
+         "on the rest 3 % at most (decision 145); the calls are not in the repository",
+         "causal_cache/int8/plan.cpp at kNarrowSplitHalfTurns")},
     {kInt8CausalPlan, "kUnevenWaveKeyTiles",
      Holdout::none("the RTX 5070 Ti, 24/4 heads, eight tokens of 2, 4 and 8 sequences, windows of "
                    "512 to 28K keys each (the causal attention bench)",
