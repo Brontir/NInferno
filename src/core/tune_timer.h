@@ -76,10 +76,14 @@ public:
     // Launches a kernel that writes `bytes` at `x`, for the next launch to find in the L2.
     void write(void* x, std::size_t bytes);
 
-    // The same as a long kernel does that is written to be followed (core/pdl.cuh): the next launch
-    // may start at once, and waits `us` microseconds for what this one writes at its end. Under it
-    // a dependent's launch and the first read of its code cost nothing.
-    void write_late(void* x, std::size_t bytes, double us);
+    // The same as a projection does that is written to be followed (core/pdl.cuh): the next launch
+    // may start at once, and waits for what this one writes at its end. Under it a dependent's
+    // launch and the first read of its code cost nothing. Its weight does: until the end this one
+    // reads `read` bytes of memory, of what evict(i) left alone and one L2 at most. Beside a kernel
+    // that only took its time a route's first reads were free, and the routes that make the most
+    // of them before they wait won: Gemma 4 E4B's 2560x10240 of Q6_K on an RTX 5090, r8.w8r2
+    // against r8.w8r1, -4.6 us, where a round takes 0.4 more with it.
+    void write_late(void* x, std::size_t bytes, std::size_t read, int i);
 
     // Launches one thread that holds the stream for `us` microseconds, for a kernel of another
     // stream to take its SMs meanwhile.

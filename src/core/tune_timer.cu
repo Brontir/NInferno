@@ -58,18 +58,33 @@ __global__ void foreign_code_kernel(float seed, float* never) {
     if (v[0] + v[1] + v[2] + v[3] == 12345.0F) *never = v[0];
 }
 
-template <bool Late>
-__global__ void write_activations_kernel(uint4* x, std::size_t n, unsigned long long ns) {
-    if constexpr (Late) {
-        if (threadIdx.x == 0) pdl::trigger_dependents();
-        pdl::wait_for_dependencies();
-        hold(ns);
-    }
-    constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
+constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
+
+__device__ void write_activations(uint4* x, std::size_t n) {
     for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x; i < n;
          i += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
         x[i] = make_uint4(kTwoValues, kTwoValues, kTwoValues, kTwoValues);
     }
+}
+
+__global__ void write_activations_kernel(uint4* x, std::size_t n) { write_activations(x, n); }
+
+// Four reads of a thread are under way at a time: 32 KB an SM, three times what the memory's
+// latency holds of an RTX 5090's share of its rate.
+__global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, std::size_t words) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const std::size_t step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+    unsigned acc           = 0;
+    for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x;
+         i + 3 * step < words; i += 4 * step) {
+        const uint4 a = weight[i], b = weight[i + step], c = weight[i + 2 * step],
+                    d = weight[i + 3 * step];
+        acc ^= a.x ^ b.y ^ c.z ^ d.w;
+    }
+    __syncthreads();
+    // The buffer is zeros: the store happens, and the loads cannot be dropped.
+    if (acc != 0x9e3779b9U) write_activations(x, n);
 }
 
 int multiprocessors() {
@@ -133,15 +148,18 @@ void TuneTimer::evict(int i) {
 void TuneTimer::write(void* x, std::size_t bytes) {
     const std::size_t words = bytes / 16;
     const auto blocks = std::clamp<std::size_t>((words + 255) / 256, 1, multiprocessors() * 4);
-    write_activations_kernel<false>
-        <<<static_cast<unsigned>(blocks), 256, 0, stream_>>>(static_cast<uint4*>(x), words, 0);
+    write_activations_kernel<<<static_cast<unsigned>(blocks), 256, 0, stream_>>>(
+        static_cast<uint4*>(x), words);
     CUDA_CHECK(cudaGetLastError());
 }
 
-void TuneTimer::write_late(void* x, std::size_t bytes, double us) {
-    CUDA_CHECK(pdl::launch_dependent({dim3(multiprocessors()), dim3(256), 0, stream_},
-                                     write_activations_kernel<true>, static_cast<uint4*>(x),
-                                     bytes / 16, static_cast<unsigned long long>(us * 1000.0)));
+void TuneTimer::write_late(void* x, std::size_t bytes, std::size_t read, int i) {
+    const std::size_t half = flush_.bytes / 2;
+    const auto* weight     = static_cast<const std::byte*>(flush_.p) + ((i + 1) % 2) * half;
+    CUDA_CHECK(pdl::launch_dependent({dim3(2 * multiprocessors()), dim3(256), 0, stream_},
+                                     projection_kernel, static_cast<uint4*>(x), bytes / 16,
+                                     reinterpret_cast<const uint4*>(weight),
+                                     std::min(read, half) / 16));
 }
 
 void TuneTimer::wait(double us) {

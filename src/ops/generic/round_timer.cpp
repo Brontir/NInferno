@@ -27,7 +27,7 @@ constexpr std::chrono::milliseconds kRest{50};
 constexpr std::chrono::milliseconds kWarm{150};
 // The activations of a call come from the layer's norm, or from another projection where the call
 // adds to the residual (a feed-forward's or an attention's last) or reads more values than any
-// model's hidden state has. A projection runs this long at least.
+// model's hidden state has. A projection reads its weight this long at least.
 constexpr std::int32_t kWidestHidden = 8192;
 constexpr double kProjectionUs       = 8;
 // A companion takes its SMs while they are idle, as at the start of a round, whose first kernels
@@ -159,7 +159,9 @@ void RoundRace::fill(int i) {
         timer.write(hidden_->data, hidden_->bytes()); // the residual the layer before added to
         ops::rmsnorm(*hidden_, gain_, 1e-6F, true, x_, timer_.stream_);
     } else {
-        timer.write_late(x_.data, x_.bytes(), kProjectionUs);
+        const double rate = device_class().facts.dram_bytes_per_s(); // 0: not known
+        timer.write_late(x_.data, x_.bytes(), static_cast<std::size_t>(kProjectionUs * 1e-6 * rate),
+                         i);
     }
 }
 
