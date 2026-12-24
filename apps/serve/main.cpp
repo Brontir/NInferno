@@ -461,7 +461,8 @@ int main(int argc, char** argv) {
             if (axes->chunk) { // the widest; not explicit (product::apply_start_axes)
                 options.prefill_chunk = *axes->chunk;
                 // Decided by the choice: no wider automatic rung (#1483).
-                options.prefill_chunk_by_choice = axes->chunk_by_speed;
+                options.prefill_chunk_by_choice     = axes->chunk_by_speed;
+                options.prefill_chunk_narrowed_from = axes->chunk_narrowed_from;
             }
             // The drafter the choice weighed for --spec auto: plain decode, or the profile chosen
             // again for its mode.
