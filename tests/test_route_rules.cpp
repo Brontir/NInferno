@@ -831,6 +831,7 @@ const std::vector<NotRule>& not_rules() {
         {"generic_ring.cuh", "kValues", 1,
          "the activation values a thread quantizes at once (counted)"},
         {"generic_ring.cuh", "kMine", 1, "how many times a stage it does (counted)"},
+        {"generic_ring_codecs.cuh", "kGridBytes", 1, "a codec's table size (a layout fact)"},
         {"generic_ring_codecs.cuh", "kMins", 13, "a codec's groups with a min (counted)"},
         {"generic_ring_quantize.cuh", "kValueLimit", 1,
          "the exact ring's largest activation, whose scale fits 31 bits (arithmetic)"},
