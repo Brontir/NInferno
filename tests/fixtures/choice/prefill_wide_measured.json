@@ -1,6 +1,9 @@
 {
  "about": "Prompt tokens a second of one request (the whole request, max_tokens 1), --spec none --no-prefix-reuse, on the cards whose prefill runs the wide tile (DECISIONS 135): tools/fits/prefill/measure_rows.py, the median of five requests a length, each of other words. The models are those of prefill_measured.json, whose rows of these cards were timed on the kernels before the tile; the boards' facts are the registry's.",
  "rows": [
+  {"card": "RTX 3060", "model": "Qwen3.5-4B", "quant": "Q4_K_M", "prompt": 3118, "prefill": 4495.0, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
+  {"card": "RTX 3060", "model": "Qwen3.5-4B", "quant": "Q4_K_M", "prompt": 7318, "prefill": 4379.9, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
+  {"card": "RTX 3060", "model": "Qwen3.5-4B", "quant": "Q4_K_M", "prompt": 21818, "prefill": 3963.4, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 3060", "model": "Qwen3.5-9B", "quant": "Q4_K_S", "prompt": 3118, "prefill": 2637.2, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 3060", "model": "Qwen3.5-9B", "quant": "Q4_K_S", "prompt": 7318, "prefill": 2599.9, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 3060", "model": "Qwen3.5-9B", "quant": "Q4_K_S", "prompt": 21818, "prefill": 2457.1, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
@@ -55,6 +58,9 @@
   {"card": "RTX 4070 Ti", "model": "Qwen3.5-9B-MTP", "quant": "Q4_K_M", "prompt": 3116, "prefill": 7543.2, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 4070 Ti", "model": "Qwen3.5-9B-MTP", "quant": "Q4_K_M", "prompt": 7316, "prefill": 7555.7, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 4070 Ti", "model": "Qwen3.5-9B-MTP", "quant": "Q4_K_M", "prompt": 21816, "prefill": 7161.9, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
+  {"card": "RTX 4070 Ti", "model": "Qwen3.5-9B-MTP", "quant": "Q8_0", "prompt": 3116, "prefill": 7305.2, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
+  {"card": "RTX 4070 Ti", "model": "Qwen3.5-9B-MTP", "quant": "Q8_0", "prompt": 7316, "prefill": 7298.2, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
+  {"card": "RTX 4070 Ti", "model": "Qwen3.5-9B-MTP", "quant": "Q8_0", "prompt": 21816, "prefill": 6689.3, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 4070 Ti", "model": "gemma-4-12b", "quant": "Q4_K_M", "prompt": 3119, "prefill": 4654.7, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 4070 Ti", "model": "gemma-4-12b", "quant": "Q4_K_M", "prompt": 7319, "prefill": 4450.8, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
   {"card": "RTX 4070 Ti", "model": "gemma-4-12b", "quant": "Q4_K_M", "prompt": 21819, "prefill": 3772.0, "source": "measure_rows.py, DECISIONS 135 over 129, 2026-12-24"},
