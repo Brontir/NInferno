@@ -3,6 +3,7 @@
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/program_impl.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "support/engine_options.h"
 
 #include <algorithm>
@@ -122,6 +123,9 @@ void require_full_positions(qwen::detail::ProgramImpl& program, std::int32_t row
 }
 
 void run(const char* artifact, SpeculativeBackend backend) {
+    // One call is held against several, and only the exact mode gives a token the bytes of any
+    // call. The fixture calls the execution without the program that opens its routes.
+    const ops::ScopedInvariantRoutes routes;
     DeviceContext device;
     models::LoadOptions selected;
     selected.speculative   = backend;
@@ -144,7 +148,6 @@ void run(const char* artifact, SpeculativeBackend backend) {
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 0;
     options.use_cuda_graph                                  = false;
-    // One call is held against several, and only this mode gives a token the bytes of any call.
     options.activations                                     = ActivationMode::Exact;
     options.speculative.backend                             = backend;
     options.speculative.draft_tokens                        = 3;
