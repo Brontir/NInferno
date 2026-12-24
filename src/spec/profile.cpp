@@ -723,21 +723,19 @@ double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
 namespace {
 
 // What a round of a chain yields on a group of sections: `chain` tokens, and `breaks`, its chance
-// to break. `thinking`: the thinking section's group, or the answers'.
+// to break.
 struct ChainRounds {
     double weight, chain, breaks;
-    bool thinking;
 };
 
 // A chain of `config` from the rounds of one of its mode at a measured depth, the drafts accepted
 // as a geometric run.
 ChainRounds chain_rounds(double tokens, std::int32_t measured_depth, const SpecConfig& config,
-                         double weight, bool thinking) {
+                         double weight) {
     const double rate = geometric_rate(tokens, measured_depth);
-    return {.weight   = weight,
-            .chain    = geometric_tokens(rate, config.k),
-            .breaks   = 1.0 - std::pow(rate, double(config.k)),
-            .thinking = thinking};
+    return {.weight = weight,
+            .chain  = geometric_tokens(rate, config.k),
+            .breaks = 1.0 - std::pow(rate, double(config.k))};
 }
 
 // The sections of a chain of `config`: as the profile measured its mode and head at the depth
@@ -763,75 +761,61 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
             if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
             const double tokens =
                 m.drafted > 0 ? 1.0 + double(nearest.k) * m.acceptance() : m.tokens_per_round();
-            out.push_back(
-                chain_rounds(tokens, nearest.k, config, weight, key.second == "thinking"));
+            out.push_back(chain_rounds(tokens, nearest.k, config, weight));
         }
         return out;
     }
     const ServedChoices runs =
         profile.served ? *profile.served
                        : ServedChoices{profile.overall, profile.thinking, profile.non_thinking};
-    const auto add = [&](const Choice& c, double weight, bool thinking) {
+    const auto add = [&](const Choice& c, double weight) {
         if (c.tokens_per_round > 1.0 && nearer(c.config, SpecConfig{})) {
-            out.push_back(chain_rounds(c.tokens_per_round, c.config.k, config, weight, thinking));
+            out.push_back(chain_rounds(c.tokens_per_round, c.config.k, config, weight));
         }
     };
-    add(runs.thinking, section_weight("thinking"), true);
+    add(runs.thinking, section_weight("thinking"));
     add(runs.non_thinking,
-        section_weight("math") + section_weight("code") + section_weight("prose"), false);
-    if (out.empty()) { add(runs.overall, 1.0, false); }
+        section_weight("math") + section_weight("code") + section_weight("prose"));
+    if (out.empty()) { add(runs.overall, 1.0); }
     return out;
 }
 
 } // namespace
 
-PricedColumns priced_columns(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
-                             std::optional<bool> thinking) {
-    if (!profile.chooses_columns || !drafts_beside_chains(asked.mode)) { return {}; }
+std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& asked,
+                                std::int32_t streams) {
     // An artifact without a proposal head drafts with the full one at the depths its profile
     // measured and priced with it, or the other way round: a column more costs the target the same.
     SpecConfig config = asked;
-    if (!profile.side_price.contains(config.label())) {
+    auto priced       = profile.side_price.find(config.label());
+    if (priced == profile.side_price.end()) {
         config.proposal_head = !asked.proposal_head;
-        if (!profile.side_price.contains(config.label())) { config = asked; }
+        priced               = profile.side_price.find(config.label());
+        if (priced == profile.side_price.end()) { return 0; }
     }
+    const auto prices = priced->second.find(streams);
+    if (prices == priced->second.end()) { return 0; }
     const std::vector<ChainRounds> mix = sections_of(profile, config);
-    if (mix.empty()) { return {}; }
-    // A group without rounds of its own takes the mix's.
-    const bool grouped = thinking && std::any_of(mix.begin(), mix.end(), [&](const ChainRounds& s) {
-                             return s.thinking == *thinking;
-                         });
-    // The rounds of the mix's tokens where columns bring `share` of the chain's breaks back.
-    const auto rounds = [&](double share, bool asked_alone) {
-        double sum = 0;
-        for (const ChainRounds& s : mix) {
-            if (asked_alone && grouped && s.thinking != *thinking) { continue; }
-            sum += s.weight / (s.chain + s.breaks * share);
-        }
+    if (mix.empty()) { return 0; }
+    // The rounds of the mix's tokens with `sides` more columns than the chain's.
+    const auto rounds = [&](std::int32_t sides) {
+        const double share = mended_share(sides, config.k);
+        double sum         = 0;
+        for (const ChainRounds& s : mix) { sum += s.weight / (s.chain + s.breaks * share); }
         return sum;
     };
-    PricedColumns out;
-    double price       = 1.0; // of a round with out.sides more columns over the chain's alone
-    double least       = rounds(mended_share(0, config.k), false);
-    const auto entry   = profile.side_price.find(config.label());
-    const auto* prices = [&]() -> const std::vector<double>* {
-        if (entry == profile.side_price.end()) { return nullptr; }
-        const auto at = entry->second.find(streams);
-        return at == entry->second.end() ? nullptr : &at->second;
-    }();
-    for (std::size_t i = 0; prices != nullptr && i < prices->size(); ++i) {
+    std::int32_t best = 0;
+    double least      = rounds(0);
+    for (std::size_t i = 0; i < prices->second.size(); ++i) {
         const auto sides  = static_cast<std::int32_t>(i) + 1;
-        const double over = (*prices)[i];
-        const double with = rounds(mended_share(sides, config.k), false) * over;
-        if (over > 0 && with < least) {
-            least     = with;
-            price     = over;
-            out.sides = sides;
+        const double over = prices->second[i];
+        const double time = rounds(sides) * over;
+        if (over > 0 && time < least) {
+            least = time;
+            best  = sides;
         }
     }
-    const double alone = rounds(0.0, true);
-    if (alone > 0) { out.time = rounds(mended_share(out.sides, config.k), true) * price / alone; }
-    return out;
+    return best;
 }
 
 bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {

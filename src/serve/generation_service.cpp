@@ -602,7 +602,8 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         // The start's streams decide where a class's measured profile replaces a preliminary
         // pair (spec::GpuKey::streams), as the plan before the start decided it.
         spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
-        gpu.ask_of_start(options_.max_concurrency, options_.activations, options_.speculative);
+        gpu.streams      = options_.max_concurrency;
+        gpu.activations  = options_.activations;
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {

@@ -823,10 +823,9 @@ int main() {
         const sp::SpecConfig mtp5 = sp::SpecConfig::parse("mtp:5");
         const auto sides_of       = [](const sp::Profile& profile, const sp::SpecConfig& config,
                                  std::int32_t streams) {
-            return sp::priced_columns(profile, config, streams).sides;
+            return sp::priced_side_drafts(profile, config, streams);
         };
         sp::Profile p;
-        p.chooses_columns = true;
         sp::Measurement m;
         m.config       = mtp5;
         m.family       = "math";
@@ -868,79 +867,24 @@ int main() {
         p.side_price         = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
         expect(sides_of(p, mtp5, 1) == 2 && sides_of(p, mtp5, 2) == 0,
                "the breaks weigh by the time their section takes");
-        // A token's time: with the count that pays, else with none, whose columns bring a share of
-        // the breaks back all the same; the hard section alone gains more than the mix.
-        const auto over = [&](std::int32_t streams, std::optional<bool> thinking = std::nullopt) {
-            return sp::priced_columns(p, mtp5, streams, thinking).time;
-        };
-        const double none = over(2);
-        expect(near(none, 0.9408, 1e-3) && over(1) < none && over(3) == none,
-               "the chosen columns shorten a token's time with side drafts and without");
-        expect(over(1, false) == over(1) && over(1, true) == over(1),
-               "both sections are answers, and a group without rounds of its own reads the mix");
-        expect(sp::priced_columns(p, sp::SpecConfig::parse("dflash:5"), 1).time == 1.0,
-               "a drafter whose rounds verify whole chains");
-        p.measurements = {hard};
-        expect(over(1) < none, "the hard section gains more than the mix");
-        p.chooses_columns = false;
-        expect(over(1) == 1.0 && sides_of(p, mtp5, 1) == 0,
-               "a family whose rounds verify whole chains");
         // A published profile keeps its choices' tokens a round and no measurements.
         {
             sp::Profile published;
-            published.chooses_columns = true;
-            published.side_price      = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
-            expect(sides_of(published, mtp5, 1) == 0 &&
-                       sp::priced_columns(published, mtp5, 1).time == 1.0,
-                   "nothing known of its rounds");
+            published.side_price = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
+            expect(sides_of(published, mtp5, 1) == 0, "nothing known of its rounds");
             published.overall.config           = mtp5;
             published.overall.tokens_per_round = 3.4; // the two sections pooled
-            const auto pooled                  = sp::priced_columns(published, mtp5, 1);
-            expect(pooled.sides == 0 && near(pooled.time, 0.9588, 1e-3),
+            expect(sides_of(published, mtp5, 1) == 0,
                    "the default's rounds: two side drafts save 3.5 % of them for 4.4");
             published.non_thinking                  = published.overall;
             published.non_thinking.tokens_per_round = 2.4;
-            const auto hard_text                    = sp::priced_columns(published, mtp5, 1);
-            expect(hard_text.sides == 2 && hard_text.time < pooled.time,
-                   "the answers' own choice goes before it");
-            published.non_thinking.config = sp::SpecConfig::parse("mtp:5+head");
-            expect(sp::priced_columns(published, mtp5, 1).time == pooled.time,
-                   "a choice with another head says nothing of it");
-            const auto headed =
-                sp::priced_columns(published, sp::SpecConfig::parse("mtp:5+head"), 1);
-            expect(headed.time == pooled.time && headed.sides == pooled.sides,
+            expect(sides_of(published, mtp5, 1) == 2, "the answers' own choice goes before it");
+            const auto headed = sp::SpecConfig::parse("mtp:5+head");
+            expect(sides_of(published, headed, 1) == 2,
                    "a head nobody priced reads the other one's");
-        }
-        // The depth at several streams, by the whole chain's price and with the chosen columns:
-        // three streams have room for ten drafts a row for next to nothing at depth 3 and none at
-        // depth 5, whose chain alone is worth 3 % more there.
-        p.measurements        = {m, hard};
-        sp::Measurement plain = m;
-        plain.config          = sp::SpecConfig{};
-        plain.rounds = plain.drafted = plain.accepted = 0;
-        plain.tokens                                  = 1000;
-        plain.seconds                                 = 30;
-        p.measurements.push_back(plain);
-        plain.family = "prose";
-        p.measurements.push_back(plain);
-        p.overall.config      = mtp5;
-        p.overall.tok_s       = 2.0;
-        p.overall.plain_tok_s = 1.0;
-        p.round_price_one     = {{"mtp:3", 0.9}, {"mtp:5", 1.0}};
-        const auto shallow    = sp::priced_gain(p, sp::SpecConfig::parse("mtp:3"), std::nullopt);
-        expect(shallow.has_value(), "a shallower depth's gain from the deeper one's");
-        p.joint_scale = {{"mtp:3", {{3, 0.8 * 2.0 / *shallow}}}, {"mtp:5", {{3, 0.8 * 1.03}}}};
-        p.side_price  = {{"mtp:3", {{3, std::vector<double>(10, 1.01)}}},
-                         {"mtp:5", {{3, std::vector<double>(10, 1.5)}}}};
-        for (const bool chooses : {false, true}) {
-            p.chooses_columns         = chooses;
-            p.joint_scale["mtp:3"][2] = p.joint_scale["mtp:3"][3];
-            p.joint_scale["mtp:5"][2] = p.joint_scale["mtp:5"][3];
-            p.side_price["mtp:3"][2]  = p.side_price["mtp:3"][3];
-            p.side_price["mtp:5"][2]  = p.side_price["mtp:5"][3];
-            const std::string load    = sp::load_label(sp::facts_load(p));
-            expect(load == (chooses ? "2:3,4:0" : "2:5,4:0"),
-                   "the depth under load with the columns it leaves room for: " + load);
+            published.non_thinking.config = headed;
+            expect(sides_of(published, mtp5, 1) == 0,
+                   "a choice with another head says nothing of it");
         }
     }
     // Under the generation median the profile is selected on the record that measured the most

@@ -642,39 +642,6 @@ void test_drafter_downloads_off() {
           "a hub GGUF's subjects plan its separate drafter with downloads off");
 }
 
-// The columns a round gives to the likeliest places enter the prices of a start whose rounds choose
-// them: not under --side-drafts off or --activations exact, whose rounds verify whole chains.
-void test_whole_chains() {
-    spec::GpuKey gpu = pr::gpu_key_of(
-        pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
-    const pr::PlannedTarget target{.repo   = "unsloth/Qwen3.8-27B-GGUF",
-                                   .facts  = qwen27b_facts(),
-                                   .gguf   = true,
-                                   .quant  = "UD-Q4_K_M",
-                                   .commit = kQwen27bCommit};
-    const auto chooses = [&](std::uint32_t side_draft_tokens,
-                             ninferno::ActivationMode activations) {
-        gpu.ask_of_start(8, activations, {.side_draft_tokens = side_draft_tokens});
-        const pr::SpeculationSubject mtp =
-            pr::subject_of_mode(pr::planned_subject(target, gpu), spec::Mode::Mtp);
-        const spec::Profile& priced = pr::head_priced_profile(mtp);
-        const ninferno::SpeculativeOptions options{.backend = ninferno::SpeculativeBackend::Mtp,
-                                                   .draft_tokens = 5};
-        check(priced.chooses_columns == !pr::priced_side_drafts(options, priced).empty(),
-              "side drafts priced where the rounds choose their columns");
-        return priced.chooses_columns;
-    };
-    check(gpu.streams == 0 &&
-              chooses(ninferno::SpeculativeOptions::kSideDraftsAuto,
-                      ninferno::ActivationMode::Fast) &&
-              chooses(4, ninferno::ActivationMode::Int8) && gpu.streams == 8,
-          "rounds that choose their columns priced as whole chains");
-    check(!chooses(0, ninferno::ActivationMode::Fast) &&
-              !chooses(ninferno::SpeculativeOptions::kSideDraftsAuto,
-                       ninferno::ActivationMode::Exact),
-          "rounds of whole chains priced with the columns they do not choose");
-}
-
 // The head's own resolution (#777): a server that drafts with DFlash2 (subject_of_mode) keeps the
 // kinds it does not draft with, so the model's MTP head is priced from this model's own lab
 // measurement of it (head_priced_profile); the lab's pairs answer by the target's own weights or a
@@ -1350,7 +1317,6 @@ int main() {
     test_planned_draft_head();
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
-    test_whole_chains();
     test_measured_class_profile_over_sibling();
     test_no_missing_drafter_named_where_all_are_built_in();
     if (failures != 0) {

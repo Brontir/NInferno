@@ -1378,8 +1378,8 @@ Json App::artifact_plan_json(const fs::path& artifact, int gpu, const product::L
     const product::LaunchPlanOptions options = product::launch_options(launch);
     inputs.options                           = options.options;
     inputs.ask                               = options.ask;
-    inputs.gpu.ask_of_start(options.options.max_concurrency, options.options.activations,
-                            options.ask.given);
+    inputs.gpu.streams = options.options.max_concurrency; // spec::GpuKey::streams
+    inputs.gpu.activations = options.options.activations;
     inputs.pins    = product::ChoicePins{
            .kv = launch.exact || (!launch.kv_dtype.empty() && launch.kv_dtype != "auto"),
            .activations = launch.activations_pinned()};
@@ -1856,8 +1856,8 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
     }
     inputs.options        = options.options;
     inputs.ask            = options.ask;
-    inputs.gpu.ask_of_start(options.options.max_concurrency, options.options.activations,
-                            options.ask.given);
+    inputs.gpu.streams    = options.options.max_concurrency; // spec::GpuKey::streams
+    inputs.gpu.activations = options.options.activations;
     // The launch pins the KV codec and the activations the user chose; the rest is chosen.
     // The exact preset also pins BF16 KV (launch_options resolves it, the launch passes it).
     inputs.pins = product::ChoicePins{.kv          = launch.exact || (!launch.kv_dtype.empty() && launch.kv_dtype != "auto"),

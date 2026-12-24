@@ -1011,8 +1011,8 @@ int run_spec_tune(int argc, char** argv) {
         if (config.enabled()) {
             options.speculative.backend       = product::backend_of(config.mode);
             options.speculative.draft_tokens  = static_cast<std::uint32_t>(config.k);
-            // A profile holds what whole chains bring; the engine's price of a round adds what
-            // choosing its columns does (spec::priced_columns).
+            // A profile holds what whole chains bring: the price of side drafts builds on it
+            // (spec::priced_side_drafts).
             options.speculative.side_draft_tokens = 0;
             options.speculative.proposal_head =
                 config.proposal_head ? ProposalHead::Optimized : ProposalHead::Full;

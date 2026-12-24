@@ -247,15 +247,12 @@ std::string analyzer_note(const spec::PassFacts& target, const spec::CardRates& 
 }
 
 // One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
-// (#1315), and whether the start's rounds choose their verify columns (`chooses_columns`,
-// Profile::chooses_columns): a named local tune's own measured table stays; else price_or_measured
-// (the price, the class's measured table where it prices nothing at two streams); with nothing to
-// price with or no known one-request gain, measured_or_unpriced. `whose` names the facts in the
-// note.
+// (#1315): a named local tune's own measured table stays; else price_or_measured (the price, the
+// class's measured table where it prices nothing at two streams); with nothing to price with or no
+// known one-request gain, measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
                const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,
-               const std::string& whose, bool chooses_columns) {
-    resolved.profile.chooses_columns = chooses_columns;
+               const std::string& whose) {
     // Every choice it runs (overall, thinking, non-thinking): a profile whose default decodes
     // plainly may draft in thinking (Codex on #1319); facts_load prices each.
     const std::set<spec::Mode> modes = spec::drafting_modes(resolved.profile);
@@ -357,11 +354,10 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     }
     const spec::CardRates card = spec::card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
-    const bool columns = engine_support(artifact).chooses_columns && !gpu.whole_chains;
-    price_one(resolved, facts, why, card, &rows, "the artifact's round facts", columns);
+    price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
     resolved.facts = facts;
     for (auto& other : resolved.other_kinds) {
-        price_one(other, facts, why, card, &rows, "the artifact's round facts", columns);
+        price_one(other, facts, why, card, &rows, "the artifact's round facts");
         // A mode's own resolution replaces the primary one (subject_of_mode): it carries the
         // facts the offload's price reads too.
         other.facts = facts;
@@ -681,10 +677,9 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
     const spec::ProposalRows* rows = resolved.planned_rows ? &*resolved.planned_rows : nullptr;
-    const bool columns             = subject.support.chooses_columns && !gpu.whole_chains;
-    price_one(resolved, resolved.planned_facts, why, card, rows, whose, columns);
+    price_one(resolved, resolved.planned_facts, why, card, rows, whose);
     for (auto& other : resolved.other_kinds) {
-        price_one(other, other.planned_facts, why, card, rows, whose, columns);
+        price_one(other, other.planned_facts, why, card, rows, whose);
     }
 }
 
@@ -1556,7 +1551,7 @@ spec::Mode side_draft_mode(SpeculativeBackend backend) noexcept {
 std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                            const spec::Profile& priced) {
     std::vector<SideDrafts> out;
-    if (!drafts_beside_chains(options.backend) || !priced.chooses_columns) { return out; }
+    if (!drafts_beside_chains(options.backend)) { return out; }
     const spec::Mode mode      = side_draft_mode(options.backend);
     const std::uint32_t window = speculative_window(options);
     for (std::uint32_t depth = 1; depth <= window; ++depth) {
@@ -1566,7 +1561,7 @@ std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                           options.proposal_head == ProposalHead::Optimized};
         for (std::uint32_t rows = 1; rows <= kMaximumConcurrency; ++rows) {
             const std::int32_t columns =
-                spec::priced_columns(priced, config, static_cast<std::int32_t>(rows)).sides;
+                spec::priced_side_drafts(priced, config, static_cast<std::int32_t>(rows));
             if (columns > 0) {
                 out.push_back({.draft_tokens = depth,
                                .rows         = rows,
