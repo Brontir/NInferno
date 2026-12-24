@@ -71,11 +71,12 @@ constexpr std::array<std::string_view, 28> kNonDecisionVariables{
 
 // The maintainer options' keys in the options section with their release values: one given
 // otherwise is taint.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 13> kMaintainerDefaults{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 14> kMaintainerDefaults{{
     {"route_table", "unset"},
     {"route_dir", "unset"},
     {"dense_tune", "off"},
     {"moe_tune", "off"},
+    {"start_timing", "on"},
     {"tune_cache", "unset"},
     {"debug_prefill_cuts", ""},
     {"debug_poison", "unset"},
@@ -119,6 +120,16 @@ std::string joined(const std::vector<std::string>& items) {
     std::string out;
     for (const auto& item : items) { out += (out.empty() ? "" : ",") + item; }
     return out;
+}
+
+// Side drafts as "depth x rows: columns" ("5x1:10,5x2:4").
+std::string side_drafts_text(const std::vector<SideDrafts>& side_drafts) {
+    std::vector<std::string> items;
+    for (const SideDrafts& entry : side_drafts) {
+        items.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
+                        number(entry.columns));
+    }
+    return joined(items);
 }
 
 std::string_view activation_name(ActivationMode mode) {
@@ -307,6 +318,13 @@ DecisionSection facts_of(const DeviceClass& d, const DeviceFeatures& build, int 
     out["machine.reference_clock_khz"] = number(m.reference_clock_khz);
     out["machine.memory_clock_khz"]    = number(m.memory_clock_khz);
     out["machine.memory_bus_bits"]     = number(m.memory_bus_bits);
+    // The row's memory where its channels are not the width the memory clock alone says (a GDDR7
+    // board clocked below 24 Gbit/s; the ring tile's CTAs an SM read the width); absent
+    // otherwise, so every other device's fingerprint is unchanged.
+    if (dram_channel_bits(m.memory_type, m.memory_clock_khz) !=
+        dram_channel_bits(MemoryType::Unknown, m.memory_clock_khz)) {
+        out["machine.memory_type"] = std::string(to_string(m.memory_type));
+    }
     out["machine.share"]               = bits(m.share);
     // A MIG slice's memory share where it is not its SM share (#906); absent otherwise, so every
     // other device's fingerprint is unchanged.
@@ -423,6 +441,8 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.request_draft_tokens"] = joined(depths);
     out["speculative.ngram_draft_tokens"]   = number(s.ngram_draft_tokens);
     out["speculative.ngram_min_match"]      = number(s.ngram_min_match);
+    out["speculative.side_draft_tokens"]       = number(s.side_draft_tokens);
+    out["speculative.side_drafts"]             = side_drafts_text(s.side_drafts);
     out["speculative.proposal_head"]        = std::string(head_name(s.proposal_head));
     out["speculative.draft_width"]          = std::string(width_name(s.draft_width));
     out["speculative.drafter_source_identity"] = std::string(drafter_source_identity);
@@ -451,7 +471,9 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.route_dir"]            = given(m.route_dir);
     out["maintainer.dense_tune"]           = tune_mode_name(m.dense_tune);
     out["maintainer.moe_tune"]             = tune_mode_name(m.moe_tune);
+    out["maintainer.start_timing"]         = tune_mode_name(m.start_timing);
     // --tune-cache is read only while a tuner is on: alone it decides nothing and is not hashed.
+    // What the route duel reads there enters by content (sources.route_duel).
     const bool tuner_on          = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off;
     out["maintainer.tune_cache"] = given(tuner_on ? m.tune_cache : std::filesystem::path());
     std::vector<std::string> cuts;
@@ -466,6 +488,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.moe_path"]      = moe_path_name(m.moe_path);
     // The selector's precedence over evidence (#614 F1): taint whenever not legacy.
     out["maintainer.route_policy"] = route_policy_name(m.route_policy);
+    out["maintainer.weight_walk"]  = weight_walk_name(m.weight_walk);
     // The file-resident layers' test pin (#1574): taint whenever given.
     out["maintainer.expert_file_layers"] =
         m.expert_file_layers ? number(*m.expert_file_layers) : std::string("auto");
@@ -484,6 +507,7 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
         windows.push_back(number(window.draft_tokens));
     }
     out["speculative_windows"] = joined(windows);
+    out["side_drafts"]         = side_drafts_text(memory.side_drafts);
     std::vector<std::string> breakpoints;
     for (const std::int32_t t : route_breakpoints) { breakpoints.push_back(number(t)); }
     out["route_breakpoints"] = joined(breakpoints);

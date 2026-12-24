@@ -58,26 +58,6 @@ void describe_weight(DescribedWeight& out, QType qtype, Epilogue epilogue, std::
     shift(out.weight.scales, planes.scales);
 }
 
-// workspace_free_route with the evidence of the walk that gave the route it hands on: the
-// selection's own where the call keeps its route; for a call without workspace, the automatic
-// A16 walk's (the FP8 block tile) or the A16 heuristic's (W4A4, W4A8, I8), the walks
-// workspace_free_route makes.
-RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& problem,
-                                  const Weight& weight, std::int32_t tokens, bool prefill,
-                                  bool workspace) {
-    const Route kept =
-        workspace_free_route(selected.route, problem, weight, tokens, prefill, workspace);
-    if (kept == selected.route) return selected;
-    // The route is workspace_free_route's own (the run path's); the evidence is that of the walk
-    // it makes: the automatic A16 walk for the FP8 block tile, the A16 heuristic otherwise.
-    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
-    const RouteAnswer walk =
-        selected.route.family == Family::Fp8BlockMma
-            ? auto_answer(ask_below_profiles(tokens, prefill), a16, weight)
-            : heuristic_answer(ask_below_profiles(tokens, prefill), a16, weight);
-    return RouteAnswer{kept, walk.evidence};
-}
-
 // The engine's call as route_query describes it: `n` rows, K-wide contiguous x unless `ldx` says.
 CallLayout engine_call(std::int32_t n, std::int32_t k, std::int32_t tokens, Epilogue epilogue,
                        std::optional<std::size_t> workspace_free, bool x_aligned16, int ldx,
@@ -237,8 +217,8 @@ std::vector<Candidate> checked_candidates(
         // without changing its schedule name. Its score then describes another launch.
         if (run.r8_prequantized != r8_prequantized_takes(r, p.qtype, p.k, tokens, capacity))
             return true;
-        return executed_workspace_bytes(r, run.r8_prequantized, p.k, p.n, p.epilogue, tokens) >
-               workspace_free.value_or(0);
+        return executed_workspace_bytes(r, run.r8_prequantized, p.qtype, p.k, p.n, p.epilogue,
+                                        tokens) > workspace_free.value_or(0);
     });
     return candidates;
 }
@@ -265,6 +245,19 @@ RelativeAbstain relative_abstain_query(const DeviceClass& device, const Problem&
     DescribedWeight described;
     describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
     return relative_abstain(resolve_ask(tokens, prefill), p, described.weight);
+}
+
+DuelMenu duel_menu_query(const DeviceClass& device, const Problem& p, int tokens, int lanes,
+                         bool prefill, int parent_rows) {
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 ||
+        (parent_rows != 0 && parent_rows < call_weight_rows(p)))
+        return {};
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    return duel_menu(resolve_ask(tokens, prefill), p, described.weight);
 }
 
 std::vector<Route> relative_fit_candidates_query(const DeviceClass& device, const Problem& p,
@@ -321,8 +314,8 @@ RouteDescription describe_resolved(const DescribedWeight& described, const Probl
     const Route ran = resolved.executed;
     RouteDescription out;
     out.resolved        = resolved;
-    out.workspace_bytes = executed_workspace_bytes(ran, resolved.r8_prequantized, problem.k,
-                                                   problem.n, problem.epilogue, tokens);
+    out.workspace_bytes = executed_workspace_bytes(ran, resolved.r8_prequantized, problem.qtype,
+                                                   problem.k, problem.n, problem.epilogue, tokens);
     if (chunk_workspace) out.workspace_bytes = *chunk_workspace;
     // The register MMA's group-sums plane, where the call reads it (#619).
     if (resolved.group_sums) {

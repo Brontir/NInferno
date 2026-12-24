@@ -302,8 +302,9 @@ int run_qkv(const QkvCase& c) {
     if (c.rows) {
         // Every addressed row holds the reference K/V row as scale * code, the scale its absolute
         // maximum over the codec's largest code, each value within half a code step (int8) or the
-        // E4M3 rounding, plus the BF16 rounding of the kernel's own row; other rows keep their
-        // prior codes and scales.
+        // E4M3 rounding, plus the BF16 rounding of the kernel's own row. A row of zeros has the
+        // scale of a maximum of 1 and zeros for codes. Other rows keep their prior codes and
+        // scales.
         std::vector<char> written(row_count, 0);
         for (int t = 0; t < t_count; ++t) {
             for (int g = 0; g < c.kv_heads; ++g) {
@@ -332,8 +333,9 @@ int run_qkv(const QkvCase& c) {
                 for (int i = 0; i < d; ++i) {
                     absmax = std::max(absmax, std::fabs(want[first + i]));
                 }
-                const double scale      = scales[row];
-                const double scale_want = absmax / static_cast<double>(ops::kGemma4RowCodeMax);
+                const double scale = scales[row];
+                const double scale_want =
+                    (absmax > 0.0 ? absmax : 1.0) / static_cast<double>(ops::kGemma4RowCodeMax);
                 if (std::fabs(scale - scale_want) > 0.01 * scale_want + 1e-30) {
                     std::cerr << c.label << " rows: " << what << " row " << row << " scale "
                               << scale << ", want " << scale_want << '\n';
@@ -345,7 +347,7 @@ int run_qkv(const QkvCase& c) {
                     const double bound =
                         (ops::kGemma4RowInt8 ? 0.5 * scale : std::fabs(x) / 16.0 + scale / 512.0) +
                         std::fabs(x) / 128.0 + 1e-6;
-                    if (!(std::fabs(got - x) <= bound)) {
+                    if (!(std::fabs(got - x) <= (absmax > 0.0 ? bound : 0.0))) {
                         std::cerr << c.label << " rows: " << what << " row " << row << " dim " << i
                                   << " got " << got << ", reference " << x << '\n';
                         return 1;
@@ -689,9 +691,12 @@ int main() {
     // Llama / Mistral / Granite: no q/k norm, full rotary, GQA 4.
     failures += run_qkv({"llama D128 32/8", 128, 32, 8, 5, 0, ops::QkNorm::None, 128, 5e5, 1.0f,
                          false, 0.0f, 0});
-    // A prefill-width call (one block per token) far into the context.
-    failures += run_qkv({"llama D128 32/8 prefill", 128, 32, 8, 40, 200000, ops::QkNorm::None,
-                         128, 1e7, 1.0f, false, 0.0f, 0});
+    // Far into the context: a verify that shares a token's rows among blocks, and a prefill chunk
+    // of one block a token.
+    failures += run_qkv({"llama D128 32/8 verify", 128, 32, 8, 40, 200000, ops::QkNorm::None, 128,
+                         1e7, 1.0f, false, 0.0f, 0});
+    failures += run_qkv({"llama D128 32/8 prefill", 128, 32, 8, 520, 200000, ops::QkNorm::None, 128,
+                         1e7, 1.0f, false, 0.0f, 0});
     // OLMo 3: projection-wide q/k norm, MHA, YaRN attention factor.
     failures += run_qkv({"olmo D128 8/8 projection norm", 128, 8, 8, 3, 9000,
                          ops::QkNorm::Projection, 128, 5e5, 1.2079f, false, 0.0f, 0});
@@ -742,8 +747,8 @@ int main() {
         failures += run_qkv(gemma);
     }
     // The one-byte rows --kv-dtype fp8 stores (int8 codes on sm_75..88, E4M3 elsewhere, #991):
-    // gpt-oss decode and prefill widths, rows whose keys and values are all zero (scale 0),
-    // Llama D128 GQA, Gemma 3 D256 with its unit-offset norm.
+    // gpt-oss decode and prefill widths, rows whose keys and values are all zero (the scale of a
+    // maximum of 1), Llama D128 GQA, Gemma 3 D256 with its unit-offset norm.
     const auto rows = [](QkvCase c, bool zero_kv = false, bool unit_offset = false) {
         c.rows        = true;
         c.zero_kv     = zero_kv;

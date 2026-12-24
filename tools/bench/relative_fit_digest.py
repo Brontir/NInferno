@@ -9,6 +9,14 @@ ROOT = Path(__file__).resolve().parents[2]
 RULES = "src/ops/generic/relative_fit_inputs.txt"
 GLOB = re.compile(r"([A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)/\*\.(cu|cuh|h|txt)")
 EXACT = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+")
+# The ring tile's sources and the wide tile's, which the rules' globs match too. No input of the
+# ranking describes them, so no race of a fit timed them: a change of either leaves the fit's
+# kernels as they were. The route duel times the ring, and keeps its winners under duel_digest
+# beside the fit's kernels.
+RING = "src/ops/generic/generic_ring"
+WIDE = "src/ops/generic/generic_wide"
+# The ops with kernels of their own for a registered shape, which the duel times too.
+OWN = ("attn_input_proj", "gdn_input_proj", "linear", "linear_add", "linear_swiglu")
 
 
 def selected_inputs(root=ROOT):
@@ -35,17 +43,35 @@ def selected_inputs(root=ROOT):
             paths.add(rule)
         else:
             raise ValueError(f"Invalid relative-fit input {rule}")
-    return sorted(paths)
+    return sorted(path for path in paths if not path.startswith((RING, WIDE)))
 
 
-def kernel_digest(root=ROOT):
+def source_digest(root, paths):
     # Keep the manifest serialization in sync with relative_fit_digest.cmake.
     manifest = hashlib.sha256()
-    for path in selected_inputs(root):
+    for path in paths:
         content = (root / path).read_bytes().replace(b"\r\n", b"\n")
         digest = hashlib.sha256(content).hexdigest()
         manifest.update(f"{digest}  {path}\n".encode())
     return manifest.hexdigest()
+
+
+def kernel_digest(root=ROOT):
+    return source_digest(root, selected_inputs(root))
+
+
+def duel_inputs(root=ROOT):
+    """The ring tile, with the host's laws of its launch, and the registered shapes' own kernels."""
+    ring = root / RING
+    paths = list(ring.parent.glob(f"{ring.name}*"))
+    for op in OWN:
+        paths += [path for path in (root / "src/ops" / op).rglob("*")
+                  if path.is_file() and path.suffix in (".cu", ".cuh", ".h")]
+    return sorted(path.relative_to(root).as_posix() for path in paths)
+
+
+def duel_digest(root=ROOT):
+    return source_digest(root, duel_inputs(root))
 
 
 # The frozen archive predates per-row identities. Its races were timed on the kernels below:

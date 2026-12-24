@@ -89,6 +89,14 @@ ninferno_add_test(ninferno_generic_routes_host_test LABELS host
   LIBRARIES ninferno_decisions)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_generic_routes_host_test)
 
+# The workspace a token interval reserves is kept per board (generic::workspace_capacity_bytes):
+# all that an answer is read from is changed between two questions of one shape, and each answer is
+# the one laid out anew. CPU.
+ninferno_add_test(ninferno_workspace_capacity_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_workspace_capacity.cpp"
+  LIBRARIES ninferno_decisions)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_workspace_capacity_test)
+
 ninferno_add_test(ninferno_shortlist_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_shortlist.cpp"
   LIBRARIES ninferno_decisions)
@@ -203,7 +211,8 @@ add_test(NAME ninferno_route_analyzer_host_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)
-foreach(test IN ITEMS analysis_device resolved_cost execution_analysis tile_work residency_cost)
+foreach(test IN ITEMS analysis_device resolved_cost execution_analysis tile_work residency_cost
+                       route_duel)
   ninferno_add_test(ninferno_${test}_test LABELS host
     SOURCES "${PROJECT_SOURCE_DIR}/tests/ops/linear/test_${test}.cpp"
     LIBRARIES ninferno_decisions)
@@ -213,6 +222,7 @@ cmake_language(DEFER CALL ninferno_assert_host_only ninferno_resolved_cost_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_execution_analysis_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_tile_work_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_residency_cost_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_duel_test)
 add_test(NAME ninferno_execution_tool_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)

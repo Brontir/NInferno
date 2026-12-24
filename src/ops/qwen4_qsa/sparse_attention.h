@@ -16,12 +16,13 @@ namespace ninferno::ops::detail::qsa {
 // r.column0 > 0); row_blocks is the selection's bitmap of the same rows, `words` words a row.
 // Allocates its partials from workspace (the caller scopes it).
 void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
-                             const std::uint32_t* row_blocks, int words, std::int32_t* union_count,
-                             std::int32_t max_keys, const PagedKVBatchLayerView& cache,
-                             WorkspaceArena& workspace, const __nv_bfloat16* gate,
-                             __nv_bfloat16* out, DeviceExecutionView execution);
+                             const std::uint32_t* row_blocks, int words, std::int32_t max_keys,
+                             const PagedKVBatchLayerView& cache, WorkspaceArena& workspace,
+                             const __nv_bfloat16* gate, __nv_bfloat16* out,
+                             DeviceExecutionView execution);
 
-[[nodiscard]] std::size_t sparse_attention_cached_bytes(std::int32_t max_keys, std::int32_t width,
+[[nodiscard]] std::size_t sparse_attention_cached_bytes(KvCacheStorage storage,
+                                                        std::int32_t max_keys, std::int32_t width,
                                                         std::int32_t batch, std::int32_t heads,
                                                         DeviceExecutionView execution);
 

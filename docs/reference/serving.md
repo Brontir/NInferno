@@ -230,7 +230,7 @@ document:
 - `cuda_compiler`, `cxx_compiler`, `cuda_architectures`: the compilers that built it ("NVIDIA
   13.4.92", "GNU 15.2.0") and the CMake architecture list.
 - `families`: each kernel family (`rmma`, `w4a4`, `tiled`, `w4a8`, `staged`, `nvfp4t`, `r8`,
-  `ggml_mmq`, `ggml_vec`, `i8`, `scalar`), its declared schedules in order, each with `route` (the
+  `ggml_mmq`, `ggml_vec`, `ring`, `i8`, `scalar`), its declared schedules in order, each with `route` (the
   route-table name), `compiled` (whether the binary holds its kernel), `only_formats` (when the
   kernel is compiled for these formats alone) and `omitted_formats` (formats this build has no
   kernel of it for: a decoder without that tile, or a tile past the build's shared memory;
@@ -1988,9 +1988,10 @@ not take at startup.
 
 **`--activations`.**
 
-- `exact`: BF16 activations on every quantized linear, so an answer does not depend on batch
-  neighbours, prompt cuts, the prefix cache or speculation. It is slower, most at high concurrency
-  and in NVFP4 prefill. Under `exact`, attention splits the KV cache by its row (the
+- `exact`: 16-bit activations on every quantized linear, so an answer does not depend on batch
+  neighbours, prompt cuts, the prefix cache or speculation: BF16, or for the GGUF block formats of
+  the ring tile 16-bit integers of one scale per 256 values, whose products add up in integers. It
+  is slower, most at high concurrency and in NVFP4 prefill. Under `exact`, attention splits the KV cache by its row (the
   `--max-context`), so the guarantee holds within one server: another `--max-context` can change
   the last bits. A model with no BF16-activation route for a layer refuses `exact` at startup.
 - `fast`: on wide calls NVFP4 activations in four bits and, for integer weights recorded `AllowA8`
@@ -1998,19 +1999,28 @@ not take at startup.
   the codebook i-quants IQ3_XXS/IQ3_S/IQ2_XXS/IQ2_XS/IQ2_S/IQ1_S/IQ1_M; MXFP4; u4; not the output
   head; `kept_block_policy`), int8 activations. The ternary and two-bit TQ1_0, TQ2_0, Q1_0 and
   Q2_0 keep BF16 activations. The answer can depend on the load, and on where a prompt was cut.
-  For the GGUF block formats, ggml's int8 matrix kernel runs a prefill call 512 tokens at a time and
-  can split each sum across SMs by how many tokens that piece has (stream-k), so a token in a piece
-  of another size or start can get other last bits. Two cold prefills of the same prompt with the
-  same `--prefill-chunk` cut it alike; a prefill resumed from the cache at another point (a turn
-  boundary, a long anchor, the end of an earlier answer) does not, and a resumed piece under 17
-  tokens takes the decode kernels for every format. In our checks the chosen tokens stayed the
-  same and the logprobs moved by up to 0.13 (#492). `--activations exact` gives the same bytes at
-  any cut.
+  - On RTX 30, 40 and 50 a prefill call of up to 64 tokens waits for its weights, and a longer one
+    for its products. The short one runs the int8 kernel that reads weights at the memory's rate
+    (Q8_0 and the block formats but Q4_1, Q5_0, Q5_1 and those four). The long one keeps 16-bit
+    activations for Q4_0, Q8_0, the K-quants, IQ4_NL/IQ4_XS, IQ3_XXS and IQ3_S, for the kernel that
+    multiplies them is the faster one there (DECISIONS 135).
+  - The long calls of the other GGUF block formats, and every one on RTX 20, run ggml's int8 matrix
+    kernel, 512 tokens at a time. It can split each sum across SMs by how many tokens that piece
+    has (stream-k).
+  - So a token in a piece of another size or start can get other last bits, and in a short piece
+    another rounding of its activations. Two cold prefills of the same prompt with the same
+    `--prefill-chunk` cut it alike. A prefill resumed from the cache at another point (a turn
+    boundary, a long anchor, the end of an earlier answer) does not. We answered 24 conversations
+    of three turns cold and from the cache, 96 greedy tokens each (RTX 4070 Ti SUPER): the logprob
+    of a token moved by up to 0.38 on Gemma 4 12B and 0.25 on Qwen3.5 9B, and 22 and 20 of the
+    answers came to a place where two words are that near and went on differently (#492).
+
+  `--activations exact` gives the same bytes at any cut.
 - `int8` (Qwen; other families refuse it at startup): eight bits. Every quantized linear may take
   int8 activations where its route has them and none takes four, whatever the artifact recorded:
   the sites it kept BF16 (heads and embeddings recorded BF16 excepted) and the NVFP4 weights
   recorded for 4 bits (routed and shared experts included) alike, which may move quality. NVFP4
-  weights take them on prefill calls of 17 tokens or more on every GPU but Volta (V100 multiplies
+  weights take them on every prefill call on every GPU but Volta (V100 multiplies
   NVFP4 with BF16 activations on its tiled route); on RTX 50 (FP4 tensor cores) decode stays BF16,
   and so does speculative verify on the layers with native NVFP4 kernels (generic-path shapes take
   int8 from 17 tokens), while GPUs without FP4 tensor cores use int8 there too. Qwen 3.5/3.6 MoE
@@ -2046,6 +2056,7 @@ not take at startup.
 | `--lm-head-draft` | optimized proposal head | off |
 | `--ngram-draft-tokens N` | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. | auto (`15` where the family runs copy rounds) |
 | `--ngram-min-match M` | Tokens that must recur before a copy round runs, at least 1. | `12` |
+| `--side-drafts auto\|off\|N` | Side drafts beside an MTP chain (Gemma 4): up to `N` of the drafter's next choices for places of the chain, verified in the same round. Where the chain breaks at one the target agrees with, the round goes on from it. Output unchanged. `auto` takes as many as the round's price pays for at each depth and number of requests, and none for a mixture of experts or under `--activations exact`; other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own runs without them. | `auto` |
 
 ### Generation defaults
 
@@ -2261,8 +2272,9 @@ message of a cached conversation reuses that conversation's cache up to the dive
 256 tokens, leaving a suffix of 17 or more tokens, or ending at a message boundary) and prefills the
 rest. Only the rows the earlier request's own prefill wrote are reused. Under `--activations exact`
 the answer equals a cold prefill's byte for byte; under the default (`fast`) the tokens usually
-match but the logprobs can move: the int8 matrix kernel splits K by the slice width, so a prefill
-resumed off a slice boundary gets other last bits (issue #492). Hybrid and sliding-window models
+match but the logprobs can move: a resumed piece of up to 64 tokens can run another kernel than the
+call that held it before, and where the int8 matrix kernel reads the prompt it splits K by the slice
+width (issue #492). Hybrid and sliding-window models
 (Qwen3.5, Gemma 4) keep the other paths: for them reuse needs a turn boundary, an identical prompt,
 or a shared prefix at the end of a message.
 
@@ -2616,10 +2628,11 @@ logs it before the plan:
 choice | KV int8, activations fast, state f16 | 150.2 tok/s decode, 11845 prefill (2 tail calls), KLD 0.0044 (estimates) | Q4_K_M: every stream holds 32768 tokens; KV int8, activations fast: the best worth on the ada reference card (...)
 ```
 
-The prefill rate prices the whole request: the prompt's tokens, attention, and its tail calls,
-each a whole-model call of a few tokens priced as one decode step: the chat template's generation
-prompt's (Qwen 3.5 two, Gemma 4 three). Pinned flags stay as
-given; the line then says what the choice kept. The plan printed beside it
+The prefill rate prices the whole request: the prompt's tokens and attention. Qwen4, Nemotron-H and
+Inkling 2 end a call at every execution boundary of the chat template's generation prompt; the line
+then names those tail calls (`(2 tail calls)`), each a whole-model call of a few tokens priced as one
+decode step. Pinned flags stay as given; the line then says what the choice kept. The plan printed
+beside it
 (its memory, context and KV codec) is of the storages the start takes from the choice for the axes
 left automatic (KV codec, state, rings, activations, widest chunk), not of the family's automatic
 codec: `--activations exact` may take a BF16 KV cache that holds less. `--plan --no-load` prints the
@@ -2736,6 +2749,8 @@ SPEC:
 | `depths`, `floor` | the depths the engine captures and the watchdog floor |
 | `load`, `load_label`, `load_basis` | the profile's load table (`[{lanes, depth}]`, after the stand-in cap); `load_basis` is `measured` (the profile's own measured table), `facts` (derived from the card's facts and the measured gain), `literal` (a built-in table, or a table cut for a shallower or fallback depth it was not checked at) or `none` |
 | `depth_at_concurrency` | the depth a step of `--max-concurrency` lanes runs at |
+| `side_drafts` | the side drafts a launch gives each of its rows (`--side-drafts`), as `depth x rows: columns` (`5x1:10,5x2:4`); `none` without any |
+| `side_price` | under `--spec auto`, what side drafts do to a round's price on this card: per configuration label and stream count, the price with 1, 2, ... of them a row over the chains' alone (`{"mtp:5": {"1": [1.004, 1.008, ...], ...}, ...}`). `side_drafts` takes the count whose rounds take the least time over the measured sections for it |
 | `fallbacks` | the start's order as tried: `[{step, label, fits, served, note}]`, `step` one of `profile`, `explicit`, `fit_fallback`, `shallower`, `head`, `plain`, `pool_head`, `pool_plain`; `served` marks the one the start ends on |
 | `notes` | the resolution's notes |
 | `round_cost` | under `--spec auto`, what a round of each measured configuration costs in the resolved profile, in plain decode steps (`{"dflash:7": 1.9, ...}`): per corpus section a round's seconds over plain decode's seconds a token, the mean over the sections. Where `source` says the rounds were priced from the weights' bytes it is the facts' R(k) for this card, otherwise the measuring card's; `{}` with no profile |
@@ -2805,10 +2820,12 @@ SPEC:
 ### Checkpoints and resource pressure
 
 Each reusable checkpoint contains KV and complete continuation state. At admission, capture, and
-finish boundaries, resource pressure may keep it on Device, move its StateImage and/or KV replicas to
-pinned Host memory, or evict it. The planner compares incoming-request work with the later recovery
-cost imposed on retained checkpoints. Active requests retain their state and completion reservations,
-and placement choices preserve model semantics. The full policy and invariants are defined in
+finish boundaries, resource pressure may keep its KV on Device, move it to pinned Host memory, or
+evict the checkpoint. The planner compares incoming-request work with the later recovery cost imposed
+on retained checkpoints. The continuation states kept on Device are the ones used last: a request
+that needs a place takes that of the state used longest ago, which moves to Host. Active requests
+retain their state and completion reservations, and placement choices preserve model semantics. The
+full policy and invariants are defined in
 [Resource scheduling and context cache](../maintainer/resource-scheduling-and-context-cache.md).
 
 ### Prefix reuse

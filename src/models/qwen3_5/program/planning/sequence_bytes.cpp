@@ -1,3 +1,4 @@
+#include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 
 #include "core/checked.h"
@@ -140,6 +141,31 @@ DFlashPersistentLayout plan_drafter_state(LayoutBuilder& builder, const DrafterS
     return out;
 }
 
+// PersistentLayout::prefill_ahead of a family whose prefill calls join; `recurrent`: its recurrent
+// state pool, null without recurrent layers.
+void plan_prefill_ahead(LayoutBuilder& builder, const StateShape& shape,
+                        const SequencePlanImpl& plan, const LinearAttentionStatePoolSpec* recurrent,
+                        PersistentLayout& out) {
+    if (!family_joins_prefill(shape.family)) { return; }
+    constexpr auto stops = static_cast<std::int32_t>(runtime_support::kPassedCaptures);
+    PrefillAheadLayout ahead{.hidden = add_tensor(builder, DType::BF16, {shape.hidden, stops},
+                                                  "prefill past a capture: hidden")};
+    if (recurrent != nullptr) {
+        LinearAttentionStatePoolSpec state = *recurrent;
+        state.slot_count                   = stops;
+        ahead.recurrent                    = plan_linear_attention_state_pool(builder, state);
+    }
+    if (plan.features.masked_draft()) {
+        const std::uint32_t columns =
+            std::min({plan.prefill_chunk, plan.capacity, runtime_support::kPassedColumns});
+        ahead.features =
+            add_tensor(builder, DType::BF16,
+                       {drafter_of(shape).prefill_feature_rows, static_cast<std::int32_t>(columns)},
+                       "prefill past a capture: DFlash target features");
+    }
+    out.prefill_ahead = ahead;
+}
+
 // The paged pool of a ring decoder, Gemma 4 and NemotronH: head-major planes the gemma4 attention
 // reads, BF16 or one-byte rows (E4M3 codes, or int8 on the sm_75 to sm_88 builds: the build's row
 // codec, ops/softmax_attention/gemma4/row_codec.h; and an FP32 scale per row).
@@ -260,6 +286,7 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
         };
     }
     out.state_images = qwen3_5::plan_state_image_device_pool(builder, state_image_spec);
+    plan_prefill_ahead(builder, shape, plan, &state_image_spec.linear, out);
     if (plan.speculative_backend != SpeculativeBackend::None) {
         out.replay_records = plan_gdn_replay_records(
             builder, GdnReplayRecordSpec{
@@ -339,6 +366,7 @@ PersistentLayout dense_layout(const StateShape& shape, const SequencePlanImpl& p
         }
     }
     out.state_images = qwen3_5::plan_state_image_device_pool(builder, images);
+    plan_prefill_ahead(builder, shape, plan, nullptr, out);
     if (plan.features.masked_draft()) {
         // The drafter's full layers keep their keys and values in a paged pool of their own, at
         // the target's page geometry with head-major BF16 planes (the Program's DFlash layout).
@@ -388,6 +416,7 @@ PersistentLayout gemma4_layout(const StateShape& shape, const SequencePlanImpl& 
                         .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
                         .window   = shape.window}},
         });
+    plan_prefill_ahead(builder, shape, plan, nullptr, out);
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes = out.decoder.kv_payload_bytes();
     return out;
@@ -674,31 +703,43 @@ SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy
     return speculative;
 }
 
+SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
+                                   bool side_drafts) {
+    SpeculativeOptions speculative = resolve_copy_window(options.speculative, copy_rounds);
+    if (!side_drafts || options.activations == ActivationMode::Exact) {
+        speculative.side_draft_tokens = 0;
+    }
+    return speculative;
+}
+
 SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bool copy_rounds,
                                                 std::int32_t multiprocessor_count,
-                                                bool graph_memory_held) {
-    const SpeculativeOptions speculative = resolve_copy_window(options.speculative, copy_rounds);
+                                                bool graph_memory_held, bool side_drafts) {
+    const SpeculativeOptions speculative = resolve_windows(options, copy_rounds, side_drafts);
+    const std::vector<LaunchWindowShape> shapes =
+        launch_window_shapes(speculative, options.max_concurrency);
     std::vector<std::uint32_t> launch_windows;
-    std::vector<std::uint32_t> launch_window_min_batch;
-    for (const LaunchWindowShape& window :
-         launch_window_shapes(speculative, options.max_concurrency)) {
+    std::uint32_t draft_window = 0;
+    bool beside_chains         = false;
+    for (const LaunchWindowShape& window : shapes) {
         launch_windows.push_back(window.drafts);
-        launch_window_min_batch.push_back(window.min_batch);
+        draft_window  = std::max(draft_window, window.drafts);
+        beside_chains = beside_chains || window.sides != 0;
     }
     const std::uint32_t batch_limit =
         launch_windows.empty() ? 0U
                                : speculative_batch_limit(speculative.load, options.max_concurrency);
     return SequencePlanningInputs{
-        .model                   = nullptr,
-        .capacity                = options.max_context,
-        .max_concurrency         = options.max_concurrency,
-        .prefill_chunk           = std::min(options.prefill_chunk, options.max_context),
-        .draft_window            = launch_windows.empty() ? 0U : launch_windows.back(),
-        .launch_windows          = launch_windows,
-        .launch_window_min_batch = launch_window_min_batch,
-        .launch_window_batches   = launch_window_batches(
-            launch_windows, launch_window_min_batch, speculative.load, options.max_concurrency,
-            batch_limit, speculative.ngram_draft_tokens != 0),
+        .model                = nullptr,
+        .capacity             = options.max_context,
+        .max_concurrency      = options.max_concurrency,
+        .prefill_chunk        = std::min(options.prefill_chunk, options.max_context),
+        .draft_window         = draft_window,
+        .launch_windows       = launch_windows,
+        .launch_window_shapes = shapes,
+        .launch_window_batches =
+            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit,
+                                  speculative.ngram_draft_tokens != 0),
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,
@@ -716,10 +757,12 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .shared_trip_floor       = speculative.shared_trip_floor,
         .ngram_draft_tokens      = speculative.ngram_draft_tokens,
         .ngram_min_match         = speculative.ngram_min_match,
+        .side_drafts             = beside_chains,
         .kv_lease_window         = options.kv_lease_window,
         .decode_pacing           = options.pacing,
         .features                = models::load_options(options),
         .use_cuda_graph          = options.use_cuda_graph,
+        .weight_walk             = options.maintainer.weight_walk,
         .causal_scoring          = options.purpose == EnginePurpose::CausalScoring,
         .device                  = options.device,
         .multiprocessor_count    = multiprocessor_count,
@@ -755,7 +798,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->prefill_chunk           = inputs.prefill_chunk;
     impl->draft_window            = inputs.draft_window;
     impl->launch_windows          = inputs.launch_windows;
-    impl->launch_window_min_batch = inputs.launch_window_min_batch;
+    impl->launch_window_shapes    = inputs.launch_window_shapes;
     impl->launch_window_batches   = inputs.launch_window_batches;
     impl->speculative_batch_limit = inputs.speculative_batch_limit;
     impl->default_draft_depth     = inputs.default_draft_depth;
@@ -771,10 +814,12 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->shared_trip_floor       = inputs.shared_trip_floor;
     impl->ngram_draft_tokens      = inputs.ngram_draft_tokens;
     impl->ngram_min_match         = inputs.ngram_min_match;
+    impl->side_drafts             = inputs.side_drafts;
     impl->kv_lease_window         = inputs.kv_lease_window;
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;
     impl->use_cuda_graph          = inputs.use_cuda_graph;
+    impl->weight_walk             = inputs.weight_walk;
     impl->causal_scoring          = inputs.causal_scoring;
     impl->device                  = inputs.device;
     impl->multiprocessor_count    = inputs.multiprocessor_count;
@@ -849,7 +894,7 @@ std::uint32_t ring_decoder_widest_call(const SequencePlanImpl& plan) noexcept {
 
 std::uint32_t ring_widest_call(std::uint32_t ring_call, const SequencePlanImpl& plan) noexcept {
     const std::uint32_t widest = ring_decoder_widest_call(plan);
-    if (ring_call == 0 || plan.features.vision) return widest;
+    if (ring_call == 0) return widest;
     return std::max(std::min(widest, ring_call), plan.draft_window + 1U);
 }
 

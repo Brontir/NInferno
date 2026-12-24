@@ -23,6 +23,7 @@
 #include "models/qwen3_5/program/prefix_identity.h"
 #include "models/qwen3_5/program/planning/resource_projection.h"
 #include "models/qwen3_5/program/planning/prefill_exact.h"
+#include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/execution/text.h"
 #include "models/qwen3_5/execution/qwen4_engram.h"
 #include "models/qwen3_5/execution/vision.h"
@@ -128,16 +129,13 @@ enum class MtpBridgeMode : std::uint8_t {
 
 namespace ninferno::models::qwen3_5::detail {
 
+// What pressure does to the StateImage of a checkpoint it keeps: free the Host slot of one that is
+// on the Device as well. Which checkpoints hold the Device images is the pool's rule, not a
+// pressure decision (storage/state_store.h).
 enum class PressureStateDecision : std::uint8_t {
     None,
-    DropEndpointDeviceDuplicate,
-    DemoteEndpointToHost,
     DropEndpointHostDuplicate,
-    DropRewriteDeviceDuplicate,
-    DemoteRewriteToHost,
     DropRewriteHostDuplicate,
-    DropSharedDeviceDuplicate,
-    DemoteSharedToHost,
     DropSharedHostDuplicate,
 };
 
@@ -184,10 +182,36 @@ struct PressureCheckpointRecoveryProjection {
     bool survives                    = true;
 };
 
+// The checkpoints a capture replaces: the session's previous one, an anchor, a shared prefix.
+struct CaptureReplacements {
+    std::array<std::optional<StateImageHandle>, 3> states;
+
+    [[nodiscard]] std::uint32_t references(StateImageHandle state) const noexcept {
+        return static_cast<std::uint32_t>(std::count(states.begin(), states.end(), state));
+    }
+};
+
+// The checkpoints that move to Host for an admission or a capture (ProgramImpl::
+// plan_checkpoint_moves).
+struct CheckpointMovePlan {
+    std::uint32_t movable = 0;     // how many can: ProgramImpl::movable_checkpoints
+    PhysicalResources peak_before; // PhysicalDemand::physical_peak_additional without the moves
+    // The copies of those that do: one requirement, or none.
+    std::vector<runtime::ContextTransferRequirement> transfers;
+
+    [[nodiscard]] std::uint32_t planned() const noexcept {
+        return transfers.empty() ? 0U : transfers.front().units;
+    }
+};
+
 struct CaptureAssessmentImpl {
     PhysicalDemand demand;
     PhysicalDelta active_entitlement_delta;
     PhysicalResources capacity_preparation_removed;
+    // The capture's own copies: CaptureAssessment::transfer_requirements without checkpoint_moves.
+    std::vector<runtime::ContextTransferRequirement> transfers;
+    CaptureReplacements replacements;
+    CheckpointMovePlan checkpoint_moves;
 };
 
 // A request's speculation as its lane runs it (ExecutionOptions::speculation, else the engine's
@@ -234,6 +258,8 @@ struct ResourceCandidateState {
     // target can release Host replicas instead of being mistaken for a structurally invalid node.
     std::size_t blocked_host_allocation_bytes = 0;
     detail::PhysicalDemand demand;
+    detail::CheckpointMovePlan checkpoint_moves;
+    detail::CaptureReplacements replacements; // a capture's
     // Resources released by consuming this private owner alone. Shared aliases are intentionally
     // absent; complete pressure targets settle their joint reference graph separately.
     detail::PhysicalResources source_resources;
@@ -310,9 +336,11 @@ struct PendingCandidate {
     std::uint32_t prompt_tokens = 0;
     std::uint32_t produced      = 0;
     // Speculative: the row of the round's speculative launch that holds this candidate (the
-    // launch's egress, frames and replay records are indexed by it), and the launch's window.
+    // launch's egress, frames and replay records are indexed by it), the launch's window (its
+    // place in ProgramImpl::launch_windows), and the verify column that drew the last token.
     std::uint32_t launch_row    = 0;
     std::uint32_t launch_window = 0;
+    std::uint32_t last_column   = 0;
 };
 
 enum class Lifecycle : std::uint8_t {
@@ -393,13 +421,15 @@ struct DecodeGraphFamily {
 inline constexpr std::uint32_t kEngramIoThreads = 64;
 
 struct LaunchWindow {
-    std::uint32_t drafts    = 0;
-    // MTP: the depth its drafter proposes for the next round. drafts, except in the copy window
-    // (copy = true), whose rounds verify a copy proposal and draft the deepest other window's
-    // depth.
+    std::uint32_t drafts = 0; // a row verifies them and its pending token
+    std::uint32_t sides  = 0; // of them side drafts (LaunchWindowShape)
+    // MTP: the depth its drafter proposes for the next round. The window's chain, except in the
+    // copy window (copy = true), whose rounds verify a copy proposal and draft the deepest other
+    // window's depth.
     std::uint32_t depth     = 0;
     bool copy               = false;
     std::uint32_t min_batch = 1; // the smallest speculative batch its graphs cover
+    std::uint32_t rows      = 0; // the batches it is for (LaunchWindowShape)
     std::uint32_t batches   = 0; // the batches its graphs cover, bit (batch - 1)
     std::size_t graph_bytes = 0; // its part of the graph allowance
     DecodeGraphFamily graphs;
@@ -439,11 +469,19 @@ struct SequenceState {
     std::uint32_t dflash_context_frontier = 0;
     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
     std::uint32_t mtp_draft_count = 0;
+    // Beside mtp_drafts, what the drafter's steps might have drafted, where the engine runs side
+    // drafts: the first mtp_choice_count steps', none where the drafts are not the last round's
+    // drafter's (a prefill's, a copy proposal).
+    std::array<DraftStepChoices, qwen3_5::kMtpDecodeMaximumDrafts> mtp_choices{};
+    std::uint32_t mtp_choice_count = 0;
     bool tail_hidden_valid        = false;
     bool endpoint_valid           = false;
     RewriteCheckpoint rewrite_checkpoint;
     std::vector<LongAnchorCheckpoint> long_anchors;
+    // What a running sequence holds in use until it finishes: the shared prefixes it resumed from
+    // or published, and the conversation it branched from (its continuation slot).
     std::vector<std::uint32_t> shared_prefix_references;
+    std::optional<std::uint32_t> branched_from;
     runtime::PrefillWork rebuild_work;
     std::uint32_t rebuild_tail_begin = 0;
 };
@@ -537,6 +575,29 @@ struct RequestControl {
         bool prepare_mtp                    = false;
         ReusePath reuse                     = ReusePath::Root;
         MtpBridgeMode mtp_bridge            = MtpBridgeMode::None;
+
+        // What the prompt's end leaves on the host: the first token, its log probabilities where
+        // the request asks for them, whether its row faulted, and the first drafts.
+        struct Begin {
+            TokenId token      = 0;
+            std::uint8_t fault = 0;
+            std::optional<ops::TokenLogprobs> logprobs;
+            std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> drafts{};
+        };
+
+        // What a call computed past the capture frontier it left the sequence at
+        // (runtime_support::joined_prefill_call): where the sequence stands next, each stop after
+        // the capture at the one before it. The last is the call's end, with `begin` where that is
+        // the prompt's. The states there are ProgramImpl::prefill_ahead's, by the stop's index.
+        struct Ahead {
+            std::array<std::uint32_t, runtime_support::kPassedCaptures> stops{};
+            std::uint32_t count = 0;
+            std::uint32_t next  = 0;
+            std::uint32_t first = 0; // where the call left the sequence
+            std::optional<Begin> begin;
+        };
+
+        std::optional<Ahead> ahead;
     };
 
     std::optional<Prefill> prefill;
@@ -572,7 +633,8 @@ public:
     };
 
     ProgramImpl(const ModelExecution& model, const SequencePlanImpl& plan, DeviceContext& device,
-                const StartupObserver& startup_observer, HostTierPins&& host_pins);
+                const StartupObserver& startup_observer, HostTierPins&& host_pins,
+                const RoundTrial& trial);
     ~ProgramImpl() noexcept;
 
     [[nodiscard]] RequestBasePlan plan_request(const PreparedPromptData& prompt,
@@ -604,6 +666,12 @@ public:
     make_capture_physical_candidate(const CaptureAssessment& assessment) const;
     void select_shared_captures(AdmissionCandidate& candidate, const PreparedPromptData& prompt,
                                 std::span<const std::uint32_t> frontiers);
+    // Where a prefill of the prompt from `begin` on ends a call whatever the chunk, ascending: at
+    // its captures but those a call passes, and at the prompt's execution frontiers where the
+    // model's calls do not join.
+    [[nodiscard]] std::vector<std::uint32_t>
+    prefill_boundaries(const PreparedPromptData& prompt, std::uint32_t begin,
+                       std::span<const CaptureGroup> captures) const;
     [[nodiscard]] runtime::PrefillWork
     shared_capture_split_prefill_work(const AdmissionCandidate& candidate,
                                       const PreparedPromptData& prompt,
@@ -630,7 +698,7 @@ public:
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                     const SharedPrefixHandle* replacement,
                     std::optional<runtime::CheckpointRef> private_replacement,
-                    bool permit_shared_publication) const;
+                    bool permit_shared_publication, std::uint32_t waiting_admissions) const;
     [[nodiscard]] std::vector<runtime::CheckpointRecoveryAlternativeWork>
     checkpoint_recovery_work(const ContinuationHandle& owner,
                              runtime::CheckpointRef checkpoint) const;
@@ -644,13 +712,14 @@ public:
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
                            const SharedPrefixHandle* replacement,
                            std::optional<runtime::CheckpointRef> private_replacement,
-                           bool permit_shared_publication,
+                           bool permit_shared_publication, std::uint32_t waiting_admissions,
                            runtime::CancellationFlagView cancellation);
     [[nodiscard]] runtime::ContextTransactionReserveStatus reserve_active_capture_with_pressure(
         CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
         const SharedPrefixHandle* replacement,
         std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-        CapturePressureCandidate&& pressure, runtime::CancellationFlagView cancellation);
+        std::uint32_t waiting_admissions, CapturePressureCandidate&& pressure,
+        runtime::CancellationFlagView cancellation);
     [[nodiscard]] PendingBatch decode(std::span<const SequenceHandle> sequences,
                                       std::span<const runtime::RoundBudget> budgets,
                                       runtime::ExecutionTiming* failed_timing,
@@ -708,7 +777,7 @@ public:
     const std::uint32_t shared_prefix_capacity;
     const std::uint32_t prefill_chunk;
     const std::uint32_t kv_lease_window; // EngineOptions::kv_lease_window (0: the whole output)
-    const std::uint32_t draft_window;        // the largest launch window
+    const std::uint32_t draft_window;    // the widest launch window
     const std::uint32_t default_draft_depth; // a request's depth unless it chooses one
     const SpeculativeBackend speculative_backend;
     const KvCacheStorage kv_storage;
@@ -722,6 +791,7 @@ public:
     // the shortest suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
+    const bool side_drafts;                               // a launch window has side drafts
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
@@ -732,6 +802,7 @@ public:
     const std::size_t kv_payload_bytes;
     const std::size_t graph_allowance_bytes;
     const WorkspacePlan workspace_plan;
+    const WeightWalkMode weight_walk_mode;
 
     DeviceArena persistent;
     DeviceArena workspace_storage;
@@ -768,6 +839,16 @@ public:
     std::optional<ops::GdnReplayFoldPlan> replay_fold;
     qwen3_5::RoundState io;
     Tensor prefill_hidden;
+
+    // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
+    // it.
+    struct PrefillAhead {
+        Tensor hidden;
+        std::optional<LinearAttentionStatePool> recurrent;
+        Tensor features;
+    };
+
+    std::optional<PrefillAhead> prefill_ahead;
     std::optional<Tensor> score_hidden;
     Tensor sampling_config;
     Tensor token_counts;
@@ -785,9 +866,12 @@ public:
     std::array<RequestControl, kMaximumConcurrency> requests;
     std::array<std::uint64_t, kMaximumConcurrency> lane_epochs{};
 
+    // The companion of the graphs below, which launch it: it outlives them. Null where the board
+    // has none (weight_walk_rule) or --weight-walk is off.
+    std::unique_ptr<WeightWalk> weight_walk;
     DecodeGraphFamily ordinary_graphs;
-    // Ascending by drafts; the last is draft_window. A step's speculative launch runs at the
-    // smallest window that covers its rows (launch_window_index).
+    // As the plan lays them out (launch_window_shapes), ascending by chain. A step's speculative
+    // launch runs in the first that covers its rows (launch_window_index).
     std::vector<LaunchWindow> launch_windows;
     std::size_t launch_window_index = 0;
 
@@ -805,9 +889,8 @@ public:
     qwen3_5::MtpDecodeIngress* mtp_host_ingress = nullptr;
     qwen3_5::MtpDecodeEgress* mtp_host_egress   = nullptr;
     std::optional<PinnedHostBuffer> dflash_host;
-    qwen3_5::DFlashDecodeIngress* dflash_host_ingress          = nullptr;
-    qwen3_5::DFlashDecodeEgress* dflash_host_egress            = nullptr;
-    qwen3_5::DFlashPrefillIngress* dflash_prefill_host_ingress = nullptr;
+    qwen3_5::DFlashDecodeIngress* dflash_host_ingress = nullptr;
+    qwen3_5::DFlashDecodeEgress* dflash_host_egress   = nullptr;
     // A step that mixes speculative and plain rows publishes its tokens here, row-major at the
     // speculative launch's width.
     std::array<TokenId, kMaximumConcurrency * qwen3_5::kDFlashDecodeMaximumWidth> step_tokens{};
@@ -947,11 +1030,6 @@ private:
         };
 
         struct PressureWork {
-            struct StateChangeWork {
-                std::optional<StateImageTransfer> transfer;
-                bool host_released = false;
-            };
-
             struct KVChangeWork {
                 std::vector<LogicalKVPageHandle> pages;
                 std::vector<DeviceKVPageHandle> sources;
@@ -963,7 +1041,6 @@ private:
             std::uint32_t continuation_index      = 0;
             std::uint64_t continuation_generation = 0;
             bool shared_owner                     = false;
-            std::vector<StateChangeWork> state_changes;
             std::vector<KVChangeWork> main_kv_changes;
             std::vector<KVChangeWork> backend_kv_changes;
             detail::PhysicalDelta committed_delta;
@@ -972,6 +1049,13 @@ private:
             bool checkpoint_drop_published = false;
             bool mutation_published        = false;
             std::uint64_t spill_pages      = 0;
+        };
+
+        // A checkpoint that moves to Host for this admission or capture; one with a Host replica
+        // has no transfer.
+        struct CheckpointMove {
+            StateImageHandle state;
+            std::optional<StateImageTransfer> transfer;
         };
 
         std::uint64_t id = 0;
@@ -999,6 +1083,7 @@ private:
         std::vector<PressureWork> shared_pressure;
         std::size_t shared_pressure_cursor = 0;
         std::size_t shared_victim_count    = 0;
+        std::vector<CheckpointMove> checkpoint_moves;
         PressureTransition pressure_transition;
         std::optional<AdmissionCandidate> plan;
         std::optional<std::uint32_t> root_continuation_index;
@@ -1021,6 +1106,9 @@ private:
         std::optional<std::uint32_t> text_activation_frontier;
         std::optional<std::uint32_t> backend_activation_frontier;
         std::optional<StateImageTransfer> state_restore;
+        // The checkpoint the request resumes from has a Host replica and gives the request its
+        // Device image, no copy between images.
+        bool source_gives_image   = false;
         bool split_state_identity = false;
         std::vector<KVRestorePage> text_restores;
         std::vector<DeviceKVPageHandle> text_restore_destinations;
@@ -1075,6 +1163,9 @@ private:
         detail::PhysicalDelta resource_delta;
         detail::PhysicalDelta active_entitlement_delta;
         detail::PhysicalResources capacity_preparation_removed;
+        detail::CaptureReplacements replacements;
+        std::uint32_t planned_checkpoint_moves = 0;
+        std::vector<MaterializationTransaction::CheckpointMove> checkpoint_moves;
         ContinuationSummary active_summary;
         std::vector<runtime::ContextTransferRequirement> transfer_requirements;
         std::vector<runtime::ContextTransferObservation> transfer_observations;
@@ -1112,7 +1203,7 @@ private:
     reserve_active_capture_impl(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
                                 const SharedPrefixHandle* replacement,
                                 std::optional<runtime::CheckpointRef> private_replacement,
-                                bool permit_shared_publication,
+                                bool permit_shared_publication, std::uint32_t waiting_admissions,
                                 std::optional<CapturePressureCandidate> pressure,
                                 runtime::CancellationFlagView cancellation);
 
@@ -1184,6 +1275,44 @@ private:
     [[nodiscard]] detail::PhysicalResources
     owner_exclusive_resources(const SharedPrefixState& shared) const;
     [[nodiscard]] detail::PhysicalResources physical_occupancy() const noexcept;
+    // The checkpoint an admission resumes from; an invalid handle without one.
+    [[nodiscard]] StateImageHandle
+    resumed_checkpoint(const ResourceCandidateState& admission) const;
+    // The checkpoints that move to Host for an admission or a capture (storage/context.cpp; the
+    // pool's rule is in storage/state_store.h). One that goes with a consumed source, or that the
+    // capture replaces, is not among them. A plan counts them before its pressure ran
+    // (`before_pressure`): what that releases is gone when they move.
+    [[nodiscard]] std::vector<StateImageHandle>
+    movable_checkpoints(const ResourceCandidateState& candidate,
+                        bool before_pressure = false) const;
+    [[nodiscard]] std::vector<StateImageHandle>
+    movable_checkpoints(const detail::CaptureReplacements& replacements) const;
+    [[nodiscard]] bool replaced_by_capture(const detail::CaptureReplacements& replacements,
+                                           StateImageHandle state) const;
+    // checkpoint_has_place's `kept` for a capture of `capturing`: without what it replaces.
+    [[nodiscard]] std::uint32_t
+    kept_checkpoints(const SequenceState& capturing,
+                     const detail::CaptureReplacements& replacements) const;
+    // The peak of `plan` with `pressure` applied and with the checkpoints on Host already that move
+    // for the Device StateImages it still lacks, `movable` at most; their number.
+    [[nodiscard]] std::pair<detail::PhysicalResources, std::uint32_t>
+    peak_with_moves(const detail::CheckpointMovePlan& plan, const detail::PhysicalDelta& pressure,
+                    std::uint32_t movable) const;
+    void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
+                               const detail::PhysicalDelta& pressure = {}) const;
+    // Move the first `planned` of `states`: start the copies on device.transfer_stream (their
+    // number), and publish them. `kept`: the checkpoint whose image the request takes over.
+    using CheckpointMove = MaterializationTransaction::CheckpointMove;
+    [[nodiscard]] std::uint32_t begin_checkpoint_moves(std::vector<StateImageHandle> states,
+                                                       std::uint32_t planned,
+                                                       std::vector<CheckpointMove>& moves,
+                                                       PressureTransition& transition);
+    void publish_checkpoint_moves(std::vector<CheckpointMove>& moves, StateImageHandle kept = {});
+    void abort_checkpoint_moves(std::vector<CheckpointMove>& moves) noexcept;
+    // A sequence that runs, or is about to, counts the image of a checkpoint that is its alone.
+    void recount_moved_checkpoint(const SequenceState& sequence, const CheckpointMove& move,
+                                  detail::PhysicalResources& optional,
+                                  detail::PhysicalResources& active) const;
     [[nodiscard]] bool physical_peak_fits(detail::PhysicalResources peak) const noexcept;
     [[nodiscard]] StateImageHandle
     selected_state(const SequenceState& sequence, ReusePath reuse,
@@ -1193,6 +1322,11 @@ private:
     [[nodiscard]] static bool
     checkpoint_tail_hidden_valid(const SequenceState& sequence,
                                  std::optional<runtime::CheckpointRef> checkpoint);
+    // References to `state` that go when an admission consumes `sequence` down to `reuse_base`.
+    [[nodiscard]] static std::uint32_t
+    consumed_state_references(const SequenceState& sequence, StateImageHandle state,
+                              RewriteCheckpointDisposition rewrite_disposition,
+                              std::uint32_t reuse_base) noexcept;
     [[nodiscard]] std::uint32_t
     selected_state_consumed_references(const SequenceState& sequence, ReusePath reuse,
                                        RewriteCheckpointDisposition rewrite_disposition,
@@ -1331,6 +1465,9 @@ private:
     sequence_exclusive_state_resources(const SequenceState& sequence) const;
     [[nodiscard]] std::uint32_t owned_checkpoint_references(const SequenceState& sequence,
                                                             StateImageHandle state) const noexcept;
+    // The StateImage of a checkpoint of the sequence; none where it has no such checkpoint.
+    [[nodiscard]] static std::optional<StateImageHandle>
+    checkpoint_state(const SequenceState& sequence, runtime::CheckpointRef checkpoint);
     [[nodiscard]] bool state_exclusive_to_sequence(const SequenceState& sequence,
                                                    StateImageHandle state) const noexcept;
     [[nodiscard]] bool compose_pressure_candidate(
@@ -1373,7 +1510,7 @@ private:
     void release_active_sequence_state_strict(SequenceState& sequence) noexcept;
     void release_sequence_state_strict(SequenceState& sequence) noexcept;
     void release_sequence_state(SequenceState& sequence) noexcept;
-    void prepare_graphs();
+    void prepare_graphs(const RoundTrial& trial);
     void install_sampling(SequenceState& sequence, RequestControl& request,
                           const ops::SamplingConfig& config,
                           std::span<const LogitBias> logit_bias,
@@ -1393,6 +1530,8 @@ private:
     [[nodiscard]] runtime::PrefillStepResult
     advance_prefill(SequenceState& sequence, RequestControl& request,
                     runtime::ExecutionTiming* failed_timing);
+    void append_ahead_context(const SequenceState& sequence, std::uint32_t first,
+                              std::uint32_t begin, std::uint32_t end);
     void enqueue_dflash_context_append(std::span<const std::uint32_t> lanes,
                                        std::span<const std::uint32_t> starts,
                                        std::span<const std::uint32_t> counts);

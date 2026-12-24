@@ -92,7 +92,7 @@ int run_case(std::string_view label, std::int32_t hidden, std::int32_t value_row
              std::int32_t z_rows, std::int32_t width, std::int32_t batch,
              std::vector<std::int32_t> valid_columns, std::size_t snapshot_workspace_bytes,
              std::size_t record_workspace_bytes, SnapshotLaunch&& snapshot_launch,
-             RecordLaunch&& record_launch, std::uint32_t seed, bool qx_parents = false) {
+             RecordLaunch&& record_launch, std::uint32_t seed, QType parent) {
     const std::int32_t channels          = kQueryRows + kKeyRows + value_rows;
     const std::int32_t aggregate_columns = width * batch;
     const std::int32_t source_slots      = 8;
@@ -237,8 +237,8 @@ int run_case(std::string_view label, std::int32_t hidden, std::int32_t value_row
     failures += record_value.verify_guards(std::string(label) + " record value");
     failures += record_z.verify_guards(std::string(label) + " record z");
     failures += conv_record.verify_guards(std::string(label) + " conv record");
-    // The Q4/Q5 parents (the only ones here with int8 prefill tiers, qx_query_covers_prefill_a8).
-    const bool covers = qx_parents && qx_query_covers_prefill_a8(QType::Q4_G64_FP16, width * batch);
+    const bool covers = qx_query_covers_prefill_a8(parent, width * batch) ||
+                        query_covers_prefill_tiles(parent, width * batch);
     if (snapshot_workspace.used() != 0 ||
         !workspace_query_holds(snapshot_workspace.peak_used(), snapshot_workspace_bytes, covers)) {
         std::cerr << label << ": snapshot workspace query/execution mismatch\n";
@@ -292,7 +292,7 @@ int run_q4_q5() {
                                                 valid_columns, initial, record, q, k, v, z,
                                                 workspace, stream);
             },
-            seed, true);
+            seed, QType::Q4_G64_FP16);
     };
     for (int width = 2; width <= 16; ++width) {
         failures += run(width, 1, {}, 1400U + width);
@@ -320,35 +320,45 @@ int run_q8() {
 
     int failures   = 0;
     const auto run = [&](std::int32_t width, std::int32_t batch, std::vector<std::int32_t> valid,
-                         std::uint32_t seed) {
+                         std::uint32_t seed,
+                         ops::LinearPolicy policy = ops::LinearPolicy::A16Only) {
         const std::size_t snapshot_bytes =
             ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
-                kQueryRows, kKeyRows, kValueRows, batch, width, width);
+                QType::Q8_G32_FP16, 12288, kHidden, policy, batch, width, width);
         const std::size_t record_bytes = ops::gdn_input_proj_conv_record_workspace_capacity_bytes(
-            kQueryRows, kKeyRows, kValueRows, batch, width, width);
+            QType::Q8_G32_FP16, 12288, kHidden, policy, batch, width, width);
         return run_case(
-            std::string(ops::invariant_routes_active() ? "Q8 exact B=" : "Q8 B=") +
+            std::string(ops::invariant_routes_active()         ? "Q8 exact B="
+                        : policy == ops::LinearPolicy::AllowA8 ? "Q8 AllowA8 B="
+                                                               : "Q8 B=") +
                 std::to_string(batch) + " T=" + std::to_string(width),
-            kHidden, kValueRows,
-            kZRows, width, batch, std::move(valid), snapshot_bytes, record_bytes,
+            kHidden, kValueRows, kZRows, width, batch, std::move(valid), snapshot_bytes,
+            record_bytes,
             [&](const Tensor& x, const Tensor& conv, Tensor& state, const Tensor& valid_columns,
                 const Tensor& initial, const Tensor& snapshot_base, Tensor& q, Tensor& k, Tensor& v,
                 Tensor& z, WorkspaceArena& workspace, cudaStream_t stream) {
                 ops::gdn_input_proj_conv_snapshot(x, parent.view(), conv, state, valid_columns,
-                                                  initial, snapshot_base, q, k, v, z, workspace,
-                                                  stream);
+                                                  initial, snapshot_base, q, k, v, z, policy,
+                                                  workspace, stream);
             },
             [&](const Tensor& x, const Tensor& conv, const Tensor& state,
                 const Tensor& valid_columns, const Tensor& initial, Tensor& record, Tensor& q,
                 Tensor& k, Tensor& v, Tensor& z, WorkspaceArena& workspace, cudaStream_t stream) {
                 ops::gdn_input_proj_conv_record(x, parent.view(), conv, state, valid_columns,
-                                                initial, record, q, k, v, z, workspace, stream);
+                                                initial, record, q, k, v, z, policy, workspace,
+                                                stream);
             },
-            seed);
+            seed, QType::Q8_G32_FP16);
     };
     failures += run(2, 1, {1}, 1511U);
     failures += run(16, 1, {}, 1521U);
     failures += run(16, 8, {16, 13, 9, 7, 5, 3, 2, 1}, 1531U);
+    {
+        // The projection both forms compose takes the policy: int8 here, for the prefill profile.
+        const ops::ScopedPrefillRoutes prefill(true);
+        failures += run(16, 1, {}, 1535U, ops::LinearPolicy::AllowA8);
+        failures += run(16, 8, {16, 13, 9, 7, 5, 3, 2, 1}, 1537U, ops::LinearPolicy::AllowA8);
+    }
     {
         // --activations exact: the projection is materialized through the generic path at every
         // width, a single row's record included.
@@ -400,7 +410,7 @@ int run_nvfp4() {
                                                 initial, record, q, k, v, z, policy, workspace,
                                                 stream);
             },
-            seed);
+            seed, QType::NVFP4);
     };
     for (auto policy : {ops::LinearPolicy::A16Only, ops::LinearPolicy::AllowA4}) {
         for (int width = 2; width <= 16; ++width) {
@@ -434,7 +444,7 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t width, std::int32_t ba
             ops::gdn_input_proj_conv_record(x, parent.view(), conv, state, valid_columns, initial,
                                             record, q, k, v, z, policy, workspace, stream);
         },
-        seed);
+        seed, QType::FP8_E4M3FN_ROW_BF16);
 }
 
 int run_fp8() {

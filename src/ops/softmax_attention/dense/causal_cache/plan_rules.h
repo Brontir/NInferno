@@ -114,14 +114,35 @@ causal_grouped_workspace_widths(int min_width, int max_width, int grouped_max, b
     return {std::min(min_width, last), last, max_width > last};
 }
 
+// The SMs that one wave of a CTA an SM takes: the same whole count of splits for each of the
+// independent tiles.
+inline int causal_wave_sms(int independent_tiles, int multiprocessor_count) {
+    return multiprocessor_count / independent_tiles * independent_tiles;
+}
+
+// Whether it leaves at most 10 % of them idle.
+inline bool causal_wave_fills(int independent_tiles, int multiprocessor_count) {
+    return causal_wave_sms(independent_tiles, multiprocessor_count) >=
+           multiprocessor_count * 9 / 10;
+}
+
+// The narrow split's kernel (causal_cache/narrow_split.cuh) serves the invariant route profile at a
+// verify's widths. This many of its tiles hold a call's query rows, each a CTA over a split's keys;
+// 0: the call is none of its own. The other tile of the profile reads a split's keys once for all
+// rows of a token tile, and keeps deep windows of many rows where a build says so.
+inline int causal_narrow_split_tiles(int width, int group) {
+    return NINFERNO_BUILD_ARCH >= 80 && width <= kCausalMaxBatchedWidth ? (width * group + 15) / 16
+                                                                        : 0;
+}
+
 // The split partition of a quantized grouped plan: splits for one wave of the device's SMs over
 // the independent tiles, or two waves when the kernel keeps two CTAs resident per SM or when
-// rounding to whole tiles would leave over 10 % of the SMs idle.
+// one would not fill the SMs.
 inline CausalKvPartition causal_wave_partition(int independent_tiles, bool two_ctas_per_sm,
                                                int max_visible_keys, int multiprocessor_count) {
-    const int sms       = multiprocessor_count;
-    const int wave_ctas = (sms / independent_tiles) * independent_tiles;
-    const int budget    = two_ctas_per_sm || wave_ctas < sms * 9 / 10 ? 2 * sms : sms;
+    const int sms = multiprocessor_count;
+    const int budget =
+        two_ctas_per_sm || !causal_wave_fills(independent_tiles, sms) ? 2 * sms : sms;
     CausalKvPartition partition{
         1, std::clamp(budget / independent_tiles, 1, CausalKvPartition::kMaxSplits)};
     partition.capacity = partition.active(max_visible_keys);

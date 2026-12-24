@@ -17,6 +17,7 @@
 #include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/kernel_facts.h"
+#include "ops/generic/route_duel.h"
 #include "runtime/contract/sampling.h"
 #include "runtime/contract/request.h"
 #include "ninferno/ops/moe.h"
@@ -192,10 +193,6 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
             utf8_file_name(path_from_utf8(routes.path)) + " sha256:" + routes.content_sha256;
         in.sources["route_table.class"] = routes.gpu_class;
         route_table                     = routes.content_sha256;
-        if (!routes.moe_predicted_sha256.empty()) {
-            in.sources["route_table.moe_predicted"] = routes.moe_predicted_sha256;
-            route_table += " + moe pick " + routes.moe_predicted_sha256;
-        }
         if (!routes.lender_sha256.empty()) {
             in.sources["route_table.lenders"] = routes.lender_sha256;
             route_table += " + " + routes.lender_sha256;
@@ -208,6 +205,10 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
     }
     for (auto& [key, value] : ops::detail::generic::dense_tune_sources()) {
         in.sources[key] = std::move(value);
+    }
+    if (runtime::takes_route_duels(requested)) {
+        in.sources["route_duel"] =
+            ops::detail::generic::route_duel_source(ops::detail::generic::seen_problems());
     }
     for (auto& [key, value] : ops::moe_tune_sources()) { in.sources[key] = std::move(value); }
     in.sources["context_cost.presets"] =

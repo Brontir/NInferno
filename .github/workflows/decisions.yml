@@ -38,8 +38,11 @@ jobs:
       fail-fast: false
       matrix:
         # 120a: the full set (NVFP4); 89: the base set; 75: the sm75 set; 70: the sm70 set
-        # (CUTLASS fetched at configure).
-        arch: ["120a", "89", "75", "70"]
+        # (CUTLASS fetched at configure). 86 reads the base set too, and a decision that follows the
+        # build and not the board passes in the one that wrote the files: it holds the atlas to it,
+        # every board of the table in 5 minutes where the goldens take 11 to 20. (On sm_80, sm_90
+        # and sm_100 the atlas prints its moves and does not fail: another block shared memory.)
+        arch: ["120a", "89", "86", "75", "70"]
     steps:
       - uses: actions/checkout@v4
       - name: Replay the independent field measurements on CPU
@@ -87,7 +90,7 @@ jobs:
           ccache -s
       - name: Run them (no GPU on this machine)
         run: |
-          # The tree's host suite is exactly the forty decision/audit tests: a registration dropped,
+          # The tree's host suite is exactly the forty-two decision/audit tests: a registration dropped,
           # renamed or added (made conditional, say) shows here instead of passing unseen.
           names='selector_golden_host decision_properties_host route_policy generic_routes_host choice gate_atlas
                  route_cost_constants fitted_holdouts route_rules rmma_geometry device_identity
@@ -95,12 +98,15 @@ jobs:
                  gpu_catalog route_analyzer_host rowprobe_ceilings dram_latency_facts
                  analysis_device resolved_cost execution_analysis tile_work residency_cost execution_tool
                  relative_selector relative_fit_digest shortlist shortlist_prepare shortlist_driver
-                 shortlist_rank shortlist_qualify shortlist_measure shortlist_measure_identity route_race
-                 execution_profile check_execution_prices execution_trace fit_execution_transfer'
+                 shortlist_rank shortlist_qualify shortlist_measure shortlist_measure_identity route_race route_duel
+                 execution_profile check_execution_prices execution_trace fit_execution_transfer
+                 workspace_capacity'
           expected=$(for n in $names; do echo "ninferno_${n}_test"; done | sort)
           found=$(ctest --test-dir build-decisions -N | sed -n 's/^ *Test *#[0-9]*: //p' | sort)
           host=$(ctest --test-dir build-decisions -N -L host | sed -n 's/^ *Test *#[0-9]*: //p' | sort)
           [ "$found" = "$expected" ] && [ "$host" = "$expected" ] || {
-            echo "expected the forty decision/audit tests, all labeled host; registered:"; echo "$found"
+            echo "expected the forty-two decision/audit tests, all labeled host; registered:"; echo "$found"
             echo "labeled host:"; echo "$host"; exit 1; }
-          ctest --preset decisions --no-tests=error
+          only=()
+          [ "${{ matrix.arch }}" = 86 ] && only=(-R '^ninferno_decision_properties_host_test$')
+          ctest --preset decisions --no-tests=error "${only[@]}"

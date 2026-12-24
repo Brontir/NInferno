@@ -22,7 +22,7 @@ set(NINFERNO_KERNEL_FACTS_ENTRIES "")
 foreach(file IN LISTS NINFERNO_KERNEL_FACTS_FILES)
   get_filename_component(stem "${file}" NAME_WE)
   # A Windows build (nvcc with MSVC as the host compiler) makes other register allocations of some
-  # kernels than the Linux build the snapshot was read from (02.12: sm_89 and sm_90 r8 / moer8 /
+  # kernels than the Linux build the snapshot was read from (02.12: sm_89 and sm_90 r8 /
   # gemma4 rows). data/kernel_facts/windows/sm_<arch>.txt, read off the Windows engine, then
   # describes the engine that ships there (tools/release/windows/package-native.ps1).
   if(WIN32 AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/data/kernel_facts/windows/${stem}.txt")
@@ -51,6 +51,7 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/relative_selector.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/route_duel.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/shortlist.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tile_work.cpp"
@@ -60,6 +61,8 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/execution_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_fp8_block.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_workspace.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_volta_cutlass_sizes.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_query.cpp"
@@ -84,6 +87,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/relative_fit_digest.cmake")
 ninferno_relative_fit_digest("${PROJECT_SOURCE_DIR}" relative_digest CONFIGURE_DEPENDS)
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp" APPEND PROPERTY
   COMPILE_DEFINITIONS "NINFERNO_RELATIVE_KERNEL_SHA256=\"${relative_digest}\"")
+ninferno_duel_digest("${PROJECT_SOURCE_DIR}" duel_digest CONFIGURE_DEPENDS)
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/route_duel.cpp" APPEND PROPERTY
+  COMPILE_DEFINITIONS "NINFERNO_DUEL_SHA256=\"${duel_digest}\"")
 
 add_library(ninferno_ops_host STATIC $<TARGET_OBJECTS:ninferno_ops_host_objects>)
 target_link_libraries(ninferno_ops_host PUBLIC ninferno_core_host)

@@ -57,12 +57,15 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
  * released this one (ops::linear_release_next returned true). On a device with programmatic
  * dependent launch the angle table is then built under the projection's tail and the sources are
  * read after the wait. The bytes are the same either way.
+ *
+ * places (optional, I32 [T]): token t is rotated at places[t] and its rows land at positions[t]
+ * (gemma4_attention's columns beside the chain).
  */
 void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
                         std::int32_t head_dim, const Tensor& q_weight, const Tensor& k_weight,
                         float eps, const Tensor& positions, float theta, std::int32_t rotary_pairs,
                         Tensor& q_out, const Gemma4KvLayer& cache, cudaStream_t stream,
-                        bool join_previous = false);
+                        bool join_previous = false, const Tensor* places = nullptr);
 
 /**
  * The query half of gemma4_qkv_prepare alone, for layers that own no keys or values (the MTP

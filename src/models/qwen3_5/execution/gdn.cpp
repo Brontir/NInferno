@@ -47,9 +47,8 @@ std::size_t gdn_snapshot_workspace_bytes(const GdnParameters& parameters, const 
                                                                       config.value_width()),
                                             batch, first_width, last_width));
     }
-    const auto* single = std::get_if<LinearParameters>(&parameters.projection);
     std::size_t bytes;
-    if (single && single->weight.qtype != QType::Q8_G32_FP16) {
+    if (const auto* single = std::get_if<LinearParameters>(&parameters.projection)) {
         const auto& w = single->weight;
         bytes         = ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
             w.qtype, w.n, w.k, single->policy, batch, first_width, last_width);
@@ -72,9 +71,8 @@ std::size_t gdn_record_workspace_bytes(const GdnParameters& parameters, const Gd
         return std::max(std::size_t{1}, ops::segmented_projection_workspace_capacity_bytes(
                                             *segmented, first_width * batch, last_width * batch));
     }
-    const auto* single = std::get_if<LinearParameters>(&parameters.projection);
     std::size_t bytes;
-    if (single && single->weight.qtype != QType::Q8_G32_FP16) {
+    if (const auto* single = std::get_if<LinearParameters>(&parameters.projection)) {
         const auto& w = single->weight;
         bytes         = ops::gdn_input_proj_conv_record_workspace_capacity_bytes(
             w.qtype, w.n, w.k, single->policy, batch, first_width, last_width);

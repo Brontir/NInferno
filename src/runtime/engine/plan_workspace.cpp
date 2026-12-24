@@ -117,13 +117,13 @@ ops::LinearPolicy policy_of(QType qtype) {
 // sizes it (gemma4::drafter_pass_bytes) from its config's width, feed-forward and head rows,
 // every projection and the head in each format it is or may be stored in (the widest of them; a
 // start prepares them A16: ActivationProfile::A16, gemma4/load_mtp.cpp); its backbone width,
-// query heads and head geometry are the target's `c` (the load refuses another). Plus the round's
-// 1 KiB of ids.
+// query heads and head geometry are the target's `c` (the load refuses another). `choices`: its
+// steps report their best tokens (SpeculativeOptions::side_drafts). Plus the round's 1 KiB of ids.
 // nullopt with why where the facts lack the assistant.
 std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
                                                 const std::optional<PlanDrafterGeometry>& d,
                                                 std::int32_t context, std::int32_t rows,
-                                                std::string& why) {
+                                                bool choices, std::string& why) {
     if (!d || d->hidden == 0 || d->intermediate == 0 || d->head_rows == 0) {
         why = "the assistant's dimensions are not in the facts";
         return std::nullopt;
@@ -176,7 +176,8 @@ std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
         if (!head) { head = linear; }
         projections.push_back(linear);
     }
-    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1)) + 1024;
+    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices) +
+           1024;
 }
 
 // A generic MoE layer's capacity over a call of up to `columns` tokens, as the start sizes it
@@ -314,7 +315,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         std::string why;
         const std::size_t routed = c.experts > 0 ? generic_moe_bytes(m, c, columns, why).value_or(0) : 0;
         return gemma4::target_activation_bytes(c, columns, head_columns) +
-               gemma4::target_op_bytes(c, linears, head, context, columns, head_columns, routed) +
+               gemma4::target_op_bytes(c, linears, head, context, columns, head_columns, routed,
+                                       static_cast<std::int32_t>(m.state.ring_call)) +
                gemma4::kTargetWorkspaceReserve;
     };
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
@@ -332,24 +334,29 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     detail::SequencePlanImpl own;
     if (plan == nullptr && options.speculative.backend == SpeculativeBackend::Mtp) {
         const bool copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
+        const bool side_drafts  = detail::family_side_drafts(models::StateFamily::Gemma4);
         EngineOptions planned   = options;
         planned.max_concurrency = concurrency;
         planned.max_context     = rung.max_context;
         planned.prefill_chunk   = rung.prefill_chunk;
-        planned.speculative     = detail::resolve_copy_window(planned.speculative, copy_rounds);
+        planned.speculative     = detail::resolve_windows(planned, copy_rounds, side_drafts);
         const detail::SequencePlanningInputs in =
-            detail::sequence_planning_inputs(planned, copy_rounds, 0, false);
+            detail::sequence_planning_inputs(planned, copy_rounds, 0, false, side_drafts);
         own.max_concurrency         = in.max_concurrency;
         own.draft_window            = in.draft_window;
         own.launch_windows          = in.launch_windows;
+        own.launch_window_shapes    = in.launch_window_shapes;
+        own.side_drafts             = in.side_drafts;
         own.launch_window_batches   = in.launch_window_batches;
         own.speculative_batch_limit = in.speculative_batch_limit;
         own.speculative_backend     = in.speculative_backend;
         plan                        = &own;
     }
-    std::string sized = "no speculative round";
+    std::string sized   = "no speculative round";
+    std::int32_t tokens = 1; // of a row in a round
     if (plan != nullptr && plan->speculative_backend == SpeculativeBackend::Mtp &&
         plan->draft_window != 0) {
+        tokens = static_cast<std::int32_t>(plan->draft_window) + 1;
         sized = "the MTP round at window " + std::to_string(plan->draft_window) + ", " +
                 std::to_string(detail::speculative_round_batches(*plan)) + " row(s)" +
                 (plan == &own ? " (the start's launch windows)" : "");
@@ -359,8 +366,9 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // The prefill drafts one row; a round drafts its rows (program_family.cpp mtp_prefill,
         // mtp_round).
         std::string why;
-        const auto one   = gemma_drafter_pass(c, m.drafter_geometry, context, 1, why);
-        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows, why);
+        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, why);
+        const auto round =
+            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {
@@ -371,7 +379,9 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
                                    *round);
         }
     }
-    return {general, sized};
+    PlanWorkspaceAnswer answer{general, sized};
+    answer.signals = gemma4::target_signal_bytes(c, context, tokens, batch);
+    return answer;
 }
 
 // A Qwen 3.5 artifact's start described once for a directory and the load options (a plan asks
@@ -907,28 +917,35 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     return {arenas.capacity, "the start's planner over the artifact's bindings"};
 }
 
+PlanWorkspaceAnswer family_workspace(const PlanModelFacts& model, const PlanRung& rung,
+                                     const EngineOptions& options, std::uint32_t concurrency,
+                                     const detail::SequencePlanImpl* plan) {
+    try {
+        if (model.model_type == "gemma4_text") {
+            return gemma4_workspace(model, rung, options, concurrency, plan);
+        }
+        if (hf_decoder_family(model.model_type)) { return decoder_workspace(model, options, plan); }
+        if (model.model_type == "inkling2_text") {
+            return inkling2_workspace(model, options, plan);
+        }
+        return qwen3_5_workspace(model, options, plan);
+    } catch (const std::exception& error) {
+        // A geometry an Op's query refuses: the formula stands, as for a family without one, and
+        // the plan says why.
+        return {std::nullopt,
+                std::string("an Op's capacity query refused the facts: ") + error.what()};
+    }
+}
+
 } // namespace
 
 void register_plan_workspace_queries() {
     set_plan_workspace_query([](const PlanModelFacts& model, const PlanRung& rung,
                                 const EngineOptions& options, std::uint32_t concurrency,
                                 const detail::SequencePlanImpl* plan) -> PlanWorkspaceAnswer {
-        try {
-            if (model.model_type == "gemma4_text") {
-                return gemma4_workspace(model, rung, options, concurrency, plan);
-            }
-            if (hf_decoder_family(model.model_type)) {
-                return decoder_workspace(model, options, plan);
-            }
-            if (model.model_type == "inkling2_text") {
-                return inkling2_workspace(model, options, plan);
-            }
-            return qwen3_5_workspace(model, options, plan);
-        } catch (const std::exception& error) {
-            // A geometry an Op's query refuses: the formula stands, as for a family without one,
-            // and the plan says why.
-            return {std::nullopt, std::string("an Op's capacity query refused the facts: ") + error.what()};
-        }
+        PlanWorkspaceAnswer answer = family_workspace(model, rung, options, concurrency, plan);
+        answer.signals             = std::max(answer.signals, ops::linear_signal_bytes());
+        return answer;
     });
     // An artifact's public tokens, from its tokenizer resources, as its family's start reads them:
     // Qwen 3.5's (load.h; what its start samples over and checks an indexed proposal head

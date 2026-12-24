@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "kernel_facts"))
 import kernel_facts  # noqa: E402
+import merge_counts  # noqa: E402
 import sass_counts as sc  # noqa: E402
 
 
@@ -806,6 +807,23 @@ class StaticSchedule(unittest.TestCase):
         self.assertEqual(c.without_schedule().schedule_problems(), [])
 
 
+class MergeCopies(unittest.TestCase):
+    """merge_counts.py: an instance compiled into several files' code comes once a copy."""
+
+    NAME = "_ZN8ninferno27causal_natural_merge_kernelINS_14CausalGeometryILi256ELi16ELi4EEELi64ELb0ELb0ELb0ELb0EEEvv"
+
+    def copy(self, before):
+        load, bar = "LDG.E.128 R4, desc[UR8][R2.64] ;", "BAR.SYNC.DEFER_BLOCKING 0x0 ;"
+        body = ["MOV R1, c[0x0][0x28] ;"] * before + [load] * 12 + [bar] + [load] * 4 + [bar, "EXIT ;"]
+        return sass([(16 * i, t) for i, t in enumerate(body)]).replace("_Z6kernelv", self.NAME)
+
+    def test_every_copy_is_counted(self):
+        self.assertTrue(merge_counts.INSTANCE.search(self.NAME))
+        lines = (self.copy(3) + self.copy(3) + self.copy(4)).splitlines()
+        self.assertEqual(merge_counts.instance_counts(lines, {self.NAME: 64}),
+                         {64: [{"fixed": 17, "stage": 5}, {"fixed": 18, "stage": 5}]})
+
+
 class Snapshot(unittest.TestCase):
     KEY = ("Bf16Decoder", 1, 4, 1, 1, 1, 0, 0, 0)
 
@@ -1323,18 +1341,10 @@ class Sections(unittest.TestCase):
         self.assertIsNone(kernel_facts.i8_key(
             f"void {ns}(anonymous namespace)::i8_quantize_kernel(const float *, int)"))
         self.assertIsNone(kernel_facts.i8_key(r8))
-        # The routed-expert kernels (#619 step 11): their Stage cast is moe's, not generic's.
+        # The routed-expert kernels have no section: no family takes them.
         moe = "ninferno::ops::detail::moe::"
-        moe_r8 = (f"void {moe}moe_r8_kernel<{ns}W4a8Ggml32<({ns}Ggml32)0>, {ns}R8Schedule<(int)2, "
-                  f"(int)1>, (int)1, ({moe}Stage)1, (bool)0>({moe}GemmArgs)")
-        self.assertEqual(kernel_facts.moe_r8_key(moe_r8), ("W4a8Ggml32<0>", 2, 1, 1, 1, 0))
-        self.assertEqual(kernel_facts.moe_r8_products(("W4a8Q45K<4>", 4, 2, 4, 1, 0)), 16)
-        moe_gemm = (f"void {moe}moe_gemm_kernel<{ns}Fp8Decoder, {ns}RmmaSchedule<(int)1, (int)4, "
-                    f"(int)1, (int)2, (int)1>, ({moe}Stage)1>({moe}GemmArgs)")
-        self.assertEqual(kernel_facts.moe_gemm_key(moe_gemm), ("Fp8Decoder", 1, 4, 1, 2, 1, 1))
-        self.assertEqual(kernel_facts.moe_gemm_tiles(kernel_facts.moe_gemm_key(moe_gemm)), 4)
-        self.assertIsNone(kernel_facts.moe_r8_key(moe_gemm))
-        self.assertIsNone(kernel_facts.moe_gemm_key(moe_r8))
+        moe_r8 = (f"void {moe}moe_r8_kernel<{ns}W4a8Ggml32<({ns}Ggml32)0>, {ns}R8Schedule<(int)4, "
+                  f"(int)1>, (int)1, ({moe}Stage)1>({moe}GemmArgs)")
         self.assertIsNone(kernel_facts.r8_key(moe_r8))
 
     def test_pipe_counts(self):
@@ -1484,6 +1494,9 @@ class Sections(unittest.TestCase):
 
     def test_gemma4_keys(self):
         self.assertEqual(kernel_facts.gemma4_key(self.GEMMA4_NAME), self.GEMMA4_KEY)
+        # The kernel of thin_decode.cu has the key of the instance it is launched for.
+        self.assertEqual(kernel_facts.gemma4_key(self.GEMMA4_NAME.replace(
+            "gemma4_attention_kernel", "gemma4_attention_thin_kernel")), self.GEMMA4_KEY)
         volta = ("void ninferno::ops::detail::(anonymous namespace)::gemma4_volta_decode_tiled_kernel"
                  "<(int)128, (int)16>(ninferno::ops::Gemma4AttentionArgs, int)")
         self.assertEqual(kernel_facts.gemma4_key(volta), ("volta_tiled", 128, 0, 0, 16, 0, 0, 0, 0))
@@ -1629,14 +1642,14 @@ class SassUnstable(unittest.TestCase):
 
 
 class RegisterAllocations(unittest.TestCase):
-    # #968: a row ptxas allocates either way from one source (a moegemm decoder, sm_80's r8 row)
+    # #968: a row ptxas allocates either way from one source (sm_70's mmq rows, sm_80's r8 rows)
     # passes at any counted register count, with its loop counts moved; an uncounted count, another
     # resource moved, another arch or a row not listed fails.
     def test_check_section_accepts_the_counted_allocations_only(self):
         import types
         args = types.SimpleNamespace(expected="sm_89.txt", nvcc="13.4.92", binary="serve",
                                      dump=None, show=10)
-        table = kernel_facts.REGISTER_ALLOCATIONS["moegemm"]
+        table = kernel_facts.REGISTER_ALLOCATIONS["mmq"]
         self.assertTrue(table, "no counted allocation")
         arch = sorted(table)[0]
         key, counts = sorted(table[arch].items())[0]
@@ -1648,7 +1661,7 @@ class RegisterAllocations(unittest.TestCase):
         def check(k, expected, got, at=arch):
             section = {"rows": {k: expected}, "nvcc": "13.4.92"}
             with contextlib.redirect_stdout(io.StringIO()):
-                return kernel_facts.check_section(args, "moegemm", section, {k: got}, False,
+                return kernel_facts.check_section(args, "mmq", section, {k: got}, False,
                                                   True, at)
 
         self.assertEqual(check(key, (lo, 0, 0, 0, before), (hi, 0, 0, 0, after)), 0)
@@ -1658,41 +1671,38 @@ class RegisterAllocations(unittest.TestCase):
         self.assertEqual(check(key, (lo, 0, 0, 0, before), (hi, 0, 0, 16, before)), 1)
         self.assertEqual(check(key, (lo, 0, 0, 0, before), (hi, 0, 0, 0, before), "999"), 1)
         listed = {k for rows in table.values() for k in rows}
-        unlisted = next(("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, s) for s in range(4)
-                        if ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, s) not in listed)
+        unlisted = next((2, j, 0, 30) for j in (16, 32, 64, 128) if (2, j, 0, 30) not in listed)
         self.assertEqual(check(unlisted, (lo, 0, 0, 0, before), (hi, 0, 0, 0, before)), 1)
 
     def test_extract_keeps_the_sections_allocation(self):
-        table = kernel_facts.REGISTER_ALLOCATIONS["moegemm"]
+        table = kernel_facts.REGISTER_ALLOCATIONS["mmq"]
         arch = sorted(table)[0]
         key, counts = sorted(table[arch].items())[0]
         lo, hi = min(counts), max(counts)
         a, b = sc.LoopCounts(), sc.LoopCounts()
         a.total, b.total = 1200, 1212
-        other = ("Bf16Decoder", 1, 4, 1, 1, 1, 0)
+        other = (12, 32, 0, 30)
         old = {key: (lo, 0, 0, 0, a), other: (90, 0, 0, 0, a)}
         new = {key: (hi, 0, 0, 0, b), other: (91, 0, 0, 0, b)}
-        kept = kernel_facts.keep_allocations("moegemm", arch, old, new)
+        kept = kernel_facts.keep_allocations("mmq", arch, old, new)
         self.assertEqual(kept[key], old[key])
         self.assertEqual(kept[other], new[other])
         moved = {key: (hi, 0, 0, 16, b)}
-        self.assertEqual(kernel_facts.keep_allocations("moegemm", arch, old, moved), moved)
-        self.assertEqual(kernel_facts.keep_allocations("moegemm", "999", old, new), new)
+        self.assertEqual(kernel_facts.keep_allocations("mmq", arch, old, moved), moved)
+        self.assertEqual(kernel_facts.keep_allocations("mmq", "999", old, new), new)
         # One register count, other loop counts: another schedule ptxas makes at that count
         # (#1226), kept as the section has it (no flip).
         same = {key: (lo, 0, 0, 0, b)}
-        self.assertEqual(kernel_facts.keep_allocations("moegemm", arch, old, same), {key: old[key]})
+        self.assertEqual(kernel_facts.keep_allocations("mmq", arch, old, same), {key: old[key]})
         # extract --no-sass: the build's rows carry no loop; none is kept, so none mixes schemas.
         bare = {key: (hi, 0, 0, 0, None), other: (91, 0, 0, 0, None)}
-        self.assertEqual(kernel_facts.keep_allocations("moegemm", arch, old, bare), bare)
-        kernel_facts.render_section("moegemm", bare, "13.4.92")
+        self.assertEqual(kernel_facts.keep_allocations("mmq", arch, old, bare), bare)
+        kernel_facts.render_section("mmq", bare, "13.4.92")
 
     def test_two_schedules_at_one_count_pass_where_counted(self):
-        # #1226: ptxas makes two schedules at one count of the counted rows too (sm_89
-        # GroupwiseG64Decoder<5> 4 1 1 1 1 3 at 77, sm_86 <6> 4 1 1 1 1 3 at 72): another loop at a
-        # counted count passes check on every counted row (it replaces the rule that held one count
-        # exact); the same at a row not counted, at a count not counted, or with another resource
-        # fails.
+        # #1226: ptxas makes two schedules at one count of the counted rows too: another loop at a
+        # counted count passes check on every counted row; the same at a row not counted, at a count
+        # not counted, or with another resource fails.
         import types
         args = types.SimpleNamespace(expected="sm_89.txt", nvcc="13.4.92", binary="serve",
                                      dump=None, show=10)
@@ -1702,37 +1712,37 @@ class RegisterAllocations(unittest.TestCase):
         def check(k, at, regs, spill=0):
             section = {"rows": {k: (regs, 0, 0, 0, a)}, "nvcc": "13.4.92"}
             with contextlib.redirect_stdout(io.StringIO()):
-                return kernel_facts.check_section(args, "moegemm", section,
+                return kernel_facts.check_section(args, "mmq", section,
                                                   {k: (regs, spill, 0, 0, b)}, False, True, at)
 
-        for at, rows in kernel_facts.REGISTER_ALLOCATIONS["moegemm"].items():
+        for at, rows in kernel_facts.REGISTER_ALLOCATIONS["mmq"].items():
             for key, allowed in rows.items():
                 for regs in allowed:
                     self.assertEqual(check(key, at, regs), 0, (at, key, regs))
                 self.assertEqual(check(key, at, max(allowed) + 1), 1, (at, key))
                 self.assertEqual(check(key, at, min(allowed), spill=8), 1, (at, key))
-        key = ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 3)
-        self.assertNotIn(key, kernel_facts.REGISTER_ALLOCATIONS["moegemm"].get("75", {}))
-        self.assertEqual(check(key, "75", 77), 1)
+        key = (2, 16, 0, 30)
+        self.assertNotIn(key, kernel_facts.REGISTER_ALLOCATIONS["mmq"].get("75", {}))
+        self.assertEqual(check(key, "75", 96), 1)
         # extract --update keeps the section's row at one count and at another (no flip).
-        old, same = {key: (77, 0, 0, 0, a)}, {key: (77, 0, 0, 0, b)}
-        self.assertEqual(kernel_facts.keep_allocations("moegemm", "89", old, same), old)
-        self.assertEqual(kernel_facts.keep_allocations("moegemm", "89", old, {key: (72, 0, 0, 0, b)}),
+        old, same = {key: (96, 0, 0, 0, a)}, {key: (96, 0, 0, 0, b)}
+        self.assertEqual(kernel_facts.keep_allocations("mmq", "70", old, same), old)
+        self.assertEqual(kernel_facts.keep_allocations("mmq", "70", old, {key: (95, 0, 0, 0, b)}),
                          old)
 
     def test_a_section_of_other_columns_keeps_nothing(self):
         data = (Path(__file__).resolve().parents[1] / "src" / "ops" / "generic" / "data" /
                 "kernel_facts")
-        arch = sorted(kernel_facts.REGISTER_ALLOCATIONS["moegemm"])[0]
+        arch = sorted(kernel_facts.REGISTER_ALLOCATIONS["r8"])[0]
         _, sections = kernel_facts.split_sections((data / f"sm_{arch}.txt").read_text())
-        section = sections["moegemm"]
-        self.assertTrue(kernel_facts.section_rows_to_keep("moegemm", section))
-        old = "\n".join(line + " 0" if line.startswith(("family_columns", "moegemm ")) else line
+        section = sections["r8"]
+        self.assertTrue(kernel_facts.section_rows_to_keep("r8", section))
+        old = "\n".join(line + " 0" if line.startswith(("family_columns", "r8 ")) else line
                         for line in section.splitlines()) + "\n"
-        self.assertEqual(kernel_facts.section_rows_to_keep("moegemm", old), {})
+        self.assertEqual(kernel_facts.section_rows_to_keep("r8", old), {})
         stale = section.replace("family_kernels ", "family_kernels 1", 1)
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(kernel_facts.section_rows_to_keep("moegemm", stale), {})
+            self.assertEqual(kernel_facts.section_rows_to_keep("r8", stale), {})
 
     def test_every_counted_row_is_a_committed_row(self):
         # The table's keys spell the parsed keys (FAMILIES[family].parse_key, every family the
@@ -1788,16 +1798,16 @@ class RegisterAllocations(unittest.TestCase):
             self.assertEqual(kernel_facts.keep_allocations("r8", arch, old, new), new, arch)
 
     def test_sm70_relocations_read_for_the_emulated_mma_families(self):
-        # #762: rmma, w4a8 and moegemm loops call the emulated MMA on sm_70, and a per-family
+        # #762: rmma and w4a8 loops call the emulated MMA on sm_70, and a per-family
         # extraction of any of them reads the relocations; the dp4a families, i8 (no sm_70
         # kernel) and the resources-only ones need none, so their sm_70 extraction neither reads nor refuses.
         def keys(*families):
             return {f"k{i}": (f, ()) for i, f in enumerate(families)}
-        for f in (kernel_facts.FAMILY, "w4a8", "moegemm"):
+        for f in (kernel_facts.FAMILY, "w4a8"):
             self.assertTrue(kernel_facts.calls_emulated_mma(keys(f)), f)
-        for f in ("r8", "moer8", "i8", "mmq", "vec", "gemma4"):
+        for f in ("r8", "i8", "mmq", "vec", "gemma4"):
             self.assertFalse(kernel_facts.calls_emulated_mma(keys(f)), f)
-        self.assertTrue(kernel_facts.calls_emulated_mma(keys("r8", "moegemm")))
+        self.assertTrue(kernel_facts.calls_emulated_mma(keys("r8", "w4a8")))
         popen = kernel_facts.subprocess.Popen
 
         def no_run(*args, **kwargs):
@@ -1805,8 +1815,8 @@ class RegisterAllocations(unittest.TestCase):
         kernel_facts.subprocess.Popen = no_run
         try:
             self.assertIsNone(kernel_facts.emulated_calls("b", None, "70", keys("r8", "vec")))
-            self.assertIsNone(kernel_facts.emulated_calls("b", None, "86", keys("moegemm")))
-            self.assertIsNone(kernel_facts.emulated_calls("b", None, "70", keys("moegemm"),
+            self.assertIsNone(kernel_facts.emulated_calls("b", None, "86", keys("w4a8")))
+            self.assertIsNone(kernel_facts.emulated_calls("b", None, "70", keys("w4a8"),
                                                           sass_dump="d"))
         finally:
             kernel_facts.subprocess.Popen = popen

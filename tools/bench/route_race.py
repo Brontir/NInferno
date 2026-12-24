@@ -293,7 +293,13 @@ def prepare_fit(args, pci, queries):
         validate_names(names, key)
         if not 2 <= len(names) <= 256:
             raise ValueError(f'{key}: a fit race requires 2 to 256 launch-admitted candidates')
-        if frozen is not None and set(frozen) != set(names):
+        if frozen is not None and args.round:
+            # A race of the front of an earlier one, and of every family it did not hold.
+            if not set(frozen) <= set(names):
+                raise ValueError(f'{key}: frozen shortlist leaves the native fit menu')
+            held = {name.split('.')[0] for name in frozen}
+            frozen = frozen + [name for name in names if name.split('.')[0] not in held]
+        elif frozen is not None and set(frozen) != set(names):
             raise ValueError(f'{key}: frozen shortlist differs from the native fit menu')
         plans[key] = names if frozen is None else frozen
     if not plans:
@@ -317,6 +323,7 @@ class Lab:
         self.device = None
         self.runs = set()
         self.protocols = {}
+        self.spreads = {}
 
     def measure(self, phase, plan):
         if not plan:
@@ -335,6 +342,8 @@ class Lab:
                 '--graph', '1' if args.launch == 'graph' else '0']
         if self.expected_fit is not None:
             cmd += ['--fit-races', '1']
+        if args.round:
+            cmd += ['--round', '1']
         subprocess.run(cmd, check=True)
         prices = {k: {} for k in plan}
         runs = set()
@@ -353,11 +362,15 @@ class Lab:
                                             row.get('fit_kernel_sha256'))
                     if observed != self.expected_fit:
                         raise ValueError(f'{phase}: measurement and fit analyzer differ for {key}')
-                    if protocol not in ('graph', 'flushed'):
-                        raise ValueError(f'{phase}: expected graph or L2-flushed timing for {key}')
+                    if protocol not in (('round',) if args.round else ('graph', 'flushed')):
+                        raise ValueError(f'{phase}: unexpected timing protocol for {key}')
                     self.measured_fit = observed
-                rotated = 'graph' if args.launch == 'graph' else 'copies'
-                if (not math.isfinite(ns) or ns <= 0 or int(row['samples']) != args.samples
+                if args.round:
+                    # Work beside the race can lengthen the rows without the call past those with.
+                    self.spreads[key, route] = float(row['spread']) if ns > 0 else math.inf
+                rotated = 'round' if args.round else 'graph' if args.launch == 'graph' else 'copies'
+                if (not math.isfinite(ns) or (ns <= 0 and phase != 'round')
+                        or int(row['samples']) != args.samples
                         or not run or not device or int(row['pci_device_id'], 0) != self.pci
                         or (self.device is not None and device != self.device)
                         or not ((protocol == rotated and calls > 1)
@@ -468,6 +481,26 @@ def noise_floor(forward, reverse):
                 oracle_summed_time_regret_pct=100 * (picked / fastest - 1))
 
 
+def in_turns(lab, plans):
+    """Times of a race whose routes took turns in one run (route-tune --round 1).
+
+    The turns of a route that lie more than 5 % apart are taken again in a second run, and so are
+    those whose median is no time at all. Where the two medians then differ by more than 5 % the
+    route is named unstable.
+    """
+    first = lab.measure('round', plans)
+    apart = {key: again for key, names in plans.items()
+             if (again := [name for name in names if lab.spreads[key, name] > .05])}
+    unresolved = {key: [] for key in plans}
+    for key, times in lab.measure('round-again', apart).items():
+        for name, ns in times.items():
+            before = first[key][name]
+            if max(ns, before) > 1.05 * min(ns, before):
+                unresolved[key].append(name)
+            first[key][name] = (before + ns) / 2 if before > 0 else ns
+    return first, unresolved, sum(map(len, plans.values())) + sum(map(len, apart.values()))
+
+
 def collect_fit(args, lab, plans, pci):
     """Time the whole fit menu. Nothing is chosen, so no screen or confirmation runs.
 
@@ -476,7 +509,10 @@ def collect_fit(args, lab, plans, pci):
     still disagree, so a fit can leave a noisy label out without losing the race.
     """
     passes = []
-    times, unresolved, probes = repeated(lab, 'fit', plans, True, passes)
+    if args.round:
+        times, unresolved, probes = in_turns(lab, plans)
+    else:
+        times, unresolved, probes = repeated(lab, 'fit', plans, True, passes)
     arch, digest = lab.measured_fit
     with gzip.open(args.output / 'fit-races.jsonl.gz', 'xt', encoding='utf-8') as file:
         for key, held in times.items():
@@ -489,7 +525,7 @@ def collect_fit(args, lab, plans, pci):
     return dict(cases=len(plans), device=lab.device, fit_probes=probes,
                 unstable_routes=sum(map(len, unresolved.values())),
                 noise_floor=noise_floor(*passes[0]) if passes else None,
-                scope='fit races, full native menu')
+                scope='fit races, ' + ('as in a round' if args.round else 'full native menu'))
 
 
 def run(args):
@@ -571,6 +607,10 @@ def main():
                         help='extend the native top k with other families and unscored schedules')
     parser.add_argument('--fit-races', action='store_true',
                         help='measure the full fit menu and export fit-races.jsonl.gz')
+    parser.add_argument('--round', action='store_true',
+                        help='with --fit-races: time as a model\'s round runs the calls (route-tune '
+                             '--round 1); a row with a shortlist races those routes and the families '
+                             'it lacks')
     parser.add_argument('--tuner', help='ninferno_route_tune executable or ninferno-serve with --serve')
     parser.add_argument('--serve', action='store_true', help='invoke the tuner as a route-tune subcommand')
     parser.add_argument('--plan-only', action='store_true', help='freeze the list without running a tuner')
@@ -582,6 +622,8 @@ def main():
     args = parser.parse_args()
     if args.samples < 1 or args.k < 1 or (not args.plan_only and not args.tuner):
         parser.error('expected positive -k and --samples, plus --tuner unless --plan-only')
+    if args.round and not args.fit_races:
+        parser.error('--round requires --fit-races')
     try:
         result = run(args)
         with (args.output / 'summary.json').open('x', encoding='utf-8') as file:

@@ -312,8 +312,8 @@ struct PlanModelFacts {
     std::uint32_t full_key_dim        = 0;
     std::uint32_t full_value_dim      = 0;
     // Sliding-window layers (a ring of window + the widest ring call - 1 rows per sequence, at
-    // most max_context: the chunk, or where the family splits its sliding prefill
-    // min(chunk, StateShape::ring_call) and never under a decode round; with vision the chunk).
+    // most max_context: the chunk, or where the family's rings are short
+    // min(chunk, StateShape::ring_call) and never under a decode round).
     std::uint32_t sliding_layers         = 0;
     std::uint32_t sliding_kv_heads_total = 0;
     std::uint32_t sliding_key_dim        = 0;
@@ -521,7 +521,8 @@ struct PlanRungBytes {
     std::vector<WorkspaceRegion> workspace_regions;
     std::uint64_t graphs    = 0; // the CUDA graph allowance
     // The rest of the persistent layout: page tables, replay records, the drafter's features, the
-    // Program's round and sampling buffers, alignment (the approximate estimate: a declared share).
+    // Program's round and sampling buffers, alignment (the approximate estimate: a declared share),
+    // and the workspace's page of signals (PlanWorkspaceAnswer::signals).
     std::uint64_t fixed = 0;
     // One StateImage as the Host tier pins it (not in total(): the pin's page tables are).
     std::uint64_t host_state_image = 0;
@@ -554,11 +555,12 @@ struct PlanRungBytes {
 // BF16 rows a prefill token and three of the widest feed-forward it runs, and FP32 logits of every
 // decode column.
 // `plan`: the sequence plan the rung lays out (plan_rung_bytes'; nullptr on the approximate path).
-// `basis` (when given): PlanRungBytes::workspace_basis.
+// `basis` (when given): PlanRungBytes::workspace_basis. `signals`: PlanWorkspaceAnswer::signals.
 [[nodiscard]] std::uint64_t plan_workspace_estimate(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
     std::uint32_t concurrency, const models::qwen3_5::detail::SequencePlanImpl* plan = nullptr,
-    std::string* basis = nullptr, std::vector<WorkspaceRegion>* regions = nullptr);
+    std::string* basis = nullptr, std::vector<WorkspaceRegion>* regions = nullptr,
+    std::uint64_t* signals = nullptr);
 
 // A family's workspace from its facts (#302): the arena a start would size for the rung's context,
 // chunk and `concurrency` under `options`, or no bytes where the facts do not carry what it needs,
@@ -575,6 +577,9 @@ struct PlanWorkspaceAnswer {
     std::string why;
     std::vector<WorkspaceRegion> regions; // the prefill arena's, where the planner records them
     std::uint64_t added = 0;
+    // What the start allocates beside the arena, whether the query sizes that or not: the arena's
+    // page of signals (core/arena.h ArenaPage::signals, ops::linear_signal_bytes).
+    std::uint64_t signals = 0;
 };
 using PlanWorkspaceQuery = std::function<PlanWorkspaceAnswer(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
@@ -651,10 +656,11 @@ void set_plan_moe_route_query(PlanMoeRouteQuery query);
 // The kernel a trunk linear's prefill call runs (#613 PR-9), as the generic selector answers it
 // (ops/generic route_query, prefill = true, on the device's class): ggml's matrix kernel, the W4A8
 // tiles (classic or producer-warp), another kernel of 8- or 4-bit activations (I8, R8, the vector
-// kernel, W4A4), or one of 16-bit activations (the register, tiled and staged MMA, the scalar
-// route). Unknown: no answer (the selector does not read such a weight, or the format is not one
-// the format facts name).
-enum class PlanPrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16 };
+// kernel, W4A4), one of 16-bit activations (the register, tiled and staged MMA, the scalar
+// route), or the wide tile (16-bit activations too, their products added in FP16). Unknown: no
+// answer (the selector does not read such a weight, or the format is not one the format facts
+// name).
+enum class PlanPrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16, Wide };
 
 // The kernel a prefill call of `tokens` tokens of an `n` x `k` linear stored as `format` (the
 // format facts' name: "ggml_q4_k", "q8_g32_fp16"; a gated pair `gated`, `n` both matrices' rows,
@@ -733,6 +739,8 @@ struct DryRunPlan {
     std::uint32_t expert_bank_layers        = 0; // the routed layers counted (MTP's included)
     std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks
     std::uint64_t expert_fetch_bounce_bytes = 0;
+    // The side drafts the served start's launches would run (MemorySummary::side_drafts).
+    std::vector<SideDrafts> side_drafts;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";

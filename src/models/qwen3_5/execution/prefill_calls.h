@@ -1,17 +1,20 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 // How a Qwen3.5 prefill cuts a segment into calls; no device or model dependencies, so the
 // planner and the tests use the same rule as the execution.
 namespace ninferno::models::qwen3_5::execution {
 
-// Calls of at most 16 tokens take the decode/verify routes (A16 projections, small-T attention,
-// the small-T MoE), which round differently from the prefill routes. A prefill never leaves such a
-// call behind a longer one: the call before it stops early instead, so every token of a segment of
-// at least kPrefillMinTokens is computed by the prefill routes whatever the chunk size.
+// Calls of at most 16 tokens keep a few kernels of the decode and verify widths (small-T attention,
+// the Gated DeltaNet's control, the fused NVFP4 MoE's router: ninferno/ops/prefill_routes.h), which
+// round differently from the prefill's. A prefill never leaves such a call behind a longer one: the
+// call before it stops early instead, so every token of a segment of at least kPrefillMinTokens is
+// computed by the prefill routes whatever the chunk size.
 inline constexpr std::uint32_t kPrefillMinTokens = 17;
 
 // The early stop lands on a grid of the Gated DeltaNet scan's chunks counted from the call's first
@@ -49,6 +52,23 @@ inline constexpr std::uint32_t kPrefillGridTokens = 64;
 [[nodiscard]] constexpr std::uint32_t prefill_call_tokens(std::uint32_t chunk, std::uint32_t cursor,
                                                           std::uint32_t end) noexcept {
     return prefill_call_end(chunk, cursor, end) - cursor;
+}
+
+// The same for a call that runs over the prompt's execution `frontiers` (ascending), at each of
+// which the scan starts anew (TextContext::cut_prefill_parts): the grid it stops on is the last
+// one's inside it. The calls stay as few as one a chunk of every segment between two frontiers,
+// which is what the admission plan projects.
+[[nodiscard]] constexpr std::uint32_t
+joined_call_end(std::uint32_t chunk, std::uint32_t cursor, std::uint32_t end,
+                std::span<const std::uint32_t> frontiers) noexcept {
+    const std::uint32_t left = end - cursor;
+    if (left <= chunk) { return end; }
+    const std::uint32_t limit =
+        cursor + (left - chunk < kPrefillMinTokens ? left - kPrefillMinTokens : chunk);
+    const auto next = std::upper_bound(frontiers.begin(), frontiers.end(), limit);
+    const std::uint32_t segment =
+        next != frontiers.begin() && *(next - 1) > cursor ? *(next - 1) : cursor;
+    return segment + (limit - segment) / kPrefillGridTokens * kPrefillGridTokens;
 }
 
 // The widest call on the decode and verify routes, for the families without a scan grid (the

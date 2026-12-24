@@ -636,8 +636,18 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 
     A partition with other splits (FP8's speculative widths keep one CTA a SM) is decided by the
     same law with its own capacity. Wider grids keep their 256-column launches.
-  - The geometries whose schedule is already 64 columns (KV heads other than 4) keep their grid
-    and get the staged loop.
+  - The geometries whose schedule was already 64 columns (INT8 and FP8 with two KV heads) kept
+    their grid and got the staged loop. Since 24.12 the law picks their columns too: 64 of them
+    cost up to eight sequences four times the CTAs, each with its fixed work. One INT8 call with
+    its merge, 16 and 8 heads over 2, 1 to 16 columns, 128 to 8000 keys, the law's time against 64
+    columns (900 cells, none slower by 3 % and a step of the timer):
+
+    | Sequences | RTX 3060 | RTX 3090 | RTX 5070 Ti | RTX 5090 |
+    |---|---|---|---|---|
+    | 1 | -11 % | -4 % | -4 % | -2 % |
+    | 2 | -19 % | -10 % | -9 % | -4 % |
+    | 4 | -23 % | -19 % | -13 % | -7 % |
+    | 8 | -26 % | -23 % | -18 % | -12 % |
   - No W > 1 cell is predicted here.
 - Prototype:
   - `ninferno_kv_decode_attention_bench --codec <c> --context 7843,21961 --layers 8` on master
@@ -1525,6 +1535,20 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     (nsys, C 1): 13.8 us a mix against 14.7 before. The 16-column fused kernels lose there, so
     without early start the fused form stops at T 8 (T 4 on the 3060 class); the 4090's T 16 (fused
     21.4 against 13.8 for the linears alone) agrees.
+- **Round 4 (24.12, one arithmetic at every width; [decision 142](decisions.md)).** The exact mode
+  needs a column's bytes from its values alone. `down_wide_kernel`: 17 warps of 16 rows by 32
+  columns of one 512-value slice, so a slice's activation is staged once; the quarters' and slices'
+  sums keep `down_mma_kernel`'s order. `down_reduce_kernel` adds the slices up and `up_mma_kernel`
+  takes 16 warps by 32 columns. Where four times the CTAs still about fit the SMs (`wide_bands`), a
+  CTA has a quarter of the rows and four warps a tile, one a quarter of the slice, and the up kernel
+  its narrow CTAs of 4 warps. Us a mix, Q8_0, at 32 / 64 / 256 / 1024 columns: RTX 5090 23.2 / 28.8
+  / 64.0 / 209 (39.6 / 43.2 without the bands), RTX 4090 26.5 / 34.1 / 81.6 / 291 (46.5 / 52.8); the
+  chain through linear() 17.3 / 21.4 / 50.5 / 147 and 19.4 / 26.0 / 62.3 / 231 in the default mode,
+  281 and 406 at 1024 in the exact one. ncu of the down tile (RTX 4090, 1024 columns): 0.89
+  instructions a clock of 4, 4.2 warps a scheduler, a third of the stalls on L1/L2 loads, a quarter
+  on a busy math pipe, tensor pipe 17 %. Tried first: the narrow tiles in passes of 16 columns side
+  by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
+  32.
 
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
@@ -1642,6 +1666,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on the four
   cards below 170 SMs and neutral on the RTX 5090. The missed auto predictions are recorded here; the router's share at verify widths is
   the next term to count before another router variant.
+- **Superseded (24.12).** `select_warps` is gone: a short call routes by counting, in code an SM
+  holds when the kernel starts (`moe_route_short.cuh`, DECISIONS 148).
 
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
@@ -2081,3 +2107,97 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     top than real logits do.
   - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
     #1626.
+
+### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
+- **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
+  block formats, boards with `mma.sync` on int8 (sm_80 on).
+  - Below it the kernels of a row a warp take the call (R8, `ggml_vec`), above it the prefill tiles.
+  - Between them the register MMA and ggml's matrix kernel read the weight once per 8 or 16 columns, or
+    leave SMs idle in the last wave.
+- **Law.** Such a call lasts as long as its weight takes to read.
+  - Without its arithmetic the kernel runs no shorter: RTX 3060, 8 tokens, 166.6 against 166.0 µs.
+  - So the tile reads the weight once, in whole DRAM sectors, and every SM reads until the end: an even
+    share of the units a CTA (`ring_grid`), as many CTAs an SM as the DRAM's banks feed
+    (`ring_running_ctas`, [route rules](route-rules.md)).
+  - Past the read stand the launch, a DRAM latency, the units' instructions where they outlast the
+    read, and the sums of a tile cut over several CTAs.
+- **Variant.** `generic_ring.cuh`: cp.async into a ring of two slots in shared memory, the codes
+  decoded in registers after `ldmatrix`, int8 MMAs on. Three schedules:
+  - `ring`: int8 activations, a unit of a pair of superblocks;
+  - `ring.rows`: the same with split rows (GA10x, from 24 columns, where the tiles fill the SMs);
+  - `ring.exact`: 16-bit activations as two int8 planes, sums in integers. Its bytes do not depend on
+    the call's width, the cut or the board (DECISIONS 124).
+- **Prediction.** Not frozen: written after the code.
+- **Acceptance.** `ninferno_linear_generic_test` (every width against FP64, every cut with the SMs held
+  by other kernels), `ninferno_linear_ring_exact_test` (bytes against a host model),
+  `ninferno_linear_gemma4_token_invariance_test`.
+- **Measured, 5 to 8 tokens.** route-tune, graphs of 16 copies; the summed time of seven matrices
+  (1024×3840 to 17408×5120), the ring against the engine's pick without it, percent at 5 / 6 / 8 tokens:
+
+  | | Q4_K | Q5_K | Q6_K | IQ4_XS | Q3_K | IQ3_S |
+  |---|---|---|---|---|---|---|
+  | RTX 3060 | -2 / -2 / -3 | 0 / 0 / 0 | +1 / +1 / +1 | -18 / -18 / -18 | -2 / -5 / -10 | -27 / -29 / -31 |
+  | RTX 3090 | -2 / -2 / -3 | -5 / -5 / -5 | -2 / -3 / -3 | -8 / -8 / -9 | +2 / +1 / -3 | -20 / -24 / -25 |
+  | RTX 4060 Ti | -1 / -2 / -1 | -1 / -2 / -4 | -3 / -3 / -3 | -2 / -3 / -1 | 0 / +1 / +2 | -3 / -3 / -7 |
+  | RTX 4070 Ti | -2 / -3 / -3 | -1 / -2 / -5 | -3 / -6 / -4 | -4 / -4 / -4 | +3 / -1 / +2 | -3 / -4 / -9 |
+  | RTX 4070 Ti SUPER | -4 / -5 / -5 | -2 / -4 / -4 | -2 / -3 / -3 | -5 / -7 / -7 | -6 / -6 / -6 | -10 / -9 / -13 |
+  | RTX 4090 | -6 / -5 / -8 | -3 / -3 / -6 | -8 / -8 / -6 | -3 / -4 / -3 | -2 / -4 / -6 | -8 / -10 / -12 |
+  | RTX 5070 Ti | -7 / -6 / -7 | -1 / -3 / -3 | +1 / 0 / -1 | -2 / -4 / -5 | -14 / -16 / -15 | -12 / -14 / -18 |
+  | RTX 5090 | -7 / -9 / -9 | 0 / 0 / 0 | 0 / -1 / -4 | -4 / -10 / -12 | -13 / -15 / -16 | -16 / -16 / -19 |
+
+  - Single matrices of 1024 rows lose up to 20 % on the RTX 5070 Ti and the 3090.
+  - Served, one stream at depth 5 (six tokens), ms a round, the ring from nine tokens and from five:
+    Gemma 4 12B Q4_K_M RTX 3060 29.76 and 29.48, RTX 4090 11.28 and 11.07, RTX 5070 Ti 12.53 and 12.12,
+    RTX 5090 7.03 and 6.86; Qwen3.8 27B UD-Q4_K_S RTX 4090 23.23 and 22.58, RTX 5090 14.67 and 14.18.
+- **Measured, the quantizer.** The tile quantizes its own activation at 8 columns where the read hides it
+  (`ring_hides_quantizer`), else a launch before it does. At 16 columns its own costs what the launch
+  does. The projections of Gemma 4 12B at 12 and 16 tokens, own against launch: RTX 4090 -2.8 and
+  -2.2 %, RTX 4070 Ti -0.3 and +0.6, RTX 4070 Ti SUPER +0.1 and +0.9, RTX 4060 Ti -0.3 and 0. **Not
+  taken**: one board of four gains.
+- **Measured, the copies.** At 48 columns a unit of Q4_K reads 144 bytes of a row at a time, and Ada's
+  memory is slower for it: every other unit of an int8 tile asks the L2 for the next one's weight with
+  its own (`ring_reads_ahead`). Alone on its SM such a tile copies its activation past L1, from Ada on
+  (`ring_past_l1`). Rounds of 42 and 48 tokens: RTX 4090 -6 %, RTX 4070 Ti -3, RTX 4070 Ti SUPER -1
+  and with IQ3_XXS -4 to -5, RTX 5090 and 5070 Ti -1 to -2. What was tried beside it: DECISIONS 131.
+- **Decision.** Kept.
+  - The dispatch gives it the K-quants and the codebook formats from five tokens (`ring_verify`,
+    `format_rules.h`) and every format it reads at every width under the exact profile. To eight tokens
+    a duel of the board can take the call from the rule.
+  - A prompt's call of up to 64 tokens, in every format it reads, under `fast` and `int8` (DECISIONS 135).
+  - The round's price follows the dispatch: past eight rows the same rule, then the tile's own law
+    (`price_ring_pass`) at the activations each matrix keeps, and a fifth of the small-T row
+    price's rest a row (`kRowRestShare`).
+  - Against 420 rounds a start times itself (Gemma 4 12B on eight cards and Qwen3.8 27B on three, two
+    to eight streams at depths 2 to 5, int8 and BF16 activations) its error falls from 28 to 8 % on
+    the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
+    the former price's 1.8 and 14.5 (DECISIONS 126).
+
+### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
+- **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
+  `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)
+  takes it.
+  - ggml's matrix kernel and the W4A8 tiles stood here.
+- **Law.** Such a call lasts as long as its tensor cores multiply, if nothing holds them up.
+  - The int8 kernels reached 20 to 38 % of the int8 rate: they unpack codes, sums and scales through
+    shared memory between barriers, 8 to 16 KB a stage.
+  - An MMA of 16-bit values that adds to an FP16 takes half the clocks of one that adds to an FP32. A
+    superblock of 256 rows takes 128 clocks a token at that rate and nothing less.
+- **Variant.** `generic_wide.cuh`: a unit of 256 rows by 32, 64 or 96 tokens by the whole K, a CTA an SM.
+  - No shared memory in the loop: codes and activations are loaded a step ahead, between products, and
+    the warps meet in L1.
+  - K cut into at most sixteen parts by K alone. The SMs that would idle in the last wave sum parts for
+    others, so a token's bytes are the same in a call of any width.
+  - On sm_89 a CTA of a call to 128 tokens asks the L2 for its next weights while it multiplies, in the
+    formats that gain by it.
+- **Prediction.** Not frozen: written after the code. The products alone were 45 % of the time of the
+  first version. They are 63 % at 32 tokens, 85 at 64 and 90 at 96 now.
+- **Acceptance.** `ninferno_linear_generic_test` (against FP64; a token's bytes over widths, passes,
+  boards of 1 to 170 SMs, segments, and beside other kernels), `ninferno_generic_routes_host_test`
+  (every part of every grid once), KL divergence from `exact` no worse than the int8 kernels'.
+- **Measured.** DECISIONS 135; the plan's law and its losses: [route rules](route-rules.md).
+- **Decision.** Kept, under `fast` and `int8`: every prompt call past the ring tile's 64 tokens of the
+  formats it reads, and at any length a weight that keeps 16-bit activations. Its price is in the plan
+  (`kWideTileCost`).
+- **Open.** Between 65 and about 110 tokens a call still waits for its weights on boards of a narrow bus:
+  Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
+  them.

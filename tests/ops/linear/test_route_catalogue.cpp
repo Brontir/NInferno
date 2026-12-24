@@ -23,6 +23,7 @@
 
 #include "core/device_class.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/selector_facts.h"
@@ -90,13 +91,17 @@ const char* catalogue_family_name(Family f) {
         return "i8";
     case Family::Fp8BlockMma:
         return "fp8b";
+    case Family::RingMma:
+        return "ring";
+    case Family::WideMma:
+        return "wide";
     }
     return "?";
 }
 
-// The activation class of a family, as its header comment states it.
-Activation activation_of(Family f) {
-    switch (f) {
+// The activation class of a route, as its family's header comment states it.
+Activation activation_of(Route r) {
+    switch (r.family) {
     case Family::W4a4Mma:
         return Activation::A4;
     case Family::W4a8Mma:
@@ -106,11 +111,14 @@ Activation activation_of(Family f) {
     case Family::I8Mma:
     case Family::Fp8BlockMma:
         return Activation::A8;
+    case Family::RingMma:
+        return r.schedule == generic::kRingExact ? Activation::A16 : Activation::A8;
     case Family::RegisterMma:
     case Family::Scalar:
     case Family::TiledMma:
     case Family::StagedMma:
     case Family::Nvfp4TiledMma:
+    case Family::WideMma:
         return Activation::A16;
     }
     return Activation::A16;
@@ -149,10 +157,12 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
     {Family::Fp8BlockMma, 1, fp8_block_schedules},
+    {Family::RingMma, 3, generic::ring_schedule_count},
+    {Family::WideMma, 1, generic::wide_schedule_count},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.
-static_assert(static_cast<std::size_t>(Family::Fp8BlockMma) + 1 == std::size(kCatalogue));
+static_assert(static_cast<std::size_t>(Family::WideMma) + 1 == std::size(kCatalogue));
 
 // Every (family, schedule) of this build, after the pinned counts have been compared with the
 // implementation's.
@@ -263,11 +273,17 @@ void check_invariance(const std::vector<Route>& routes, const std::string& board
         case Family::GgmlVec:
         case Family::I8Mma:
         case Family::Fp8BlockMma:
+        case Family::WideMma:
             if (!invariant)
                 fail(where + ": a family whose sums are a token's own is not invariant");
             break;
-        case Family::GgmlMmq:
-            if (invariant) fail(where + ": stream-k splits K by the call, yet token-invariant");
+        case Family::GgmlMmq: // stream-k
+            if (invariant) fail(where + ": K split by the call, yet token-invariant");
+            break;
+        case Family::RingMma: // ring_grid splits K by the call: only integer sums do not see it
+            if (invariant != (r.schedule == generic::kRingExact)) {
+                fail(where + ": invariant exactly where the sums are integers");
+            }
             break;
         case Family::Nvfp4TiledMma:
             if (invariant != (generic::nvfp4_tiled_schedule_info(r.schedule).classes == 1)) {
@@ -308,7 +324,9 @@ void check_workspace(const std::vector<Route>& routes, const std::string& board)
             case Family::GgmlMmq: // its own query (ggml_mmq_workspace_bytes), not asked here: the
                                   // query bounds its stream-k fixup by the device's SM count
                                   // (cudaGetDeviceProperties), which a host test has no board for
-                if (bytes != 0) fail(where + ": ggml's matrix kernel in route_workspace_bytes");
+            case Family::RingMma: // the same: ring_workspace_bytes, by the board's SMs
+            case Family::WideMma: // wide_workspace_bytes
+                if (bytes != 0) fail(where + ": sized by rows and board in route_workspace_bytes");
                 break;
             case Family::RegisterMma:
             case Family::Scalar:
@@ -358,11 +376,11 @@ void check_activation(const std::vector<Route>& routes, const std::string& board
             const std::string where = board + " " + generic::qtype_name(f.qtype) + " " + label(r);
             try {
                 if (generic::route_admits(r, w, LinearPolicy::A16Only) &&
-                    activation_of(r.family) != Activation::A16) {
+                    activation_of(r) != Activation::A16) {
                     fail(where + ": admitted under A16Only, yet an int8/FP4 activation route");
                 }
                 if (generic::route_admits(r, w, LinearPolicy::AllowA8) &&
-                    activation_of(r.family) == Activation::A4) {
+                    activation_of(r) == Activation::A4) {
                     fail(where + ": an A4 route admitted under AllowA8");
                 }
             } catch (const std::exception& error) { fail(where + ": threw " + error.what()); }

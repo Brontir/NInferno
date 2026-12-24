@@ -44,6 +44,7 @@
 // NINFERNO_PROJECTION_RECORD=FILE lists the (route, T) the projections took.
 #include "ninferno/engine.h"
 #include "real_artifact.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <chrono>
@@ -141,7 +142,7 @@ ninferno::ActivationMode test_activations() {
 
 ninferno::EngineOptions engine_options(const char* artifact, ninferno::SpeculativeBackend backend,
                                      std::uint32_t draft_tokens) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 4096;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(4096);
@@ -786,7 +787,7 @@ int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend bac
 }
 
 ninferno::EngineOptions scorer_options(const char* artifact) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path = artifact;
     options.purpose       = ninferno::EnginePurpose::CausalScoring;
     options.activations   = test_activations();

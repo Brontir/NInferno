@@ -50,6 +50,8 @@ decision_patterns=(
   src/ops/generic/generic_select_detail.h
   src/ops/generic/generic_cost.cpp
   src/ops/generic/relative_selector.cpp
+  src/ops/generic/route_duel.cpp
+  src/ops/generic/route_duel.h
   src/ops/generic/relative_score.cpp
   src/ops/generic/shortlist.cpp
   src/ops/generic/generic_gates.cpp
@@ -58,13 +60,14 @@ decision_patterns=(
   src/ops/generic/generic_rmma_describe.cpp
   src/ops/generic/generic_shared_bytes.h
   src/ops/generic/generic_fp8_block.cpp
+  src/ops/generic/generic_ring.cpp
+  src/ops/generic/generic_ring_shape.h
   src/ops/generic/generic_workspace.cpp
   src/ops/generic/ggml_mmq_host.cpp
   src/ops/generic/generic_ggml_host.cpp
   src/ops/generic/selector_facts_host.cpp
   src/ops/generic/generic_facts_sink.cpp
   src/ops/moe/moe_plan.cpp
-  src/ops/moe/moe_regime_rules.h
   src/ops/generic/generic_variant_rules.h
   src/ops/generic/generic_ggml.cpp
   src/ops/generic/generic_ggml_internal.h

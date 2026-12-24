@@ -3,14 +3,16 @@
 #include <optional>
 #include <string_view>
 
-int run_softmax_attention_causal_cache_tests(std::optional<ninferno::KvCacheStorage> storage);
+int run_softmax_attention_causal_cache_tests(std::optional<ninferno::KvCacheStorage> storage,
+                                             bool prefill_shapes_only);
 int run_softmax_attention_unwritten_tests();
 int run_softmax_attention_plain_and_packed_tests();
 int run_softmax_attention_context_tests();
 
 int main(int argc, char** argv) {
-    bool causal_only = false;
-    bool other_only  = false;
+    bool causal_only         = false;
+    bool other_only          = false;
+    bool prefill_shapes_only = false;
     std::optional<ninferno::KvCacheStorage> storage;
     try {
         for (int i = 1; i < argc; ++i) {
@@ -23,6 +25,8 @@ int main(int argc, char** argv) {
             }
             if (argument == "--causal-only")
                 causal_only = true;
+            else if (argument == "--prefill-shapes-only")
+                causal_only = prefill_shapes_only = true;
             else if (argument == "--kv-dtype" && i + 1 < argc) {
                 const std::string_view name(argv[++i]);
                 storage     = name == "all"
@@ -35,11 +39,12 @@ int main(int argc, char** argv) {
     } catch (const std::exception& error) {
         std::cerr << error.what()
                   << "\nusage: ninferno_softmax_attention_test "
-                     "[--causal-only|--other-only|--unwritten-only] "
+                     "[--causal-only|--prefill-shapes-only|--other-only|--unwritten-only] "
                      "[--kv-dtype bf16|int8|fp8|nvfp4|k8v4|all]\n";
         return 2;
     }
-    const int causal = other_only ? 0 : run_softmax_attention_causal_cache_tests(storage);
+    const int causal =
+        other_only ? 0 : run_softmax_attention_causal_cache_tests(storage, prefill_shapes_only);
     if (causal == 77) return 77;
     if (causal_only) return causal;
 

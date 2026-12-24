@@ -668,6 +668,31 @@ void test_kv_rows_int8(const std::vector<Subject>& all) {
     check(planned_rows > 0, "no one-byte-row plan checked");
 }
 
+// Which attention gives a prefill's token its bytes whatever the width of its call
+// (family_attention_ignores_width): the device tests of the Ops hold what it says.
+void test_attention_width() {
+    using m::family_attention_ignores_width;
+    using m::StateFamily;
+    for (const auto storage :
+         {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256,
+          KvCacheStorage::Nvfp4Group16, KvCacheStorage::Fp8KeyNvfp4Value})
+        for (const int arch : {70, 75, 80, 86, 89, 120}) {
+            const std::string name = std::string(kv_cache_storage_name(storage)) + " sm_" +
+                                     std::to_string(arch) + ": the attention's width rule";
+            check(family_attention_ignores_width(StateFamily::Qwen35, storage, arch) ==
+                      (storage == KvCacheStorage::Int8Group64 && arch >= 80),
+                  name + " (Qwen 3.5)");
+            check(family_attention_ignores_width(StateFamily::Gemma4, storage, arch) !=
+                      (storage == KvCacheStorage::Fp8E4M3Row256 && arch >= 89),
+                  name + " (Gemma 4)");
+            check(family_attention_ignores_width(StateFamily::DenseDecoder, storage, arch),
+                  name + " (dense)");
+            for (const auto family :
+                 {StateFamily::NemotronH, StateFamily::Inkling2, StateFamily::Qwen4})
+                check(!family_attention_ignores_width(family, storage, arch), name);
+        }
+}
+
 void test_shapes(const std::vector<Subject>& all) {
     for (const Subject& s : all) {
         check(s.facts.offline_bytes,
@@ -1882,6 +1907,7 @@ void test_estimate_rings_copy_round(const std::vector<Subject>& all) {
 
 int main() {
     const std::vector<Subject> all = subjects();
+    test_attention_width();
     test_shapes(all);
     test_bytes(all);
     test_kv_rows_int8(all);

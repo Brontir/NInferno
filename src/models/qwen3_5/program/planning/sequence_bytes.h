@@ -3,9 +3,9 @@
 // The byte arithmetic of a sequence plan that needs no bound weights, shared by a start and the
 // plan without the weights (runtime/engine/plan_dry_run.h):
 //
-//   sequence_planning_inputs   the planner's inputs from the Engine options (the copy window
-//                              resolved, the launch windows, the load bounds' batches, the
-//                              codecs);
+//   sequence_planning_inputs   the planner's inputs from the Engine options (the copy window and
+//                              the side drafts resolved, the launch windows, the load bounds'
+//                              batches, the codecs);
 //   sequence_page_range        the Main KV page groups a plan of a context and concurrency spans;
 //   sequence_plan_shell        a candidate plan at a page count, before its layouts;
 //   plan_persistent_layout     every family's persistent state (ModelExecution::persistent_layout
@@ -72,6 +72,12 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
            family == models::StateFamily::Gemma4;
 }
 
+// Whether a family's MTP round runs side drafts (ModelTraits::side_drafts: the families' traits
+// take it from here): Gemma 4.
+[[nodiscard]] constexpr bool family_side_drafts(models::StateFamily family) noexcept {
+    return family == models::StateFamily::Gemma4;
+}
+
 // The copy window (SpeculativeOptions::ngram_draft_tokens) a plan takes: an automatic one
 // (kCopyWindowAuto) is the MTP backend's widest window (kMtpDecodeMaximumDrafts) on a family whose
 // round runs copy rounds (`copy_rounds`), where it is deeper than every draft depth and
@@ -79,14 +85,22 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
 [[nodiscard]] SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative,
                                                      bool copy_rounds);
 
+// The speculation of `options` with its launch windows resolved: the copy window
+// (resolve_copy_window), and no side drafts where the family's round runs none (`side_drafts`,
+// ModelTraits::side_drafts) or under --activations exact (validate_program_options refuses a
+// count asked for there).
+[[nodiscard]] SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
+                                                 bool side_drafts);
+
 // The planner's inputs of `options` (validated by the family) on a family that runs copy rounds
-// or not (`copy_rounds`, ModelTraits::copy_rounds): the copy window resolved here
-// (resolve_copy_window), for a start and the plan without the weights alike. No model (`model`
-// null: the caller sets it).
+// or not (`copy_rounds`, ModelTraits::copy_rounds), and side drafts or not (`side_drafts`): the
+// windows resolved here (resolve_windows), for a start and the plan without the weights alike. No
+// model (`model` null: the caller sets it).
 [[nodiscard]] SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
                                                               bool copy_rounds,
                                                               std::int32_t multiprocessor_count,
-                                                              bool graph_memory_held);
+                                                              bool graph_memory_held,
+                                                              bool side_drafts = false);
 
 // The Main KV page groups of a plan: every lane's whole context at most, at least one context and
 // a page a lane.
@@ -110,9 +124,8 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held);
 // speculative verify of the draft window.
 [[nodiscard]] std::uint32_t ring_decoder_widest_call(const SequencePlanImpl& plan) noexcept;
 
-// The same with a family's split prefill (StateShape::ring_call, nonzero): the chunk capped at
-// ring_call, never below a verify of the draft window. A vision plan keeps the whole chunk (an
-// image's soft tokens attend one another in one call).
+// The same with a family's short rings (StateShape::ring_call, nonzero): the chunk capped at
+// ring_call, never below a verify of the draft window.
 [[nodiscard]] std::uint32_t ring_widest_call(std::uint32_t ring_call,
                                              const SequencePlanImpl& plan) noexcept;
 

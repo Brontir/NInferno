@@ -5,6 +5,13 @@
 {"format": "bf16", "policy": "a16", "epilogue": "store", "n": 1536, "k": 256}
 {"format": "bf16", "policy": "a16", "epilogue": "store", "n": 8960, "k": 1536}
 {"format": "bf16", "policy": "a16", "epilogue": "store", "n": 10240, "k": 2048, "models": {"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M": 1}}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 131072, "k": 2688}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 151936, "k": 4096}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 201088, "k": 2880}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2048}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3072}
+{"format": "bf16", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3840, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 2}}
 {"format": "fp8", "policy": "a16", "epilogue": "add", "n": 128, "k": 1024}
 {"format": "fp8", "policy": "a16", "epilogue": "add", "n": 128, "k": 2304}
 {"format": "fp8", "policy": "a16", "epilogue": "add", "n": 384, "k": 1280}
@@ -41,6 +48,9 @@
 {"format": "fp8", "policy": "a16", "epilogue": "swiglu", "n": 5504, "k": 2560}
 {"format": "fp8", "policy": "a16", "epilogue": "swiglu", "n": 6144, "k": 1536}
 {"format": "fp8", "policy": "a16", "epilogue": "swiglu", "n": 20864, "k": 2560}
+{"format": "fp8", "policy": "a8", "epilogue": "store", "n": 1024, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 2}}
+{"format": "fp8", "policy": "a8", "epilogue": "store", "n": 6144, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 4}}
+{"format": "fp8", "policy": "a8", "epilogue": "store", "n": 10240, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 3}}
 {"format": "fp8r32", "policy": "a16", "epilogue": "add", "n": 128, "k": 1024}
 {"format": "fp8r32", "policy": "a16", "epilogue": "add", "n": 128, "k": 2304}
 {"format": "fp8r32", "policy": "a16", "epilogue": "add", "n": 384, "k": 1280}
@@ -77,6 +87,13 @@
 {"format": "fp8r32", "policy": "a16", "epilogue": "swiglu", "n": 5504, "k": 2560}
 {"format": "fp8r32", "policy": "a16", "epilogue": "swiglu", "n": 6144, "k": 1536}
 {"format": "fp8r32", "policy": "a16", "epilogue": "swiglu", "n": 20864, "k": 2560}
+{"format": "fp8r32", "policy": "a8", "epilogue": "add", "n": 5120, "k": 6144, "models": {"nvidia/Qwen3.8-27B-NVFP4": 60}}
+{"format": "fp8r32", "policy": "a8", "epilogue": "store", "n": 6144, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 4}}
+{"format": "fp8r32", "policy": "a8", "epilogue": "store", "n": 7168, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 1}}
+{"format": "fp8r32", "policy": "a8", "epilogue": "store", "n": 10240, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 4}}
+{"format": "fp8r32", "policy": "a8", "epilogue": "store", "n": 13312, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 1}}
+{"format": "fp8r32", "policy": "a8", "epilogue": "store", "n": 14336, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 14}}
+{"format": "fp8r32", "policy": "a8", "epilogue": "store", "n": 16384, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 41}}
 {"format": "iq1m", "policy": "a8", "epilogue": "add", "n": 128, "k": 1024}
 {"format": "iq1m", "policy": "a8", "epilogue": "add", "n": 128, "k": 2304}
 {"format": "iq1m", "policy": "a8", "epilogue": "add", "n": 384, "k": 1280}
@@ -505,7 +522,7 @@
 {"format": "nvfp4", "policy": "a16", "epilogue": "store", "n": 8064, "k": 2560}
 {"format": "nvfp4", "policy": "a16", "epilogue": "store", "n": 17920, "k": 2560}
 {"format": "nvfp4", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2560}
-{"format": "nvfp4", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120}
+{"format": "nvfp4", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 1}}
 {"format": "nvfp4", "policy": "a16", "epilogue": "swiglu", "n": 384, "k": 1024}
 {"format": "nvfp4", "policy": "a16", "epilogue": "swiglu", "n": 1408, "k": 5120}
 {"format": "nvfp4", "policy": "a16", "epilogue": "swiglu", "n": 1664, "k": 4352}
@@ -514,6 +531,14 @@
 {"format": "nvfp4", "policy": "a16", "epilogue": "swiglu", "n": 5504, "k": 2560}
 {"format": "nvfp4", "policy": "a16", "epilogue": "swiglu", "n": 6144, "k": 1536}
 {"format": "nvfp4", "policy": "a16", "epilogue": "swiglu", "n": 20864, "k": 2560}
+{"format": "nvfp4", "policy": "a8", "epilogue": "add", "n": 5120, "k": 17408, "models": {"nvidia/Qwen3.8-27B-NVFP4": 64}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "store", "n": 512, "k": 3840, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 8}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "store", "n": 3840, "k": 4096, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 40}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "store", "n": 3840, "k": 8192, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 8}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "store", "n": 3840, "k": 15360, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 48}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "store", "n": 8192, "k": 3840, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 48}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "swiglu", "n": 15360, "k": 3840, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 48}}
+{"format": "nvfp4", "policy": "a8", "epilogue": "swiglu", "n": 17408, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 64}}
 {"format": "q2k", "policy": "a8", "epilogue": "add", "n": 128, "k": 1024}
 {"format": "q2k", "policy": "a8", "epilogue": "add", "n": 128, "k": 2304}
 {"format": "q2k", "policy": "a8", "epilogue": "add", "n": 384, "k": 1280}
@@ -674,10 +699,14 @@
 {"format": "q41", "policy": "a8", "epilogue": "swiglu", "n": 5504, "k": 2560}
 {"format": "q41", "policy": "a8", "epilogue": "swiglu", "n": 6144, "k": 1536}
 {"format": "q41", "policy": "a8", "epilogue": "swiglu", "n": 20864, "k": 2560}
+{"format": "q4k", "policy": "a16", "epilogue": "store", "n": 151936, "k": 4096}
 {"format": "q4k", "policy": "a16", "epilogue": "store", "n": 202048, "k": 6656, "models": {"unsloth/Muse-Glimmer-1.5-30B-GGUF:UD-Q4_K_XL": 2}, "widths": {"unsloth/Muse-Glimmer-1.5-30B-GGUF:UD-Q4_K_XL": {"1": 0.0068, "2": 0.1924, "3": 0.0129, "4": 0.1849, "5": 0.0006, "6": 0.0006, "7": 0.228, "8": 0.3737}}}
+{"format": "q4k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2048}
 {"format": "q4k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120, "models": {"unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS": 1}}
 {"format": "q4k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 1536}
+{"format": "q4k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3072}
 {"format": "q4k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3840, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.001, "2": 0.001, "3": 0.001, "4": 0.001, "5": 0.0015, "6": 0.2831, "7": 0.001, "8": 0.2307, "10": 0.0005, "12": 0.0015, "15": 0.0417, "16": 0.1992, "18": 0.001, "20": 0.002, "21": 0.001, "24": 0.002, "25": 0.001, "28": 0.0566, "30": 0.0156, "32": 0.1514, "48": 0.001, "64": 0.001, "80": 0.001, "96": 0.001, "112": 0.001, "128": 0.001}}}
+{"format": "q4k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 5376}
 {"format": "q4k", "policy": "a8", "epilogue": "add", "n": 384, "k": 1280}
 {"format": "q4k", "policy": "a8", "epilogue": "add", "n": 640, "k": 3072}
 {"format": "q4k", "policy": "a8", "epilogue": "add", "n": 640, "k": 6144}
@@ -871,6 +900,12 @@
 {"format": "q51", "policy": "a8", "epilogue": "swiglu", "n": 5504, "k": 2560}
 {"format": "q51", "policy": "a8", "epilogue": "swiglu", "n": 6144, "k": 1536}
 {"format": "q51", "policy": "a8", "epilogue": "swiglu", "n": 20864, "k": 2560}
+{"format": "q5k", "policy": "a16", "epilogue": "store", "n": 151936, "k": 4096}
+{"format": "q5k", "policy": "a16", "epilogue": "store", "n": 202048, "k": 6656}
+{"format": "q5k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2048}
+{"format": "q5k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120}
+{"format": "q5k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3072}
+{"format": "q5k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 5376}
 {"format": "q5k", "policy": "a8", "epilogue": "add", "n": 1024, "k": 2048}
 {"format": "q5k", "policy": "a8", "epilogue": "add", "n": 1664, "k": 4864}
 {"format": "q5k", "policy": "a8", "epilogue": "add", "n": 1920, "k": 11776}
@@ -948,11 +983,15 @@
 {"format": "q6", "policy": "a8", "epilogue": "swiglu", "n": 5504, "k": 2560}
 {"format": "q6", "policy": "a8", "epilogue": "swiglu", "n": 6144, "k": 1536}
 {"format": "q6", "policy": "a8", "epilogue": "swiglu", "n": 20864, "k": 2560}
+{"format": "q6k", "policy": "a16", "epilogue": "store", "n": 151936, "k": 4096}
+{"format": "q6k", "policy": "a16", "epilogue": "store", "n": 202048, "k": 6656}
 {"format": "q6k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 1024}
 {"format": "q6k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2048}
 {"format": "q6k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2560}
 {"format": "q6k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 4096}
 {"format": "q6k", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120, "models": {"unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S": 1}, "widths": {"unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S": {"1": 0.001, "2": 0.001, "3": 0.001, "4": 0.001, "5": 0.002, "6": 0.2842, "7": 0.001, "8": 0.2325, "10": 0.001, "12": 0.002, "15": 0.0392, "16": 0.199, "18": 0.001, "20": 0.002, "24": 0.002, "25": 0.001, "28": 0.0544, "30": 0.0182, "32": 0.1506, "48": 0.001, "64": 0.001, "80": 0.001, "96": 0.001, "112": 0.001, "128": 0.001}}}
+{"format": "q6k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3072}
+{"format": "q6k", "policy": "a16", "epilogue": "store", "n": 262144, "k": 5376}
 {"format": "q6k", "policy": "a8", "epilogue": "add", "n": 128, "k": 1024}
 {"format": "q6k", "policy": "a8", "epilogue": "add", "n": 128, "k": 2304}
 {"format": "q6k", "policy": "a8", "epilogue": "add", "n": 384, "k": 8192}
@@ -1019,13 +1058,18 @@
 {"format": "q6k", "policy": "a8", "epilogue": "swiglu", "n": 12928, "k": 1280}
 {"format": "q6k", "policy": "a8", "epilogue": "swiglu", "n": 15104, "k": 2048}
 {"format": "q6k", "policy": "a8", "epilogue": "swiglu", "n": 15104, "k": 2560}
-{"format": "q8", "policy": "a16", "epilogue": "store", "n": 256, "k": 5120, "models": {"unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS": 1}}
-{"format": "q8", "policy": "a16", "epilogue": "store", "n": 1024, "k": 7680, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.2859, "2": 0.2336, "3": 0.0399, "4": 0.2018, "5": 0.0072, "6": 0.0188, "7": 0.0591, "8": 0.1536}}}
-{"format": "q8", "policy": "a16", "epilogue": "store", "n": 1280, "k": 5120, "models": {"unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS": 10}}
-{"format": "q8", "policy": "a16", "epilogue": "store", "n": 3840, "k": 1024, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.2859, "2": 0.2336, "3": 0.0399, "4": 0.2018, "5": 0.0072, "6": 0.0188, "7": 0.0591, "8": 0.1536}}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 256, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 1, "unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS": 1}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 1024, "k": 7680, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 1, "unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.2859, "2": 0.2336, "3": 0.0399, "4": 0.2018, "5": 0.0072, "6": 0.0188, "7": 0.0591, "8": 0.1536}}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 1280, "k": 5120, "models": {"nvidia/Qwen3.8-27B-NVFP4": 10, "unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS": 10}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 3840, "k": 1024, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 1, "unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 1}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.2859, "2": 0.2336, "3": 0.0399, "4": 0.2018, "5": 0.0072, "6": 0.0188, "7": 0.0591, "8": 0.1536}}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 131072, "k": 2688}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 151936, "k": 4096}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 201088, "k": 2880}
 {"format": "q8", "policy": "a16", "epilogue": "store", "n": 248320, "k": 2048, "models": {"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M": 1}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 248320, "k": 5120}
 {"format": "q8", "policy": "a16", "epilogue": "store", "n": 262144, "k": 2816, "models": {"unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL": 1}}
-{"format": "q8", "policy": "a16", "epilogue": "swiglu", "n": 8192, "k": 1024, "models": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 4, "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL": 4}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.2859, "2": 0.2336, "3": 0.0399, "4": 0.2018, "5": 0.0072, "6": 0.0188, "7": 0.0591, "8": 0.1536}}}
+{"format": "q8", "policy": "a16", "epilogue": "store", "n": 262144, "k": 3072}
+{"format": "q8", "policy": "a16", "epilogue": "swiglu", "n": 8192, "k": 1024, "models": {"RedHatAI/gemma-4-12B-it-NVFP4": 1, "unsloth/gemma-4-12b-it-GGUF:Q4_K_M": 4, "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL": 4}, "widths": {"unsloth/gemma-4-12b-it-GGUF:Q4_K_M": {"1": 0.2859, "2": 0.2336, "3": 0.0399, "4": 0.2018, "5": 0.0072, "6": 0.0188, "7": 0.0591, "8": 0.1536}}}
 {"format": "q8", "policy": "a8", "epilogue": "store", "n": 16, "k": 768}
 {"format": "q8", "policy": "a8", "epilogue": "store", "n": 16, "k": 1024}
 {"format": "q8", "policy": "a8", "epilogue": "store", "n": 16, "k": 2048}

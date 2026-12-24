@@ -6,6 +6,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "ops/common/dflash_rope.cuh"
+#include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
@@ -32,6 +33,7 @@ struct QkvParams {
     const __nv_bfloat16* q_weight;
     const __nv_bfloat16* k_weight;
     const std::int32_t* positions;
+    const std::int32_t* places; // where each token is rotated: positions, or the call's places
     __nv_bfloat16* q_out;
     __nv_bfloat16* k_out;
     __nv_bfloat16* v_out;
@@ -58,9 +60,10 @@ struct QkvParams {
 
 constexpr int kQkvThreads = 256;
 
-// One block per token. Lane l of a warp holds the E = D/32 contiguous features [l*E, (l+1)*E) of
-// one head row, so the RoPE partner of a feature in lane l < 16 sits at the same register index
-// in lane l + 16: the rotation needs one xor-16 shuffle per register and no shared staging.
+// gridDim.y blocks share a token's rows (qkv_blocks_a_token). Lane l of a warp holds the E = D/32
+// contiguous features [l*E, (l+1)*E) of one head row, so the RoPE partner of a feature in lane
+// l < 16 sits at the same register index in lane l + 16: the rotation needs one xor-16 shuffle per
+// register and no shared staging.
 // E contiguous BF16 features per lane: 16-byte vectors when E is a multiple of 8, one 8-byte
 // vector at E = 4 (D = 128).
 template <int E>
@@ -119,7 +122,7 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
     __shared__ float sines[D / 2];
 
     const int t      = blockIdx.x;
-    const double pos = static_cast<double>(p.positions[t]);
+    const double pos = static_cast<double>(p.places[t]);
     for (int i = threadIdx.x; i < D / 2; i += kQkvThreads) {
         if (i < p.rotary_pairs) {
             rope_angle_sincos(pos * p.inverse_frequency[i], &sines[i], &cosines[i]);
@@ -663,6 +666,7 @@ struct PrepareCall {
     Tensor* k_out              = nullptr;
     Tensor* v_out              = nullptr;
     const Gemma4KvLayer* cache = nullptr; // K/V straight into these planes instead of k/v_out
+    const Tensor* places       = nullptr; // gemma4_qkv_prepare's places
     std::int32_t head_dim      = 0;
     std::int32_t rotary_pairs  = 0;
     float eps                  = 0;
@@ -775,6 +779,14 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         }
     }
     p.positions    = static_cast<const std::int32_t*>(positions.data);
+    p.places       = p.positions;
+    if (c.places != nullptr) {
+        check(c.places->dtype == DType::I32 && c.places->ne[0] == tokens &&
+                  c.places->numel() == tokens && c.places->is_contiguous() &&
+                  c.places->data != nullptr,
+              "places must be contiguous I32 [T]");
+        p.places = static_cast<const std::int32_t*>(c.places->data);
+    }
     p.eps          = c.eps;
     p.q_heads      = q_heads;
     p.kv_heads     = kv_heads;
@@ -787,11 +799,8 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         }
     }
     p.v_norm       = c.v_norm;
-    // A decode or verify call has a handful of tokens: one block per token would leave the whole
-    // row loop on one SM, so the rows are spread over blocks. A prefill chunk already fills the
-    // card, and extra blocks would only repeat the angle table.
-    const int rows   = q_heads + 2 * kv_heads;
-    const int groups = tokens >= 32 ? 1 : (rows + kQkvThreads / 32 - 1) / (kQkvThreads / 32);
+    const int groups = detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, kQkvThreads / 32,
+                                                  device_class().sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
     const bool dependent = c.join_previous && device_class().features.pdl;
     const auto launch    = [&](void (*kernel)(QkvParams)) {
@@ -845,10 +854,11 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
                         std::int32_t head_dim, const Tensor& q_weight, const Tensor& k_weight,
                         float eps, const Tensor& positions, float theta, std::int32_t rotary_pairs,
                         Tensor& q_out, const Gemma4KvLayer& cache, cudaStream_t stream,
-                        bool join_previous) {
+                        bool join_previous, const Tensor* places) {
     require(head_dim == 256 || head_dim == 512, "gemma4_qkv_prepare: head_dim must be 256 or 512");
     PrepareCall c{"gemma4_qkv_prepare"};
     c.join_previous = join_previous;
+    c.places        = places;
     c.q_src        = &q_src;
     c.k_src        = &k_src;
     c.v_src        = &v_src;

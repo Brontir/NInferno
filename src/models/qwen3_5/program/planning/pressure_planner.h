@@ -76,6 +76,8 @@ materialization_machine_work(const ResourceCandidateState& candidate,
                              const PlanningTransferAccumulator& pressure) noexcept {
     PlanningTransferAccumulator request;
     request.append(candidate.transfer_requirements);
+    PlanningTransferAccumulator released = pressure;
+    released.append(candidate.checkpoint_moves.transfers);
 
     PlanningTransferAccumulator optimistic_request;
     for (const runtime::ContextTransferRequirement& requirement : candidate.transfer_requirements) {
@@ -90,7 +92,7 @@ materialization_machine_work(const ResourceCandidateState& candidate,
     }
 
     return runtime::MaterializationMachineWork{
-        .pressure_transfers             = pressure.work,
+        .pressure_transfers             = released.work,
         .candidate_transfers            = request.work,
         .optimistic_candidate_transfers = optimistic_request.work,
         .remaining_prefill_work         = candidate.remaining_prefill_work,

@@ -83,6 +83,7 @@ struct WorkspacePlanKey {
     std::uint32_t draft_window    = 0;
     std::vector<std::uint32_t> launch_windows;
     std::vector<std::uint32_t> launch_window_batches;
+    bool side_drafts                       = false;
     std::uint32_t speculative_batch_limit  = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;
     KvCacheStorage kv_storage              = KvCacheStorage::BFloat16;
@@ -97,15 +98,15 @@ struct WorkspacePlanKey {
 [[nodiscard]] WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan);
 
 // The answers of the Op capacity queries build_workspace_plan asks of one start's forms (#1505):
-// the layers repeat the same forms' queries over the same token intervals, and the plan without
-// the weights lays out the same forms at many rungs. A query is keyed by which one it is, the form
-// object it reads (an address inside the forms, which must outlive the memo and stay unchanged),
-// its integer arguments and the route profile of the call (ops::prefill_routes_active,
-// ops::round_lanes). What else the queries read (the device class, the invariant route profile,
-// the start's text config, the process's route tables and pins) must be the same for every build
-// that uses one memo: the caller keeps one memo per start and board (runtime/engine/
-// plan_workspace.cpp). Installed on this thread by ScopedCapacityMemo; none outside it, as at a
-// start.
+// the layers repeat the same forms' queries over the same token intervals, and a start's ladder,
+// with the weights or without them, lays out the same forms at many rungs. A query is keyed by
+// which one it is, the form object it reads (an address inside the forms, which must outlive the
+// memo and stay unchanged), its integer arguments and the route profile of the call
+// (ops::prefill_routes_active, ops::round_lanes). What else the queries read (the device class,
+// the invariant route profile, the start's text config, the process's route tables and pins) must
+// be the same for every build that uses one memo: the caller keeps one memo per start and board
+// (runtime/engine/model_instance.cpp, plan_workspace.cpp). Installed on this thread by
+// ScopedCapacityMemo; none outside it.
 struct CapacityQuery {
     int site             = 0;
     const void* form     = nullptr;

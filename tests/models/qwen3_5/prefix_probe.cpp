@@ -22,6 +22,7 @@
 //   7 doc     the archive inside the user message, 64 greedy, no think
 //   8 doc     as 7 with one output token (a long prefill without a decode)
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <nlohmann/json.hpp>
 
@@ -91,7 +92,7 @@ ninferno::PromptInput input(const Case& c) {
 
 ninferno::EngineOptions engine_options(const std::string& artifact, const std::string& spec,
                                      bool cache, std::uint32_t concurrency) {
-    ninferno::EngineOptions o;
+    ninferno::EngineOptions o = ninferno::test::engine_options();
     o.artifact_path   = artifact;
     o.max_context     = 16384;
     o.kv_capacity     = ninferno::KvCapacityPolicy::explicit_capacity(16384);

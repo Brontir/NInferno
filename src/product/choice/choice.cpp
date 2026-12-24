@@ -7,6 +7,7 @@
 #include "core/isa_facts.h"
 #include "core/launch_facts.h"
 #include "core/mmq_columns.h"
+#include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
 
@@ -763,6 +764,14 @@ QuantOption prefill_quant(const QuantOption& quant, ActivationMode activations) 
     return out;
 }
 
+// A linear's weight format: as the file names it, else the label's where that is one format alone.
+std::optional<QType> linear_format(const LinearShape& l, const QuantOption& quant) {
+    if (!l.format.empty()) { return find_format(l.format); }
+    const std::optional<std::set<QType>> label = label_formats(quant.label);
+    if (!label || label->size() != 1) { return std::nullopt; }
+    return *label->begin();
+}
+
 // The kernel the selector runs a trunk linear's prefill call of `tokens` tokens on
 // (ModelFacts::prefill_routes, #613 PR-9); Unknown where none is asked: no query, an expert's bank
 // (its route is QuantOption::expert_banks), a quantization off the int8 route or NVFP4, exact
@@ -779,9 +788,9 @@ PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
     }
     LinearShape asked = l;
     if (asked.format.empty()) {
-        const std::optional<std::set<QType>> label = label_formats(quant.label);
-        if (!label || label->size() != 1) { return PrefillKernel::Unknown; }
-        asked.format = std::string(format_facts(*label->begin()).name);
+        const std::optional<QType> format = linear_format(l, quant);
+        if (!format) { return PrefillKernel::Unknown; }
+        asked.format = std::string(format_facts(*format).name);
     }
     return model.prefill_routes(asked, static_cast<std::uint32_t>(std::ceil(tokens)), activations);
 }
@@ -960,6 +969,36 @@ double trunk_tile_seconds(const LinearShape& l, const TileCost& c, const CardFac
            tile;
 }
 
+// A trunk linear on the wide tile (kWideTileCost) over a chunk of `tokens`, seconds. A generation
+// without a row takes Blackwell's, `transferred`.
+double wide_seconds(const LinearShape& l, const QuantOption& quant, const CardFacts& card,
+                    double tokens, bool* transferred) {
+    using namespace ops::detail::generic;
+    const WideTileCost* cost = nullptr;
+    for (const WideTileCost& row : kWideTileCost) {
+        if (row.generation == generation_of(card)) { cost = &row; }
+    }
+    if (transferred != nullptr && (cost == nullptr || cost->cards < 2)) { *transferred = true; }
+    if (cost == nullptr) { cost = std::end(kWideTileCost) - 1; }
+    const WideBoard board = wide_board(std::max(static_cast<int>(card.sms), 1), card.l2_bytes,
+                                       card.dram_bytes_per_s, card.clock_hz);
+    // A pass at a time: each ends in a wave of its own.
+    const auto pass = [&](int width) {
+        const int superblocks = std::max(static_cast<int>(l.k) / kWideStageK, 1);
+        return width > 0
+                   ? wide_clocks(wide_grid(static_cast<int>(l.n), superblocks, width, board), board)
+                   : 0;
+    };
+    const int whole = static_cast<int>(std::ceil(tokens));
+    const auto clocks =
+        whole / kWidePassTokens * pass(kWidePassTokens) + pass(whole % kWidePassTokens);
+    const std::optional<QType> format = linear_format(l, quant);
+    const bool nibbles                = format == QType::GGML_Q4_K || format == QType::GGML_Q4_0;
+    return l.per_token * ((nibbles ? 1 : kWideOtherFormat) * cost->clocks *
+                              static_cast<double>(clocks) / card.clock_hz +
+                          2 * 2 * l.k * tokens / (cost->copy * card.dram_bytes_per_s));
+}
+
 // Whether a linear's file names Q8_0 for it (q8_g32_fp16: the W4A8 int8 tile's codec,
 // q8_prefill_a8).
 bool q8_linear(const LinearShape& l) noexcept {
@@ -980,6 +1019,10 @@ bool priced_off_route(const ModelFacts& model, const QuantOption& quant, const C
                       bool* transferred) {
     const PrefillKernel kind = selected_kernel(model, quant, card, l, tokens, activations);
     if (kind == PrefillKernel::Unknown || (kind == assumed && own_tile)) { return false; }
+    if (kind == PrefillKernel::Wide) {
+        seconds += wide_seconds(l, quant, card, tokens, transferred);
+        return true;
+    }
     if (kind == PrefillKernel::W4a8 && q8_linear(l)) {
         if (const TileCost* int8 = tile_cost(generation_of(card), TileKernel::Int8)) {
             if (transferred != nullptr && int8->cards < 2) { *transferred = true; }
@@ -1257,6 +1300,24 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
         return 0;
     }
     const bool moe = model.moe() && model.experts_per_token > 0;
+    // A dense model whose every linear the selector runs on the wide tile: its law alone, whatever
+    // the quantization's class. Where some take other kernels the laws below price each on its own.
+    if (!moe) {
+        double seconds = 0;
+        bool all = true, read = false;
+        for (const LinearShape& l : model.linears) {
+            if (selected_kernel(model, quant, card, l, tokens, activations) !=
+                PrefillKernel::Wide) {
+                all = false;
+                break;
+            }
+            seconds += wide_seconds(l, quant, card, tokens, &read);
+        }
+        if (all) {
+            if (transferred != nullptr && read) { *transferred = true; }
+            return seconds;
+        }
+    }
     const std::string_view gen = generation_of(card);
     const auto cost            = [gen](TileKernel kernel) { return tile_cost(gen, kernel); };
     // The banks' GEMM (product/plan expert_prefill_of): MXFP4 takes the block-scaled MMA on
@@ -1348,17 +1409,26 @@ double deal(const std::vector<double>& ctas, int slots) {
     return *std::max_element(free.begin(), free.end());
 }
 
-// Gemma 4's attention by its CTAs (kGemmaAttentionCost); a layer type whose tile was not read keeps
-// its share, as attention_seconds prices it.
-double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card, double prompt,
-                                     std::uint32_t chunk, bool* transferred) {
+// Gemma 4's attention by its CTAs: over FP8 rows the prompt kernel's where the generation has it
+// (kGemmaPromptCost), else kGemmaAttentionCost's; a layer type whose tile was not read keeps its
+// share, as attention_seconds prices it.
+double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card,
+                                     KvCacheStorage kv_codec, double prompt, std::uint32_t chunk,
+                                     bool* transferred) {
     const std::string_view gen = generation_of(card);
+    const GemmaPromptCost* prompt_cost = nullptr;
+    if (kv_codec == KvCacheStorage::Fp8E4M3Row256) {
+        for (const GemmaPromptCost& row : kGemmaPromptCost) {
+            if (row.generation == gen) { prompt_cost = &row; }
+        }
+    }
     const GemmaAttentionCost* cost = nullptr;
     for (const GemmaAttentionCost& row : kGemmaAttentionCost) {
         if (row.generation == gen) { cost = &row; }
     }
     if (cost == nullptr || chunk == 0) { return 0; }
-    if (transferred != nullptr && cost->cards < 2) { *transferred = true; }
+    const int cards = prompt_cost != nullptr ? prompt_cost->cards : cost->cards;
+    if (transferred != nullptr && cards < 2) { *transferred = true; }
     bool share_transferred = false;
     const double share     = attention_eta(gen, share_transferred) * peak(card, Route::Bf16);
     // As the device launches it (ops/softmax_attention/gemma4 chain_pays): a lent row does not
@@ -1376,6 +1446,32 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
         if (layers <= 0 || width <= 0) { return; }
         const double heads = dim > 0 ? std::round(width / (layers * 2 * dim)) : 0;
         const double group = kv > 0 ? heads / kv : 0;
+        if (prompt_cost != nullptr && dim == (sliding ? 256 : 512) && group >= 1 && group <= 32) {
+            const double start  = sliding ? prompt_cost->sliding_start : prompt_cost->full_start;
+            const double key    = sliding ? prompt_cost->sliding_key : prompt_cost->full_key;
+            const double lone   = sliding ? prompt_cost->sliding_lone : 1.0;
+            const double tokens = std::floor(kGemmaPromptRows / group);
+            std::vector<double> ctas;
+            for (double prefix = 0; prefix < prompt; prefix += chunk) {
+                const double n = std::min<double>(chunk, prompt - prefix);
+                ctas.clear();
+                for (double h = 0; h < kv; ++h) {
+                    for (double b = std::ceil(n / tokens) - 1; b >= 0; --b) {
+                        const double last  = prefix + std::min((b + 1) * tokens, n);
+                        const double first = sliding && window > 0
+                                                  ? std::max(0.0, prefix + b * tokens - window + 1)
+                                                  : 0.0;
+                        const double tiles = std::ceil(last / kGemmaPromptKeys) -
+                                             std::floor(first / kGemmaPromptKeys);
+                        ctas.push_back((start + tiles * kGemmaPromptKeys * key) / card.clock_hz);
+                    }
+                }
+                seconds += layers * (kGemmaPromptLaunchSeconds +
+                                     std::max(deal(ctas, card.sms),
+                                               lone * *std::max_element(ctas.begin(), ctas.end())));
+            }
+            return;
+        }
         const bool read    = sliding ? dim == 256 && group >= 1 && group <= 32 : dim == 512 && group == 16;
         if (!read) {
             // attention_seconds' pairs up to x tokens: x^2 / 2, past the window x w - w^2 / 2.
@@ -1424,8 +1520,8 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
 
 namespace {
 
-// The INT8 prompt kernel's layout of a call (int8/template_launch.cuh int8_prompt_fast_layout): its
-// leading 64-row slots, every slot when `all`.
+// The INT8 prompt kernel's layout of a call (int8/prompt_fast_layout.h int8_prompt_fast_layout):
+// its leading 64-row slots, every slot when `all`.
 struct Int8PromptLayout {
     bool all  = false;
     int slots = 0;
@@ -1515,7 +1611,7 @@ double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFa
 double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card, KvCacheStorage kv,
                                        double prompt, std::uint32_t chunk, bool* transferred) {
     if (prompt > 0 && card.sms > 0 && card.clock_hz > 0 && model.family == "gemma4_text") {
-        return gemma_attention_tiled_seconds(model, card, prompt, chunk, transferred);
+        return gemma_attention_tiled_seconds(model, card, kv, prompt, chunk, transferred);
     }
     // A pure function of what it reads below (the model's attention geometry, the board's SMs,
     // clock, bytes and generation, the codec, the prompt and the chunk), priced per candidate and
@@ -2331,11 +2427,11 @@ ChunkBasis chunk_basis_of(const ModelFacts& model, const CardFacts& card, const 
 bool kv_decides(const ModelFacts& model, std::string_view generation, KvCacheStorage kv) noexcept {
     if (kv == KvCacheStorage::Int8Group64) { return true; } // the reference codec
     if (const KvSmRate* r = kv_sm_rate(model, generation, kv)) { return r->cards >= 2; }
-    // A codec whose read the SMs bound on this generation (it has a kKvSmRate row there) is
-    // priced at another geometry by its factor row, which was read on one geometry end to end:
-    // an estimate there, never a decision (#863 item 2: Ada's NVFP4 1.235, Qwen3.5-9B's). Any
-    // family's row marks the codec SM-bound on the generation: a later DRAM-bound family of the
-    // same codec there would need a row of its own (choice_constants.h kKvReadFactor's note).
+    // A codec whose read follows the geometry on this generation (it has a kKvSmRate row there) is
+    // priced at another geometry by its factor row, which was read on one: an estimate there,
+    // never a decision (#863 item 2: Ada's NVFP4, read on Qwen3.5-9B's). Any family's row marks
+    // the codec so on the generation: a later DRAM-bound family of the same codec there would need
+    // a row of its own (choice_constants.h kKvReadFactor's note).
     for (const KvSmRate& r : kKvSmRate) {
         if (r.generation == generation && r.kv == kv) { return false; }
     }

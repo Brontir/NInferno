@@ -130,7 +130,7 @@ def kernel_key(mangled: str, demangled: dict[str, str]) -> str:
     return name[:cut]
 
 
-Instruction = tuple  # (address, opcode, operands, guarded by a predicate)
+Instruction = tuple  # (address, opcode, operands, the predicate that guards it or "")
 
 
 def parse(sass: str) -> dict[str, list[Instruction]]:
@@ -148,7 +148,7 @@ def parse(sass: str) -> dict[str, list[Instruction]]:
         if match:
             guard = (match.group(2) or "").strip()
             functions[current].append((int(match.group(1), 16), match.group(3),
-                                       match.group(4).strip(), guard not in ("", "@PT")))
+                                       match.group(4).strip(), "" if guard == "@PT" else guard))
     return functions
 
 

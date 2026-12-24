@@ -6,12 +6,16 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace ninferno::ops::detail {
 
 // Largest T served by the split-K decode route; wider calls take the prefill route.
 inline constexpr std::int32_t kGemma4DecodeMaxTokens = 16;
+// Narrowest heads whose decode kernels take columns beside the chain (gemma4_attention's places):
+// the compare costs a D <= 128 tile one of the four warps a register file holds of it.
+inline constexpr std::int32_t kGemma4PlacesHeadDim = 256;
 // Largest GQA group (query heads per KV head): a prefill row block must hold at least two tokens.
 inline constexpr std::int32_t kGemma4MaxGroup = 16;
 
@@ -41,6 +45,9 @@ struct Gemma4AttentionLaunch {
     const Tensor* sinks   = nullptr; // optional FP32 [Hq] sink logits
     const Tensor* k_scale = nullptr; // FP8 planes: FP32 row scales (Gemma4KvLayer)
     const Tensor* v_scale = nullptr;
+    const Tensor* places  = nullptr; // optional: columns beside the chain (gemma4_attention)
+    // Optional, prefill: the rows of the call's own positions (gemma4_attention), slot storage.
+    const Gemma4KvLayer* call_rows = nullptr;
 };
 
 // Which prefill tile a 512-wide call of group 8 or 16 takes: 32 rows on 2 x 4 warps of 128 columns
@@ -101,5 +108,18 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
 void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& positions,
                              const Gemma4KvLayer& cache, const Gemma4KvBinding& binding,
                              cudaStream_t stream);
+
+// One layer of gemma4_kv_move with its validated binding.
+struct Gemma4KvMove {
+    const Gemma4KvLayer* cache = nullptr;
+    Gemma4KvBinding binding;
+    std::int32_t kv_heads = 0;
+};
+
+void gemma4_kv_move_launch(std::span<const Gemma4KvMove> layers, const Tensor& from,
+                           const Tensor& to, cudaStream_t stream);
+
+void gemma4_kv_copy_launch(const Gemma4KvMove& from, const Gemma4KvMove& to,
+                           const Tensor& positions, std::int32_t rows, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

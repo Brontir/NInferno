@@ -32,7 +32,8 @@ namespace ninferno::product {
 // The lab tuners' flags (--dense-tune, --moe-tune and their cache, --tune-cache): they time
 // kernels on the machine and store choices per machine, so only the maintainer tools take them
 // (kTunerHosts); ninferno and ninferno-serve refuse them
-// (docs/maintainer/deterministic-decisions.md: no timing at startup).
+// (docs/maintainer/deterministic-decisions.md: no timing at startup but the route duel's, whose
+// option they take).
 [[nodiscard]] inline bool is_tuner_flag(std::string_view arg) noexcept {
     return arg == "--dense-tune" || arg == "--moe-tune" || arg == "--tune-cache";
 }
@@ -68,6 +69,8 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
         maintainer.dense_tune = parse_tune_mode(value(), "--dense-tune");
     } else if (arg == "--moe-tune") {
         maintainer.moe_tune = parse_tune_mode(value(), "--moe-tune");
+    } else if (arg == "--start-timing") {
+        maintainer.start_timing = parse_tune_mode(value(), "--start-timing");
     } else if (arg == "--tune-cache") {
         maintainer.tune_cache = value();
     } else if (arg == "--debug-prefill-cuts") {
@@ -80,6 +83,8 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
         maintainer.debug_poison = parse_debug_poison(value());
     } else if (arg == "--artifact-io") {
         maintainer.artifact_io = parse_artifact_io(value());
+    } else if (arg == "--weight-walk") {
+        maintainer.weight_walk = parse_weight_walk(value());
     } else if (arg == "--debug-poison-skip") {
         maintainer.debug_poison_skip = comma_items(value());
     } else if (arg == "--prefill-route") {
@@ -109,7 +114,8 @@ inline constexpr const char* kEngineFlagsUsage =
     "       [--artifact-io auto|direct|buffered]\n"
     "       [--prefill-route auto|a16|w4a8|i8|mmq|w4a4] [--decode-route auto|a16|r8|vec|mmq]\n"
     "       [--moe-path auto|fused|generic] [--route-policy relative|evidence|legacy|shortlist]\n"
-    "       [--expert-file-layers N]\n";
+    "       [--expert-file-layers N] [--start-timing off|on|retune]\n"
+    "       [--weight-walk auto|on|off]\n";
 
 // Without the decode pacing and the decode route pin, and with the tuners, for a program that
 // only scores (ninferno-perplexity, a tuner host).

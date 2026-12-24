@@ -2,6 +2,7 @@
 
 #include "ops/generic/route_authorities.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -11,9 +12,9 @@
 namespace ninferno::ops::detail::generic {
 
 // Width and workspace band shared by the ranked selector and the explicit lab screen. The band
-// is each family's launch contract. How wide a call the ranker scores is the fit's scope.
-[[nodiscard]] bool candidate_speed_width(Family family, const Problem& problem,
-                                         const Weight& weight, int tokens);
+// is each route's launch contract. How wide a call the ranker scores is the fit's scope.
+[[nodiscard]] bool candidate_speed_width(Route route, const Problem& problem, const Weight& weight,
+                                         int tokens);
 
 // Fixed host probes use physical admission directly, independent of the fit,
 // process route pins and policy. Never ask the selector recursively here.
@@ -62,6 +63,15 @@ struct RelativeCandidate {
 // guaranteed at the exact width. Empty where it defers to the release's evidence walk.
 [[nodiscard]] std::vector<RelativeCandidate>
 relative_candidates(const Ask& ask, const Problem& problem, const Weight& weight);
+
+// The same order for a timing (route_duel.h). It also orders the calls of a board no race holds,
+// which relative_candidates leaves out: there a timing, and not the order, picks the route.
+[[nodiscard]] std::vector<RelativeCandidate>
+relative_shortlist(const Ask& ask, const Problem& problem, const Weight& weight);
+
+// Whether a round of several sequences keeps the evidence walk's ggml matrix kernel, whatever a
+// score or a timing of the call alone says for `other`.
+[[nodiscard]] bool round_keeps_matrix(const Ask& ask, Route walk, Route other);
 
 // Offline training uses the same admission and feature support even without a current fit.
 // Never pass this unordered set to dispatch.

@@ -603,6 +603,7 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         // pair (spec::GpuKey::streams), as the plan before the start decided it.
         spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
         gpu.streams      = options_.max_concurrency;
+        gpu.activations  = options_.activations;
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {
@@ -646,6 +647,14 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                                       : "the default (the model has no profile for this GPU)";
         }
         options_.speculative.draft_tokens = engine_options.speculative.draft_tokens;
+    }
+    // An explicit --spec mtp takes its side drafts by the price of the model's own rounds, as the
+    // served choice does (product::served_speculation).
+    if (engine_options.speculative.backend == SpeculativeBackend::Mtp &&
+        engine_options.speculative.side_draft_tokens == SpeculativeOptions::kSideDraftsAuto) {
+        engine_options.speculative.side_drafts = product::priced_side_drafts(
+            engine_options.speculative, product::head_priced_profile(speculation_subject()));
+        options_.speculative.side_drafts = engine_options.speculative.side_drafts;
     }
     if (options_.speculation_from_profile && !options_.per_request_given) {
         options_.per_request_speculation =
@@ -1606,6 +1615,8 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.metrics.speculative_capped_rounds         = result.speculative.capped_rounds;
     outcome.metrics.speculative_copy_rounds           = result.speculative.copy_rounds;
     outcome.metrics.speculative_copy_accepted         = result.speculative.copy_accepted_tokens;
+    outcome.metrics.speculative_side_drafted          = result.speculative.side_drafted_tokens;
+    outcome.metrics.speculative_mended_rounds         = result.speculative.mended_rounds;
     outcome.metrics.speculative_trips_held            = result.speculative.shared_trip_deferrals;
     outcome.metrics.speculative_load_plain            = result.speculative.load_plain;
     outcome.metrics.speculative_context_plain         = result.speculative.context_plain;

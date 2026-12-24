@@ -67,6 +67,19 @@ struct DFlashPersistentLayout {
     }
 };
 
+// What a prefill call computed past the first capture frontier it ran over, which the sequence
+// takes stop by stop, at the next captures and at the call's end, after each capture
+// (RequestControl::Prefill::ahead): one prompt's at a time.
+struct PrefillAheadLayout {
+    // The hidden of the token before each stop, [hidden, runtime_support::kPassedCaptures].
+    TensorLayout hidden;
+    // The recurrent state at each stop, a slot a stop (none: no recurrent layer).
+    std::optional<LinearAttentionStatePoolLayout> recurrent;
+    // A DFlash drafter's features of the columns past the first frontier, [rows, columns]: its ring
+    // holds one window, so their context rows would take the place of ones the checkpoint needs.
+    std::optional<TensorLayout> features;
+};
+
 struct PersistentLayout {
     qwen3_5::DecoderStateLayout decoder;
     qwen3_5::StateImageDeviceLayout state_images;
@@ -74,6 +87,7 @@ struct PersistentLayout {
     std::optional<DFlashPersistentLayout> dflash;
     qwen3_5::RoundStateLayout round;
     TensorLayout prefill_hidden;
+    std::optional<PrefillAheadLayout> prefill_ahead; // where the family's prefill calls join
     std::optional<TensorLayout> score_hidden;
     std::optional<TensorLayout> token_counts;
     std::optional<TensorLayout> sampling_config;
@@ -105,6 +119,7 @@ struct WorkspacePlan {
     std::size_t general_capacity    = 0;
     std::optional<VisionWorkspacePlan> vision;
     std::size_t capacity = 0;
+    std::size_t signals  = 0; // beside the capacity: ArenaPage::signals of the arena
     // The text prefill arena's regions in the order the chunk takes them (#615 W5): every
     // activation and scratch region with the op that takes it ("L03.gdn.output", "output_head").
     std::vector<WorkspaceRegion> text_prefill_regions;
@@ -115,16 +130,18 @@ struct SequencePlanningInputs {
     std::uint32_t capacity        = 0;
     std::uint32_t max_concurrency = 1;
     std::uint32_t prefill_chunk   = 0;
-    // The speculative window (the largest launch window) and every launch window, ascending: the
-    // draft depths whose speculative graphs are captured (SpeculativeOptions::draft_tokens,
-    // request_draft_tokens and the nonzero load bounds). default_draft_depth: a request's depth
-    // unless it chooses one.
+    // The speculative window (the widest launch window) and the drafts a row verifies in every
+    // launch window, ascending by chain (launch_window_shapes): the draft depths whose speculative
+    // graphs are captured (SpeculativeOptions::draft_tokens, request_draft_tokens and the nonzero
+    // load bounds), each with its side drafts. default_draft_depth: a request's depth unless it
+    // chooses one.
     std::uint32_t draft_window = 0;
     std::vector<std::uint32_t> launch_windows;
-    // Per launch window, the smallest speculative batch its graphs are captured for: 1 for the
-    // menu's depths, the lanes of a load bound for a depth only a bound asks (a step of fewer rows
-    // runs the next wider window). Every window stops at speculative_batch_limit.
-    std::vector<std::uint32_t> launch_window_min_batch;
+    // The shape of each: beside its drafts, how many of them are side drafts and the speculative
+    // batches its graphs are for: from one row on for the menu's depths, from a load bound's lanes
+    // on for a depth only a bound asks (a step of fewer rows runs the next wider window), the
+    // batches with as many side drafts. Every window stops at speculative_batch_limit.
+    std::vector<LaunchWindowShape> launch_window_shapes;
     // Per launch window, the speculative batches it runs under the load bounds, as bit (batch - 1)
     // (launch_window_batches): its graphs are captured and allowed for those batches only. A
     // DFlash row still appending the features of a wider round from before its step grew may need
@@ -150,10 +167,12 @@ struct SequencePlanningInputs {
     double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the copy window
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
+    bool side_drafts                  = false; // a launch window has side drafts
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
     bool use_cuda_graph               = true;
+    WeightWalkMode weight_walk        = WeightWalkMode::Auto;
     bool causal_scoring               = false;
     int device                        = 0;
     std::int32_t multiprocessor_count = 0;
@@ -172,10 +191,11 @@ struct SequencePlanImpl {
     std::uint32_t main_page_groups = 0;
     std::uint32_t max_concurrency  = 1;
     std::uint32_t prefill_chunk    = 0;
-    std::uint32_t draft_window     = 0;                 // the largest launch window
-    std::vector<std::uint32_t> launch_windows;          // ascending; the last is draft_window
-    std::vector<std::uint32_t> launch_window_min_batch; // SequencePlanningInputs
-    std::vector<std::uint32_t> launch_window_batches;   // SequencePlanningInputs
+    std::uint32_t draft_window     = 0;                  // the widest launch window
+    std::vector<std::uint32_t> launch_windows;           // SequencePlanningInputs
+    std::vector<LaunchWindowShape> launch_window_shapes; // SequencePlanningInputs
+    std::vector<std::uint32_t> launch_window_batches;    // SequencePlanningInputs
+    bool side_drafts                       = false;      // one of them has side drafts
     std::uint32_t speculative_batch_limit  = 0;         // SequencePlanningInputs
     std::uint32_t default_draft_depth      = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;
@@ -197,6 +217,7 @@ struct SequencePlanImpl {
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
     bool use_cuda_graph               = true;
+    WeightWalkMode weight_walk        = WeightWalkMode::Auto;
     bool causal_scoring               = false;
     int device                        = 0;
     std::int32_t multiprocessor_count = 0;

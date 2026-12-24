@@ -13,11 +13,31 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/generic_ggml.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/build_manifest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_tune.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/registered_claim.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/round_timer.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/route_duel_run.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_tune_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/selector_facts.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/price_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_fp8_block.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_i8.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q4k.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q5k.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q6k.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq4xs.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq3xxs.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq3s.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q8.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq4nl.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q40.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q3k.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q2k.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq2xxs.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq2xs.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq2s.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq1s.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq1m.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_gemm_bf16.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_gemm_fp8.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_gemm_nvfp4.cu"
@@ -97,3 +117,11 @@ if(NINFERNO_CUTLASS_INCLUDE)
   # The route's sizes (host code, generic_volta_cutlass_sizes.cpp) take the same definition in
   # host_sources.cmake.
 endif()
+
+# The wide tile fills an SM's registers. With RDC ptxas keeps some of a warp's state in memory and
+# loads it in the loop: 372 us for 214 on an RTX 4070 Ti SUPER (Q4_K 3840x3840, 1024 tokens).
+ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_codebook.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_ggml32.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_kquant.cu")

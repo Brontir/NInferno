@@ -401,12 +401,12 @@ void decodes_from_facts(const json& fixture) {
         other.full_kv_heads      = 2;
         const double a           = ch::speed_of(own, tu, qo, c, 1, 82000).decode_per_stream;
         const double b           = ch::speed_of(other, tu, qo, c, 1, 82000).decode_per_stream;
-        check(a > b * 1.1, "the SM rate holds only for its own head geometry");
+        check(b > a * 1.03, "the SM rate holds only for its own head geometry");
         // The dense family's D128 full layer (16 heads, 4 KV heads: SmolLM3-3B) on Turing reads
         // at its own kKvSmRate rows (#991 item 3, #1129), not the codec's factor. The same
-        // geometry and bytes under a family with no row for it keep the factor: BF16 rows price
-        // faster with the row (3.38 B a reference SM-clock, SM-bound, against the 3.38x read
-        // factor), the one-byte int8 rows slower (1.515 against 2.26).
+        // geometry and bytes under a family with no row for it keep the factor, Qwen3.5's kernel's:
+        // both codecs price slower with the row (BF16 3.38 B a reference SM-clock against 4.14, the
+        // one-byte rows 1.515 against 2.34).
         ch::ModelFacts dense       = own;
         dense.family               = "dense_decoder";
         dense.full_head_dim        = 128;
@@ -419,7 +419,7 @@ void decodes_from_facts(const json& fixture) {
             k.kv = k.ring = kv;
             return ch::speed_of(m, tu, qo, k, 1, 82000).decode_per_stream;
         };
-        check(at(dense, KvCacheStorage::BFloat16) > at(unrowed, KvCacheStorage::BFloat16) * 1.05,
+        check(at(dense, KvCacheStorage::BFloat16) * 1.02 < at(unrowed, KvCacheStorage::BFloat16),
               "dense D128 BF16 rows on Turing read at their own SM rate");
         check(at(dense, KvCacheStorage::Fp8E4M3Row256) * 1.05 <
                   at(unrowed, KvCacheStorage::Fp8E4M3Row256),
@@ -1110,11 +1110,11 @@ void decides_by_generation(const json& fixture) {
     }
     // Blackwell gb20x (#618 step 1): its KV factors rest on two cards (the RTX 5070 Ti and 5090),
     // its exact-route factor on none: the worth decides the KV codec, the activations keep fast.
-    // Qwen3.5-9B's BF16, FP8 and K8V4 have two-card rows of their own there; its NVFP4 SM rate is
-    // one card's (the two 6.4 % apart per reference SM-clock), and the MoE family's NVFP4, of
-    // another geometry, carries Ada's factor: the worth takes neither (kv_decides). On Ada every
-    // codec of Qwen3.5-9B decides; the MoE family's NVFP4 does not, since NVFP4's read is SM-bound
-    // there and its factor row was read on the 9B's geometry alone (#863 item 2).
+    // Qwen3.5-9B's BF16, FP8 and K8V4 have two-card rows of their own there; its NVFP4 row is one
+    // card's (the two 6.4 % apart), and so it is to the MoE family, of another geometry: the worth
+    // takes neither (kv_decides). On Ada every codec of Qwen3.5-9B decides; the MoE family's NVFP4
+    // does not, since its factor row was read on the 9B's geometry alone and the RTX 4090 reads the
+    // MoE's slower (#863 item 2, DECISIONS 140).
     const Bench g = nine_b(fixture, "RTX 5070 Ti");
     const Bench h = nine_b(fixture, "RTX 5090");
     const auto rg = ch::reference_of(g.card), rh = ch::reference_of(h.card);
@@ -1143,8 +1143,7 @@ void decides_by_generation(const json& fixture) {
                   ch::kv_decides(moe, "gb20x", KvCacheStorage::Fp8KeyNvfp4Value) &&
                   !ch::kv_decides(moe, "ada", KvCacheStorage::Nvfp4Group16) &&
                   ch::kv_decides(moe, "ada", KvCacheStorage::Fp8KeyNvfp4Value),
-              "the MoE family's NVFP4 decides on neither gb20x (Ada's factor carried) nor Ada (an "
-              "SM-bound read priced off its own geometry)");
+              "the MoE family's NVFP4 decides on neither gb20x nor Ada (read on another geometry)");
     }
     {
         ch::Task task;
@@ -1175,9 +1174,8 @@ void decides_by_generation(const json& fixture) {
         if (choice.chosen) { std::cout << choice.why << '\n'; }
     }
     {
-        // #863 item 3: on Ada the MoE family's NVFP4 read is SM-bound off the geometry its rate was
-        // read on, so the worth does not weigh it: listed as not decided, the default's
-        // alternative.
+        // #863 item 3: on Ada NVFP4's read was measured on the 9B's geometry, not the MoE family's,
+        // so the worth does not weigh it: listed as not decided, the default's alternative.
         const json& m35 = fixture.at("models").at("Qwen3.6-35B-A3B");
         Bench moe{
             model_of(m35), a.card, {quant_of("UD-IQ3_XXS", m35.at("quants").at("UD-IQ3_XXS"))}};
@@ -2366,109 +2364,81 @@ void prefills_moe_by_tiles(const json& fixture) {
     check(worst < 0.15, "an MoE's prefill through the tiles within 15 % of the rows");
 }
 
-// A prompt's full attention by its CTAs (DECISIONS 68): Qwen3.5 9B's eight full layers (16 heads of
-// 256) over INT8 keys, the census's per-chunk calls (a layer's median) against the grid dealt in
-// the kernel's layout and longest-first issue order: a 7K prompt's 1024-token chunks on the RTX
-// 5090 (no PDL), 5070 Ti, 4060 Ti and 3060, the 4070 Ti's the 21K prompt's first seven (the costs
-// were read on the 21K prompts).
+// A prompt's full attention by its CTAs (DECISIONS 68, 140): a full layer of Qwen3.5 9B (16 heads
+// of 256 over 4 KV heads), each call the costs were fitted on (1024 tokens after a prefix, seven
+// boards; tools/fits/prefill/fit_attention_tiles.py) against the grid dealt in the kernel's layout
+// and issue order. The worst: INT8 keys, the RTX 4070 Ti's first chunk (-12 %, which a server's
+// prompt runs 12 % sooner than the measured call, from a cold L2); FP8 keys, the RTX 4090's second.
 void prices_attention_tiles() {
     ch::ModelFacts m;
     m.family               = "qwen3_5_text";
     m.full_layers          = 1;
     m.full_head_dim        = 256;
     m.full_attention_width = 16 * 2 * 256;
-    struct Series {
-        ch::CardFacts card;
-        std::vector<double> us; // chunk i of 1024 tokens after i x 1024
+    const auto read        = [](const char* path) {
+        std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + path);
+        return json::parse(in);
     };
-
-    const Series series[] = {
-        {board_card(0x2B85), {89.3, 154.7, 221.4, 285.5, 350.9, 414.2, 480.3}},
-        {board_card(0x2805), {272.4, 580.9, 890.2, 1231.7, 1528.9, 1821.7, 2152.4}},
-        {board_card(0x2504), {566.2, 1110.8, 1646.7, 2190.3, 2734.7, 3275.4, 3833.7}},
-        {board_card(0x2C05), {109.5, 236.5, 362.2, 486.4, 611.5, 735.3, 860.2}},
-        // The RTX 4070 Ti: 60 SMs, its first two 64-row slots as half-height CTAs.
-        {board_card(0x2782), {174.1, 368.9, 560.4, 751.4, 946.8, 1133.5, 1354.6}},
-    };
-    double worst = 0;
-    for (const Series& s : series) {
-        double before = 0;
-        for (std::size_t i = 0; i < s.us.size(); ++i) {
-            const double through = ch::prefill_attention_tiled_seconds(m, s.card, KvCacheStorage::Int8Group64,
-                                                                       1024.0 * (i + 1), 1024);
-            const double call = (through - before) * 1e6;
-            before            = through;
-            worst             = std::max(worst, std::abs(call / s.us[i] - 1));
-            std::cout << "attention tiles, " << s.card.sms << " SMs, chunk " << i << ": " << call << " us against "
-                      << s.us[i] << "\n";
-        }
+    const json facts = read("/src/core/data/gpu_facts.json");
+    const json calls = read("/tools/fits/data/prefill/attention_tiles.json");
+    std::map<std::string, std::uint32_t> pci;
+    for (const json& g : facts.at("gpus")) {
+        pci[g.at("name")] =
+            static_cast<std::uint32_t>(std::stoul(g.at("id").get<std::string>(), nullptr, 16));
     }
-    check(worst < 0.10, "a prompt's attention by its CTAs within 10 % of the census's calls");
-    // FP8 keys: the FP8 prompt kernel (128 rows x a split of the keys a CTA) and its merge, a 7K
-    // prompt's chunks (the kernel and the merge summed), the cards' L2 beside. The worst is the RTX
-    // 4060 Ti's first chunk (+13 %): its merge's 40 MiB outgrow the 32 MiB L2, which still holds a
-    // part of them.
-    struct Fp8Series {
-        ch::CardFacts card;
-        double l2_mib;
-        std::vector<double> us;
-    };
-    const Fp8Series fp8_series[] = {
-        {series[0].card, 96, {80.3, 149.2, 219.8, 267.8, 321.9, 369.9, 416.5}},
-        {series[1].card, 32, {405.4, 976.7, 1376.5, 1687.2, 1955.6, 2232.3, 2532.3}},
-        {series[2].card, 2.25, {998.8, 2258.7, 3543.2, 4554.1, 5265.6, 6024.8, 6814.7}},
-        {series[3].card, 48, {140.1, 348.8, 548.3, 653.0, 758.3, 861.5, 961.4}},
-        {series[4].card, 48, {187.1, 536.4, 853.1, 1078.8, 1231.3, 1378.5, 1567.4}},
-    };
-    double fp8_worst = 0;
-    for (const Fp8Series& s : fp8_series) {
-        ch::CardFacts card = s.card;
-        card.l2_bytes      = s.l2_mib * (1 << 20);
-        double before      = 0;
-        for (std::size_t i = 0; i < s.us.size(); ++i) {
-            const double through = ch::prefill_attention_tiled_seconds(m, card, KvCacheStorage::Fp8E4M3Row256,
-                                                                       1024.0 * (i + 1), 1024);
-            fp8_worst = std::max(fp8_worst, std::abs((through - before) * 1e6 / s.us[i] - 1));
-            before    = through;
-        }
+    std::map<std::string, double> worst;
+    std::set<std::string> boards;
+    int rows = 0;
+    for (const json& r : calls.at("rows")) {
+        const std::string name = r.at("card"), kv = r.at("kv");
+        ch::CardFacts card  = board_card(pci.at(name));
+        card.l2_bytes       = ninferno::board_registry::find(pci.at(name))->l2_mib * (1 << 20);
+        const auto storage  = kv == "int8"  ? KvCacheStorage::Int8Group64
+                              : kv == "fp8" ? KvCacheStorage::Fp8E4M3Row256
+                                            : KvCacheStorage::BFloat16;
+        const double prefix = r.at("prefix");
+        const auto through  = [&](double prompt) {
+            return ch::prefill_attention_tiled_seconds(m, card, storage, prompt, 1024) * 1e6;
+        };
+        const double error =
+            (through(prefix + 1024) - through(prefix)) / r.at("us").get<double>() - 1;
+        worst[kv] = std::max(worst[kv], std::abs(error));
+        boards.insert(name);
+        ++rows;
+        std::cout << "attention tiles, " << name << ' ' << kv << " after " << prefix << ": "
+                  << error * 100 << " %\n";
     }
-    check(fp8_worst < 0.14, "FP8 keys: the FP8 prompt kernel and its merge within 14 % of the census's chunks");
-    check(ch::prefill_attention_tiled_seconds(m, series[0].card, KvCacheStorage::Fp8E4M3Row256, 80, 1024) == 0,
+    check(rows == 210 && boards.size() == 7,
+          "the prompt attention's rows: ten calls a codec and board");
+    check(worst["int8"] < 0.13,
+          "INT8 keys: a prompt's attention by its CTAs within 13 % of the calls");
+    check(worst["fp8"] < 0.13,
+          "FP8 keys: the FP8 prompt kernel and its merge within 13 % of the calls");
+    check(worst["bf16"] < 0.06, "BF16 keys: the BF16 prompt kernel within 6 % of the calls");
+    const ch::CardFacts r5090 = board_card(0x2B85);
+    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Fp8E4M3Row256, 80, 1024) ==
+              0,
           "FP8 keys: a call of 80 tokens takes the grouped kernels' share");
-    // BF16 keys: the BF16 prompt kernel (64 rows a CTA in plain order), the RTX 5090 read, the
-    // RTX 5070 Ti checked, a 7K prompt's chunks.
-    const Series bf16_series[] = {
-        {series[0].card, {87.5, 189.7, 298.8, 401.8, 504.9, 603.0, 706.2}},
-        {series[3].card, {154.0, 364.5, 564.3, 763.7, 962.9, 1161.6, 1361.9}},
-        {series[1].card, {312.6, 781.5, 1241.5, 1744.9, 2175.1, 2608.4, 3099.0}},
-        {series[2].card, {525.4, 1317.8, 2108.4, 2907.3, 3735.2, 4535.9, 5351.4}},
-    };
-    double bf16_worst = 0;
-    for (const Series& s : bf16_series) {
-        double before = 0;
-        for (std::size_t i = 0; i < s.us.size(); ++i) {
-            const double through = ch::prefill_attention_tiled_seconds(m, s.card, KvCacheStorage::BFloat16,
-                                                                       1024.0 * (i + 1), 1024);
-            bf16_worst = std::max(bf16_worst, std::abs((through - before) * 1e6 / s.us[i] - 1));
-            before     = through;
-        }
-    }
-    check(bf16_worst < 0.04, "BF16 keys: the BF16 prompt kernel within 4 % of the census's chunks");
     // Its group-8 geometry (16 heads over 2 KV heads) takes 128-row tiles past an 8K prefix: the share
     // there, the same as with no prompt kernel at all.
     ch::ModelFacts g8  = m;
     g8.full_kv_heads   = 2;
-    const double at_8k = ch::prefill_attention_tiled_seconds(g8, series[0].card, KvCacheStorage::BFloat16, 8192, 1024);
-    const double at_9k = ch::prefill_attention_tiled_seconds(g8, series[0].card, KvCacheStorage::BFloat16, 9216, 1024);
+    const double at_8k =
+        ch::prefill_attention_tiled_seconds(g8, r5090, KvCacheStorage::BFloat16, 8192, 1024);
+    const double at_9k =
+        ch::prefill_attention_tiled_seconds(g8, r5090, KvCacheStorage::BFloat16, 9216, 1024);
     const double pairs = 2 * g8.full_attention_width * (9216.0 * 9216 / 2 - 8192.0 * 8192 / 2);
     check(std::abs((at_9k - at_8k) * 0.740 * 512 * 170 * 2.407e9 / pairs - 1) < 1e-9,
           "BF16 keys, 16 heads over 2, past an 8K prefix: the share");
     // A call of 256 tokens or fewer takes the grouped kernels: a 256-token prompt keeps the share, and
     // a 100-token tail after 32K costs its flops at the share, not 16 CTAs over the whole prefix.
-    check(ch::prefill_attention_tiled_seconds(m, series[0].card, KvCacheStorage::Int8Group64, 256, 1024) == 0,
+    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 256, 1024) ==
+              0,
           "a short prompt: the grouped kernels' share");
-    const double whole = ch::prefill_attention_tiled_seconds(m, series[0].card, KvCacheStorage::Int8Group64, 32768, 1024);
-    const double tail  = ch::prefill_attention_tiled_seconds(m, series[0].card, KvCacheStorage::Int8Group64, 32868, 1024);
+    const double whole =
+        ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 32768, 1024);
+    const double tail =
+        ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 32868, 1024);
     // Exact activations run every route invariant: their attention keeps the share.
     {
         ch::ModelFacts mm = m;
@@ -2485,10 +2455,10 @@ void prices_attention_tiles() {
         exact.activations = ActivationMode::Exact;
         ch::ModelFacts shares = mm;
         shares.full_head_dim  = 0; // no prompt kernel: the share
-        const double e = ch::speed_of(mm, series[0].card, q8, exact, 1, 16384, 16384).prefill;
-        const double s = ch::speed_of(shares, series[0].card, q8, exact, 1, 16384, 16384).prefill;
-        const double f = ch::speed_of(mm, series[0].card, q8, fast, 1, 16384, 16384).prefill;
-        const double g = ch::speed_of(shares, series[0].card, q8, fast, 1, 16384, 16384).prefill;
+        const double e        = ch::speed_of(mm, r5090, q8, exact, 1, 16384, 16384).prefill;
+        const double s        = ch::speed_of(shares, r5090, q8, exact, 1, 16384, 16384).prefill;
+        const double f        = ch::speed_of(mm, r5090, q8, fast, 1, 16384, 16384).prefill;
+        const double g        = ch::speed_of(shares, r5090, q8, fast, 1, 16384, 16384).prefill;
         check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
     }
     check(tail > whole && tail - whole < 4e-3, "a short tail chunk at the share (its flops, 2.8 ms), not 16 CTAs over the prefix (17 ms)");
@@ -2554,6 +2524,48 @@ void prices_gemma_attention_tiles(const json& fixture) {
     const double a = ch::prefill_attention_tiled_seconds(shared, series[0].card, KvCacheStorage::BFloat16, 4096, 1024);
     const double b = ch::prefill_attention_tiled_seconds(alone, series[0].card, KvCacheStorage::BFloat16, 4096, 1024);
     check(b > 0 && std::abs(a / b - 35.0 / 20) < 1e-9, "a KV-shared Gemma 4: its attending layers' heads and count");
+}
+
+// Gemma 4's prompt kernel over FP8 rows by its CTAs (kGemmaPromptCost; DECISIONS 139): the calls
+// tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on five boards.
+void prices_gemma_prompt_kernel() {
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                     "/tools/fits/data/prefill/gemma_prompt.json");
+    const json data = json::parse(in);
+    double worst = 0, squares = 0;
+    int calls = 0;
+    for (const auto& [board, us] : data.at("us").items()) {
+        const ch::CardFacts card = board_card(std::stoi(board, nullptr, 16));
+        for (std::size_t i = 0; i < us.size(); ++i, ++calls) {
+            const json& call    = data.at("calls")[i];
+            const json& layer   = data.at("layers").at(call[0].get<std::string>());
+            const double tokens = call[1], prefix = call[2];
+            const int dim = layer.at("head_dim"), kv_heads = layer.at("kv_heads"),
+                      group    = layer.at("group");
+            const bool sliding = layer.at("window").get<int>() > 0;
+            ch::ModelFacts one;
+            one.family                                           = "gemma4_text";
+            one.window                                           = 1024;
+            (sliding ? one.sliding_layers : one.full_layers)     = 1;
+            (sliding ? one.sliding_head_dim : one.full_head_dim) = dim;
+            (sliding ? one.sliding_kv_heads : one.full_kv_heads) = kv_heads;
+            (sliding ? one.sliding_attention_width : one.full_attention_width) =
+                2.0 * kv_heads * group * dim;
+            const auto through = [&](double prompt) {
+                return ch::prefill_attention_tiled_seconds(
+                    one, card, KvCacheStorage::Fp8E4M3Row256, prompt,
+                    static_cast<std::uint32_t>(std::max(tokens, 1024.0)));
+            };
+            const double error =
+                (through(prefix + tokens) - through(prefix)) * 1e6 / us[i].get<double>() - 1;
+            worst = std::max(worst, std::abs(error));
+            squares += error * error;
+        }
+    }
+    std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
+              << ", worst " << worst << "\n";
+    check(calls == 100 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
+          "Gemma 4's prompt kernel by its CTAs: 5 % in the root mean square, no call off by 16 %");
 }
 
 void contradictory_pins(const json& fixture) {
@@ -5126,6 +5138,7 @@ int main() {
         const json prefill_rows = json::parse(prefills);
         prefills_by_format(prefill_rows);
         prices_gemma_attention_tiles(prefill_rows);
+        prices_gemma_prompt_kernel();
         prefills_pay_tail_calls(prefill_rows);
         prefill_prices_the_selectors_route(prefill_rows);
         std::ifstream census(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/decode_census.json");

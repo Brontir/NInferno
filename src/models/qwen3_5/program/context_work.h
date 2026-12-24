@@ -26,11 +26,10 @@ void advance_rebuild_work(SequenceState& sequence, std::uint32_t frontier,
                           std::uint32_t prefill_chunk);
 
 // Root rebuild work of a prompt prefix [0, frontier): its fully consumed vision items and the
-// capture and rewrite boundaries below the frontier (planning/request_plan.cpp).
+// calls that end at the `boundaries` below the frontier (ProgramImpl::prefill_boundaries).
 runtime::PrefillWork rebuild_work_at_frontier(const PreparedPromptData& prompt,
                                               std::uint32_t frontier, std::uint32_t prefill_chunk,
-                                              std::span<const CaptureGroup> captures,
-                                              std::span<const std::uint32_t> rewrite_frontiers);
+                                              std::span<const std::uint32_t> boundaries);
 
 std::optional<qwen3_5::TargetKVRequirement>
 retained_requirement_after_drops(const qwen3_5::ContinuationSummary& summary,
@@ -45,10 +44,6 @@ runtime::ContextTransferRequirement
 kv_transfer_requirement(runtime::ContextResourceClass resource,
                         runtime::ContextTransferDirection direction, const HostKVPageLayout& layout,
                         std::uint32_t pages, std::uint32_t contiguous_runs = 1);
-
-bool pressure_state_drops_host(qwen3_5::detail::PressureStateDecision change) noexcept;
-
-bool pressure_state_demotes(qwen3_5::detail::PressureStateDecision change) noexcept;
 
 std::optional<StateImageHandle> pressure_state_source(qwen3_5::detail::PressureStateDecision change,
                                                       const SequenceState* sequence,

@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -41,10 +42,9 @@ namespace ninferno::ops {
  * row codec, row_codec.h: FP8_E4M3FN, or I8 on sm_75 to sm_88 builds), each row (one position
  * of one head) with its own scale in k_scale / v_scale, contiguous FP32 planes shaped like k and v
  * without the D axis ([capacity, Hkv(, images)] or [64, pages, Hkv]). The row represents
- * scale * code: the writers take scale = absmax(row) / 448 (E4M3) or / 127 (I8), 0 for a zero
- * row, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
- * (src/ops/softmax_attention/gemma4/fp8_row.cuh). BF16 planes
- * leave the scale tensors empty.
+ * scale * code: the writers take scale = absmax(row) / 448 (E4M3) or / 127 (I8), for a row of zeros
+ * that of an absmax of 1, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
+ * (src/ops/softmax_attention/gemma4/fp8_row.cuh). BF16 planes leave the scale tensors empty.
  *
  * stored is empty, or contiguous device I32 [B]: batch row b writes the keys and values of its
  * first stored[b] tokens only, and its later tokens write nothing. A verify call pads a row with
@@ -67,10 +67,14 @@ struct Gemma4KvLayer {
  * p + 1 over every query position of every call made under it; max_tokens bounds T. It sizes
  * launch grids and workspace only. It is never a mask and never changes the admitted key set or
  * the numerical result; a captured call is valid for every device state inside the promise.
+ * unit_values, a promise about the rows, is apart: it picks the arithmetic.
  */
 struct Gemma4AttentionEnvelope {
     std::uint32_t max_visible_keys = 0;
     std::int32_t max_tokens        = 0;
+    // Every visible row of V has the root mean square 1 or is shorter, as Gemma 4's value norm
+    // leaves it: what lets a call weigh the rows' codes by one-byte weights (Numeric).
+    bool unit_values = false;
 };
 
 /**
@@ -128,6 +132,39 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
                       const Gemma4KvLayer& cache, cudaStream_t stream);
 
 /**
+ * Op: move one position's keys and values of every batch row, in every layer given.
+ *
+ *   For each layer, each batch row b with from[b] >= 0, every d < D and h < Hkv:
+ *     k[d, slot(to[b]), h] = k[d, slot(from[b]), h], v alike, and the two rows' scales,
+ *   slot(p) being the row's storage of position p (Gemma4KvLayer).
+ *
+ * An accepted side draft's keys and values go this way from past the chain to the draft's own
+ * place (gemma4_attention's `places`). layers: bindings as gemma4_kv_append takes them, of one
+ * batch size B and distinct planes (`stored` is ignored). from, to: contiguous device I32 [B],
+ * read on the device only; from[b] = -1 moves nothing of row b, any other from[b] and to[b] are two
+ * positions its storage holds. A bit-exact copy; every other byte is unchanged. No workspace.
+ * Stream-ordered and capture-safe: one launch for up to 62 layers, whatever the rows move.
+ */
+void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, const Tensor& to,
+                    cudaStream_t stream);
+
+/**
+ * Op: copy the rows a call has written from one slot storage of a sliding layer to another.
+ *
+ *   For the last min(T, to's capacity) positions p of positions[0..T-1], every d < D and h < Hkv:
+ *     to.k[d, p % to's capacity, h] = from.k[d, p % from's capacity, h], v alike, and the two rows'
+ *     scales.
+ *
+ * So a call too wide for a layer's ring, attended with its own rows apart (gemma4_attention's
+ * call_rows), leaves the ring as calls of any width do. from, to: one batch row each, slot storage
+ * or an image of it, of one window > 0, geometry and dtype, on distinct planes. positions:
+ * contiguous device I32 [T], consecutive, read on the device only. A bit-exact copy; every other
+ * byte is unchanged. No workspace. Stream-ordered and capture-safe.
+ */
+void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Tensor& positions,
+                    cudaStream_t stream);
+
+/**
  * Op: Gemma 4 grouped-query Softmax Attention over one layer's slot storage, causal or block-wide.
  *
  * Math / indexing:
@@ -145,8 +182,9 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
  *   kvh cached for absolute position j,
  *
  *     score[j]     = scale * dot(FP64(q[:, h, t]), FP64(K[:, j]))
- *     prob[j]      = exp(score[j] - m) / (sum_{x in J} exp(score[x] - m) + [sinks] exp(sinks[h] - m)),
-                    m = max(max_J score, [sinks] sinks[h])
+ *     prob[j]      = exp(score[j] - m)
+ *                    / (sum_{x in J} exp(score[x] - m) + [sinks] exp(sinks[h] - m)),
+ *                    m = max(max_J score, [sinks] sinks[h])
  *     out[:, h, t] = sum_{j in J} prob[j] * FP64(V[:, j]).
  *
  *   sinks (optional, FP32 [Hq]) are learned per-head logits in score units (gpt-oss's attention
@@ -164,17 +202,31 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
  *   A batched call carries q, out [D, Hq, T, B] and positions [T, B]; batch row b is the
  *   single-sequence call above over its own binding, with the same result bits as that call.
  *
+ *   places (optional, shaped as positions) puts columns beside the chain of the others: a verify's
+ *   side drafts. Column t stands in its text at places[t]; its own key and value are stored at
+ *   positions[t], as every column's. places[t] = positions[t] is a column of the chain. A column
+ *   with places[t] < positions[t] sees the chain's keys before its place and its own:
+ *
+ *     J(t) = { j : j < places[t], and places[t] - W < j on a sliding layer } + { positions[t] }
+ *
+ *   Such columns follow all of the chain's, so no other column sees their keys. A padding column
+ *   is the last real column again, in its place too. Causal decode calls (T <= 16, no invariant
+ *   routes) of heads with D >= 256 only.
+ *
+ *   call_rows (optional) holds the keys and values of the call's own positions, slot storage of T
+ *   rows or more of the cache's geometry, window and dtype: the cache is read only at the positions
+ *   before the call, so window - 1 rows of a ring are enough. One batch row, more than 16 tokens.
+ *
  * Supported domain:
- *   [D, Hq, Hkv, window] with D in {64, 128, 256, 512} (128-column warp slices; a 64-wide head is one
- *   slice of its own), Hq a
- *   multiple of Hkv with the GQA group Hq / Hkv in 1..16 (powers of two have their own instances,
- *   every other group shares one that reads it at run time), and any window >= 0 (0: full
- *   layer). The shipped profiles are points of this set: [256,16,8,1024] and [512,16,2,0]
- *   (26B-A4B), [256,32,16,1024] and [512,32,4,0] (31B), [256,16,8,1024] and [512,16,1,0] (12B);
- *   the DFlash drafters' [128,32,8,2048|0] (26B-A4B), [128,64,8,2048|0] (31B), [128,32,8,2048|0]
- *   (12B). mask == Block is admitted only on head_dim 128 and 256 layers. Any other
- *   geometry, a negative window, or Block elsewhere throws std::invalid_argument before a route
- *   is chosen. scale is finite and positive;
+ *   [D, Hq, Hkv, window] with D in {64, 128, 256, 512} (128-column warp slices; a 64-wide head is
+ *   one slice of its own), Hq a multiple of Hkv with the GQA group Hq / Hkv in 1..16 (powers of
+ *   two have their own instances, every other group shares one that reads it at run time), and any
+ *   window >= 0 (0: full layer). The shipped profiles are points of this set: [256,16,8,1024] and
+ *   [512,16,2,0] (26B-A4B), [256,32,16,1024] and [512,32,4,0] (31B), [256,16,8,1024] and
+ *   [512,16,1,0] (12B); the DFlash drafters' [128,32,8,2048|0] (26B-A4B), [128,64,8,2048|0] (31B),
+ *   [128,32,8,2048|0] (12B). mask == Block is admitted only on head_dim 128 and 256 layers. Any
+ *   other geometry, a negative window, or Block elsewhere throws std::invalid_argument before a
+ *   route is chosen. scale is finite and positive;
  *   1 <= T <= envelope.max_tokens. The drafter calls use T <= 16; wider T is served by the same
  *   routes as the target profiles and is not tuned for head_dim 128.
  *
@@ -184,6 +236,12 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
  *   The BF16 output is promoted for comparison; its storage rounding belongs to the Op's
  *   criterion. Accumulation precision, the operand type of the probability-value product,
  *   reduction order and decomposition are private implementation choices.
+ *
+ *   A call of more than 16 tokens over FP8 planes whose caller promises unit_values, D 256 or 512
+ *   and Hq / Hkv a power of two, outside the invariant route profile, rounds the probabilities to
+ *   four significant bits, the largest product of one and its row's length exact (the prompt
+ * kernel, gemma4/prompt.cuh; tests/ops/test_gemma4_attention_fp8.cu holds its criterion). As every
+ * call of more than 16 tokens it gives a token the same bits in whatever call the token comes.
  *
  * Effects:
  *   out is completely overwritten and is the only observable mutation. The caller guarantees
@@ -215,11 +273,24 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
     const WorkspaceArena& arena, std::int32_t batch, std::int32_t head_dim, std::int32_t q_heads,
     std::int32_t kv_heads, Gemma4AttentionEnvelope envelope, std::int32_t window);
 
+/**
+ * The signal bytes (DeviceArena's signal_bytes, ArenaPage::signals) with which decode calls of
+ * `batch` rows under the invariant route profile set none in their workspace: 0 outside it, and
+ * where no kernel of the geometry uses signals. In an arena with fewer the calls give the same
+ * bytes and take two memsets each.
+ */
+[[nodiscard]] std::size_t gemma4_attention_signal_bytes(std::int32_t head_dim, std::int32_t q_heads,
+                                                        std::int32_t kv_heads,
+                                                        Gemma4AttentionEnvelope envelope,
+                                                        std::int32_t window,
+                                                        std::int32_t batch = 1);
+
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream,
                       Gemma4AttentionMask mask = Gemma4AttentionMask::Causal,
-                      const Tensor* sinks = nullptr);
+                      const Tensor* sinks = nullptr, const Tensor* places = nullptr,
+                      const Gemma4KvLayer* call_rows = nullptr);
 
 /**
  * Minimum workspace capacity for every T in [1, envelope.max_tokens] and every mask at one

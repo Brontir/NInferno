@@ -47,6 +47,21 @@ private:
     kernel_facts::R8KernelKey* previous_;
 };
 
+// Tells the companion of the graph captured on `stream` (core/weight_walk.h) of a dense call it
+// does not follow: of a kernel that leaves no marks.
+void passes_companion(const Problem& problem, cudaStream_t stream);
+
+// The call's `count` tokens from `first` on: its activation and outputs (BF16) moved there.
+[[nodiscard]] inline GemmArgs token_slice(GemmArgs args, int first, int count) {
+    const auto skip = static_cast<std::ptrdiff_t>(first);
+    args.x          = static_cast<const std::uint16_t*>(args.x) + skip * args.ldx;
+    args.tokens     = count;
+    for (int s = 0; s < args.segments; ++s) {
+        args.out[s] = static_cast<std::uint16_t*>(args.out[s]) + skip * args.ld[s];
+    }
+    return args;
+}
+
 // A kernel's committed facts (kernel_facts.h, #612) as the register-MMA launch describes it. The
 // block limit is the launch bounds' (Schedule::kThreads); the versions are the build's
 // architecture. Host code (rmma_resources, generic_rmma_describe.cpp) describes from the facts the

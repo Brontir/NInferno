@@ -7,6 +7,7 @@
 #include "models/qwen3_5/execution/linear.h"
 #include "core/device.h"
 #include "ninferno/ops/gdn_replay.h"
+#include "ninferno/ops/position.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/scatter.h"
@@ -30,34 +31,39 @@ namespace ninferno::models::qwen3_5::execution {
 namespace {
 
 DFlashFeatureSink make_dflash_prefill_sink(PrefillContext& state) {
-    if (!state.execution.io.dflash_prefill || state.dflash_prefill_host_ingress == nullptr) {
-        throw std::logic_error("DFlash prefill controls are unavailable");
-    }
     return dflash_feature_sink(
         state, [&state](const Tensor& features, const Tensor& positions, bool rewrite_checkpoint) {
-            auto& frame = *state.execution.io.dflash_prefill;
-            // Target execution and draft append use the same chunk bindings. Decode may have
-            // used another compact row, or a checkpoint may have forked the destination slot.
-            // The controls are copied from this call's own pageable value, which the copy stages
-            // before it returns: the host runs a chunk ahead of the device, and a reused pinned
-            // buffer would be read only when the stream reaches the copy, after the next chunk
-            // (or another lane's prefill) has rewritten it.
-            const qwen3_5::DFlashPrefillIngress ingress{
-                .append_count           = features.ne[1],
-                .state_destination_slot = state.state_destination_slot,
-                .full_kv_table_row      = state.dflash_kv_table_row,
-            };
-            CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &ingress, sizeof(ingress),
-                                       cudaMemcpyHostToDevice, state.execution.device.stream));
-            const auto exact = static_cast<std::uint32_t>(features.ne[1]);
-            dflash_append_context(state, features, positions, frame.append_count,
-                                  frame.state_destination_slot, frame.full_kv_table_row,
-                                  {exact, exact});
+            const std::int32_t columns = appended_columns(state, features.ne[1]);
+            append_prefill_context(state, features.slice(1, 0, columns),
+                                   positions.slice(0, 0, columns));
             (void)rewrite_checkpoint;
         });
 }
 
 } // namespace
+
+void append_prefill_context(PrefillContext& state, const Tensor& features,
+                            const Tensor& positions) {
+    if (!state.execution.io.dflash_prefill) {
+        throw std::logic_error("DFlash prefill controls are unavailable");
+    }
+    auto& frame = *state.execution.io.dflash_prefill;
+    // Target execution and draft append use the same chunk bindings. Decode may have used another
+    // compact row, or a checkpoint may have forked the destination slot. The controls are copied
+    // from this call's own pageable value, which the copy stages before it returns: the host runs a
+    // chunk ahead of the device, and a reused pinned buffer would be read only when the stream
+    // reaches the copy, after the next chunk (or another lane's prefill) has rewritten it.
+    const qwen3_5::DFlashPrefillIngress ingress{
+        .append_count           = features.ne[1],
+        .state_destination_slot = state.state_destination_slot,
+        .full_kv_table_row      = state.dflash_kv_table_row,
+    };
+    CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &ingress, sizeof(ingress),
+                               cudaMemcpyHostToDevice, state.execution.device.stream));
+    const auto exact = static_cast<std::uint32_t>(features.ne[1]);
+    dflash_append_context(state, features, positions, frame.append_count,
+                          frame.state_destination_slot, frame.full_kv_table_row, {exact, exact});
+}
 
 void configure_text_card(TextContext& card, const ExecutionCore& execution,
                          const ops::SamplingConfig* sampling, std::int32_t state_source_slot,
@@ -90,6 +96,7 @@ PrefillChunkResult prefill_text_chunk(PrefillContext& state, std::span<const Tok
     card.set_rewrite_checkpoint_hidden_output(state.rewrite_checkpoint_hidden);
     card.set_prefill_split_frontier(split_frontier ? static_cast<std::int64_t>(*split_frontier)
                                                    : -1);
+    card.set_joined_prefill(state.execution_frontiers, state.passed_frontiers, state.passed_states);
     const std::span<const int> prompt(ids.data(), ids.size());
     if (state.dflash != nullptr) {
         DFlashFeatureSink sink = make_dflash_prefill_sink(state);
@@ -274,8 +281,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 }
                 sequence.state = ActiveStateBinding{.read = current, .write = current};
             } else if (transaction.split_state_identity) {
-                if (!private_source_ready ||
-                    state_store->residency(selected) != StateReplicaResidency::Both) {
+                if (state_store->residency(selected) != StateReplicaResidency::Both) {
                     throw std::logic_error("StateImage identity split source changed");
                 }
                 state_store->split_device_replica_identity(selected, current);
@@ -465,6 +471,10 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                     throw std::logic_error("restored StateImage Fork destination is unavailable");
                 }
                 sequence.state = ActiveStateBinding{.read = destination, .write = destination};
+            } else if (transaction.split_state_identity) {
+                state_store->split_device_replica_identity(selected, destination);
+                transaction.split_state_identity = false;
+                sequence.state = ActiveStateBinding{.read = destination, .write = destination};
             } else {
                 const std::uint32_t references = state_store->checkpoint_references(selected);
                 const std::uint32_t lineage_references =
@@ -555,6 +565,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 ++shared_source->active_references;
                 sequence.shared_prefix_references.push_back(transaction.shared_source_index);
             }
+            if (private_source != nullptr) { sequence.branched_from = transaction.source_index; }
             refresh_state_views(sequence);
             bind_sequence_kv(sequence);
         } else if (is_endpoint_reuse(request_plan.reuse)) {
@@ -696,8 +707,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
         sequence.rebuild_tail_begin = request_plan.root_rebuild_tail_begin;
 
         if (is_masked_draft_backend(speculative_backend)) {
-            if (!dflash || !io.dflash_prefill || !dflash_prefill_host_ingress ||
-                (backend_kv_cache() && !sequence.kv->backend)) {
+            if (!dflash || !io.dflash_prefill || (backend_kv_cache() && !sequence.kv->backend)) {
                 throw std::logic_error("DFlash prefill state is incomplete");
             }
         }
@@ -841,13 +851,11 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         throw std::logic_error("speculative pending batch is empty");
     }
     // The launch's window: its frames, egress stride, records and fold.
-    const std::uint32_t launch_drafts = requests[lanes.front()].pending.launch_window;
-    const auto window_it = std::find_if(launch_windows.begin(), launch_windows.end(),
-                                        [&](const LaunchWindow& w) { return w.drafts == launch_drafts; });
-    if (window_it == launch_windows.end()) {
+    const std::uint32_t launch_window = requests[lanes.front()].pending.launch_window;
+    if (launch_window >= launch_windows.size()) {
         throw std::logic_error("speculative pending batch names no launch window");
     }
-    const LaunchWindow& window = *window_it;
+    const LaunchWindow& window = launch_windows[launch_window];
 
     std::array<ops::GdnReplayFoldRow, kMaximumConcurrency> fold_rows{};
     std::array<std::int32_t, kMaximumConcurrency> hidden_selectors{};
@@ -861,7 +869,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         const std::uint32_t lane = lanes[row];
         if (lane >= max_concurrency || requests[lane].lifecycle != Lifecycle::Pending ||
             requests[lane].pending.kind != PendingKind::Speculative ||
-            requests[lane].pending.launch_window != launch_drafts) {
+            requests[lane].pending.launch_window != launch_window) {
             throw std::logic_error("speculative pending batch no longer matches Program state");
         }
         const PendingCandidate& pending = requests[lane].pending;
@@ -893,7 +901,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         const bool partial_terminal =
             !cancelled[row] && terminal[row] && committed < pending.produced;
         hidden_selectors[row] =
-            static_cast<std::int32_t>(partial_terminal ? committed - 1U : pending.produced - 1U);
+            static_cast<std::int32_t>(partial_terminal ? committed - 1U : pending.last_column);
         needs_hidden_correction = needs_hidden_correction || partial_terminal;
     }
 
@@ -1001,7 +1009,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
     }
 
     const double tail_seconds = std::chrono::duration<double>(Clock::now() - tail_started).count();
-    const std::uint32_t width = launch_drafts + 1U;
+    const std::uint32_t width = window.drafts + 1U;
     try {
         for (std::size_t row = 0; row < lanes.size(); ++row) {
             SequenceState& sequence = active_sequence(lanes[row]);
@@ -1041,6 +1049,16 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                         sequence.mtp_drafts[step] =
                             mtp_host_egress->next_drafts[step * max_concurrency + row];
                     }
+                    sequence.mtp_choice_count = side_drafts ? sequence.mtp_draft_count : 0U;
+                    for (std::uint32_t step = 0; step < sequence.mtp_choice_count; ++step) {
+                        const std::size_t first =
+                            (std::size_t{step} * max_concurrency + row) * kDraftStepChoices;
+                        DraftStepChoices& choices = sequence.mtp_choices[step];
+                        std::copy_n(mtp_host_egress->next_choices.begin() + first,
+                                    kDraftStepChoices, choices.tokens.begin());
+                        std::copy_n(mtp_host_egress->next_probabilities.begin() + first,
+                                    kDraftStepChoices, choices.probabilities.begin());
+                    }
                 }
             } else {
                 sequence.dflash_context_frontier =
@@ -1062,6 +1080,38 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         throw;
     }
     return timing.finish();
+}
+
+// The drafter's context rows of [begin, end), whose features a call computed past a capture
+// (PrefillAhead::features, from the token at `first` on).
+void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint32_t first,
+                                       std::uint32_t begin, std::uint32_t end) {
+    publish_kv_rows(sequence);
+    const StateImageSelectors selectors = state_selectors(sequence);
+    execution::PrefillContext state{
+        {device, model, work, *state_images, replay_records ? &*replay_records : nullptr, io,
+         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load,
+         qwen4_state.get()},
+        text_kv_view(sequence),
+        qwen3_5::PagedKVCacheView{},
+        decoder->text_kv,
+        nullptr,
+        &*dflash,
+        begin,
+        nullptr,
+        nullptr,
+        selectors.source,
+        selectors.destination,
+        0,
+        sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0};
+    const auto column = static_cast<std::int32_t>(begin - first);
+    const auto width  = static_cast<std::int32_t>(end - begin);
+    mark_workspace_usage(workspace_plan.dflash_context);
+    work.reset();
+    Tensor positions = work.alloc(DType::I32, {width});
+    ops::fill_i32_positions(positions, static_cast<std::int32_t>(begin), device.stream);
+    model.append_prefill_context(state, prefill_ahead->features.slice(1, column, width), positions);
+    work.reset();
 }
 
 runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
@@ -1108,7 +1158,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     const std::uint32_t mask_lane = sequence.lane;
     runtime::MaskedUnit masks(token_masks.get(), active_masks,
                               std::span<const std::uint32_t>(&mask_lane, 1));
-    if (masks.active(0)) {
+    if (masks.active(0) && !staged.ahead) {
         masks.fill(0, {});
         masks.release();
         const ops::SamplingConfig masked = masks.config(0, request.sampling_host);
@@ -1116,7 +1166,162 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         CUDA_CHECK(cudaMemcpyAsync(config_lane.data, &masked, sizeof(masked),
                                    cudaMemcpyHostToDevice, device.stream));
     }
+    // The prompt's first token and drafts, with the hidden `tail` they come from, to the host.
+    const auto read_begin = [&](const Tensor& tail) {
+        numeric_status.clear();
+        numeric_status.check(NumericStatus::Launch::Prefill, tail.view({tail.ne[0], 1, 1}), nullptr,
+                             device.stream);
+        copy_round_token();
+        const bool wants_logprobs =
+            request.sampling_host.logprobs >= 0 && io.token_logprobs != nullptr;
+        if (wants_logprobs) {
+            CUDA_CHECK(cudaMemcpyAsync(host_token_logprobs, io.token_logprobs,
+                                       sizeof(ops::TokenLogprobs), cudaMemcpyDeviceToHost,
+                                       device.stream));
+        }
+        RequestControl::Prefill::Begin begin;
+        if (staged.prepare_mtp && staged.initial_mtp_extent != 0) {
+            CUDA_CHECK(cudaMemcpyAsync(begin.drafts.data(), io.mtp->draft_tokens.data,
+                                       staged.initial_mtp_extent * sizeof(TokenId),
+                                       cudaMemcpyDeviceToHost, device.stream));
+        }
+        timing.begin_wait();
+        device.synchronize();
+        timing.end_wait();
+        masks.collect_faults();
+        begin.token = host_tokens[0];
+        begin.fault = numeric_status.faulted(NumericStatus::Launch::Prefill, 0) ? 1U : 0U;
+        if (wants_logprobs) { begin.logprobs = *host_token_logprobs; }
+        return begin;
+    };
+    // The prompt is done, all of it in the sequence's state: its first token waits for its commit.
+    const auto begin_output = [&](const RequestControl::Prefill::Begin& begin) {
+        staged.elapsed_seconds += std::chrono::duration<double>(Clock::now() - started).count();
+        const double vision_seconds       = staged.vision ? staged.vision->elapsed_seconds() : 0.0;
+        const std::uint32_t prompt_tokens = staged.prompt_tokens;
+
+        host_tokens[0] = begin.token;
+        prefill_fault  = begin.fault;
+        if (begin.logprobs) { *host_token_logprobs = *begin.logprobs; }
+        if (!license_tokens(std::span<TokenId>(host_tokens, 1)) && prefill_fault == 0U) {
+            prefill_fault = runtime::kRowFaultTokenDomain;
+        }
+        if (sequence.ledger.size() != prompt_tokens) {
+            throw std::logic_error("candidate token ledger does not match prompt length");
+        }
+        sequence.ledger.push_back(host_tokens[0]);
+        sequence.prefix_identity.append_generated(1, sequence.rope_delta);
+        sequence.prefix_digests.append_generated(std::span<const TokenId>(host_tokens, 1),
+                                                 sequence.rope_delta);
+        sequence.prefill_exact_frontier = runtime_support::prefill_exact_after_call(
+            sequence.prefill_exact_frontier, sequence.text_kv_valid, prompt_tokens);
+        sequence.text_kv_valid = prompt_tokens;
+        if (staged.prepare_mtp) {
+            if (sequence.mtp_kv_valid != prompt_tokens) {
+                throw std::logic_error("staged MTP prefill did not reach the prompt frontier");
+            }
+            sequence.mtp_draft_count  = staged.initial_mtp_extent;
+            sequence.mtp_choice_count = 0;
+            std::copy_n(begin.drafts.begin(), staged.initial_mtp_extent,
+                        sequence.mtp_drafts.begin());
+        } else if (is_masked_draft_backend(speculative_backend) &&
+                   sequence.dflash_context_frontier != prompt_tokens) {
+            throw std::logic_error("staged DFlash prefill did not reach the prompt frontier");
+        }
+        sequence.tail_hidden_valid      = true;
+        request.timings.vision_seconds  = vision_seconds;
+        request.timings.prefill_seconds = std::max(0.0, staged.elapsed_seconds - vision_seconds);
+        staged.prompt.release_all_media_payloads();
+        if (staged.vision) { staged.vision->retire_handoff(); }
+
+        const runtime::PrefillWork work = unit_work(); // reads the staged prompt
+        const bool prompt_frontier_capture =
+            staged.next_capture < staged.capture_groups.size() &&
+            staged.capture_groups[staged.next_capture].frontier == prompt_tokens;
+        if (!prompt_frontier_capture) { request.prefill.reset(); }
+        request.pending   = PendingCandidate{.kind          = PendingKind::Begin,
+                                             .base_E        = 0,
+                                             .base_S        = 0,
+                                             .prompt_tokens = prompt_tokens,
+                                             .produced      = 1};
+        request.lifecycle = Lifecycle::Pending;
+        return runtime::PrefillStepResult{
+            .summary = summary,
+            .round =
+                runtime::GeneratedRound{
+                    .tokens     = std::span<const TokenId>(host_tokens, 1),
+                    .row_faults = prefill_fault != 0U
+                                      ? std::span<const std::uint8_t>(&prefill_fault, 1)
+                                      : std::span<const std::uint8_t>{},
+                    .logprobs   = begin.logprobs
+                                      ? std::span<const ops::TokenLogprobs>(host_token_logprobs, 1)
+                                      : std::span<const ops::TokenLogprobs>{}},
+            .processed_prompt_tokens = processed_prompt_tokens,
+            .work                    = work,
+            .complete                = true,
+            .timing                  = timing.finish(),
+        };
+    };
+    // The sequence stands at the next capture's frontier, and the device is done with it.
+    const auto offer_capture = [&] {
+        staged.elapsed_seconds += std::chrono::duration<double>(Clock::now() - started).count();
+        if (++next_capture_offer_id_ == 0) { ++next_capture_offer_id_; }
+        staged.pending_capture_offer = next_capture_offer_id_;
+        return runtime::PrefillStepResult{
+            .summary                 = summary,
+            .processed_prompt_tokens = processed_prompt_tokens,
+            .work                    = unit_work(),
+            .timing                  = timing.finish(),
+        };
+    };
+    // The sequence goes on to the next stop of the call that ran past where it stands: the capture
+    // there is over.
+    const auto take_stop = [&] {
+        RequestControl::Prefill::Ahead& ahead = *staged.ahead;
+        const auto slot                       = static_cast<std::int32_t>(ahead.next);
+        const std::uint32_t stop              = ahead.stops[ahead.next];
+        if (stop <= staged.cursor || sequence.text_kv_valid != staged.cursor) {
+            throw std::logic_error("a prefill's next stop does not follow the sequence's frontier");
+        }
+        // A capture that left the sequence a fork of its image left the rings' rows behind the
+        // frontier in the image it forked.
+        const StateImageSelectors selectors = state_selectors(sequence);
+        if (sequence.state.fork_pending) {
+            state_images->copy_rings(selectors.source, selectors.destination, device.stream);
+            settle_state_fork(sequence);
+        }
+        if (prefill_ahead->recurrent) {
+            state_images->linear().copy_slot_from(*prefill_ahead->recurrent, slot,
+                                                  selectors.destination, device.stream);
+        }
+        copy_tail(sequence, prefill_ahead->hidden.slice(1, slot, 1));
+        if (is_masked_draft_backend(speculative_backend)) {
+            append_ahead_context(sequence, ahead.first, staged.cursor, stop);
+            sequence.dflash_context_frontier = stop;
+        }
+        if (staged.prepare_mtp) { sequence.mtp_kv_valid = stop; }
+        processed_prompt_tokens         = stop - staged.cursor;
+        sequence.prefill_exact_frontier = runtime_support::prefill_exact_after_call(
+            sequence.prefill_exact_frontier, sequence.text_kv_valid, stop);
+        sequence.text_kv_valid = stop;
+        staged.cursor          = stop;
+        commit_sequence_kv(sequence, stop, backend_kv_valid(sequence));
+        if (++ahead.next == ahead.count) {
+            const std::optional<RequestControl::Prefill::Begin> begin = ahead.begin;
+            staged.ahead.reset();
+            if (begin) { return begin_output(*begin); }
+        }
+        if (staged.next_capture >= staged.capture_groups.size() ||
+            staged.capture_groups[staged.next_capture].frontier != stop) {
+            throw std::logic_error("a prefill's stop inside the prompt is no capture's");
+        }
+        timing.begin_wait();
+        device.synchronize();
+        timing.end_wait();
+        return offer_capture();
+    };
     try {
+        if (staged.ahead) { return take_stop(); }
         if (staged.next_capture < staged.capture_groups.size() &&
             staged.capture_groups[staged.next_capture].frontier == staged.cursor) {
             if (staged.cursor != staged.base ||
@@ -1154,10 +1359,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             rewrite_capture_hidden_ptr,
             selectors.source,
             selectors.destination,
-            staged.initial_mtp_extent,
-            0,
-            dflash_prefill_host_ingress};
-        schedule_state.rope_delta = sequence.rope_delta;
+            staged.initial_mtp_extent};
+        schedule_state.rope_delta          = sequence.rope_delta;
+        schedule_state.execution_frontiers = staged.prompt.identity.rewrite_execution_frontiers;
         // Forced tokens of another lane, or another lane's bind, may have repointed the prefill KV
         // row scalars since this lane's bind; every prefill step publishes its own rows.
         publish_kv_rows(sequence);
@@ -1190,15 +1394,43 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         }
 
         if (staged.cursor < staged.prompt_tokens) {
-            const std::optional<std::uint32_t> unit_capture =
-                staged.next_capture < staged.capture_groups.size()
-                    ? std::optional<std::uint32_t>(
-                          staged.capture_groups[staged.next_capture].frontier)
-                    : std::nullopt;
+            const auto capture_at = [&](std::size_t group) {
+                return group < staged.capture_groups.size()
+                           ? std::optional<std::uint32_t>(staged.capture_groups[group].frontier)
+                           : std::nullopt;
+            };
+            // Where the model's calls join, one runs over the prompt's execution frontiers, and
+            // over the captures joined_prefill_call names: for one lane at a time (prefill_ahead).
+            const bool joins = model.traits().joined_prefill && !staged.vision;
+            const bool passes =
+                joins && prefill_ahead &&
+                std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
+                    return other.prefill && other.prefill->ahead;
+                });
+            // One more than a call passes: enough to name its end.
+            std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
+            std::size_t known = 0;
+            for (; known < frontiers.size(); ++known) {
+                const auto frontier = capture_at(staged.next_capture + known);
+                if (!frontier) { break; }
+                frontiers[known] = *frontier;
+            }
+            const std::span<const std::uint32_t> captures(frontiers.data(), known);
+            const runtime_support::JoinedPrefillCall joined =
+                passes ? runtime_support::joined_prefill_call(prefill_chunk, staged.cursor,
+                                                              staged.prompt_tokens, captures)
+                       : runtime_support::JoinedPrefillCall{
+                             .end = runtime_support::staged_prefill_unit_end(
+                                 staged.cursor, staged.prompt_tokens,
+                                 capture_at(staged.next_capture))};
+            const std::span<const std::uint32_t> passed = captures.first(joined.passed);
+            schedule_state.passed_frontiers             = passed;
+            schedule_state.passed_states =
+                !passed.empty() && prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
             std::uint32_t nominal =
-                model.prefill_call_tokens(prefill_chunk, staged.cursor,
-                                          runtime_support::staged_prefill_unit_end(
-                                              staged.cursor, staged.prompt_tokens, unit_capture));
+                joins ? model.joined_call_tokens(prefill_chunk, staged.cursor, joined.end,
+                                                 staged.prompt.identity.rewrite_execution_frontiers)
+                      : model.prefill_call_tokens(prefill_chunk, staged.cursor, joined.end);
             if (staged.vision) {
                 nominal = staged.vision->unit_end(staged.cursor, staged.cursor + nominal) -
                           staged.cursor;
@@ -1229,15 +1461,13 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
 
                 const bool final_candidate = staged.cursor + remaining == staged.prompt_tokens;
                 const std::optional<std::uint32_t> capture_frontier =
-                    staged.next_capture < staged.capture_groups.size()
-                        ? std::optional<std::uint32_t>(
-                              staged.capture_groups[staged.next_capture].frontier)
-                        : std::nullopt;
+                    passed.empty() ? capture_at(staged.next_capture) : std::nullopt;
                 std::optional<std::uint32_t> split_frontier = capture_frontier;
                 const auto rewrite_split                    = std::upper_bound(
                     staged.prompt.identity.rewrite_execution_frontiers.begin(),
                     staged.prompt.identity.rewrite_execution_frontiers.end(), staged.cursor);
-                if (rewrite_split != staged.prompt.identity.rewrite_execution_frontiers.end() &&
+                if (!joins &&
+                    rewrite_split != staged.prompt.identity.rewrite_execution_frontiers.end() &&
                     (!split_frontier || *rewrite_split < *split_frontier)) {
                     split_frontier = *rewrite_split;
                 }
@@ -1263,8 +1493,16 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                     throw std::logic_error("ordinary prefill chunk made invalid progress");
                 }
                 if (staged.vision) { staged.vision->release_encoded_media_payloads(); }
-                staged.cursor += result.processed_tokens;
-                processed_prompt_tokens += result.processed_tokens;
+                const std::uint32_t call_begin = staged.cursor;
+                if (!passed.empty() && call_begin + result.processed_tokens != joined.end) {
+                    throw std::logic_error(
+                        "a prefill call past a capture stopped short of its end");
+                }
+                // Past a capture's frontier the sequence follows after the capture (staged.ahead).
+                const std::uint32_t reached =
+                    passed.empty() ? call_begin + result.processed_tokens : passed.front();
+                processed_prompt_tokens += reached - staged.cursor;
+                staged.cursor = reached;
                 remaining -= result.processed_tokens;
                 final_chunk_tokens = result.processed_tokens;
                 // A prefill call extends the exact region only when it starts inside it.
@@ -1288,23 +1526,46 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 // Prompt transitions are canonical immediately. If this was the first write after
                 // an immutable source, close the Fork before potentially freezing a new rewrite.
                 settle_state_fork(sequence);
-                const bool reached_capture = capture_frontier && staged.cursor == *capture_frontier;
-                if (reached_capture) {
-                    if (result.finalized) {
-                        // The prompt-frontier state becomes publishable only after the generated
-                        // Begin token is committed. commit() emits the offer for this group.
-                    } else {
-                        staged.elapsed_seconds +=
-                            std::chrono::duration<double>(Clock::now() - started).count();
-                        if (++next_capture_offer_id_ == 0) { ++next_capture_offer_id_; }
-                        staged.pending_capture_offer = next_capture_offer_id_;
-                        return runtime::PrefillStepResult{
-                            .summary                 = summary,
-                            .processed_prompt_tokens = processed_prompt_tokens,
-                            .work                    = unit_work(),
-                            .timing                  = timing.finish(),
-                        };
+                if (!passed.empty()) {
+                    timing.resume_submit();
+                    // The hidden of the last token before `at`.
+                    const auto hidden_at = [&](std::uint32_t at) {
+                        return prefill_hidden.slice(
+                            1, static_cast<std::int32_t>(at - call_begin) - 1, 1);
+                    };
+                    const auto keep = [&](const Tensor& from, const Tensor& to) {
+                        CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
+                                                   cudaMemcpyDeviceToDevice, device.stream));
+                    };
+                    copy_tail(sequence, hidden_at(reached));
+                    if (is_masked_draft_backend(speculative_backend)) {
+                        const auto rest = static_cast<std::int32_t>(joined.end - reached);
+                        keep(dflash->prefill_features.slice(
+                                 1, static_cast<std::int32_t>(reached - call_begin), rest),
+                             prefill_ahead->features);
                     }
+                    RequestControl::Prefill::Ahead ahead{
+                        .count = static_cast<std::uint32_t>(passed.size()), .first = reached};
+                    for (std::uint32_t i = 0; i < ahead.count; ++i) {
+                        ahead.stops[i] = i + 1 < ahead.count ? passed[i + 1] : joined.end;
+                        keep(hidden_at(ahead.stops[i]),
+                             prefill_ahead->hidden.slice(1, static_cast<std::int32_t>(i), 1));
+                    }
+                    if (result.finalized) {
+                        ahead.begin = read_begin(prefill_ahead->hidden.slice(
+                            1, static_cast<std::int32_t>(ahead.count) - 1, 1));
+                    } else {
+                        timing.begin_wait();
+                        device.synchronize();
+                        timing.end_wait();
+                    }
+                    staged.ahead = ahead;
+                    return offer_capture();
+                }
+                // The capture at the prompt's frontier waits for the generated Begin token's
+                // commit: commit() emits the offer for its group.
+                if (capture_frontier && staged.cursor == *capture_frontier && !result.finalized) {
+                    return offer_capture();
                 }
 
                 finalized = result.finalized;
@@ -1370,89 +1631,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         }
 
         // The tail hidden is the prompt's final hidden on every path (copied, or reused whole).
-        numeric_status.clear();
-        numeric_status.check(NumericStatus::Launch::Prefill,
-                             sequence.tail_hidden.view({sequence.tail_hidden.ne[0], 1, 1}), nullptr,
-                             device.stream);
-        copy_round_token();
-        const bool wants_logprobs =
-            request.sampling_host.logprobs >= 0 && io.token_logprobs != nullptr;
-        if (wants_logprobs) {
-            CUDA_CHECK(cudaMemcpyAsync(host_token_logprobs, io.token_logprobs,
-                                       sizeof(ops::TokenLogprobs), cudaMemcpyDeviceToHost,
-                                       device.stream));
-        }
-        std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> initial_drafts{};
-        if (staged.prepare_mtp && staged.initial_mtp_extent != 0) {
-            CUDA_CHECK(cudaMemcpyAsync(initial_drafts.data(), io.mtp->draft_tokens.data,
-                                       staged.initial_mtp_extent * sizeof(TokenId),
-                                       cudaMemcpyDeviceToHost, device.stream));
-        }
-        timing.begin_wait();
-        device.synchronize();
-        timing.end_wait();
-        masks.collect_faults();
-        prefill_fault = numeric_status.faulted(NumericStatus::Launch::Prefill, 0) ? 1U : 0U;
-        staged.elapsed_seconds += std::chrono::duration<double>(Clock::now() - started).count();
-        const double vision_seconds       = staged.vision ? staged.vision->elapsed_seconds() : 0.0;
-        const std::uint32_t prompt_tokens = staged.prompt_tokens;
-
-        if (!license_tokens(std::span<TokenId>(host_tokens, 1)) && prefill_fault == 0U) {
-            prefill_fault = runtime::kRowFaultTokenDomain;
-        }
-        if (sequence.ledger.size() != prompt_tokens) {
-            throw std::logic_error("candidate token ledger does not match prompt length");
-        }
-        sequence.ledger.push_back(host_tokens[0]);
-        sequence.prefix_identity.append_generated(1, sequence.rope_delta);
-        sequence.prefix_digests.append_generated(std::span<const TokenId>(host_tokens, 1),
-                                                 sequence.rope_delta);
-        sequence.prefill_exact_frontier = runtime_support::prefill_exact_after_call(
-            sequence.prefill_exact_frontier, sequence.text_kv_valid, prompt_tokens);
-        sequence.text_kv_valid = prompt_tokens;
-        if (staged.prepare_mtp) {
-            if (sequence.mtp_kv_valid != prompt_tokens) {
-                throw std::logic_error("staged MTP prefill did not reach the prompt frontier");
-            }
-            sequence.mtp_draft_count = staged.initial_mtp_extent;
-            std::copy_n(initial_drafts.begin(), staged.initial_mtp_extent,
-                        sequence.mtp_drafts.begin());
-        } else if (is_masked_draft_backend(speculative_backend) &&
-                   sequence.dflash_context_frontier != prompt_tokens) {
-            throw std::logic_error("staged DFlash prefill did not reach the prompt frontier");
-        }
-        sequence.tail_hidden_valid      = true;
-        request.timings.vision_seconds  = vision_seconds;
-        request.timings.prefill_seconds = std::max(0.0, staged.elapsed_seconds - vision_seconds);
-        staged.prompt.release_all_media_payloads();
-        if (staged.vision) { staged.vision->retire_handoff(); }
-
-        const bool prompt_frontier_capture =
-            staged.next_capture < staged.capture_groups.size() &&
-            staged.capture_groups[staged.next_capture].frontier == prompt_tokens;
-        if (!prompt_frontier_capture) { request.prefill.reset(); }
-        request.pending   = PendingCandidate{.kind          = PendingKind::Begin,
-                                             .base_E        = 0,
-                                             .base_S        = 0,
-                                             .prompt_tokens = prompt_tokens,
-                                             .produced      = 1};
-        request.lifecycle = Lifecycle::Pending;
-        return runtime::PrefillStepResult{
-            .summary = summary,
-            .round   = runtime::GeneratedRound{.tokens     = std::span<const TokenId>(host_tokens, 1),
-                                               .row_faults = prefill_fault != 0U
-                                                                 ? std::span<const std::uint8_t>(
-                                                                     &prefill_fault, 1)
-                                                                 : std::span<const std::uint8_t>{},
-                                               .logprobs = wants_logprobs
-                                                               ? std::span<const ops::TokenLogprobs>(
-                                                                     host_token_logprobs, 1)
-                                                               : std::span<const ops::TokenLogprobs>{}},
-            .processed_prompt_tokens = processed_prompt_tokens,
-            .work                    = unit_work(),
-            .complete                = true,
-            .timing                  = timing.finish(),
-        };
+        return begin_output(read_begin(sequence.tail_hidden));
     } catch (...) {
         timing.begin_wait();
         try {

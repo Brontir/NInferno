@@ -2,6 +2,7 @@
 
 #include "core/layout.h"
 #include "core/tensor.h"
+#include "models/qwen3_5/program/planning/side_drafts.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/types.h"
 
@@ -67,11 +68,17 @@ static_assert(offsetof(OrdinaryDecodeIngress, tokens) == 0 &&
 
 // Stable pinned/device transfer formats for concurrent MTP decode. The arrays use the maximum
 // product domain; RoundState binds only the configured [K,C] and [K+1,C] prefixes.
+//
+// A row verifies its anchor, the current_extents[b] drafts of its chain, and its side drafts after
+// them (LaunchWindow::sides): verify_extents[b] drafts in all, target_valid_columns[b]
+// of them and the anchor. Column j's keys and values go to base_frontiers[b] + j; it stands in the
+// row's text at target_rope_positions[j,b], a side draft's one past its parent's.
 struct MtpDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> base_frontiers{};
     std::array<std::int32_t, kMaximumConcurrency> remaining_budgets{};
     std::array<std::int32_t, kMaximumConcurrency> current_extents{};
+    std::array<std::int32_t, kMaximumConcurrency> verify_extents{};
     std::array<std::int32_t, kMaximumConcurrency> target_valid_columns{};
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> current_drafts{};
     std::array<std::int32_t, kMaximumConcurrency * kMtpDecodeMaximumWidth> target_rope_positions{};
@@ -90,7 +97,23 @@ struct MtpDecodeEgress {
     // Step-major: all B rows for proposal step 0, followed by all B rows for step 1, etc.
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> next_drafts{};
     std::array<std::int32_t, kMaximumConcurrency> next_extents{};
+    // The rest belongs to an engine with side drafts (MtpBatchContext::side_drafts); the
+    // others' round copies kMtpDecodeChainEgressBytes. What the accept says of each row
+    // (ops::SpeculativeSideDrafts), then each step's best tokens and their probabilities
+    // (detail::DraftStepChoices), step-major as next_drafts with the rank fastest, and
+    // ops::draft_choices' counters, which only the device reads.
+    std::array<std::int32_t, kMaximumConcurrency> last_columns{};
+    std::array<std::int32_t, kMaximumConcurrency> moved_from{};
+    std::array<std::int32_t, kMaximumConcurrency> moved_to{};
+    std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts * detail::kDraftStepChoices>
+        next_choices{};
+    std::array<float, kMaximumConcurrency * kMtpDecodeMaximumDrafts * detail::kDraftStepChoices>
+        next_probabilities{};
+    std::array<std::int32_t, kMaximumConcurrency> choices_arrived{};
 };
+
+inline constexpr std::size_t kMtpDecodeChainEgressBytes = offsetof(MtpDecodeEgress, last_columns);
+static_assert(detail::kMaximumRowDrafts == kMtpDecodeMaximumDrafts);
 
 // Prefill binds the current chunk independently of the compact decode batch.
 struct DFlashPrefillIngress {
@@ -268,6 +291,7 @@ struct MtpDecodeState {
     Tensor base_frontiers;
     Tensor remaining_budgets;
     Tensor current_extents;
+    Tensor verify_extents;
     Tensor target_valid_columns;
     Tensor current_drafts;
     Tensor target_rope_positions;
@@ -282,6 +306,12 @@ struct MtpDecodeState {
     Tensor accepted_drafts;
     Tensor next_drafts;
     Tensor next_extents;
+    Tensor last_columns;
+    Tensor moved_from;
+    Tensor moved_to;
+    Tensor next_choices;       // I32 [kDraftStepChoices, B, K]
+    Tensor next_probabilities; // FP32 [kDraftStepChoices, B, K]
+    Tensor choices_arrived;
     Tensor verify_ids;
     Tensor target_positions;
     Tensor target_argmax;

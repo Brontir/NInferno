@@ -61,8 +61,8 @@ struct Sums {
     std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
 };
 
-// Adds the slices `binding` holds that `seen` has not counted.
-void add(const Directory& dir, const Binding& binding, bool expert, bool head,
+// Adds the slices `binding` holds that `seen` has not counted; `a16`: read with BF16 activations.
+void add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
          std::set<Slice>& seen, Sums& sums) {
     for (const auto& part : binding.parts) {
         const TensorObject& t     = dir.tensor(part.object);
@@ -91,7 +91,8 @@ void add(const Directory& dir, const Binding& binding, bool expert, bool head,
                                                .k      = k,
                                                .count  = 1,
                                                .head   = head,
-                                               .expert = expert});
+                                               .expert = expert,
+                                               .a16    = a16});
         }
     }
 }
@@ -123,7 +124,7 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     for (const LinearGroup& g : s.linears) {
         const auto same = std::find_if(p.linears.begin(), p.linears.end(), [&](const auto& o) {
             return o.format == g.format && o.n == g.n && o.k == g.k && o.head == g.head &&
-                   o.expert == g.expert;
+                   o.expert == g.expert && o.a16 == g.a16;
         });
         if (same != p.linears.end()) {
             same->count += g.count;
@@ -159,8 +160,9 @@ void collect(const Directory& dir, std::map<std::string, Sums>& sums, Sums& head
         if (binding == dir.bindings.end() || component_of(parameter) == "proposal") { continue; }
         const std::string reader(component_of(use.input));
         const bool output_head = is_output_head(parameter);
-        if (output_head) { add(dir, binding->second, false, true, head_seen, head); }
-        add(dir, binding->second, is_routed_expert(parameter), output_head, seen[reader],
+        const bool a16         = use.activation_policy == artifact::ActivationPolicy::A16Only;
+        if (output_head) { add(dir, binding->second, false, true, a16, head_seen, head); }
+        add(dir, binding->second, is_routed_expert(parameter), output_head, a16, seen[reader],
             sums[reader]);
     }
 }

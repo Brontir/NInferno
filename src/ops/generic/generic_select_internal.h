@@ -14,6 +14,10 @@
 
 namespace ninferno::ops::detail::generic {
 
+// What workspace_capacity_bytes answers, laid out anew: that one keeps an interval's answers.
+[[nodiscard]] std::size_t laid_out_capacity_bytes(const Problem& problem, const Weight* weight,
+                                                  std::int32_t min_tokens, std::int32_t max_tokens);
+
 // The token-major grid of the W4A8 tiles (W4a8Activation::token_major), first the 128-token
 // ones on the RTX 4090 (sm_89), where the row-major grid streams a large matrix from DRAM once per
 // token tile: Muse 30B
@@ -156,6 +160,32 @@ bool vec_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens);
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens,
                      int lanes);
+// The ring schedule of a call: the int8 one (heuristic_ring) where the policy has int8
+// activations, else the 16-bit one.
+int ring_call_schedule(const Problem& problem, std::int32_t tokens);
+// The ring tile's schedule for a verify it takes whole, a call of ring_verify_min_tokens to a pass
+// of it: the int8 one (heuristic_ring) where the policy has int8 activations, the 16-bit one under
+// an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick
+// among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
+// Of the problem alone: whether the tile reads the weight is route_admits'.
+std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens);
+// Its route, where the tile reads the weight.
+std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
+                                       std::int32_t tokens);
+// Its route for a call of the prefill profile that one pass of it holds, where the policy has int8
+// activations: such a call waits for the weights, and the tile reads them in the longest runs. A
+// wider one is the wide tile's (generic_wide.h).
+std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& weight,
+                                        std::int32_t tokens);
+// Whether the dispatch can give a call of the width to the schedule: under the invariant profile
+// the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of
+// ring_verify_schedule where the tile takes the verify whole, and any of them on the tile's eight
+// columns, where it is a candidate of the ranking. A plan reserves the tile's workspace for these
+// widths alone (ring_capacity_bytes).
+bool ring_dispatched(int schedule, const Problem& problem, std::int32_t tokens);
+// Its int8 schedule for a call no fit ranks: kRingSplit on GA10x where its tiles fill the SMs,
+// else kRingA8.
+int heuristic_ring(const Problem& problem, std::int32_t tokens);
 // Whether a tiled-codec call outside the prefill profile takes the tiled route: from
 // kTiledSpeedMinTokens on a native BF16 MMA where its 128x128 tiles fill the SMs (kSpeedFill).
 bool tiled_speed_pays(std::int32_t n, std::int32_t tokens);

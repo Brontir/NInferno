@@ -262,30 +262,20 @@ bool ProgramImpl::pressure_checkpoint_recovery_impacts(
             switch (change) {
             case qwen3_5::detail::PressureStateDecision::None:
                 return false;
-            case qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate:
-            case qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost:
             case qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate:
                 if (sequence == nullptr) { return false; }
                 state = sequence->state.read;
                 break;
-            case qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate:
-            case qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost:
             case qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate:
                 if (sequence == nullptr || !sequence->rewrite_state) { return false; }
                 state = *sequence->rewrite_state;
                 break;
-            case qwen3_5::detail::PressureStateDecision::DropSharedDeviceDuplicate:
-            case qwen3_5::detail::PressureStateDecision::DemoteSharedToHost:
             case qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate:
                 if (shared == nullptr) { return false; }
                 state = shared->state;
                 break;
             }
-            const bool drops_host =
-                change == qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate ||
-                change == qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate ||
-                change == qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate;
-            if (!set_state_placement(*state, drops_host, !drops_host)) { return false; }
+            if (!set_state_placement(*state, /*device=*/true, /*host=*/false)) { return false; }
         }
         const SequenceKVBundle* kv =
             sequence != nullptr ? (sequence->kv ? &*sequence->kv : nullptr)

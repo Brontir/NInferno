@@ -13,12 +13,23 @@ function(ninferno_cuda_lineinfo target)
   endif()
 endfunction()
 
-# The libraries' device code. Relocatable device code changes what ptxas makes of the kernels, and
-# which way pays depends on the architecture; no library links a device symbol from another, so
-# either links. 24K prefill of the 27B q4_g64 without RDC: RTX 5090 4232 -> 4458 tok/s (+5 %), RTX
-# 4090 3415 -> 3272 and A10 936 -> 904 (the generic int8 GEMM gets 128-137 registers instead of
-# 181-205 there); decode unchanged. So the full 120a build compiles whole-program per translation
-# unit, and the generic builds keep RDC.
+# The device link of an RDC library runs in parts side by side (cmake/device_link.sh: seconds for
+# minutes). Linux only: it takes a shell and `ld -r`.
+if(NOT WIN32 AND NOT NINFERNO_DECISIONS_ONLY)
+  set(CMAKE_CUDA_DEVICE_LINK_LIBRARY
+      "\"${PROJECT_SOURCE_DIR}/cmake/device_link.sh\" ${CMAKE_CUDA_DEVICE_LINK_LIBRARY}")
+endif()
+
+# The libraries' device code. Relocatable device code (RDC) changes what ptxas makes of the kernels:
+# other registers, and a warp's shuffles are calls. No library links a device symbol from another,
+# so either way links, and which pays depends on the kernel and the architecture.
+# - The projections and the mixtures: 24K prefill of the 27B q4_g64 without RDC: RTX 5090 4232 ->
+#   4458 tok/s (+5 %), RTX 4090 3415 -> 3272 and A10 936 -> 904 (the generic int8 GEMM gets 128-137
+#   registers instead of 181-205 there); decode unchanged. So the full 120a build compiles them
+#   whole-program per translation unit, and the generic builds keep RDC (ninferno_cuda_archive).
+#   Their compiled facts (src/ops/generic/data/kernel_facts), route grids and fits are read so.
+# - The attention, the recurrent state and the small kernels are faster whole-program on the
+#   generic builds too (ninferno_cuda_non_rdc_archive; DECISIONS 140).
 function(ninferno_cuda_archive target)
   if(NINFERNO_WITH_NVFP4)
     ninferno_cuda_non_rdc_archive(${target})
@@ -41,7 +52,7 @@ endfunction()
 # (every architecture but 120a) the sm_120a NVFP4 families are dropped from the build instead of
 # failing to compile against Blackwell-only instructions: the native linear and fused projection
 # nvfp4/ directories, the warp-specialized NVFP4 KV prefill kernel (tiled_launch.cu: below sm_80
-# only; sm_80-89 builds compile its 4-producer form without setmaxnreg, sources.cmake), and the
+# only; sm_80-89 builds compile its 4-producer form without setmaxnreg, instances.h), and the
 # generic W4A4 and NVFP4-tiled routes. The generic register-MMA and grouped-MoE NVFP4 codecs stay:
 # they decode E2M1 on any tensor-core GPU, and ops/common/native_nvfp4.h sends NVFP4 weights to
 # them wherever the native Ops are absent. So do the NVFP4 KV append and the grouped KV attention,
@@ -61,8 +72,7 @@ function(ninferno_target_sources target)
        "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$")
       continue()
     endif()
-    # The KV4 tiled attention: the non-RDC archive with the native NVFP4 family, the ops library on
-    # sm_80-89 (no register transfer there, #1256); Volta and Turing have no tile of it.
+    # Volta and Turing have no tile of the KV4 attention (#1256).
     if(NOT NINFERNO_WITH_NVFP4 AND NINFERNO_BUILD_ARCH LESS 80 AND
        src MATCHES "/causal_cache/nvfp4/tiled_launch\\.cu$")
       continue()
@@ -70,11 +80,6 @@ function(ninferno_target_sources target)
     list(APPEND filtered "${src}")
   endforeach()
   if(NOT filtered)
-    return()
-  endif()
-  if(NOT TARGET ${target})
-    # The Ada build drops the non-RDC NVFP4 archive entirely; a call whose list filters to
-    # empty must not try to add sources to a target that does not exist.
     return()
   endif()
   target_sources(${target} PRIVATE ${filtered})
@@ -148,8 +153,9 @@ endfunction()
 # (ninferno_assert_link_mode). ninferno_sys, which every target links by link_libraries(), is not
 # a member: it holds no state (operating-system calls and one constant table), so the copy an
 # executable links beside the library's is harmless, and under its own name it leaves every app's
-# link line as it is (a redirect of it reorders them).
-set(NINFERNO_SHARED_MEMBERS core_host core ops nvfp4_non_rdc ggml_mmq)
+# link line as it is (a redirect of it reorders them). Nor is ninferno_ggml_cpu (third-party dot
+# products over constant tables), which ninferno_ops alone links.
+set(NINFERNO_SHARED_MEMBERS core_host core ops ops_non_rdc ggml_mmq)
 
 # ninferno::<m> is the name every non-member library and every test links a member by. With the
 # option off it is an alias of the archive ninferno_<m>, so every link line is the one the archive's
@@ -160,7 +166,7 @@ set(NINFERNO_SHARED_MEMBERS core_host core ops nvfp4_non_rdc ggml_mmq)
 function(ninferno_define_redirects)
   foreach(m IN LISTS NINFERNO_SHARED_MEMBERS)
     if(NOT TARGET ninferno_${m})
-      continue() # the NVFP4 archive outside the NVFP4 trees
+      continue() # the device archives, in a decisions-only build
     endif()
     if(NOT NINFERNO_SHARED_OP_TESTS)
       add_library(ninferno::${m} ALIAS ninferno_${m})
@@ -267,8 +273,8 @@ endfunction()
 # - shared: a test on the shared library: it reaches ninferno_ops_shared, no member archive (a second
 #   copy of the state above) and no static CUDA runtime (a second runtime);
 # - static: the product link: neither the shared library nor the shared CUDA runtime;
-# - members: the shared library itself: the members, ninferno_sys, third-party libraries and the
-#   shared CUDA runtime only.
+# - members: the shared library itself: the members, ninferno_sys, third-party libraries
+#   (ninferno_ggml_cpu one of them) and the shared CUDA runtime only.
 function(ninferno_assert_link_mode target mode)
   ninferno_link_closure(closure ${target})
   set(members "")
@@ -294,7 +300,8 @@ function(ninferno_assert_link_mode target mode)
   elseif(mode STREQUAL "members")
     foreach(item IN LISTS closure)
       if(item STREQUAL "ninferno_ops_shared" OR item STREQUAL "CUDA::cudart_static" OR
-         (item MATCHES "^ninferno_" AND NOT item IN_LIST members AND NOT item STREQUAL "ninferno_sys"))
+         (item MATCHES "^ninferno_" AND NOT item IN_LIST members AND
+          NOT item MATCHES "^ninferno_(sys|ggml_cpu)$"))
         list(APPEND bad ${item})
       endif()
     endforeach()
@@ -316,7 +323,7 @@ endfunction()
 # Each decision is asserted, and the list is written to <build>/ninferno_link_modes.txt for
 # tools/audit/link_mode.sh.
 function(ninferno_decide_link_modes)
-  set(device ninferno_core ninferno_ops ninferno_nvfp4_non_rdc ninferno_ggml_mmq)
+  set(device ninferno_core ninferno_ops ninferno_ops_non_rdc ninferno_ggml_mmq)
   set(lines "")
   get_property(tests DIRECTORY ${PROJECT_SOURCE_DIR}/tests PROPERTY BUILDSYSTEM_TARGETS)
   foreach(t IN LISTS tests)

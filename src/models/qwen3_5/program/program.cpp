@@ -392,9 +392,9 @@ CaptureAssessment
 Program::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                          const SharedPrefixHandle* replacement,
                          std::optional<runtime::CheckpointRef> private_replacement,
-                         bool permit_shared_publication) const {
+                         bool permit_shared_publication, std::uint32_t waiting_admissions) const {
     return impl_->inspect_capture(offer, exact_shared, replacement, private_replacement,
-                                  permit_shared_publication);
+                                  permit_shared_publication, waiting_admissions);
 }
 
 std::vector<runtime::CheckpointRecoveryAlternativeWork>
@@ -438,24 +438,25 @@ runtime::ContextTransactionReserveStatus
 Program::reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
                                 const SharedPrefixHandle* replacement,
                                 std::optional<runtime::CheckpointRef> private_replacement,
-                                bool permit_shared_publication,
+                                bool permit_shared_publication, std::uint32_t waiting_admissions,
                                 runtime::CancellationFlagView cancellation) {
     return impl_->reserve_active_capture(std::move(offer), exact_shared, replacement,
                                          private_replacement, permit_shared_publication,
-                                         cancellation);
+                                         waiting_admissions, cancellation);
 }
 
 runtime::ContextTransactionReserveStatus Program::reserve_active_capture_with_pressure(
     CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
     const SharedPrefixHandle* replacement,
     std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-    CapturePressurePlan&& pressure, runtime::CancellationFlagView cancellation) {
+    std::uint32_t waiting_admissions, CapturePressurePlan&& pressure,
+    runtime::CancellationFlagView cancellation) {
     if (pressure.revision_.value == 0 || pressure.revision_ != impl_->resource_revision()) {
         return runtime::ContextTransactionReserveStatus::Aborted;
     }
     return impl_->reserve_active_capture_with_pressure(
         std::move(offer), exact_shared, replacement, private_replacement, permit_shared_publication,
-        std::move(pressure.pressure_), cancellation);
+        waiting_admissions, std::move(pressure.pressure_), cancellation);
 }
 
 PendingBatch Program::decode(std::span<const SequenceHandle> sequences,
@@ -559,7 +560,7 @@ SequencePlanner make_sequence_planner(const detail::ModelExecution& model, Devic
 std::unique_ptr<Program> create_program(const detail::ModelExecution& model, SequencePlan&& plan,
                                         DeviceContext& device,
                                         const StartupObserver& startup_observer,
-                                        HostTierPins host_pins) {
+                                        HostTierPins host_pins, const RoundTrial& trial) {
     if (plan.impl_ == nullptr) { throw std::invalid_argument("sequence plan is empty"); }
     if (plan.impl_->model != &model) {
         throw std::invalid_argument("sequence plan belongs to another model instance");
@@ -568,7 +569,7 @@ std::unique_ptr<Program> create_program(const detail::ModelExecution& model, Seq
         throw std::invalid_argument("sequence plan device capacity does not match execution");
     }
     auto impl = std::make_unique<detail::ProgramImpl>(model, *plan.impl_, device, startup_observer,
-                                                      std::move(host_pins));
+                                                      std::move(host_pins), trial);
     plan.impl_.reset();
     return std::unique_ptr<Program>(new Program(std::move(impl)));
 }

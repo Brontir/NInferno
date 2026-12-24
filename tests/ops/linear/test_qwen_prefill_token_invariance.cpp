@@ -4,14 +4,15 @@
 // a call over tokens [o, o+t) has to equal, byte for byte, the same column of one wide call.
 //
 // Every prefill op and registered shape of the two v3 artifacts is run once over the widest call
-// and again over windows that cross each route and tile frontier (T from 17 up), at the start of
-// the input and at offsets inside it. Stateful ops are checked by splitting one call in two and
-// carrying the state: the causal convolution at any cut, the Gated DeltaNet chunked scan at cuts on
-// its 16-token chunk grid (counted from the call's first token, so a multiple of 16 after the
-// call's start). A cut off that grid is reported, not failed: the scan folds the chunk the cut
-// divides into the state as two blocks, which rounds differently from one, so such a cut is a known
-// exception of the prefill profile; the Qwen planner keeps every call boundary it chooses on a
-// 64-token grid counted from the segment's start (models/qwen3_5/execution/prefill_calls.h).
+// and again over windows that cross each route and tile frontier (T from 1 up: a prefill's last
+// call can be of any width), at the start of the input and at offsets inside it. Stateful ops are
+// checked by splitting one call in two and carrying the state: the causal convolution at any cut,
+// the Gated DeltaNet chunked scan at cuts on its 16-token chunk grid (counted from the call's first
+// token, so a multiple of 16 after the call's start). A cut off that grid is reported, not failed:
+// the scan folds the chunk the cut divides into the state as two blocks, which rounds differently
+// from one, so such a cut is a known exception of the prefill profile; the Qwen planner keeps every
+// call boundary it chooses on a 64-token grid counted from the segment's start
+// (models/qwen3_5/execution/prefill_calls.h).
 //
 // The NVFP4 A16Only rows are the exact activation contract (--activations exact): there every width
 // counts, decode and speculative verify included, so their windows start at T = 1. Under it the
@@ -70,14 +71,16 @@ struct Window {
 std::vector<Window> windows() {
     std::vector<Window> out;
     for (const std::int32_t t :
-         {17,   18,   20,   21,   22,   24,   25,   31,   32,   33,   34,  42,  43,  46,   47,
+         {1,    2,    3,    4,    5,    6,    7,    8,    9,    10,   12,  13,  14,  15,   16,
+          17,   18,   20,   21,   22,   24,   25,   31,   32,   33,   34,  42,  43,  46,   47,
           48,   49,   51,   52,   63,   64,   65,   80,   96,   97,   100, 112, 127, 128,  129,
           144,  145,  191,  192,  193,  255,  256,  257,  288,  289,  300, 320, 321, 384,  385,
           448,  449,  511,  512,  513,  560,  561,  640,  641,  734,  767, 768, 769, 1000, 1023,
           1024, 1025, 1246, 2047, 2048, 2049, 2782, 4095, 4096, 4097, 8192}) {
         out.push_back({0, t});
     }
-    for (const Window w : {Window{1000, 1024}, Window{777, 300}, Window{64, 2048}, Window{1, 17},
+    for (const Window w : {Window{8447, 1}, Window{123, 3}, Window{64, 7}, Window{777, 16},
+                           Window{1000, 1024}, Window{777, 300}, Window{64, 2048}, Window{1, 17},
                            Window{4591, 49}, Window{8431, 17}, Window{256, 8192}, Window{300, 100},
                            Window{5000, 64}, Window{123, 128}, Window{2000, 33}}) {
         out.push_back(w);
@@ -387,6 +390,9 @@ int check_gdn_input(Inputs& inputs, WeightGenerator generator, std::int32_t pare
     const std::int32_t z_rows = parent_rows - qkv_rows;
     DeviceBuffer qkv(static_cast<std::size_t>(qkv_rows) * kWidest * 2);
     DeviceBuffer z(static_cast<std::size_t>(z_rows) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity = ops::gdn_input_proj_workspace_capacity_bytes(
         w.weight.qtype, parent_rows, hidden, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -400,8 +406,6 @@ int check_gdn_input(Inputs& inputs, WeightGenerator generator, std::int32_t pare
               },
               {{&qkv, static_cast<std::size_t>(qkv_rows) * 2},
                {&z, static_cast<std::size_t>(z_rows) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
@@ -414,6 +418,9 @@ int check_attn_input(Inputs& inputs, WeightGenerator generator, std::int32_t par
     DeviceBuffer gate(static_cast<std::size_t>(q_rows) * kWidest * 2);
     DeviceBuffer k(static_cast<std::size_t>(kv_rows) * kWidest * 2);
     DeviceBuffer v(static_cast<std::size_t>(kv_rows) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity = ops::attn_input_proj_workspace_capacity_bytes(
         w.weight.qtype, parent_rows, hidden, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -431,8 +438,6 @@ int check_attn_input(Inputs& inputs, WeightGenerator generator, std::int32_t par
                {&gate, static_cast<std::size_t>(q_rows) * 2},
                {&k, static_cast<std::size_t>(kv_rows) * 2},
                {&v, static_cast<std::size_t>(kv_rows) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
@@ -504,6 +509,9 @@ int check_linear_add(Inputs& inputs, WeightGenerator generator, std::int32_t n, 
     const auto residual_host = random_bf16(static_cast<std::size_t>(n) * kWidest, 42U, 1.0F);
     const DeviceBuffer residual = upload(residual_host);
     DeviceBuffer out(static_cast<std::size_t>(n) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity =
         ops::linear_add_workspace_capacity_bytes(w.weight.qtype, n, k, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -521,8 +529,6 @@ int check_linear_add(Inputs& inputs, WeightGenerator generator, std::int32_t n, 
                   ops::linear_add(tx, w.weight, tr, policy, workspace, stream());
               },
               {{&out, static_cast<std::size_t>(n) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 
@@ -531,6 +537,9 @@ int check_linear_swiglu(Inputs& inputs, WeightGenerator generator, std::int32_t 
     if (!generator_runs(generator, policy, name)) return 0;
     PackedDeviceWeight w(generator, n, k, 51U);
     DeviceBuffer out(static_cast<std::size_t>(n / 2) * kWidest * 2);
+    // The exact contract's rows run under the invariant route profile, as the model's calls do, and
+    // size their workspace under it.
+    const ops::ScopedInvariantRoutes invariant(every_width);
     const std::size_t capacity =
         ops::linear_swiglu_workspace_capacity_bytes(w.weight.qtype, n, k, policy, 1, kWidest);
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
@@ -542,8 +551,6 @@ int check_linear_swiglu(Inputs& inputs, WeightGenerator generator, std::int32_t 
                   ops::linear_swiglu(tx, w.weight, to, policy, workspace, stream());
               },
               {{&out, static_cast<std::size_t>(n / 2) * 2}}};
-    // The exact contract's rows run under the invariant route profile, as the model's calls do.
-    const ops::ScopedInvariantRoutes invariant(every_width);
     return check_case(op, every_width ? exact_windows() : windows());
 }
 

@@ -12,6 +12,8 @@
 #include "core/units.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 
@@ -143,9 +145,22 @@ int main() {
                     const auto q = generic::route_query(device, qtype, policy, epilogue, n, k, t);
                     check(q && *q == d->resolved.asked, at + ": the route asked is route_query's");
                     const generic::Route ran = d->resolved.executed;
-                    if (ran.family != generic::Family::GgmlMmq &&
-                        ran.family != generic::Family::GgmlVec &&
-                        ran.family != generic::Family::R8Mma) {
+                    if (ran.family == generic::Family::RingMma) {
+                        // The ring tile's planes and parts, by the call's rows and tokens and the
+                        // described board's SMs.
+                        const ScopedDeviceClass board(device);
+                        check(d->workspace_bytes ==
+                                  generic::ring_workspace_bytes(ran.schedule, generic::codec_of(w),
+                                                                k, n, epilogue, t),
+                              at + ": workspace is ring_workspace_bytes'");
+                    } else if (ran.family == generic::Family::WideMma) {
+                        const ScopedDeviceClass board(device);
+                        check(d->workspace_bytes ==
+                                  generic::wide_workspace_bytes(k, n, epilogue, t),
+                              at + ": workspace is wide_workspace_bytes'");
+                    } else if (ran.family != generic::Family::GgmlMmq &&
+                               ran.family != generic::Family::GgmlVec &&
+                               ran.family != generic::Family::R8Mma) {
                         // A register MMA reading the group-sums plane takes the plane (#619).
                         const std::size_t ws =
                             d->resolved.group_sums
@@ -279,6 +294,39 @@ int main() {
         check(took.executed.family != generic::Family::Fp8BlockMma &&
                   took.reason == generic::Demotion::Fp8Layout,
               "FP8 tile: an activation off 8 bytes takes the A16 stand-in (fp8 layout)");
+    }
+
+    // The ring tile's quantizer reads x in 16-byte words and its planes lie in the workspace: a
+    // call that gives both keeps the tile, one that lacks either runs the A16 register MMA and says
+    // why.
+    {
+        const ScopedDeviceClass substitute(device);
+        const auto host = quantized_weight::make_patterned_weight(QType::GGML_Q4_K, n, k, 7U, {});
+        const Weight w  = host.device_weight(payload);
+        const generic::Route ring{generic::Family::RingMma, generic::kRingA8};
+        const generic::CallLayout fits{
+            .x_aligned16    = true,
+            .ldx            = k,
+            .tokens         = 16,
+            .rows           = n,
+            .segments       = 1,
+            .epilogue       = generic::Epilogue::Store,
+            .workspace_free = generic::executed_workspace_bytes(ring, false, w.qtype, k, n,
+                                                                generic::Epilogue::Store, 16)};
+        const auto kept = generic::resolve_route(ring, w, fits);
+        check(kept.executed == ring && kept.reason == generic::Demotion::None,
+              "ring: a call with its planes runs");
+        const auto demoted = [&](const generic::CallLayout& call, generic::Demotion why) {
+            const auto took = generic::resolve_route(ring, w, call);
+            return took.executed.family == generic::Family::RegisterMma && took.reason == why;
+        };
+        generic::CallLayout stride = fits, small = fits;
+        stride.ldx           = k + 4;
+        small.workspace_free = *fits.workspace_free - 1;
+        check(demoted(stride, generic::Demotion::Alignment),
+              "ring: tokens off 16 bytes take the register MMA (alignment)");
+        check(demoted(small, generic::Demotion::Workspace),
+              "ring: a workspace a byte short takes the register MMA (workspace)");
     }
 
     if (failures == 0) std::cout << "route description: all checks passed\n";

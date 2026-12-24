@@ -17,8 +17,8 @@
 // per-row card counts stay in the tables (`cards`).
 //
 // Checked only where a script and data in the repository reproduce the held-out score of the
-// shipped value (none today: a held-out score quoted from a fit whose data is not in the
-// repository is a None record that quotes it). The test runs that script (`python3 SCRIPT
+// shipped value (a held-out score quoted from a fit whose data is not in the repository is a None
+// record that quotes it). The test runs that script (`python3 SCRIPT
 // --holdout` from the repository root) and compares its last `holdout: ` line with the record's
 // error (#715).
 //
@@ -50,6 +50,7 @@ inline constexpr std::string_view kRoundCost     = "src/spec/round_cost.h";
 inline constexpr std::string_view kCostConstants = "src/core/cost_constants.h";
 inline constexpr std::string_view kMoeShare      = "src/spec/moe_routed_share.h";
 inline constexpr std::string_view kWave          = "src/ops/common/sm_wave_rules.h";
+inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide_shape.h";
 inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.h";
 // Kernels' and dispatch's own fitted launch constants (no tag in their files; the test checks each
 // key is a definition there, it does not audit the files' other definitions).
@@ -238,6 +239,11 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
     {kRouteCost, "kMmqSliceSeconds", h_a8_refit},
 };
 
+// The prompt attention's tile costs, three tables of one script: its --holdout line.
+inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 13.2 %, fp8 5.9 %, bf16 4.7 %";
+inline constexpr std::string_view kAttentionTilesFit =
+    "tools/fits/prefill/fit_attention_tiles.py (DECISIONS 140)";
+
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kDramEta", h_decode_model},
     {kChoice, "kDramEtaOf",
@@ -308,6 +314,22 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "whose "
          "census reads them (one for most): a one-card row prices only its boards' estimate",
          "DECISIONS 66")},
+    {kChoice, "kWideTileCost",
+     Holdout::none(
+         "the clocks: whole prompts of 3, 7 and 22 thousand tokens of Q4_K files on eight boards "
+         "(tests/fixtures/choice/prefill_wide_measured.json), against the law's clocks at the "
+         "registry's clock rate; the copy: the launch before the tile in 200 calls of its harness "
+         "(tools/fits/data/wide_tile/plans.csv), against the DRAM's rate",
+         "one row a generation, the mean of its boards: RTX 3060 0.94 and 3090 0.98; RTX 4060 Ti "
+         "0.96, 4070 Ti 0.97, 4070 Ti SUPER 1.03 and 4090 1.10; RTX 5070 Ti 0.93 and 5090 1.12. No "
+         "board left out; tests/test_choice_prefill_routes.cpp holds the error over all the rows",
+         "choice_constants.h at kWideTileCost; docs/maintainer/route-rules.md")},
+    {kChoice, "kWideOtherFormat",
+     Holdout::none("the same rows: Q5_K_M, Q6_K and Q8_0 files against the Q4_K_M one of the same "
+                   "model on the same board, seven pairs on four boards",
+                   "one number for every format but the nibbles', from 1.04 to 1.10 by pair; the "
+                   "tile alone at 1,024 tokens takes 1.05 to 1.17 of Q4_K's time; none left out",
+                   "choice_constants.h at kWideOtherFormat")},
     {kChoice, "kMmqTileCost",
      Holdout::quoted(
          "Qwen3.5 9B's Q3_K_M, Q4_K_M (the MTP file), Q5_K_M and Q6_K 7K-token prompts (nsys, the "
@@ -366,26 +388,25 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "the tile without a measurement of its own",
          "generic_gemm.cpp at kVoltaCopyMinDramGbps (the same bound, the device side)")},
     {kChoice, "kAttentionTileCost",
-     Holdout::none(
-         "the census of a 21K-token prompt in 21 1024-token chunks (nsys), each generation's cards "
-         "together: RTX 5090 and 5070 Ti, RTX 4060 Ti and 4070 Ti, RTX 3060",
-         "none left out: the fit's own residuals (gb20x -1 .. +2 %, Ada -8 .. +9 %, Ampere -0.4 .. "
-         "+0.8 %); the 5070 Ti's first chunk shows the CTA's own cost",
-         "DECISIONS 68")},
+     Holdout::checked(
+         "the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
+         "generation's boards together",
+         "each board by the fit of its generation's others",
+         "the error of a call's time, the three codecs' costs by one script",
+         kAttentionTilesHeldOut, kAttentionTilesFit,
+         "three costs a generation: two boards do not tell a CTA's own from its keys'")},
     {kChoice, "kFp8AttentionTileCost",
-     Holdout::none(
-         "the census of 7K and 21K prompts (1024-token chunks), each generation's cards together: "
-         "RTX 4060 Ti and 4070 Ti, RTX 5090 and 5070 Ti, RTX 3060",
-         "none left out: the fit's residuals (Ada -3 .. +3 %, Blackwell -6 .. +6 %, Ampere -2 .. "
-         "+3 %)",
-         "DECISIONS 68")},
+     Holdout::checked("the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
+                      "generation's boards together",
+                      "each board by the fit of its generation's others",
+                      "the error of a call's time, the three codecs' costs by one script",
+                      kAttentionTilesHeldOut, kAttentionTilesFit)},
     {kChoice, "kBf16AttentionTileCost",
-     Holdout::quoted(
-         "the census of a 7K-token prompt (1024-token chunks): RTX 5090, RTX 4060 Ti, RTX 3060",
-         "a held-out score quoted from the census, whose attention times are not in the "
-         "repository: the RTX 5070 Ti (not read for the row), predicted against measured attention "
-         "time 0 .. +1 % (in sample: RTX 5090 -1 .. +2 %, 4060 Ti -2 .. +1 %, 3060 0 %)",
-         "DECISIONS 68; choice_constants.h at kBf16AttentionTileCost")},
+     Holdout::checked("the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
+                      "generation's boards together",
+                      "each board by the fit of its generation's others",
+                      "the error of a call's time, the three codecs' costs by one script",
+                      kAttentionTilesHeldOut, kAttentionTilesFit)},
     {kChoice, "kAttentionMergeDramShare",
      Holdout::none("the 21K census's merge kernels where their bytes outgrow the L2: 0.85 .. 1.04 "
                    "of the DRAM "
@@ -407,6 +428,17 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "%); "
          "Ada, Ampere, Turing and Volta rest on one card",
          "DECISIONS 68")},
+    {kChoice, "kGemmaPromptCost",
+     Holdout::checked(
+         "100 calls of Gemma 4's prompt kernel over FP8 rows: 20 sets of layer, tokens and prefix "
+         "on "
+         "the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards together",
+         "each board by the fit of its generation's others", "relative error of a call's time",
+         "6.0 % rms, -17 .. +19 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 139)")},
+    {kChoice, "kGemmaPromptLaunchSeconds",
+     Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
+                   "5 gives the smallest error of both generations together; none left out",
+                   "choice_constants.h at GemmaPromptCost")},
     {kChoice, "kPrefillAttentionEta",
      Holdout::none(
          "fit_prefill.py's points (the same 82 as kPrefillEta); Turing's row the census of the RTX "
@@ -421,27 +453,21 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "4070 Ti's 0.0272 and the 4090's 0.0214",
          "two Ada cards averaged, Turing one: none left out", "choice_constants.h at RouteEta")},
     {kChoice, "kKvReadFactor",
-     Holdout::none(
-         "Ada and Blackwell BF16 and FP8, Blackwell K8V4: the nsys census of the decode attention "
-         "kernel (#618 step 1, Qwen3.5-9B at 7.8K and 21.9K tokens, against INT8 on the same "
-         "card), the mean of two cards each (RTX 4070 Ti / 4090, RTX 5070 Ti / 5090: within 2.3 "
-         "%); Ada's K8V4 and NVFP4 "
-         "run_sw.sh at a 22K prompt (1.01 / 1.04, 1.25 / 1.22); Turing run_sw.sh on one card",
-         "none left out", "choice_constants.h at KvReadFactor")},
+     Holdout::none("one token's call of Qwen3.5's attention over 8K to 64K tokens on nine boards "
+                   "(tools/fits/kv_read/fit_kv_read.py)",
+                   "a row is the mean of its boards, each within 7 % of the others; Turing and "
+                   "Volta one board each: none left out",
+                   "DECISIONS 140; choice_constants.h at KvReadFactor")},
     {kChoice, "kKvSmRate",
      Holdout::none(
-         "Turing: Qwen3.5 9B's int8 kernel and Gemma 4 12B's BF16 one on the RTX 2080 Ti; Gemma "
-         "4 12B's int8 rows on the RTX 2080 Ti and 3090 (g4cen.sh at 8K and 32K, one card each; "
-         "the dense D128 layer's BF16 and int8 rows on the RTX 2080 Ti, dncen.sh at 8K and 32K, "
-         "two censuses 1 % apart; "
-         "the RTX 3060 confirms the ga10x row within 2.3 %); "
-         "Volta: "
-         "the Quadro GV100's census at 7K and 82K (Gemma 4 12B's BF16 full layer 707 us a call for "
-         "153 MB); Ampere, Ada and Blackwell: the census of #618 step 1 (Qwen3.5-9B, the RTX 3090 "
-         "and 3060, 4070 Ti and 4090, 5070 Ti and 5090: the mean of two cards, within 2.7 %; "
-         "Blackwell's NVFP4 6.4 % apart, so a row of one card's standing)",
-         "one card a Turing, Volta or Blackwell row, two an Ampere or Ada one: nothing left out",
-         "choice_constants.h at KvSmRate")},
+         "Qwen3.5's geometry: one token's call over 8K to 64K tokens on nine boards "
+         "(tools/fits/kv_read/fit_kv_read.py); Gemma 4 12B's BF16 full layer on the RTX 2080 "
+         "Ti, its int8 rows there and on the 3090 (g4cen.sh at 8K and 32K; the RTX 3060 confirms "
+         "the ga10x row within 2.3 %); the dense D128 layer's BF16 and int8 rows on the RTX 2080 "
+         "Ti (dncen.sh at 8K and 32K, two censuses 1 % apart); Volta: the Quadro GV100's census at "
+         "7K and 82K (Gemma 4 12B's BF16 full layer 707 us a call for 153 MB)",
+         "one card a Turing or Volta row, two or three another: nothing left out",
+         "DECISIONS 140; choice_constants.h at KvSmRate")},
     {kChoice, "kMoeChunkShare",
      Holdout::none(
          "run_chunk.sh at a 22K prompt, 2026-10-23/24: Gemma 4 26B on the RTX 4070 Ti and 4090, "
@@ -579,6 +605,17 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
          "every kernel within 2 %: eta_dram 0.946 (the census's t0 is kLaunchNode's record)",
          "the three cards are the fit; no generation without a row is priced by it",
          "spec/round_cost.h at LaunchTime")},
+    {kRoundCost, "kRowRestShare",
+     Holdout::none(
+         "the loss of the depth the price ranks first over 140 cells a start times (Gemma 4 12B "
+         "Q4_K_M on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, "
+         "Qwen3.8 27B UD-Q4_K_S on the RTX 3090, 4090 and 5090; two to eight streams, depths 2 to "
+         "5, int8 and BF16 activations)",
+         "0.23 % on the mean, 4.4 % at worst (RTX 5090 at four streams of BF16 activations); of "
+         "int8 activations alone 0.10 and 2.5. Over the 28 cells timed after it, Qwen3.8 27B on "
+         "the RTX 3090 and 4090 (UD-Q4_K_S) and 4060 Ti and 4070 Ti SUPER (UD-IQ3_XXS), int8: "
+         "0.39 and 4.3",
+         "spec/round_cost.h at kRowRestShare")},
     {kMoeShare, "kMoeRoutedShare",
      Holdout::none(
          "the drafter registry's speculation floors (decisions.md 53: the round cost's B(r)): rows "
@@ -627,6 +664,16 @@ inline constexpr Holdout h_volta_copy_bound = Holdout::none(
     "the same bound as choice_constants.h kVoltaCopyMinDramBps (the estimate's copy)");
 
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "kRingVerifyWork",
+     Holdout::none(
+         "route_tune graphs of the int8 ring tile against the ranking's first other route on an "
+         "RTX 3090, an RTX 4090 and an RTX 5070 Ti: 20 matrices of 0.5 to 59 M weights in Q4_K, "
+         "Q6_K, Q8_0 and IQ3_XXS at 12 to 48 tokens, 640 cells a board (2026-12-24)",
+         "one number for the three boards, fitted and scored on the same cells: no board and no "
+         "matrix left out, and the timings are not in the repository. The row has its "
+         "sensitivity: over the faster of the two routes 0.6 M leaves 1.5, 2.1 and 1.3 %, the "
+         "0.7 M taken 1.2, 1.9 and 1.5 %, 0.8 M 1.2, 1.3 and 2.2 %",
+         "route_rules.h at kRingVerifyWork; generic_ring_shape.h at ring_verify_pays")},
     {kRouteRules, "kVoltaCopyMinDramGbps", h_volta_copy_bound},
     {kRouteRules, "volta_copy_pays: the two comparisons", h_volta_copy_bound},
     {kRouteRules, "kRmmaMidMinTokens", h_speed_rule},
@@ -665,8 +712,13 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "one RTX 5090 timing at 64K context: a four-warp CTA, or an eight-warp CTA of 64 "
          "rows, sweeps in about 0.72 of a full eight-warp CTA's time",
          "one card: none left out; every board takes the figure", "int8/prompt_fast_cost.h",
-         "the one definition: the kernel's layout (template_launch.cuh) and the choice's estimate "
+         "the one definition: the kernel's layout (prompt_fast_layout.h) and the choice's estimate "
          "(choice.cpp, choice_constants.h kAttentionHalfCta) read it")},
+    {kInt8PromptCost, "kInt8PromptScheduleCost",
+     Holdout::none("calls of 1 to 300 columns over 1K to 33K keys at 16/4, 24/4 and 16/2 heads on "
+                   "the RTX 3090, the RTX 4070 Ti and the RTX 5070 Ti",
+                   "fitted on the three boards: none left out; every board takes the figures",
+                   "int8/prompt_fast_cost.h", "it picks one of two schedules with the same bytes")},
     {kRope, "kLargeBlockMaxTokens",
      Holdout::none("the RTX 5090 (its wave, 170 SMs x six CTAs: 1020) and the RTX 5080 (the "
                    "256-thread block equal or faster through 1020 tokens)",
@@ -687,10 +739,10 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the RTX 5090: the band edges (token counts) hold the grid near 192 CTAs",
                    "one board: none left out; every board takes the edges",
                    "bf16_gdn_gating_proj_plan.cpp at k27Routes")},
-    {kGdnGating, "k35Routes",
+    {kGdnGating, "kCanonicalRoutes",
      Holdout::none("the RTX 5090: the same token-count edges hold the grid near 256 CTAs",
                    "one board: none left out; every board takes the edges",
-                   "bf16_gdn_gating_proj_plan.cpp at k35Routes")},
+                   "bf16_gdn_gating_proj_plan.cpp at kCanonicalRoutes")},
     {kRmsNormRope, "kTextHeadsPerBlock",
      Holdout::none("one sm_120a board: the optimum at three heads a block, the plateau flat from "
                    "two to nine",
@@ -795,16 +847,35 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "39-43 ms a capture, about 10 us a target; the nominal cost is its mean",
                    "one board, one measurement: none left out; it awaits calibration",
                    "context_cache/capture_planner.h at kNominalTargetNs")},
-    {kMoeInternal, "kR8NarrowTokens",
-     Holdout::none("moe_bench (H 2048, F 512, E 128, k 8), R8 against the register MMA at T = "
-                   "5..8: RTX 5090 / 5070 Ti -5..-15 %, RTX 4090 -3..-7 %, RTX 4060 Ti -0.4..-6 % "
-                   "(so kR8Tokens on sm_89 and sm_12x); RTX 2080 Ti Q6_K +38..+45 %, Q3_K "
-                   "+15..+19 % (so four)",
-                   "the boards that ran the A/B are its only check: none left out; Ampere (RTX "
-                   "3090, 3060, 13.11) keeps four, its two cards disagreeing above four tokens; "
-                   "the A100, Hopper and datacenter Blackwell are unmeasured and keep four "
-                   "(ops/moe/moe_regime_rules.h)",
-                   "ops/moe/moe_internal.h at kR8NarrowTokens")},
+    {kMoeInternal, "kR8MeanSlots",
+     Holdout::checked(
+         "moe_bench, a call's gate/up on R8 against the register MMA at T = 10..62, 770 cells of "
+         "17 formats, E 32 to 256: RTX 2080 Ti, 3060, 4060 Ti, 5070 Ti",
+         "each board in turn: the limit of least mean loss on the other three (3.5 to 4)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136",
+         "2.5 is taken for its worst case: R8 at most 5.0 % behind the register MMA, 10.6 at 3.5")},
+    {kMoeInternal, "kR8MeanSlotsCheap",
+     Holdout::checked(
+         "the same runs, 76 cells of Q4_0",
+         "each board in turn: the limit of least mean loss on the other three (1.25 or 1.5)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136")},
+    {kMoeInternal, "kR8MeanSlotsDear",
+     Holdout::checked(
+         "the same runs, 264 cells of Q4_K, Q5_K and Q5_1",
+         "each board in turn: the limit of least mean loss on the other three (4.5 or 5)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136",
+         "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
+    {kMoeInternal, "kDownWarpSteps",
+     Holdout::checked(
+         "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "
+         "(512 to 2880) at T = 1..32 on eight boards",
+         "each board in turn: the limit of least mean loss on the other seven (6 for each)",
+         "a call's time over the best of the four schedules", "a board left out loses 0.2 to 1.3 %",
+         "tools/fits/moe/down_steps.py, DECISIONS 136",
+         "steps of the float formats count twice below sm_80 (long_step_without_bf16, moe.cpp)")},
     {kQ4LinearSwiglu, "kNarrowTailCols",
      Holdout::none("a remainder of at most 40 columns measured cheaper on the narrow routes than "
                    "a second, almost empty 128-wide tile",
@@ -977,6 +1048,13 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the same measurement of the 128-row tiles (Qwen3.5 group 8)",
                    "the comment names no board or timing: none left out",
                    "causal_cache/bf16/plan.cpp at kTiled128MinWidth")},
+    {kBf16CausalPlan, "kNarrowSplitMaxTurns",
+     Holdout::none(
+         "four boards of sm_89, four geometries, 3 to 16 tokens, windows of 1 to 28K keys, "
+         "one to eight sequences (the causal attention bench)",
+         "the RTX 4060 Ti alone needs it, so none left out: 7 % without, 3 % with it; four "
+         "boards of sm_86 and sm_120 take no limit",
+         "causal_cache/bf16/plan.cpp at kNarrowSplitMaxTurns")},
     {kBf16CausalPlan, "kLongCtaSmDivisor",
      Holdout::none("upstream's tuning on the RTX 5090: 85 CTAs per tile on 170 SMs",
                    "one board: none left out; every board takes half its SMs",
@@ -990,6 +1068,26 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "the comment names no board or timing: none left out; other geometries take "
                    "the rules of their KV head count",
                    "causal_cache/int8/plan.cpp at kTwoCtasPerSmMaxWidth")},
+    {kInt8CausalPlan, "kOneCtaKeyTiles",
+     Holdout::none("the RTX 3090 and RTX 3060, 24/4 heads, 1 to 8 tokens, windows of 512 to 28K "
+                   "keys (the causal attention bench)",
+                   "both boards of sm_86 at hand fitted it: none left out; the turns they gave are "
+                   "beside it",
+                   "causal_cache/int8/plan.cpp at kOneCtaKeyTiles")},
+    {kInt8CausalPlan, "kNarrowSplitHalfTurns",
+     Holdout::none(
+         "eight boards of sm_86, sm_89 and sm_120, four geometries, 3 to 16 tokens, "
+         "windows of 1 to 28K keys (the causal attention bench)",
+         "each board left out in turn gives the same value, but 5 for 4.5 without the RTX "
+         "4070 Ti SUPER, one call of which is then 6 % slower than with the other tile; "
+         "on the rest 3 % at most (decision 145); the calls are not in the repository",
+         "causal_cache/int8/plan.cpp at kNarrowSplitHalfTurns")},
+    {kInt8CausalPlan, "kUnevenWaveKeyTiles",
+     Holdout::none("the RTX 5070 Ti, 24/4 heads, eight tokens of 2, 4 and 8 sequences, windows of "
+                   "512 to 28K keys each (the causal attention bench)",
+                   "the one board at hand whose wave leaves more than a fifteenth of its SMs idle: "
+                   "none left out",
+                   "causal_cache/int8/plan.cpp at kUnevenWaveKeyTiles")},
 
     // NVFP4 and FP8 activation routes.
     {kNvfp4AttnInput, "kNvfp4AttnInputFirstA4Tokens",
@@ -1029,6 +1127,37 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the measured A16 / A8 speed frontier at K = 17408 (T = 20)",
                    "the comment names no board or margin: none left out",
                    "fp8_linear_add_plan.cpp at resolve_route")},
+
+    // The wide tile's plan of a prefill call: one law, fitted by one script.
+    {kWideShape, "wide_clocks_of",
+     Holdout::checked(
+         "every plan of 385 prefill calls on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, "
+         "4090 and 5070 Ti (tools/fits/data/wide_tile/plans.csv)",
+         "the RTX 5090, 55 calls",
+         "how much slower the plan the law takes is than the call's best "
+         "one, the mean of the calls",
+         "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "each of the eight boards in turn left out of the fit: 0.5 %")},
+    {kWideShape, "kWideCollectBytes",
+     Holdout::checked("the same plans: those whose parts a second kernel adds up",
+                      "the RTX 5090, 55 calls",
+                      "how much slower the plan the law takes is than the call's best one, the "
+                      "mean of the calls",
+                      "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
+    {kWideShape, "kWideSpillTenths",
+     Holdout::checked(
+         "the same plans: those whose parts take more than a quarter of the L2",
+         "the RTX 5090, 55 calls",
+         "how much slower the plan the law takes is than the call's best one, the "
+         "mean of the calls",
+         "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "the share itself (kWideSumsOfL2) was tried at an eighth, a quarter and a half: "
+         "0.56, 0.41 and 0.40 %")},
+    {kWideShape, "kWideSumsOfL2",
+     Holdout::none("the same plans, an eighth, a quarter and a half of the L2 tried",
+                   "three values tried on all boards, none left out: a quarter and a half lose the "
+                   "same",
+                   "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
 
     {kSparseMoeSmallT, "kMtpPaths1MaxTokens",
      Holdout::none("the commit that tuned sparse MoE verification through T = 16 (the Q8 MTP "

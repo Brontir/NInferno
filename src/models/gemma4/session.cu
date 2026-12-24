@@ -3,6 +3,7 @@
 #include "models/common/token_ids.h"
 #include "models/gemma4/mtp_round.h"
 #include "models/gemma4/target.h"
+#include "models/gemma4/workspace.h"
 #include "models/qwen3_5/execution/prefill_calls.h"
 #include "models/speculation/decoder.h"
 #include "models/speculation/dflash_round.h"
@@ -14,6 +15,7 @@
 #include "core/nvtx.h"
 #include "core/units.h"
 #include "ninferno/ops/argmax.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
@@ -77,7 +79,7 @@ std::unique_ptr<speculation::DraftRound> make_round(Target& target, DeviceContex
     }
     // The verify pass is one forward over k+1 columns: the workspace and the target's sliding
     // rings (window + the ring call's width: the prefill chunk, or min(chunk, kRingCallTokens)
-    // where the ring calls split) are sized for a chunk, so it must fit in one.
+    // where the rings are short) are sized for a chunk, so it must fit in one.
     if (k + 1 > options.prefill_chunk) {
         throw std::invalid_argument("gemma4 session: draft_tokens + 1 exceeds the prefill chunk");
     }
@@ -114,7 +116,9 @@ struct Session::Impl {
 
     Impl(const Model& m, DeviceContext& d, SessionOptions o)
         : model(m), c(m.config()), device(d), options(checked(o)),
-          work(workspace_bytes(m, options)),
+          work(workspace_bytes(m, options),
+               std::max(ops::linear_signal_bytes(),
+                        target_signal_bytes(c, options.max_context, 16, 1))),
           target(m, d, work, options.max_context, options.prefill_chunk, options.kv_fp8,
                  options.kv_fp8_full),
           driver(speculation::DriverOptions::of(options)) {

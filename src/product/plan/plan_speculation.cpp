@@ -216,6 +216,30 @@ bool default_proposal_possible(const PlannedTarget& target, const SpeculationAsk
     return false;
 }
 
+namespace {
+
+// The draft head rows the conversion will keep for the drafters `subject` carries
+// (convert::default_proposal), which its rounds are then priced at: a lab artifact without a
+// restricted head prices a draft pass at the whole one, and a first start fetched a DFlash drafter
+// that the converted file's MTP beat (Qwen3.5-9B UD-Q5_K_XL on an RTX 4070 Ti, four and eight
+// streams). nullopt where the Engine runs no such head or the facts do not say its size.
+std::optional<spec::ProposalRows> planned_rows(const PlanSourceFacts& facts,
+                                               const SpeculationSubject& subject) {
+    const auto& m = facts.model;
+    if (!subject.support.proposal_head || m.vocab == 0 || m.hidden == 0 || m.weight_bytes == 0) {
+        return std::nullopt;
+    }
+    DryRunInputs at;
+    at.subject          = &subject;
+    at.proposal_planned = true;
+    // A companion's bytes are read after its subject is planned (attached_drafter_memory). Left
+    // out of the round they ask for 8,192 rows less, 3 % of the head.
+    at.proposal_drafter_bytes = subject.components.contains("dflash") ? 1.0 : 0.0;
+    return proposal_at(facts, at).rows;
+}
+
+} // namespace
+
 SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& gpu) {
     const PlanSourceFacts& facts = target.facts;
     SpeculationSubject out;
@@ -252,12 +276,12 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                 }
             }
         }
-        out.resolved = spec::resolve_planned_speculation(manifest, entry, out.components, gpu,
-                                                         label, target.weights, target.quant,
-                                                         engine,
-                                                         target.repo.empty() || target.commit.empty()
-                                                             ? std::string()
-                                                             : HubRevision{target.repo, target.commit}.id());
+        out.resolved = spec::resolve_planned_speculation(
+            manifest, entry, out.components, gpu, label, target.weights, target.quant, engine,
+            target.repo.empty() || target.commit.empty()
+                ? std::string()
+                : HubRevision{target.repo, target.commit}.id(),
+            planned_rows(facts, out));
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
@@ -495,6 +519,9 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                                     : std::nullopt;
             given.draft_tokens = depth.value_or(default_draft_tokens(given.backend));
         }
+        if (subject != nullptr && given.backend == SpeculativeBackend::Mtp) {
+            given.side_drafts = priced_side_drafts(given, head_priced_profile(*subject));
+        }
         const bool drafts        = given.backend != SpeculativeBackend::None;
         r.ask                    = drafts ? label_of(given) : "none";
         r.basis                  = drafts ? "explicit" : "none";
@@ -520,6 +547,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     const spec::Profile& profile = subject->resolved->profile;
                     r.round_cost                 = spec::profile_round_costs(profile);
                     r.joint_scale                = profile.joint_scale;
+                    r.side_price                 = profile.side_price;
                     // The gain facts_load takes for each label: the overall choice's own at its
                     // depth (Choice::speedup), measured_gain over every section below it.
                     for (const auto& [label, by_streams] : profile.joint_scale) {
@@ -746,6 +774,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
             }
         }
         r.depth_at_concurrency = depth_at(r.engine, concurrency);
+        r.side_drafts          = out.plan.side_drafts;
     }
     return out;
 }
@@ -770,13 +799,19 @@ Json to_json(const SpeculationReport& r) {
                              {"served", s.served},
                              {"note", s.note}});
     }
-    // By configuration label, R_1 / R_C keyed by the stream count (a JSON object's keys are text).
-    Json joint_scale = Json::object();
-    for (const auto& [label, by_streams] : r.joint_scale) {
-        Json streams = Json::object();
-        for (const auto& [count, scale] : by_streams) { streams[std::to_string(count)] = scale; }
-        joint_scale[label] = std::move(streams);
-    }
+    // By configuration label and stream count (a JSON object's keys are text): R_1 / R_C, and what
+    // side drafts do to the round.
+    const auto by_label = [](const auto& prices) {
+        Json out = Json::object();
+        for (const auto& [label, by_streams] : prices) {
+            Json streams = Json::object();
+            for (const auto& [count, price] : by_streams) {
+                streams[std::to_string(count)] = price;
+            }
+            out[label] = std::move(streams);
+        }
+        return out;
+    };
     const bool drafts = r.engine.backend != SpeculativeBackend::None;
     return {{"ask", r.ask},
             {"served", r.label},
@@ -792,12 +827,14 @@ Json to_json(const SpeculationReport& r) {
             {"load_label", spec::load_label(r.load)},
             {"load_basis", r.load_basis.empty() ? std::string("none") : r.load_basis},
             {"depth_at_concurrency", r.depth_at_concurrency},
+            {"side_drafts", side_drafts_label(r.side_drafts)},
+            {"side_price", by_label(r.side_price)},
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
             {"round_cost", r.round_cost},
             // Only where the bounds come from this price (load_basis "facts"); else a scale priced
             // on the lab board's rates would sit beside a table it did not produce.
-            {"joint_scale", r.load_basis == "facts" ? joint_scale : Json::object()},
+            {"joint_scale", r.load_basis == "facts" ? by_label(r.joint_scale) : Json::object()},
             {"gains", r.load_basis == "facts" ? Json(r.gains) : Json::object()},
             {"load_rule", r.load_basis == "facts" ? Json(r.load_rule) : Json(nullptr)},
             {"section_gains", r.load_basis == "facts" ? Json(r.section_gains) : Json::object()},

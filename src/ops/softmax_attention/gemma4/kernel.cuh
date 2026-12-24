@@ -52,6 +52,7 @@
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
+#include "ops/softmax_attention/gemma4/launch.h"
 
 #include <cuda_bf16.h>
 #include <math_constants.h>
@@ -242,6 +243,15 @@ struct Gemma4AttentionArgs {
     float4* chain_state;        // [Hkv * chain_blocks][(PVN + 1) * Threads]: the folded state
     std::int32_t chain_blocks;  // row blocks per KV head (the plain launch's grid.x)
     std::int32_t chain_spans;   // spans wanted per row block (a call with fewer keys takes fewer)
+    // Decode: the columns' places in their text where some stand beside the chain, else null.
+    const std::int32_t* places;
+    // Prefill: the rows of the call's own positions where they lie apart from the cache's
+    // (gemma4_attention's call_rows), slot storage of call_capacity rows, else null.
+    const void* call_k;
+    const void* call_v;
+    const float* call_k_scale;
+    const float* call_v_scale;
+    std::int32_t call_capacity;
 };
 
 // Batch row b of a decode launch: its tokens' q, positions and out, its binding, and its own
@@ -257,6 +267,7 @@ struct Gemma4BatchRow {
     float* partial_acc;
     float* partial_m;
     float* partial_l;
+    const std::int32_t* places;
 };
 
 __device__ __forceinline__ Gemma4BatchRow gemma4_batch_row(const Gemma4AttentionArgs& args, int b,
@@ -271,7 +282,38 @@ __device__ __forceinline__ Gemma4BatchRow gemma4_batch_row(const Gemma4Attention
             args.batch_row + b,
             args.partial_acc + (args.partial_acc != nullptr ? partial * D : 0),
             args.partial_m + (args.partial_m != nullptr ? partial : 0),
-            args.partial_l + (args.partial_l != nullptr ? partial : 0)};
+            args.partial_l + (args.partial_l != nullptr ? partial : 0),
+            args.places != nullptr ? args.places + columns : nullptr};
+}
+
+// The keys a row sees: [lo, hi], and where a call may have columns beside the chain (Beside) such a
+// column's own past them (gemma4_attention's places; -1: none).
+template <bool Beside>
+struct Gemma4VisibleKeys {
+    int lo;
+    int hi;
+    int own;
+
+    __device__ __forceinline__ bool operator()(int key) const {
+        if constexpr (Beside) {
+            return (key >= lo && key <= hi) || key == own;
+        } else {
+            return key >= lo && key <= hi;
+        }
+    }
+};
+
+// Of column `token` of a decode call from position p0 to p_call. A padding column (positions
+// repeating the last real one) is the last real column again.
+__device__ __forceinline__ Gemma4VisibleKeys<true> gemma4_visible_keys(const Gemma4BatchRow& row,
+                                                                       int token, int p0,
+                                                                       int p_call, int window,
+                                                                       bool block) {
+    const int p     = min(p0 + token, p_call);
+    const int place = row.places != nullptr ? row.places[p - p0] : p;
+    const int lo    = window > 0 ? max(0, place - window + 1) : 0;
+    if (place < p) { return {lo, place - 1, p}; }
+    return {lo, block ? p_call : p, -1};
 }
 
 // The union key range [lo, hi) of a call, cut into `splits` chunks of equal Bc-aligned length
@@ -325,10 +367,17 @@ __device__ __forceinline__ void gemma4_store_release(std::int32_t* p, int v) {
 // 5090, 26B/31B T=1024..2048, where the plain launch's triangle balanced itself).
 inline constexpr int kGemma4ChainMinTiles = 64;
 
+// thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own.
+#if defined(NINFERNO_GEMMA4_THIN_DECODE)
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
+__global__ __maxnreg__(208) void gemma4_attention_thin_kernel(const Gemma4AttentionArgs args) {
+#else
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
 __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     void gemma4_attention_kernel(const Gemma4AttentionArgs args) {
+#endif
     static_assert(!(Chain && Partial), "a chained launch is a prefill launch");
+    constexpr bool Beside = Partial && Geo::D >= detail::kGemma4PlacesHeadDim;
     const Gemma4BatchRow row_ =
         gemma4_batch_row(args, Partial ? static_cast<int>(blockIdx.z) / args.kv_heads : 0, Geo::D);
     using Tile               = Gemma4Tile<Geo, WR, Bc, Fp8>;
@@ -520,8 +569,12 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     const int p_call  = gemma4_call_end(row_.positions, tokens) - 1;
     const int t_first = group.token(row_base);
     const int t_last  = min(tokens - 1, group.token(row_base + block_rows - 1));
-    // A row slice of padding columns only starts at p_call, not past it.
-    int range_lo = window > 0 ? max(0, min(p0 + t_first, p_call) - window + 1) : 0;
+    // A row slice of padding columns only starts at p_call, not past it. Columns beside the chain
+    // may stand anywhere along it.
+    int range_lo = window > 0
+                       ? max(0, min(p0 + (Beside && row_.places != nullptr ? 0 : t_first), p_call) -
+                                    window + 1)
+                       : 0;
     int range_hi = block ? p_call + 1 : min(p0 + t_last, p_call) + 1;
     if constexpr (Partial) {
         int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
@@ -564,15 +617,24 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         Partial || window == 0 ? 0 : max(0, max(0, p0 - window + 1) - range_lo);
 
     // Each row's visible keys, intersected with the CTA's key range.
-    int vis_lo[2];
-    int vis_hi[2];
+    Gemma4VisibleKeys<Beside> sees[2];
 #pragma unroll
     for (int r = 0; r < 2; ++r) {
         const int row = row_base + wr * 16 + gid + 8 * r;
-        const int p     = min(p0 + group.token(row), p_call);
-        const bool live = row >= 0 && row < row_end;
-        vis_lo[r]       = live ? max(range_lo, window > 0 ? p - window + 1 : 0) : 1;
-        vis_hi[r]       = live ? min(range_hi - 1, block ? p_call : p) : 0;
+        if constexpr (Beside) {
+            const bool live = row >= 0 && row < row_end;
+            // Dead rows index no column.
+            sees[r] =
+                gemma4_visible_keys(row_, live ? group.token(row) : 0, p0, p_call, window, block);
+            sees[r].lo  = live ? max(range_lo, sees[r].lo) : 1;
+            sees[r].hi  = live ? min(range_hi - 1, sees[r].hi) : 0;
+            sees[r].own = live && sees[r].own < range_hi ? sees[r].own : -1;
+        } else {
+            const int p     = min(p0 + group.token(row), p_call);
+            const bool live = row >= 0 && row < row_end;
+            sees[r].lo      = live ? max(range_lo, window > 0 ? p - window + 1 : 0) : 1;
+            sees[r].hi      = live ? min(range_hi - 1, block ? p_call : p) : 0;
+        }
     }
 
     const int binding        = detail::gemma4_kv_binding(args.kv, row_.batch_row);
@@ -591,18 +653,30 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
     const auto stage = [&](bool value_plane, int k0, int dead_rows) {
         const int valid_rows = min(Bc, range_hi - k0);
-        const int slot0      = k0 % capacity;
-        const auto slot_of   = [&](int row) {
+        // The tile's rows from this one on are the call's own, in their own storage.
+        const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
+        const int slot0     = k0 % capacity;
+        const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
+        // Where a row lies: its slot there, as rows from the start of the KV head's plane.
+        const auto slot_of = [&](int row) {
             if (table != nullptr) { return detail::gemma4_kv_page_slot(table, k0 + row); }
-            const int slot = slot0 + row;
-            return slot >= capacity ? slot - capacity : slot;
+            const int rows = row >= own_from ? args.call_capacity : capacity;
+            const int slot = (row >= own_from ? own_slot0 : slot0) + row;
+            return slot >= rows ? slot - rows : slot;
+        };
+        // A row's elements in the storage it lies in: `ring` and `own` are the two planes' starts.
+        const std::int64_t own_plane = static_cast<std::int64_t>(kv_head) * args.call_capacity * D;
+        const auto row_at            = [&](const auto* ring, const auto* own, int row, int width) {
+            return (row >= own_from ? own + own_plane / (D / width) : ring + plane / (D / width)) +
+                   static_cast<std::int64_t>(slot_of(row)) * width;
         };
         if constexpr (!Fp8) {
             __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(
                 gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
-            const __nv_bfloat16* head =
-                static_cast<const __nv_bfloat16*>(value_plane ? args.cache_v : args.cache_k) +
-                plane;
+            const auto* ring =
+                static_cast<const __nv_bfloat16*>(value_plane ? args.cache_v : args.cache_k);
+            const auto* own =
+                static_cast<const __nv_bfloat16*>(value_plane ? args.call_v : args.call_k);
 #pragma unroll
             for (int i = 0; i < StageIters; ++i) {
                 const int chunk  = tid + i * Threads;
@@ -610,17 +684,15 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int col    = chunk - row * RowChunks;
                 __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
                 if (row < valid_rows && row >= dead_rows) {
-                    const int slot = slot_of(row);
+                    const __nv_bfloat16* source = row_at(ring, own, row, D) + col * 8;
                     if constexpr (Volta || kStagedF16) {
                         // Rounded to f16 once here, for every warp's MMA that reads it (Volta's
                         // m8n8k4; Turing's m16n8k8, mma_bf16_staged).
-                        const uint4 v = __ldcg(reinterpret_cast<const uint4*>(
-                            head + static_cast<std::int64_t>(slot) * D + col * 8));
+                        const uint4 v = __ldcg(reinterpret_cast<const uint4*>(source));
                         store_vec(d, make_uint4(bf16x2_to_f16x2(v.x), bf16x2_to_f16x2(v.y),
                                                 bf16x2_to_f16x2(v.z), bf16x2_to_f16x2(v.w)));
                     } else {
-                        cp_async<16, Cache::cg>(
-                            d, head + static_cast<std::int64_t>(slot) * D + col * 8);
+                        cp_async<16, Cache::cg>(d, source);
                     }
                 } else {
                     store_vec(d, make_int4(0, 0, 0, 0));
@@ -630,10 +702,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             // Codes into the upper half of the plane's tile, row r at r * D; scales beside.
             unsigned char* dst =
                 gemma4_smem + (value_plane ? Tile::PlaneBytes : 0) + Tile::CodeOffset;
-            const auto* head =
-                static_cast<const std::uint8_t*>(value_plane ? args.cache_v : args.cache_k) + plane;
-            const float* scales = (value_plane ? args.v_scale : args.k_scale) + plane / D;
-            float* scale_dst    = row_scales + (value_plane ? Bc : 0);
+            const auto* ring =
+                static_cast<const std::uint8_t*>(value_plane ? args.cache_v : args.cache_k);
+            const auto* own =
+                static_cast<const std::uint8_t*>(value_plane ? args.call_v : args.call_k);
+            const float* ring_scales = value_plane ? args.v_scale : args.k_scale;
+            const float* own_scales  = value_plane ? args.call_v_scale : args.call_k_scale;
+            float* scale_dst         = row_scales + (value_plane ? Bc : 0);
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk  = tid + i * Threads;
@@ -643,15 +718,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                     dst + row * D +
                     ((value_plane ? VDirect : KDirect) ? code_swizzle(row, col) : col) * 16;
                 if (row < valid_rows && row >= dead_rows) {
-                    const int slot = slot_of(row);
-                    cp_async<16, Cache::cg>(d, head + static_cast<std::int64_t>(slot) * D + col * 16);
+                    cp_async<16, Cache::cg>(d, row_at(ring, own, row, D) + col * 16);
                 } else {
                     store_vec(d, make_int4(0, 0, 0, 0));
                 }
             }
             for (int row = tid; row < Bc; row += Threads) {
                 if (row < valid_rows && row >= dead_rows) {
-                    cp_async<4>(scale_dst + row, scales + slot_of(row));
+                    cp_async<4>(scale_dst + row, row_at(ring_scales, own_scales, row, 1));
                 } else {
                     scale_dst[row] = 0.0f;
                 }
@@ -914,8 +988,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
                 const int key = k0 + nt * 8 + 2 * tig + j;
-                s[nt][j]      = (key >= vis_lo[0] && key <= vis_hi[0]) ? s[nt][j] : NegInf;
-                s[nt][2 + j]  = (key >= vis_lo[1] && key <= vis_hi[1]) ? s[nt][2 + j] : NegInf;
+                s[nt][j]      = sees[0](key) ? s[nt][j] : NegInf;
+                s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
             }
             bm0 = fmaxf(bm0, fmaxf(s[nt][0], s[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(s[nt][2], s[nt][3]));
@@ -1227,39 +1301,75 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     } // per unit
 }
 
-inline constexpr int kGemma4CombineWarps = 8;
-// Splits one combine warp loads in a single round trip (6 registers each). Warps x Batch = 192
-// covers the split counts the decode plan makes for the Gemma 4 layers on RTX 50 and RTX PRO 6000
-// cards (at most one D=512 CTA per SM, so at most the SM count); more take extra round trips.
-inline constexpr int kGemma4CombineBatch = 24;
+// The partials of one output row fold in eight chains: chain c takes splits c, c + 8, ... in
+// ascending order, then the chains add up in ascending order.
+inline constexpr int kGemma4CombineChains = 8;
+
+// A form of the combine: the warps of a CTA, which share the chains, and the splits each of them
+// loads in one round trip, four registers a split. A call takes the smallest form that holds its
+// splits (gemma4_combine_form). Eight warps of 24 on every call took 248 registers, one CTA an SM:
+// the 192 CTAs of a D = 256 layer at six tokens ran in two waves on the RTX 5090's 170 SMs, in
+// three on the RTX 5070 Ti's 70, and twice as long beside another kernel.
+//
+// At 88 to 104 registers an SM holds four or five CTAs of four warps, and four beside a kernel that
+// has a warp of up to 96 registers in each quarter of the SM. Fewer registers would shut the grid
+// out there. An SM that runs another kernel takes a CTA only if the shared memory of as many CTAs
+// as the registers allow on an SM, each with the 1 KB the device keeps of it, fits the SM's present
+// split between shared memory and L1: 32 KB beside a kernel that uses none. Five CTAs of these fit,
+// six (warps of nine splits in 80 registers) do not: 192 CTAs beside such a kernel on 5/8 of an RTX
+// 5070 Ti's SMs took 3.80 us, all of them on the other 27 SMs, against 2.52; alone both 2.50. On
+// GPUs before RTX 50 a kernel that does not fit waits until the other one has left the device.
+//
+// The last form covers the counts the decode plan makes on RTX 50 and RTX PRO 6000 cards (at most
+// one D = 512 CTA per SM, so at most the SM count); more splits take extra round trips.
+struct Gemma4CombineForm {
+    int warps     = 0;
+    int batch     = 0;
+    int registers = 0; // at most
+
+    [[nodiscard]] constexpr int splits() const { return warps * batch; }
+};
+
+inline constexpr Gemma4CombineForm kGemma4CombineForms[] = {
+    {4, 12, 88}, {4, 16, 104}, {8, 16, 104}, {8, 24, 128}};
+inline constexpr int kGemma4CombineFormCount = 4;
+inline constexpr int kGemma4CombineMostSplits =
+    kGemma4CombineForms[kGemma4CombineFormCount - 1].splits();
+
+[[nodiscard]] constexpr int gemma4_combine_form(int splits) {
+    int form = 0;
+    while (form + 1 < kGemma4CombineFormCount && kGemma4CombineForms[form].splits() < splits) {
+        ++form;
+    }
+    return form;
+}
 
 // Merge the live splits of one (token, query head) row over a 128-wide feature chunk. Grid is
 // (D / 128, Hq, T * B): the head, the token and the batch row come from the grid, and the head
 // counts enter only as the stride between splits, so no head count is divided at run time.
 //
 // The kernel is latency-bound (a few dozen CTAs of a few KiB each), so its time is the number of
-// dependent memory round trips. Warp w owns splits w, w + 8, ...; its first Batch of them are
+// dependent memory round trips. Warp w owns splits w, w + Warps, ...; its first Batch of them are
 // loaded in one round trip, before the running maximum is known, and the call's maximum is taken
-// from those same values instead of a separate pass over partial_m. The partials are then folded
-// in ascending split order per warp and the warps in ascending order: the same arithmetic in the
-// same order as a split-at-a-time loop, so the output is independent of the batch size.
-template <class Geo, int Bc>
-__launch_bounds__(kGemma4CombineWarps * 32) __global__
-    void gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
+// from those same values instead of a separate pass over partial_m. A split's maximum and key sum
+// are one value for the whole warp: lane i loads those of the warp's split i, and leaves its weight
+// to the others. The arithmetic is the chains' (kGemma4CombineChains), whatever the form.
+template <class Geo, int Bc, int Warps, int Batch, int Registers>
+__global__
+__maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
-    // Launched as the attention grid's dependent (where the device has PDL): the partials are
-    // its output.
-    pdl::wait_for_dependencies();
-    constexpr int D     = Geo::D;
-    constexpr int Warps = kGemma4CombineWarps;
-    constexpr int Batch = kGemma4CombineBatch;
-    const float NegInf  = -CUDART_INF_F;
+    constexpr int D      = Geo::D;
+    constexpr int Chains = kGemma4CombineChains / Warps; // a warp's
+    const float NegInf   = -CUDART_INF_F;
+    static_assert(Chains * Warps == kGemma4CombineChains && Batch <= 32);
 
     __shared__ float max_s[Warps];
-    __shared__ float4 acc_s[Warps][32];
-    __shared__ float l_s[Warps];
+    __shared__ float4 weight_s[Warps][8]; // [i / 4]: of the warp's split i
+    __shared__ float4 keys_s[Warps][8];   // the sum of its keys
+    __shared__ float4 acc_s[kGemma4CombineChains][32];
+    __shared__ float l_s[kGemma4CombineChains];
 
     const int tid        = static_cast<int>(threadIdx.x);
     const int warp       = tid >> 5;
@@ -1277,84 +1387,115 @@ __launch_bounds__(kGemma4CombineWarps * 32) __global__
     const int feature    = static_cast<int>(blockIdx.x) * 128 + lane * 4;
     const bool in_head   = feature < D; // a 64-wide head leaves half the lanes idle
 
-    // Partial row of split s: (s * Hkv + kv_head) * rows_total + row.
+    // Partial row of the batch row's split s: (s * Hkv + kv_head) * rows_total + row, from the
+    // call's first partial: the addresses then need this one index and the arguments, no pointer of
+    // the batch row's in registers beside the loads.
     const std::int64_t split_stride = static_cast<std::int64_t>(args.kv_heads) * rows_total;
-    const std::int64_t first_row    = static_cast<std::int64_t>(kv_head) * rows_total + row;
+    const std::int64_t first_row    = batch_row * (args.splits * split_stride) +
+                                   static_cast<std::int64_t>(kv_head) * rows_total + row;
 
     int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
     gemma4_union_range(row_.positions, tokens, args.window, lo, hi);
     gemma4_split_range(lo, hi, args.splits, Bc, 0, begin, end, active);
+    // Launched as the attention grid's dependent (where the device has PDL): the partials are its
+    // output. What stands above is the call's own input, which that grid has read itself.
+    pdl::wait_for_dependencies();
 
     // This warp's first Batch splits: every load in flight together.
-    float m_b[Batch];
-    float l_b[Batch];
+    const std::int64_t warp_row  = first_row + warp * split_stride; // of split i: + i * warp_step
+    const std::int64_t warp_step = Warps * split_stride;
+    const auto live              = [&](int i) { return warp + i * Warps < active; };
+    // Whether the warp is done before its split i. A test keeps the loads on its two sides from
+    // leaving together, so it comes every fourth split, and first at twelve, past most calls of the
+    // smaller forms; the last form tests from the fourth on, or ptxas spills at its register cap.
+    constexpr int kFirstTest = Batch > 16 ? 4 : 12;
+    const auto leaves        = [&](int i) { return i >= kFirstTest && i % 4 == 0 && !live(i); };
+    const auto load_features = [&](int i) {
+        return *reinterpret_cast<const float4*>(args.partial_acc + (warp_row + i * warp_step) * D +
+                                                feature);
+    };
+    float m_own = NegInf;
+    float l_own = 0.0f;
+    if (live(lane)) {
+        m_own = args.partial_m[warp_row + lane * warp_step];
+        l_own = args.partial_l[warp_row + lane * warp_step];
+    }
     float4 x_b[Batch];
 #pragma unroll
     for (int i = 0; i < Batch; ++i) {
-        const int split = warp + i * Warps;
-        if (split >= active) { break; }
-        const std::int64_t index = first_row + split * split_stride;
-        m_b[i]                   = row_.partial_m[index];
-        l_b[i]                   = row_.partial_l[index];
-        x_b[i] = in_head ? *reinterpret_cast<const float4*>(row_.partial_acc + index * D + feature)
-                         : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (leaves(i)) { break; }
+        if (live(i) && in_head) { x_b[i] = load_features(i); }
     }
 
-    float m_max = NegInf;
-#pragma unroll
-    for (int i = 0; i < Batch; ++i) {
-        if (warp + i * Warps >= active) { break; }
-        m_max = fmaxf(m_max, m_b[i]);
-    }
-    // Splits past the batch, if any: the block's threads stride over them.
-    if (active > Warps * Batch) {
-        for (int split = Warps * Batch + tid; split < active; split += Warps * 32) {
-            m_max = fmaxf(m_max, row_.partial_m[first_row + split * split_stride]);
+    float m_max = m_own;
+    if constexpr (Warps * Batch == kGemma4CombineMostSplits) {
+#pragma unroll 1
+        for (int i = 32 + lane; live(i); i += 32) { // splits past the lanes' own, if any
+            m_max = fmaxf(m_max, args.partial_m[warp_row + i * warp_step]);
         }
-        m_max = warp_max(m_max);
     }
+    m_max = warp_max(m_max);
     if (lane == 0) { max_s[warp] = m_max; }
     __syncthreads();
 #pragma unroll
     for (int w = 0; w < Warps; ++w) { m_max = fmaxf(m_max, max_s[w]); }
 
-    float4 acc  = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float l_sum = 0.0f;
-    const auto fold = [&](float m, float l, const float4& x) {
-        const float w = m == NegInf ? 0.0f : exp2_approx(m - m_max);
-        l_sum         = __fmaf_rn(w, l, l_sum);
-        acc.x         = __fmaf_rn(w, x.x, acc.x);
-        acc.y         = __fmaf_rn(w, x.y, acc.y);
-        acc.z         = __fmaf_rn(w, x.z, acc.z);
-        acc.w         = __fmaf_rn(w, x.w, acc.w);
+    const auto weight = [&](float m) { return m == NegInf ? 0.0f : exp2_approx(m - m_max); };
+    float4 acc[Chains];
+    float l_sum[Chains];
+#pragma unroll
+    for (int c = 0; c < Chains; ++c) {
+        acc[c]   = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        l_sum[c] = 0.0f;
+    }
+    const auto fold = [&](int c, float w, float l, const float4 x) {
+        l_sum[c] = __fmaf_rn(w, l, l_sum[c]);
+        acc[c].x = __fmaf_rn(w, x.x, acc[c].x);
+        acc[c].y = __fmaf_rn(w, x.y, acc[c].y);
+        acc[c].z = __fmaf_rn(w, x.z, acc[c].z);
+        acc[c].w = __fmaf_rn(w, x.w, acc[c].w);
     };
+    reinterpret_cast<float*>(weight_s[warp])[lane] = weight(m_own);
+    reinterpret_cast<float*>(keys_s[warp])[lane]   = l_own;
+    __syncwarp();
+    const auto part = [](const float4 v, int i) {
+        return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w;
+    };
+    float4 w4, l4;
 #pragma unroll
     for (int i = 0; i < Batch; ++i) {
-        if (warp + i * Warps >= active) { break; }
-        fold(m_b[i], l_b[i], x_b[i]);
+        if (leaves(i)) { break; }
+        if (i % 4 == 0) {
+            w4 = weight_s[warp][i / 4];
+            l4 = keys_s[warp][i / 4];
+        }
+        if (live(i)) { fold(i % Chains, part(w4, i % 4), part(l4, i % 4), x_b[i]); }
     }
-#pragma unroll 4
-    for (int split = warp + Warps * Batch; split < active; split += Warps) {
-        const std::int64_t index = first_row + split * split_stride;
-        fold(row_.partial_m[index], row_.partial_l[index],
-             in_head ? *reinterpret_cast<const float4*>(row_.partial_acc + index * D + feature)
-                     : make_float4(0.0f, 0.0f, 0.0f, 0.0f));
+    if constexpr (Warps * Batch == kGemma4CombineMostSplits) {
+#pragma unroll 1
+        for (int i = Batch; live(i); ++i) {
+            fold(i % Chains, weight(args.partial_m[warp_row + i * warp_step]),
+                 args.partial_l[warp_row + i * warp_step],
+                 in_head ? load_features(i) : make_float4(0.0f, 0.0f, 0.0f, 0.0f));
+        }
     }
-    acc_s[warp][lane] = acc;
-    if (lane == 0) { l_s[warp] = l_sum; }
+#pragma unroll
+    for (int c = 0; c < Chains; ++c) {
+        acc_s[warp + c * Warps][lane] = acc[c];
+        if (lane == 0) { l_s[warp + c * Warps] = l_sum[c]; }
+    }
     __syncthreads();
     if (warp != 0) { return; }
-    float total_l = 0.0f;
+    float4 sum    = acc_s[0][lane];
+    float total_l = l_s[0];
 #pragma unroll
-    for (int w = 0; w < Warps; ++w) {
-        const float4 x = acc_s[w][lane];
-        if (w != 0) {
-            acc.x += x.x;
-            acc.y += x.y;
-            acc.z += x.z;
-            acc.w += x.w;
-        }
-        total_l += l_s[w];
+    for (int c = 1; c < kGemma4CombineChains; ++c) {
+        const float4 x = acc_s[c][lane];
+        sum.x += x.x;
+        sum.y += x.y;
+        sum.z += x.z;
+        sum.w += x.w;
+        total_l += l_s[c];
     }
     if (args.sinks != nullptr) {
         total_l += exp2_approx(args.sinks[head] * 1.4426950408889634074f - m_max);
@@ -1363,8 +1504,8 @@ __launch_bounds__(kGemma4CombineWarps * 32) __global__
     if (!in_head) { return; }
     __nv_bfloat16* dst =
         row_.out + (static_cast<std::int64_t>(token) * args.q_heads + head) * D + feature;
-    store_vec(dst, make_uint2(pack_bf16x2(acc.x * inv, acc.y * inv),
-                              pack_bf16x2(acc.z * inv, acc.w * inv)));
+    store_vec(dst, make_uint2(pack_bf16x2(sum.x * inv, sum.y * inv),
+                              pack_bf16x2(sum.z * inv, sum.w * inv)));
 }
 
 // Bit-exact row copy into a layer's storage: one thread per 16-byte chunk of K and of V. Column c

@@ -7,6 +7,7 @@
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/silu_mul.h"
+#include "ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h"
 #include "ops/gdn_input_proj/gdn_projected_conv.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/segmented_gating.h"
@@ -43,11 +44,16 @@ bool same_parent(const ProjectionSlice& a, const ProjectionSlice& b) {
 
 std::size_t slice_capacity(const ProjectionSlice& s, std::int32_t min_tokens,
                            std::int32_t max_tokens) {
-    // Consecutive slices of one parent can become a call up to the parent's rows.
-    return generic::workspace_capacity_bytes({s.parent.qtype, s.policy,
-                                              std::max(s.rows, s.parent.n), s.parent.k,
-                                              generic::Epilogue::Store},
-                                             &s.parent, min_tokens, max_tokens);
+    // Consecutive slices of one parent can become a call up to the parent's rows. The ring tile's
+    // CTAs, and with them its workspace, need not grow with the rows.
+    std::size_t most = 0;
+    for (const std::int32_t rows : {s.rows, std::max(s.rows, s.parent.n)}) {
+        most =
+            std::max(most, generic::workspace_capacity_bytes({s.parent.qtype, s.policy, rows,
+                                                              s.parent.k, generic::Epilogue::Store},
+                                                             &s.parent, min_tokens, max_tokens));
+    }
+    return most;
 }
 
 // Runs the projection: consecutive slices of one parent become one call; each call's rows are
@@ -379,6 +385,13 @@ std::size_t segmented_gdn_norm_gating_workspace_capacity_bytes(
     (void)layout.alloc(DType::BF16, {weights.rows(), max_tokens});
     const std::size_t projection = projection_capacity(weights, min_tokens, max_tokens);
     if (projection != 0) (void)layout.alloc_bytes(projection);
+    // The fused kernel split in K, at the widest call that may take it.
+    const std::int32_t heads = weights.rows() / 2, d = weights.columns(),
+                       widest = std::min(max_tokens, kSegmentedFusedControlMaxTokens);
+    if (widest >= min_tokens && detail::gdn_split::takes(d, heads, widest)) {
+        return std::max(layout.peak_bytes(1),
+                        generic::gdn_norm_gating_split_k_workspace_bytes(d, heads, widest));
+    }
     return layout.peak_bytes(1);
 }
 
@@ -423,6 +436,12 @@ generic::GdnControlRows control_bank_rows(const SegmentedProjectionWeights& w, s
 
 } // namespace
 
+std::int32_t segmented_fused_control_max_tokens() noexcept {
+    if (invariant_routes_active()) return 0;
+    return prefill_routes_active() ? kSegmentedFusedControlPrefillMaxTokens
+                                   : kSegmentedFusedControlMaxTokens;
+}
+
 // FUSION-SITE: segmented_gdn_control
 void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, float eps,
                                     const SegmentedProjectionWeights& weights, const Tensor& A_log,
@@ -435,16 +454,15 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
                 dt_bias.ne[0] == heads,
             "segmented GDN control: head count differs");
     // Decode and verify widths with BF16 or Q8 a/b (a GGUF model's Q8_0 control): the norm, both
-    // projections and the gates in one kernel (the 27B's fused form at this geometry), whose CTAs
-    // each read one head's two rows. The composed form below costs four dependent launches and
-    // runs each projection on heads / 16 CTAs; this one runs heads CTAs and one launch. Q8 rows
-    // are read at 16-bit activations (the composed form's routes may quantize h to int8). It sums
-    // K in its own order, so it stays out of the invariant route profile, and keeps to the
-    // decode/verify widths, where no profile asks a token's bytes to follow a wider call's.
+    // projections and the gates in one kernel, in the form that suits the call and the board
+    // (gdn_control_splits). The composed form below costs four dependent launches and runs each
+    // projection on heads / 16 CTAs. Q8 rows are read at 16-bit activations (the composed form's
+    // routes may quantize h to int8). The fused forms sum K in orders of their own, so they stay
+    // out of the invariant route profile, and out of the chunks past 16 tokens under the prefill
+    // one.
     const std::int32_t d = x.ne[0];
-    if (tokens <= kSegmentedFusedControlMaxTokens && !invariant_routes_active() && d % 8 == 0 &&
-        weights.columns() == d && aligned16(x.data) && aligned16(norm_weight.data) &&
-        aligned16(h.data)) {
+    if (tokens <= segmented_fused_control_max_tokens() && d % 8 == 0 && weights.columns() == d &&
+        aligned16(x.data) && aligned16(norm_weight.data) && aligned16(h.data)) {
         const generic::GdnControlRows a = control_bank_rows(weights, 0, heads);
         const generic::GdnControlRows b = control_bank_rows(weights, heads, heads);
         if (a.rows != nullptr && b.rows != nullptr &&
@@ -453,8 +471,15 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
             Tensor h_matrix    = as_matrix(h);
             Tensor g_matrix    = as_matrix(g);
             Tensor beta_matrix = as_matrix(beta);
-            generic::launch_gdn_norm_gating_simt(x_matrix, norm_weight, eps, a, b, A_log, dt_bias,
-                                                 h_matrix, g_matrix, beta_matrix, stream);
+            if (generic::gdn_norm_gating_splits(d, heads, tokens)) {
+                generic::launch_gdn_norm_gating_split_k(x_matrix, norm_weight, eps, a, b, A_log,
+                                                        dt_bias, workspace, h_matrix, g_matrix,
+                                                        beta_matrix, stream);
+            } else {
+                generic::launch_gdn_norm_gating_simt(x_matrix, norm_weight, eps, a, b, A_log,
+                                                     dt_bias, h_matrix, g_matrix, beta_matrix,
+                                                     stream);
+            }
             return;
         }
     }

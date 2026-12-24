@@ -21,6 +21,7 @@ set(ninferno_op_tests
   embedding
   argmax
   logits_top16
+  draft_choices
   finite_check
   gdn_gating
   gdn_gating_proj
@@ -43,6 +44,8 @@ foreach(op IN LISTS ninferno_op_tests)
     SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_${op}.cpp"
     LIBRARIES ninferno_ops)
 endforeach()
+# The GDN control split in K ends while other kernels hold every SM but one.
+target_sources(ninferno_gdn_gating_proj_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/linear/sm_hold.cu")
 
 # --host-table disk: the engram rows staged from the table's file equal the fused embed over the
 # whole table (models/qwen3_5/execution/qwen4_engram.h).
@@ -111,6 +114,11 @@ ninferno_add_op_test(ninferno_e2m1_decode_test
 # replaced, bit for bit, at split counts 1-256 (#865).
 ninferno_add_op_test(ninferno_causal_merge_order_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_causal_merge_order.cu"
+  LIBRARIES ninferno_ops)
+
+# The forms of Gemma 4's decode combine against the kernel they replaced, bit for bit.
+ninferno_add_op_test(ninferno_gemma4_combine_forms_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gemma4_combine_forms.cu"
   LIBRARIES ninferno_ops)
 
 # E4M3 pair widening (the bit form below sm_89, the hardware's from it) for every finite pair.
@@ -276,6 +284,26 @@ add_test(NAME ninferno_pdl_sass_audit_sabotage_test
 ninferno_label_tests(ninferno_pdl_sass_audit_sabotage_test LABELS host)
 set_tests_properties(ninferno_pdl_sass_audit_sabotage_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# The kernels that wait inside for a word another CTA or the host writes (tools/cta_waits.txt) still
+# loop over the load in the built SASS: ptxas drops the loop around a weak load, and outputs do not
+# show it while the word comes first. No GPU. The sabotage fixture carries a kernel that looks once,
+# which the audit must flag, and a twin that waits.
+add_test(NAME ninferno_wait_sass_audit_test
+  COMMAND ${Python3_EXECUTABLE} -B "${PROJECT_SOURCE_DIR}/tools/wait_sass_audit.py"
+    --build "${PROJECT_BINARY_DIR}" --source "${PROJECT_SOURCE_DIR}"
+    --cuobjdump "${NINFERNO_CUDA_BIN}/cuobjdump")
+ninferno_label_tests(ninferno_wait_sass_audit_test LABELS host slow)
+set_tests_properties(ninferno_wait_sass_audit_test PROPERTIES SKIP_RETURN_CODE 77)
+add_library(ninferno_wait_audit_sabotage OBJECT "${CMAKE_CURRENT_LIST_DIR}/wait_audit_sabotage.cu")
+ninferno_test_includes(ninferno_wait_audit_sabotage)
+add_test(NAME ninferno_wait_sass_audit_sabotage_test
+  COMMAND ${Python3_EXECUTABLE} -B "${PROJECT_SOURCE_DIR}/tools/wait_sass_audit.py"
+    --objects $<TARGET_OBJECTS:ninferno_wait_audit_sabotage>
+    --waits "${CMAKE_CURRENT_LIST_DIR}/wait_audit_sabotage_waits.txt"
+    --expect wait_audit_one_look --cuobjdump "${NINFERNO_CUDA_BIN}/cuobjdump")
+ninferno_label_tests(ninferno_wait_sass_audit_sabotage_test LABELS host)
+set_tests_properties(ninferno_wait_sass_audit_sabotage_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # The generic MoE op's plans on the substituted boards of the selector goldens (#616): host only,
 # against moe_plan_golden/<build set>/<board>.txt; --update rewrites them.
 ninferno_add_op_test(ninferno_moe_plan_golden_test LABELS host golden
@@ -285,13 +313,14 @@ target_compile_definitions(ninferno_moe_plan_golden_test PRIVATE
   NINFERNO_MOE_PLAN_GOLDEN_DIR="${CMAKE_CURRENT_LIST_DIR}/moe_plan_golden")
 
 # The MoE stage price (ops/moe/moe_cost.h, #616 step 4): the bytes law and roofline on small cases,
-# the candidates of a layer, and the replica against the sweeps in routes/*.json (predicted against
-# measured per board). Host only; changes no route.
+# the candidates of a layer, and the replica against the measured calls of routes/*.json (prefill)
+# and moe_decode_times.json (predicted against measured per board). Host only; changes no route.
 ninferno_add_op_test(ninferno_moe_cost_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_cost.cpp"
   LIBRARIES ninferno_ops ninferno::json)
 target_compile_definitions(ninferno_moe_cost_test PRIVATE
-  NINFERNO_ROUTES_DIR="${PROJECT_SOURCE_DIR}/routes")
+  NINFERNO_ROUTES_DIR="${PROJECT_SOURCE_DIR}/routes"
+  NINFERNO_MOE_DECODE_TIMES="${CMAKE_CURRENT_LIST_DIR}/moe_decode_times.json")
 
 # The Qwen3.5 and Gemma 4 warp top-8 selections against FP64: negative logits, exact ties at
 # rank 8, equal logits, tiny weights, renormalisation.
@@ -315,6 +344,11 @@ ninferno_add_op_test(ninferno_mtp_round_test
 
 ninferno_add_op_test(ninferno_speculative_round_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_round.cpp"
+  LIBRARIES ninferno_ops)
+
+# Rows that go on from a side draft (SpeculativeSideDrafts) against an FP64 oracle of the rule.
+ninferno_add_op_test(ninferno_speculative_side_drafts_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_side_drafts.cpp"
   LIBRARIES ninferno_ops)
 
 ninferno_add_op_test(ninferno_attn_input_proj_test
@@ -372,13 +406,6 @@ ninferno_add_op_test(ninferno_causal_admission_test LABELS host
 ninferno_add_test(ninferno_causal_position_partition_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/softmax_attention/test_causal_position_partition.cpp"
   LIBRARIES ninferno::cudart)
-
-# The MoE R8 regime rules (ops/moe/moe_regime_rules.h, #616 step 5): each rule labelled by the
-# cards it was measured on (two or more, one, or none and conservative), one per generation, and
-# the limits the substituted boards take. Host only.
-ninferno_add_op_test(ninferno_moe_regime_rules_test LABELS host
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_regime_rules.cpp"
-  LIBRARIES ninferno_ops)
 
 # What the measured value tables' answers rest on (#616 step 3): the MoE class A8 route and the
 # sparse MoE Q4 groupwise frontier per SKU of the reference table, as Measured, Carried, Incomplete

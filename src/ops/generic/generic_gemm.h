@@ -12,6 +12,7 @@
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/option_enums.h"
 #include "ops/generic/family_facts.h"
 #include "ops/generic/kernel_facts.h"
@@ -183,6 +184,14 @@ enum class Family : std::uint8_t {
     // generic_fp8_block.cu: FP8 E4M3 weights with 128 x 128 block scales times E4M3 activations
     // scaled per token and 128 values, on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
     Fp8BlockMma,
+    // generic_ring.cuh: block-quantized weights with int8 (AllowA8) or 16-bit activations at 5 to
+    // 64 tokens, both in a ring of shared-memory slots over K, the weight's raw blocks decoded in
+    // registers.
+    RingMma,
+    // generic_wide.cuh: block-quantized weights times FP16 activations, both straight from global
+    // memory, the products added in FP16: the calls of a prefill, 256 rows by 32 to 96 tokens a
+    // CTA.
+    WideMma,
 };
 
 struct Route {
@@ -210,6 +219,10 @@ bool operator==(Route a, Route b);
         return kI8MmaFacts;
     case Family::Fp8BlockMma:
         return kFp8BlockMmaFacts;
+    case Family::RingMma:
+        return kRingMmaFacts;
+    case Family::WideMma:
+        return kWideMmaFacts;
     default:
         return {};
     }
@@ -313,6 +326,10 @@ struct I8ScheduleInfo {
 inline constexpr std::int32_t kR8MaxTokens    = 4;
 inline constexpr std::int32_t kR8DecodeTokens = 1;
 [[nodiscard]] bool r8_fits(QType qtype, std::int32_t k, std::int32_t tokens);
+// Whether the quantized activation of `slots` columns of K values, and below sm_80 the copy of a
+// codebook's grid, fit one CTA's shared memory: r8_fits without the generic kernel's token range
+// (the MoE R8 has its own, moe_internal.h kR8JobColumns).
+[[nodiscard]] bool r8_activation_fits(QType qtype, std::int32_t k, std::int32_t slots);
 // The multiple of K an R8 weight needs: a lane loads w4a8_span * w4a8_stride 32-value blocks
 // together (generic_w4a8.cuh: two for Q4_K and Q5_K, four for Q6_K and Q3_K, one otherwise).
 [[nodiscard]] std::int32_t r8_k_values(QType qtype);
@@ -458,8 +475,6 @@ inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;
 // regardless). Never under the invariant route profile (--activations exact).
 [[nodiscard]] LinearPolicy prefill_a8_policy(QType qtype, LinearPolicy policy);
 [[nodiscard]] bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens);
-[[nodiscard]] bool q8_prefill_a8_fused(const Weight& weight, LinearPolicy policy,
-                                       std::int32_t tokens);
 
 // Throws std::invalid_argument naming `op` when the weight is a ggml_frag_v1 routed-expert bank
 // (core/ggml_frag.h): only the grouped MoE kernel reads that layout, never a projection path
@@ -670,6 +685,17 @@ struct R8Coverage {
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
                                                 LinearPolicy policy);
+// The int8 ring tile (RingMma; its schedules, kRingA8, kRingSplit and kRingExact, are
+// generic_ring_shape.h's, its CTAs the board's, ring_grid): a format with a ring codec
+// (NINFERNO_RING_CODECS), a policy that allows A8 unless the schedule computes in A16 (kRingExact),
+// the int8 MMA, its planes on 16 bytes, K two whole 256-value superblocks or more.
+[[nodiscard]] int ring_schedule_count() noexcept;
+[[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
+// The wide tile (WideMma, one schedule): a format with a wide codec (NINFERNO_WIDE_CODECS), the
+// FP16 MMA of sm_80 and newer, its planes on 16 bytes, K whole 256-value superblocks and a weight
+// of fewer than 2^32 values. Any policy: its activations have 16 bits.
+[[nodiscard]] int wide_schedule_count() noexcept;
+[[nodiscard]] ScheduleRefusal wide_refusal(int index, const Weight& weight);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal
 // (compiled: every schedule for Q4 / Q5 / Q6 G64), and the family's pick, the tile with the
 // fewest weighted waves of those that fit the build (i8_route takes it where the weight is
@@ -1042,7 +1068,7 @@ struct BuildManifest {
 // kVecMaxColumns tokens, R8 the pre-quantized planes only where `r8_prequantized` (else it
 // quantizes inside the CTA and takes none), every other family route_workspace_bytes. `rows` is
 // the call's output rows (SwiGLU: the gate's).
-[[nodiscard]] std::size_t executed_workspace_bytes(Route route, bool r8_prequantized,
+[[nodiscard]] std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qtype,
                                                    std::int32_t k, std::int32_t rows,
                                                    Epilogue epilogue, std::int32_t tokens);
 
@@ -1101,12 +1127,14 @@ void set_group_sums_plane_enabled(bool on) noexcept;
 inline constexpr std::int32_t kGgmlVecMaxTokens = 8;
 // Which ggml gated pair a call of `tokens` tries first (segmented_swiglu_pair): the vector pair up
 // to kGgmlVecMaxTokens, the matrix pair above (a vector-band call that cannot take its pair does
-// not fall through to the matrix pair). The launch and the fusion-site manifest ask this one
+// not fall through to the matrix pair) and at every width of a prefill, whose calls the vector
+// kernel does not run (prefill_route_tokens). The launch and the fusion-site manifest ask this one
 // function.
 enum class GgmlGatedPair : std::uint8_t { Vec, Mmq };
 
-[[nodiscard]] constexpr GgmlGatedPair ggml_gated_pair_for(std::int32_t tokens) noexcept {
-    return tokens <= kGgmlVecMaxTokens ? GgmlGatedPair::Vec : GgmlGatedPair::Mmq;
+[[nodiscard]] inline GgmlGatedPair ggml_gated_pair_for(std::int32_t tokens) noexcept {
+    return prefill_route_tokens(tokens) <= kGgmlVecMaxTokens ? GgmlGatedPair::Vec
+                                                             : GgmlGatedPair::Mmq;
 }
 // The widest call ggml's matrix kernel takes (its 5..16-token band).
 inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;
@@ -1418,9 +1446,10 @@ struct LaunchOverlap {
 [[nodiscard]] LaunchOverlap launch_overlap(const ResolvedRoute& resolved, Epilogue epilogue,
                                            int tokens, bool join_asked, bool release_asked,
                                            bool pdl);
-// The route run() hands run_route for a call `selected` for: on a call without workspace, a
-// quantized family that needs one takes the A16 heuristic's route (W4A4, W4A8, I8) or the
-// automatic A16 walk's (the FP8 block tile, as its other demotions).
+// The route run() hands run_route for a call `selected` for: on a call without workspace, a family
+// that needs one takes the A16 heuristic's route (W4A4, W4A8, I8, the ring), the invariant
+// profile's own where that is on, or the automatic A16 walk's (the FP8 block tile, as its other
+// demotions).
 [[nodiscard]] Route workspace_free_route(Route selected, const Problem& problem,
                                          const Weight& weight, std::int32_t tokens, bool prefill,
                                          bool workspace);
@@ -1435,6 +1464,11 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
          bool* released = nullptr);
 
 // Convenience entry points used by the op wrappers' fallbacks.
+// The call of one weight on a whole x: into `out`, onto the residual, or gated by its first half.
+[[nodiscard]] Call store_call(const Tensor& x, const Weight& w, Tensor& out);
+[[nodiscard]] Call add_call(const Tensor& x, const Weight& w, Tensor& residual);
+[[nodiscard]] Call swiglu_call(const Tensor& x, const Weight& gate_up, Tensor& out);
+
 void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
             WorkspaceArena* workspace, cudaStream_t stream);
 // linear with Call::release_next; returns run()'s `released`.

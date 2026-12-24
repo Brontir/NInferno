@@ -18,6 +18,7 @@
 #include "models/dense/model.h"
 #include "models/dense/session.h"
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -60,7 +61,7 @@ struct Case {
 };
 
 std::vector<std::int32_t> engine_tokens(const char* artifact, const Case& c) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path   = artifact;
     options.max_context     = static_cast<std::uint32_t>(c.context);
     options.kv_capacity     = ninferno::KvCapacityPolicy::explicit_capacity(options.max_context);

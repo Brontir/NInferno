@@ -4,6 +4,7 @@
 // contracts. Decode, small-T, prompt, split-KV, and kernel selection remain private production
 // implementation details and never enter this benchmark's dispatch or output schema.
 
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/kv_cache_append.h"
 
@@ -24,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -79,6 +81,8 @@ struct Options {
     int warmup       = 5;
     int repeat       = 30;
     bool profile     = false;
+    std::string routes = "speed"; // the profile the calls run in: decode's, a prefill's or exact
+    int sms            = 0;       // the SM count the plans split by (0: the card's)
     std::string csv_out;
 };
 
@@ -119,7 +123,7 @@ struct Result {
                  "[--kv-dtype bf16|int8|fp8|nvfp4|k8v4|all] [--batch B,...] [--tokens W,...] "
                  "[--context L,...] [--row-contexts L0,...] [--valid-columns V0,...] "
                  "[--table-rows R0,...] "
-                 "[--envelope-max N] "
+                 "[--envelope-max N] [--routes speed|prefill|exact] [--sms N] "
                  "[--execution eager|graph|both] [--cache cold|warm|both] "
                  "[--mapping identity|fragmented] "
                  "[--warmup N] [--repeat N] [--graph-calls N] [--profile] [--csv-out PATH]\n",
@@ -243,6 +247,14 @@ Options parse_options(int argc, char** argv) {
                 options.mapping = PageMapping::Fragmented;
             else
                 usage("--mapping expects identity or fragmented");
+        } else if (argument == "--routes") {
+            options.routes = next("--routes requires a value");
+            if (options.routes != "speed" && options.routes != "prefill" &&
+                options.routes != "exact") {
+                usage("--routes expects speed, prefill, or exact");
+            }
+        } else if (argument == "--sms") {
+            options.sms = parse_i32(next("--sms requires a value"), 1, 1 << 20, "--sms");
         } else if (argument == "--envelope-max") {
             options.envelope_max =
                 parse_i32(next("--envelope-max requires a value"), 1, 262144, "--envelope-max");
@@ -865,9 +877,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         const Options options = parse_options(argc, argv);
+        const ops::ScopedPrefillRoutes prefill(options.routes == "prefill");
+        std::optional<ops::ScopedInvariantRoutes> exact;
+        if (options.routes == "exact") { exact.emplace(); }
         DeviceContext device;
-        const auto execution = device.execution_view();
+        auto execution       = device.execution_view();
         const auto stream    = execution.stream;
+        if (options.sms > 0) { execution.multiprocessor_count = options.sms; }
         bench::L2FlushBuffer flush(kFlushBytes);
         const std::vector<Geometry>& geometries    = options.geometries;
         const std::vector<KvCacheStorage> storages = selected_storages(options.kv);

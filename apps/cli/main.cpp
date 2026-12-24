@@ -211,6 +211,11 @@ void print_generation_summary(const ninferno::GenerationResult& result,
                          std::to_string(speculative.copy_rounds) + " (" +
                              std::to_string(speculative.copy_accepted_tokens) + " accepted)");
         }
+        if (speculative.side_drafted_tokens != 0) {
+            print_metric(backend + " mended rounds",
+                         std::to_string(speculative.mended_rounds) + " (" +
+                             std::to_string(speculative.side_drafted_tokens) + " side drafts)");
+        }
         if (speculative.step_downs != 0) {
             print_metric(backend + " watchdog steps",
                          std::to_string(speculative.step_downs) + " down to depth " +
@@ -397,6 +402,7 @@ int main(int argc, char** argv) {
             }
             product::DryRunInputs inputs;
             gpu.streams                = engine_options.max_concurrency;
+            gpu.activations            = engine_options.activations;
             inputs.device              = device;
             inputs.gpu                 = gpu;
             inputs.options             = engine_options;
@@ -507,6 +513,14 @@ int main(int argc, char** argv) {
                     logger->info("speculation: none (no profile for this model on this GPU)");
                 }
             }
+        }
+        // An explicit --spec mtp takes its side drafts by the price of the model's own rounds.
+        if (cli.spec_explicit &&
+            engine_options.speculative.backend == ninferno::SpeculativeBackend::Mtp) {
+            const auto measured = ninferno::product::speculation_subject(
+                cli.artifact_path, cli.device, cli.spec_profile);
+            engine_options.speculative.side_drafts = ninferno::product::priced_side_drafts(
+                engine_options.speculative, ninferno::product::head_priced_profile(measured));
         }
         if (cli.acceptance_floor) {
             engine_options.speculative.acceptance_floor = *cli.acceptance_floor;

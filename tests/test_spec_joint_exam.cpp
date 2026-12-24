@@ -24,6 +24,7 @@
 #include "core/machine_facts.h"
 #include "core/ascii.h"
 #include "core/format_facts.h"
+#include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_analyzer.h"
 #include "spec/analyzer_price.h"
 #include "spec/pairs.h"
@@ -87,6 +88,38 @@ constexpr const char* kStep17 =
     "20 on the RTX 4070 Ti, 5.3 % slower; on the RTX 5070 Ti 2.4 %; C6: depth 4 at 30 rows on the "
     "RTX 4090, 1.6-2.8 %): the analyzer's prices past 16 rows (#1474, #1537)";
 
+constexpr const char* kQ8Curve =
+    "the analyzer's curve prices the model's verify past 8 rows since its Q8_0 matrices have a "
+    "price (format_of_facts), and the depth it picks is 3 to 6 % slower than the sweep's fastest: "
+    "#1537's per-chip step at 9-32 verify rows";
+
+constexpr const char* kExactRounds =
+    "the tile's law of 16-bit activations is up to 15 % off at 48 columns (a round's matrices of "
+    "Gemma 4 12B at 24 tokens: RTX 5070 Ti +15 %, RTX 5090 +7, RTX 4090 -8), and the two depths "
+    "lie 4 % apart";
+
+// The ring tile's price against the tuner past 32 columns (#1668: a round's matrices of Gemma 4
+// 12B, the tuner's medians over the price), by the term that moves the cell.
+constexpr const char* kTile256 =
+    "#1668, item 3: on Ada the 16-bit tile of 256 threads takes more over its price than the tile "
+    "of 56 to 64 columns does (RTX 4090: 11 % more at 20 tokens, 5 % at 30; RTX 4070 Ti SUPER: "
+    "7 % at 24, 2 % at 36), so the price puts mtp:3 first where mtp:5 leads by 3.3 % (RTX 4090, "
+    "five streams) and by 4.2 % (RTX 4070 Ti SUPER, six)";
+constexpr const char* kAda48Columns =
+    "#1668, item 1: an Ada int8 tile of 48 columns takes 2 to 3 us a call more than its price "
+    "(41 to 48 tokens: 1.1 ms a round, priced 0.5), so the table keeps mtp:5 at seven and eight "
+    "streams of Qwen3.8 27B on the RTX 4090 where its rounds' own runs mtp:3: 6.1 and 6.4 %";
+constexpr const char* kBlackwellColumns =
+    "#1668, item 2: a Blackwell int8 tile's price grows with the columns faster than its calls "
+    "(RTX 5070 Ti: a round's linears take 9 % less than their price at 36 to 40 tokens, 13 % "
+    "less at 42 to 48), so the price keeps mtp:3 at six and seven streams where mtp:5 and mtp:4 "
+    "lead by 3.2 and 3.0 %";
+constexpr const char* kLeastGain3060 =
+    "the least gains of depths 3 and 4 lie 2.3 % apart by the price (a round of 28 tokens is "
+    "priced 16.6 % over its time, one of 35 tokens 14.0 %) and the table takes the least gain's "
+    "depth: mtp:4 at seven and eight streams of the RTX 3060 where its rounds' own runs mtp:3, "
+    "8.5 and 7.9 % (#1668)";
+
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
     // oracle's rows force the depth these cells miss.
@@ -108,6 +141,10 @@ constexpr Known kKnown[] = {
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
+    {"l5090 Q4_K_M fast start rounds C4 table",
+     "the least gains of depths 3 and 5 are 0.35 % apart by the price, and the table takes the "
+     "least gain's depth: a tie of a hundredth meets this cell and opens five others (RTX 4070 Ti "
+     "SUPER dflash C2, the RTX 3090's 35B-A3B C6-C8)"},
     {"l3060 Q4_K_M mtp pr1471 mtp:3+head C2 R1/RC",
      "the stand's plain step at C2 (1.12 one-request steps) above its C3's (1.11): R_1 / R_C 1.03 "
      "measured, a noisy cell"},
@@ -139,10 +176,6 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M mtp pr1471 C6 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 table", kStep2},
-    {"l3090 Q4_K_M dflash f1q9d C2 pick", kStep2},
-    {"l3090 Q4_K_M dflash f1q9d C2 table", kStep2},
-    {"l3090 Q4_K_M dflash pr1471d C2 pick", kStep2},
-    {"l3090 Q4_K_M dflash pr1471d C2 table", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 pick", kStep2},
@@ -150,7 +183,6 @@ constexpr Known kKnown[] = {
     {"l4070 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 pick", kStep2},
-    {"l4070s Q4_K_M dflash f1q9 C2 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C4 pick", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C4 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C8 pick", kStep2},
@@ -161,8 +193,6 @@ constexpr Known kKnown[] = {
     {"l4090 Q4_K_M dflash pr1471d C6 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 table", kStep2},
-    {"l5090 Q4_K_M dflash pr1471d C2 pick", kStep2},
-    {"l5090 Q4_K_M dflash pr1471d C2 table", kStep2},
     // #1526: past 8 rows at the analyzer's linears, the price ranks mtp:3 first at 6 streams on the
     // RTX 3060 (2.1 % under the sweep's fastest, mtp:4), but the table runs mtp:2 there.
     {"l3060 Q4_K_M mtp pr1471 C6 table",
@@ -184,10 +214,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l3060 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
@@ -200,10 +226,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C2 *",
      "the mode the sweep's server served (an older build's DFlash default) against MTP forced "
      "faster under load: the resolver's mode (#1523, E2), not the price's depth"},
@@ -253,10 +275,6 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
-    {"l5070 unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C8 *",
-     "gemma-4 26B-A4B on GB203 (10.12 oracle kg26_l5070): the price runs depth 2 at C8, the "
-     "assistant's forced depth 3 is 5.0 % ahead (AD103's same cell is met: the law runs depth 3 "
-     "there); #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C1*",
      "Qwen3.8-27B on GA102 (10.12 oracle kdr_l3090): z-lab's DFlash2 at one stream ahead of the "
      "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's "
@@ -290,10 +308,6 @@ constexpr Known kKnown[] = {
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l4090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C8 *",
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
@@ -305,23 +319,11 @@ constexpr Known kKnown[] = {
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *",
      "GB203 / GB202 at C6: the price runs depth 4 where the forced depth 3 runs faster (k1526b "
      "oracle): #1537's GB20x step at 9-32 verify rows"},
-    {"l5090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l5090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
      "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
-    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C5 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C4 *",
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
@@ -338,6 +340,26 @@ constexpr Known kKnown[] = {
      "Ti, where master ran 3 and mtp:3 is the fastest; measured -6.2 % (A/B i4070, 225.9 "
      "against 240.7 tok/s). Two streams at depth 5 are 12 verify rows: AD104's A(12) - A(8) is "
      "priced at 0.8-0.95 of the route-tune step (#1537)"},
+    // The exam's older sweeps, whose engine priced these models' verify past 8 rows by the tiles:
+    // their Q8_0 matrices had no price of the analyzer's.
+    {"l4070s Q4_K_M dflash pr1471d C3 pick", kQ8Curve},
+    {"l4090 Q4_K_M dflash pr1471d C3 pick", kQ8Curve},
+    {"l2080 unsloth/Qwen3.5-9B-GGUF Q4_K_M C8 *", kQ8Curve},
+    {"l4070s unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *", kQ8Curve},
+    {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
+    {"l5070 Q4_K_M exact start rounds C4", kExactRounds},
+    {"l5090 Q4_K_M exact start rounds C4", kExactRounds},
+    // The rounds timed anew with the 16-bit tile of 96 columns (DECISIONS 134).
+    {"l4090 Q4_K_M exact start rounds C5", kTile256},
+    {"l4070s Q4_K_M exact start rounds C6", kTile256},
+    {"l4090 UD-Q4_K_S fast start rounds C7 table", kAda48Columns},
+    {"l4090 UD-Q4_K_S fast start rounds C8 table", kAda48Columns},
+    {"l5070 Q4_K_M fast start rounds C6", kBlackwellColumns},
+    {"l5070 Q4_K_M fast start rounds C6 table", kBlackwellColumns},
+    {"l5070 Q4_K_M fast start rounds C7", kBlackwellColumns},
+    {"l5070 Q4_K_M fast start rounds C7 table", kBlackwellColumns},
+    {"l3060 Q4_K_M fast start rounds C7 table", kLeastGain3060},
+    {"l3060 Q4_K_M fast start rounds C8 table", kLeastGain3060},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
@@ -442,17 +464,144 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
     return r;
 }
 
+// The rounds a start of this engine timed itself (fixtures/spec_load/start_rounds.json), by card,
+// model and activations: at each count of streams the depth the price ranks first and the one the
+// load table runs against the fastest by those times, all at the profile's tokens a round, and the
+// price of the round itself.
+// A row is judged by the build of its card's own architecture. Past eight rows the price asks the
+// dispatch which kernel a call gets (analyzer_price.cpp), and a build's dispatch answers for the
+// kernels it compiles: of a card that runs another build's it names what this one would run
+// there. Over the rows' 68,564 priced calls the builds for sm_75, sm_86 and sm_89 agreed on every
+// one and the build for sm_120a named another route for 482, the small matrices the tile leaves
+// to the ranking from nine tokens on (an RTX 4070 Ti SUPER's 512x3840 at 10 to 16 tokens: 4.8 us
+// in its own build, 27.9 us there).
+int judge_start_rounds(const sp::Registry& registry) {
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                     "/tests/fixtures/spec_load/start_rounds.json");
+    const nlohmann::json rounds = nlohmann::json::parse(in);
+    sp::register_analyzer_linear_price();
+    int cells = 0;
+    for (const auto& row : rounds.at("rows")) {
+        const auto& model             = row.at("model");
+        const std::string quant       = model.at("quant");
+        const std::string activations = row.at("activations");
+        const std::string name =
+            row.at("host").get<std::string>() + " " + quant + " " + activations + " start rounds";
+        sp::GpuKey gpu  = key_of_board(static_cast<std::uint32_t>(
+            std::stoul(row.at("board").get<std::string>(), nullptr, 16)));
+        gpu.activations = activations == "exact" ? ninferno::ActivationMode::Exact
+                                                 : ninferno::ActivationMode::Fast;
+        const auto card = sp::card_rates(gpu);
+        namespace kf    = ninferno::ops::detail::generic::kernel_facts;
+        if (kf::release_arch(card.compute_capability / 10, card.compute_capability % 10) !=
+            kf::build_arch()) {
+            std::printf("%s: not judged, its card runs another build's kernels\n", name.c_str());
+            continue;
+        }
+        // The proposal head of the artifact timed, where it had one: its drafts read those rows.
+        sp::SelectOptions options;
+        if (row.contains("proposal_rows")) {
+            row.at("proposal_rows").get_to(options.proposal_rows.emplace().rows);
+        }
+        const auto choice =
+            sp::pair_choice(registry.pairs(), model.at("weights").get<std::string>(),
+                            model.at("engine").get<std::string>(),
+                            model.at("kinds").get<std::vector<std::string>>(),
+                            sp::label_bits(quant), sp::gpu_generation(gpu), options, {},
+                            ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
+        expect(choice.has_value() && choice->facts.has_value(), name + ": the registry prices it");
+        if (!choice || !choice->facts) { continue; }
+        sp::Profile profile = choice->profile;
+        sp::price_load(profile, *choice->facts, card,
+                       options.proposal_rows ? &*options.proposal_rows : nullptr);
+        const auto plain_ms = [&](int streams) {
+            return sp::plain_step_cost(*choice->facts, card.kappa(), 1, card.generation) *
+                   profile.plain_step_scale.at(streams) / card.dram_bytes_per_s * 1e3;
+        };
+        sp::Profile of_rounds = profile; // its load table's prices are the rounds timed
+        for (const auto& [cfg, ms] : row.at("ms").items()) {
+            const auto label = sp::SpecConfig::parse(cfg).label();
+            const auto one   = profile.round_price_one.find(label);
+            if (one == profile.round_price_one.end()) { continue; }
+            for (int streams = 2; streams <= sp::kPricedStreams; ++streams) {
+                of_rounds.joint_scale[label][streams] =
+                    one->second * plain_ms(streams) / ms.at(streams - 1).get<double>();
+            }
+        }
+        const auto by_rounds = sp::facts_load(of_rounds);
+        double error         = 0;
+        int timed            = 0;
+        for (int streams = 2; streams <= sp::kPricedStreams; ++streams) {
+            const double plain = plain_ms(streams);
+            std::map<std::string, double> rate; // by the times: tokens a round over the round
+            std::string pick;
+            double pick_price = 0;
+            for (const auto& [cfg, ms] : row.at("ms").items()) {
+                const auto config = sp::SpecConfig::parse(cfg);
+                const auto one    = profile.round_price_one.find(config.label());
+                const auto scale  = profile.joint_scale.find(config.label());
+                const auto gain   = sp::measured_gain(profile, config, std::nullopt);
+                if (one == profile.round_price_one.end() || !gain) { continue; }
+                const double time = ms.at(streams - 1);
+                rate[cfg]         = *gain * one->second / time;
+                if (*gain * scale->second.at(streams) > pick_price) {
+                    pick_price = *gain * scale->second.at(streams);
+                    pick       = cfg;
+                }
+                error += std::abs(one->second / scale->second.at(streams) * plain / time - 1);
+                ++timed;
+            }
+            if (rate.size() < 2) { continue; }
+            const auto r = regret_of(rate, pick);
+            std::printf("%s C%d: priced first %s, the fastest %s: regret %.1f %%\n", name.c_str(),
+                        streams, pick.c_str(), r->best.c_str(), 100 * r->regret);
+            check(r->regret <= kPickRegret, name + " C" + std::to_string(streams),
+                  name + " C" + std::to_string(streams) + ": the priced " + pick +
+                      " within 3 % of the fastest " + r->best);
+            // What a start serves: the depth of its load table, against that of the table the same
+            // rule makes of the rounds timed.
+            auto deepest    = sp::SpecConfig::parse(rate.rbegin()->first);
+            const auto runs = [&](const std::vector<sp::LoadBound>& table) {
+                auto at = deepest;
+                at.k    = depth_at(table, streams, deepest.k);
+                return rate.find(at.label());
+            };
+            const auto run = runs(profile.load), should = runs(by_rounds);
+            if (run != rate.end() && should != rate.end()) {
+                const double regret = 1 - run->second / should->second;
+                std::printf("%s C%d: the table runs %s, by the rounds %s: regret %.1f %%\n",
+                            name.c_str(), streams, run->first.c_str(), should->first.c_str(),
+                            100 * regret);
+                check(regret <= kPickRegret, name + " C" + std::to_string(streams) + " table",
+                      name + " C" + std::to_string(streams) + ": the table's " + run->first +
+                          " within 3 % of " + should->first + ", its rounds' own");
+            }
+            ++cells;
+        }
+        expect(timed > 0, name + ": the profile prices the configurations timed");
+        if (timed > 0) {
+            std::printf("%s: the price of %d rounds %.1f %% off on the mean\n", name.c_str(), timed,
+                        100 * error / timed);
+        }
+    }
+    return cells;
+}
+
 } // namespace
 
 int main() {
-    // The joint verify past 8 rows as a start prices it (#1526).
-    sp::register_analyzer_linear_price();
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tests/fixtures/spec_load/joint_exam.json");
     const nlohmann::json exam = nlohmann::json::parse(in);
     const auto& registry      = sp::Registry::builtin();
     int r1_cells = 0, joint_cells = 0, pick_cells = 0, table_cells = 0;
+    // The joint verify past 8 rows as a start of the row's build prices it (#1526): by the ring
+    // tile where the build ran it (the row's `ring`), else by the ranked routes.
+    const auto price_as_built = [](const nlohmann::json& row) {
+        sp::register_analyzer_linear_price(row.value("ring", false));
+    };
     for (const auto& row : exam.at("rows")) {
+        price_as_built(row);
         const std::string host  = row.at("host");
         const auto& model       = row.at("model");
         const std::string quant = model.at("quant");
@@ -672,6 +821,7 @@ int main() {
     // is judged against the forced configurations alone.
     int load_cells = 0;
     for (const auto& row : exam.at("load_rows")) {
+        price_as_built(row);
         const std::string host = row.at("host");
         const auto& model      = row.at("model");
         const std::string name = host + " " + model.at("repo").get<std::string>() + " " +
@@ -762,6 +912,19 @@ int main() {
         }
     }
     expect(load_cells >= 10, "the automatic choice's cells judged: " + std::to_string(load_cells));
+    const int start_cells = judge_start_rounds(registry);
+    // Seven counts of streams a row of the build's own cards: six rows on sm_120a, nine on sm_89,
+    // five on sm_86, two on sm_75.
+    const std::string_view arch = ninferno::ops::detail::generic::kernel_facts::build_arch();
+    const int own_rows          = arch == "120a" ? 6
+                                  : arch == "89" ? 9
+                                  : arch == "86" ? 5
+                                  : arch == "75" ? 2
+                                                 : 0;
+    std::printf("the start's own rounds judged: %d cells, %d rows of sm_%s cards\n", start_cells,
+                own_rows, std::string(arch).c_str());
+    expect(start_cells >= 7 * own_rows,
+           "the start's own rounds judged: " + std::to_string(start_cells));
     expect(r1_cells >= 20 && joint_cells >= 10 && pick_cells >= 14 && table_cells >= 30,
            "the exam covers the stands' cells (" + std::to_string(r1_cells) + " R_1, " +
                std::to_string(joint_cells) + " R_1 / R_C, " + std::to_string(pick_cells) +

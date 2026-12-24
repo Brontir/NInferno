@@ -67,6 +67,27 @@ void table_well_formed() {
         expect(!r.target || r.l2_mib > 0 || unresolved,
                where + ": a target needs a sourced L2 capacity (see gpu-facts.md)");
         expect(find_gpu_facts(r.pci_device_id) == &r, where + ": found by its id");
+        // The memory a row names fits its bus and its pin rate: stacks of HBM on buses of 1024
+        // bits a stack, GDDR chips of 32 bits on buses to 512; GDDR5 to 9 Gbit/s a pin, GDDR6 to
+        // 20, GDDR6X 19 to 23, GDDR7 from 24, on Blackwell alone. Two GDDR7 boards are clocked
+        // below that, as NVIDIA's pages give them (the RTX PRO 4000 Blackwell SFF Edition, 432
+        // GB/s, and the RTX PRO 2000 Blackwell, 288): a row that does not fit is a slip or a
+        // third such board, to be named here with its source.
+        {
+            const bool hbm =
+                r.memory_type == MemoryType::Hbm2 || r.memory_type == MemoryType::Hbm2e ||
+                r.memory_type == MemoryType::Hbm3 || r.memory_type == MemoryType::Hbm3e;
+            const bool clocked_down = r.pci_device_id == 0x2C33 || r.pci_device_id == 0x2D30;
+            bool fits = r.memory_type != MemoryType::Unknown && hbm == (r.bus_bits >= 1024);
+            if (r.memory_type == MemoryType::Gddr5) fits = fits && r.gbps <= 9;
+            if (r.memory_type == MemoryType::Gddr6) fits = fits && r.gbps <= 20;
+            if (r.memory_type == MemoryType::Gddr6x) fits = fits && r.gbps >= 19 && r.gbps <= 23;
+            if (r.memory_type == MemoryType::Gddr7) {
+                fits = fits && r.major == 12 && ((r.gbps >= 24) != clocked_down);
+            }
+            expect(fits, where + ": its memory (" + std::string(to_string(r.memory_type)) +
+                             ") fits its bus and its pin rate");
+        }
         // The chip's structure bounds the L2 (#958 review): each 32-bit memory controller carries
         // at most 8 MiB on Ada and GB20x, 512 KiB on TU10x and GA10x, 256 KiB on TU116/TU117
         // (a board may carry less, with slices disabled). HBM chips (GV100, GA100, GH100, GB100)
@@ -313,7 +334,8 @@ void laptops_conservative() {
     const std::string row =
         R"({"schema":1,"gpus":[{"id":"0x2717","name":"x","chip":"ad103","cc":89,)"
         R"("segment":"geforce","form":"laptop","sms":76,"boost_mhz":2040,"bus_bits":256,)"
-        R"("gbps":18.0,"tdp_w":150,"vram_gib":16,"pcie":4,"sources":["https://example.org/"]}]})";
+        R"("gbps":18.0,"memory_type":"GDDR6","tdp_w":150,"vram_gib":16,"pcie":4,)"
+        R"("sources":["https://example.org/"]}]})";
     const std::vector<GpuFactsRow> table = parse_gpu_facts(row);
     const auto clock                     = [&](int driver_khz) {
         return machine_facts(DriverReport{0x2717, 8, 9, 76, driver_khz, 9001000, 256}, table)
@@ -390,6 +412,34 @@ void grid() {
                                         std::floor(16 * std::log2(2500000.0) + 0.5) / 16))),
            "the clock is the grid point");
     std::printf("unknown sm120 48 SM, driver 2500 MHz / 14001 MHz: %s\n", describe(u).c_str());
+}
+
+// The row's memory reaches the facts and gives a memory channel its width; a board off the table
+// has no memory named and goes by its memory clock, as every board did before the rows named it.
+void memory_types() {
+    const MachineFacts sff =
+        machine_facts(DriverReport{0x2C33, 12, 0, 70, 1342000, 9000000, 192}, gpu_facts_table());
+    expect(sff.source == FactSource::Verified && sff.memory_type == MemoryType::Gddr7 &&
+               dram_channel_bits(sff.memory_type, sff.memory_clock_khz) == 8 &&
+               dram_channel_bits(MemoryType::Unknown, sff.memory_clock_khz) == 16,
+           "RTX PRO 4000 Blackwell SFF Edition: GDDR7 at 18 Gbit/s has channels of 8 bits");
+    const MachineFacts ada =
+        machine_facts(DriverReport{0x2684, 8, 9, 128, 2520000, 10501000, 384}, gpu_facts_table());
+    expect(ada.memory_type == MemoryType::Gddr6x &&
+               dram_channel_bits(ada.memory_type, ada.memory_clock_khz) == 16,
+           "RTX 4090: GDDR6X, channels of 16 bits");
+    const MachineFacts unknown =
+        machine_facts(DriverReport{0, 12, 0, 48, 2500000, 14001000, 192}, gpu_facts_table());
+    expect(unknown.memory_type == MemoryType::Unknown &&
+               dram_channel_bits(unknown.memory_type, unknown.memory_clock_khz) == 8 &&
+               dram_channel_bits(MemoryType::Unknown, 9000000) == 16,
+           "a board off the table: no memory named, its channels by its memory clock");
+    for (const MemoryType t :
+         {MemoryType::Gddr5, MemoryType::Gddr6, MemoryType::Gddr6x, MemoryType::Hbm2,
+          MemoryType::Hbm2e, MemoryType::Hbm3, MemoryType::Hbm3e}) {
+        expect(dram_channel_bits(t, 14001000) == 16 && to_string(t) != "unknown",
+               "a named memory but GDDR7 has channels of 16 bits at any clock");
+    }
 }
 
 void mig_and_zero_clocks() {
@@ -539,7 +589,8 @@ void malformed_tables_refused() {
     };
     const std::string row =
         R"({"id":"0x2684","name":"x","chip":"ad102","cc":89,"segment":"geforce","form":"desktop",)"
-        R"("sms":128,"boost_mhz":2520,"bus_bits":384,"gbps":21.0,"tdp_w":450,"vram_gib":24,"pcie":4,)";
+        R"("sms":128,"boost_mhz":2520,"bus_bits":384,"gbps":21.0,"memory_type":"GDDR6X",)"
+        R"("tdp_w":450,"vram_gib":24,"pcie":4,)";
     const std::string src = R"("sources":["https://example.org/"]})";
     expect(parse_gpu_facts(R"({"schema":1,"gpus":[)" + row + src + "]}").size() == 1, "one row");
     refused(R"({"schema":1,"gpus":[)" + row + R"("sources":[]}]})", "a row without a source");
@@ -547,6 +598,14 @@ void malformed_tables_refused() {
             "a plain-http source");
     refused(R"({"schema":1,"gpus":[)" + row + src + "," + row + src + "]}", "a repeated id");
     refused(R"({"schema":2,"gpus":[]})", "another schema");
+    std::string no_memory = row;
+    no_memory.erase(no_memory.find("\"memory_type\""),
+                    std::string("\"memory_type\":\"GDDR6X\",").size());
+    refused(R"({"schema":1,"gpus":[)" + no_memory + src + "]}", "a row without its memory");
+    std::string odd_memory = row;
+    odd_memory.replace(odd_memory.find("GDDR6X"), 6, "GDDR6Y");
+    refused(R"({"schema":1,"gpus":[)" + odd_memory + src + "]}",
+            "a memory the table does not know");
     std::string desktop_min = row;
     desktop_min.replace(desktop_min.find("\"bus_bits\""), 0, "\"boost_min_mhz\":1500,");
     refused(R"({"schema":1,"gpus":[)" + desktop_min + src + "]}", "boost_min_mhz on a desktop");
@@ -625,6 +684,7 @@ int main() {
         lab_cards_old_vs_new();
         deterministic_and_driver_blind();
         memory_variants();
+        memory_types();
         subsystem_boards();
         laptops_conservative();
         grid();

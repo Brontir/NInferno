@@ -762,7 +762,8 @@ std::size_t definition_count(const std::string& file, const std::string& name) {
 // The files a constant's initialiser may name constants of, after the file that holds it.
 const std::vector<std::string>& lookup_files() {
     static const std::vector<std::string> files = {"generic_gemm.h", "generic_gemm_internal.h",
-                                                   "../route_pins.h", "../../core/units.h"};
+                                                   "generic_ring_shape.h", "../route_pins.h",
+                                                   "../../core/units.h"};
     return files;
 }
 
@@ -825,6 +826,33 @@ const std::vector<NotRule>& not_rules() {
         {"generic_fp8_block.cu", "kSmemBytes", 1, "a kernel's shared memory use (counted)"},
         {"generic_fp8_block.h", "kFp8BlockRows", 1,
          "the FP8 tile's weight rows, one 128-row scale block (a layout fact)"},
+        {"generic_ring.cuh", "kHalfRows", 1, "a kernel's tile rows (a tile shape, counted)"},
+        {"generic_ring.cuh", "kTokens", 3, "the tokens of a lane of the tile (counted)"},
+        {"generic_ring.cuh", "kValues", 1,
+         "the activation values a thread quantizes at once (counted)"},
+        {"generic_ring.cuh", "kMine", 1, "how many times a stage it does (counted)"},
+        {"generic_ring_codecs.cuh", "kMins", 13, "a codec's groups with a min (counted)"},
+        {"generic_ring_quantize.cuh", "kValueLimit", 1,
+         "the exact ring's largest activation, whose scale fits 31 bits (arithmetic)"},
+        {"generic_ring_shape.h", "kRingBlockBytes", 1,
+         "the shared memory a board gives a block (a device limit)"},
+        {"generic_ring_shape.h", "kRingCompanionBytes", 1,
+         "the shared memory padded CTAs leave a kernel beside them (that kernel's need)"},
+        {"generic_ring_shape.h", "kRingSplitRows", 1,
+         "the ring's tile rows with its rows split (a tile shape, counted)"},
+        {"generic_wide.cuh", "kStepBytes", 1, "a step of the activation's stages (counted)"},
+        {"generic_wide_codecs.cuh", "kBytes", 1, "a codec's bytes a superblock (a layout fact)"},
+        {"generic_wide_shape.h", "kWideCollectBytes", 1,
+         "what an SM reads a clock in wide_collect_kernel, for the plan of a launch (measured; it "
+         "changes the cut of the last wave, never the route or the bytes)"},
+        {"generic_wide_shape.h", "kWideColumns", 1, "the kernel's tile tokens (tile shapes)"},
+        {"generic_wide_shape.h", "kWideMostColumns", 1, "the widest of them (a tile shape)"},
+        {"generic_wide_shape.h", "kWideOutputBytes", 1, "a kernel's shared memory use (counted)"},
+        {"generic_wide_shape.h", "kWidePassTokens", 1,
+         "the tokens of a launch: a wider call runs a pass at a time, so that its planes do not "
+         "grow with it (a design width; the same bytes in any pass)"},
+        {"generic_wide_shape.h", "kWideRows", 1, "a kernel's tile rows (a tile shape, counted)"},
+        {"generic_wide_shape.h", "kWideWarpRows", 1, "a warp's rows of them (counted)"},
         {"generic_i8.cu", "kRingBytes", 1, "a kernel's load ring size (counted)"},
         {"generic_i8.cu", "kRowsPerBlock", 1, "a kernel's tile rows (a tile shape, counted)"},
         {"generic_i8.cu", "kSmemBytes", 1, "a kernel's shared memory use (counted)"},
@@ -921,6 +949,14 @@ const std::vector<NotRule>& not_rules() {
          "fact)"},
         {"rmma_geometry.h", "kTileBytes", 1,
          "the bytes of one accumulator tile, 4 floats a lane (a layout fact)"},
+        {"round_timer.cpp", "kRowsAtOnce", 1,
+         "the rows one turn of a race times, as the timer has events; no route is chosen by it"},
+        {"round_timer.cpp", "kSmallBytes", 1,
+         "the weight below which a timed row holds more launches, for the timer's grain; no route "
+         "is chosen by it"},
+        {"round_timer.cpp", "kLargeBytes", 1,
+         "the weight from which a timed row holds fewer launches, of a millisecond each; no route "
+         "is chosen by it"},
         {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
          "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
          "copies"},
@@ -970,6 +1006,12 @@ const std::map<std::string_view, std::string_view>& structural_roots() {
          "(test_moe)"},
         {"kSlotWarps", "the register file in warps of 128 registers a thread: 65536 / (32 * 128)"},
         {"kVecWarps", "the vector kernel's CTA size in warps, a count of the kernel"},
+        {"kRingMaxColumns",
+         "shared memory: a block holds two slots of 128 rows of the widest format (Q6_K, 212 bytes "
+         "a superblock) and of 64 activation columns, 91 of its 99 KiB"},
+        {"kRingMaxExactColumns",
+         "the register file: a thread of the one CTA an SM holds has 255, and a lane's sums of "
+         "twelve 8-column tiles of 16 bits are 108 of them with Q4_K's products"},
         {"kVecBoundedBlocks",
          "resident CTAs the 72-register instance holds on a 64K-register SM: 65536 / (128 * 72)"},
     };

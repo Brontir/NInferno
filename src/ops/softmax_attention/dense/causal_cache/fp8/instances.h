@@ -19,7 +19,7 @@ struct Fp8KvGroupedInstance {
                                                              : kRowTiles == 3 ? 12
                                                                               : 8,
                                              kWideKeys ? 64 : 32, kWideKeys ? 1 : 2>;
-    using Merge                    = Fp8KvMergeSchedule<G::KVHeads == 4 ? 256 : 64>;
+    using Merge                    = Fp8KvMergeSchedule;
 };
 
 // 128 x 64 tuned; Volta's 96 KiB and Turing's 64 KiB take the first smaller tile that fits (the

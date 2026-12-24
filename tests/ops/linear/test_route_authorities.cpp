@@ -59,8 +59,8 @@ int g_described = 0, g_describe_threw = 0, g_describe_attempts = 0;
 // whether or not an earlier authority would have answered first in the walk.
 std::set<std::string> g_direct_sources;
 int g_direct_answers = 0;
-// Described calls without workspace whose asked route is not the selection's (the A16 heuristic's
-// instead): the evidence must be that heuristic's.
+// Described calls without workspace whose asked route is not the selection's (its A16 stand-in's
+// instead): the evidence must be that stand-in's.
 int g_substituted = 0;
 
 void fail(const std::string& what) {
@@ -326,9 +326,10 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
         const std::string tail = " " + generic::evidence_text(a.evidence);
         if (!text.ends_with(tail)) fail(where + ": describe_text does not end with " + tail);
     } catch (const std::exception& error) { describe_threw(where, a.route, true, error); }
-    // Without workspace a W4A4, W4A8 or I8 selection runs the A16 heuristic's route instead
-    // (workspace_free_route): the description names that route, and the evidence is the evidence
-    // of the walk that gave it, never the selection's of another route.
+    // Without workspace a W4A4, W4A8, I8 or ring selection runs an A16 route instead
+    // (workspace_free_route): the heuristic's, under the invariant profile the one of its own
+    // order of additions. The description names that route, and the evidence is the evidence of the
+    // walk that gave it, never the selection's of another route.
     ++g_describe_attempts;
     try {
         const auto d =
@@ -341,23 +342,25 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
         }
         const generic::Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k,
                                    problem.epilogue};
-        const generic::RouteAnswer heuristic =
-            generic::heuristic_answer(generic::ask_below_profiles(t, prefill), a16, w);
+        const generic::RouteAnswer stand_in =
+            ops::invariant_routes_active()
+                ? generic::invariant_a16_answer(a16, w, t)
+                : generic::heuristic_answer(generic::ask_below_profiles(t, prefill), a16, w);
         // The route the run path takes for this call (the description's asked route is that).
         const generic::Route run_route =
             generic::workspace_free_route(a.route, problem, w, t, prefill, false);
         const bool kept = run_route == a.route;
         if (!kept) ++g_substituted;
-        const generic::RouteAnswer& owner = kept ? a : heuristic;
+        const generic::RouteAnswer& owner = kept ? a : stand_in;
         if (!(d->resolved.asked == run_route)) {
             fail(where + ": without workspace the description asks for " +
                  generic::route_name(d->resolved.asked) + ", the run path takes " +
                  generic::route_name(run_route));
-        } else if (!kept && !(run_route == heuristic.route)) {
+        } else if (!kept && !(run_route == stand_in.route)) {
             fail(where + ": without workspace the run path takes " +
                  generic::route_name(run_route) + ", neither the selection's " +
-                 generic::route_name(a.route) + " nor the A16 heuristic's " +
-                 generic::route_name(heuristic.route));
+                 generic::route_name(a.route) + " nor its A16 stand-in " +
+                 generic::route_name(stand_in.route));
         } else if (!same_evidence(*d->evidence, owner.evidence)) {
             fail(where + ": without workspace the call asks for " +
                  generic::route_name(d->resolved.asked) + " with the evidence of " +
@@ -374,13 +377,22 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
     } catch (const std::exception& error) { describe_threw(where, a.route, false, error); }
 }
 
+// The kinds an answer's evidence reached: its own, and the one the route policy demoted for it (a
+// table's borrowed entry answers no call under the evidence policy, it is named there).
+void reach_kinds(const generic::Evidence& e) {
+    g_reached_kinds.insert(generic::evidence_kind_name(e.kind));
+    if (!e.demoted_source.empty()) {
+        g_reached_kinds.insert(generic::evidence_kind_name(e.demoted_kind));
+    }
+}
+
 void check_evidence(const generic::RouteAnswer& a, const std::set<std::string_view>& names,
                     const std::string& where, bool invariant) {
     using K                    = generic::Evidence::Kind;
     using R                    = generic::Evidence::Ranker;
     const generic::Evidence& e = a.evidence;
     g_reached_sources.insert(std::string(e.source));
-    g_reached_kinds.insert(generic::evidence_kind_name(e.kind));
+    reach_kinds(e);
     if (names.count(e.source) == 0)
         fail(where + ": unlisted source '" + std::string(e.source) + "'");
     if (invariant && e.source != "invariant-profile") {
@@ -493,7 +505,7 @@ std::string known_source(const KnownCase& c) {
         const generic::RouteAnswer answer = generic::select_answer(problem, w, c.tokens, c.prefill);
         const generic::Evidence& e        = answer.evidence;
         g_reached_sources.insert(std::string(e.source));
-        g_reached_kinds.insert(generic::evidence_kind_name(e.kind));
+        reach_kinds(e);
         // The same call, every authority asked on its own (the pin, the probe and the profile are
         // in force here, which the board grids never set but for the invariant profile).
         check_direct(generic::resolve_ask(c.tokens, c.prefill), problem, w, listed_sources(),
@@ -525,15 +537,18 @@ void check_known() {
         {"rtx4090", q8, big, a16, 4, false, 2, "route-probe"},
         {"rtx4090", q8, big, a16, 4, false, 3, "route-pin"},
         {"rtx4090", q8, big, a16, 512, true, 4, "route-pin"},
-        // the route table (an entry of ad102.json itself, measured on the board), the cost model,
-        // the rules, the MMQ gate
-        {"rtx4090", q4k, own, a16, 512, true, 0, "route-table", "measured"},
-        // the 4096x4096 store entry ad102.json lacks: borrowed, and under --route-policy evidence
-        // (#614 F2) demoted to the rules, the borrowed answer named
-        {"rtx4090", q4k, big, a16, 512, true, 0, "tiled-rule", "demoted=route-table:borrowed"},
+        // a prefill call: the ring tile where the policy allows int8 activations and one pass of it
+        // holds the call, else the wide one, ahead of the table, the gate and the other rules
+        {"rtx4090", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "ring-prefill-rule", "", "ring"},
+        {"rtx4090", q6k, big, LinearPolicy::AllowA8, 1, true, 0, "ring-prefill-rule", "", "ring"},
+        {"rtx4090", QType::GGML_IQ3_S, big, LinearPolicy::AllowA8, 512, true, 0,
+            "wide-prefill-rule", "", "wide"},
+        {"rtx4090", q6k, big, a16, 24, true, 0, "wide-prefill-rule", "", "wide"},
+        {"rtx4090", q4k, own, a16, 512, true, 0, "wide-prefill-rule", "", "wide"},
         // AD102 is held out of the analyzer at T 1-8 (route_analyzer.h kHeldChips, #1211): its
-        // decode
-        // calls keep the table and the rules
+        // decode calls keep the route table (an entry of ad102.json itself, measured on the board)
+        // and the rules. The 4096x4096 store entry ad102.json lacks: borrowed, and under
+        // --route-policy evidence (#614 F2) demoted to the rules, the borrowed answer named.
         {"rtx4090", q4k, own, a16, 1, false, 0, "route-table", "measured"},
         {"rtx4090", q4k, big, a16, 1, false, 0, "rmma-rule", "demoted=route-table:borrowed"},
         // a decode call on a board the analyzer prices: its ranked routes (route_analyzer.h
@@ -550,12 +565,19 @@ void check_known() {
             "r8.w4r1"},
         {"rtx5090", q4k, big, LinearPolicy::AllowA8, 4, false, 0, "analyzer", "predicted",
             "rmma.m1.n1.w1x8"},
+        // the ring tile from five tokens, ahead of the analyzer: int8 where the policy has it, else
+        // its 16-bit schedule; under the invariant profile that one at every width
+        {"rtx5090", q4k, big, LinearPolicy::AllowA8, 5, false, 0, "ring-verify-rule", "", "ring"},
+        {"rtx5090", q4k, big, a16, 9, false, 0, "ring-verify-rule", "", "ring.exact"},
+        {"rtx5090", q4k, big, a16, 1, false, 1, "invariant-profile", "", "ring.exact"},
+        {"rtx5090", q4k, big, a16, 512, true, 1, "invariant-profile", "", "ring.exact"},
+        // the cost model, the rules, the MMQ gate: what the tiles of a prefill leave them
         {"rtx4090", q8, big, a16, 64, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
-        {"rtx4090", q6k, big, a16, 24, true, 0, "rmma-rule"},
-        {"rtx4090", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
-        {"rtx4090", QType::GGML_IQ3_S, big, LinearPolicy::AllowA8, 512, true, 0,
+        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "rmma-rule"},
+        {"rtx4090", QType::GGML_IQ2_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
+        {"rtx2080ti", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
         // keeps the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,
@@ -564,6 +586,15 @@ void check_known() {
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
     };
+    // A round of several sequences: the ring answers ahead of the matrix kernel's rule for them.
+    {
+        const ops::ScopedRoundLanes lanes(4);
+        const std::string got = known_source({"rtx5090", QType::GGML_IQ4_XS, big,
+                                              LinearPolicy::AllowA8, 12, false, 0, "", "", "ring"});
+        if (got != "ring-verify-rule route=ring") {
+            fail("a round of four sequences, IQ4_XS T=12: answered by '" + got + "'");
+        }
+    }
     for (const KnownCase& c : cases) {
         const std::string got  = known_source(c);
         std::string want       = c.evidence.empty()

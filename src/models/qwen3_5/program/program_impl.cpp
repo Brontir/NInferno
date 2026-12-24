@@ -54,7 +54,7 @@ std::uint32_t normalized_private_capacity(const ContextCacheOptions& options) {
 
 ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl& plan,
                          DeviceContext& device_in, const StartupObserver& startup_observer,
-                         HostTierPins&& host_pins)
+                         HostTierPins&& host_pins, const RoundTrial& trial)
     : model(model_in), device(device_in), capacity(plan.capacity), kv_capacity(plan.kv_capacity),
       max_concurrency(plan.max_concurrency), context_cache(plan.context_cache),
       continuation_capacity(normalized_private_capacity(plan.context_cache)),
@@ -66,15 +66,17 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       draft_width(plan.draft_width),
       watchdog_policy{plan.acceptance_floor, plan.watchdog_window, plan.watchdog_min_rounds},
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
-      copy_min_match(plan.ngram_min_match), default_step_down(plan.step_down),
-      speculation_load(plan.load), speculation_context_limit(plan.context_limit),
+      copy_min_match(plan.ngram_min_match), side_drafts(plan.side_drafts),
+      default_step_down(plan.step_down), speculation_load(plan.load),
+      speculation_context_limit(plan.context_limit),
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
       use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
       kv_payload_bytes(plan.persistent.kv_payload_bytes),
       graph_allowance_bytes(plan.graph_allowance_bytes), workspace_plan(plan.workspace),
-      persistent(plan.persistent.bytes), workspace_storage(plan.workspace.capacity),
+      weight_walk_mode(plan.weight_walk), persistent(plan.persistent.bytes),
+      workspace_storage(plan.workspace.capacity, plan.workspace.signals),
       work(DeviceSpan{workspace_storage.base(), plan.workspace.general_capacity,
-                      workspace_storage.ticket_page()}),
+                      workspace_storage.page()}),
       continuation_states(continuation_capacity), continuation_slots(continuation_capacity),
       shared_prefix_states(shared_prefix_capacity), shared_prefix_slots(shared_prefix_capacity),
       round_host(plan.causal_scoring ? std::nullopt
@@ -93,8 +95,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                    : std::nullopt),
       dflash_host(is_masked_draft_backend(plan.speculative_backend)
                       ? std::make_optional<PinnedHostBuffer>(sizeof(qwen3_5::DFlashDecodeIngress) +
-                                                             sizeof(qwen3_5::DFlashDecodeEgress) +
-                                                             sizeof(qwen3_5::DFlashPrefillIngress))
+                                                             sizeof(qwen3_5::DFlashDecodeEgress))
                       : std::nullopt),
       context_source_ready_(device_in), context_completion_(device_in),
       speculative_tail_ready_(device_in),
@@ -349,24 +350,33 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         throw std::logic_error("DFlash decode frame does not match the sequence plan");
     }
     if (plan.launch_windows.empty() != (speculative_backend == SpeculativeBackend::None) ||
-        (!plan.launch_windows.empty() && plan.launch_windows.back() != draft_window)) {
+        plan.launch_window_shapes.size() != plan.launch_windows.size() ||
+        (!plan.launch_windows.empty() &&
+         *std::max_element(plan.launch_windows.begin(), plan.launch_windows.end()) !=
+             draft_window)) {
         throw std::logic_error("speculative launch windows do not match the sequence plan");
     }
     launch_windows.reserve(plan.launch_windows.size());
     for (std::size_t w = 0; w < plan.launch_windows.size(); ++w) {
-        const std::uint32_t drafts = plan.launch_windows[w];
-        LaunchWindow& window       = launch_windows.emplace_back();
-        window.drafts              = drafts;
-        window.depth               = drafts;
+        const LaunchWindowShape& shape = plan.launch_window_shapes[w];
+        const std::uint32_t drafts     = plan.launch_windows[w];
+        if (shape.drafts != drafts || shape.sides >= drafts) {
+            throw std::logic_error("a launch window's shape does not match the sequence plan");
+        }
+        LaunchWindow& window = launch_windows.emplace_back();
+        window.drafts        = drafts;
+        window.sides         = shape.sides;
+        window.depth         = window_chain(shape);
         if (copy_window_drafts != 0 && w + 1 == plan.launch_windows.size()) {
             if (w == 0 || drafts != copy_window_drafts) {
                 throw std::logic_error("the copy window does not match the sequence plan");
             }
             window.copy  = true;
-            window.depth = plan.launch_windows[w - 1];
+            window.depth = window_chain(plan.launch_window_shapes[w - 1]);
         }
-        window.min_batch           = plan.launch_window_min_batch.at(w);
-        window.batches             = plan.launch_window_batches.at(w);
+        window.min_batch = shape.min_batch;
+        window.rows      = shape.rows;
+        window.batches   = plan.launch_window_batches.at(w);
         window.graph_bytes =
             w < plan.launch_window_graph_bytes.size() ? plan.launch_window_graph_bytes[w] : 0;
         if (io.mtp_decode) { window.mtp = io.mtp_decode->narrowed(drafts); }
@@ -384,6 +394,12 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         }
     }
     prefill_hidden = plan.persistent.prefill_hidden.bind(backing);
+    if (const auto& ahead = plan.persistent.prefill_ahead) {
+        prefill_ahead.emplace();
+        prefill_ahead->hidden = ahead->hidden.bind(backing);
+        if (ahead->recurrent) { prefill_ahead->recurrent.emplace(backing, *ahead->recurrent); }
+        if (ahead->features) { prefill_ahead->features = ahead->features->bind(backing); }
+    }
     if (plan.persistent.score_hidden) {
         score_hidden = plan.persistent.score_hidden->bind(backing);
     }
@@ -483,17 +499,17 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         dflash_host_egress  = reinterpret_cast<qwen3_5::DFlashDecodeEgress*>(
             static_cast<unsigned char*>(dflash_host->data()) +
             sizeof(qwen3_5::DFlashDecodeIngress));
-        *dflash_host_ingress        = {};
-        *dflash_host_egress         = {};
-        dflash_prefill_host_ingress = reinterpret_cast<qwen3_5::DFlashPrefillIngress*>(
-            static_cast<unsigned char*>(dflash_host->data()) +
-            sizeof(qwen3_5::DFlashDecodeIngress) + sizeof(qwen3_5::DFlashDecodeEgress));
-        *dflash_prefill_host_ingress = {};
+        *dflash_host_ingress = {};
+        *dflash_host_egress  = {};
     }
     CUDA_CHECK(cudaMemsetAsync(io.rope_delta.data, 0, io.rope_delta.bytes(), device.stream));
     if (io.mtp) {
         CUDA_CHECK(
             cudaMemsetAsync(io.mtp->position.data, 0, io.mtp->position.bytes(), device.stream));
+    }
+    if (io.mtp_decode) { // zero between a round's draft steps (ops::draft_choices)
+        const Tensor& arrived = io.mtp_decode->choices_arrived;
+        CUDA_CHECK(cudaMemsetAsync(arrived.data, 0, arrived.bytes(), device.stream));
     }
     if (!causal_scoring) {
         CUDA_CHECK(cudaMemsetAsync(token_counts.data, 0, token_counts.bytes(), device.stream));
@@ -503,7 +519,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     device.synchronize();
     if (use_cuda_graph) {
         StartupPhaseScope graph_phase(startup_observer, StartupPhase::CudaGraphPrepare);
-        prepare_graphs();
+        prepare_graphs(trial);
         graph_phase.complete();
     }
     work.reset();
@@ -702,10 +718,7 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
                 nullptr,
                 nullptr,
                 state_slot,
-                state_slot,
-                0,
-                0,
-                nullptr};
+                state_slot};
             mark_workspace_usage(workspace_plan.text_prefill);
             // Targets scored a decode step's or a round's tokens per call take that call's
             // routes (the speed profile, the release's ranking among them), not a prefill
@@ -840,8 +853,12 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
             if (!window_runs_batch(window.batches, batch)) { continue; }
             first = first == 0 ? batch : first;
             last  = batch;
+            if (window.sides != 0) {
+                out.side_drafts.push_back(
+                    {.draft_tokens = window_chain(window), .rows = batch, .columns = window.sides});
+            }
         }
-        out.speculative_graph_windows.push_back({.draft_tokens    = window.drafts,
+        out.speculative_graph_windows.push_back({.draft_tokens    = window_chain(window),
                                                  .first_batch     = first,
                                                  .last_batch      = last,
                                                  .allowance_bytes = window.graph_bytes});

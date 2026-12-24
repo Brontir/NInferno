@@ -132,7 +132,7 @@ void qwen4_qsa_call(WorkspaceLayoutBuilder& layout, std::int32_t tokens, std::in
     (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, rows) + 4096);
     if (width <= ops::kQwen4QsaMaxSparseRows) {
         alloc_scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
-                                  keys, width, rows, heads, device_execution));
+                                  storage, keys, width, rows, heads, device_execution));
     }
     alloc_scratch(layout, ops::qwen4_qsa_masked_attention_workspace_bytes(
                               storage, envelope, width, rows, heads, device_execution));
@@ -325,14 +325,14 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
     // Every member by name: one added to SequencePlanImpl breaks this binding until it is placed
     // in the key (the planner reads it) or among the members the planner leaves (the rest).
     [[maybe_unused]] const auto& [model, capacity, kv_capacity, main_page_groups, max_concurrency,
-                                  prefill_chunk, draft_window, launch_windows,
-                                  launch_window_min_batch, launch_window_batches,
-                                  speculative_batch_limit, default_draft_depth, speculative_backend,
-                                  kv_storage, ring_storage, recurrent_state_dtype, proposal_head,
-                                  draft_width, acceptance_floor, step_down, load, context_limit,
-                                  watchdog_window, watchdog_min_rounds, shared_trip_floor,
-                                  ngram_draft_tokens, ngram_min_match, kv_lease_window,
-                                  decode_pacing, features, use_cuda_graph, causal_scoring, device,
+                                  prefill_chunk, draft_window, launch_windows, launch_window_shapes,
+                                  launch_window_batches, side_drafts, speculative_batch_limit,
+                                  default_draft_depth, speculative_backend, kv_storage,
+                                  ring_storage, recurrent_state_dtype, proposal_head, draft_width,
+                                  acceptance_floor, step_down, load, context_limit, watchdog_window,
+                                  watchdog_min_rounds, shared_trip_floor, ngram_draft_tokens,
+                                  ngram_min_match, kv_lease_window, decode_pacing, features,
+                                  use_cuda_graph, weight_walk, causal_scoring, device,
                                   multiprocessor_count, context_cache, persistent, workspace,
                                   graph_allowance_bytes, launch_window_graph_bytes,
                                   device_reservation_bytes] = plan;
@@ -342,6 +342,7 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
             .draft_window            = draft_window,
             .launch_windows          = launch_windows,
             .launch_window_batches   = launch_window_batches,
+            .side_drafts             = side_drafts,
             .speculative_batch_limit = speculative_batch_limit,
             .speculative_backend     = speculative_backend,
             .kv_storage              = kv_storage,

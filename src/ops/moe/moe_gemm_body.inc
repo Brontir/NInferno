@@ -1,6 +1,5 @@
 // The body of moe_gemm_kernel (kRelocated false: the banks as stored) and relocated_moe_gemm (true:
-// expert planes from GemmArgs::expert_codes), included into both: the plain kernel compiles from
-// the same text as before the offload, so its SASS and kernel_facts rows do not move (#1571).
+// expert planes from GemmArgs::expert_codes), included into both (#1571).
 constexpr int R     = Decoder::kRun;
 constexpr int KStep = 4 * R;
 constexpr int J     = R / 4;

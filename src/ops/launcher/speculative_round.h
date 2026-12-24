@@ -2,6 +2,7 @@
 
 #include "core/tensor.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/speculative_round.h"
 
 #include <cuda_runtime.h>
 
@@ -21,7 +22,8 @@ void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const 
                                              Tensor& licensed_tokens, Tensor& licensed_counts,
                                              Tensor& accepted, std::int32_t token_domain,
                                              const SamplingConfig* configs, DeviceSpan workspace,
-                                             cudaStream_t stream);
+                                             cudaStream_t stream,
+                                             const SpeculativeSideDrafts* sides);
 
 void speculative_accept_sparse_drafts_launch(
     const Tensor& target_tokens, const Tensor& logits, const Tensor& drafts,

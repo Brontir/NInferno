@@ -1,0 +1,12 @@
+# The kernels that wait inside for a word another CTA or the host writes, checked by
+# tools/wait_sass_audit.py (ctest ninferno_wait_sass_audit_test). A line:
+#   the sources under src/ (a glob; each has the kernel), the kernel (a regex), the load that waits
+#   (a regex on the SASS opcode), whether each such load of a kernel waits or one at least, the
+#   least architecture that has it.
+# A new kernel that polls belongs here.
+ops/generic/generic_ring_*.cu ring::ring_kernel LDG\S*\.STRONG each sm_80
+ops/generic/generic_wide_*.cu wide::wide_kernel LDG\S*\.STRONG each sm_80
+ops/moe/moe_stage.cu (stage_copy|cpu_merge)_kernel LDG\S*\.STRONG\.SYS one sm_70
+ops/softmax_attention/gemma4/launch.cu gemma4 LDG(?!\S*\.128)(?=\S*\.STRONG) one sm_70
+ops/softmax_attention/gemma4/narrow.cu gemma4_weigh_kernel LDG\S*\.STRONG each sm_80
+ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu gdn_norm_gating_split_k_kernel LDG\S*\.STRONG one sm_70

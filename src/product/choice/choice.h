@@ -207,8 +207,8 @@ struct LinearShape {
 // ModelFacts::prefill_routes): ggml's matrix kernel; the W4A8 tiles, classic or producer-warp (a
 // Q8_0 linear's int8 tile among them); another kernel of 8- or 4-bit activations (I8, R8, the
 // vector kernel, W4A4); one of 16-bit activations (the register, tiled and staged MMA, the scalar
-// route; Volta's CUTLASS runs a tiled call). Unknown: not asked, or not answered.
-enum class PrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16 };
+// route; Volta's CUTLASS runs a tiled call); the wide tile. Unknown: not asked, or not answered.
+enum class PrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16, Wide };
 
 // The kernels of a routed layer's two grouped stages at a decode width, and the share of the
 // routed bytes the layers that take them hold (ModelFacts::moe_routes).
@@ -712,9 +712,9 @@ enum class ChunkBasis : std::uint8_t { None, Own, CarriedCurve, VerifiedCurve, T
 // Whether `kv`'s read cost on `generation` for `model` rests on two lab cards (INT8: the reference
 // codec, priced at kDramEta): its kKvSmRate row for the model's family and geometry, else its own
 // kKvReadFactor row, except for a codec with a kKvSmRate row of another geometry on the generation
-// (an SM-bound read: its factor row only prices, #863). The worth takes a codec only where it does
-// (principle 4); one carried from another generation, or of one card, prices the estimate but stays
-// the default or a pin.
+// (its read follows the geometry: the factor row only prices, #863). The worth takes a codec only
+// where it does (principle 4); one carried from another generation, or of one card, prices the
+// estimate but stays the default or a pin.
 [[nodiscard]] bool kv_decides(const ModelFacts& model, std::string_view generation,
                               KvCacheStorage kv) noexcept;
 // Whether the worth decides the KV codec and the activations for `model` on this card: its

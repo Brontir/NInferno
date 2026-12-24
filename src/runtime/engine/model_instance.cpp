@@ -19,10 +19,12 @@
 #include "core/paged_kv_cache.h"
 #include "core/startup.h"
 #include "core/sys.h"
+#include "core/weight_walk.h"
 #include "models/qwen3_5/execution/parameters.h"
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/measurement.h"
 #include "models/qwen3_5/model.h"
+#include "models/qwen3_5/program/planning/workspace_plan.h"
 #include "models/qwen3_5/program/program.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/route_table.h"
@@ -31,6 +33,8 @@
 #include "ops/generic/shortlist.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_duel.h"
+#include "ops/generic/route_duel_run.h"
 #include "ops/route_options.h"
 #include "ops/route_pins.h"
 
@@ -180,12 +184,8 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
     }
     line("warm_up.widths", list);
     const ops::RouteTableStatus routes = ops::route_table_status();
-    line("sources.route_table", routes.loaded
-                                    ? routes.content_sha256 + " + " + routes.lender_sha256 +
-                                          (routes.moe_predicted_sha256.empty()
-                                               ? std::string()
-                                               : " + moe pick " + routes.moe_predicted_sha256)
-                                    : "none");
+    line("sources.route_table",
+         routes.loaded ? routes.content_sha256 + " + " + routes.lender_sha256 : "none");
     // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
     // off), so that `ninferno-serve --plan` reads the record the start reads.
     if (probe.maintainer.route_policy == RoutePolicy::Shortlist) {
@@ -290,6 +290,12 @@ void check_route_pin_options(const EngineOptions& options) {
 }
 
 } // namespace
+
+bool takes_route_duels(const EngineOptions& options) {
+    return options.maintainer.start_timing != TuneMode::Off &&
+           options.maintainer.route_policy == RoutePolicy::Relative &&
+           options.activations != ActivationMode::Exact;
+}
 
 void validate_engine_options(const EngineOptions& options) {
     if (options.artifact_path.empty()) {
@@ -650,6 +656,14 @@ std::string grouped_count(std::uint64_t value) {
     return digits;
 }
 
+// What a start may spend on the duels of its dense routes (ops/generic/route_duel_run.h). On eight
+// boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of
+// it: the calls left out cost at most 0.04 % of a round.
+constexpr double kRouteDuelSeconds = 3.0;
+// And on the rounds before them that say whether a companion's tile takes their calls (time_tiles),
+// which then need no duel.
+constexpr double kTileSeconds = 1.0;
+
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
 // rung the free memory picks (no tuner, no kernel warm-up, no Program).
 ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& device,
@@ -672,6 +686,18 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     ". Prepare a table for this model or serve without --route-policy");
             }
         }
+    }
+    // An exact engine leaves the winners of a fast one beside it alone.
+    const bool route_duels = takes_route_duels(options);
+    const auto model_identity =
+        route_duels ? artifact::source_identity(options.artifact_path).value_or("") : std::string();
+    if (options.activations != ActivationMode::Exact) {
+        const bool companion = options.use_cuda_graph &&
+                               options.maintainer.weight_walk != WeightWalkMode::Off &&
+                               weight_walk_rule(device.device_class()).has_value();
+        ops::detail::generic::set_route_duel(
+            route_duels ? options.maintainer.start_timing : TuneMode::Off,
+            options.maintainer.tune_cache, nvidia_driver_release(), companion);
     }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
@@ -794,8 +820,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         bool main = false; // the served ladder: an option its top rung cannot plan is refused
     };
 
-    // A rung's planner (no device state is read). `held`: the driver holds the graphs' memory.
+    // A rung's planner (no device state is read). `held`: the driver holds the graphs' memory. The
+    // rungs ask the capacities of the same layers.
+    models::qwen3_5::detail::CapacityMemo capacities;
     const auto planner_at = [&](const Ladder& ladder, const PlanRung& rung, bool held) {
+        const models::qwen3_5::detail::ScopedCapacityMemo remembered(capacities);
         return models::qwen3_5::make_sequence_planner(
             execution, device,
             planned_at(rung.max_context, rung.cached_states, ladder.concurrency, rung.prefill_chunk,
@@ -895,6 +924,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const bool warm_up_cacheable = [&] {
         MaintainerOptions steering = options.maintainer;
         steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
+        // The duels choose among decode kernels, which a start with a kept loop launches too.
+        steering.start_timing      = MaintainerOptions{}.start_timing;
         const std::string commit   = build_of()["git_commit"];
         return steering == MaintainerOptions{} && !commit.ends_with("-dirty") &&
                commit != "unknown";
@@ -1191,6 +1222,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.free_bytes         = free_bytes;
         out.base_margin_bytes  = margins.base;
         out.reserve_bytes      = margins.reserve;
+        if (route_duels) {
+            out.route_verdicts = ops::detail::generic::round_verdicts(model_identity);
+        }
         // What the warm-up was given on the chosen rung: the allowance, or the cold loop's
         // recorded bytes where they are larger and the start skips the loop.
         const std::optional<PlanRungCost> chosen_cost = cost(chosen.rung);
@@ -1529,7 +1563,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         const auto probe_options         = [&](std::uint32_t max_context) {
             return probe_options_on(resolved, max_context);
         };
-        const auto probe_program = [&](std::uint32_t max_context) {
+        const auto probe_program = [&](std::uint32_t max_context,
+                                       const models::qwen3_5::RoundTrial& trial = {}) {
             EngineOptions probe = probe_options(max_context);
             // Planned as with the graphs held: its reservation is the probe's buffers alone.
             models::qwen3_5::SequencePlanner planner =
@@ -1537,7 +1572,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const std::uint32_t pages = planner.capacity_curve().minimum_main_page_groups;
             probe_buffer_bytes        = planner.capacity_curve().reservation_bytes(pages);
             return models::qwen3_5::create_program(execution, std::move(planner).finalize(pages),
-                                                   device, unobserved);
+                                                   device, unobserved, {}, trial);
         };
         {
             // Whether this process launched kernels before: the loop then runs warm.
@@ -1571,7 +1606,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             // warm-up's planned ones (ninferno-serve's --spec auto, #1480) too, before the free
             // memory is read: they are part of the cold loop's measurement, so they leave the
             // process cold.
-            g_kernels_launched                                = true;
+            g_kernels_launched = true;
+            // The probe's graphs are the served Program's at a short context: what they launch is
+            // what a round will.
+            std::optional<ops::detail::generic::DenseCallRecorder> recorder;
+            if (route_duels) { recorder.emplace(); }
             std::unique_ptr<models::qwen3_5::Program> program = probe_program(probe_context);
             note_stack_limit("the decode graphs at a " + std::to_string(probe_context) +
                              "-token context");
@@ -1640,11 +1679,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             warm_up.prefill_widths = widths;
             program.reset();
             device.synchronize();
-            const std::size_t free_after_probe = current_free_device_bytes();
-            const std::size_t left =
-                free_before_probe > free_after_probe ? free_before_probe - free_after_probe : 0;
-            warm_up.allowance_reserve_bytes =
-                warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
+            const auto taken_since_probe = [&] {
+                const std::size_t now = current_free_device_bytes();
+                return free_before_probe > now ? free_before_probe - now : std::size_t{0};
+            };
+            std::size_t left = taken_since_probe();
             // Every completed loop writes the record: a cold one its measurement (confirmed once
             // a second cold loop measured the same, at the larger of the two), a warm one its
             // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
@@ -1653,6 +1692,48 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                      merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
                                                         warm_up.stack_limit_source, warm_up.cold));
             }
+            if (recorder) {
+                // Before the served Program captures its graphs, which take the winners, and
+                // while the memory of its sequences is free.
+                const std::size_t loop_stack = current_stack_limit_bytes();
+                const std::uint64_t free_now = current_free_device_bytes();
+                const std::uint64_t kept_free =
+                    std::max(margins.base, margins.reserve) + margins.allowance;
+                const std::uint64_t room = free_now > kept_free ? free_now - kept_free : 0;
+                try {
+                    const auto rounds = ops::detail::generic::tile_rounds(*recorder);
+                    const std::vector calls(recorder->calls().begin(), recorder->calls().end());
+                    recorder.reset(); // of the rounds below it has nothing to learn
+                    ops::detail::generic::TileReport tiles;
+                    if (std::ranges::any_of(rounds,
+                                            [](const auto& r) { return r.asks && r.open(); })) {
+                        const auto begun = Clock::now();
+                        try {
+                            (void)probe_program(probe_context, [&](const auto& us) {
+                                ops::detail::generic::time_tiles(tiles, rounds, model_identity, us,
+                                                                 kTileSeconds);
+                            });
+                            device.synchronize();
+                        } catch (const std::exception& error) { tiles.error = error.what(); }
+                        tiles.seconds = std::chrono::duration<double>(Clock::now() - begun).count();
+                    }
+                    summary.moe_tune.push_back(ops::detail::generic::hold_duels(
+                                                   calls,
+                                                   {.seconds = kRouteDuelSeconds, .bytes = room},
+                                                   device.stream, std::move(tiles))
+                                                   .text());
+                } catch (const std::exception& error) {
+                    // A start serves without them: every call keeps the route it had.
+                    summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
+                }
+                // The losers launch no more: their frames are given back, their code is not.
+                if (current_stack_limit_bytes() > loop_stack) {
+                    CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, loop_stack));
+                }
+                left = taken_since_probe();
+            }
+            warm_up.allowance_reserve_bytes =
+                warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
         std::uint32_t probed = 0;

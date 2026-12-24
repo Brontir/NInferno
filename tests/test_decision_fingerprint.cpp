@@ -207,6 +207,10 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.speculative.ngram_draft_tokens = 0; }},
         {"speculative.ngram_min_match",
          [](EngineOptions& o) { o.speculative.ngram_min_match = 8; }},
+        {"speculative.side_draft_tokens",
+         [](EngineOptions& o) { o.speculative.side_draft_tokens = 2; }},
+        {"speculative.side_drafts",
+         [](EngineOptions& o) { o.speculative.side_drafts = {{5, 1, 10}}; }},
         {"speculative.proposal_head",
          [](EngineOptions& o) { o.speculative.proposal_head = ninferno::ProposalHead::Optimized; }},
         {"speculative.draft_width",
@@ -235,6 +239,8 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.maintainer.dense_tune = ninferno::TuneMode::Retune; }},
         {"maintainer.moe_tune",
          [](EngineOptions& o) { o.maintainer.moe_tune = ninferno::TuneMode::On; }},
+        {"maintainer.start_timing",
+         [](EngineOptions& o) { o.maintainer.start_timing = ninferno::TuneMode::Off; }},
         // maintainer.tune_cache reaches it only while a tuner is on (maintainer_options()).
         {"maintainer.debug_prefill_cuts",
          [](EngineOptions& o) { o.maintainer.debug_prefill_cuts = {700}; }},
@@ -251,6 +257,8 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.maintainer.route_policy = ninferno::RoutePolicy::Legacy; }},
         {"maintainer.expert_file_layers",
          [](EngineOptions& o) { o.maintainer.expert_file_layers = 20; }},
+        {"maintainer.weight_walk",
+         [](EngineOptions& o) { o.maintainer.weight_walk = ninferno::WeightWalkMode::Off; }},
         {"expert_file_layers",
          [](EngineOptions& o) {
              o.expert_offload     = ninferno::ExpertOffload::Fixed;
@@ -316,6 +324,8 @@ int plan_reaches_its_section() {
         {"kv_cache", [](MemorySummary& m) { m.kv_cache = ninferno::KvCacheStorage::Nvfp4Group16; }},
         {"speculative_windows",
          [](MemorySummary& m) { m.speculative_graph_windows = {{.draft_tokens = 3}}; }},
+        {"side_drafts",
+         [](MemorySummary& m) { m.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}}; }},
         // The plan ladder's rung and its sizes are the plan: the free memory picks a declared
         // rung, and the fingerprint records which (docs/maintainer/deterministic-decisions.md).
         {"rung", [](MemorySummary& m) { m.plan.rung = 3; }},
@@ -402,6 +412,9 @@ int facts_reach_their_section() {
         {"facts.reference_clock_khz", [](DeviceClass& d) { d.facts.reference_clock_khz = 1; }},
         {"facts.memory_clock_khz", [](DeviceClass& d) { d.facts.memory_clock_khz = 1; }},
         {"facts.memory_bus_bits", [](DeviceClass& d) { d.facts.memory_bus_bits = 1; }},
+        // A memory whose channels are not the width the board's 28 Gbit/s say.
+        {"facts.memory_type",
+         [](DeviceClass& d) { d.facts.memory_type = ninferno::MemoryType::Gddr6; }},
         {"facts.share", [](DeviceClass& d) { d.facts.share = 0.5; }},
         {"facts.memory_share", [](DeviceClass& d) { d.facts.memory_share = 0.25; }},
         {"facts.mma_slow", [](DeviceClass& d) { d.facts.mma_slow = true; }},

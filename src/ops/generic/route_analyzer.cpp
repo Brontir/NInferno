@@ -11,6 +11,7 @@
 #include "core/mmq_columns.h"
 #include "core/sm_rate_facts.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
@@ -110,6 +111,9 @@ struct FormatRow {
     QType q;
     std::string_view name;
     double bits;
+    // Whether the evidence walk takes the law's order for the format (device_routes). A format
+    // no exam scored is only priced: the relative ranker reads the price as an input.
+    bool ordered = true;
 };
 
 constexpr FormatRow kFormats[] = {
@@ -139,6 +143,8 @@ constexpr FormatRow kFormats[] = {
     {QType::Q4_G64_FP16, "q4", 4.25},
     {QType::Q5_G64_FP16, "q5", 5.25},
     {QType::Q6_G64_FP16, "q6", 6.25},
+    {QType::MXFP4, "mxfp4", 4.25, false},
+    {QType::U4_G128_ZP_FP16, "u4zp", 4.1875, false},
 };
 
 const FormatRow* format_row(QType q) {
@@ -165,10 +171,12 @@ int format_k(QType q) {
 
 std::optional<WeightCodec> codec_of(QType q) { return format_facts(q).codec; }
 
-std::string rmma_decoder(QType q, int k) {
+// MXFP4 decodes with the FP4 converter on sm_120a and with a byte permute elsewhere, under
+// another name in the facts.
+std::string rmma_decoder(const Card& card, QType q, int k) {
     const auto c = codec_of(q);
     if (!c) return {};
-    const auto d = detail::generic::rmma_decoder_of(*c, k);
+    const auto d = detail::generic::rmma_decoder_of(*c, k, card.arch != "120a");
     return d.name ? std::string(d.name) : std::string();
 }
 
@@ -628,7 +636,7 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     // dies). hypot: the T 9-16 exam of eight dies at or below the tables but GA106 (held), the
     // head right on every die, the T 1-8 regret unchanged on every chip (a few picks move: GB206
     // iq2xxs 28672 x 8192 at T 8 goes from rmma to mmq).
-    const double unit      = per * std::hypot(issue, load);
+    const double unit      = per * (s.mmq_apart ? issue + load : std::hypot(issue, load));
     const double epi_bytes = n * T * (4.0 * sets + 2.0 + (ep == Epilogue::AddResidual ? 2.0 : 0.0));
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);
@@ -1091,6 +1099,95 @@ std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, E
            c.l0 + (rounds - 1) * rnd(slots) + rnd(last);
 }
 
+// ---- the ring tile (generic_ring.cuh) ----
+
+// The schedule of a ring route's name, nullopt for another family's.
+std::optional<int> ring_schedule_of(std::string_view route) {
+    const auto r = detail::generic::parse_route(route);
+    return r && r->family == detail::generic::Family::RingMma ? std::optional<int>(r->schedule)
+                                                              : std::nullopt;
+}
+
+// One pass of the tile over the weight, `T` tokens, as its launch cuts it (ring_grid) in the build
+// of the board's architecture, whichever build asks the price: its CTAs stay to the end, each with
+// one share of the units, so a call has no rounds. It takes the tile's launch, the quantizer's
+// before it where the tile does not quantize its activation itself, a DRAM latency, the share, and
+// the sums the CTA a tile begins in reads of the other CTAs the tile is cut over (ring_part_clocks;
+// of 16-bit activations the one word an output they all add to).
+//
+// The share has two sides: the SM's, its units' instructions, one a clock on each of its four
+// partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling. A CTA
+// reads a unit while it multiplies the one before, so the first unit's read and the last one's
+// product stand alone and the rest take both at once: their 4-norm, the longer side and little more
+// (other kernels' rounds take the root of squares). Over a round's matrices of Gemma 4 12B Q4_K_M
+// and Qwen3.8 27B UD-Q4_K_S at 1, 6, 12, 24 and 32 tokens on eight boards, RTX 3060 to 5090, the
+// price is 2.9 % off with int8 activations and 4.6 with 16-bit ones; with a 2.5-norm 5.6 and 7.2,
+// with the longer side alone 3.9 and 6.3.
+double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
+                       int T, double bytes, int schedule) {
+    namespace g              = detail::generic;
+    const g::RingCodec shape = g::ring_codec(codec);
+    const g::RingWork work   = g::ring_work(codec);
+    const g::RingTile tile =
+        g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k, c.cc);
+    const g::RingBoard board{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks,
+                             c.cc};
+    const g::RingGrid grid = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
+    const double eights    = tile.columns / 8.0;
+    const double products  = g::ring_products(work);
+    const double mma       = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
+                                 shape.mins / 8.0 * c.hmma);
+    const double share     = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
+    const g::RingLoad load = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
+    const bool direct      = g::ring_direct(tile, c.cc) &&
+                        (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, board));
+    const double instructions =
+        g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
+    const double sm =
+        load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / c.clk;
+    const double read = bytes / (c.bus * c.ceil);
+    const int parts   = grid.ctas * tile.columns * tile.rows / 4;
+    // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
+    // stream's launch.
+    const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
+    const double quantizer =
+        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + behind;
+    const double launch = launch_ns(c, s, grid.ctas);
+    const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
+                                                 4.0 / (c.l2bpc * c.clk)
+                                           : load.others * g::ring_part_clocks(tile) / c.clk;
+    const double both   = std::sqrt(std::hypot(sm * sm, read * read));
+    if (g_terms != nullptr) {
+        note("ctas", grid.ctas);
+        note("launch (tile)", launch);
+        note("launch (quantizer)", quantizer);
+        note("DRAM latency L0", c.l0);
+        note("sums of a tile's other CTAs", gather);
+        note_round("share", share, sm / share, read / share, both / share);
+    }
+    return launch + quantizer + c.l0 + gather + (sm + read + (share - 1) * both) / share;
+}
+
+// A call of any width: the passes of the schedule's widest tile, then the rest.
+std::optional<double> price_ring(const Card& c, const Settings& s, const Call& call, double bits,
+                                 int schedule) {
+    namespace g      = detail::generic;
+    const auto codec = codec_of(call.qtype);
+    if (!codec || !g::ring_supports(call.qtype) || !c.imma_n || !c.imma_w || c.cc < 80 ||
+        call.k % g::kRingStageK != 0 || call.k < 2 * g::kRingStageK) {
+        return std::nullopt;
+    }
+    const bool gated   = call.epilogue == Epilogue::SwiGlu;
+    const double rows  = gated ? std::ceil(call.n / 8.0) * 16.0 : call.n;
+    const double bytes = call.n * (gated ? 2.0 : 1.0) * call.k * bits / 8.0;
+    double ns = 0;
+    for (int left = std::max(call.tokens, 1), pass = 0; left > 0; left -= pass) {
+        pass = g::ring_next_pass(schedule, left);
+        ns += price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule);
+    }
+    return ns;
+}
+
 // ---- Volta's substitutes (generic_routes.cpp volta_hmma_takes / volta_gemv_takes) ----
 enum class VoltaKind { None, Hmma, Gemv };
 
@@ -1259,6 +1356,22 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
     return std::make_pair(w, rows);
 }
 
+// The kernel a register-MMA route launches for the call: its instance with the adds or the latency
+// one where the launch takes that.
+std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, const RmmaName& m,
+                                             bool adds) {
+    const std::string dec = rmma_decoder(c, call.qtype, call.k);
+    if (dec.empty()) return std::nullopt;
+    const Epilogue ep = call.epilogue;
+    auto r            = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
+                                 adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
+    if (r && m.N == 1) {
+        const auto lr = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
+        if (latency_launched(c, ep, m.A, m.B, m.M, call.n, *r, lr, m.C)) r = lr;
+    }
+    return r;
+}
+
 std::optional<double> price(const Card& c, const Call& call, std::string_view route,
                             const Settings& s, bool issue = false, bool finite_launch = false) {
     const FormatRow* fr = format_row(call.qtype);
@@ -1278,15 +1391,8 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         }
         // Clusters are sm_90+, and a cN schedule is priced from its cluster facts.
         if (m->C > 1 && (c.cc < 90 || c.cluster(m->C) == nullptr)) return std::nullopt;
-        const std::string dec = rmma_decoder(call.qtype, ik);
-        if (dec.empty()) return std::nullopt;
-        auto r = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, false,
-                          s.allow_rmma_adds && rmma_adds_launched(c, call.qtype, ik, m->N));
+        const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
         if (!r) return std::nullopt;
-        if (m->N == 1) {
-            const auto lr = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, true);
-            if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
-        }
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
                           issue, sets, finite_launch);
     }
@@ -1357,6 +1463,9 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         if (!r) return std::nullopt;
         return price_mmq(c, s, *r, n, k, T, bits, sets, ep, j);
     }
+    if (const auto schedule = ring_schedule_of(route)) {
+        return price_ring(c, s, call, bits, *schedule);
+    }
     if (route == "ggml_vec.mma") {
         if (c.nr_bank == 0) return std::nullopt;
         return T <= 8 ? price_vec_mma(c, s, call.qtype, ep, n, k, iT, bits, sets) : std::nullopt;
@@ -1404,8 +1513,14 @@ void set_board_limits(Card& c, int cc, int sms, double mhz, double bus_bytes_ns)
 std::optional<Card> card_of(const GpuFactsRow& row) {
     const int mhz =
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
-    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
-                     row.chip);
+    auto card = card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
+                          row.chip);
+    if (card) {
+        card->banks = detail::generic::ring_dram_banks(
+            row.bus_bits,
+            dram_channel_bits(row.memory_type, static_cast<int>(std::lround(row.gbps * 5e5))));
+    }
+    return card;
 }
 
 std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz, double dram_gb_s) {
@@ -1420,10 +1535,12 @@ std::optional<Card> card_of(const DeviceClass& device) {
     // the driver's values on the facts grid for an unknown id): for a stock board the row's.
     const MachineFacts& f = device.facts;
     if (f.reference_clock_khz <= 0 || f.dram_gbps() <= 0) return std::nullopt;
-    return card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
-                     f.dram_gbps(),
-                     gpu_chip(device.pci_device_id, device.compute_capability() / 10,
-                              device.compute_capability() % 10, device.sms));
+    auto card = card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
+                          f.dram_gbps(),
+                          gpu_chip(device.pci_device_id, device.compute_capability() / 10,
+                                   device.compute_capability() % 10, device.sms));
+    if (card) card->banks = detail::generic::ring_board(device).banks;
+    return card;
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,
@@ -1451,6 +1568,14 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
     return t && std::isfinite(*t) && *t > 0 ? t : std::nullopt;
 }
 
+std::optional<double> resident_ctas(const Card& card, const Call& call, std::string_view route) {
+    const auto m = parse_rmma(route);
+    if (!m) return std::nullopt;
+    const auto r = launched_rmma_row(card, call, *m, true);
+    if (!r) return std::nullopt;
+    return occupancy(card, m->A * m->B, r->registers, static_cast<double>(r->static_shared_bytes));
+}
+
 std::optional<double> explain_ns(const Card& card, const Call& call, std::string_view route,
                                  std::vector<Term>& terms, const Settings& s) {
     terms.clear();
@@ -1473,7 +1598,7 @@ std::vector<std::string> candidates(const Card& card, const Call& call, const Se
     const double T = std::max<double>(call.tokens, 1.0);
     if (T >= 5 && mmq_takes(call)) names.insert("ggml_mmq");
     if (T <= 8) names.insert("ggml_vec");
-    const std::string dec = rmma_decoder(call.qtype, call.k);
+    const std::string dec = rmma_decoder(card, call.qtype, call.k);
     // The register-MMA rows of the snapshot (key: decoder w_m w_k m n cluster epilogue latency
     // sums).
     for (const std::string& key : kf::rmma_row_keys(card.arch)) {
@@ -1510,7 +1635,8 @@ std::vector<std::string> candidates(const Card& card, const Call& call, const Se
 std::vector<detail::generic::Route> device_routes(const detail::generic::Problem& problem,
                                                   std::int32_t tokens) {
     if (tokens < 1 || tokens > kMaxTokens || route_policy() == RoutePolicy::Legacy) return {};
-    if (!format_row(problem.qtype)) return {};
+    const FormatRow* format = format_row(problem.qtype);
+    if (format == nullptr || !format->ordered) return {};
     // The analyzer prices A16 calls (the exam grids'); an A4 call (NVFP4 under --activations a4)
     // keeps its measured A4 bands and the rules.
     if (detail::generic::compute_class(problem.qtype, problem.policy) !=

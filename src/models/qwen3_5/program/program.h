@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -97,7 +98,6 @@ struct CheckpointSummary {
     runtime::CheckpointRef ref;
     runtime::CheckpointScope scope = runtime::CheckpointScope::Private;
     PrefixShortlistKey shortlist_key;
-    runtime::ReplicaResidency state_residency = runtime::ReplicaResidency::DeviceOnly;
     TargetKVRequirement required_kv;
     runtime::PrefillWork rebuild_work;
 
@@ -891,6 +891,11 @@ struct ReleaseResult {
     runtime::ConsumeStatus status = runtime::ConsumeStatus::InvariantMismatch;
 };
 
+// Gets what a replay of a Program's round takes, in microseconds: `lanes` sequences of `tokens`
+// each, one where it decodes plain and those of a verify where it speculates. The round's graph is
+// captured anew every time, with the routes its calls take then.
+using RoundTrial = std::function<void(const std::function<double(int lanes, int tokens)>& us)>;
+
 class Program {
 public:
     ~Program() noexcept;
@@ -964,7 +969,7 @@ public:
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                     const SharedPrefixHandle* replacement,
                     std::optional<runtime::CheckpointRef> private_replacement,
-                    bool permit_shared_publication) const;
+                    bool permit_shared_publication, std::uint32_t waiting_admissions) const;
     [[nodiscard]] std::vector<runtime::CheckpointRecoveryAlternativeWork>
     checkpoint_recovery_work(const ContinuationHandle& owner,
                              runtime::CheckpointRef checkpoint) const;
@@ -984,13 +989,14 @@ public:
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
                            const SharedPrefixHandle* replacement,
                            std::optional<runtime::CheckpointRef> private_replacement,
-                           bool permit_shared_publication,
+                           bool permit_shared_publication, std::uint32_t waiting_admissions,
                            runtime::CancellationFlagView cancellation);
     [[nodiscard]] runtime::ContextTransactionReserveStatus reserve_active_capture_with_pressure(
         CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
         const SharedPrefixHandle* replacement,
         std::optional<runtime::CheckpointRef> private_replacement, bool permit_shared_publication,
-        CapturePressurePlan&& pressure, runtime::CancellationFlagView cancellation);
+        std::uint32_t waiting_admissions, CapturePressurePlan&& pressure,
+        runtime::CancellationFlagView cancellation);
     // masks: constrained-decoding source row-aligned with sequences, or null when no row is
     // constrained (the unconstrained route is then unchanged).
     [[nodiscard]] PendingBatch decode(std::span<const SequenceHandle> sequences,
@@ -1052,7 +1058,7 @@ private:
 
     friend std::unique_ptr<Program> create_program(const detail::ModelExecution&, SequencePlan&&,
                                                    DeviceContext&, const StartupObserver&,
-                                                   HostTierPins);
+                                                   HostTierPins, const RoundTrial&);
 };
 
 namespace detail {
@@ -1220,9 +1226,12 @@ struct RuntimeContractAccess {
                                                     const EngineOptions& options,
                                                     bool graph_memory_held);
 
+// With a `trial` the Program times rounds for it instead of preparing their graphs, and is good for
+// nothing else.
 [[nodiscard]] std::unique_ptr<Program> create_program(const detail::ModelExecution& model,
                                                       SequencePlan&& plan, DeviceContext& device,
                                                       const StartupObserver& startup_observer,
-                                                      HostTierPins host_pins = {});
+                                                      HostTierPins host_pins  = {},
+                                                      const RoundTrial& trial = {});
 
 } // namespace ninferno::models::qwen3_5

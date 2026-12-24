@@ -380,75 +380,6 @@ def i8_key(demangled):
     if len(args) != 5 or not all(re.fullmatch(r"\d+", a) for a in args):
         fail(f"unexpected i8_kernel arguments in {demangled}")
     return tuple(int(a) for a in args)
-MOE_NAMESPACE = "ninferno::ops::detail::moe::"
-# moe_internal.h Stage: Router 0, GateUp 1, Down 2, Up 3.
-MOE_STAGE = re.compile(r"\(" + re.escape(MOE_NAMESPACE) + r"Stage\)(\d+)")
-MOE_GATE_UP = 1
-
-
-def moe_stage(arg):
-    """A moe Stage template argument as its integer, `(ninferno::ops::detail::moe::Stage)1` -> 1."""
-    m = MOE_STAGE.fullmatch(arg.strip())
-    return int(m.group(1)) if m else None
-
-
-def moe_args(demangled, name):
-    """The raw template arguments of a moe kernel, the Stage cast kept for moe_stage, or None."""
-    head = "void " + MOE_NAMESPACE + name + "<"
-    if not demangled.startswith(head):
-        return None
-    depth, end = 1, len(head)
-    while end < len(demangled) and depth > 0:
-        if demangled[end] == "<":
-            depth += 1
-        elif demangled[end] == ">":
-            depth -= 1
-        end += 1
-    return split_top_level(demangled[len(head):end - 1])
-
-
-def moe_r8_key(demangled):
-    """The key of a routed-expert R8 kernel (src/ops/moe/moe_r8.cuh, #619 step 11):
-    moe_r8_kernel<C, R8Schedule<Warps, Rows>, NT, Stage, kPre>, keyed as the codec, the warps and
-    rows per warp, the token slots, the stage and kPre. None for other symbols."""
-    raw = moe_args(demangled, "moe_r8_kernel")
-    if raw is None:
-        return None
-    stage = moe_stage(raw[3]) if len(raw) == 5 else None
-    args = [canonical(a) for a in raw]
-    m = R8_SCHEDULE.fullmatch(args[1]) if len(args) == 5 else None
-    if not m or stage is None or not re.fullmatch(r"\d+", args[2]):
-        fail(f"unexpected moe_r8_kernel arguments in {demangled}")
-    return (args[0], *(int(v) for v in m.groups()), int(args[2]), stage, as_bool(args[4]))
-
-
-def moe_gemm_key(demangled):
-    """The key of a routed-expert register-MMA kernel (src/ops/moe/moe_gemm.cuh, #619 step 11):
-    moe_gemm_kernel<Decoder, RmmaSchedule<warps_m, warps_k, m_tiles, n_tiles, cluster>, Stage>,
-    keyed as the decoder, the schedule's five fields and the stage. None for other symbols."""
-    raw = moe_args(demangled, "moe_gemm_kernel")
-    if raw is None:
-        return None
-    stage = moe_stage(raw[2]) if len(raw) == 3 else None
-    args = [canonical(a) for a in raw]
-    m = re.fullmatch(r"RmmaSchedule<(\d+),(\d+),(\d+),(\d+),(\d+)>", args[1]) if len(args) == 3 else None
-    if not m or stage is None:
-        fail(f"unexpected moe_gemm_kernel arguments in {demangled}")
-    return (args[0], *(int(v) for v in m.groups()), stage)
-
-
-def moe_r8_products(key):
-    """The dp4a products one warp of a routed R8 kernel issues per block, as r8_products: rows x
-    row sets (two in the GateUp stage) x token slots, plus the half-min codec's ones sums."""
-    nt = key[3]
-    return key[2] * nt * (2 if key[4] == MOE_GATE_UP else 1) + (
-        nt if key[0] in R8_HALF_MIN_CODECS else 0)
-
-
-def moe_gemm_tiles(key):
-    """The m16n8 tiles one warp of a routed register-MMA kernel accumulates: m_tiles x n_tiles,
-    twice in the GateUp stage (gate and up)."""
-    return key[3] * key[4] * (2 if key[6] == MOE_GATE_UP else 1)
 
 
 R8_SCHEDULE = re.compile(r"R8Schedule<(\d+),(\d+)>")
@@ -493,7 +424,11 @@ def gemma4_key(demangled):
     runtime group) and slice width, the rows (the tile's warp rows WR; the Volta decode instance's
     MaxRows), the key tile Bc, and the attention kernel's Partial, Fp8 and Chain flags (0 for the
     Volta kernels). None for other symbols (the combine and copy kernels)."""
-    args = template_args(demangled, "void " + GEMMA4_NAMESPACE + "gemma4_attention_kernel<")
+    # gemma4_attention_thin_kernel (thin_decode.cu): the same tile in fewer registers, launched in
+    # the place of the instance of its arguments.
+    args = next((a for a in (template_args(demangled, "void " + GEMMA4_NAMESPACE + name + "<")
+                             for name in ("gemma4_attention_kernel", "gemma4_attention_thin_kernel"))
+                 if a is not None), None)
     if args is not None:
         m = GEMMA4_GEOMETRY.fullmatch(args[0]) if len(args) == 6 else None
         if not m or not all(re.fullmatch(r"\d+|true|false", a) for a in args[1:]):
@@ -543,7 +478,7 @@ class Family:
         # Whether its loop calls the emulated MMA on sm_70 (NINFERNO_FMA_MMA): the int8
         # mma_s8_dp4a_call of the W4A8 tiles (#787) and the BF16 / F16 mma_*_fma_call of the
         # register-MMA and grouped MoE loops (#762), which that image's SASS prints unresolved
-        # (emulated_calls). The dp4a loops (r8, moer8), the int8 mma.sync of i8 (compiled
+        # (emulated_calls). The dp4a loop of r8, the int8 mma.sync of i8 (compiled
         # below sm_80 out) and ggml's mmq never call it; gemma4's tiles do, but that family's loop
         # is not counted (loop=False): it needs the flag the day its loop is.
         self.emulated = emulated
@@ -609,13 +544,6 @@ FAMILIES = {
                  prologue="F2I"),
     "i8": Family("i8", ("WT", "WN", "stages", "bits", "epilogue"), lambda d: i8_key(d),
                  "i8_kernel", lambda key: 1, True, False, waits=True),
-    "moer8": Family("moer8", ("codec", "warps", "rows", "nt", "stage", "pre"),
-                    lambda d: moe_r8_key(d), "moe_r8_kernel", lambda key: moe_r8_products(key),
-                    True, True, marker="IDP", prologue="F2I"),
-    "moegemm": Family("moegemm", ("decoder", "warps_m", "warps_k", "m_tiles", "n_tiles",
-                                  "cluster", "stage"), lambda d: moe_gemm_key(d),
-                      "moe_gemm_kernel", lambda key: moe_gemm_tiles(key), True, True,
-                      waits=True, emulated=True),
     "vec": Family("vec", ("type", "T", "KS", "gated", "bounded"), lambda d: vec_key(d),
                   "vec_kernel", lambda key: 2 * key[1], True, False, marker="IDP", waits=True,
                   inflight=True),
@@ -849,7 +777,7 @@ def sass_lines(binary, cuda_bin, arch, sass_dump=None, names=None, batch=SASS_BA
 
 def calls_emulated_mma(keys):
     """Whether `keys` ({mangled: (family, key)}) holds a kernel of a family whose loop calls the
-    emulated MMA on sm_70 (Family.emulated: rmma, w4a8, moegemm)."""
+    emulated MMA on sm_70 (Family.emulated: rmma, w4a8)."""
     return any(FAMILIES[f].emulated for f, _ in keys.values())
 
 
@@ -1363,17 +1291,6 @@ SECTION_NOTES = {
         "# i8_quantize_kernel first). Compiled from sm_80 on (NINFERNO_I8_KERNELS); below, empty",
         "# bodies (loops 0). One iteration of the counted loop is one cp.async stage: one group of",
         "# 64 K values.",
-    ),
-    "moer8": (
-        "# The routed-expert R8 kernels (src/ops/moe/moe_r8.cuh, #619 step 11): moe_r8_kernel<codec,",
-        "# R8Schedule<warps, rows>, NT, stage, kPre>, stage as moe_internal.h's Stage (0 Router,",
-        "# 1 GateUp, 2 Down, 3 Up). Counted as the r8 rows: the dp4a loop (IDP), the pro_ columns",
-        "# the activation quantizer's loop (F2I), the global-load waits after them.",
-    ),
-    "moegemm": (
-        "# The routed-expert register-MMA kernels (src/ops/moe/moe_gemm.cuh, #619 step 11):",
-        "# moe_gemm_kernel<decoder, RmmaSchedule<warps_m, warps_k, m_tiles, n_tiles, cluster>,",
-        "# stage>; k_iter as the rmma rows' (m16n8 tiles a warp, twice in the GateUp stage).",
     ),
     "vec": (
         "# ggml's vector kernels (src/ops/generic/ggml_mmq/ggml_vec.cu, #763): vec_kernel<type, T,",
@@ -1922,28 +1839,15 @@ def sass_unstable(family, key):
     return family == "r8" and int(key[3]) == 8 and int(key[5]) == 1
 
 
-# Section rows whose registers ptxas does not reproduce from one source (#968). One translation
-# unit, one path, no ccache, compiled 9 to 13 times with other compiles beside it, the two units
-# below 41 times an arch (one alone, then ten rounds of four at once; tools as in #968's comments,
-# nvcc 13.4.92; 13.5.37 the same): every moe and r8 unit gave one resource set except moe_gemm_q5.cu
-# / moe_gemm_q6.cu, whose GroupwiseG64Decoder<5> / <6> kernels at RmmaSchedule<4, 1, 1, 1, 1>, the
-# Down (2) and Up (3) stages, came out with the register counts below from the same PTX. Each arch's
-# set is counted on that arch alone: its census and the rows its full builds wrote (sm_89 also the
-# two trees of #968's ptx968 run). sm_75 and sm_120a gave one count in 41. Neither threads, cores,
-# ASLR nor --allow-expensive-optimizations reproduce one allocation, and the loop counts move with
-# the allocation. No price reads these rows: the MoE expert law prices the ggml K-quant decoders
-# (tools/bench/moe_expert_law.py GEMM_DEC; a test keeps it so). check holds such a row to its stack,
-# local and shared bytes and to a register count among the ones counted here, prints both counts and
-# never fails on the loop counts, at another count or at the same one (extract --update keeps the
-# section's row either way, so a re-extract does not flip it; after a source change to such a row,
-# delete the row from the section first, then extract --update writes the build's): ptxas also
-# makes two schedules at one count of these rows (sm_89 GroupwiseG64Decoder<5> 4 1 1 1 1 3 at 77 registers, outside the K
-# loop 1086 / 734 total in an RTX 4090 serve build and an RTX 4070 Ti full build; sm_86 <6> 4 1 1 1 1 3
-# at 72, 673 / 737 in two RTX 3060 full builds; nvcc 13.4.92, one source, #1226); extract --update keeps
-# the section's row where the build's is another counted allocation (keep_allocations). A new count
-# seen in a build is a new allocation of the same source: count it here (the census, #968) and rerun
-# the check; no rebuild. Key: FAMILIES["moegemm"].key_columns (decoder, warps_m, warps_k, m_tiles,
-# n_tiles, cluster, stage); per architecture label.
+# Section rows whose registers ptxas does not reproduce from one source (#968): the same PTX comes out
+# at one of two register counts, whatever the threads, cores, ASLR or --allow-expensive-optimizations,
+# and the loop counts move with the count. check holds such a row to its stack, local and shared bytes
+# and to a register count among the ones counted here, prints both counts and never fails on the loop
+# counts, at another count or at the same one (ptxas also makes two schedules at one count, #1226).
+# extract --update keeps the section's row either way (keep_allocations), so a re-extract does not flip
+# it; after a source change to such a row, delete the row from the section first, then extract --update
+# writes the build's. A new count seen in a build is a new allocation of the same source: count it here
+# and rerun the check; no rebuild. Per architecture label.
 # r8 (key FAMILIES["r8"].key_columns: codec, warps, rows, nt, epilogue, pre): sm_80's
 # W4a8U4ZpG<64> 4 2 8 1 1, a pre-quantized nt = 8 row (sass_unstable), with the stack, local and
 # shared bytes equal throughout: 160 registers in full ninferno-serve builds on an RTX 3060 stand at
@@ -1963,32 +1867,6 @@ def sass_unstable(family, key):
 # b3f6d9c7c (#1164). An allocation ptxas makes either way, not a commit; the counted MMQ unit is
 # off (kMmqCountedUnit), so no price reads these rows.
 REGISTER_ALLOCATIONS = {
-    "moegemm": {
-        "80": {
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 3): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 3): (72, 78),
-        },
-        "86": {
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 3): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 3): (72, 78),
-        },
-        "89": {
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 3): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 3): (72, 78),
-        },
-        "90": {
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 2): (72, 78),
-            ("GroupwiseG64Decoder<5>", 4, 1, 1, 1, 1, 3): (72, 78),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 2): (72, 77),
-            ("GroupwiseG64Decoder<6>", 4, 1, 1, 1, 1, 3): (72, 77),
-        },
-    },
     "r8": {
         "80": {
             ("W4a8U4ZpG<64>", 4, 2, 8, 1, 1): (160, 162),

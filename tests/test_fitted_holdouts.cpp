@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 155;
+constexpr std::size_t kExpectedRecords = 173;
 
 int failures = 0;
 
@@ -346,6 +346,8 @@ const std::vector<Spec>& specs() {
              "kAttentionTileHeadDim",
              "kAttentionTiledMinWidth",
              "kGemmaChainMinTokens",
+             "kGemmaPromptRows",
+             "kGemmaPromptKeys",
              // measurements of accuracy (KLD against the exact reference): data, not fitted
              "kKldDefaultFamily",
              "kQuantKldFamily",
@@ -414,6 +416,7 @@ const std::vector<Spec>& specs() {
          Mode::Definitions,
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
+        {fit::kWideShape, Mode::RecordedOnly, {}},
         {fit::kInt8PromptCost, Mode::RecordedOnly, {}},
         {fit::kRope, Mode::RecordedOnly, {}},
         {fit::kRmsNorm, Mode::RecordedOnly, {}},

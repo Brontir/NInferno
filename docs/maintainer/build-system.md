@@ -125,7 +125,7 @@ project includes and the two CUDA archive policies.
 | `artifact/` | `ninferno_artifact` |
 | `text/` | `ninferno_text`, including bundled utf8proc C source |
 | `media/` | `ninferno_media_decode` |
-| `ops/` | `ninferno_ops`, `ninferno_nvfp4_non_rdc` |
+| `ops/` | `ninferno_ops`, `ninferno_ops_non_rdc` |
 | `models/` | `ninferno_model_loading`, `ninferno_model_runtime` |
 | `runtime/` | `ninferno_runtime_support`, `ninferno_engine` and its `ninferno::engine` alias |
 | `product/` | media acquisition, prompt input and logging libraries |
@@ -169,12 +169,18 @@ a generic tree builds them with separable compilation (RDC) and resolves device 
 static archive; a tree with NVFP4 (`120a`, `121a`, `120f`) compiles each translation unit whole,
 which measured faster there. No library links a device symbol of another, so either links.
 
-`ninferno_nvfp4_non_rdc` disables separable compilation and device-symbol resolution. It contains
-the warp-specialized Linear, LinearSwiGLU and causal-attention NVFP4 sources that depend on
-`setmaxnreg` register transfer. Their owning family manifests register these sources into the
-non-RDC target; host launchers connect them to the normal Ops. Every CUDA library (the archives
-above, `ninferno_ggml_mmq` and the model families) compiles with `-lineinfo` where
-`NINFERNO_CUDA_LINEINFO` is on.
+`ninferno_ops_non_rdc` compiles each translation unit whole on every tree. It holds the attention
+over a KV cache, the recurrent state, the KV append and the small kernels of `launcher/`, faster so
+on the generic trees too ([decision 140](decisions.md)), and the warp-specialized Linear,
+LinearSwiGLU and causal-attention NVFP4 sources that depend on `setmaxnreg` register transfer, which
+RDC discards. The owning family manifests register them there; on an `sm_70` tree the attention over
+FP8, K8V4 and NVFP4 keys, which Volta decodes in software, stays in `ninferno_ops`. A kernel with a
+snapshot of its compiled facts (`src/ops/generic/data/kernel_facts`: the projections, the mixtures,
+Gemma 4's attention) stays in `ninferno_ops`: to move one, regenerate the snapshots and read its
+route grids and fits again.
+
+Every CUDA library (the archives above, `ninferno_ggml_mmq` and the model families) compiles with
+`-lineinfo` where `NINFERNO_CUDA_LINEINFO` is on.
 
 Source-list maintenance must preserve language, architecture, RDC mode, device-link ownership
 and numerical compiler options. Splitting a manifest does not reduce kernel instantiation work
@@ -185,7 +191,7 @@ or justify combining shape translation units or enabling unity builds.
 Without options every test executable links the CUDA archives statically, so each one carries the
 whole engine's device code (about 600 MB per test on `120a`), and a test tree is mostly copies of
 it. `NINFERNO_SHARED_OP_TESTS=ON` (Linux, `BUILD_TESTING=ON`) puts the member archives
-`ninferno_core_host`, `ninferno_core`, `ninferno_ops`, `ninferno_nvfp4_non_rdc` and
+`ninferno_core_host`, `ninferno_core`, `ninferno_ops`, `ninferno_ops_non_rdc` and
 `ninferno_ggml_mmq` whole into one shared library, `ninferno_ops_shared`
 (`cmake/SharedTestLibrary.cmake`), and every test with device code links it and the shared CUDA
 runtime instead. On `120a` (CUDA 13.4) this took a full test tree from 107 GB to 14 GB (the tests

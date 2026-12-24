@@ -186,6 +186,140 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "tokens; Muse Q4_K_M -7..14 %, 4080 SUPER ISTA -12 % at 8; 5080 IQ3_S even; below the band it "
      "loses to R8 (5090 C1 -11 %); the band ends where the W4A8 tiles' 17 tokens begin",
      ""},
+    {"kRingMinTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingMinTokens = 2;", 2, "gb202:170sm, gb203:70sm",
+     "RTX 5090, RTX 5070 Ti",
+     "26 matrix shapes of Gemma 4 12B Q4_K_M and Qwen3.8 27B UD-Q4_K_S at 2 to 4 tokens against "
+     "the "
+     "selector's route, the mean on the RTX 5090 and the 5070 Ti: Q4_K 3 and 4 % ahead (at most "
+     "14), Q3_K 7 and 2 ahead, IQ4_XS 2 behind and level, Q5_K 5 behind and 3 ahead, IQ3_S 6 "
+     "behind "
+     "on both, Q6_K of 2048 rows 4 to 23 behind. An edge of what a duel times (duel_menu), not a "
+     "choice: the duel decides there. One token is for the rounds beside a companion "
+     "(rounds_tile)",
+     ""},
+    {"kRingContestedTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingContestedTokens = 8;", 8,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     "the sweeps of ring_verify (format_rules.h): at 5 to 8 tokens another route still leads the "
+     "tile on single matrices, up to 20 % at 1024 rows on the RTX 5070 Ti and the 3090, and Q3_K "
+     "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
+     "to 11. No choice of a route: the widths a duel is held at under the rule",
+     ""},
+    {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
+     "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
+     "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
+     "call reads the weight once per 64 columns, the prefill tiles' ground",
+     ""},
+    {"kRingMaxExactColumns", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingMaxExactColumns = 96;", 96, "none recorded", "none recorded",
+     "the widest 16-bit tile the kernel is compiled for, 48 tokens, one CTA of 256 threads an SM: "
+     "a lane's sums of twelve 8-column tiles are 108 of its 255 registers with Q4_K's products, "
+     "and Q5_K's stages of 128 rows 98.7 of a block's 99 KiB. The last pass of a call takes them "
+     "where that saves a pass (ring_next_pass)",
+     ""},
+    {"kRingVerifyQuarters", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingVerifyQuarters = 7;", 7, "ga102:82sm, ad102:128sm, gb203:70sm",
+     "RTX 3090, RTX 4090, RTX 5070 Ti",
+     "ring_verify_pays's comment: the 16-bit tile against the ranking's first other route, "
+     "route_tune graphs of 20 single matrices of 0.5 to 59 M weights in seven formats at 12 to 48 "
+     "tokens, 980 cells a board, 2026-12-24. The mean of what the choice takes over the faster "
+     "of the two: the tile everywhere 17.8, 20.2 and 5.5 %, by the shares 0.7, 2.3 and 1.3 %. "
+     "Between the shares timed: at 1.56 units a CTA the matrix kernel leads (RTX 3090), at 1.83 "
+     "the tile (RTX 5070 Ti); a whole 2 leaves 1.4, 1.0 and 3.5 % at 12 to 32 tokens",
+     ""},
+    {"kRingVerifyWork", Basis::Fitted, "generic_ring_shape.h",
+     "inline constexpr long long kRingVerifyWork = 700000;", 700000,
+     "ga102:82sm, ad102:128sm, gb203:70sm", "RTX 3090, RTX 4090, RTX 5070 Ti",
+     "ring_verify_pays's comment: the int8 tile of pairs against the ranking's first other "
+     "route, the same matrices in Q4_K, Q6_K, Q8_0 and IQ3_XXS at 12 to 48 tokens, 640 cells a "
+     "board, 2026-12-24: the tile everywhere 8.3, 13.0 and 2.8 %, by the work 1.2, 1.9 and "
+     "1.5 %. One number for three boards whose own best are 0.7 to 0.8 M, 0.8 M and 0.5 M: 0.6 "
+     "M leaves 1.5, 2.1 and 1.3 %, 0.8 M 1.2, 1.3 and 2.2 %",
+     ""},
+    {"kRingWaitColumns", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingWaitColumns = 48;", 48, "ad103:66sm, ad102:128sm",
+     "RTX 4070 Ti SUPER, RTX 4090",
+     "multiply's comment (generic_ring.cuh): Q4_K's and Q4_0's 16-bit tiles that quantize "
+     "their own activation keep 1 to 6 values a unit in the frame at 56 and 64 columns "
+     "(sm_89, tools/kernel_facts/frame_reads.py), with the wait none; at 48 columns none either "
+     "way, and Q4_K 3840x15360 at 24 tokens is within 0.6 % with it. No choice of a route: a "
+     "form of the kernel",
+     ""},
+    {"kRingWaitTiles", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingWaitTiles = 4;", 4, "ad103:66sm, ad102:128sm",
+     "RTX 4070 Ti SUPER, RTX 4090",
+     "multiply's comment (generic_ring.cuh): the one count timed, against no wait. No choice of "
+     "a route: a form of the kernel",
+     ""},
+    {"kRingSplitMostRowBytes", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitMostRowBytes = 144;", 144, "ga106:28sm, ga102:82sm",
+     "RTX 3060, RTX 3090",
+     "heuristic_ring's comment: the ring tile with split rows against pairs of superblocks, "
+     "route_tune graphs of five matrices at 20 to 40 tokens, 2026-12-23. With two tiles an SM and "
+     "more, medians: Q4_K -11 % (RTX 3060) and -5 % (RTX 3090), IQ4_XS -9 and -8, IQ3_S -10 and "
+     "-9, Q3_K -9 and -12; past the edge Q5_K, 176 bytes, -8 and +7, Q6_K, 212 bytes, +5 and +6. "
+     "Nothing between 144 and 176 bytes. A schedule of one kernel, with the same arithmetic",
+     ""},
+    {"kRingDirectColumns", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingDirectColumns = 8;", 8,
+     "ga106:28sm, ga102:82sm, ad104:60sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4070, RTX 5090",
+     "ring_direct's comment: the ring tile quantizes its own activation at one 32-value block a "
+     "thread, 8 tokens; at 16 the call is up to 39 % longer than with the launch before it (RTX "
+     "3060, Q4_K 17408x5120). The kernel's lab harness, 2026-12-23. No choice of a route: a form "
+     "of the launch, with the same bytes",
+     ""},
+    {"kRingCutSaves", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingCutSaves = 0.97;", 0.97,
+     "gb202:170sm, ad104:60sm, ga106:28sm, ga102:82sm", "RTX 5090, RTX 4070 Ti, RTX 3060, RTX 3090",
+     "ring_best_ctas' comment: one to eight CTAs a tile against as many as run, K-quants and IQ3_S "
+     "at 6 to 64 tokens. At 1.00 the RTX 3090 runs matrices of 5120 rows on 80 CTAs for 82, up to "
+     "33 % longer (Q4_K 5120x17408 at 32 tokens), and four calls of 407 on the RTX 5090 and 4070 "
+     "Ti are 1 to 5 % longer; at 0.97 none of either is by more than 1 %, and the picks are 0.1 "
+     "to 0.2 % further from the fastest. route_tune graphs, 2026-12-23. No choice of a route: the "
+     "CTAs of a launch",
+     ""},
+    {"kRingBankShare", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingBankShare = 0.8;", 0.8,
+     "ad102:128sm, ad104:60sm, ad106:34sm, ad103:66sm, gb202:170sm, gb203:70sm, ga102:82sm, "
+     "ga106:28sm",
+     "RTX 4090, RTX 4070 Ti, RTX 4060 Ti, RTX 4070 Ti SUPER, RTX 5090, RTX 5070 Ti, RTX 3090, RTX "
+     "3060",
+     "ring_running_ctas' table: the rounds of Gemma 4 12B and Qwen 3.8 27B at 1 and 6 tokens with "
+     "two and three CTAs of the tile an SM. Three are 1.0 CTAs a DRAM bank on the RTX 4090 and "
+     "0.94 on the RTX 4070 Ti and lose 0.5 to 2.5 % of a round; 0.80 on the RTX 4060 Ti and 0.77 "
+     "on the RTX 4070 Ti SUPER and lose 0.0 to 0.5 %. The kernel's round harness, 2026-12-23. No "
+     "choice of a route: the CTAs of a launch, with the same bytes",
+     ""},
+    {"kRingRichBytes", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingRichBytes = 6.0;", 6.0,
+     "ad102:128sm, ad104:60sm, ad106:34sm, ad103:66sm, gb202:170sm, gb203:70sm, ga102:82sm, "
+     "ga106:28sm",
+     "RTX 4090, RTX 4070 Ti, RTX 4060 Ti, RTX 4070 Ti SUPER, RTX 5090, RTX 5070 Ti, RTX 3090, RTX "
+     "3060",
+     "ring_fed_warps' table: a heavy tile with two, three and four CTAs an SM. To the RTX 5070 "
+     "Ti's 5.2 DRAM bytes an SM clock two are faster than four (Q3_K 2 to 19 %, IQ1_S on the RTX "
+     "5090 33 %); at the RTX 3060's 7.2 four are (IQ3_XXS 8 to 12 %); at the RTX 3090's 6.7 the "
+     "sign is the format's. A light tile runs twelve warps to it: the fourth CTA of the 16-bit "
+     "eight-column tile is +1.5 and -1.7 % of a round on the RTX 5090 and 0 on the RTX 5070 Ti. "
+     "The kernel's lab and round harnesses, 2026-12-23. The CTAs of a launch, with the same bytes",
+     ""},
+    {"kRingHeavyInstructions", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingHeavyInstructions = 0.3;", 0.3,
+     "ad102:128sm, ad104:60sm, gb202:170sm, gb203:70sm",
+     "RTX 4090, RTX 4070 Ti, RTX 5090, RTX 5070 Ti",
+     "ring_fed_warps: the instructions a tile's warps run a byte of weight "
+     "(ring_instructions_a_byte). Q4_K's eight-column tile, 0.25, is 1 to 5 % faster with three "
+     "CTAs an SM than with two on the RTX 5090 and the RTX 5070 Ti (a round); IQ3_S's, 0.49, 2 to "
+     "4 % faster with two on all four boards, IQ4_NL's, 0.36, and IQ4_XS's, 0.43, 2 % on the RTX "
+     "4070 Ti. No format lies between 0.26 and 0.35. The CTAs of a launch, with the same bytes",
+     ""},
     {"kGgmlMmqMaxTokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;", 16, "see kMmqMaxTokens",
      "see kMmqMaxTokens",
@@ -223,7 +357,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "timing of its own (the timing is the single-sequence rule's, RTX 5070 Ti)",
      ""},
     {"Ask: lanes at the builders", Basis::Structural, "route_authorities.cpp",
-     "tokens, ops::round_lanes(),", 0, kUnknown, kUnknown,
+     "asked_tokens(profile, tokens), ops::round_lanes(),", 0, kUnknown, kUnknown,
      "resolve_ask and ask_below_profiles read the lane count from ops::round_lanes() (the rule "
      "above reads it from the Ask): a contract of where the value comes from, with no timing of "
      "its own (the timing is mmq_verify_rule's single-sequence rule, RTX 5070 Ti)",

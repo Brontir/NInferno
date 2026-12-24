@@ -179,6 +179,14 @@ int main() {
             (void)sp::parse_round_facts(zero);
         } catch (const std::runtime_error&) { refused_linear = true; }
         expect(refused_linear, "a linear counted zero times is refused");
+        // The activations a linear's use records: the head's alone where the facts do not say.
+        auto recorded = sp::parse_round_facts(sp::round_facts_json(facts));
+        expect(std::all_of(recorded.target.linears.begin(), recorded.target.linears.end(),
+                           [](const sp::LinearGroup& g) { return g.a16 == g.head; }),
+               "facts that name no activations: the output head keeps BF16");
+        for (auto& g : recorded.target.linears) { g.a16 = !g.head; }
+        expect(sp::parse_round_facts(sp::round_facts_json(recorded)) == recorded,
+               "the recorded activations round-trip");
     }
     // An MoE pass's experts: k/E for one row, towards k/E + 0.30 (1 - k/E) for many.
     {
@@ -337,21 +345,22 @@ int main() {
                    "without mma.sync tiles a DFlash pass past its block is not priced");
             // #1526: past 8 rows a verify's dense operations by the route analyzer's linears on the
             // card (VerifyLinears, verify_dense_cost): the small-T price of 8 rows, the linears'
-            // step from 8 rows, and the small-T row price less the linears' own slope a further
-            // row. A band of the curve flat (9-16, 17-32) costs that rest alone a row.
+            // step from 8 rows, and a further row at kRowRestShare of the small-T row price less
+            // the linears' own slope. A band of the curve flat (9-16, 17-32) costs that rest alone
+            // a row.
             {
+                const double row     = k4070 * 2.0 * facts.target.params;
+                const double outside = sp::kRowRestShare * row / 2; // the slope takes the half
                 sp::VerifyLinears v;
                 v.dram_bytes_per_s = 504e9;
                 v.seconds.assign(sp::kVerifyColumnRows, 0.0);
                 for (std::int32_t t = 1; t <= sp::kVerifyColumnRows; ++t) {
-                    v.seconds[t - 1] = 10e-3 + (t <= 8    ? 0.1e-3 * (t - 1)
+                    v.seconds[t - 1] = 10e-3 + (t <= 8    ? row / 2 / 504e9 * (t - 1)
                                                 : t <= 16 ? 2e-3
                                                 : t <= 32 ? 3.5e-3
                                                           : 6e-3);
                 }
-                const double row     = k4070 * 2.0 * facts.target.params;
-                const double outside = std::max(0.0, row - 504e9 * 0.7e-3 / 7.0);
-                const auto dense     = [&](std::int32_t r) {
+                const auto dense = [&](std::int32_t r) {
                     return sp::verify_dense_cost(facts.target, r, k4070, v);
                 };
                 expect(v.covers(9) && v.covers(64) && !v.covers(65) &&
@@ -386,21 +395,75 @@ int main() {
             // board; none where a linear has no price at 1 or 8 columns.
             {
                 sp::PassFacts pass;
-                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false},
-                                      {"gguf:q6_k", 1000, 4096, 1, true, false},
-                                      {"gguf:q4_k", 512, 4096, 64, false, true}};
+                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false, false},
+                                      {"gguf:q6_k", 1000, 4096, 1, true, false, true},
+                                      {"gguf:q4_k", 512, 4096, 64, false, true, false}};
                 sp::CardRates card = sp::card_rates(89, 66, 2610000, 504.0);
                 sp::set_linear_price({});
                 expect(!sp::verify_linears(pass, card), "no price registered: no curve");
-                sp::set_linear_price([](const sp::CardRates&, std::string_view format,
-                                        std::int64_t n, std::int64_t, std::int32_t tokens) {
-                    return format == "gguf:q6_k" ? 100.0 : double(n) * (tokens <= 8 ? 1.0 : 2.0);
-                });
+                sp::set_linear_price(
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return g.a16 ? 100.0 : double(g.n) * (tokens <= 8 ? 1.0 : 2.0);
+                    });
                 const auto v = sp::verify_linears(pass, card);
                 expect(v && v->covers(64) && near(v->seconds[0], (10 * 4096 + 100) * 1e-9, 1e-15) &&
                            near(v->seconds[8], (10 * 8192 + 100) * 1e-9, 1e-15),
                        "the dense groups and the head by their counts, the experts apart");
                 expect(!sp::verify_linears(pass, sp::CardRates{}), "no board: no curve");
+                expect(v && v->dispatched == v->seconds, "one price: one curve");
+                // The dispatch's own routes (the ring tile, launched from a graph): a curve apart.
+                sp::set_linear_price(
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return double(g.n) * (tokens <= 8 ? tokens : 9.0);
+                    },
+                    0.5,
+                    [](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t tokens) {
+                        return double(g.n) * (tokens <= 8 ? 3.0 : 5.0);
+                    });
+                const auto tile  = sp::verify_linears(pass, card);
+                const double one = (10 * 4096 + 1000) * 1e-9;
+                expect(tile && near(tile->seconds[7], 8 * one, 1e-12) &&
+                           near(tile->dispatched[0], 3 * one, 1e-12) &&
+                           near(tile->dispatched[7], 3 * one, 1e-12) &&
+                           near(tile->dispatched[8], 5 * one, 1e-12) &&
+                           near(tile->seconds[8], 9 * one, 1e-12),
+                       "the dispatch's routes have a curve of their own");
+                // Two columns beside six: the tile's step, none, and half of what a row costs
+                // beside the linears' own slope. Ten: the step to the wide tile as well.
+                if (tile) {
+                    pass.params         = 1e10;
+                    const double kappa  = 0.01;
+                    const double slope  = card.dram_bytes_per_s * one;
+                    const double beside = 0.5 * (kappa * 2.0 * pass.params - slope);
+                    expect(beside > 0 &&
+                               near(sp::verify_columns_cost(pass, 6, 8, kappa, *tile), 2 * beside,
+                                    1e-12) &&
+                               near(sp::verify_columns_cost(pass, 6, 16, kappa, *tile),
+                                    10 * beside + card.dram_bytes_per_s * 2 * one, 1e-12),
+                           "a verify's further columns cost the dispatch's step and their rest");
+                    sp::RoundFacts round;
+                    round.target          = pass;
+                    round.target.bytes    = 7e9;
+                    round.drafters["mtp"] = {
+                        .pass = {.bytes = 1e8, .params = 1e8}, .rows = 1, .per_draft = true};
+                    const auto mtp5  = sp::SpecConfig::parse("mtp:5");
+                    const auto price = [&](std::int32_t streams, std::int32_t sides) {
+                        return *sp::joint_round_cost(round, mtp5, kappa, {}, 0, {}, streams, true,
+                                                     {}, tile.get(), sides);
+                    };
+                    const auto plain = [&](std::int32_t streams) {
+                        return round.target.bytes + kappa * 2.0 * streams * pass.params;
+                    };
+                    for (const auto& [streams, sides] :
+                         {std::pair<int, int>{1, 2}, {1, 10}, {2, 3}}) {
+                        expect(near(price(streams, sides) - price(streams, 0),
+                                    sp::verify_columns_cost(pass, 6 * streams,
+                                                            (6 + sides) * streams, kappa, *tile) /
+                                        plain(streams),
+                                    1e-9),
+                               "side drafts are priced as a verify's further columns");
+                    }
+                }
                 sp::set_linear_price({});
             }
         }
@@ -691,11 +754,114 @@ int main() {
                        m.config.label());
         }
         expect(unchosen > 0, "the pair has a measured configuration that no choice names");
+        // The price of side drafts (Profile::side_price): the same round with that many more
+        // columns a row over the chains' alone, for MTP, up to 15 drafts a row.
+        const auto beside = [&](const sp::SpecConfig& at, std::int32_t streams,
+                                std::int32_t sides) {
+            return sp::joint_round_cost(*lab.round_facts, at, kappa,
+                                        at.proposal_head ? lab.tune.proposal_rows
+                                                         : sp::ProposalRows{},
+                                        0, {}, streams, true, generation, nullptr, sides);
+        };
+        std::size_t side_prices = 0;
+        for (const auto& [label, by_streams] : home.side_price) {
+            const auto at = sp::SpecConfig::parse(label);
+            expect(at.mode == sp::Mode::Mtp && by_streams.contains(1),
+                   "side drafts are priced beside an MTP chain, from one stream on: " + label);
+            for (const auto& [streams, over] : by_streams) {
+                // 15 drafts a row at most, and a joint verify is priced to kVerifyColumnRows.
+                const std::int32_t most = std::min(15, sp::kVerifyColumnRows / streams - 1) - at.k;
+                expect(over.size() == std::size_t(most),
+                       "every count a joint verify can hold is priced: " + label);
+                const auto alone = beside(at, streams, 0);
+                double previous  = 1.0;
+                for (std::size_t i = 0; i < over.size(); ++i) {
+                    const auto with = beside(at, streams, std::int32_t(i) + 1);
+                    expect(alone && with && near(over[i], *with / *alone, 1e-12) &&
+                               over[i] >= previous,
+                           "a side draft's price is its column's in the joint round: " + label +
+                               " x" + std::to_string(streams) + " +" + std::to_string(i + 1));
+                    previous = over[i];
+                    ++side_prices;
+                }
+            }
+        }
+        expect(side_prices > 0 && home.side_price.contains(chosen.label()),
+               "the choice's side drafts are priced");
         // One card of the generation is no home (the portable choice): the joint verify is
         // priced only for a profile at home.
         expect(sp::profile_for_target({&lab}, "sm89").joint_scale.empty() &&
                    sp::profile_for_target({&lab}, "sm89").plain_step_scale.empty(),
                "a profile that is not at home prices no joint verify and no plain step");
+    }
+    // A MoE's side drafts have no price (joint_round_cost), so a start takes none.
+    {
+        const auto& lab     = pair_of("unsloth/gemma-4-26B-A4B-it-qat-GGUF", "gb203:70sm");
+        auto second         = lab; // the same measurement on a second Blackwell card
+        second.tune.key.gpu = "gb202:170sm";
+        const auto home     = sp::profile_for_target({&lab, &second}, "sm120");
+        expect(lab.round_facts->target.experts > 0 && !home.joint_scale.empty() &&
+                   home.side_price.empty(),
+               "a MoE prices its joint verify and no side drafts");
+    }
+    // How many side drafts a row takes: the count whose round yields the most tokens for its
+    // price, from the chain's own measurements and the share of its breaks that many mend.
+    {
+        expect(sp::mended_share(0, 5) == 0 && near(sp::mended_share(1, 5), 0.198, 1e-12) &&
+                   near(sp::mended_share(10, 5), 0.630, 1e-12) &&
+                   near(sp::mended_share(3, 3), sp::mended_share(5, 5), 1e-12) &&
+                   sp::mended_share(14, 1) == sp::mended_share(10, 5),
+               "the share of the breaks mended is the measured curve, read by side drafts a place");
+        for (std::int32_t depth = 1; depth <= 14; ++depth) {
+            for (std::int32_t sides = 1; sides <= 15 - depth; ++sides) {
+                expect(sp::mended_share(sides, depth) >= sp::mended_share(sides - 1, depth) &&
+                           sp::mended_share(sides, depth) <= 1.0,
+                       "one more side draft mends no less");
+            }
+        }
+        const sp::SpecConfig mtp5 = sp::SpecConfig::parse("mtp:5");
+        sp::Profile p;
+        sp::Measurement m;
+        m.config       = mtp5;
+        m.family       = "math";
+        m.rounds       = 1000;
+        m.drafted      = 5000;
+        m.accepted     = 2100;
+        m.tokens       = 3100;
+        m.seconds      = 10;
+        p.measurements = {m};
+        p.side_price   = {{"mtp:5",
+                           {{1, std::vector<double>(10, 1.0)},
+                            {2, {1.005, 1.01, 1.2, 1.2, 1.2}},
+                            {3, {1.2, 1.2, 1.4}}}},
+                          {"mtp:3", {{1, {1.0, 1.0}}}},
+                          {"mtp:4+head", {{1, {1.0}}}}};
+        expect(sp::priced_side_drafts(p, mtp5, 1) == 10, "columns that cost nothing are all taken");
+        expect(sp::priced_side_drafts(p, mtp5, 2) == 2,
+               "the count stops where the next column costs more than it mends");
+        expect(sp::priced_side_drafts(p, mtp5, 3) == 0, "none where every count costs more");
+        expect(sp::priced_side_drafts(p, mtp5, 4) == 0, "none at a count of streams not priced");
+        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:3"), 1) == 2,
+               "a depth not measured reads the nearest one's acceptance");
+        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:4+head"), 1) == 0,
+               "none where its drafter was not measured");
+        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
+               "none where the depth is not priced");
+        // Two sections of as many tokens: the hard one holds twice the time and most of the breaks,
+        // so two side drafts save the mix 10.4 % of its rounds, and 7.8 % of the pooled round's.
+        m.rounds             = 200;
+        m.drafted            = 1000;
+        m.accepted           = 800;
+        m.tokens             = 1000;
+        sp::Measurement hard = m;
+        hard.family          = "prose";
+        hard.rounds          = 400;
+        hard.drafted         = 2000;
+        hard.accepted        = 560;
+        p.measurements       = {m, hard};
+        p.side_price         = {{"mtp:5", {{1, {1.2, 1.09}}, {2, {1.2, 1.11}}}}};
+        expect(sp::priced_side_drafts(p, mtp5, 1) == 2 && sp::priced_side_drafts(p, mtp5, 2) == 0,
+               "the breaks weigh by the time their section takes");
     }
     // Under the generation median the profile is selected on the record that measured the most
     // configurations, which may be another card's. A card with a lab record of its own is priced
@@ -1282,9 +1448,8 @@ int main() {
     // run), not a measurement: at each count the depth whose C x (k + 1) rows fill their 8-row
     // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,7:2,9:0: depth 3 verifies 8 rows at 2 streams and 16
     // at 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5 and 21 (24) at 7, depth 3 24 at 6;
-    // 9 streams are past the priced counts (plain). With the registry's kernel counts the RTX
-    // 4090-sized card prices depth 5's 24 rows at 4 streams above depth 3's 16
-    // (2:3,3:4,4:5,6:3,...): the greedy order held depth 3 there and hid that near tie. The 9B's
+    // 9 streams are past the priced counts (plain). The registry's kernel counts change none of
+    // it: a joint verify launches what a wide one does at every depth (wide_launches). The 9B's
     // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
     // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
     // price's error showing, which the greedy order hid (DECISIONS 117).
@@ -1300,22 +1465,19 @@ int main() {
 
         struct Expected {
             std::string target;
-            const char* expected;      // without kernel counts, on both cards
-            const char* counted_large; // with the registry's kernel counts on the large card
+            const char* expected; // on both cards, with the registry's kernel counts and without
         };
 
-        for (const auto& [target, expected, counted_large] :
-             {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0", "2:3,3:7,4:3,9:0"},
-              Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0", "2:3,3:4,4:5,6:3,7:2,9:0"}}) {
+        for (const auto& [target, expected] : {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0"},
+                                               Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0"}}) {
             // With the registry's kernel counts (the launch term in both rounds); without them the
             // scale below is the round cost's own ratio.
             const auto counted = pair_of(target, "ad104:60sm");
             for (const sp::GpuKey* rtx : {&small, &large}) {
                 const sp::Profile p = sp::profile_for_target({&counted}, "sm89", {}, rtx);
-                const std::string want = rtx == &large ? counted_large : expected;
-                expect(sp::load_label(p.load) == want, target.substr(0, 24) +
-                                                           " with kernel counts: load " +
-                                                           sp::load_label(p.load));
+                expect(sp::load_label(p.load) == expected, target.substr(0, 24) +
+                                                               " with kernel counts: load " +
+                                                               sp::load_label(p.load));
             }
             const auto lab = no_counts(counted);
             std::vector<sp::Profile> by_card;

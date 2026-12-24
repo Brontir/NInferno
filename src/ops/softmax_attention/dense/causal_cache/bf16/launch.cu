@@ -1,5 +1,6 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/launch.h"
 #include "ops/softmax_attention/common/causal_column_chunks.h"
+#include "ops/softmax_attention/dense/causal_cache/bf16/narrow_split.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/template_launch.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
 #include "ops/kv_cache/append/launch.h"
@@ -25,8 +26,17 @@ void grouped(const CausalAttentionOperands& p, Bf16KvCacheView<Writable> cache, 
             launch_bf16_kv_key_major_volta<G, MultiBatch, Masked, Writable, Input>(
                 p, cache, input, plan.partition, partial, stream);
         } else {
-            launch_bf16_kv_grouped_mma<G, S, MultiBatch, Masked, Writable, Input, aligned_capable>(
-                p, cache, input, plan.partition, partial, stream);
+#if NINFERNO_BUILD_ARCH >= 80
+            if constexpr (aligned_capable) {
+                if (plan.narrow_split)
+                    launch_causal_narrow_split<Bf16NarrowSplit<G>, MultiBatch, Masked, Writable>(
+                        p, cache, input, plan.partition.capacity, partial, stream);
+            }
+#endif
+            if (!plan.narrow_split)
+                launch_bf16_kv_grouped_mma<G, S, MultiBatch, Masked, Writable, Input,
+                                           aligned_capable>(p, cache, input, plan.partition,
+                                                            partial, stream);
         }
         launch_bf16_kv_merge<G, Bf16KvMergeSchedule<256>, MultiBatch, Masked, Writable,
                              aligned_capable>(p, cache, plan.partition, partial, stream);

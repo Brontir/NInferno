@@ -3,28 +3,28 @@
 
 namespace ninferno::ops::detail::moe {
 
-bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
-                        int tokens, const GemmArgs& args, dim3 grid, cudaStream_t stream) {
+bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int slots,
+                        const GemmArgs& args, dim3 grid, cudaStream_t stream) {
     if (frag) {
         if (codec != generic::WeightCodec::GgmlIq2S) { return false; }
-        launch_moe_r8<W4a8Iq2SFrag>(stage, schedule, tokens, args, grid, stream);
+        launch_moe_r8<W4a8Iq2SFrag>(stage, schedule, slots, args, grid, stream);
         return true;
     }
     switch (codec) {
     case generic::WeightCodec::GgmlIq2Xxs:
-        launch_moe_r8<generic::W4a8Iq2Xxs>(stage, schedule, tokens, args, grid, stream);
+        launch_moe_r8<W4a8Iq2XxsLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xs:
-        launch_moe_r8<generic::W4a8Iq2Xs>(stage, schedule, tokens, args, grid, stream);
+        launch_moe_r8<W4a8Iq2XsLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2S:
-        launch_moe_r8<generic::W4a8Iq2S>(stage, schedule, tokens, args, grid, stream);
+        launch_moe_r8<W4a8Iq2SLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq1S:
-        launch_moe_r8<generic::W4a8Iq1S>(stage, schedule, tokens, args, grid, stream);
+        launch_moe_r8<generic::W4a8Iq1S>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq1M:
-        launch_moe_r8<generic::W4a8Iq1M>(stage, schedule, tokens, args, grid, stream);
+        launch_moe_r8<generic::W4a8Iq1M>(stage, schedule, slots, args, grid, stream);
         return true;
     default:
         return false;

@@ -109,24 +109,25 @@ CompletionTimings outcome_timings(const GenerationOutcome& outcome) {
     timings.constraint_masked_n = outcome.metrics.constraint_masked_positions;
     if (!outcome.metrics.speculative_config.empty()) {
         timings.speculation = speculation_summary_json(outcome.metrics);
-        timings.speculation.update(
-            Json{{"floor", outcome.metrics.speculative_floor},
-                 {"watchdog_tripped", outcome.metrics.speculative_watchdog_tripped},
-                 {"rounds", outcome.metrics.speculative_rounds},
-                 {"fallback_steps", outcome.metrics.speculative_fallback_steps},
-                 {"step_downs", outcome.metrics.speculative_step_downs},
-                 {"final_draft_window", outcome.metrics.speculative_final_draft_window},
-                 {"plain_steps", outcome.metrics.speculative_plain_steps},
-                 {"wide_rounds", outcome.metrics.speculative_wide_rounds},
-                 {"ungraphed_rounds", outcome.metrics.speculative_ungraphed},
-                 {"capped_rounds", outcome.metrics.speculative_capped_rounds},
-                 {"copy_rounds", outcome.metrics.speculative_copy_rounds},
-                 {"copy_accepted_tokens", outcome.metrics.speculative_copy_accepted},
-                 {"shared_trip_deferrals", outcome.metrics.speculative_trips_held},
-                 {"load_plain", outcome.metrics.speculative_load_plain},
-                 {"context_plain", outcome.metrics.speculative_context_plain},
-                 {"constraint_fallback_steps",
-                  outcome.metrics.speculative_constraint_fallback_steps}});
+        timings.speculation.update(Json{
+            {"floor", outcome.metrics.speculative_floor},
+            {"watchdog_tripped", outcome.metrics.speculative_watchdog_tripped},
+            {"rounds", outcome.metrics.speculative_rounds},
+            {"fallback_steps", outcome.metrics.speculative_fallback_steps},
+            {"step_downs", outcome.metrics.speculative_step_downs},
+            {"final_draft_window", outcome.metrics.speculative_final_draft_window},
+            {"plain_steps", outcome.metrics.speculative_plain_steps},
+            {"wide_rounds", outcome.metrics.speculative_wide_rounds},
+            {"ungraphed_rounds", outcome.metrics.speculative_ungraphed},
+            {"capped_rounds", outcome.metrics.speculative_capped_rounds},
+            {"copy_rounds", outcome.metrics.speculative_copy_rounds},
+            {"copy_accepted_tokens", outcome.metrics.speculative_copy_accepted},
+            {"side_drafted_tokens", outcome.metrics.speculative_side_drafted},
+            {"mended_rounds", outcome.metrics.speculative_mended_rounds},
+            {"shared_trip_deferrals", outcome.metrics.speculative_trips_held},
+            {"load_plain", outcome.metrics.speculative_load_plain},
+            {"context_plain", outcome.metrics.speculative_context_plain},
+            {"constraint_fallback_steps", outcome.metrics.speculative_constraint_fallback_steps}});
     }
     timings.constraint_mask_ms =
         finite_nonnegative(outcome.metrics.constraint_mask_host_seconds * 1000.0);

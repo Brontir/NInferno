@@ -205,9 +205,9 @@ struct SnapshotHeader {
 //   "gemma4" the Gemma 4 attention kernels (#830), resources alone (no loop columns): key
 //           "kernel D G slice rows Bc partial fp8 chain", kernel `attention`
 //           (gemma4_attention_kernel<Gemma4Geometry<D, G, slice>, WR = rows, Bc, ...>: "attention
-//           256 8 256 2 64 1 0 0") or `volta` / `volta_tiled` (the Volta decode kernels <D,
-//           MaxRows = rows>, the other fields 0). The decode plan reads the CTAs an SM holds from
-//           them (#830), never the host's kernels.
+//           256 8 256 2 64 1 0 0"; or gemma4_attention_thin_kernel in its place) or `volta` /
+//           `volta_tiled` (the Volta decode kernels <D, MaxRows = rows>, the other fields 0). The
+//           decode plan reads the CTAs an SM holds from them (#830), never the host's kernels.
 //   "r8"    the R8 decode kernels r8_kernel<codec, R8Schedule<warps, rows>, NT, epilogue, kPre>
 //           (#613 PR-10): one iteration of the loop holding the dp4a is a group of 32-value
 //           blocks per lane and row (no MMA: k_iter 0); key "codec warps rows nt epilogue pre"
@@ -217,12 +217,6 @@ struct SnapshotHeader {
 //           32 m16n8 tiles x 64 K); key "WT WN stages bits epilogue" ("4 2 4 4 0"). The stages
 //           are the build's (generic_i8_schedules.h i8_stages: 3 for 6-bit codes on sm_86 / 89 /
 //           120a); empty bodies (no loop) below sm_80.
-//   "moer8"   the routed-expert R8 kernels moe_r8_kernel<codec, R8Schedule<warps, rows>, NT,
-//             stage, kPre> (#619 step 11), counted as the r8 rows; key "codec warps rows nt stage
-//             pre", stage as moe_internal.h's Stage (0 Router, 1 GateUp, 2 Down, 3 Up).
-//   "moegemm" the routed-expert register-MMA kernels moe_gemm_kernel<decoder, RmmaSchedule<warps_m,
-//             warps_k, m_tiles, n_tiles, cluster>, stage> (#619 step 11): key "decoder warps_m
-//             warps_k m_tiles n_tiles cluster stage".
 //   "vec"     ggml's vector kernels vec_kernel<type, T, KS, Gated, Bounded> (ggml_vec.cu, #763),
 //             resources alone: key "type T KS gated bounded" ("13 2 0 0 0"; KS is 0, the runtime
 //             K, or a static K of 5120, 6144 or 17408). A substituted board's launch reads the
@@ -241,9 +235,8 @@ struct SnapshotHeader {
 //             sets), 0 for the GEMVs, whose SwiGLU rows hold two K loops (loops 2, the heavier
 //             counted). The route analyzer (route_analyzer.cpp) prices
 //             sm_70's rmma.* routes as the kernel the launch substitutes.
-inline constexpr std::string_view kSectionFamilies[] = {"mmq",    "w4a8",  "gemma4",  "r8",
-                                                        "i8",     "moer8", "moegemm", "vec",
-                                                        "vecmma", "vhmma", "vgemv",   "vgemvr"};
+inline constexpr std::string_view kSectionFamilies[] = {
+    "mmq", "w4a8", "gemma4", "r8", "i8", "vec", "vecmma", "vhmma", "vgemv", "vgemvr"};
 
 struct MmqKernelKey {
     int type      = 0; // the ggml_type value: 12 Q4_K, 13 Q5_K, 14 Q6_K

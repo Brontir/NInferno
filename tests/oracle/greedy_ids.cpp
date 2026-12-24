@@ -8,6 +8,7 @@
 // decode); every one must print the same ids.
 
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -39,7 +40,7 @@ int main(int argc, char** argv) {
         std::stringstream list(argv[2]);
         for (std::string item; std::getline(list, item, ',');) { ids.push_back(std::stoi(item)); }
         const auto fresh = static_cast<std::uint32_t>(std::stoul(argv[3]));
-        ninferno::EngineOptions options;
+        ninferno::EngineOptions options = ninferno::test::engine_options();
         options.artifact_path   = argv[1];
         options.max_context     = get("context", 512);
         options.prefill_chunk   = get("chunk", 256);

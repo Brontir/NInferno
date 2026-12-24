@@ -8,14 +8,19 @@
 #include "core/decode_graph.h"
 #include "core/device_class.h"
 #include "core/tensor.h"
+#include "core/weight_walk.h"
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
+#include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
+#include "ops/generic/route_duel_run.h"
+#include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/shortlist.h"
 #include "ops/route_pins.h"
@@ -324,6 +329,7 @@ bool r8_takes_block(const Weight& weight) {
 }
 
 bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
+    tokens = prefill_route_tokens(tokens);
     const Problem whole{weight.qtype, policy, weight.n, weight.k, Epilogue::Store};
     const bool r8 = tokens <= kR8DecodeTokens && supports(weight) && r8_call(whole, weight, tokens);
     // --decode-route: R8 keeps the rule (a registered shape hands R8 only the decode calls its
@@ -343,11 +349,10 @@ bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tok
 
 bool owned_prefill_w4a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
     // Without tensor mma.sync Volta's generic path owns such a call, as in select_route: the
-    // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns); below 17
-    // tokens the W4A8 rule does not act.
-    const bool volta = !current_features().mma_tensor && volta_generic_owns(weight, policy, tokens);
-    const bool w4a8  = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
-                      weight.qtype == QType::NVFP4 && supports(weight) &&
+    // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns).
+    const bool volta = !current_features().mma_tensor &&
+                       volta_generic_owns(weight, policy, prefill_route_tokens(tokens));
+    const bool w4a8 = prefill_routes_active() && weight.qtype == QType::NVFP4 && supports(weight) &&
                       allows_w4a8(weight, policy) && !volta;
     // --prefill-route a16: the shape's own plan keeps the call on its A16 route.
     if (w4a8 && route_pins().prefill == PrefillRoute::A16) {
@@ -407,15 +412,16 @@ LinearPolicy prefill_a8_policy(QType qtype, LinearPolicy policy) {
 std::size_t prefill_a8_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
                                        std::int32_t max_tokens) {
     // NVFP4 under a policy with A8 and without W4A4 (owned_prefill_w4a8): the W4A8 planes of its
-    // calls of 17 tokens or more, which the shape's own plan does not run.
+    // prefill calls, which the shape's own plan does not run.
     if (nvfp4_prefill_a8_policy(problem.qtype, problem.policy)) {
-        if (max_tokens < kPrefillBandMinTokens) return 0;
-        return workspace_capacity_bytes(problem, nullptr,
-                                        std::max(min_tokens, kPrefillBandMinTokens), max_tokens);
+        if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
+        return workspace_capacity_bytes(
+            problem, nullptr, std::min(std::max(min_tokens, kPrefillBandMinTokens), max_tokens),
+            max_tokens);
     }
     const LinearPolicy a8_policy = prefill_a8_policy(problem.qtype, problem.policy);
     if (!prefill_a8_format(problem.qtype) || !allows_a8(a8_policy) ||
-        max_tokens < kQ8PrefillA8Tokens) {
+        prefill_route_tokens(max_tokens) < kQ8PrefillA8Tokens) {
         return 0;
     }
     Problem a8 = problem;
@@ -439,7 +445,7 @@ bool prefill_a8_format(QType qtype) {
 }
 
 bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    const bool band = tokens >= kQ8PrefillA8Tokens && prefill_routes_active();
+    const bool band = prefill_routes_active();
     bool tier = band && prefill_a8_format(weight.qtype) && allows_a8(policy) && supports(weight);
     // --prefill-route w4a8 / i8: the int8 tier of that family only, where it reads the weight;
     // a16 has no tier (prefill_a8_format). A call kept on its shape table runs A16 there.
@@ -455,10 +461,6 @@ bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t token
                 (a8 && allows_i8(weight, policy) ? family_bit(PrefillRoute::I8) : 0U));
     }
     return tier;
-}
-
-bool q8_prefill_a8_fused(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    return q8_prefill_a8(weight, policy, tokens);
 }
 
 LinearPolicy fixed_parent_prefill_a8_policy(QType qtype) {
@@ -477,12 +479,13 @@ std::size_t fixed_parents_prefill_a8_workspace_bytes(std::initializer_list<Fixed
     for (const FixedParent& parent : parents) {
         const LinearPolicy policy = fixed_parent_prefill_a8_policy(parent.qtype);
         if (!prefill_a8_format(parent.qtype) || !allows_a8(policy) ||
-            max_tokens < kQ8PrefillA8Tokens) {
+            prefill_route_tokens(max_tokens) < kQ8PrefillA8Tokens) {
             return 0;
         }
-        bytes = std::max(bytes, workspace_capacity_bytes(
-                                    {parent.qtype, policy, parent.rows, k, Epilogue::Store},
-                                    nullptr, std::max(min_tokens, kQ8PrefillA8Tokens), max_tokens));
+        const std::int32_t first = std::min(std::max(min_tokens, kQ8PrefillA8Tokens), max_tokens);
+        bytes                    = std::max(
+            bytes, workspace_capacity_bytes({parent.qtype, policy, parent.rows, k, Epilogue::Store},
+                                                               nullptr, first, max_tokens));
     }
     return bytes;
 }
@@ -711,7 +714,7 @@ R8Coverage r8_coverage(const Problem& problem, const Weight& w, std::int32_t tok
 
 std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const Weight& w,
                                                    std::int32_t tokens, bool prefill) {
-    const bool band = prefill && tokens >= kPrefillBandMinTokens;
+    const bool band = prefill;
     // The calls heuristic_route prices (cost_route): 17 tokens or more outside the prefill profile,
     // NVFP4 apart. The times are cost_route's own, so a priced alternative compares as it would.
     std::vector<std::pair<Route, double>> priced;
@@ -758,8 +761,8 @@ std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const
          R8CallRefusal::None);
     take(Family::TiledMma, tiled_coverage(w), R8CallRefusal::None);
     take(Family::StagedMma, staged_coverage(w), R8CallRefusal::None);
-    for (const Family f :
-         {Family::W4a4Mma, Family::Nvfp4TiledMma, Family::GgmlMmq, Family::GgmlVec}) {
+    for (const Family f : {Family::W4a4Mma, Family::Nvfp4TiledMma, Family::GgmlMmq, Family::GgmlVec,
+                           Family::RingMma, Family::WideMma}) {
         take(f, other_family_coverage(f, w, problem.policy), R8CallRefusal::None);
     }
     return out;
@@ -953,13 +956,7 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         const auto rows_at = [&](int row) { return ggml_rows_at(args, w.qtype, bpr, row); };
         // A prefill call kMmqPrefillSlice tokens at a time through the one activation and plane.
         for (int t0 = 0; t0 < args.tokens; t0 += slice) {
-            const auto first = static_cast<std::size_t>(t0);
-            GemmArgs part    = args;
-            part.tokens      = std::min(slice, args.tokens - t0);
-            part.x           = static_cast<const __nv_bfloat16*>(args.x) + first * args.ldx;
-            for (int seg = 0; seg < args.segments; ++seg) {
-                part.out[seg] = static_cast<__nv_bfloat16*>(args.out[seg]) + first * args.ld[seg];
-            }
+            const GemmArgs part = token_slice(args, t0, std::min(slice, args.tokens - t0));
             ggml_mmq::quantize_activation(type, static_cast<const __nv_bfloat16*>(part.x),
                                           args.ldx, w.k, part.tokens, activation, stream);
             ggml_mmq::product(type, rows_at(call.row_begin), bpr, call.rows, w.k, activation,
@@ -1165,6 +1162,12 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         }
         launch_fp8_block_a8(call.epilogue, args, workspace, stream);
         return;
+    case Family::RingMma:
+        launch_ring(route.schedule, codec, call.epilogue, args, workspace, stream);
+        return;
+    case Family::WideMma:
+        launch_wide(codec, call.epilogue, args, workspace, stream);
+        return;
     case Family::I8Mma: {
         if (workspace == nullptr) {
             throw std::invalid_argument("generic I8 requires caller workspace");
@@ -1204,10 +1207,16 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
     run_resolved(route, ordered, workspace, stream, released, nullptr);
 }
 
+void passes_companion(const Problem& p, cudaStream_t stream) {
+    if (!WeightWalk::follows(stream)) return;
+    WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k));
+}
+
 void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
+    record_dense_call(problem, call, stream);
     tune_dense(problem, call, stream);
     const auto layout  = call_layout(call, workspace);
     const bool prefill = prefill_routes_active();
@@ -1218,6 +1227,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;
     run_resolved(route, call, workspace, stream, released, &executed);
+    if (executed.family != Family::RingMma) passes_companion(problem, stream);
     if (answer.evidence.policy == RoutePolicy::Shortlist)
         ShortlistCoverage::record(problem, layout.tokens, answer, executed);
     if (const char* path = projection_record_path(); path && *path) {
@@ -1238,8 +1248,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     }
 }
 
-void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
-            WorkspaceArena* workspace, cudaStream_t stream) {
+Call store_call(const Tensor& x, const Weight& w, Tensor& out) {
     Call call;
     call.x               = &x;
     call.weight          = &w;
@@ -1247,79 +1256,63 @@ void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
     call.epilogue        = Epilogue::Store;
     call.out[0]          = &out;
     call.segment_rows[0] = w.n;
-    run(call, policy, workspace, stream);
+    return call;
+}
+
+Call add_call(const Tensor& x, const Weight& w, Tensor& residual) {
+    Call call     = store_call(x, w, residual);
+    call.epilogue = Epilogue::AddResidual;
+    return call;
+}
+
+Call swiglu_call(const Tensor& x, const Weight& gate_up, Tensor& out) {
+    if ((gate_up.n % 2) != 0) {
+        throw std::invalid_argument("generic linear_swiglu: gate/up rows must be even");
+    }
+    Call call            = store_call(x, gate_up, out);
+    call.epilogue        = Epilogue::SwiGlu;
+    call.rows            = gate_up.n / 2;
+    call.up_offset       = gate_up.n / 2;
+    call.segment_rows[0] = gate_up.n / 2;
+    return call;
+}
+
+void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
+            WorkspaceArena* workspace, cudaStream_t stream) {
+    run(store_call(x, w, out), policy, workspace, stream);
 }
 
 void linear_relu2(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
                   WorkspaceArena* workspace, cudaStream_t stream) {
-    Call call;
-    call.x               = &x;
-    call.weight          = &w;
-    call.rows            = w.n;
-    call.epilogue        = Epilogue::Store;
-    call.relu2           = true;
-    call.out[0]          = &out;
-    call.segment_rows[0] = w.n;
+    Call call  = store_call(x, w, out);
+    call.relu2 = true;
     run(call, policy, workspace, stream);
 }
 
 bool linear_release_next(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
                          WorkspaceArena* workspace, cudaStream_t stream) {
-    Call call;
-    call.x               = &x;
-    call.weight          = &w;
-    call.rows            = w.n;
-    call.epilogue        = Epilogue::Store;
-    call.out[0]          = &out;
-    call.segment_rows[0] = w.n;
-    call.release_next    = true;
-    bool released        = false;
+    Call call         = store_call(x, w, out);
+    call.release_next = true;
+    bool released     = false;
     run(call, policy, workspace, stream, &released);
     return released;
 }
 
 void linear_add(const Tensor& x, const Weight& w, Tensor& residual, LinearPolicy policy,
                 WorkspaceArena* workspace, cudaStream_t stream) {
-    Call call;
-    call.x               = &x;
-    call.weight          = &w;
-    call.rows            = w.n;
-    call.epilogue        = Epilogue::AddResidual;
-    call.out[0]          = &residual;
-    call.segment_rows[0] = w.n;
-    run(call, policy, workspace, stream);
+    run(add_call(x, w, residual), policy, workspace, stream);
 }
-
-namespace {
-
-void run_gated(const Tensor& x, const Weight& gate_up, Tensor& out, LinearPolicy policy,
-               WorkspaceArena* workspace, cudaStream_t stream, bool gelu) {
-    if ((gate_up.n % 2) != 0) {
-        throw std::invalid_argument("generic linear_swiglu: gate/up rows must be even");
-    }
-    Call call;
-    call.x               = &x;
-    call.weight          = &gate_up;
-    call.rows            = gate_up.n / 2;
-    call.up_offset       = gate_up.n / 2;
-    call.epilogue        = Epilogue::SwiGlu;
-    call.gelu_gate       = gelu;
-    call.out[0]          = &out;
-    call.segment_rows[0] = gate_up.n / 2;
-    run(call, policy, workspace, stream);
-}
-
-
-} // namespace
 
 void linear_swiglu(const Tensor& x, const Weight& gate_up, Tensor& out, LinearPolicy policy,
                    WorkspaceArena* workspace, cudaStream_t stream) {
-    run_gated(x, gate_up, out, policy, workspace, stream, false);
+    run(swiglu_call(x, gate_up, out), policy, workspace, stream);
 }
 
 void linear_geglu(const Tensor& x, const Weight& gate_up, Tensor& out, LinearPolicy policy,
                   WorkspaceArena* workspace, cudaStream_t stream) {
-    run_gated(x, gate_up, out, policy, workspace, stream, true);
+    Call call      = swiglu_call(x, gate_up, out);
+    call.gelu_gate = true;
+    run(call, policy, workspace, stream);
 }
 
 } // namespace ninferno::ops::detail::generic

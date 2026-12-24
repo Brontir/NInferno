@@ -3,6 +3,8 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_query.h"
 #include "runtime/engine/plan_dry_run.h"
 
@@ -18,16 +20,21 @@ namespace {
 
 namespace generic = ops::detail::generic;
 
-// The kernel kind a generic route runs on (PlanPrefillKernel): by its family alone, as the
-// choice's laws price a family's tiles (a schedule's tile is the family's to give).
-PlanPrefillKernel kernel_of(generic::Family family) {
-    switch (family) {
+// The kernel kind a generic route runs on (PlanPrefillKernel): by its family, as the choice's laws
+// price a family's tiles (a schedule's tile is the family's to give), but for the ring tile, whose
+// exact schedule reads 16-bit activations.
+PlanPrefillKernel kernel_of(const generic::Route& route) {
+    if (route == generic::Route{generic::Family::RingMma, generic::kRingExact}) {
+        return PlanPrefillKernel::A16;
+    }
+    switch (route.family) {
     case generic::Family::GgmlMmq:
         return PlanPrefillKernel::Mmq;
     case generic::Family::W4a8Mma:
         return PlanPrefillKernel::W4a8;
     case generic::Family::I8Mma:
     case generic::Family::Fp8BlockMma:
+    case generic::Family::RingMma:
     case generic::Family::R8Mma:
     case generic::Family::GgmlVec:
     case generic::Family::W4a4Mma:
@@ -38,6 +45,8 @@ PlanPrefillKernel kernel_of(generic::Family family) {
     case generic::Family::StagedMma:
     case generic::Family::Nvfp4TiledMma:
         return PlanPrefillKernel::A16;
+    case generic::Family::WideMma:
+        return PlanPrefillKernel::Wide;
     }
     return PlanPrefillKernel::Unknown;
 }
@@ -69,9 +78,10 @@ void register_plan_prefill_route_query() {
             rows != std::floor(rows) || k != std::floor(k) || rows > INT32_MAX || k > INT32_MAX) {
             return PlanPrefillKernel::Unknown;
         }
-        const ops::LinearPolicy policy = activations == ActivationMode::Exact
-                                             ? ops::LinearPolicy::A16Only
-                                             : ops::LinearPolicy::AllowA8;
+        const bool exact = activations == ActivationMode::Exact;
+        const ops::LinearPolicy policy =
+            exact ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
+        const ops::ScopedInvariantRoutes profile(exact);
         try {
             // The kernel the call runs, not the one it asks (codex on #1276): the selector's route
             // as run_route resolves it for the engine's contiguous, aligned call with the workspace
@@ -82,7 +92,7 @@ void register_plan_prefill_route_query() {
                 gated ? generic::Epilogue::SwiGlu : generic::Epilogue::Store,
                 static_cast<std::int32_t>(rows), static_cast<std::int32_t>(k),
                 static_cast<std::int32_t>(tokens), std::numeric_limits<std::size_t>::max(), true);
-            return resolved ? kernel_of(resolved->executed.family) : PlanPrefillKernel::Unknown;
+            return resolved ? kernel_of(resolved->executed) : PlanPrefillKernel::Unknown;
         } catch (const std::exception&) {
             // A shape the described layout cannot hold, or a refusal of the selector's.
             return PlanPrefillKernel::Unknown;

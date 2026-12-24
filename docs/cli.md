@@ -11,7 +11,7 @@ Before you start:
 
 1. Build NInferno ([project README](../README.md)).
 2. Convert a model from its original Hugging Face checkpoint. Use
-   `ninferno-serve --prepare-only <org/name>` ([serving guide](serving.md)) or `ninferno-convert`
+   `ninferno-serve <org/name> --prepare-only` ([serving guide](serving.md)) or `ninferno-convert`
    ([weight conversion](weight-conversion.md)). NInferno publishes no prebuilt model files.
 
 The examples use Qwen3.8-27B NVFP4 with FP8 KV storage.
@@ -100,8 +100,12 @@ Maintainers also have `--route-table FILE`, `--route-dir DIR`, `--drafter-regist
 route pins below ([maintainer options](maintainer/environment.md)). No environment variable stands in for any of
 them. The lab tuners (`--dense-tune`, `--moe-tune`, `--tune-cache`) time kernels on the machine,
 so `ninferno` refuses them; they run in `ninferno-perplexity` (and the dense tuner in
-`ninferno-dense` and `ninferno-gemma4`). They and `--cuda-sync` are process-wide: an Engine built while another of the process is
-alive must ask for the same values, or it is refused.
+`ninferno-dense` and `ninferno-gemma4`). The first start of a model on a GPU times some kernels
+too, for four seconds at most, and keeps the faster ones for later starts ([the
+duel](maintainer/route-regret.md#the-duel)): `--start-timing off` leaves it out, `retune` times them
+again. These options and `--cuda-sync` are
+process-wide: an Engine built while another of the process is alive must ask for the same values, or
+it is refused.
 
 #### Route pins (maintainers)
 
@@ -111,8 +115,8 @@ the decision fingerprint, and the startup log prints a `routes | pinned` warning
 
 | Option | Values | Pins |
 |---|---|---|
-| `--prefill-route` | `auto`, `a16`, `w4a8`, `i8`, `mmq`, `w4a4` | The projections of calls of 17 tokens or more: BF16 activations (the register MMA, tiled or staged tiles), the int8 W4A8 tiles, the Q4/Q5/Q6 G64 int8 tiles, ggml's int8 matrix kernel, or NVFP4 activations on NVFP4 weights. |
-| `--decode-route` | `auto`, `a16`, `r8`, `vec`, `mmq` | The projections of calls of 1..16 tokens (decode, speculative verify): BF16 activations, the int8 R8 kernel (1..8 tokens), ggml's dp4a vector kernel (1..8 tokens), or ggml's matrix kernel (5..16 tokens). |
+| `--prefill-route` | `auto`, `a16`, `w4a8`, `i8`, `mmq`, `w4a4` | The projections of every prefill call, and of verify calls of 17 tokens or more: BF16 activations (the register MMA, tiled or staged tiles), the int8 W4A8 tiles, the Q4/Q5/Q6 G64 int8 tiles, ggml's int8 matrix kernel, or NVFP4 activations on NVFP4 weights. |
+| `--decode-route` | `auto`, `a16`, `r8`, `vec`, `mmq` | The projections of decode and verify calls of 1..16 tokens: BF16 activations, the int8 R8 kernel (1..8 tokens), ggml's dp4a vector kernel (1..8 tokens), or ggml's matrix kernel (5..16 tokens). |
 | `--moe-path` | `auto`, `fused`, `generic` | The routed experts: the family's fused MoE kernels (Qwen 3.5/3.6 SparseMoe, Gemma 4 NVFP4 experts) or the generic MoE Op. |
 
 `auto` is the release's selection, unchanged. A pinned family takes every call of its band it can
@@ -133,8 +137,7 @@ evidence walk for every call the fit does not hold. It reports at startup when t
 inactive or was raced on earlier kernels. `evidence` is that walk alone, where the cost model
 or rules decide wherever a route table entry was measured on another board. It was the
 default before the ranking and is deprecated: it stays for comparisons and will be removed.
-`legacy` keeps the first answering authority and predates the predicted MoE plans of
-`routes/moe_pick`. `shortlist` is for maintainer comparisons. It requires a measured table in
+`legacy` keeps the first answering authority. `shortlist` is for maintainer comparisons. It requires a measured table in
 `--route-dir` and refuses startup if the table's board class differs from the bound CUDA
 device. Calls outside the table's coverage use `evidence`. Both options use existing data
 without running a benchmark.
@@ -151,6 +154,7 @@ for the lab restrictions. A plan with `--no-load` cannot verify that a table loa
 | `--lm-head-draft` | off | Use the optimized proposal head. Needs an explicit `--spec mtp\|dflash\|dflash2`; Qwen models only. |
 | `--ngram-draft-tokens N` | auto (`15` where the family runs copy rounds) | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. |
 | `--ngram-min-match M` | `12` | Tokens that must recur before a copy round runs, at least 1. |
+| `--side-drafts auto\|off\|N` | `auto` | Side drafts beside an MTP chain (Gemma 4): up to `N` of the drafter's next choices for places of the chain, verified in the same round. Where the chain breaks at one the target agrees with, the round goes on from it. Output unchanged. `auto` takes as many as the round's price pays for at each depth and number of requests, and none for a mixture of experts or under `--activations exact`; other families refuse a nonzero `N`. |
 | `--acceptance-floor TOKENS_PER_ROUND` | profile's, or off without a profile | Watchdog floor, `0..1000`. |
 
 ### Thinking and templates
@@ -258,14 +262,16 @@ Override the template:
 
 | Mode | Behavior |
 |---|---|
-| `exact` | BF16 activations on every quantized linear. The answer does not depend on how the prompt is cut or on speculation. On Qwen models the Gated DeltaNet layers also prefill token by token, as decode runs them; the extra time grows linearly with the prompt: about 1.3 to 2 ms per such layer per 4096 prompt tokens on an RTX 5090 (35B-A3B and 27B head counts), more on older cards. |
-| `fast` (default) | Encodes activations on wide calls (prefill, batched verify): 4 bits for NVFP4 weights; 8 bits (int8, one scale per 32 values) for 4/5/6-bit integer formats that record `AllowA8` (GGUF Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q4_K, Q5_K, Q6_K and u4 with zero points). |
-| `int8` | Eight bits: every quantized linear may take int8 activations (one scale per 32 values) where its route has one, and none takes four, whatever the artifact recorded; a head or embedding recorded BF16-only keeps BF16. This includes NVFP4 weights recorded for 4 bits with a calibrated input scale (a W4A4 checkpoint), which before ran their 4-bit route under int8 too. NVFP4 weights take int8 activations on prefill calls of 17 tokens or more on every GPU but Volta (V100 multiplies NVFP4 with BF16 activations on its tiled route), including those `fast` runs at 4 bits (a W4A16 checkpoint such as nvidia/Qwen3.6-27B-NVFP4: `exact` 16, `int8` 8, `fast` 4 bits on RTX 50); on RTX 50 (FP4 tensor cores) decode keeps BF16, and so does speculative verify on the layers with native NVFP4 kernels (generic-path NVFP4 shapes, such as shared experts and shapes without a native kernel, take int8 on every call of 17 tokens or more, a wide verify included), while GPUs without FP4 tensor cores use int8 there too. Qwen models only; other families refuse it at startup. |
+| `exact` | 16-bit activations on every quantized linear: BF16, or, for the GGUF block formats the ring kernel reads, integers with one scale per 256 values. The answer does not depend on how the prompt is cut, on the other requests or on speculation. On Qwen models the Gated DeltaNet layers also prefill token by token, as decode runs them; the extra time grows linearly with the prompt: about 1.3 to 2 ms per such layer per 4096 prompt tokens on an RTX 5090 (35B-A3B and 27B head counts), more on older cards. |
+| `fast` (default) | Encodes activations on wide calls (prefill, batched verify): 4 bits for NVFP4 weights; 8 bits (int8, one scale per 32 values) for 4/5/6-bit integer formats that record `AllowA8` (GGUF Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q4_K, Q5_K, Q6_K and u4 with zero points). On RTX 30, 40 and 50 a prefill call of more than 64 tokens keeps 16-bit activations for most GGUF block formats: the kernel that multiplies them so is the faster one there. |
+| `int8` | Eight bits: every quantized linear may take int8 activations (one scale per 32 values) where its route has one, and none takes four, whatever the artifact recorded; a head or embedding recorded BF16-only keeps BF16. This includes NVFP4 weights recorded for 4 bits with a calibrated input scale (a W4A4 checkpoint), which before ran their 4-bit route under int8 too. NVFP4 weights take int8 activations on every prefill call on every GPU but Volta (V100 multiplies NVFP4 with BF16 activations on its tiled route), including those `fast` runs at 4 bits (a W4A16 checkpoint such as nvidia/Qwen3.6-27B-NVFP4: `exact` 16, `int8` 8, `fast` 4 bits on RTX 50); on RTX 50 (FP4 tensor cores) decode keeps BF16, and so does speculative verify on the layers with native NVFP4 kernels (generic-path NVFP4 shapes, such as shared experts and shapes without a native kernel, take int8 on every call of 17 tokens or more, a wide verify included), while GPUs without FP4 tensor cores use int8 there too. Qwen models only; other families refuse it at startup. |
 
-`fast` also uses int8 activations (one scale per 32 values) for codebook experts at decode widths:
-the IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S gate/up banks of the generic MoE layer, as in
-Qwen3.5/3.6 MoE GGUF artifacts. This applies to calls of at most four tokens (a prompt of at most
-four tokens included) on GPU classes whose MoE route lists it. `--activations exact` disables it.
+`fast` also uses int8 activations (one scale per 32 values) in decode and verify calls for the
+routed experts of a mixture-of-experts model: the gate/up bank of every format of 2 to 8 bits but the
+one-bit and ternary ones, FP8 and, on RTX 50, NVFP4; on Volta the down bank as well. A call of more
+than eight tokens keeps 16-bit activations where each expert gets more than two and a half of its
+tokens on average (four in Q4_K, Q5_K and Q5_1, one and a quarter in Q4_0). `--activations exact`
+disables it.
 
 ## Startup memory profile
 

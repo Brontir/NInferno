@@ -74,8 +74,9 @@ int main() {
     // The flags equal run_route's rule before #309, for every case, but the pre-quantized R8 form's
     // join (its launches run in stream order, so it never happened) and its release flag.
     int cases = 0;
-    for (const F family : {F::RegisterMma, F::Scalar, F::W4a4Mma, F::TiledMma, F::W4a8Mma, F::StagedMma,
-                           F::Nvfp4TiledMma, F::R8Mma, F::GgmlMmq, F::GgmlVec, F::I8Mma}) {
+    for (const F family :
+         {F::RegisterMma, F::Scalar, F::W4a4Mma, F::TiledMma, F::W4a8Mma, F::StagedMma,
+          F::Nvfp4TiledMma, F::R8Mma, F::GgmlMmq, F::GgmlVec, F::I8Mma, F::RingMma, F::WideMma}) {
         for (const bool pre : {false, true}) {
             // resolve_route never marks another family pre-quantized.
             if (pre && family != F::R8Mma) continue;

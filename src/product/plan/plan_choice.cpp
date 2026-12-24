@@ -453,6 +453,8 @@ choice::PrefillKernel prefill_kernel_of(runtime::PlanPrefillKernel kernel) {
         return choice::PrefillKernel::OtherA8;
     case runtime::PlanPrefillKernel::A16:
         return choice::PrefillKernel::A16;
+    case runtime::PlanPrefillKernel::Wide:
+        return choice::PrefillKernel::Wide;
     }
     return choice::PrefillKernel::Unknown;
 }
@@ -1196,6 +1198,7 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.device  = plan_device_of_cuda(device, true, runtime::plan_automatic_fit(options));
         inputs.gpu         = spec::gpu_identity(device).key;
         inputs.gpu.streams = options.max_concurrency;
+        inputs.gpu.activations            = options.activations;
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
@@ -1222,8 +1225,12 @@ std::string choice_line(const ServedChoice& served) {
     if (s.candidate.chunk != choice::kDefaultChunk) { out << ", chunk " << s.candidate.chunk; }
     out << std::fixed << std::setprecision(1) << " | " << s.speed.decode_per_stream
         << " tok/s decode, " << std::setprecision(0) << s.speed.prefill
-        << " prefill at the short request (" << served.prompt_tail_calls << " tail calls), KLD "
-        << std::setprecision(4) << s.accuracy.kld << " (estimates) | " << served.choice.why;
+        << " prefill at the short request";
+    if (served.prompt_tail_calls != 0) {
+        out << " (" << served.prompt_tail_calls << " tail calls)";
+    }
+    out << ", KLD " << std::setprecision(4) << s.accuracy.kld << " (estimates) | "
+        << served.choice.why;
     return out.str();
 }
 

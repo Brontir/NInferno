@@ -15,6 +15,8 @@ import relative_fit_trees
 
 BOARDS = {75: 0x1E07, 86: 0x2204, 89: 0x2782, 120: 0x2C02}
 TILE = "rmma.m1.n1.w1x4"
+# The rule that gives the ring tile a verify whole, ahead of the ranking and of the evidence walk.
+RING = "ring-verify-rule"
 
 
 def projection(pci_id, **options):
@@ -85,7 +87,10 @@ class RelativeSelector(unittest.TestCase):
         abstain = answer["relative_abstain"]
         if diagnostic:
             self.assertEqual(abstain, "unverified")
-        if abstain == "none":
+        if answer["authority"] == RING:
+            # The ranking is listed all the same.
+            self.assertTrue(answer["executed"].startswith("ring"))
+        elif abstain == "none":
             self.assertEqual(answer["authority"], "relative")
             self.assertEqual(answer["evidence"], "predicted")
             self.assertEqual(answer["demotion"], "none")
@@ -147,7 +152,7 @@ class RelativeSelector(unittest.TestCase):
         # Every outcome by its rule, over calls of the fit's own formats: a schedule of the
         # walk's own family needs no lead, another family needs the fit's margin.
         calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, epilogue=epilogue)
-                 for form in ("q4k", "q6k", "iq4xs")
+                 for form in ("q4k", "q6k", "iq4xs", "q8")
                  for n, k, epilogue in ((4096, 4096, "store"), (5120, 5120, "store"),
                                         (5120, 17408, "add"), (17408, 5120, "swiglu"),
                                         (1024, 5120, "store"))
@@ -160,6 +165,9 @@ class RelativeSelector(unittest.TestCase):
         stood = yielded = rescheduled = 0
         for call, walk, answer, pair in zip(calls, walks, answers, pairs):
             routes = self.ranked(answer)
+            if walk["authority"] == RING:
+                self.assertEqual(answer["executed"], walk["executed"], call)
+                continue
             scores, held = answer["relative_scores"], walk["executed"]
             held_family, first_family = pair["relative_families"]
             changes = held_family != first_family
@@ -176,10 +184,14 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
 
     def test_a_round_of_several_sequences_keeps_the_walks_matrix_kernel(self):
+        # The ring tile takes the K-quants and the codebook formats from five tokens on, but for a
+        # K of one superblock, which it does not read.
         calls = [projection(self.pci, format=form, n=n, k=k, tokens=tokens, lanes=8)
-                 for form in ("q4k", "q5k", "q6k", "iq4xs")
-                 for n, k in ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096))
-                 for tokens in (16, 24, 32)]
+                 for forms, shapes, widths in (
+                     (("q40", "q41", "q50", "q51"),
+                      ((1024, 5120), (2048, 3840), (6144, 5120), (3840, 4096)), (16, 24, 32)),
+                     (("iq4xs", "iq4nl", "iq3s", "iq3xxs"), ((1024, 256), (6144, 256)), (12, 16)))
+                 for form in forms for n, k in shapes for tokens in widths]
         walks = self.query(calls)
         answers = self.query([dict(call, relative=True) for call in calls])
         alone = self.query([dict(call, relative=True, lanes=1) for call in calls])
@@ -313,7 +325,6 @@ class RelativeSelector(unittest.TestCase):
             self.assertEqual(self.query([projection(self.pci, **options)])[0]["executed"],
                              "ggml_mmq", options)
         cases = [(dict(prefill=True), "profile"), (dict(tokens=held[0] + 1), "width"),
-                 (dict(policy="a4"), "call"),
                  *((f, "format") for f, tokens in zip(formats, held[1:]) if not tokens),
                  *((options, "lanes") for options in kept[:1])]
         self.assertGreater(held[0], 0)
@@ -334,6 +345,17 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("route_policy"), "relative")
                 self.assertEqual(release.pop("route_policy"), "evidence")
                 self.assertEqual(release, relative)
+        # Under AllowA4, as the NVFP4 artifacts record it, a call is what AllowA8 makes of it but
+        # where a kernel of 4-bit activations can take it: SM120, from 17 tokens.
+        for tokens in (1, 6, 16, 17):
+            a4, a8 = self.query([projection(self.pci, relative=True, format="nvfp4", policy=policy,
+                                            tokens=tokens) for policy in ("a4", "a8")])
+            with self.subTest(policy="a4", tokens=tokens):
+                if self.fitted == 120 and tokens > 16:
+                    self.assertEqual((a4["relative_abstain"], a4["shortlist"]), ("call", []))
+                else:
+                    for key in ("relative_abstain", "shortlist", "relative_scores", "executed"):
+                        self.assertEqual(a4[key], a8[key])
         single, concurrent = self.query([
             projection(self.pci, relative=True, format="iq4xs", tokens=12, lanes=1),
             projection(self.pci, relative=True, tokens=4, lanes=4)])
@@ -347,18 +369,20 @@ class RelativeSelector(unittest.TestCase):
         result, = self.query([query])
         vectors = result["relative_inputs"]
         base = vectors[0]
-        self.assertEqual(base[50], 1)
-        self.assertEqual(base[53], 0)
+        # Their places in relative_score.cpp's inputs.
+        depth, waves, cluster, cluster_waves, shared = 25, 28, 46, 47, 49
+        self.assertEqual(base[cluster], 1)
+        self.assertEqual(base[shared], 0)
         for width, name, vector in zip((2, 8), names[1:], vectors[1:]):
             if name not in result["shortlist_candidates"]:
                 self.assertNotIn(name, result["shortlist"])
                 continue
             self.assertIn(name, result["shortlist"])
-            self.assertEqual(vector[50], width)
-            self.assertEqual(vector[29] * width, base[29])
-            self.assertAlmostEqual(vector[32], base[32] * width)
-            self.assertEqual(vector[51], base[51])
-            self.assertGreater(vector[53], 0)
+            self.assertEqual(vector[cluster], width)
+            self.assertEqual(vector[depth] * width, base[depth])
+            self.assertAlmostEqual(vector[waves], base[waves] * width)
+            self.assertEqual(vector[cluster_waves], base[cluster_waves])
+            self.assertGreater(vector[shared], 0)
 
     def test_workspace_filters_without_rescoring(self):
         for tokens in (4, 24):
@@ -380,14 +404,23 @@ class RelativeSelector(unittest.TestCase):
 
     def test_training_menu_uses_unscored_admission(self):
         cases = [projection(self.pci, relative=True, tokens=t, features_for=[TILE], **options)
-                 for t in (1, 4, 17, 24) for options in ({}, {"workspace_bytes": 0})]
+                 for t in (1, 4, 8, 17, 24) for options in ({}, {"workspace_bytes": 0})]
         for q, reply in zip(cases, self.query([dict(q, fit_candidates=True) for q in cases])):
             with self.subTest(query=q):
                 self.assertEqual(reply["fit_arch"], next(k for k, v in BOARDS.items()
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                self.assertCountEqual(reply["fit_candidates"], reply["shortlist"])
+                # The ring tile is raced for the next fit and ranked by none. It needs a workspace
+                # and an sm_80 board, and only the schedule of its rule is in the menu.
+                rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
+                if "workspace_bytes" in q or reply["fit_arch"] < 80:
+                    self.assertEqual(rings, [])
+                else:
+                    self.assertIn(rings, (["ring"], ["ring.rows"]))
+                self.assertCountEqual(reply["fit_undescribed"], rings)
+                self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],
+                                      reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
 
     def test_features_are_independent_ordered_and_nullable(self):
@@ -412,7 +445,7 @@ class RelativeSelector(unittest.TestCase):
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 65)
+            self.assertEqual(len(vector), 63)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
         # A format is described whether or not the fit holds it, so its races can be collected.

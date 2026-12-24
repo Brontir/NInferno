@@ -103,7 +103,13 @@ int route_analyzer_main(int argc, char** argv) {
         }
         const ra::Call call{*q, e, static_cast<std::int32_t>(n), static_cast<std::int32_t>(k),
                             static_cast<std::int32_t>(T)};
-        const auto ranked = ra::rank(*card, call, s);
+        // A route named after the cell is priced alone, the ring's too, which no ranking lists.
+        std::vector<ra::Priced> ranked;
+        if (std::string route; f >> route) {
+            if (const auto ns = ra::price_ns(*card, call, route, s)) ranked.push_back({route, *ns});
+        } else {
+            ranked = ra::rank(*card, call, s);
+        }
         if (ranked.empty()) std::cout << head << " - -\n";
         for (const ra::Priced& p : ranked) {
             std::snprintf(buf, sizeof buf, "%.17g", p.ns);

@@ -135,40 +135,22 @@ kv_transfer_requirement(runtime::ContextResourceClass resource,
     };
 }
 
-bool pressure_state_drops_host(qwen3_5::detail::PressureStateDecision change) noexcept {
-    return change == qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate ||
-           change == qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate ||
-           change == qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate;
-}
-
-bool pressure_state_demotes(qwen3_5::detail::PressureStateDecision change) noexcept {
-    return change == qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost ||
-           change == qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost ||
-           change == qwen3_5::detail::PressureStateDecision::DemoteSharedToHost;
-}
-
 std::optional<StateImageHandle> pressure_state_source(qwen3_5::detail::PressureStateDecision change,
                                                       const SequenceState* sequence,
                                                       const SharedPrefixState* shared) {
     switch (change) {
     case qwen3_5::detail::PressureStateDecision::None:
         return std::nullopt;
-    case qwen3_5::detail::PressureStateDecision::DropEndpointDeviceDuplicate:
-    case qwen3_5::detail::PressureStateDecision::DemoteEndpointToHost:
     case qwen3_5::detail::PressureStateDecision::DropEndpointHostDuplicate:
         if (sequence == nullptr) {
             throw std::logic_error("private pressure State action targets a shared owner");
         }
         return sequence->state.read;
-    case qwen3_5::detail::PressureStateDecision::DropRewriteDeviceDuplicate:
-    case qwen3_5::detail::PressureStateDecision::DemoteRewriteToHost:
     case qwen3_5::detail::PressureStateDecision::DropRewriteHostDuplicate:
         if (sequence == nullptr || !sequence->rewrite_state) {
             throw std::logic_error("pressure rewrite StateImage disappeared");
         }
         return *sequence->rewrite_state;
-    case qwen3_5::detail::PressureStateDecision::DropSharedDeviceDuplicate:
-    case qwen3_5::detail::PressureStateDecision::DemoteSharedToHost:
     case qwen3_5::detail::PressureStateDecision::DropSharedHostDuplicate:
         if (shared == nullptr) {
             throw std::logic_error("shared pressure State action targets a private owner");

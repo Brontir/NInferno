@@ -12,6 +12,7 @@
 // unavailable. Also: A again straight after A (the private checkpoints), cold == warm.
 
 #include "ninferno/engine.h"
+#include "support/engine_options.h"
 
 #include <cstdlib>
 #include <exception>
@@ -86,7 +87,7 @@ ninferno::GenerationResult run(ninferno::Engine& engine, ninferno::PromptInput i
 }
 
 ninferno::EngineOptions engine_options(const char* artifact) {
-    ninferno::EngineOptions options;
+    ninferno::EngineOptions options              = ninferno::test::engine_options();
     options.artifact_path                        = artifact;
     options.max_context                          = 2048;
     options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(2048);

@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/common/native_nvfp4.h"
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -406,37 +407,39 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& qkv, 
     require_matrix(z, kZRows, cols, "z");
     require_single_parent_nonoverlap(x, qkv, z);
     require_q8_rowsplit(weight, kRows, "query/key/value/z weight");
-    // owned_decode_r8: at decode the generic R8 writes both parts in one call. The invariant route
-    // profile takes the generic path at every width too: the Q8 kernels pick their K split by
-    // width (sliced-K tiles of 8..32 columns, grouped split-K to 96), so a verify launch of
-    // several rows summed a row's columns in another order than the row alone.
-    if (invariant_routes_active() || detail::generic::owned_decode_r8(weight, policy, cols) ||
-        detail::generic::q8_prefill_a8(weight, policy, cols) ||
-        detail::generic::volta_generic_owns(weight, policy, cols)) {
-        detail::generic::Call call;
-        call.x               = &x;
-        call.weight          = &weight;
-        call.rows            = kRows;
-        call.out[0]          = &qkv;
-        call.segment_rows[0] = kQkvRows;
-        call.out[1]          = &z;
-        call.segment_rows[1] = kZRows;
-        call.segments        = 2;
-        detail::generic::run(call, policy, workspace, stream);
-        return;
-    }
-    detail::q8_gdn_input_dispatch(x, weight, qkv, z, stream);
+    // The generic path writes both parts in one call. The invariant route profile has it at every
+    // width: the Q8 kernels pick their K split by width (sliced-K tiles of 8..32 columns, grouped
+    // split-K to 96), so a verify launch of several rows summed a row's columns in another order
+    // than the row alone.
+    detail::generic::Call call;
+    call.x               = &x;
+    call.weight          = &weight;
+    call.rows            = kRows;
+    call.out[0]          = &qkv;
+    call.segment_rows[0] = kQkvRows;
+    call.out[1]          = &z;
+    call.segment_rows[1] = kZRows;
+    call.segments        = 2;
+    detail::generic::run_registered(
+        call, policy, workspace,
+        [](const detail::generic::Call& c, cudaStream_t s) {
+            detail::q8_gdn_input_dispatch(*c.x, *c.weight, *c.out[0], *c.out[1], s);
+        },
+        stream);
 }
 
-// Without tensor mma.sync (Volta) a call of 17 tokens or more that the tiled tensor-core route
-// takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run on FP32 FMAs on
-// that GPU. One generic call per parent weight, its rows written segment by segment, each at its
-// row offset into its output (a row slice of a [rows, T] matrix is not contiguous).
+// Without tensor mma.sync (Volta) a call of 17 tokens or more, and any of a prefill, that the tiled
+// tensor-core route takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run
+// on FP32 FMAs on that GPU. One generic call per parent weight, its rows written segment by
+// segment, each at its row offset into its output (a row slice of a [rows, T] matrix is not
+// contiguous).
 bool volta_tiled_parent(const Tensor& x, const Weight& weight, std::initializer_list<Tensor*> outs,
                         std::initializer_list<std::int32_t> rows,
                         std::initializer_list<std::int32_t> offsets, WorkspaceArena* workspace,
                         cudaStream_t stream) {
-    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only, x.ne[1])) return false;
+    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only,
+                                             prefill_route_tokens(x.ne[1])))
+        return false;
     detail::generic::Call call;
     call.x      = &x;
     call.weight = &weight;
@@ -459,9 +462,30 @@ detail::Q4Q5GdnInputConvPlan resolve_q4_q5_conv_plan(std::int32_t tokens, std::i
                                                      batch_size);
 }
 
+// The registered Q8 parent: query, key, value and z of a model of 2048 values.
+constexpr std::int32_t kQ8ConvChannels = 8192;
+// Its first width without a fused kernel (q8_gdn_input_conv_resolve_plan).
+constexpr std::int32_t kQ8MaterializedWidth = 17;
+
+bool q8_parent(QType qtype, std::int32_t rows, std::int32_t input_rows) {
+    return qtype == QType::Q8_G32_FP16 && rows == 12288 && input_rows == 2048;
+}
+
+// Whether the Q8 parent projects apart from the convolution at every width. The fused kernels are
+// the shape's own, which sum the projection in their own split of K: the invariant profile
+// materializes it through the generic path, and so does a board on which they take over twice the
+// generic path's time (owned_bf16_emulated).
+bool q8_materializes_every_width() {
+    return invariant_routes_active() || detail::generic::owned_bf16_emulated(QType::Q8_G32_FP16);
+}
+
 detail::Q8GdnInputConvPlan resolve_q8_conv_plan(std::int32_t tokens, std::int32_t batch_size) {
-    return detail::q8_gdn_input_conv_resolve_plan({2048, 8192, 4096, 12288, 2048, tokens},
-                                                  batch_size);
+    auto plan =
+        detail::q8_gdn_input_conv_resolve_plan({2048, 8192, 4096, 12288, 2048, tokens}, batch_size);
+    if (q8_materializes_every_width()) {
+        plan.schedule = detail::Q8GdnInputConvScheduleId::Materialized;
+    }
+    return plan;
 }
 
 struct ProjectedWorkspace {
@@ -641,37 +665,32 @@ void dispatch_single_parent_snapshot(const Tensor& x, const Weight& weight,
     require_conv_tensor(z, kZRows, geometry.width, geometry.batch, "gdn_input_proj_conv_snapshot",
                         "z");
     if (geometry.batch > 1) {
-        compose_batched_snapshot(x, conv_weight, conv_states, valid_columns, initial_state_slots,
-                                 snapshot_base_slots, query, key, value, z, kQueryRows, kKeyRows,
-                                 kValueRows, geometry, workspace, stream,
-                                 [&](const Tensor& x_flat, Tensor& projected, Tensor& z_flat) {
-                                     gdn_input_proj(x_flat, weight, projected, z_flat, stream);
-                                 });
+        compose_batched_snapshot(
+            x, conv_weight, conv_states, valid_columns, initial_state_slots, snapshot_base_slots,
+            query, key, value, z, kQueryRows, kKeyRows, kValueRows, geometry, workspace, stream,
+            [&](const Tensor& x_flat, Tensor& projected, Tensor& z_flat) {
+                gdn_input_proj(x_flat, weight, projected, z_flat, policy, workspace, stream);
+            });
         return;
     }
 
-    // The fused routes sum the projection in their own split of K; the invariant profile
-    // materializes it through the generic path (dispatch_single_parent) at every width.
-    if (!invariant_routes_active()) {
-        const detail::Q8GdnInputConvPlan plan =
-            resolve_q8_conv_plan(geometry.width, geometry.batch);
-        if (plan.schedule == detail::Q8GdnInputConvScheduleId::DecodeFused) {
-            detail::q8_gdn_input_decode_conv_snapshot_launch(
-                x, weight, conv_weight, conv_states, valid_columns, initial_state_slots,
-                snapshot_base_slots, query, key, value, z, stream);
-            return;
-        }
-        if (plan.schedule == detail::Q8GdnInputConvScheduleId::SplitKMmaFused) {
-            detail::q8_gdn_input_splitk_conv_snapshot_launch(
-                x, weight, conv_weight, conv_states, valid_columns, initial_state_slots,
-                snapshot_base_slots, query, key, value, z, stream);
-            return;
-        }
+    const detail::Q8GdnInputConvPlan plan = resolve_q8_conv_plan(geometry.width, geometry.batch);
+    if (plan.schedule == detail::Q8GdnInputConvScheduleId::DecodeFused) {
+        detail::q8_gdn_input_decode_conv_snapshot_launch(
+            x, weight, conv_weight, conv_states, valid_columns, initial_state_slots,
+            snapshot_base_slots, query, key, value, z, stream);
+        return;
+    }
+    if (plan.schedule == detail::Q8GdnInputConvScheduleId::SplitKMmaFused) {
+        detail::q8_gdn_input_splitk_conv_snapshot_launch(
+            x, weight, conv_weight, conv_states, valid_columns, initial_state_slots,
+            snapshot_base_slots, query, key, value, z, stream);
+        return;
     }
 
     auto scope                 = workspace.scope();
     ProjectedWorkspace scratch = allocate_projected_workspace(workspace, kChannels, geometry.width);
-    gdn_input_proj(x, weight, scratch.projected, z, stream);
+    gdn_input_proj(x, weight, scratch.projected, z, policy, workspace, stream);
     detail::gdn_projected_conv_snapshot_launch(scratch.projected, conv_weight, conv_states,
                                                valid_columns, initial_state_slots,
                                                snapshot_base_slots, query, key, value, stream);
@@ -803,15 +822,16 @@ void dispatch_single_parent_record(const Tensor& x, const Weight& weight, const 
     require_record_nonoverlap(x, conv_weight, conv_states, valid_columns, initial_state_slots,
                               conv_record, query, key, value, z, workspace);
 
-    if (geometry.batch > 1 || invariant_routes_active()) {
+    const detail::Q8GdnInputConvPlan plan = resolve_q8_conv_plan(geometry.width, geometry.batch);
+    if (plan.schedule == detail::Q8GdnInputConvScheduleId::Materialized) {
         compose_record(x, conv_weight, conv_states, valid_columns, initial_state_slots, conv_record,
                        query, key, value, z, geometry, workspace, stream,
                        [&](const Tensor& x_flat, Tensor& record_flat, Tensor& z_flat) {
-                           gdn_input_proj(x_flat, weight, record_flat, z_flat, stream);
+                           gdn_input_proj(x_flat, weight, record_flat, z_flat, policy, workspace,
+                                          stream);
                        });
         return;
     }
-    const detail::Q8GdnInputConvPlan plan = resolve_q8_conv_plan(geometry.width, geometry.batch);
     if (plan.schedule != detail::Q8GdnInputConvScheduleId::SplitKMmaFused) {
         throw std::logic_error("Q8 ReplaySSM record domain selected a non-record schedule");
     }
@@ -863,8 +883,9 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
     require_rowsplit(value_z_weight, QType::Q5_G64_FP16, kParentRows, "value/z weight");
 
     if (pair_prefill_a8(x, qk_weight, value_z_weight, qkv, z, workspace, stream)) return;
-    if (detail::generic::volta_generic_owns(qk_weight, LinearPolicy::A16Only, cols) &&
-        detail::generic::volta_generic_owns(value_z_weight, LinearPolicy::A16Only, cols)) {
+    const std::int32_t route_cols = prefill_route_tokens(cols);
+    if (detail::generic::volta_generic_owns(qk_weight, LinearPolicy::A16Only, route_cols) &&
+        detail::generic::volta_generic_owns(value_z_weight, LinearPolicy::A16Only, route_cols)) {
         volta_tiled_parent(x, qk_weight, {&qkv}, {kQkRows}, {0}, workspace, stream);
         volta_tiled_parent(x, value_z_weight, {&qkv, &z}, {kValueRows, kZRows}, {kQkRows, 0},
                            workspace, stream);
@@ -899,24 +920,20 @@ std::size_t gdn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::int
         }
         return detail::fp8_gdn_input_workspace_capacity_bytes(policy, min_tokens, max_tokens);
     }
-    if (parent_qtype == QType::Q8_G32_FP16 && parent_rows == 12288 && input_rows == 2048) {
+    if (q8_parent(parent_qtype, parent_rows, input_rows)) {
         (void)detail::q8_gdn_input_resolve_plan(
             {input_rows, 8192, 4096, parent_rows, input_rows, min_tokens});
         (void)detail::q8_gdn_input_resolve_plan(
             {input_rows, 8192, 4096, parent_rows, input_rows, max_tokens});
-        if (allows_a8(policy) && max_tokens >= detail::generic::kQ8PrefillA8Tokens) {
+        if (allows_a8(policy) &&
+            prefill_route_tokens(max_tokens) >= detail::generic::kQ8PrefillA8Tokens) {
             return detail::generic::workspace_capacity_bytes(
                 {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
                 nullptr, min_tokens, max_tokens);
         }
-        // A decode call may take the generic R8 (owned_decode_r8).
-        if (allows_a8(policy) &&
-            min_tokens <= detail::generic::kR8DecodeTokens) {
-            return detail::generic::workspace_capacity_bytes(
-                {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
-                nullptr, min_tokens, detail::generic::kR8DecodeTokens);
-        }
-        return 0;
+        return detail::generic::registered_workspace_bytes(
+            {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
+            min_tokens, max_tokens);
     }
     throw std::invalid_argument("gdn_input_proj workspace: unsupported parent profile");
 }
@@ -926,63 +943,34 @@ void gdn_input_proj(const Tensor& x, const Weight& query_key_value_z_weight, Ten
     dispatch_single_parent(x, query_key_value_z_weight, qkv, z, policy, &workspace, stream);
 }
 
-void gdn_input_proj(const Tensor& x, const Weight& query_key_value_z_weight, Tensor& qkv, Tensor& z,
-                    cudaStream_t stream) {
-    dispatch_single_parent(x, query_key_value_z_weight, qkv, z, LinearPolicy::A16Only, nullptr,
-                           stream);
-}
-
 std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
     std::int32_t query_rows, std::int32_t key_rows, std::int32_t value_rows,
     std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width) {
-    const bool q4_q5 = query_rows == 2048 && key_rows == 2048 && value_rows == 6144;
-    const bool q8    = query_rows == 2048 && key_rows == 2048 && value_rows == 4096;
-    if (!q4_q5 && !q8) {
+    if (query_rows != 2048 || key_rows != 2048 || value_rows != 6144) {
         throw std::invalid_argument("gdn_input_proj_conv_snapshot workspace: unregistered shape");
     }
     require_snapshot_capacity_domain(batch_size, min_width, max_width);
     const std::int32_t channels = query_rows + key_rows + value_rows;
     if (batch_size > 1) {
-        if (q4_q5) {
-            (void)resolve_q4_q5_conv_plan(min_width, batch_size);
-            (void)resolve_q4_q5_conv_plan(max_width, batch_size);
-        } else {
-            (void)resolve_q8_conv_plan(min_width, batch_size);
-            (void)resolve_q8_conv_plan(max_width, batch_size);
-        }
+        (void)resolve_q4_q5_conv_plan(min_width, batch_size);
+        (void)resolve_q4_q5_conv_plan(max_width, batch_size);
         return composed_snapshot_capacity(
             channels, batch_size * max_width,
-            q4_q5 ? pair_prefill_a8_workspace_bytes(batch_size * min_width, batch_size * max_width)
-                  : 0);
+            pair_prefill_a8_workspace_bytes(batch_size * min_width, batch_size * max_width));
     }
 
+    // The widest width the plan materializes (the projection-epilogue fused route covers only some
+    // narrow widths, and which ones follows the projection route).
     std::int32_t largest_materialized_width = 0;
-    if (q4_q5) {
-        // The widest width the plan materializes (the projection-epilogue fused route covers
-        // only some narrow widths, and which ones follows the projection route).
-        for (std::int32_t width = min_width; width <= max_width; ++width) {
-            if (resolve_q4_q5_conv_plan(width, 1).schedule ==
-                detail::Q4Q5GdnInputConvScheduleId::Materialized) {
-                largest_materialized_width = width;
-            }
-        }
-    } else {
-        (void)resolve_q8_conv_plan(min_width, 1);
-        (void)resolve_q8_conv_plan(max_width, 1);
-        // The invariant profile materializes every width (dispatch_single_parent_snapshot).
-        if (max_width >= 17 || invariant_routes_active()) {
-            largest_materialized_width = max_width;
+    for (std::int32_t width = min_width; width <= max_width; ++width) {
+        if (resolve_q4_q5_conv_plan(width, 1).schedule ==
+            detail::Q4Q5GdnInputConvScheduleId::Materialized) {
+            largest_materialized_width = width;
         }
     }
     if (largest_materialized_width == 0) { return 0; }
-    WorkspaceLayoutBuilder layout;
-    (void)allocate_projected_workspace(layout, channels, largest_materialized_width);
-    if (q4_q5) {
-        if (const std::size_t a8 = pair_prefill_a8_workspace_bytes(min_width, max_width); a8 != 0) {
-            (void)layout.alloc_bytes(a8);
-        }
-    }
-    return layout.peak_bytes(1);
+    return composed_snapshot_capacity(channels, largest_materialized_width,
+                                      pair_prefill_a8_workspace_bytes(min_width, max_width));
 }
 
 std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
@@ -995,6 +983,19 @@ std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
         input_rows == detail::Fp8N16384K5120::kInputRows) {
         return detail::fp8_gdn_snapshot_workspace_capacity_bytes(policy, batch_size, min_width,
                                                                  max_width);
+    }
+    if (q8_parent(parent_qtype, parent_rows, input_rows)) {
+        (void)resolve_q8_conv_plan(min_width, batch_size);
+        (void)resolve_q8_conv_plan(max_width, batch_size);
+        if (batch_size == 1 && !q8_materializes_every_width()) {
+            // The fused kernels write query, key and value without the projected plane.
+            if (max_width < kQ8MaterializedWidth) { return 0; }
+            min_width = std::max(min_width, kQ8MaterializedWidth);
+        }
+        return composed_snapshot_capacity(kQ8ConvChannels, batch_size * max_width,
+                                          gdn_input_proj_workspace_capacity_bytes(
+                                              parent_qtype, parent_rows, input_rows, policy,
+                                              batch_size * min_width, batch_size * max_width));
     }
 #ifdef NINFERNO_WITHOUT_NVFP4
     if (parent_qtype == QType::NVFP4) { detail::no_native_nvfp4("gdn_input_proj"); }
@@ -1025,20 +1026,13 @@ std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
 std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
     std::int32_t query_rows, std::int32_t key_rows, std::int32_t value_rows,
     std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width) {
-    const bool q4_q5 = query_rows == 2048 && key_rows == 2048 && value_rows == 6144;
-    const bool q8    = query_rows == 2048 && key_rows == 2048 && value_rows == 4096;
-    if (!q4_q5 && !q8) {
+    if (query_rows != 2048 || key_rows != 2048 || value_rows != 6144) {
         throw std::invalid_argument("gdn_input_proj_conv_record workspace: unregistered shape");
     }
     require_record_capacity_domain(batch_size, min_width, max_width);
-    if (q4_q5) {
-        (void)resolve_q4_q5_conv_plan(min_width, batch_size);
-        (void)resolve_q4_q5_conv_plan(max_width, batch_size);
-        return pair_prefill_a8_workspace_bytes(batch_size * min_width, batch_size * max_width);
-    }
-    (void)resolve_q8_conv_plan(min_width, batch_size);
-    (void)resolve_q8_conv_plan(max_width, batch_size);
-    return 0;
+    (void)resolve_q4_q5_conv_plan(min_width, batch_size);
+    (void)resolve_q4_q5_conv_plan(max_width, batch_size);
+    return pair_prefill_a8_workspace_bytes(batch_size * min_width, batch_size * max_width);
 }
 
 std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
@@ -1051,6 +1045,15 @@ std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
         input_rows == detail::Fp8N16384K5120::kInputRows) {
         return detail::fp8_gdn_record_workspace_capacity_bytes(policy, batch_size, min_width,
                                                                max_width);
+    }
+    if (q8_parent(parent_qtype, parent_rows, input_rows)) {
+        (void)resolve_q8_conv_plan(min_width, batch_size);
+        (void)resolve_q8_conv_plan(max_width, batch_size);
+        // One sequence's record comes from a fused kernel, where the board takes one.
+        if (batch_size == 1 && !q8_materializes_every_width()) { return 0; }
+        return gdn_input_proj_workspace_capacity_bytes(parent_qtype, parent_rows, input_rows,
+                                                       policy, batch_size * min_width,
+                                                       batch_size * max_width);
     }
 #ifdef NINFERNO_WITHOUT_NVFP4
     if (parent_qtype == QType::NVFP4) { detail::no_native_nvfp4("gdn_input_proj"); }
@@ -1203,17 +1206,6 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value
                                     key, value, z, policy, ws, stream);
 }
 
-void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value_z_weight,
-                                  const Tensor& conv_weight, Tensor& conv_states,
-                                  const Tensor& valid_columns, const Tensor& initial_state_slots,
-                                  const Tensor& snapshot_base_slots, Tensor& query, Tensor& key,
-                                  Tensor& value, Tensor& z, WorkspaceArena& ws,
-                                  cudaStream_t stream) {
-    dispatch_single_parent_snapshot(x, query_key_value_z_weight, conv_weight, conv_states,
-                                    valid_columns, initial_state_slots, snapshot_base_slots, query,
-                                    key, value, z, LinearPolicy::A16Only, ws, stream);
-}
-
 void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z_weight,
                                 const Tensor& conv_weight, const Tensor& conv_states,
                                 const Tensor& valid_columns, const Tensor& initial_state_slots,
@@ -1223,16 +1215,6 @@ void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z
     dispatch_single_parent_record(x, query_key_value_z_weight, conv_weight, conv_states,
                                   valid_columns, initial_state_slots, conv_record, query, key,
                                   value, z, policy, workspace, stream);
-}
-
-void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z_weight,
-                                const Tensor& conv_weight, const Tensor& conv_states,
-                                const Tensor& valid_columns, const Tensor& initial_state_slots,
-                                Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                                Tensor& z, WorkspaceArena& workspace, cudaStream_t stream) {
-    dispatch_single_parent_record(x, query_key_value_z_weight, conv_weight, conv_states,
-                                  valid_columns, initial_state_slots, conv_record, query, key,
-                                  value, z, LinearPolicy::A16Only, workspace, stream);
 }
 
 } // namespace ninferno::ops

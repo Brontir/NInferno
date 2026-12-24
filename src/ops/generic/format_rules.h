@@ -43,7 +43,8 @@
 //             Unknown for a carried row);
 //   formats   the formats of the row;
 //   value     a threshold's value (the constant the code reads), a vec cap row's cap (the widest
-//             T the vector kernel keeps, kVecCapScopes), 0 for any other format-set row;
+//             T the vector kernel keeps, kVecCapScopes), a ring_verify row's first width, 0 for any
+//             other format-set row;
 //   boards    device class ids (chip:Nsm) of the cards, "none" for a carried row;
 //   cards     the products, comma-separated, "none" for a carried row;
 //   evidence  TwoCards, SingleCard or Carried (above);
@@ -84,6 +85,8 @@ enum class Rule : std::uint8_t {
     VecCapAda,             // vec_rule_max_tokens: the vector kernel's caps on Ada
     MmqVerifyTuringLow,    // mmq_verify_rule: the formats Turing keeps on mmq below
                            // kMmqVerifyMinTokens
+    RingVerify,            // ring_verify_min_tokens: the ring tile's first width of the band it
+                           // takes whole (a width a row)
 };
 
 inline constexpr std::array kAllRules = {Rule::LightStep,
@@ -100,7 +103,8 @@ inline constexpr std::array kAllRules = {Rule::LightStep,
                                          Rule::VecCapTuring,
                                          Rule::VecCapGa10x,
                                          Rule::VecCapAda,
-                                         Rule::MmqVerifyTuringLow};
+                                         Rule::MmqVerifyTuringLow,
+                                         Rule::RingVerify};
 
 constexpr std::string_view rule_name(Rule rule) {
     switch (rule) {
@@ -134,6 +138,8 @@ constexpr std::string_view rule_name(Rule rule) {
         return "vec_cap_ada";
     case Rule::MmqVerifyTuringLow:
         return "mmq_verify_turing_low";
+    case Rule::RingVerify:
+        return "ring_verify";
     }
     return "";
 }
@@ -362,6 +368,27 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "Not in the rule: IQ4_XS (RTX 5070 Ti +4.45 %, RTX 5090 -3.27 %, RTX 3060 -11.3 %), "
      "the formats R8 verifies, IQ1 and the legacy formats (not measured)"},
 
+    // --- ring_verify: the first width the ring tile takes whole (ring_verify_min_tokens) ---
+    {Rule::RingVerify, Basis::Measured,
+     FormatSet{Q::GGML_Q4_K, Q::GGML_Q5_K, Q::GGML_Q6_K, Q::GGML_Q3_K, Q::GGML_IQ4_XS,
+               Q::GGML_IQ4_NL, Q::GGML_IQ3_S, Q::GGML_IQ3_XXS},
+     5,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     Evidence::TwoCards,
+     "route_tune graphs of every int8 route and of the engine's own pick, seven matrices of "
+     "1024x3840 to 17408x5120, T 5 / 6 / 8; five of them at T 12 / 16 / 24 / 32",
+     "2026-12-23",
+     "the summed time of the matrices, the ring tile's against the pick's (the table by board and "
+     "format: docs/maintainer/kernel-proposals.md, AM): level or less in every format, 1 to 9 % in "
+     "Q4_K, 1 to 18 in IQ4_XS, 3 to 31 in IQ3_S, to 16 in Q3_K, but Q3_K on the RTX 3090, 4060 Ti "
+     "and 4070 Ti up to 3 % over it and Q6_K on the RTX 3060 and 5070 Ti 1 %. Matrices of 1024 "
+     "rows lose up to 20 % on the RTX 5070 Ti and the 3090. At T 12-16 against the best other "
+     "route 25-41 % less on the RTX 3060, 10-36 on the 4070 Ti, at T 24-32 25-50 and 2-47. Below "
+     "five tokens a row a warp (R8, the vector kernel) is the ranking's ground"},
+
     // --- the thresholds ---
     {Rule::R8VerifyQ40MinValues, Basis::PlacedBetweenMeasured, FormatSet{Q::GGML_Q4_0},
      kR8VerifyQ40MinValues, "ad102:128sm, ga102:82sm", "RTX 4090, RTX 3090", Evidence::TwoCards,
@@ -538,8 +565,9 @@ inline constexpr std::array kVecCapScopes = {
     VecCapScope{Rule::VecCapAda, ArchRequires{.cc_any_of = {{{8, 9}}}}},
 };
 
-// The cap a scope's rows give format q (0: no row names it).
-constexpr std::int64_t vec_cap(Rule rule, QType q) noexcept {
+// The value the rule's rows give format q: a scope's cap, the ring tile's first width (0: no row
+// names it).
+constexpr std::int64_t value_of(Rule rule, QType q) noexcept {
     for (const FormatRule& r : kFormatRules) {
         if (r.rule == rule && r.formats.has(q)) return r.value;
     }

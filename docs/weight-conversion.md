@@ -17,7 +17,7 @@ from the repository root (`./build/apps/ninferno-convert`); with a release, drop
 
 **`ninferno-serve <org/name[@rev]>` converts automatically.** On first start it downloads the hub
 model and converts it with the official recipe. To convert without serving, use
-`ninferno-serve --prepare-only <org/name>` ([serving guide](serving.md)).
+`ninferno-serve <org/name> --prepare-only` ([serving guide](serving.md)).
 
 For explicit control, use `ninferno-convert`:
 

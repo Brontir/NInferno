@@ -133,10 +133,11 @@ parse_kv_cache_storage(std::string_view text) noexcept {
 
 // How quantized linears treat their activations (--activations exact|fast|int8): the user's
 // choice of 16, automatic (down to 4) or 8 bits.
-// - Exact: BF16 activations on every quantized linear at every width. A request's tokens do not
-//   depend on its batch neighbours, where its prompt is cut, the prefix cache or speculation
-//   (greedy agrees up to BF16 logit ties). A model whose kernels have no BF16-activation route
-//   refuses to load under Exact rather than run another one.
+// - Exact: 16-bit activations on every quantized linear at every width, BF16 or the ring kernel's
+//   integers with a scale per 256 values (docs/cli.md). A request's tokens do not depend on its
+//   batch neighbours, where its prompt is cut, the prefix cache or speculation (greedy agrees up
+//   to BF16 logit ties). A model whose kernels have no 16-bit route refuses to load under Exact
+//   rather than run another one.
 // - Fast: each weight's recorded policy with the width-dependent routes: wide calls may encode
 //   activations in four (NVFP4) or eight bits, so the answer can depend on the load.
 enum class ActivationMode : std::uint8_t {
@@ -241,6 +242,16 @@ struct SpeculationLoad {
     DFlashDraftWidth draft_width = DFlashDraftWidth::Default;
 };
 
+// How many side drafts a row of an MTP launch gets (SpeculativeOptions::side_drafts): `columns`
+// past its chain in a launch of `rows` rows whose chains are `draft_tokens` deep.
+struct SideDrafts {
+    std::uint32_t draft_tokens = 0;
+    std::uint32_t rows         = 0;
+    std::uint32_t columns      = 0;
+
+    friend bool operator==(const SideDrafts&, const SideDrafts&) = default;
+};
+
 struct SpeculativeOptions {
     SpeculativeBackend backend = SpeculativeBackend::None;
     // The default K of a request: MTP 1..5; DFlash and DFlash2 1..15 (query width K+1).
@@ -264,6 +275,19 @@ struct SpeculativeOptions {
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match    = 12;
+    // Side drafts (MTP, on a family whose verify runs them: Gemma 4): columns of a verify past a
+    // row's chain that hold the drafter's next best tokens for places of that chain. Where the
+    // chain breaks at such a place and the target's token is the side draft, the round goes on from
+    // it and yields one more token. Verified as every draft is, so greedy output is unchanged.
+    // side_draft_tokens columns a row, as many of them as fit beside its chain in 15 drafts; 0:
+    // none. kSideDraftsAuto: what `side_drafts` says of the launch's depth and rows (the products
+    // fill it from the round's price; nothing said: none), and none where the family runs none or
+    // under --activations exact. In an engine with side drafts any column a row's chain leaves
+    // free in a launch holds one. A row with a token mask or a depth of its own
+    // (ExecutionOptions::speculation) has none, nor has a copy round.
+    static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
+    std::uint32_t side_draft_tokens                = kSideDraftsAuto;
+    std::vector<SideDrafts> side_drafts;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the
@@ -428,7 +452,8 @@ struct DecodePacingOptions {
 
 // Maintainer options: lab tools and debug aids. Each changes a decision only when set
 // explicitly, and the engine reports what it applied (docs/maintainer/environment.md). The
-// defaults are what a user's engine runs: the release's route tables, no timing, no debug aid.
+// defaults are what a user's engine runs: the release's route tables, no debug aid, and no timing
+// but the route duel's.
 // The route table, tuners and poison are process-wide: the engine applies them at construction.
 struct MaintainerOptions {
     // --route-table FILE: this route table alone, instead of the GPU class's own. A table for
@@ -439,8 +464,12 @@ struct MaintainerOptions {
     std::filesystem::path route_dir;
     TuneMode dense_tune = TuneMode::Off; // --dense-tune
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
-    // --tune-cache DIR: where the tuners keep dense_tune.json and moe_tune.json, read only while
-    // a tuner is on. Empty: NInferno's cache directory.
+    // --start-timing: a start times the routes the relative ranking puts first for the model's
+    // decode and verify calls (the route duel), for a few seconds, and serves the winners; later
+    // starts read them. Off for the same kernels on every board of a class.
+    TuneMode start_timing = TuneMode::On;
+    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
+    // read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;
     // --debug-prefill-cuts p1,p2,...: Qwen 3.5 ends a prefill call at each of these absolute
     // positions, the way a restored or continued context meets the cache off the chunk grid.
@@ -465,6 +494,10 @@ struct MaintainerOptions {
     // board below the cost model; Legacy keeps them, for an A/B. Shortlist reads exact,
     // premeasured picks under the selected route directory.
     RoutePolicy route_policy = kReleaseRoutePolicy;
+    // --weight-walk auto|on|off: the companion that reads weights ahead of a decode graph
+    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the duel of
+    // --start-timing counts it, so the kernels it picks can differ with it and without it.
+    WeightWalkMode weight_walk = WeightWalkMode::Auto;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;
@@ -1496,6 +1529,11 @@ struct SpeculativeStats {
     // the drafts they accepted; both are also counted in rounds and accepted_tokens.
     std::uint64_t copy_rounds          = 0;
     std::uint64_t copy_accepted_tokens = 0;
+    // Side drafts this request verified (SpeculativeOptions::side_draft_tokens), beside the chains
+    // drafted_tokens counts, and the rounds that went on from one: its token is the last of the
+    // round's accepted_tokens.
+    std::uint64_t side_drafted_tokens = 0;
+    std::uint64_t mended_rounds       = 0;
     // Rounds this request verified in a launch run without its CUDA graph: a DFlash window the
     // load bounds leave out at the launch's batch, which a row still appending the features of a
     // wider round from before its step grew needs (SpeculativeOptions::load).
@@ -1762,6 +1800,9 @@ struct PlanSummary {
     std::uint32_t planning_milliseconds = 0;
     // What would get more, one sentence each ("--max-concurrency 2 fits 98,304 tokens").
     std::vector<std::string> advice;
+    // What this model's rounds said at an earlier start of the tile that the weight walk's
+    // companion reads ahead for (--start-timing), one sentence each with both times.
+    std::vector<std::string> route_verdicts;
     // Every rung, top first: filled by the dry run (ninferno-serve --plan) only.
     std::vector<PlanRungSummary> ladder;
     // The chosen rung's text prefill arena region by region, in the order a chunk takes them, as
@@ -1812,6 +1853,10 @@ struct MemorySummary {
         std::size_t allowance_bytes   = 0;
     };
     std::vector<SpeculativeGraphWindow> speculative_graph_windows;
+    // The side drafts a launch of those windows gives each of its rows
+    // (SpeculativeOptions::side_drafts), by draft depth and rows. None where the model's round
+    // verifies no columns beside its chain.
+    std::vector<SideDrafts> side_drafts;
     std::size_t kv_payload_bytes                  = 0;
     // Cached Device StateImages of the context cache beyond the active ones; automatic when the
     // count was not configured (then chosen from [1, default] by the free memory).
@@ -2092,8 +2137,8 @@ struct LoadSummary {
     std::string route_table; // what the per-GPU-class route table is: loaded, absent, or refused
     // The device facts guessed or unreported, with the conservative choice taken (device_fact_notes).
     std::vector<std::string> device_facts;
-    // The load-time route tuners: one line per tuned MoE layer shape (ops::tune_moe) and per dense
-    // problem the generic path's tuner timed during the warm-up.
+    // The load-time route tuners: one line per tuned MoE layer shape (ops::tune_moe), per dense
+    // problem the generic path's tuner timed during the warm-up, and for a start's route duels.
     std::vector<std::string> moe_tune;
     // The route pins given (--prefill-route, --decode-route, --moe-path): one line per pin, with
     // what the startup's calls in its band took (ops/route_pins.h), and a line for a

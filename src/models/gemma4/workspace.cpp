@@ -1,5 +1,6 @@
 #include "models/gemma4/workspace.h"
 
+#include "ninferno/ops/draft_choices.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ninferno/ops/gemma4_moe.h"
 #include "ninferno/ops/linear_swiglu.h"
@@ -52,10 +53,13 @@ std::size_t target_activation_bytes(const Config& c, std::int32_t columns, std::
 std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
                             const WorkspaceLinear& head, std::int32_t max_context,
                             std::int32_t columns, std::int32_t head_columns,
-                            std::size_t routed_experts) {
+                            std::size_t routed_experts, std::int32_t ring_call) {
     std::size_t op = routed_experts;
-    for (const WorkspaceLinear& p : linears) {
-        if (p.n == 0) { continue; }
+    for (std::size_t i = 0; i < linears.size(); ++i) {
+        const WorkspaceLinear& p = linears[i];
+        // The layers repeat a few shapes, and a plan asks this at each of its rungs.
+        const auto before = linears.first(i);
+        if (p.n == 0 || std::ranges::find(before, p) != before.end()) { continue; }
         op = std::max(op, ops::linear_workspace_capacity_bytes(p.qtype, p.n, p.k, p.policy, 1, columns));
         if (p.geglu) {
             for (const auto policy : {p.policy, ops::LinearPolicy::A16Only}) {
@@ -68,8 +72,13 @@ std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> li
     for (const auto* g : {&c.sliding, &c.full}) {
         const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), columns};
         const std::int32_t window = g == &c.sliding ? c.sliding_window : 0;
-        op = std::max(op, ops::gemma4_attention_workspace_bytes(g->head_dim, c.query_heads, g->kv_heads,
-                                                                envelope, window));
+        std::size_t attention     = ops::gemma4_attention_workspace_bytes(
+            g->head_dim, c.query_heads, g->kv_heads, envelope, window);
+        // The call's keys and values in BF16 (codes with their scales take less).
+        if (window > 0 && ring_call > 0 && columns > ring_call) {
+            attention += 2 * bf16_row_bytes(std::int64_t(columns) * g->kv_heads * g->head_dim);
+        }
+        op = std::max(op, attention);
     }
     if (c.moe()) { op = std::max(op, ops::gemma4_moe_workspace_bytes(1, columns)); }
     // The output head runs on this arena too (TargetPass::head, uncapped_head on A16 for the exact
@@ -81,9 +90,23 @@ std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> li
     return std::max(op, ops::sampling_workspace_capacity_bytes(c.vocab_size, 1, 1));
 }
 
-std::size_t drafter_pass_bytes(const DrafterConfig& dc, std::span<const WorkspaceLinear> projections,
+std::size_t target_signal_bytes(const Config& c, std::int32_t max_context, std::int32_t tokens,
+                                std::int32_t batch) {
+    std::size_t bytes = 0;
+    for (const auto* g : {&c.sliding, &c.full}) {
+        const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context),
+                                                    tokens};
+        bytes = std::max(bytes, ops::gemma4_attention_signal_bytes(
+                                    g->head_dim, c.query_heads, g->kv_heads, envelope,
+                                    g == &c.sliding ? c.sliding_window : 0, batch));
+    }
+    return bytes;
+}
+
+std::size_t drafter_pass_bytes(const DrafterConfig& dc,
+                               std::span<const WorkspaceLinear> projections,
                                const WorkspaceLinear& head, std::int32_t max_context,
-                               std::int32_t batch) {
+                               std::int32_t batch, bool choices) {
     const std::int64_t n = batch;
     std::size_t bytes    = 0;
     const auto add       = [&](std::int64_t elements) { bytes += bf16_row_bytes(elements); };
@@ -114,6 +137,7 @@ std::size_t drafter_pass_bytes(const DrafterConfig& dc, std::span<const Workspac
         op = std::max(op, ops::gemma4_attention_workspace_bytes(g->head_dim, dc.query_heads,
                                                                 g->kv_heads, envelope));
     }
+    if (choices) { op = std::max(op, ops::draft_choices_workspace_bytes(head.n, batch)); }
     return bytes + op + (std::size_t(16) << 20);
 }
 

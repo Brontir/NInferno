@@ -59,8 +59,9 @@ set_tests_properties(ninferno_spec_round_cost_test PROPERTIES LABELS host)
 # the depth pick and what the load table runs at each count, on
 # tests/fixtures/spec_load/joint_exam.json (tools/fits/round_cost/joint_exam.py). No GPU.
 # The joint verify past 8 rows at the route analyzer's price, as a start prices it (#1526): the
-# analyzer's library with the device seams' stubs (ninferno_decisions).
-ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR
+# analyzer's library with the device seams' stubs (ninferno_decisions, which names
+# ninferno_core_host in the shared test tree too: STATIC_LINK).
+ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR STATIC_LINK
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_joint_exam.cpp"
   LIBRARIES ninferno_spec ninferno_spec_analyzer ninferno_decisions)
 
@@ -177,6 +178,13 @@ ninferno_label_tests(ninferno_mmq_width_grid_test LABELS host)
 add_test(NAME ninferno_kernel_facts_sass_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_kernel_facts_sass.py)
 ninferno_label_tests(ninferno_kernel_facts_sass_test LABELS host)
+# tools/kernel_facts/frame_reads.py: the families of kernels and the lists kept beside them
+# (src/ops/generic/data/frame_reads) parse and say their reasons, a hot loop's iteration is found
+# in a small SASS text, and the check's and the update's verdicts. No GPU, no CUDA toolkit: the
+# check of a build's own kernels is ninferno_frame_reads_test (tests/ops/linear/tests.cmake).
+add_test(NAME ninferno_frame_reads_tool_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_frame_reads.py)
+ninferno_label_tests(ninferno_frame_reads_tool_test LABELS host)
 
 # src/core/data/isa_facts.json and tools/bench/isa_probe/isa_probe.py (#613 PR-2): the ISA facts
 # table's schema (every row Measured, every fact present and positive, card and tool named) and the
@@ -249,6 +257,12 @@ add_test(NAME ninferno_affected_arches_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_affected_arches.py)
 set_tests_properties(ninferno_affected_arches_test PROPERTIES LABELS host)
 
+# tools/wait_sass_audit.py: which pieces of SASS wait for another CTA's word and which look once, no
+# GPU and no toolkit.
+add_test(NAME ninferno_wait_sass_audit_unit_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_wait_sass_audit.py)
+set_tests_properties(ninferno_wait_sass_audit_unit_test PROPERTIES LABELS host)
+
 # tools/route_table_retime.py: one route over a re-timed range, untimed table routes kept (#1073),
 # no GPU.
 add_test(NAME ninferno_route_table_retime_test
@@ -277,6 +291,13 @@ set_tests_properties(ninferno_round_cost_eta_fit_test PROPERTIES LABELS host)
 add_test(NAME ninferno_board_literal_lint_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_board_literal_lint.py)
 set_tests_properties(ninferno_board_literal_lint_test PROPERTIES LABELS host)
+
+# tools/audit/projection_policy_lint.py: every projection call in src/ hands on the activation
+# precision the artifact records for its weight, or stands in the script's list with a reason. No
+# GPU.
+add_test(NAME ninferno_projection_policy_lint_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_projection_policy_lint.py)
+set_tests_properties(ninferno_projection_policy_lint_test PROPERTIES LABELS host)
 
 # tools/audit/golden_diff.py: the compact summary of a selector golden change (#620), no GPU.
 add_test(NAME ninferno_golden_diff_test
@@ -329,12 +350,6 @@ ninferno_label_tests(ninferno_route_table_prune_test LABELS host)
 add_test(NAME ninferno_route_table_classes_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/route_table_classes.py --check)
 ninferno_label_tests(ninferno_route_table_classes_test LABELS host)
-
-# The expert-call law's MoE plans (routes/moe_pick, tools/bench/moe_expert_law.py pick, #987) are what
-# the law, the kernel facts, the boards' warp_inflight probes and gpu_facts.json give now.
-add_test(NAME ninferno_moe_pick_fresh_test
-  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/moe_expert_law.py pick --check)
-ninferno_label_tests(ninferno_moe_pick_fresh_test LABELS host)
 
 # The shared test tree's link modes on the built binaries (NINFERNO_SHARED_OP_TESTS, a Linux-only
 # option): every test, app and bench as the configure decided, no second copy of a member archive

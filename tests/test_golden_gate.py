@@ -162,6 +162,7 @@ NOT_DECIDING = {
     "src/core/cuda_error.h", "src/core/device.cu", "src/core/device.h", "src/core/file_io.h",
     "src/core/hex.h", "src/core/per_device.h", "src/core/sha256.cpp", "src/core/sha256.h",
     "src/core/per_device.cpp",  # the current device's ordinal (cudaGetDevice) for PerDevice (#620)
+    "src/core/device_class_asks.h",  # how often a thread asked for its board, for the tests
     "src/core/sys.cpp", "src/core/sys.h", "src/core/tensor.cpp", "src/core/tensor.h",
     "src/core/tune_timer.cu", "src/core/tune_timer.h", "src/core/units.h",
     "src/core/weight_view.cpp", "src/core/weight_view.h",
@@ -196,9 +197,35 @@ NOT_DECIDING = {
     "src/artifact/schema.cpp", "src/artifact/schema.h",  # file layout, not format facts
     "src/core/ascii.h", "src/ops/common/math.cuh", "src/ops/common/math.h", "src/ops/common/warp.cuh",
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_simt.cuh", "src/ops/gdn_input_proj/gdn_conv.cuh",
+    # the GDN control's kernel split in K: gdn_control_splits chooses between it and the SIMT form, no
+    # linear route
+    "src/ops/common/rowsplit_mma.cuh", "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu",
+    "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cuh",
+    "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
+    # the companion of the decode graphs: a kernel beside them, launched by no route. What it gives a
+    # call of the ring tile is the duel's (route_duel.cpp)
+    "src/core/weight_walk.cu", "src/core/weight_walk.h",
     "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
+    # the ring tile's kernels; admission: generic_ring.cpp
+    "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
+    "src/ops/generic/generic_ring_codecs.cuh", "src/ops/generic/generic_ring_launch.cuh",
+    "src/ops/generic/generic_ring_quantize.cuh",
+    "src/ops/generic/generic_ring_iq3s.cu", "src/ops/generic/generic_ring_iq3xxs.cu",
+    "src/ops/generic/generic_ring_iq4xs.cu", "src/ops/generic/generic_ring_q4k.cu",
+    "src/ops/generic/generic_ring_q5k.cu", "src/ops/generic/generic_ring_q6k.cu",
+    "src/ops/generic/generic_ring_q8.cu", "src/ops/generic/generic_ring_iq4nl.cu",
+    "src/ops/generic/generic_ring_q3k.cu", "src/ops/generic/generic_ring_q2k.cu",
+    "src/ops/generic/generic_ring_iq2xxs.cu", "src/ops/generic/generic_ring_iq2xs.cu",
+    "src/ops/generic/generic_ring_iq2s.cu", "src/ops/generic/generic_ring_iq1s.cu",
+    "src/ops/generic/generic_ring_iq1m.cu", "src/ops/generic/generic_ring_q40.cu",
+    # the wide tile's kernels; admission: generic_wide.cpp
+    "src/ops/generic/generic_wide.cu", "src/ops/generic/generic_wide.cuh",
+    "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
+    "src/ops/generic/generic_wide_codecs.cuh",
+    "src/ops/generic/generic_wide_ggml32.cu", "src/ops/generic/generic_wide_kquant.cu",
+    "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
@@ -217,6 +244,8 @@ NOT_DECIDING = {
     "src/ops/wrapper/linear_swiglu.cpp",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
+    # the round's price: it asks the dispatch's rules which route a call takes, it gives none
+    "src/spec/analyzer_price.cpp",
     # the plan document: it reads machine_facts' rows only to name a listed variant's subsystem in
     # the device block (#903); it decides nothing
     "src/product/plan/plan_quants.cpp",
@@ -343,6 +372,10 @@ EXCLUDED = [
     ("src/core/data/isa_probe/*", "raw ISA probe output the rows were read from"),
     ("src/core/data/warp_inflight/*", "raw bytes-in-flight probe output the SM rate facts rows "
                                        "were read from (sm_rate_facts.json is listed)"),
+    ("src/ops/generic/data/frame_reads/*", "the kernels that may read their thread's frame inside a hot "
+                                           "loop and how often (tools/kernel_facts/frame_reads.py, "
+                                           "ninferno_frame_reads_test): a check of compiled code that no "
+                                           "selector reads"),
     ("src/core/device_traits.cpp", "reads the driver (display, WDDM) for the plan, not the selector"),
     ("src/core/gate_atlas.cpp", "audit table that calls the gate; the gate's rule is in a listed header"),
     ("src/ops/*/*/shapes/*.cpp", "per-shape tables of the per-format dispatch; the generic selector, "
@@ -421,12 +454,12 @@ def unaccounted(files):
 
 
 # The libraries the golden links: ninferno_ops and ninferno_core, ninferno_ggml_mmq, plus what they link
-# (ninferno_core PUBLIC-links ninferno_core_host, src/core/CMakeLists.txt; ninferno_ops PRIVATE-links
-# ninferno_nvfp4_non_rdc, src/ops/CMakeLists.txt), and the selector's host objects, which ninferno_ops
+# (ninferno_core PUBLIC-links ninferno_core_host, src/core/CMakeLists.txt; ninferno_ops links
+# ninferno_ops_non_rdc, src/ops/CMakeLists.txt), and the selector's host objects, which ninferno_ops
 # holds and the host twin links (ninferno_ops_host_objects, ninferno_ops_host: the whole of src/ops in
 # a decisions-only tree, src/ops/generic/host_sources.cmake). Third-party targets are out of scope.
 DECISION_TARGETS = {"ninferno_ops", "ninferno_core", "ninferno_core_host", "ninferno_ggml_mmq",
-                    "ninferno_nvfp4_non_rdc", "ninferno_ops_host_objects", "ninferno_ops_host"}
+                    "ninferno_ops_non_rdc", "ninferno_ops_host_objects", "ninferno_ops_host"}
 # Commands that set a define on a named target or source; set_target_properties / set_property /
 # target_compile_options count only when they carry a define.
 DEFINE_COMMANDS = {"target_compile_definitions", "set_source_files_properties", "set_target_properties",
@@ -578,7 +611,7 @@ class Completeness(unittest.TestCase):
             "f/x.cmake": 'set_property(DIRECTORY PROPERTY COMPILE_DEFINITIONS X=1)\n',
             "g/x.cmake": 'set_directory_properties(PROPERTIES COMPILE_DEFINITIONS X=1)\n',
             "h/x.cmake": 'target_compile_definitions(ninferno_core_host PRIVATE X=1)\n',
-            "i/x.cmake": 'target_compile_definitions(ninferno_nvfp4_non_rdc PRIVATE X=1)\n',
+            "i/x.cmake": 'target_compile_definitions(ninferno_ops_non_rdc PRIVATE X=1)\n',
             "j/x.cmake": 'target_compile_options(ninferno_ops PRIVATE -DX=1)\n',
             "k/x.cmake": 'foreach(t a b)\n  target_compile_definitions(${t} PRIVATE X=1)\nendforeach()\n',
             "l/x.cmake": 'set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/r.cpp" PROPERTIES '
@@ -601,8 +634,8 @@ class Completeness(unittest.TestCase):
             return (ROOT / f).read_text(encoding="utf-8")
         self.assertRegex(text("src/core/CMakeLists.txt"),
                          r"target_link_libraries\(ninferno_core PUBLIC ninferno_core_host")
-        self.assertIn("ninferno_nvfp4_non_rdc", text("src/ops/CMakeLists.txt"))
-        self.assertLessEqual({"ninferno_core_host", "ninferno_nvfp4_non_rdc"}, DECISION_TARGETS)
+        self.assertIn("ninferno_ops_non_rdc", text("src/ops/CMakeLists.txt"))
+        self.assertLessEqual({"ninferno_core_host", "ninferno_ops_non_rdc"}, DECISION_TARGETS)
 
     def test_the_define_injector_scan_sees_target_and_source_defines(self):
         files = {
@@ -702,7 +735,7 @@ HOST_FN_SCOPE = gg.glob_to_regex("src/ops/generic/**/*.cu*")  # .cu and .cuh
 HOST_FN_HEADERS = gg.glob_to_regex("src/ops/generic/**/*.h")
 HOST_FN_DECL = re.compile(r"^[ \t]*(?:\[\[nodiscard\]\]\s*)?(?:inline\s+|constexpr\s+|static\s+)*[\w:<>,*&\s]+?[\s*&]"
                           r"(\w+)\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?;", re.M)
-HOST_FN_DEF = re.compile(r"^(?![ \t#/])(?!static\b|template\b|__)[\w:<>,*&\s]*?[\s*&](\w+)\s*\([^;{]*\)\s*"
+HOST_FN_DEF = re.compile(r"^(?![\s#/])(?!static\b|template\b|__)[\w:<>,*&\s]*?[\s*&](\w+)\s*\([^;{]*\)\s*"
                          r"(?:const\s*)?(?:noexcept\s*)?\{", re.M)
 RUNS_A_ROUTE = "launch_"
 
@@ -742,6 +775,12 @@ class HostFunctions(unittest.TestCase):
                "namespace ninferno {\nbool tiled_fits(int schedule, WeightCodec codec) {\n    return true;\n}\n}\n"}
         self.assertEqual(host_decision_functions(files, new),
                          {"src/ops/generic/generic_new_kernel.cu": ["tiled_fits"]})
+
+    def test_a_member_of_a_device_class_is_not_a_host_function(self):
+        new = {"src/ops/generic/generic_new_kernel.cuh":
+               "struct Sums {\n    long long sum;\n\n    __device__ __forceinline__ static bool "
+               "tiled_fits(int v) {\n        return v > 0;\n    }\n};\n"}
+        self.assertEqual(host_decision_functions(tracked(), new), {})
 
     def test_the_finder_sees_the_functions_of_the_listed_files(self):
         # the same finder, with the manifest ignored, must find each function named in the review of #649

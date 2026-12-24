@@ -6,11 +6,13 @@
 // size, start or route. W4A8 (AllowA8, int8 activations with a scale per 32 values) against the
 // same oracle under the A8 criterion, per format, entry point and compiled schedule.
 #include "ops/linear/linear_test_common.h"
+#include "ops/linear/sm_hold.h"
 
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
 #include "core/format_facts.h"
+#include "core/kernel_occupancy.h"
 #include "core/weight.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
@@ -21,6 +23,8 @@
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/r8_decode_table.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/linear/linear_registry.h"
@@ -32,12 +36,14 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -277,8 +283,12 @@ std::vector<std::uint16_t> download_bf16(const void* p, std::size_t count) {
 
 // The W4A8 route's activation quantization (generic_w4a8.cu), in the same FP32 operations: per
 // token and 32 values, s = amax/127 and q = rint(x * (127/amax)) clamped to [-127, 127]; x_q = q*s.
-// The I8 route's (generic_i8.cu) is the same per 64 values.
-void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32) {
+// The I8 route's (generic_i8.cu) is the same per 64 values. The ring's (`fused`) rounds the exact
+// product once, to the nearest integer (generic_ring_quantize.cuh code_bits), not the FP32 product:
+// of these activations, multiples of 1/256, one code in 300 differs, and in the A16 sections' x, of
+// period 256 along K, the same one of every superblock, 0.5 % of an output of weights off zero.
+void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32, bool fused = false) {
+    constexpr float kRound = 12582912.0F; // 1.5 x 2^23
     const auto g = static_cast<std::size_t>(group);
     for (std::size_t base = 0; base + g <= x.size(); base += g) {
         if ((base % static_cast<std::size_t>(k)) + g > static_cast<std::size_t>(k)) continue;
@@ -287,8 +297,9 @@ void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32) {
         const float inv   = amax > 0.0F ? 127.0F / amax : 0.0F;
         const float scale = amax / 127.0F;
         for (std::size_t i = 0; i < g; ++i) {
-            const float q = std::min(127.0F, std::max(-127.0F, std::nearbyint(x[base + i] * inv)));
-            x[base + i]   = q * scale;
+            const float rounded = fused ? std::fma(x[base + i], inv, kRound) - kRound
+                                        : std::nearbyint(x[base + i] * inv);
+            x[base + i]         = std::min(127.0F, std::max(-127.0F, rounded)) * scale;
         }
     }
 }
@@ -340,20 +351,29 @@ struct CachedWeight {
     QType qtype;
     std::int32_t rows, k;
     std::uint32_t seed;
+    bool centred;
     std::shared_ptr<const HostWeight> host;
     std::shared_ptr<const DeviceWeight> device;
 };
 
+// `centred`: a K-quant's mins and codes as a quantizer leaves them for weights about zero
+// (quantized_weight::centre_k_quant).
 const CachedWeight& cached_weight(QType qtype, std::int32_t rows, std::int32_t k,
-                                  std::uint32_t seed) {
+                                  std::uint32_t seed, bool centred = false) {
     // Never destroyed: its device buffers must not be freed after the CUDA runtime shut down.
     static auto& cache = *new std::deque<CachedWeight>;
-    for (const auto& c : cache)
-        if (c.qtype == qtype && c.rows == rows && c.k == k && c.seed == seed) return c;
-    auto host   = std::make_shared<const HostWeight>(make_weight(qtype, rows, k, seed));
+    for (const auto& c : cache) {
+        if (c.qtype == qtype && c.rows == rows && c.k == k && c.seed == seed &&
+            c.centred == centred) {
+            return c;
+        }
+    }
+    HostWeight made = make_weight(qtype, rows, k, seed);
+    if (centred) quantized_weight::centre_k_quant(made.packed);
+    auto host   = std::make_shared<const HostWeight>(std::move(made));
     auto device = std::make_shared<const DeviceWeight>(upload_weight(*host));
     if (cache.size() == 4) cache.pop_front();
-    cache.push_back({qtype, rows, k, seed, std::move(host), std::move(device)});
+    cache.push_back({qtype, rows, k, seed, centred, std::move(host), std::move(device)});
     return cache.back();
 }
 
@@ -376,9 +396,9 @@ bool gated(Op op) { return op == Op::SwiGlu || op == Op::GeGlu; }
 // x[order[j]] for stored column j.
 int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
                ops::LinearPolicy policy, std::uint32_t seed, const generic::Route* route,
-               ActivationCompute compute, bool ordered = false) {
+               ActivationCompute compute, bool ordered = false, bool centred = false) {
     const std::int32_t weight_rows_n = gated(op) ? 2 * out_rows : out_rows;
-    const CachedWeight& cached       = cached_weight(f.qtype, weight_rows_n, k, seed);
+    const CachedWeight& cached       = cached_weight(f.qtype, weight_rows_n, k, seed, centred);
     const HostWeight& host           = *cached.host;
     Weight weight                    = cached.device->weight;
     std::vector<std::int32_t> order;
@@ -432,6 +452,18 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     if (route != nullptr && route->family == generic::Family::GgmlMmq) {
         capacity = std::max(capacity, generic::ggml_mmq_workspace_bytes(k, weight_rows_n, t));
     }
+    if (route != nullptr && route->family == generic::Family::RingMma) {
+        const auto epilogue = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+        capacity            = std::max(capacity, generic::ring_workspace_bytes(route->schedule,
+                                                                               generic::codec_of(weight), k,
+                                                                               out_rows, epilogue, t));
+    }
+    if (route != nullptr && route->family == generic::Family::WideMma) {
+        capacity = std::max(
+            capacity,
+            generic::wide_workspace_bytes(
+                k, out_rows, gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store, t));
+    }
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
 
     const std::string label = std::string(f.name) + " " + op_name(op) + " [" +
@@ -441,7 +473,7 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
                               (policy == ops::LinearPolicy::AllowA4   ? " A4"
                                : policy == ops::LinearPolicy::AllowA8 ? " A8"
                                                                       : "") +
-                              (ordered ? " ordered" : "");
+                              (ordered ? " ordered" : "") + (centred ? " centred" : "");
     try {
         if (route != nullptr) {
             generic::Call call;
@@ -532,17 +564,20 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     // expected A16 of, x is quantized all the same. That is ggml's kernels (the R8 and W4A8 rules
     // they model) and any int8 route of the engine's predicting authorities: the analyzer, which
     // answers any A16 shape at T 1-8 off the held boards and T 9-16 on kVerifyChips
-    // (route_analyzer.h device_routes, #1227), and the release's ranking, which answers every
-    // format and width its races hold (relative_selector.h). Elsewhere an A16 section
+    // (route_analyzer.h device_routes, #1227), the release's ranking, which answers every
+    // format and width its races hold (relative_selector.h), and the ring tile's rule, which takes
+    // a verify whole (ring_verify_schedule). Elsewhere an A16 section
     // that lands on an int8 route stays a failure: the tables and rules it models changed.
     // Where the dispatch weighs an A16 tile faster than the int8 ones the section expected
     // (AllowA8 permits int8, it does not require it), x stays BF16.
-    const bool a8_route = mmq_route || taken.family == generic::Family::W4a8Mma ||
-                          taken.family == generic::Family::R8Mma ||
-                          taken.family == generic::Family::I8Mma;
+    const bool a8_route =
+        mmq_route || taken.family == generic::Family::W4a8Mma ||
+        taken.family == generic::Family::R8Mma || taken.family == generic::Family::I8Mma ||
+        (taken.family == generic::Family::RingMma && taken.schedule != generic::kRingExact);
     const bool predicted =
         route == nullptr &&
-        (!ops::route_analyzer::device_routes(problem, t).empty() ||
+        (taken.family == generic::Family::RingMma ||
+         !ops::route_analyzer::device_routes(problem, t).empty() ||
          generic::select_answer(problem, weight, t, ops::prefill_routes_active()).evidence.source ==
              "relative");
     if (route == nullptr && compute == ActivationCompute::A16 &&
@@ -564,7 +599,8 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         quantize_a8(xq, k);
     }
     if (compute == ActivationCompute::A8 && !mmq_route) {
-        quantize_a8(xa, k, taken.family == generic::Family::I8Mma ? 64 : 32);
+        quantize_a8(xa, k, taken.family == generic::Family::I8Mma ? 64 : 32,
+                    taken.family == generic::Family::RingMma);
     }
     std::vector<double> dots(source_rows.size() * static_cast<std::size_t>(t));
     cpu_linear_gemm_fp64(w.data(), xa.data(), dots.data(),
@@ -688,10 +724,13 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
             return verify_reduction(label + " (int8 x)", got, ref_q, a8);
         }
     }
+    // The dispatch's own case names the route it judged.
+    const std::string judged =
+        route != nullptr ? label : label + " (" + generic::route_name(taken) + ")";
     if (mmq_route && (gated(op) || op == Op::Relu2)) {
-        return verify_propagated(label, got, ref, scale, criterion);
+        return verify_propagated(judged, got, ref, scale, criterion);
     }
-    return verify_reduction(label, got, ref, criterion);
+    return verify_reduction(judged, got, ref, criterion);
 }
 
 bool tiled_format(QType qtype) {
@@ -1365,33 +1404,47 @@ int check_r8_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std:
     return failures;
 }
 
-// The vector family's two schedules on the same call (#1189): the dp4a kernel (Route{GgmlVec, 0})
-// and the few-row MMA tile (Route{GgmlVec, 1}, #1162) take the same q8_1 activation and the same
-// integer dot products of each 32-value block; only the float sums of the block terms run in
-// another order. So the tile matches the dp4a kernel to a few bf16 rounding steps, far tighter
-// than the A8 oracle's tolerance: a wrong sub-block scale or min term that the oracle passes fails
-// here. Each value may differ by 2^-7 of the larger of the two (one to two bf16 steps), and by
-// 2^-10 of the output's largest magnitude where the terms cancel.
-int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
-                              std::uint32_t seed, int& compared) {
-    const generic::Route vec{generic::Family::GgmlVec, 0};
-    const generic::Route mma{generic::Family::GgmlVec, 1};
+// Two kernels that take the same int8 activation of a call and the same integer dot products of
+// each 32-value block; only the float sums of the block terms run in another order. So they match
+// to a few bf16 rounding steps, far tighter than the A8 oracle's tolerance: a wrong sub-block scale
+// or min term that the oracle passes fails here. Each value may differ by 2^-7 of the larger of the
+// two (one to two bf16 steps), and by 2^-10 of the output's largest magnitude where the terms
+// cancel, `times` over, in calls of up to `widest` tokens.
+// The vector family's two schedules are such a pair (#1189): the dp4a kernel (Route{GgmlVec, 0})
+// and the few-row MMA tile (Route{GgmlVec, 1}, #1162). So are R8 and the int8 ring tile below its
+// rule's first width, where a start's rounds choose between them: 1.2 of the bound at most over
+// every format (RTX 4070 Ti SUPER).
+int check_routes_agree(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
+                       std::uint32_t seed, generic::Route first, generic::Route second,
+                       std::int32_t widest, float times, int& compared) {
     const std::int32_t rows_n  = gated(op) ? 2 * out_rows : out_rows;
     const CachedWeight& cached = cached_weight(f.qtype, rows_n, k, seed);
     const Weight& weight       = cached.device->weight;
-    if (!generic::route_admits(vec, weight, ops::LinearPolicy::AllowA8) ||
-        !generic::route_admits(mma, weight, ops::LinearPolicy::AllowA8)) {
+    if (!generic::route_admits(first, weight, ops::LinearPolicy::AllowA8) ||
+        !generic::route_admits(second, weight, ops::LinearPolicy::AllowA8)) {
         return 0;
     }
     ++compared;
-    constexpr std::int32_t wide = 8;
-    const auto activation       = make_linear_activation(k, wide, seed + 3U, ActivationCompute::A8);
+    const auto activation = make_linear_activation(k, widest, seed + 3U, ActivationCompute::A8);
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
-    DeviceArena workspace(std::max(generic::route_workspace_bytes(vec, k, wide),
-                                   generic::route_workspace_bytes(mma, k, wide)));
+    const auto epilogue  = gated(op)       ? generic::Epilogue::SwiGlu
+                           : op == Op::Add ? generic::Epilogue::AddResidual
+                                           : generic::Epilogue::Store;
+    std::size_t capacity = 256;
+    for (const generic::Route route : {first, second}) {
+        const bool ring = route.family == generic::Family::RingMma;
+        for (std::int32_t t = 1; t <= widest; ++t) {
+            const std::size_t bytes =
+                ring ? generic::ring_workspace_bytes(route.schedule, generic::codec_of(weight), k,
+                                                     out_rows, epilogue, t)
+                     : generic::route_workspace_bytes(route, k, t);
+            capacity = std::max(capacity, bytes);
+        }
+    }
+    DeviceArena workspace(capacity);
     // The add epilogue reads a residual: the same one for both schedules.
-    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * wide);
+    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * widest);
     {
         std::mt19937 rng(seed + 11U);
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
@@ -1409,9 +1462,7 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
         call.up_offset       = gated(op) ? out_rows : 0;
         call.gelu_gate       = op == Op::GeGlu;
         call.relu2           = op == Op::Relu2;
-        call.epilogue        = gated(op)       ? generic::Epilogue::SwiGlu
-                               : op == Op::Add ? generic::Epilogue::AddResidual
-                                               : generic::Epilogue::Store;
+        call.epilogue        = epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
         generic::run_route(route, call, &workspace, nullptr);
@@ -1420,22 +1471,23 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     };
     int failures = 0;
     double worst = 0.0; // the largest difference over its bound
-    for (std::int32_t t = 1; t <= wide; ++t) {
-        const auto a = run(vec, t);
-        const auto b = run(mma, t);
+    for (std::int32_t t = 1; t <= widest; ++t) {
+        const auto a = run(first, t);
+        const auto b = run(second, t);
         float scale  = 0.0F;
         for (const std::uint16_t v : a) scale = std::max(scale, std::fabs(bf16_to_f32(v)));
         int bad = 0;
         for (std::size_t i = 0; i < a.size(); ++i) {
             const float x0 = bf16_to_f32(a[i]), x1 = bf16_to_f32(b[i]);
-            const float bound =
-                std::ldexp(std::max(std::fabs(x0), std::fabs(x1)), -7) + std::ldexp(scale, -10);
+            const float bound = times * (std::ldexp(std::max(std::fabs(x0), std::fabs(x1)), -7) +
+                                         std::ldexp(scale, -10));
             const double d = std::fabs(static_cast<double>(x0) - x1);
             if (!(d <= bound)) {
                 if (++bad <= 3) {
                     std::cerr << f.name << " " << op_name(op) << " [" << rows_n << "," << k
-                              << "] T=" << t << " value " << i << ": schedule 0 " << x0
-                              << ", schedule 1 " << x1 << " (bound " << bound << ")\n";
+                              << "] T=" << t << " value " << i << ": " << generic::route_name(first)
+                              << " " << x0 << ", " << generic::route_name(second) << " " << x1
+                              << " (bound " << bound << ")\n";
                 }
             }
             if (bound > 0.0F) worst = std::max(worst, d / bound);
@@ -1444,7 +1496,365 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k
-                  << "]: ggml_vec.mma within " << worst << " of its bound of ggml_vec, T 1-8\n";
+                  << "]: " << generic::route_name(second) << " within " << worst
+                  << " of its bound of " << generic::route_name(first) << ", T 1-" << widest
+                  << "\n";
+    }
+    return failures;
+}
+
+// The wide tile (Family::WideMma) at other widths and places and on other boards. The parts of K
+// are the weight's alone, so a token has the same bytes in a call of any width, at any place in it,
+// by units of 64 or of 96 tokens and however the SMs share the last units; and in two output
+// segments, off 16 bytes. With other kernels on every SM but one the CTAs run one after another and
+// the grid still ends: a CTA waits for ones that started before it alone.
+int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
+                      std::uint32_t seed) {
+    const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
+                                       : op == Op::Add ? generic::Epilogue::AddResidual
+                                                       : generic::Epilogue::Store;
+    const Weight& weight =
+        cached_weight(f.qtype, gated(op) ? 2 * out_rows : out_rows, k, seed).device->weight;
+    const auto activation = make_linear_activation(k, t, seed + 3U, ActivationCompute::A16);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * t);
+    {
+        std::mt19937 rng(seed + 11U);
+        std::uniform_real_distribution<float> u(-0.5F, 0.5F);
+        for (auto& v : residual) v = f32_to_bf16(u(rng));
+    }
+
+    // Tokens [first, first + count) of the call, its rows in `segments` tensors one after another.
+    // Empty when it does not end while others hold the board (`crowded`).
+    const auto run = [&](std::int32_t first, std::int32_t count,
+                         const std::vector<std::int32_t>& segments, bool crowded = false) {
+        Tensor tx(static_cast<std::uint16_t*>(x.p) + static_cast<std::ptrdiff_t>(first) * k,
+                  DType::BF16, {k, count});
+        generic::Call call;
+        call.x         = &tx;
+        call.weight    = &weight;
+        call.rows      = out_rows;
+        call.up_offset = gated(op) ? out_rows : 0;
+        call.gelu_gate = op == Op::GeGlu;
+        call.relu2     = op == Op::Relu2;
+        call.epilogue  = epilogue;
+        call.segments  = static_cast<int>(segments.size());
+        // The outputs in one buffer, each segment a row range of a wider tensor.
+        const std::int32_t ld = out_rows + 3;
+        std::vector<std::uint16_t> host(static_cast<std::size_t>(ld) * count, 0x7fc0U);
+        for (std::int32_t token = 0; token < count; ++token) {
+            std::copy_n(residual.begin() + static_cast<std::ptrdiff_t>(first + token) * out_rows,
+                        out_rows, host.begin() + static_cast<std::ptrdiff_t>(token) * ld);
+        }
+        DeviceBuffer out(host.size() * 2);
+        out.copy_from_host(host.data(), out.bytes);
+        Tensor tout(out.p, DType::BF16, {ld, count});
+        std::int32_t begin = 0;
+        for (std::size_t s = 0; s < segments.size(); ++s) {
+            call.out[s]            = &tout;
+            call.out_row_offset[s] = begin;
+            call.segment_rows[s]   = segments[s];
+            begin += segments[s];
+        }
+        DeviceArena workspace(generic::wide_workspace_bytes(k, out_rows, epilogue, count));
+        const std::uint64_t demotions = generic::route_demotion_count();
+        bool ended                    = true;
+        {
+            std::optional<SmHold> others;
+            if (crowded) others.emplace(1);
+            generic::run_route({generic::Family::WideMma, 0}, call, &workspace, nullptr);
+            if (crowded) ended = SmHold::ends(nullptr, std::chrono::seconds(5));
+        }
+        cuda_check(cudaDeviceSynchronize(), "run");
+        if (generic::route_demotion_count() != demotions) throw std::runtime_error("wide demoted");
+        std::vector<std::uint16_t> rows;
+        if (!ended) return rows;
+        const auto bits = download_bf16(out.p, host.size());
+        for (std::int32_t token = 0; token < count; ++token) {
+            const auto at = bits.begin() + static_cast<std::ptrdiff_t>(token) * ld;
+            rows.insert(rows.end(), at, at + out_rows);
+            if (!std::all_of(at + out_rows, at + ld,
+                             [](std::uint16_t v) { return v == 0x7fc0U; })) {
+                throw std::runtime_error("wide wrote past its rows");
+            }
+        }
+        return rows;
+    };
+
+    int failures = 0;
+    std::vector<std::uint16_t> whole;                 // this board's
+    for (const int sms : {0, 1, 3, 7, 24, 70, 170}) { // 0: this board
+        DeviceClass board = current_device_class();
+        if (sms != 0) board.sms = sms;
+        const ScopedDeviceClass substitute(board);
+        const std::string label = std::string(f.name) + " wide " + op_name(op) + " [" +
+                                  std::to_string(out_rows) + "," + std::to_string(k) + "] of " +
+                                  std::to_string(board.sms) + " SMs";
+        if (whole.empty()) whole = run(0, t, {out_rows});
+        const auto same = [&](const std::string& what, std::int32_t first,
+                              const std::vector<std::uint16_t>& part) {
+            if (!part.empty() &&
+                std::equal(part.begin(), part.end(),
+                           whole.begin() + static_cast<std::ptrdiff_t>(first) * out_rows)) {
+                return;
+            }
+            std::cerr << label << ": " << what << (part.empty() ? " does not end" : " differs")
+                      << '\n';
+            ++failures;
+        };
+        same("the call", 0, run(0, t, {out_rows}));
+        same("the first 17 tokens", 0, run(0, 17, {out_rows}));
+        same("96 tokens from the 18th on", 17, run(17, 96, {out_rows}));
+        same("the rest", 113, run(113, t - 113, {out_rows}));
+        same("one token", 40, run(40, 1, {out_rows}));
+        same("two segments", 0, run(0, t, {203, out_rows - 203}));
+        if (sms == 0) same("a crowded board", 0, run(0, t, {out_rows}, true));
+    }
+    return failures;
+}
+
+// The int8 ring tile (Family::RingMma) cut at other places. A launch cuts its units evenly over the
+// CTAs the board holds (ring_grid), so a substituted class of a few SMs of one CTA each moves the
+// cuts: tiles left whole, cut once, and cut into CTAs of one unit. Each cut launches the CTAs it
+// says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
+// and in two output segments, and the whole tiles' outputs: to the bit of 16-bit activations, whose
+// superblocks add up as integers, a neighbour of theirs of int8, where a cut groups the FP32 sum
+// otherwise. With other kernels on every SM but one the CTAs run one after another, or as many at a
+// time as that SM holds, and the grid still ends, on the same bytes: a CTA waits for ones that
+// started before it alone. (Waiting for the next one, the tiles of which an SM holds one stop
+// there.) A tile that quantizes its activation itself, in an arena with the
+// signals for it, gives the bytes of the one that does not, takes no workspace and leaves the
+// signals as it found them.
+int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
+                    std::int32_t k, std::int32_t t, std::uint32_t seed) {
+    const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
+                                       : op == Op::Add ? generic::Epilogue::AddResidual
+                                                       : generic::Epilogue::Store;
+    const Weight& weight =
+        cached_weight(f.qtype, gated(op) ? 2 * out_rows : out_rows, k, seed).device->weight;
+    const auto activation = make_linear_activation(k, t, seed + 3U, ActivationCompute::A8);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * t);
+    {
+        std::mt19937 rng(seed + 11U);
+        std::uniform_real_distribution<float> u(-0.5F, 0.5F);
+        for (auto& v : residual) v = f32_to_bf16(u(rng));
+    }
+    const auto planned =
+        generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t);
+    const int units = planned.grid.tiles * planned.grid.steps;
+    // The sums of the most CTAs, and a workspace with room for them.
+    const std::size_t parts =
+        static_cast<std::size_t>(units) * planned.tile.rows * planned.tile.columns * sizeof(float);
+    const std::size_t scratch =
+        parts + generic::ring_workspace_bytes(ring.schedule, generic::codec_of(weight), k, out_rows,
+                                              epilogue, t);
+    // The outputs [rows, T] of the call whose rows go to `segments` tensors, one after another;
+    // none when it does not end while others hold the board (`crowded`).
+    const auto run = [&](const std::vector<std::int32_t>& segments, bool crowded = false,
+                         DeviceArena* own = nullptr) {
+        Tensor tx(x.p, DType::BF16, {k, t});
+        generic::Call call;
+        call.x         = &tx;
+        call.weight    = &weight;
+        call.rows      = out_rows;
+        call.up_offset = gated(op) ? out_rows : 0;
+        call.gelu_gate = op == Op::GeGlu;
+        call.relu2     = op == Op::Relu2;
+        call.epilogue  = epilogue;
+        call.segments  = static_cast<int>(segments.size());
+        std::deque<DeviceBuffer> buffers;
+        std::deque<Tensor> tensors;
+        // Copies rows [begin, begin + n) of every token between the contiguous array and a segment.
+        const auto each_token = [&](std::int32_t begin, std::int32_t n, const auto& copy) {
+            for (std::int32_t token = 0; token < t; ++token) {
+                copy(static_cast<std::ptrdiff_t>(token) * out_rows + begin,
+                     static_cast<std::ptrdiff_t>(token) * n);
+            }
+        };
+        std::int32_t begin = 0;
+        for (std::size_t s = 0; s < segments.size(); ++s) {
+            const std::int32_t n = segments[s];
+            std::vector<std::uint16_t> part(static_cast<std::size_t>(n) * t);
+            each_token(begin, n, [&](std::ptrdiff_t whole, std::ptrdiff_t own) {
+                std::copy_n(residual.begin() + whole, n, part.begin() + own);
+            });
+            buffers.emplace_back(part.size() * 2);
+            buffers.back().copy_from_host(part.data(), buffers.back().bytes);
+            tensors.emplace_back(buffers.back().p, DType::BF16,
+                                 std::initializer_list<std::int32_t>{n, t});
+            call.out[s]          = &tensors.back();
+            call.segment_rows[s] = n;
+            begin += n;
+        }
+        DeviceArena workspace(scratch);
+        const std::uint64_t demotions = generic::route_demotion_count();
+        bool ended                    = true;
+        {
+            std::optional<SmHold> others;
+            if (crowded) others.emplace(1);
+            generic::run_route(ring, call, own != nullptr ? own : &workspace, nullptr);
+            if (crowded) ended = SmHold::ends(nullptr, std::chrono::seconds(5));
+        }
+        cuda_check(cudaDeviceSynchronize(), "run");
+        if (generic::route_demotion_count() != demotions) throw std::runtime_error("ring demoted");
+        std::vector<std::uint16_t> out(residual.size());
+        if (!ended) return std::vector<std::uint16_t>{};
+        begin = 0;
+        for (std::size_t s = 0; s < segments.size(); ++s) {
+            const std::int32_t n = segments[s];
+            const auto part      = download_bf16(buffers[s].p, static_cast<std::size_t>(n) * t);
+            each_token(begin, n, [&](std::ptrdiff_t whole, std::ptrdiff_t own) {
+                std::copy_n(part.begin() + own, n, out.begin() + whole);
+            });
+            begin += n;
+        }
+        return out;
+    };
+    int failures = 0;
+    std::optional<DeviceArena> signalled;
+    if (generic::ring_direct(planned.tile)) signalled.emplace(scratch, parts);
+    std::vector<std::uint16_t> whole;
+
+    // The boards: SMs of one CTA each, then one and two SMs of this board as it is, a slice of it
+    // (its DRAM in the measure of its SMs). A call has as many CTAs as the board runs at once, each
+    // asking for the shared memory that leaves room for those alone (ring_running_ctas), or, on a
+    // slice, a whole number a tile (ring_best_ctas).
+    struct Board {
+        int sms;
+        bool slice;
+    };
+
+    std::vector<Board> boards;
+    for (const int ctas : {1, 2, 3, planned.grid.tiles + 1, units - 1, units}) {
+        boards.push_back({ctas, false});
+    }
+    boards.push_back({1, true});
+    boards.push_back({2, true});
+    for (const Board& of : boards) {
+        DeviceClass board = current_device_class();
+        if (of.slice) {
+            board.facts.memory_share *= static_cast<double>(of.sms) / board.sms;
+        } else {
+            board.smem_per_sm =
+                static_cast<std::size_t>(generic::ring_shared_bytes(planned.codec, planned.tile)) +
+                1024;
+            // Without the memory's facts a tile that can quantizes its activation itself.
+            board.facts = {};
+        }
+        board.sms = of.sms;
+        const ScopedDeviceClass substitute(board);
+        const generic::RingWork work   = generic::ring_work(generic::codec_of(weight));
+        const generic::RingBoard taken = generic::ring_board(board);
+        const int running =
+            of.slice ? generic::ring_running_ctas(planned.codec, work, planned.tile, taken) : 1;
+        const int most = std::min(units, of.sms * running);
+        const int ctas =
+            generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t)
+                .grid.ctas;
+        if (ctas != most && !(of.slice && ctas < most && ctas % planned.grid.tiles == 0)) {
+            std::cerr << f.name << " " << generic::route_name(ring) << ": " << ctas << " CTAs on "
+                      << of.sms << " SMs, " << most << " at most\n";
+            ++failures;
+        }
+        const std::string label = std::string(f.name) + " " + generic::route_name(ring) + " " +
+                                  op_name(op) + " [" + std::to_string(out_rows) + "," +
+                                  std::to_string(k) + "] T=" + std::to_string(t) + " on " +
+                                  std::to_string(ctas) + " CTAs";
+        const auto launched = generic::route_resources(ring, weight, epilogue, t);
+        if (!launched || launched->grid_x != static_cast<unsigned>(ctas)) {
+            std::cerr << label << ": launches " << (launched ? launched->grid_x : 0U) << "\n";
+            ++failures;
+        }
+        // An SM of the board as it is holds the CTAs the law runs on it, or of a grid of fewer
+        // its even share, no more and no fewer, by the kernel as it is built: its registers and
+        // threads and the block's bytes, counted as the driver counts them (kernel_occupancy.h).
+        if (of.slice && launched) {
+            const int each = std::min(running, (ctas + of.sms - 1) / of.sms);
+            const int held =
+                resident_ctas_per_sm(board, {.registers             = launched->registers,
+                                             .static_shared_bytes   = launched->static_smem,
+                                             .threads               = launched->threads,
+                                             .dynamic_shared_bytes  = launched->dynamic_smem,
+                                             .dynamic_shared_opt_in = true});
+            if (held != each) {
+                std::cerr << label << ": an SM holds " << held << " CTAs of " << launched->registers
+                          << " registers and " << launched->dynamic_smem << " bytes, it is to have "
+                          << each << "\n";
+                ++failures;
+            }
+            // Twelve warps and more on a board that runs fewer CTAs than its SMs hold leave the
+            // registers of a kernel beside the tile (kRingCompanionRegisters): the driver gives a
+            // thread its registers in whole eights.
+            const int registers = running * launched->threads * ((launched->registers + 7) / 8 * 8);
+            if (taken.bytes_a_clock > 0.0 && taken.bytes_a_clock <= generic::kRingRichBytes &&
+                running * launched->threads >= 12 * 32 &&
+                registers > board.registers_per_sm - generic::kRingCompanionRegisters) {
+                std::cerr << label << ": " << running << " CTAs of " << launched->registers
+                          << " registers leave a kernel beside them "
+                          << board.registers_per_sm - registers << " of an SM's\n";
+                ++failures;
+            }
+            // Bytes past the tile's own (ring_block_bytes) keep one CTA more off the SM, not that
+            // kernel (kRingCompanionBytes).
+            const int own   = generic::ring_shared_bytes(planned.codec, planned.tile);
+            const int bytes = static_cast<int>(launched->static_smem + launched->dynamic_smem);
+            const int left  = static_cast<int>(board.smem_per_sm) - each * (bytes + 1024);
+            if (bytes > own && left < generic::kRingCompanionBytes) {
+                std::cerr << label << ": " << each << " CTAs of " << bytes
+                          << " bytes of shared memory leave a kernel beside them " << left << "\n";
+                ++failures;
+            }
+        }
+        const auto got = run({out_rows});
+        if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
+            std::cerr << label << ": two runs or two output segments give other bytes\n";
+            ++failures;
+        }
+        if (const auto crowded = run({out_rows}, true); crowded != got) {
+            std::cerr << label << (crowded.empty() ? ": stops" : ": gives other bytes")
+                      << " while other kernels hold every SM but one\n";
+            ++failures;
+        }
+        // The board decides whether an int8 tile that can quantizes its activation itself
+        // (RingLaunch::direct); it takes nothing of the workspace then.
+        const bool direct =
+            generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t)
+                .direct;
+        if (direct && (run({out_rows}, false, &*signalled) != got ||
+                       run({out_rows}, true, &*signalled) != got || signalled->peak_used() != 0)) {
+            std::cerr << label << ": quantizing its own activation gives other bytes\n";
+            ++failures;
+        }
+        if (ctas == 1 && !of.slice) whole = got;
+        float largest = 0.0F;
+        for (const std::uint16_t v : whole) largest = std::max(largest, std::fabs(bf16_to_f32(v)));
+        std::size_t off = 0;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            const float a = bf16_to_f32(whole[i]), b = bf16_to_f32(got[i]);
+            const float bound =
+                std::ldexp(std::max(std::fabs(a), std::fabs(b)), -7) + std::ldexp(largest, -16);
+            off += ring.schedule == generic::kRingExact ? got[i] != whole[i]
+                                                        : !(std::fabs(a - b) <= bound);
+        }
+        if (off > 0) {
+            std::cerr << label << ": " << off << " of " << got.size()
+                      << " outputs are not the whole tiles'\n";
+            ++failures;
+        }
+    }
+    if (signalled) {
+        std::vector<std::uint8_t> left(signalled->page().signal_bytes);
+        cuda_check(
+            cudaMemcpy(left.data(), signalled->page().signals, left.size(), cudaMemcpyDeviceToHost),
+            "signals");
+        if (std::any_of(left.begin(), left.end(), [](std::uint8_t b) { return b != 0xFF; })) {
+            std::cerr << f.name << " " << generic::route_name(ring) << " " << op_name(op)
+                      << " T=" << t << ": signals not set back\n";
+            ++failures;
+        }
     }
     return failures;
 }
@@ -1460,14 +1870,19 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
     const auto activation     = make_linear_activation(k, wide, seed + 3U, ActivationCompute::A16);
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
-    DeviceArena workspace(std::max<std::size_t>(
-        std::max(generic::route_workspace_bytes(generic::Route{generic::Family::W4a4Mma, 0}, k, wide),
-                 generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, k, wide)),
-        256));
     const ops::LinearPolicy policy = f.qtype == QType::NVFP4 ? ops::LinearPolicy::AllowA4
                                      : generic::w4a8_supports(f.qtype) ? ops::LinearPolicy::AllowA8
                                                                        : ops::LinearPolicy::A16Only;
-    const auto run = [&](std::int32_t offset, std::int32_t t, std::vector<std::uint16_t>& bits) {
+    const generic::Epilogue epilogue =
+        gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+    const std::size_t capacity = [&] {
+        const ops::ScopedInvariantRoutes invariant(true);
+        return generic::workspace_capacity_bytes({f.qtype, policy, out_rows, k, epilogue},
+                                                 &device.weight, 1, wide);
+    }();
+    DeviceArena workspace(std::max<std::size_t>(capacity, 256));
+    const auto run = [&](std::int32_t offset, std::int32_t t, DeviceArena* arena,
+                         std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(static_cast<std::size_t>(out_rows) * t * 2);
         cuda_check(cudaMemset(out.p, 0, out.bytes), "zero");
         Tensor tx(static_cast<std::uint16_t*>(x.p) + static_cast<std::size_t>(offset) * k,
@@ -1480,38 +1895,49 @@ int check_invariant_profile(const Format& f, Op op, std::int32_t out_rows, std::
         call.up_offset       = gated(op) ? out_rows : 0;
         call.gelu_gate       = op == Op::GeGlu;
         call.relu2           = op == Op::Relu2;
-        call.epilogue        = gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+        call.epilogue        = epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
-        generic::run(call, policy, &workspace, nullptr);
+        generic::run(call, policy, arena, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
     };
-    int failures = 0;
-    for (const bool prefill : {false, true}) {
+    int failures                  = 0;
+    const std::uint64_t demotions = generic::route_demotion_count();
+    // A caller without workspace (a drafter's q/k/v projection) as well: another kernel, one too.
+    for (const auto& [prefill, arena] : {std::pair<bool, DeviceArena*>{false, &workspace},
+                                         {true, &workspace},
+                                         {false, nullptr},
+                                         {true, nullptr}}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
         std::vector<std::uint16_t> reference;
-        run(0, wide, reference);
+        run(0, wide, arena, reference);
         const std::pair<std::int32_t, std::int32_t> windows[] = {
             {0, 1}, {7, 1}, {299, 1}, {0, 2}, {3, 4}, {0, 8}, {1, 9},
             {5, 16}, {0, 17}, {40, 33}, {0, 64}, {100, 200}, {283, 17}};
         for (const auto [offset, t] : windows) {
             std::vector<std::uint16_t> bits;
-            run(offset, t, bits);
+            run(offset, t, arena, bits);
             if (std::memcmp(bits.data(),
                             reference.data() + static_cast<std::size_t>(offset) * out_rows,
                             bits.size() * 2) != 0) {
-                std::cerr << f.name << " " << op_name(op) << " K=" << k
-                          << " invariant profile" << (prefill ? " (prefill)" : "") << ": window "
-                          << offset << "+" << t << " differs from the wide call\n";
+                std::cerr << f.name << " " << op_name(op) << " K=" << k << " invariant profile"
+                          << (prefill ? " (prefill)" : "")
+                          << (arena != nullptr ? "" : " without workspace") << ": window " << offset
+                          << "+" << t << " differs from the wide call\n";
                 ++failures;
             }
         }
     }
+    if (generic::route_demotion_count() != demotions) {
+        std::cerr << f.name << " " << op_name(op) << " K=" << k
+                  << " invariant profile: a call short of its workspace took another route\n";
+        ++failures;
+    }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k
-                  << "]: invariant profile, 13 windows x 2 byte-identical\n";
+                  << "]: invariant profile, 13 windows x 4 byte-identical\n";
     }
     return failures;
 }
@@ -1843,8 +2269,9 @@ int check_mmq_code_sums(const Format& f) {
 // NVFP4 under a policy that allows A8 but not A4 (a W4A16 checkpoint under --activations int8):
 // the generic W4A8 from 17 tokens on every build under the prefill profile, under the speed profile
 // (a verify of 17 columns or more) past its 32-token tile or where the BF16 MMA is emulated
-// (route_authorities.cpp w4a8_speed_narrow_tile, #1253), the tiled route there without tensor
-// mma.sync (Volta: volta_tiled_route), decode and verify widths below 17 unchanged; the same weight
+// (route_authorities.cpp w4a8_speed_narrow_tile, #1253), or what the ranking takes for a verify it
+// scores (relative_selector.h), the tiled route there without tensor mma.sync (Volta:
+// volta_tiled_route), decode and verify widths below 17 unchanged; the same weight
 // under AllowA4 (it carries its activation divisor) keeps W4A4 where the build has it and is never
 // W4A8's there, nor is it without a divisor (A16 then, as before). Through the public entry points
 // the shapes the native NVFP4 plans own (sm_120a: linear 1024x2816, linear_add 5120x6144,
@@ -1863,27 +2290,31 @@ int check_nvfp4_a8_routes() {
     const generic::Problem p8{QType::NVFP4, a8, 384, 1024, generic::Epilogue::Store};
     const generic::Problem p4{QType::NVFP4, a4, 384, 1024, generic::Epilogue::Store};
     for (const std::int32_t t : {1, 4, 16, 17, 32, 33, 64, 200}) {
-        const generic::Route r8  = generic::select_route(p8, dw.weight, t, false);
+        const auto speed         = generic::select_answer(p8, dw.weight, t, false);
+        const generic::Route r8  = speed.route;
+        const bool ranked        = speed.evidence.source == "relative";
         const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
         const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
         const generic::Route r0  = generic::select_route(p4, no_divisor, t, false);
-        // Volta's fixed route of each profile: the speed profile's (NVFP4 at 17..32 tokens the HMMA
-        // kernel) and the prefill profile's (the tiled one from 17).
+        // Volta's fixed route of each profile: the speed profile's from 17 tokens (NVFP4 at 17..32
+        // the HMMA kernel), and the prefill profile's, the tiled one, which a narrower call takes
+        // too (ops::prefill_route_tokens).
         const auto fixed =
             t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, true) : std::nullopt;
         const auto fixed_prefill =
-            t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, false) : std::nullopt;
-        const bool tiled = fixed.has_value() && fixed_prefill.has_value();
+            generic::volta_fixed_route(p8, dw.weight, std::max(t, 17), false);
+        const bool tiled = fixed_prefill.has_value();
         const bool wide  = t >= 17 && !tiled;
         // A speed-profile call leaves W4A8's 32-token tile (T <= 32) where the BF16 MMA is
         // native (#1253).
         const bool speed_w4a8 =
             wide && (t > 32 || !ninferno::device_class().features.mma_bf16_native);
         const ops::ScopedPrefillRoutes prefill(true);
-        if ((r8.family == generic::Family::W4a8Mma) != speed_w4a8 ||
-            (r8p.family == generic::Family::W4a8Mma) != wide ||
-            (tiled && (!(r8 == *fixed) || !(r8p == *fixed_prefill))) ||
-            generic::owned_prefill_w4a8(dw.weight, a8, t) != wide) {
+        if ((!ranked && (r8.family == generic::Family::W4a8Mma) != speed_w4a8) ||
+            (r8p.family == generic::Family::W4a8Mma) == tiled ||
+            (tiled &&
+             ((fixed.has_value() && !ranked && !(r8 == *fixed)) || !(r8p == *fixed_prefill))) ||
+            generic::owned_prefill_w4a8(dw.weight, a8, t) == tiled) {
             std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
                       << generic::route_name(r8p) << "\n";
             ++failures;
@@ -1930,7 +2361,7 @@ int check_nvfp4_a8_routes() {
              {std::pair{16, true}, std::pair{17, true}, std::pair{64, true}, std::pair{17, false},
               std::pair{33, false}}) {
             const ops::ScopedPrefillRoutes profile(in_prefill);
-            const bool expect_w4a8 = t >= 17 && in_prefill;
+            const bool expect_w4a8 = in_prefill;
             if (expect_w4a8) {
                 failures +=
                     check_case(nvfp4, o.op, o.n, o.k, t, a8, 47U, nullptr, ActivationCompute::A8);
@@ -1974,8 +2405,8 @@ int check_nvfp4_a8_routes() {
         }
     }
     if (failures == 0) {
-        std::cout << "nvfp4 A8 (no A4): W4A8 from 17 tokens in a prefill, the native plans "
-                     "elsewhere; A4 keeps W4A4 (A16 without a divisor)\n";
+        std::cout << "nvfp4 A8 (no A4): W4A8 in a prefill, the native plans elsewhere; A4 keeps "
+                     "W4A4 (A16 without a divisor)\n";
     }
     return failures;
 }
@@ -2690,8 +3121,10 @@ int main() {
             for (const auto& [n, k] :
                  std::vector<std::pair<std::int32_t, std::int32_t>>{{200, 2560}, {196, 5120}}) {
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                    failures += check_vec_schedules_agree(
-                        f, op, n, k, 43U + static_cast<std::uint32_t>(k), compared);
+                    failures +=
+                        check_routes_agree(f, op, n, k, 43U + static_cast<std::uint32_t>(k),
+                                           {generic::Family::GgmlVec, 0},
+                                           {generic::Family::GgmlVec, 1}, 8, 1.0F, compared);
                 }
             }
         }
@@ -2704,6 +3137,133 @@ int main() {
         }
         std::cout << "ggml_vec.mma against ggml_vec: " << compared << " calls compared\n";
     }
+
+    // 2e. The ring tile (Family::RingMma) for the formats it has a codec of, against the oracle:
+    // its int8 schedules on W4A8's int8 activation, the 16-bit one in A16. Every width of tile,
+    // whole and short of its last columns, and a call of three passes; rows that fill no tile, K of
+    // odd and even superblocks. Every epilogue on one of the shapes.
+    int ring_calls = 0;
+    for (const Format& f : kFormats) {
+        if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
+        for (int schedule = 0; schedule < generic::ring_schedule_count(); ++schedule) {
+            const bool exact = schedule == generic::kRingExact;
+            const generic::Route ring{generic::Family::RingMma,
+                                      static_cast<std::uint8_t>(schedule)};
+            const auto policy  = exact ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
+            const auto compute = exact ? ActivationCompute::A16 : ActivationCompute::A8;
+            if (!generic::route_admits(ring, cached_weight(f.qtype, 128, 512, 5U).device->weight,
+                                       policy)) {
+                std::cout << f.name << " " << generic::route_name(ring)
+                          << ": not admitted on this device\n";
+                continue;
+            }
+            const auto check = [&](Op op, std::int32_t n, std::int32_t k, std::int32_t t) {
+                failures += check_case(f, op, n, k, t, policy,
+                                       static_cast<std::uint32_t>(47U + t + k), &ring, compute);
+                ++ring_calls;
+            };
+            for (const std::int32_t columns : {1,  3,  5,  8,  13, 16, 24, 30, 32, 39, 40, 47,
+                                               48, 55, 56, 63, 64, 66, 72, 79, 88, 96, 130}) {
+                // Past kRingMaxColumns the 16-bit tiles alone: 33 to 48 tokens in a pass.
+                if (columns > generic::kRingMaxColumns && columns < 130 && !exact) continue;
+                const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
+                                       generic::ring_planes_of(schedule);
+                if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
+                         {60, 512}, {128, 768}, {640, 5120}}) {
+                    check(Op::Linear, n, k, t);
+                }
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    check(op, 196, 2816, t);
+                }
+            }
+            for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 48, 56, 72, 88, 96}) {
+                // Past kRingMaxColumns the 16-bit tiles alone.
+                if (columns > generic::kRingMaxColumns && !exact) continue;
+                const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
+                                       generic::ring_planes_of(schedule);
+                if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    if (op != Op::Linear && columns != 13 && columns != 24 && columns != 88) {
+                        continue;
+                    }
+                    failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
+                }
+            }
+            // A K-quant's weights about zero: its min term is then two to three times the output,
+            // not the patterned weight's 0.1 to 0.6 of it, and what the term loses shows (a BF16 an
+            // operand of it: 0.5 % of the output, over the allowance; on the patterned weight
+            // 0.03 % and unseen).
+            const bool mins = f.qtype == QType::GGML_Q4_K || f.qtype == QType::GGML_Q5_K ||
+                              f.qtype == QType::GGML_Q2_K;
+            if (!mins) continue;
+            for (const std::int32_t columns : {8, 16, 32, 64}) {
+                const std::int32_t t = columns / generic::ring_planes_of(schedule);
+                if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    for (const auto& [n, k] : std::vector<std::pair<std::int32_t, std::int32_t>>{
+                             {196, 2816}, {640, 5120}}) {
+                        if (op != Op::Linear && k != 2816) continue;
+                        failures += check_case(f, op, n, k, t, policy,
+                                               static_cast<std::uint32_t>(59U + t + k), &ring,
+                                               compute, false, true);
+                        ++ring_calls;
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "ring tile: " << ring_calls << " calls against the oracle\n";
+    // A start's rounds may give the int8 tile a call its rule leaves to R8.
+    int ring_against_r8 = 0;
+    for (const Format& f : kFormats) {
+        if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+            failures += check_routes_agree(f, op, 196, 2560, 59U, {generic::Family::R8Mma, 0},
+                                           {generic::Family::RingMma, 0}, 4, 1.5F, ring_against_r8);
+        }
+    }
+    std::cout << "ring tile against R8: " << ring_against_r8 << " calls compared\n";
+
+    // 2g. The wide tile (Family::WideMma) for the formats it has a codec of, against the oracle in
+    // A16: units of columns whole and short, a call of two passes; rows that fill no unit, K of one
+    // superblock and of an odd number. Every epilogue on one of the shapes, and a K-quant's weights
+    // about zero, whose min term is then larger than the output.
+    int wide_calls = 0;
+    for (const Format& f : kFormats) {
+        if (!on_build(f) || !generic::wide_supports(f.qtype)) continue;
+        const generic::Route wide{generic::Family::WideMma, 0};
+        if (!generic::route_admits(wide, cached_weight(f.qtype, 128, 512, 5U).device->weight,
+                                   ops::LinearPolicy::A16Only)) {
+            std::cout << f.name << " wide: not admitted on this device\n";
+            continue;
+        }
+        const bool mins = f.qtype == QType::GGML_Q4_K || f.qtype == QType::GGML_Q5_K ||
+                          f.qtype == QType::GGML_Q2_K;
+        const auto check = [&](Op op, std::int32_t n, std::int32_t k, std::int32_t t,
+                               bool centred = false) {
+            failures += check_case(f, op, n, k, t, ops::LinearPolicy::A16Only,
+                                   static_cast<std::uint32_t>(61U + t + k), &wide,
+                                   ActivationCompute::A16, false, centred);
+            ++wide_calls;
+        };
+        for (const std::int32_t t : {17, 96, 97, 200}) {
+            check(Op::Linear, 60, 256, t);
+            check(Op::Linear, 128, 768, t);
+            check(Op::Linear, 640, 5120, t);
+            for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                check(op, 196, 2816, t);
+                if (mins) check(op, 196, 2816, t, true);
+            }
+        }
+        check(Op::SwiGlu, 196, 2816, generic::kWidePassTokens + 40);
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+            failures += check_wide_widths(f, op, 520, 2816, 230, 67U);
+        }
+        // Parts of two superblocks, the last of one.
+        failures += check_wide_widths(f, Op::Linear, 264, 4864, 230, 71U);
+    }
+    std::cout << "wide tile: " << wide_calls << " calls against the oracle\n";
 
     // 2c'. A prefill chunk past the 65535 tokens of a grid's y extent: every token's epilogue runs.
     // Each SwiGLU half is a whole 128-row tile, as the kernel takes it (a 64-row half runs A16).

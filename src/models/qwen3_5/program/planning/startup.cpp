@@ -25,6 +25,7 @@
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/gdn_gating_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -122,7 +123,8 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 } // namespace
 
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
-                              std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds) {
+                              std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds,
+                              bool mtp_side_drafts) {
     if (maximum_mtp_draft_tokens > kMtpDecodeMaximumDrafts) {
         throw std::logic_error("a family's MTP depth exceeds the Program's MTP round domain");
     }
@@ -194,6 +196,14 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
                 "--ngram-min-match must be positive");
         }
     }
+    if (options.speculative.side_draft_tokens != 0 &&
+        options.speculative.side_draft_tokens != SpeculativeOptions::kSideDraftsAuto &&
+        (options.speculative.backend != SpeculativeBackend::Mtp || !mtp_side_drafts ||
+         options.activations == ActivationMode::Exact)) {
+        throw std::invalid_argument(
+            "side drafts (--side-drafts) need MTP speculation on a model whose verify runs them "
+            "(Gemma 4), without --activations exact");
+    }
     if (!speculation_load_valid(options.speculative)) {
         throw std::invalid_argument(
             "speculative load bounds need ascending lanes from 2, depths within the window and "
@@ -243,10 +253,16 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
     auto impl        = sequence_plan_shell(inputs, main_page_groups);
     impl->persistent = impl->model->persistent_layout(*impl);
     impl->workspace  = impl->model->workspace_plan(*impl);
+    // A model that only plans has no arena, and so no page beside it.
+    impl->workspace.signals = impl->workspace.capacity > 0
+                                  ? std::max(impl->workspace.signals, ops::linear_signal_bytes())
+                                  : 0;
     plan_graph_allowance(*impl, inputs.graph_memory_held);
-    impl->device_reservation_bytes = checked_add(
-        checked_add(impl->persistent.bytes, impl->workspace.capacity, "sequence memory plan"),
-        impl->graph_allowance_bytes, "sequence graph allowance");
+    impl->device_reservation_bytes =
+        checked_add(checked_add(checked_add(impl->persistent.bytes, impl->workspace.capacity,
+                                            "sequence memory plan"),
+                                impl->workspace.signals, "sequence signals"),
+                    impl->graph_allowance_bytes, "sequence graph allowance");
     return impl;
 }
 
@@ -355,8 +371,9 @@ make_sequence_planner_impl(const ModelExecution& model, DeviceContext& device,
 std::unique_ptr<qwen3_5::detail::SequencePlannerImpl>
 make_sequence_planner_impl(const ModelExecution& model, const EngineOptions& options,
                            std::int32_t multiprocessor_count, bool graph_memory_held) {
-    SequencePlanningInputs inputs = sequence_planning_inputs(
-        options, model.traits().copy_rounds, multiprocessor_count, graph_memory_held);
+    SequencePlanningInputs inputs =
+        sequence_planning_inputs(options, model.traits().copy_rounds, multiprocessor_count,
+                                 graph_memory_held, model.traits().side_drafts);
     inputs.model                  = &model;
     const SequencePageRange range = sequence_page_range(inputs.capacity, inputs.max_concurrency);
     const std::uint32_t minimum_pages = range.minimum;
