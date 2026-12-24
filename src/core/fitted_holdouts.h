@@ -664,6 +664,23 @@ inline constexpr Holdout h_volta_copy_bound = Holdout::none(
     "the same bound as choice_constants.h kVoltaCopyMinDramBps (the estimate's copy)");
 
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "kRingVerifyUnits",
+     Holdout::quoted(
+         "timings of the 16-bit ring tile against the board's other routes on an RTX 3060, an RTX "
+         "3090, an RTX 4070 Ti and an RTX 4090: twelve formats and more on eight shapes a board, 6 "
+         "to 48 tokens, 2737 calls (2026-12-24)",
+         "each board in turn left out of the fit and scored, the mean over the faster of the two "
+         "routes, in percent, in that order: 1.4, 1.0, 1.9 and 1.5; fitted on all four 1.3, 1.0, "
+         "1.7 and 1.3. The timings are not in the repository",
+         "route_rules.h at kRingVerifyUnits; generic_ring_shape.h at ring_verify_pays")},
+    {kRouteRules, "kRingSplitWork",
+     Holdout::quoted(
+         "timings of the int8 ring tile with split rows against pairs of superblocks on an RTX "
+         "3060 and an RTX 3090, 24 to 48 columns, 999 calls (2026-12-24)",
+         "each board scored with the other's best number: the RTX 3060 with the RTX 3090's 0.3 "
+         "% over the faster of the two, the RTX 3090 with the RTX 3060's 0.4. The timings are "
+         "not in the repository",
+         "route_rules.h at kRingSplitWork; generic_ring_shape.h at ring_splits_rows")},
     {kRouteRules, "kRingVerifyWork",
      Holdout::none(
          "route_tune graphs of the int8 ring tile against the ranking's first other route on an "

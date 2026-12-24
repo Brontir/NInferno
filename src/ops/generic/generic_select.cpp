@@ -403,32 +403,19 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     return tokens <= kRingContestedTokens && schedule == ring_call_schedule(p, tokens);
 }
 
-// Split rows copy half the activation into the tile's shared memory and read a weight row 256
-// values at a time, not 512. The copies grow with the columns past the 16 at which both read alike,
-// and a tile of 128 rows cut over several CTAs adds its sums up through memory: split rows want
-// tiles enough for every SM, and the wider they are the fewer. Split rows against pairs, the mean
-// of Q4_K, Q4_0, IQ4_XS, IQ3_S and IQ3_XXS, percent, by the tiles an SM:
-//   columns   RTX 3090, matrices of 0.1 to 3 tiles an SM   RTX 3060, 0.3 to 9
-//             0.1    0.2   0.5   0.8   1.7   2.9            0.3   0.6   1.4   2.3   4.9   8.6
-//   24        +13    +4    +8    +8    +12   +4             +9    +3    +2    -2    -2    -8
-//   32        +17    +3    +2    -1    +1    -7             +5    -1    -5    -7    -8    -13
-//   40        +14    0     -5    -9    -8    -17            0     -7    -13   -16   -18   -21
-// By the square of the columns past 16 what is picked takes 1.3 % more than the faster of the two
-// on the RTX 3090 and 0.9 on the RTX 3060, by the columns themselves 2.4 and 1.3 (nine matrices of
-// 5 to 118 M weights at 20 to 40 tokens, 450 calls, 2026-12-24). And a weight row short enough: at
-// two tiles an SM and more, to the 144 bytes of Q4_K -4 to -12 % on either card, Q5_K's 176 -8 % on
-// the RTX 3060 and +7 on the 3090, Q6_K's 212 +5 and +6: what a longer row takes is the DRAM's
-// time, which a pair of superblocks reads in longer runs.
+// Of the int8 schedules, split rows where they pay (ring_splits_rows), and pairs of superblocks.
 int heuristic_ring(const Problem& p, std::int32_t tokens) {
     const auto& d = device_class();
     if (!ga10x_cc(d.major, d.minor) ||
-        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability()) ||
-        ring_codec(*format_facts(p.qtype).codec).row_bytes > kRingSplitMostRowBytes) {
+        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability())) {
         return kRingA8;
     }
-    const std::int64_t tiles = (call_weight_rows(p) + kRingSplitRows - 1) / kRingSplitRows;
-    const std::int64_t past  = ring_columns(kRingSplit, tokens) / 8 - 2;
-    return past * past * tiles >= std::int64_t{3} * d.sms ? kRingSplit : kRingA8;
+    const WeightCodec codec = *format_facts(p.qtype).codec;
+    return ring_splits_rows(ring_codec(codec), ring_work(codec),
+                            static_cast<int>(call_weight_rows(p)), p.k,
+                            ring_columns(kRingSplit, tokens), ring_board(d))
+               ? kRingSplit
+               : kRingA8;
 }
 
 namespace {

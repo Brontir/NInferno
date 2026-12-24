@@ -1910,8 +1910,9 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         const ScopedDeviceClass substitute(board);
         const generic::RingWork work   = generic::ring_work(generic::codec_of(weight));
         const generic::RingBoard taken = generic::ring_board(board);
-        const int running =
-            of.slice ? generic::ring_running_ctas(planned.codec, work, planned.tile, taken) : 1;
+        const int running = of.slice ? generic::ring_running_ctas(planned.codec, work, planned.tile,
+                                                                  taken, planned.grid.tiles)
+                                     : 1;
         const int most = std::min(units, of.sms * running);
         const int ctas =
             generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t)

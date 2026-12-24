@@ -236,9 +236,17 @@ inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, t
 // The weight rows of an int8 unit of one superblock.
 inline constexpr int kRingSplitRows = 128;
 
-// The longest row of a superblock whose tile splits its rows where it may do either
-// (heuristic_ring).
+// What split rows ask of an int8 call to take it from pairs of superblocks (ring_splits_rows): a
+// superblock's row of so many bytes at most; the units of 128 rows by 256 values an SM has at
+// least, times the eights of columns past 16; and to 32 columns one of the banks of the DRAM an SM
+// has at least, the times its read a unit runs, and the instructions of the codec's decode. And of
+// a warp with fewer than the last on its half of a unit an SM may run two CTAs (ring_running_ctas).
 inline constexpr int kRingSplitMostRowBytes = 144;
+inline constexpr int kRingSplitWork         = 8;
+inline constexpr int kRingSplitBanks        = 6;
+inline constexpr double kRingSplitRuns      = 2.0;
+inline constexpr int kRingSplitDecode       = 800;
+inline constexpr int kRingSplitLight        = 1140;
 
 // The int8 unit of one superblock with its rows split: 128 of them, or 64 where a block does not
 // hold two stages of 128 of the codec's rows with their activation (Q8_0, 272 bytes a row, from 56
@@ -611,9 +619,29 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
 //   RTX 3090: Gemma's rounds are best with two (three +1.0 to +1.7 %) and Qwen's of 1 and 6
 //     tokens with three (two +0.3 to +1.7 %); the 16-bit tile of 12 tokens, 24 columns, is best
 //     with two in both (three +3.2 and +2.7 %). The law runs three.
+//
+// Split rows (kRingSplit, on Ampere's boards of 100 KiB) run one, though an SM has room for two of
+// the light formats: the eight warps of one issue on every clock of an SM's partitions, and a
+// second CTA cuts a tile of 128 rows into twice the parts, whose sums go through memory. Two an SM
+// against one, int8 calls of 24 to 48 columns, percent in the mean and at worst, by the units of
+// 128 rows by 256 values an SM has (2026-12-24):
+//                 to 4        4 to 16       16 to 97
+//   RTX 3060    +4.3  +8    +13.9  +26     +2.7  +24    180 calls
+//   RTX 3090                +10.2  +21    +12.1  +57     96
+// All of an SM's registers for the one, 255 a thread, not 128, change its calls by 0.1 to 0.9 %.
+//
+// They run two where a call of `tiles` rows of tiles has a whole one for each, so that nothing is
+// cut, the board has the banks for both (kRingSplitBanks), and a warp has few enough instructions a
+// unit to leave its partition waiting (kRingSplitLight, by those at 24 columns). Two against one
+// where each has a whole tile, percent in the mean, the RTX 3060's 28 SMs (113 calls of 64 to 272
+// tiles, 24 to 48 columns) and the RTX 3090's 82, which have 4.7 banks each (14 calls of 224):
+//   instructions    960      990    1096   1110     1170    1180    1206    1336    1376    1536
+//                 IQ2_XXS   IQ1_S   Q2_K  IQ3_XXS  IQ4_XS   IQ3_S   Q3_K   IQ2_XS   IQ1_M   IQ2_S
+//   RTX 3060       -3.6     -4.8    -6.4   -2.8     +5.5    -2.2   +12.7    +4.0    +2.0    +3.9
+//   RTX 3090       -1.2                    +9.6                    +46.1            +4.3
 [[nodiscard]] constexpr int ring_running_ctas(const RingCodec& codec, const RingWork& work,
-                                              const RingTile& tile,
-                                              const RingBoard& board) noexcept {
+                                              const RingTile& tile, const RingBoard& board,
+                                              int tiles = 0) noexcept {
     int running = ring_held_ctas(codec, tile, board.shared_per_sm, board.arch);
     if (board.banks > 0 && board.sms > 0) {
         const int open = static_cast<int>(kRingBankShare * board.banks / board.sms);
@@ -623,6 +651,11 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
     running       = fed < running ? fed : running;
     const int resident = ring_resident_ctas(codec, work, tile, board.arch);
     running            = resident < running ? resident : running;
+    if (board.arch == 86 && tile.planes == 1 && tile.rows == kRingSplitRows &&
+        !(tiles >= 2 * board.sms && board.banks >= kRingSplitBanks * board.sms &&
+          ring_warp_instructions(work, {24, kRingSplitRows, 1, 1}) < kRingSplitLight)) {
+        running = 1;
+    }
     return running > 1 ? running : 1;
 }
 
@@ -630,6 +663,51 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
 [[nodiscard]] constexpr double ring_unit_read_clocks(const RingCodec& codec, const RingTile& tile,
                                                      const RingBoard& board) noexcept {
     return tile.rows * tile.superblocks * codec.row_bytes / board.bytes_a_clock;
+}
+
+// Whether an int8 call of a board of GA10x goes with its rows split (kRingSplit), not in pairs of
+// superblocks (kRingA8): 128 rows by 256 values a unit, not 64 by 512.
+//
+// Split rows copy half the activation into the tile's shared memory, and the copies grow with the
+// columns past the 16 at which both read alike. A tile of 128 rows cut over several CTAs adds its
+// sums up through memory: split rows want units enough for every SM, and the wider they are the
+// fewer. Split rows against pairs, one CTA an SM, percent, the mean of Q2_K, Q3_K, IQ1_S, IQ1_M,
+// IQ2_XXS, IQ2_XS and IQ3_XXS, by the units an SM:
+//   columns   RTX 3060   2.3    4.6    9.1   18.3    RTX 3090   0.8    1.6    3.1    6.2
+//   24                  +4.1   +2.7   -1.2   -2.4              +7.9   +7.3   +3.4   +1.8
+//   32                  +2.3    0.0   -5.2   -7.4             +10.3   +7.5   +2.7   -2.4
+//   40                  +0.2   -3.2   -9.8  -11.1             +10.2   +5.0   -3.7   -6.9
+//   48                  -3.1   -7.4  -15.4  -16.4             +10.2   +1.6   -8.0  -11.7
+// And they ask the DRAM for a row's bytes in pieces half as long, so that a tile holds twice the
+// DRAM's rows open. At two units an SM and more, to the 144 bytes of a row of Q4_K they are 4 to 12
+// % faster on either card, Q5_K's 176 are 8 % faster on the RTX 3060 and 7 slower on the 3090,
+// Q6_K's 212 5 and 6 slower (2026-12-23). To 32 columns a call may wait for those pieces and not
+// for its warps. It does on the RTX 3090, whose SMs have 4.7 banks of the DRAM each, and not on
+// the RTX 3060 with 6.9. There, past 16 units an SM, by the clocks a unit runs over those its
+// weight's read takes at the board's rate, and apart the codecs whose decode is long, which wait
+// for it in pairs, percent, the mean and the range:
+//   columns   below 1.5            1.5 to 2              2 and more           decode from 800
+//   24        +7.3, +2 to +16      +10.2, -3 to +42      -4.3, -18 to +5      -6.8, -15 to +2
+//   32        +6.1, -2 to +13      +2.3, -7 to +23       -12.6, -21 to -4     -14.8, -23 to -9
+//             Q4_K, Q4_0, IQ4_NL   IQ3_XXS, Q3_K at 24   IQ1, IQ2, Q2_K, Q3_K IQ4_XS, IQ3_S
+// Over 397 calls of the RTX 3060 and 602 of the RTX 3090 (matrices of 1 to 235 million weights at
+// 17 to 48 tokens, thirteen formats, 2026-12-24) what is picked is 0.3 and 0.2 % slower than the
+// faster of the two, at worst 11 and 13 %; pairs everywhere 8.7 and 5.9 %, split rows everywhere
+// 0.6 and 3.3 %.
+[[nodiscard]] constexpr bool ring_splits_rows(const RingCodec& codec, const RingWork& work,
+                                              int rows, int k, int columns,
+                                              const RingBoard& board) noexcept {
+    if (codec.row_bytes > kRingSplitMostRowBytes) return false;
+    const RingTile tile{columns, kRingSplitRows, 1, 1};
+    const long long units =
+        static_cast<long long>((rows + tile.rows - 1) / tile.rows) * (k / kRingStageK);
+    if ((columns / 8 - 2) * units < static_cast<long long>(kRingSplitWork) * board.sms) {
+        return false;
+    }
+    return columns > 32 || board.banks >= kRingSplitBanks * board.sms ||
+           work.decode >= kRingSplitDecode ||
+           ring_unit_run_clocks(work, tile) >=
+               kRingSplitRuns * ring_unit_read_clocks(codec, tile, board);
 }
 
 // What the tile's own quantization of its activation adds to a warp's instructions (ring_direct).
@@ -730,7 +808,11 @@ static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx3
 // not say its facts runs what it holds, and one of Ada's that brings an SM 7.3 bytes a clock (RTX
 // 4060 Laptop) no more than the kernel has registers for.
 static_assert(ring_running_ctas({176, 8, 0}, {32, 530}, {8, 32, 2, 1}, kRingRtx3060) == 2);
-static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx3090) == 2);
+static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx3090) == 1);
+static_assert(ring_running_ctas({68, 0, 1536}, {32, 600}, {32, 128, 1, 1}, kRingRtx3060, 55) == 1 &&
+              ring_running_ctas({68, 0, 1536}, {32, 600}, {32, 128, 1, 1}, kRingRtx3060, 56) == 2 &&
+              ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx3060, 56) == 1 &&
+              ring_running_ctas({68, 0, 1536}, {32, 600}, {32, 128, 1, 1}, kRingRtx3090, 224) == 1);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx5090) == 1);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
                                 {.sms = 3, .shared_per_sm = 102400, .arch = 86}) == 4);
@@ -750,7 +832,7 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
 // The shared memory a CTA of a grid of `ctas` asks for: its tile's, or, where the SM has room for
 // more CTAs than it is to have, so much that it has room for those alone (ring_padded_bytes). An SM
 // is to have the CTAs it runs (ring_running_ctas), and of a grid of fewer than the board runs its
-// even share, the grid over the SMs, rounded up. The SM's count is then the hardware's own,
+// even share: the grid over the SMs, rounded up. The SM's count is then the hardware's own,
 // whatever else waits for a place. A grid of fewer CTAs than the SMs have room for
 // is not spread evenly (RTX 5090, 170 SMs: Q3_K 5120x17408 at eight tokens, two CTAs an SM, 34.5
 // us with room for four and 27.6 with room for two; Q4_K 1024x5120, 320 CTAs, with room for three
@@ -761,10 +843,10 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
 [[nodiscard]] constexpr int ring_block_bytes(const RingCodec& codec, const RingWork& work,
                                              const RingTile& tile, const RingBoard& board,
                                              int ctas) noexcept {
-    const int own     = ring_shared_bytes(codec, tile, board.arch);
-    const int running = ring_running_ctas(codec, work, tile, board);
-    const int share   = board.sms > 0 ? (ctas + board.sms - 1) / board.sms : running;
-    const int each    = share < 1 ? 1 : share < running ? share : running;
+    const int own   = ring_shared_bytes(codec, tile, board.arch);
+    const int share = board.sms > 0 ? (ctas + board.sms - 1) / board.sms
+                                    : ring_running_ctas(codec, work, tile, board);
+    const int each  = share < 1 ? 1 : share;
     if (ring_room(board.shared_per_sm, own) <= each) return own;
     return ring_padded_bytes(board.shared_per_sm, each);
 }
@@ -807,10 +889,11 @@ constexpr bool ring_padding_holds(int shared_per_sm) noexcept {
 static_assert(ring_padding_holds(64 * 1024) && ring_padding_holds(96 * 1024) &&
               ring_padding_holds(100 * 1024) && ring_padding_holds(164 * 1024));
 
-// The CTAs of a tile a board runs at once.
+// The CTAs of a tile a board runs at once, of a call of `tiles` rows of tiles.
 [[nodiscard]] constexpr int ring_most_ctas(const RingCodec& codec, const RingWork& work,
-                                           const RingTile& tile, const RingBoard& board) noexcept {
-    return board.sms * ring_running_ctas(codec, work, tile, board);
+                                           const RingTile& tile, const RingBoard& board,
+                                           int tiles = 0) noexcept {
+    return board.sms * ring_running_ctas(codec, work, tile, board, tiles);
 }
 
 // What `ctas` CTAs of a grid make of a call.
@@ -906,9 +989,9 @@ inline constexpr double kRingCutSaves = 0.97;
 [[nodiscard]] constexpr RingGrid ring_grid(const RingCodec& codec, const RingWork& work,
                                            const RingTile& tile, int rows, int k,
                                            const RingBoard& board) noexcept {
-    const int most = ring_most_ctas(codec, work, tile, board);
     RingGrid grid{.tiles = (rows + tile.rows - 1) / tile.rows,
                   .steps = (k / kRingStageK + tile.superblocks - 1) / tile.superblocks};
+    const int most = ring_most_ctas(codec, work, tile, board, grid.tiles);
     const int units =
         grid.tiles *
         (tile.planes == 2 && grid.steps > kRingMostShares ? kRingMostShares : grid.steps);
@@ -920,19 +1003,43 @@ inline constexpr double kRingCutSaves = 0.97;
     return grid;
 }
 
-// Whether the tile's CTAs have `quarters` quarters of a unit each or more on the board, by the
-// mean: a CTA reads a unit while it multiplies the one before, so its first unit's read and its
-// last one's product stand alone, and of a share of one unit that is all there is.
+// Whether a 16-bit call has `quarters` quarters of a unit or more for each CTA the board's SMs have
+// memory and DRAM for, by the mean: a CTA reads a unit while it multiplies the one before, so its
+// first unit's read and its last one's product stand alone, and of a share of one unit that is all
+// there is. Past kRingRichBytes an SM runs fewer CTAs of a wide tile (ring_fed_warps), for their
+// registers and not for want of work: they are not what counts here.
 [[nodiscard]] constexpr bool ring_shares_of(const RingCodec& codec, const RingWork& work,
                                             const RingTile& tile, int rows, int k,
                                             const RingBoard& board, int quarters) noexcept {
     const RingGrid grid = ring_grid(codec, work, tile, rows, k, board);
-    return 4 * grid.tiles * grid.steps >= quarters * grid.ctas;
+    int ctas            = grid.ctas;
+    if (board.bytes_a_clock > kRingRichBytes) {
+        const int held = ring_held_ctas(codec, tile, board.shared_per_sm, board.arch);
+        const int open = static_cast<int>(kRingBankShare * board.banks / board.sms);
+        const int most = board.sms * (open < held ? open : held);
+        const int units =
+            grid.tiles * (grid.steps < kRingMostShares ? grid.steps : kRingMostShares);
+        ctas = units < most ? units : most;
+    }
+    return 4 * grid.tiles * grid.steps >= quarters * ctas;
 }
 
 // The quarters of a unit a share has at least where the 16-bit tile takes a verify whole
 // (ring_verify_pays).
 inline constexpr int kRingVerifyQuarters = 7;
+
+// The units of 128 rows by 256 values an SM of Ampere's boards and of HBM's (ring_rich_boards) has
+// at least where the 16-bit tile takes a verify whole (ring_verify_pays): `once` over the tokens
+// and `more` whatever the tokens, for what the call has that a matrix kernel's does not, a launch
+// and its CTAs' first and last units, over what a unit's columns save, which grows with the tokens.
+// `end` units of a row of tiles go to the sums and the answers it ends with. The second row is for
+// a codec of a table: the matrix kernel reads it through the caches, the tile keeps it beside its
+// weight.
+struct RingVerifyUnits {
+    double once, more, end;
+};
+
+inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{18.0, 1.75, 1.5}, {18.0, 0.75, 1.5}};
 
 // The weight-tokens of a verify (rows x K x tokens) an SM has at least where an int8 tile takes it
 // whole (ring_verify_pays).
@@ -941,25 +1048,42 @@ inline constexpr long long kRingVerifyWork = 700000;
 // Whether the tile leads the routes a ranking has for a verify of `tokens` tokens, a pass at most.
 // Its launch, its quantizer and its CTAs' first and last units are work a matrix kernel does not
 // have, repaid by what its units do faster; on a small weight they are not, at any width. Each
-// kind against the ranking's first other route on single matrices of 0.5 to 59 M weights, 20
-// shapes, 6 to 48 tokens, RTX 3090, RTX 4090 and RTX 5070 Ti, as the mean over the cells of what
-// the choice takes over the faster of the two, at 9 tokens and more (to 8 a duel decides,
+// kind against the ranking's first other route on single matrices, as the mean over the cells of
+// what the choice takes over the faster of the two, at 9 tokens and more (to 8 a duel decides,
 // kRingContestedTokens, but for the formats that ask this at every width: ring_verify_by_work):
-// - 16-bit activations, where the CTAs of the call's first pass have kRingVerifyQuarters quarters
-//   of a unit each (seven formats, 980 cells a board): the tile everywhere 17.8, 20.2 and 5.5 %,
-//   by the shares 0.7, 2.3 and 1.3 %. The shares between 1.56 and 1.83 units are not on the
-//   boards timed; below them the matrix kernel leads by 30 to 200 % at 36 and 48 tokens.
-// - int8, where the board's SMs have kRingVerifyWork weight-tokens each (four formats, 640 cells
-//   a board): the tile everywhere 8.3, 13.0 and 2.8 %, by the work 1.2, 1.9 and 1.5 %. Its CTAs
-//   are counted for the work already (ring_best_ctas), so their shares say nothing: two units
-//   each leave 2.7, 4.6 and 4.4 %. The matrix kernel's time grows with the tokens where the
-//   tile's hardly does (RTX 5070 Ti, Q4_K 1024x2048 at 12 and 32 tokens: 4.0 and 7.6 us against
-//   the tile's 4.3 and 5.4), and with fewer SMs sooner.
+// - 16-bit activations on Ampere and the boards of HBM (ring_rich_boards): where the board's SMs
+//   have kRingVerifyUnits units each. The CTAs an SM runs there go by the registers a tile's
+//   columns ask for (ring_fed_warps), and say nothing of the work. Matrices of 0.8 to 4.6 units an
+//   SM, fourteen formats, 722 and 758 calls, percent (2026-12-24):
+//   tokens            the tile everywhere     by a CTA's quarters     by the units
+//                     RTX 3060   RTX 3090     3060    3090            3060    3090
+//   6 and 8             27.3       28.8        9.2     3.6             0.4     0.1
+//   9 to 16              9.5       11.0        3.0     1.7             1.0     1.2
+//   18 to 48            11.8        9.9        5.2     5.5             1.7     1.2
+//   the worst call      71         81         52      45              32      33
+// - 16-bit activations on Ada and Blackwell, whose tiles leave the weight walk its marks
+//   (ring_marks): where the CTAs of the call's first pass have kRingVerifyQuarters quarters of a
+//   unit each. Seven formats, 20 matrices of 0.5 to 59 M weights, 980 cells a board: the tile
+//   everywhere 20.2 (RTX 4090) and 5.5 % (RTX 5070 Ti), by the shares 2.3 and 1.3 %. The shares
+//   between 1.56 and 1.83 units are not on the boards timed; below them the matrix kernel leads by
+//   30 to 200 % at 36 and 48 tokens.
+// - int8, where the board's SMs have kRingVerifyWork weight-tokens each (four formats, the same
+//   matrices, 640 cells a board: RTX 3090, RTX 4090, RTX 5070 Ti): the tile everywhere 8.3, 13.0
+//   and 2.8 %, by the work 1.2, 1.9 and 1.5 %. Its CTAs are counted for the work already
+//   (ring_best_ctas), so their shares say nothing: two units each leave 2.7, 4.6 and 4.4 %. The
+//   matrix kernel's time grows with the tokens where the tile's hardly does (RTX 5070 Ti, Q4_K
+//   1024x2048 at 12 and 32 tokens: 4.0 and 7.6 us against the tile's 4.3 and 5.4), and with fewer
+//   SMs sooner.
 [[nodiscard]] constexpr bool ring_verify_pays(const RingCodec& codec, const RingWork& work,
                                               int schedule, int rows, int k, int tokens,
                                               const RingBoard& board) noexcept {
     if (ring_planes_of(schedule) == 1) {
         return static_cast<long long>(rows) * k * tokens >= kRingVerifyWork * board.sms;
+    }
+    if (ring_rich_boards(board.arch)) {
+        const RingVerifyUnits& law = kRingVerifyUnits[codec.table_bytes > 0];
+        return (rows + 127) / 128 * (k / 256.0 - law.end) >=
+               board.sms * (law.once / tokens + law.more);
     }
     return ring_shares_of(
         codec, work,
