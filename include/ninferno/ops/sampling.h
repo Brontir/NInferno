@@ -79,10 +79,10 @@ inline constexpr unsigned long long kTokenMaskReleaseWaitNs    = 1'500'000'000UL
 inline constexpr unsigned long long kTokenMaskReleaseMaxWaitNs = 30'000'000'000ULL;
 
 // Caller-owned transient capacity for every parallel sampling-lane count in the inclusive
-// interval. For sample(), one lane is one batch row (a call of more than sixteen runs in slices of
-// sixteen, so the interval's capacity is at most one slice's); speculative acceptance uses the same
-// workspace substrate for its verification columns. token_domain is the fixed route profile.
-// Invalid profiles or intervals throw; a legal single-block route returns zero.
+// interval. For sample(), one lane is one batch row (a call of more than sixty-four runs in slices
+// of sixty-four, so the interval's capacity is at most one slice's); speculative acceptance uses
+// the same workspace substrate for its verification columns. token_domain is the fixed route
+// profile. Invalid profiles or intervals throw; a legal single-block route returns zero.
 [[nodiscard]] std::size_t sampling_workspace_capacity_bytes(std::int32_t token_domain,
                                                             std::int32_t min_lanes,
                                                             std::int32_t max_lanes);
