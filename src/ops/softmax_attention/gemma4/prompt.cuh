@@ -10,14 +10,13 @@
 //            rows cost the model in KLD.
 //   weights  P in codes by V's codes: p times the key's V scale, whose logarithm joins the score.
 //            The row's sum runs over the rounded weights, so a row whose weight sits on one key
-//            returns that key's value exactly.
+//            returns that key's value, up to the rounding of its sums (`blocks`).
 //   units    The largest weight is a code exactly: its rounding would weigh the most. Blackwell
-//            adds the values of many tiles up in one unit a row, under which the largest weight
-//            that set it is 112 and one of 448 still fits; a larger one rescales the sums. An E4M3
-//            MMA of Ada keeps some 13 bits of an FP32 sum and drops the rest towards zero (#1662),
-//            which over a hundred tiles took a percent off a row. Its FP16 sums are sound, so
-//            there a tile is summed in FP16, in a unit of its own, and joins the row's FP32 sums by
-//            an FMA.
+//            adds the values of many tiles up in one unit a row, under which its largest weight so
+//            far is 448; a larger one rescales the sums. An E4M3 MMA of Ada keeps some 13 bits of
+//            an FP32 sum and drops the rest towards zero (#1662), which over a hundred tiles took a
+//            percent off a row. Its FP16 sums are sound, so there a tile is summed in FP16, in a
+//            unit of its own, and joins the row's FP32 sums by an FMA.
 //   lengths  V's rows are of one length, as Gemma 4 norms them
 //            (Gemma4AttentionEnvelope::unit_values): the codes' smallest step would swallow the
 //            weight of a key whose row is far shorter than another's.
@@ -26,7 +25,8 @@
 //            and whatever stands beside it.
 //   blocks   A row's sums over every 2,048 keys of a full layer start from zero, are rounded to
 //            FP16 and join in the order of the text. So the blocks of a few rows may run on as many
-//            SMs (prompt_cut.h).
+//            SMs (prompt_cut.h). FP16 keeps eleven bits of a sum, fewer below 2^-14: where one key
+//            has all of a row's weight, that is the values under a thousandth of its largest.
 //
 // A warp owns 16 query rows over all of their keys (heads of 256), or two warps share them, half of
 // the head dims each, and add their scores up (512). A CTA walks the keys in tiles of 32. Between
