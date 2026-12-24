@@ -177,6 +177,13 @@ ninferno_label_tests(ninferno_mmq_width_grid_test LABELS host)
 add_test(NAME ninferno_kernel_facts_sass_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_kernel_facts_sass.py)
 ninferno_label_tests(ninferno_kernel_facts_sass_test LABELS host)
+# tools/kernel_facts/frame_reads.py: the families of kernels and the lists kept beside them
+# (src/ops/generic/data/frame_reads) parse and say their reasons, a hot loop's iteration is found
+# in a small SASS text, and the check's and the update's verdicts. No GPU, no CUDA toolkit: the
+# check of a build's own kernels is ninferno_frame_reads_test (tests/ops/linear/tests.cmake).
+add_test(NAME ninferno_frame_reads_tool_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_frame_reads.py)
+ninferno_label_tests(ninferno_frame_reads_tool_test LABELS host)
 
 # src/core/data/isa_facts.json and tools/bench/isa_probe/isa_probe.py (#613 PR-2): the ISA facts
 # table's schema (every row Measured, every fact present and positive, card and tool named) and the

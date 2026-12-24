@@ -203,6 +203,10 @@ struct NoTable {
 template <int Bits>
 struct Q45K : NoTable {
     static constexpr int kGroup = 32, kPair = 1;
+    // Its 16-bit tiles that quantize their own activation wait with their loads (multiply): left
+    // alone Q4_K's keep in the frame what a unit reads back (sm_89: 1 value at 56 columns, 3 and
+    // 5 at 64).
+    static constexpr bool kDirectWaits = true;
     static constexpr int kMins = 8;
     static constexpr int kHigh = Bits == 5 ? 32 : 0;
     static constexpr int kRow  = 16 + kHigh + 128;
@@ -539,6 +543,7 @@ struct Iq4Nl : NoTable {
 // where it lies or shifted there, so the code is 16 (q - 8), an int8, of a sixteenth of d: a shift
 // and one logic operation a word, where q - 8 in the low half takes three and a shift.
 struct Q40 : Iq4Nl {
+    static constexpr bool kDirectWaits = true; // as Q45K's (sm_89: 3 to 6 values at 56 and at 64)
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
                                                 Scale (&scales)[2][2][2]) {

@@ -3025,8 +3025,10 @@ int main() {
                                        static_cast<std::uint32_t>(47U + t + k), &ring, compute);
                 ++ring_calls;
             };
-            for (const std::int32_t columns :
-                 {5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 48, 55, 56, 63, 64, 130}) {
+            for (const std::int32_t columns : {5,  8,  13, 16, 24, 30, 32, 39, 40, 47, 48,
+                                               55, 56, 63, 64, 66, 72, 79, 88, 96, 130}) {
+                // Past kRingMaxColumns the 16-bit tiles alone: 33 to 48 tokens in a pass.
+                if (columns > generic::kRingMaxColumns && columns < 130 && !exact) continue;
                 const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
                                        generic::ring_planes_of(schedule);
                 if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
@@ -3038,12 +3040,16 @@ int main() {
                     check(op, 196, 2816, t);
                 }
             }
-            for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 48, 56}) {
+            for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 48, 56, 72, 88, 96}) {
+                // Past kRingMaxColumns the 16-bit tiles alone.
+                if (columns > generic::kRingMaxColumns && !exact) continue;
                 const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
                                        generic::ring_planes_of(schedule);
                 if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                    if (op != Op::Linear && columns != 13 && columns != 24) continue;
+                    if (op != Op::Linear && columns != 13 && columns != 24 && columns != 88) {
+                        continue;
+                    }
                     failures += check_ring_cuts(f, ring, op, 200, 2816, t, 53U);
                 }
             }

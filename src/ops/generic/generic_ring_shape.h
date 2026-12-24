@@ -13,6 +13,14 @@ inline constexpr int kRingStageK = 256;
 // The activation columns of the widest tile compiled: a wider call runs a pass of them at a time
 // (ring_pass_tokens).
 inline constexpr int kRingMaxColumns = 64;
+// And of the widest 16-bit tile, 48 tokens: a pass reads the weight once whatever its columns, and
+// a call of 33 to 48 tokens took two.
+inline constexpr int kRingMaxExactColumns = 96;
+// The columns from which a 16-bit tile that quantizes its own activation waits with its loads
+// where its codec asks for it, and the tiles whose loads are in flight together then
+// (generic_ring.cuh multiply).
+inline constexpr int kRingWaitColumns = 48;
+inline constexpr int kRingWaitTiles   = 4;
 // The widest int8 tile that quantizes its activation itself (ring_direct): a 32-value block a
 // thread and stage.
 inline constexpr int kRingDirectColumns = 8;
@@ -78,10 +86,41 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
     return schedule == kRingExact ? 2 : 1;
 }
 
-// The tokens one pass over the weight takes.
-[[nodiscard]] constexpr int ring_pass_tokens(int schedule) noexcept {
-    return kRingMaxColumns / ring_planes_of(schedule);
+// The columns of a schedule's widest tile.
+[[nodiscard]] constexpr int ring_max_columns(int schedule) noexcept {
+    return schedule == kRingExact ? kRingMaxExactColumns : kRingMaxColumns;
 }
+
+// The tokens one pass over the weight takes at most.
+[[nodiscard]] constexpr int ring_pass_tokens(int schedule) noexcept {
+    return ring_max_columns(schedule) / ring_planes_of(schedule);
+}
+
+// The tokens of a call's next pass, with `left` of them to go: all of them where one tile takes
+// them, else those of the tile of kRingMaxColumns. A 16-bit tile past those columns saves a read
+// of the weight and a launch, and the law asks nothing of the weight's size. One tile against two
+// passes, 20 matrices of 0.5 to 59 M weights in seven formats at 36 to 48 tokens: an RTX 3090 is
+// faster in all 560 cells (25 % in the mean), an RTX 4090 and an RTX 5070 Ti 13 and 14 % in the
+// mean, slower in 69 and 104 cells: matrices that give a CTA fewer than three units, and on the
+// latter Q6_K's tile of 72 columns. The mean of what the choice takes over the faster of the two:
+// one tile always 0.0, 1.0 and 1.6 %; one tile from 1.5 units a CTA 5.4, 3.3 and 0.9 %; two
+// passes always 34, 17 and 22 %.
+[[nodiscard]] constexpr int ring_next_pass(int schedule, int left) noexcept {
+    return left <= ring_pass_tokens(schedule) ? left : kRingMaxColumns / ring_planes_of(schedule);
+}
+
+// The tokens of the last pass of a call of `tokens`, whose passes before it are all those of
+// kRingMaxColumns.
+[[nodiscard]] constexpr int ring_last_pass(int schedule, int tokens) noexcept {
+    int left = tokens;
+    while (left > ring_pass_tokens(schedule)) left -= ring_next_pass(schedule, left);
+    return left;
+}
+
+static_assert(ring_next_pass(kRingExact, 48) == 48 && ring_next_pass(kRingExact, 49) == 32 &&
+              ring_last_pass(kRingExact, 70) == 38 && ring_last_pass(kRingExact, 64) == 32 &&
+              ring_last_pass(kRingExact, 96) == 32 && ring_last_pass(kRingA8, 130) == 2 &&
+              ring_next_pass(kRingA8, 65) == 64);
 
 // The bytes of a column's scales and of its BF16 group sums a stage (generic_ring_quantize.cuh
 // Activation): a sum is two BF16 in both schedules.
@@ -121,19 +160,19 @@ inline constexpr int kRingAnyK = 1 << 30;
 //     a long K 128 rows. At 32, 64 rows and 128 with a quantization of their own: 8192x3840 RTX
 //     4090 24.9 and 27.4, RTX 4070 Ti SUPER 37.6 and 40.3, RTX 4060 Ti 72.4 and 73.7;
 //     5120x17408 71.3 and 71.0, 116.9 and 110.3, 241.2 and 229.1.
-inline constexpr RingExactForm kRingExactAmpere[]    = {{16, kRingAnyK, 32, 2, true},
-                                                        {24, kRingAnyK, 64, 1, true},
-                                                        {32, kRingAnyK, 64, 1, false},
-                                                        {64, kRingAnyK, 128, 1, false}};
-inline constexpr RingExactForm kRingExactAda[]       = {{16, kRingAnyK, 32, 2, true},
-                                                        {32, kRingAnyK, 64, 2, true},
-                                                        {48, kRingAnyK, 128, 1, true},
-                                                        {64, 12288, 64, 1, false},
-                                                        {64, kRingAnyK, 128, 1, true}};
+inline constexpr RingExactForm kRingExactAmpere[] = {{16, kRingAnyK, 32, 2, true},
+                                                     {24, kRingAnyK, 64, 1, true},
+                                                     {32, kRingAnyK, 64, 1, false},
+                                                     {64, kRingAnyK, 128, 1, false},
+                                                     {96, kRingAnyK, 128, 1, false}};
+inline constexpr RingExactForm kRingExactAda[]    = {
+    {16, kRingAnyK, 32, 2, true}, {32, kRingAnyK, 64, 2, true},  {48, kRingAnyK, 128, 1, true},
+    {64, 12288, 64, 1, false},    {64, kRingAnyK, 128, 1, true}, {96, kRingAnyK, 128, 1, false}};
 inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, true},
                                                         {32, kRingAnyK, 64, 2, true},
                                                         {48, kRingAnyK, 128, 1, true},
-                                                        {64, kRingAnyK, 64, 1, false}};
+                                                        {64, kRingAnyK, 64, 1, false},
+                                                        {96, kRingAnyK, 128, 1, false}};
 
 [[nodiscard]] constexpr const RingExactForm* ring_exact_forms(int arch) noexcept {
     return arch < 89 ? kRingExactAmpere : arch < 100 ? kRingExactAda : kRingExactBlackwell;
@@ -148,7 +187,7 @@ inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, t
 [[nodiscard]] constexpr bool ring_direct(const RingTile& tile, int arch = kRingBuildArch) noexcept {
     if (tile.planes == 1) return tile.columns <= kRingDirectColumns;
     for (const RingExactForm* form = ring_exact_forms(arch);; ++form) {
-        const bool last = form->columns == kRingMaxColumns && form->k == kRingAnyK;
+        const bool last = form->columns == kRingMaxExactColumns && form->k == kRingAnyK;
         if (form->columns >= tile.columns && form->rows == tile.rows) return form->direct;
         if (last) return false; // ring_schedule_tile's own, of a codec whose rows are too long
     }
@@ -339,8 +378,14 @@ inline constexpr int kRingMostShares = 15;
 // -0.1 %, RTX 4070 Ti -0.4, RTX 5070 Ti -0.5, RTX 5090 -0.7; one of 12 to 24 on an RTX 3060 +0.6.
 // A 16-bit tile of 64 columns has one warp for each partition of its SM and copies twice the bytes
 // of its weight: past L1 the same round takes 3.1 % more on an RTX 5070 Ti, 0.1 on an RTX 4070 Ti.
+// One wider than kRingMaxColumns is the only CTA of its SM on every board, and a stage of its
+// activation is more than L1 has left beside the tile's shared memory: through L1 no CTA finds the
+// bytes again, and they push out what the lane keeps in its frame. Q4_K at 36, 40 and 44 tokens,
+// one tile against two passes, through L1 and past it: RTX 3090 -25, -20, -13 % and -35, -29,
+// -28; RTX 4090 -19, -22, -18 and -21, -24, -24; RTX 5070 Ti -19, -19, -3 and -31, -29, -18.
 [[nodiscard]] constexpr bool ring_past_l1(const RingCodec& codec, const RingTile& tile) noexcept {
-    return tile.planes == 1 && kRingBuildArch >= 89 &&
+    if (tile.planes == 2) return tile.columns > kRingMaxColumns;
+    return kRingBuildArch >= 89 &&
            ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;
 }
 
@@ -376,6 +421,18 @@ inline constexpr int kRingCompanionBytes = 2048;
 // (RTX 3090); the 8-bit tiles keep the code of theirs, without which calls of 3 to 8 tokens took
 // 0.6 to 1 % longer there. On a later board such a build's graphs run without a companion.
 inline constexpr bool kRingMarks = kRingBuildArch >= 89;
+
+// Whether a tile's CTAs write the marks where the build has them: all but a 16-bit tile wider than
+// kRingMaxColumns of 256 threads. The one CTA of its SM has 232 to 255 registers a thread (the 118
+// such kernels of sm_89; three of sm_120a's have 187 to 208), where a companion's leave it 208
+// (kRingCompanionRegisters): none reads beside it, and a mark nobody reads takes registers the unit
+// has not. Q4_K's tile of 96 columns in a build with the marks keeps 29 and 30 values a unit in
+// the frame for 17 and 20, 14 to 26 % of a call of 48 tokens (sm_86, RTX 3090;
+// tools/kernel_facts/frame_reads.py counts them).
+[[nodiscard]] constexpr bool ring_marks(const RingTile& tile) noexcept {
+    return kRingMarks &&
+           !(tile.planes == 2 && tile.columns > kRingMaxColumns && tile.threads() == 256);
+}
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
 
@@ -734,6 +791,54 @@ inline constexpr double kRingCutSaves = 0.97;
     }
     grid.ahead = ring_reads_ahead(codec, work, tile, board);
     return grid;
+}
+
+// Whether the tile's CTAs have `quarters` quarters of a unit each or more on the board, by the
+// mean: a CTA reads a unit while it multiplies the one before, so its first unit's read and its
+// last one's product stand alone, and of a share of one unit that is all there is.
+[[nodiscard]] constexpr bool ring_shares_of(const RingCodec& codec, const RingWork& work,
+                                            const RingTile& tile, int rows, int k,
+                                            const RingBoard& board, int quarters) noexcept {
+    const RingGrid grid = ring_grid(codec, work, tile, rows, k, board);
+    return 4 * grid.tiles * grid.steps >= quarters * grid.ctas;
+}
+
+// The quarters of a unit a share has at least where the 16-bit tile takes a verify whole
+// (ring_verify_pays).
+inline constexpr int kRingVerifyQuarters = 7;
+
+// The weight-tokens of a verify (rows x K x tokens) an SM has at least where an int8 tile takes it
+// whole (ring_verify_pays).
+inline constexpr long long kRingVerifyWork = 700000;
+
+// Whether the tile leads the routes a ranking has for a verify of `tokens` tokens, a pass at most.
+// Its launch, its quantizer and its CTAs' first and last units are work a matrix kernel does not
+// have, repaid by what its units do faster; on a small weight they are not, at any width. Each
+// kind against the ranking's first other route on single matrices of 0.5 to 59 M weights, 20
+// shapes, 6 to 48 tokens, RTX 3090, RTX 4090 and RTX 5070 Ti, as the mean over the cells of what
+// the choice takes over the faster of the two, at 9 tokens and more (to 8 a duel decides,
+// kRingContestedTokens):
+// - 16-bit activations, where the CTAs of the call's first pass have kRingVerifyQuarters quarters
+//   of a unit each (seven formats, 980 cells a board): the tile everywhere 17.8, 20.2 and 5.5 %,
+//   by the shares 0.7, 2.3 and 1.3 %. The shares between 1.56 and 1.83 units are not on the
+//   boards timed; below them the matrix kernel leads by 30 to 200 % at 36 and 48 tokens.
+// - int8, where the board's SMs have kRingVerifyWork weight-tokens each (four formats, 640 cells
+//   a board): the tile everywhere 8.3, 13.0 and 2.8 %, by the work 1.2, 1.9 and 1.5 %. Its CTAs
+//   are counted for the work already (ring_best_ctas), so their shares say nothing: two units
+//   each leave 2.7, 4.6 and 4.4 %. The matrix kernel's time grows with the tokens where the
+//   tile's hardly does (RTX 5070 Ti, Q4_K 1024x2048 at 12 and 32 tokens: 4.0 and 7.6 us against
+//   the tile's 4.3 and 5.4), and with fewer SMs sooner.
+[[nodiscard]] constexpr bool ring_verify_pays(const RingCodec& codec, const RingWork& work,
+                                              int schedule, int rows, int k, int tokens,
+                                              const RingBoard& board) noexcept {
+    if (ring_planes_of(schedule) == 1) {
+        return static_cast<long long>(rows) * k * tokens >= kRingVerifyWork * board.sms;
+    }
+    return ring_shares_of(
+        codec, work,
+        ring_schedule_tile(codec, schedule,
+                           ring_columns(schedule, ring_next_pass(schedule, tokens)), k, board.arch),
+        rows, k, board, kRingVerifyQuarters);
 }
 
 // The launch that quantizes `tokens` tokens before the tile and sets the `parts` words-of-four its

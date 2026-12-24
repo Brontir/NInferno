@@ -349,6 +349,33 @@ add_test(NAME ninferno_causal_merge_counts_test
     --cuda-bin ${ninferno_cuda_bin})
 ninferno_label_tests(ninferno_causal_merge_counts_test LABELS host slow)
 endif()
+# - ninferno_frame_reads_test: no kernel of the families that
+#   src/ops/generic/data/frame_reads/families.txt names (the ring's tiles; a family is a line
+#   there) reads or writes a thread's frame in its hot loop but those the list of the
+#   architecture names, each with the most it may have and why (sm_<arch>.txt beside it;
+#   tools/kernel_facts/frame_reads.py says what a read costs and how the loop is found). ptxas
+#   keeps a value there once a thread's registers are all named, and only the loop's SASS shows
+#   it: an edit of the loop, of what a lane carries or of a codec moves every kernel's
+#   allocation. On the binary the kernel-facts check reads, where it holds every family's
+#   kernels and a list of the architecture is kept. Skips (77) under another nvcc than the
+#   list's, its last line `FRAME READS NOT CHECKED: ...` then (tools/audit/ctest_skips.sh).
+#   `ninja ninferno_frame_reads_update` rewrites the list from the binary; a new line has to be
+#   given its reason by hand before the check passes.
+if((TARGET ninferno-serve OR NINFERNO_SHARED_OP_TESTS) AND EXISTS
+   "${PROJECT_SOURCE_DIR}/src/ops/generic/data/frame_reads/sm_${NINFERNO_BUILD_ARCH_LABEL}.txt")
+add_test(NAME ninferno_frame_reads_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/kernel_facts/frame_reads.py check
+    --binary ${ninferno_kernel_facts_check_binary} --arch ${NINFERNO_BUILD_ARCH_LABEL}
+    --nvcc ${CMAKE_CUDA_COMPILER_VERSION} --cuda-bin ${ninferno_cuda_bin})
+ninferno_label_tests(ninferno_frame_reads_test LABELS host slow)
+set_tests_properties(ninferno_frame_reads_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+add_custom_target(ninferno_frame_reads_update
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/kernel_facts/frame_reads.py update
+    --binary ${ninferno_kernel_facts_check_binary} --arch ${NINFERNO_BUILD_ARCH_LABEL}
+    --nvcc ${CMAKE_CUDA_COMPILER_VERSION} --cuda-bin ${ninferno_cuda_bin}
+  DEPENDS ${ninferno_kernel_facts_check_target}
+  VERBATIM)
 # `ninja ninferno_kernel_facts_update`: the snapshot of this build's architecture rewritten from
 # the binary the check reads (ninferno-serve where built: every family's kernels) into the source
 # tree (then regenerate the selector goldens that move with it).

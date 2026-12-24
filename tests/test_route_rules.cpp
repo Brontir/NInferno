@@ -996,6 +996,9 @@ const std::map<std::string_view, std::string_view>& structural_roots() {
         {"kRingMaxColumns",
          "shared memory: a block holds two slots of 128 rows of the widest format (Q6_K, 212 bytes "
          "a superblock) and of 64 activation columns, 91 of its 99 KiB"},
+        {"kRingMaxExactColumns",
+         "the register file: a thread of the one CTA an SM holds has 255, and a lane's sums of "
+         "twelve 8-column tiles of 16 bits are 108 of them with Q4_K's products"},
         {"kVecBoundedBlocks",
          "resident CTAs the 72-register instance holds on a 64K-register SM: 65536 / (128 * 72)"},
     };

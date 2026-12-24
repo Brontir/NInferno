@@ -1180,11 +1180,10 @@ std::optional<double> price_ring(const Card& c, const Settings& s, const Call& c
     const bool gated   = call.epilogue == Epilogue::SwiGlu;
     const double rows  = gated ? std::ceil(call.n / 8.0) * 16.0 : call.n;
     const double bytes = call.n * (gated ? 2.0 : 1.0) * call.k * bits / 8.0;
-    const int tokens = std::max(call.tokens, 1), most = g::ring_pass_tokens(schedule);
     double ns = 0;
-    for (int from = 0; from < tokens; from += most) {
-        ns += price_ring_pass(c, s, *codec, rows, call.k, std::min(tokens - from, most), bytes,
-                              schedule);
+    for (int left = std::max(call.tokens, 1), pass = 0; left > 0; left -= pass) {
+        pass = g::ring_next_pass(schedule, left);
+        ns += price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule);
     }
     return ns;
 }

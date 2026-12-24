@@ -138,6 +138,7 @@ struct TileMemory {
     static constexpr int kSlots        = ring_slots(kTile); // of the activation
     static constexpr bool kDirect      = ring_direct(kTile);
     static constexpr bool kPastL1      = ring_past_l1(kCodec, kTile);
+    static constexpr bool kMarks       = ring_marks(kTile);
     static constexpr bool kShortReads  = ring_short_reads(kCodec, kTile);
     static constexpr int kSumsAt       = kActivationAt + kSlots * Superblocks * kActivation;
     static constexpr int kMostAt       = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
@@ -170,6 +171,14 @@ struct Stage {
     unsigned weight, activation;
 };
 
+// Whether a codec's 16-bit tiles that quantize their own activation wait with a block pair's loads
+// (multiply): C::kDirectWaits, false where a codec says nothing.
+template <class C, class = void>
+struct DirectWaits : std::false_type {};
+template <class C>
+struct DirectWaits<C, std::void_t<decltype(C::kDirectWaits)>>
+    : std::bool_constant<C::kDirectWaits> {};
+
 // The int8 products of a stage, for the eight columns of each n: add(n, b, scales, d, e) gets the
 // lane's dot products of rows q (0, 1) and q + 8 (2, 3) at columns 8n + 2c (0, 2) and 8n + 2c + 1
 // over block b of the superblock, with the block's scales: d over all of its values, or d over the
@@ -177,16 +186,37 @@ struct Stage {
 template <class C, class M, class Add>
 __device__ __forceinline__ void multiply(const Stage& at, const Lane& l, typename C::St& state,
                                          const Add& add) {
+    // A 16-bit tile of kRingWaitColumns columns and more that quantizes its own activation, of a
+    // codec that asks for it (C::kDirectWaits), loads the activation of kRingWaitTiles tiles at a
+    // time. Left to itself the compiler issues every load of a block pair before its first
+    // product, a tile's chunk in four registers that nothing reads yet, and keeps in the frame
+    // what the unit loop carries: reads of the frame at every unit, for which the one CTA of an SM
+    // waits with all its warps, the tile's own reads of the activation filling L1 meanwhile. RTX
+    // 4070 Ti SUPER, a 3840x15360 matrix, the tile of 128 rows: 3 to 6 reads a unit at 56 and 64
+    // columns without the wait, none with it, and the call 7.4 and 7.9 % shorter at 30 and 32
+    // tokens of Q4_K, 6.9 and 6.0 % at 28 and 32 of Q4_0 (an RTX 4090 3 %; an RTX 3090 and an
+    // RTX 5070 Ti, whose tiles had none, within 1.7 %).
+    //   So a chunk's address waits for a product kRingWaitTiles tiles back: `wait` is one of its
+    // sums and-ed with the block's row in the grid, a zero the compiler does not know (a ring's
+    // grid has one row). A tile that keeps nothing in the frame loses to the wait (the same board,
+    // IQ3_XXS's and IQ4_XS's tiles of 64 columns: 3 to 5 %), so a codec asks for it;
+    // tools/kernel_facts/frame_reads.py counts the reads.
+    constexpr int kAhead = M::kTile.planes == 2 && M::kDirect &&
+                                   M::kTile.columns >= kRingWaitColumns && DirectWaits<C>::value
+                               ? kRingWaitTiles
+                               : 0;
+    const unsigned none  = kAhead != 0 ? blockIdx.y : 0U;
+    unsigned wait        = 0;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
         unsigned codes[2][4];
         typename C::Scale scales[2][2][2];
-        C::pair(at.weight, M::kHalfRows, l, j, state, codes, scales);
+        C::pair(at.weight + wait, M::kHalfRows, l, j, state, codes, scales);
         const int block = C::kPair == 1 ? 2 * j : 4 * (j >> 1) + (j & 1);
 #pragma unroll
         for (int n = 0; n < M::kTile.columns / 8; ++n) {
-            const uint4 b =
-                shared_load<uint4>(at.activation + M::chunk_at(n * 8 + l.q, j * 4 + l.c));
+            const uint4 b = shared_load<uint4>(at.activation +
+                                               M::chunk_at(n * 8 + l.q, j * 4 + l.c) + wait);
             const unsigned v[2][2] = {{b.x, b.y}, {b.z, b.w}};
 #pragma unroll
             for (int g = 0; g < 2; ++g) {
@@ -198,6 +228,9 @@ __device__ __forceinline__ void multiply(const Stage& at, const Lane& l, typenam
                     mma_s8_k16(e, codes[g][2], codes[g][3], v[g][1]);
                 }
                 add(n, block + g * C::kPair, scales[g], d, e);
+                if constexpr (kAhead != 0) {
+                    if (g == 1 && (n + 1) % kAhead == 0) wait = static_cast<unsigned>(d[0]) & none;
+                }
             }
         }
     }
@@ -937,7 +970,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         asm volatile("st.relaxed.gpu.global.u32 [%0], %1;\n" ::"l"(grid.marks + mine),
                      "r"(grid.call << 16 | begun));
     };
-    if constexpr (Planes == 2 && Direct && kRingMarks) mark(first);
+    if constexpr (Planes == 2 && Direct && M::kMarks) mark(first);
 
     int closing = -1; // the tile to close
     for (int unit = first;; ++unit) {
@@ -954,7 +987,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         }
         copies.commit();
         if (unit + 1 < end) read_ahead(unit + 1, next_tile, next_step);
-        if constexpr (Planes == 2 && !Direct && kRingMarks) mark(unit);
+        if constexpr (Planes == 2 && !Direct && M::kMarks) mark(unit);
         // Not after the wait above, where the other dense kernels let the next one start: Gemma 4
         // 12B Q4_K_M on an RTX 5090, ms a round of 1 / 2 / 4 / 8 sequences: here 7.18 / 7.60 / 9.50
         // / 12.94, there 7.39 / 7.86 / 10.40 / 12.94.
@@ -996,7 +1029,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
             }
             closing = tile;
         }
-        if constexpr (Planes == 2 && Direct && kRingMarks) mark(unit + 1);
+        if constexpr (Planes == 2 && Direct && M::kMarks) mark(unit + 1);
         tile = next_tile;
         step = next_step;
     }
