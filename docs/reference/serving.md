@@ -133,8 +133,9 @@ every resident thread. Neither is given back.
   the chunk, without running it: the stream records the prefill as CUDA records a graph, the server
   reads the kernels from the recording and drops it, loads their code and raises the stack limit
   to their largest frame. The probe captures every decode graph class at the rung's context. The
-  rung is checked again on the free memory left: it stays when it still fits, else the plan moves
-  to the first lower rung that does (never to a higher one).
+  rung is then chosen again on the free memory left, with all of that measured: the first rung of
+  the same prefill chunk that fits, higher than the selected one where the allowances kept too
+  much. A higher rung's graphs are captured once more, and from there the plan only moves down.
 - The warm-up starts the CUDA stack limit from zero. It ends at the largest stack frame among the
   kernels of the plan, instead of the driver's 1 KiB default for every resident thread.
 - The log line names the memory this keeps: kernel code, the stack, and the memory of the probe's
@@ -2391,9 +2392,9 @@ pinning) the selection keeps:
   gives it up, and the desktop may stall when Windows pages the card out`);
 - what the kernel warm-up takes: 64 MiB for the kernels' code, and the stack of every thread the
   card can run, 512 bytes each (21 MiB on an RTX 3060, 96 on a 4090, 128 on a 5090) and less on an
-  RTX 20 (128 bytes, 336 for a model with routed experts: 9 and 22 MiB on an RTX 2080 Ti). The
-  warm-up then checks the rung on the memory it left and may only move the plan down
-  (`selected_rung` in `meta.plan` records the rung before it). A rung admitted only on the warm-up's
+  RTX 20 (128 bytes, 336 for a model with routed experts: 9 and 22 MiB on an RTX 2080 Ti). Once
+  the warm-up has measured what they took, the rung is chosen again without them (`selected_rung` in
+  `meta.plan` records the first choice, the one `--plan` names). A rung admitted only on the warm-up's
   measurement (`reserve warm_up`: nothing fits with the margins) keeps that admission: its graphs
   are measured, not bounded, and no reserve is added back.
 
@@ -2498,7 +2499,7 @@ The documented exception is what the start measures and the dry run cannot:
 
 - the load-time route tuner runs before the start reads the free memory, and whatever it leaves
   resident;
-- the kernel warm-up, which may move the plan a rung down.
+- the kernel warm-up, after which the start chooses its rung again, up or down, on what is left.
 
 The CPU tests check that the dry run and a start build the same ladder inputs and margins from
 the same options (`tests/test_plan_dry_run.cpp`).

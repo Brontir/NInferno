@@ -89,14 +89,14 @@ std::vector<OperationalRecord> render_plan(const ninferno::MemorySummary& memory
                       product::format_pretty_count(plan.reserve_limited_context) +
                       " tokens fit without it");
     }
-    // The warm-up measuring more than the declared allowance is the ladder working as declared
-    // (the dry run says a real start may move down): on its own an INFO line, beside a real
-    // shortfall part of the warning.
+    // The warm-up measuring more or less than the declared allowances is the ladder working as
+    // declared: on its own an INFO line, beside a real shortfall part of the warning.
     const bool warns = !why.empty();
     if (plan.selected_rung != 0 && plan.selected_rung != plan.rung) {
-        why.push_back("the kernel warm-up took more than its declared allowance and moved the plan "
-                      "from rung " +
-                      std::to_string(plan.selected_rung) + " down to rung " +
+        const bool down = plan.selected_rung < plan.rung;
+        why.push_back("the kernel warm-up took " + std::string(down ? "more" : "less") +
+                      " than its declared allowance and moved the plan from rung " +
+                      std::to_string(plan.selected_rung) + (down ? " down" : " up") + " to rung " +
                       std::to_string(plan.rung));
     }
     if (!why.empty()) {

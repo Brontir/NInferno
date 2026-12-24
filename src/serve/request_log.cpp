@@ -618,7 +618,6 @@ std::string format_server_start_json(
                    {"graph_passes", memory.kernel_warm_up_graph_passes},
                    {"seconds", memory.kernel_warm_up_seconds},
                    {"lasting_bytes", memory.kernel_warm_up_lasting_bytes},
-                   {"allowance_reserve_bytes", memory.kernel_warm_up_allowance_reserve_bytes},
                    {"stack_limit_before_bytes", memory.stack_limit_before_bytes},
                    {"stack_limit_bytes", memory.stack_limit_bytes},
                    {"stack_limit_planned_bytes", memory.stack_limit_planned_bytes},

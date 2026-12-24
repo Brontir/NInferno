@@ -404,28 +404,34 @@ std::optional<PlanSelection> verify_plan_rung(const std::vector<PlanRung>& ladde
     return select_plan_rung(ladder, cost, free_bytes, measured, chosen.rung);
 }
 
+std::size_t plan_highest_measured_rung(const std::vector<PlanRung>& ladder, std::size_t chosen) {
+    std::size_t top = chosen;
+    while (top != 0 && ladder.at(top - 1U).prefill_chunk == ladder.at(chosen).prefill_chunk) {
+        --top;
+    }
+    return top;
+}
+
 PlanCheck plan_warm_up_check(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
                              std::uint64_t free_now, std::uint64_t left, std::uint64_t taken,
-                             const PlanMargins& margins, PlanSelection chosen) {
-    const auto check = [&](PlanSelection from) {
-        PlanCheck out;
-        if (from.reserve != PlanReserve::WarmUp) {
-            out.allowance = margins.allowance - std::min(margins.allowance, left);
-        }
-        const std::uint64_t kept = taken + out.allowance;
-        out.measured             = free_now > kept ? free_now - kept : 0;
-        out.kept                 = verify_plan_rung(ladder, cost, out.measured, margins, from);
-        return out;
-    };
-    const PlanCheck found = check(chosen);
-    // Nothing from the chosen rung down fits on the margins: the last rung on its held bytes
-    // (WarmUp), as the selection would have taken it with this free memory. Without it a rung
-    // admitted Soft could be refused where a little less free memory was served WarmUp. Only a
-    // plan with a warm-up allowance has a WarmUp tier, as in select_plan_rung.
-    if (found.kept || chosen.reserve == PlanReserve::WarmUp || margins.allowance == 0) {
-        return found;
+                             const PlanMargins& margins, PlanSelection chosen, bool held,
+                             std::size_t top) {
+    const std::uint64_t rest = held ? 0 : margins.allowance - std::min(margins.allowance, left);
+    const std::uint64_t out  = taken + rest;
+    PlanCheck check;
+    check.measured = free_now > out ? free_now - out : 0;
+    check.kept     = verify_plan_rung(ladder, cost, check.measured, margins,
+                                      {.rung = top, .reserve = chosen.reserve});
+    // Nothing from there down fits on the margins: the last rung on its held bytes (WarmUp), as
+    // the selection would have taken it with this free memory, which no allowance is kept from.
+    // Without it a rung admitted Soft could be refused where a little less free memory was served
+    // WarmUp. Only a plan with a warm-up allowance has a WarmUp tier, as in select_plan_rung.
+    if (!check.kept && chosen.reserve != PlanReserve::WarmUp && margins.allowance != 0) {
+        check.measured = free_now > taken ? free_now - taken : 0;
+        check.kept     = verify_plan_rung(ladder, cost, check.measured, margins,
+                                          {.rung = ladder.size() - 1U, .reserve = PlanReserve::WarmUp});
     }
-    return check({.rung = ladder.size() - 1U, .reserve = PlanReserve::WarmUp});
+    return check;
 }
 
 std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency) {

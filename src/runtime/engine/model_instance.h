@@ -113,8 +113,6 @@ struct KernelWarmUpResolution {
     std::size_t graph_returned_bytes = 0;
     // Reserve added after a probe's graphs did not fit under the allowance (0 when they did).
     std::size_t graph_shortfall_bytes = 0;
-    // What the plan's allowance for the warm-up holds beyond what the widths left.
-    std::size_t allowance_reserve_bytes = 0;
 };
 
 // One served model: whatever its family, one execution under the one Program.

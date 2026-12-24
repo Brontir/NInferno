@@ -483,8 +483,8 @@ int select_then_check_pass_zero() {
         // Pass 0: the prefill-width probe took 20 MiB for good (kernel code, stack).
         const auto pass0 =
             rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 20 * kMiB, 20 * kMiB, 0, wddm, *selected);
-        failures += check(pass0.kept == selected && pass0.allowance == 0,
+                                   free - 20 * kMiB, 20 * kMiB, 0, wddm, *selected, true, last);
+        failures += check(pass0.kept == selected,
                           "pass 0 keeps the WarmUp rung on its held bytes (no allowance, no "
                           "class reserve added back)");
         // The old check: the graph allowance and the reserve added back refuse it before any
@@ -496,7 +496,7 @@ int select_then_check_pass_zero() {
             "the Kept tier on pass 0 would refuse the asked plan");
         // More than the slack taken (a probe's shortfall): the last rung is refused.
         failures += check(!rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true),
-                                                  free, 0, 128 * kMiB, wddm, *selected)
+                                                  free, 0, 128 * kMiB, wddm, *selected, true, last)
                                .kept,
                           "a WarmUp rung the probe outgrew is refused");
     }
@@ -511,20 +511,33 @@ int select_then_check_pass_zero() {
         failures += check(selected && selected->reserve == PlanReserve::Kept &&
                               !rt::plan_graphs_held(*selected, false),
                           "a Kept admission keeps the graph allowance until a probe");
-        const auto pass0 =
-            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 40 * kMiB, 0, headless, *selected);
-        failures += check(pass0.kept == selected && pass0.allowance == 24 * kMiB,
+        const auto pass0 = rt::plan_warm_up_check(
+            ladder, pass_cost(model, ladder, *selected, false), free - 40 * kMiB, 40 * kMiB, 0,
+            headless, *selected, false, selected->rung);
+        failures += check(pass0.kept == selected && pass0.measured == free - 64 * kMiB,
                           "pass 0 keeps a rung the prefill probe took 40 MiB of, and the other 24");
-        const auto shortfall =
-            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 40 * kMiB, 512 * kMiB, headless, *selected);
+        const auto shortfall = rt::plan_warm_up_check(
+            ladder, pass_cost(model, ladder, *selected, false), free - 40 * kMiB, 40 * kMiB,
+            512 * kMiB, headless, *selected, false, selected->rung);
         failures += check(shortfall.kept && shortfall.kept->rung > selected->rung,
                           "a probe's shortfall moves the plan down");
-        const auto after = rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true),
-                                                  40 * kGiB, 40 * kMiB, 0, headless, *selected);
+        const auto after =
+            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true), 40 * kGiB,
+                                   40 * kMiB, 0, headless, *selected, true, selected->rung);
         failures += check(after.kept && after.kept->rung == selected->rung,
                           "a later pass with more free memory never moves the plan up");
+        // The first check that finds the graphs measured too takes the highest rung that fits: what
+        // the allowances kept too much is the context's. Not past a wider chunk, whose widths the
+        // warm-up has not covered.
+        const std::size_t top = rt::plan_highest_measured_rung(ladder, selected->rung);
+        const auto raised =
+            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true), 40 * kGiB,
+                                   40 * kMiB, 0, headless, *selected, true, top);
+        failures +=
+            check(raised.kept && raised.kept->rung == top && top < selected->rung &&
+                      ladder[top].prefill_chunk == ladder[selected->rung].prefill_chunk &&
+                      (top == 0 || ladder[top - 1].prefill_chunk != ladder[top].prefill_chunk),
+                  "the first measured check moves the plan up, within its chunk");
     }
     // A desktop on a small card, automatic context: the floor without the reserve before 7,808.
     {
@@ -544,9 +557,9 @@ int select_then_check_pass_zero() {
                               selected->reserve == PlanReserve::Soft &&
                               ladder[selected->rung].max_context == 8192,
                           "the floor admitted Soft comes first in the survival range");
-        const auto pass0 =
-            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 40 * kMiB, 0, wddm, *selected);
+        const auto pass0 = rt::plan_warm_up_check(
+            ladder, pass_cost(model, ladder, *selected, false), free - 40 * kMiB, 40 * kMiB, 0,
+            wddm, *selected, false, selected->rung);
         failures += check(pass0.kept == selected, "pass 0 keeps the Soft floor");
     }
     return failures;
@@ -886,9 +899,9 @@ int sweep_free_memory(const ByteModel& m, const PlanLadderInputs& in,
         selected_before = rung;
         // The first check: the probe kept 70 MiB, more than the 64 MiB allowance, before any graph
         // was measured (the graphs held only for a WarmUp admission).
-        const auto first =
-            rt::plan_warm_up_check(ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, false)),
-                                   free - 70 * kMiB, 70 * kMiB, 0, margins, *pick);
+        const auto first = rt::plan_warm_up_check(
+            ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, false)), free - 70 * kMiB,
+            70 * kMiB, 0, margins, *pick, rt::plan_graphs_held(*pick, false), pick->rung);
         if (first.kept) {
             served_first = true;
         } else {
@@ -898,7 +911,10 @@ int sweep_free_memory(const ByteModel& m, const PlanLadderInputs& in,
         // A later check on the held graphs (30 MiB kept for good).
         const auto kept =
             rt::plan_warm_up_check(ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, true)),
-                                   free - 30 * kMiB, 30 * kMiB, 0, margins, *pick)
+                                   free - 30 * kMiB, 30 * kMiB, 0, margins, *pick, true,
+                                   pick->reserve == PlanReserve::WarmUp
+                                       ? pick->rung
+                                       : rt::plan_highest_measured_rung(ladder, pick->rung))
                 .kept;
         if (!kept) {
             failures +=

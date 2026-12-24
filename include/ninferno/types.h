@@ -1850,9 +1850,7 @@ struct MemorySummary {
     std::vector<std::uint32_t> kernel_warm_up_widths_run;
     std::uint32_t kernel_warm_up_graph_passes     = 0;
     double kernel_warm_up_seconds                 = 0.0;
-    std::size_t kernel_warm_up_lasting_bytes      = 0;
-    // What the plan's declared allowance for the warm-up holds beyond what the widths left.
-    std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
+    std::size_t kernel_warm_up_lasting_bytes           = 0;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::size_t stack_limit_planned_bytes              = 0; // the frame the plan keeps memory for

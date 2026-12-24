@@ -262,7 +262,7 @@ select_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost
 // (the allowance taken: what it was for is now measured). The chosen rung keeps the tier it was
 // admitted at: a WarmUp rung (the last) needs its held bytes beside the base margin, no class
 // reserve, and stays or is refused; a Kept or Soft one, and each rung below it, needs what the
-// selection asked less the allowance. Re-measuring never moves the plan up.
+// selection asked less the allowance.
 [[nodiscard]] std::optional<PlanSelection>
 verify_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
                  std::uint64_t free_bytes, const PlanMargins& margins, PlanSelection chosen);
@@ -278,20 +278,25 @@ verify_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost
 // What a check of the warm-up loop found.
 struct PlanCheck {
     std::optional<PlanSelection> kept; // nullopt: the measurement refuses the plan
-    std::uint64_t measured  = 0;       // the free memory it went by
-    std::uint64_t allowance = 0;       // what it still keeps of the warm-up allowance
+    std::uint64_t measured = 0;        // the free memory it went by
 };
 
-// One check of the warm-up loop, from `chosen` down. `free_now` is less by `left`, what the widths'
-// kernels left on the card; the rest of the allowance is still kept, so that a rung does not
-// depend on how much of it a start took. A WarmUp rung was admitted without the allowance: nothing
-// is kept for it, and a start is not refused for a stack its kernels do not take. `taken`: what
-// was taken beside the allowance (graph memory a WDDM driver gave back, a probe's shortfall).
-// `cost` plans with the graphs held when plan_graphs_held(chosen, probed).
+// The highest rung a start may still move to from `chosen` once everything is measured: that of
+// the same prefill chunk, whose widths the warm-up covered.
+[[nodiscard]] std::size_t plan_highest_measured_rung(const std::vector<PlanRung>& ladder,
+                                                     std::size_t chosen);
+
+// One check of the warm-up loop: the first rung that fits the free memory, from `top` down, at the
+// tier of `chosen`. `free_now` is less by `left`, what the widths' kernels left on the card. Until
+// a probe has made the rung's graphs (`held`, plan_graphs_held) the rest of the allowance is still
+// kept, with the planner's bound for the graphs: from then on all the warm-up takes is measured,
+// and nothing is. `taken`: what was taken beside it (graph memory a WDDM driver gave back, a
+// probe's shortfall). `cost` plans with the graphs held when `held`.
 [[nodiscard]] PlanCheck plan_warm_up_check(const std::vector<PlanRung>& ladder,
                                            const PlanRungCostFn& cost, std::uint64_t free_now,
                                            std::uint64_t left, std::uint64_t taken,
-                                           const PlanMargins& margins, PlanSelection chosen);
+                                           const PlanMargins& margins, PlanSelection chosen,
+                                           bool held, std::size_t top);
 
 // "262,144 tokens x 4 contexts, 8 cached states, chunk 1024" for a rung of C lanes.
 [[nodiscard]] std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency);

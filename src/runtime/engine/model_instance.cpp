@@ -1039,8 +1039,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         return out;
     };
-    // `after_warm_up`: the free memory the warm-up's last check measured, when it moved the plan
-    // down; the shortfalls are then the measured ones (the graphs held, the pinning taken) and the
+    // `after_warm_up`: the free memory the warm-up's last check measured, when it moved the plan;
+    // the shortfalls are then the measured ones (the graphs held, the pinning taken) and the
     // class reserve is not blamed for the move.
     const auto plan_summary = [&](PlanSelection chosen, std::size_t selected_index,
                                   std::uint64_t free_bytes, bool with_ladder,
@@ -1522,6 +1522,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
         std::uint32_t probed = 0;
+        bool raised          = false; // a check has found everything measured
         // The graph memory the last probe's destruction gave back beyond its buffers: a driver
         // that keeps it gives back none; WDDM (WSL 2) gave back all of it, and the served
         // Program then took it again past the plan (Qwen3.8-27B DFlash2 C=4: 0.8 GiB, the card
@@ -1555,11 +1556,18 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                                           graph_allowance_of(served, chosen.rung)));
             // The chosen rung keeps its admission tier (a WarmUp rung: its held bytes and the
             // base margin), so a probe's 6-40 MiB never refuse it before a graph is measured.
-            const PlanCheck check =
-                plan_warm_up_check(served.rungs, cost_of(served, graph_memory_held, false),
-                                   free_for_rung, widths_left, taken, margins, chosen);
-            last_measured                   = check.measured;
-            warm_up.allowance_reserve_bytes = check.allowance;
+            // The first check that finds everything measured, the rung's graphs too, may take a
+            // higher rung for what the allowances kept too much; from then on the plan only
+            // moves down.
+            const bool all_measured = probed != 0 && !raised;
+            raised                  = raised || all_measured;
+            const PlanCheck check   = plan_warm_up_check(
+                served.rungs, cost_of(served, graph_memory_held, false), free_for_rung, widths_left,
+                taken, margins, chosen, graph_memory_held,
+                all_measured && chosen.reserve != PlanReserve::WarmUp
+                      ? plan_highest_measured_rung(served.rungs, chosen.rung)
+                      : chosen.rung);
+            last_measured = check.measured;
             if (!check.kept) { refuse(check.measured); }
             chosen = *check.kept;
             // A move to the last rung on its held bytes holds the graphs from here on.
