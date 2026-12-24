@@ -9,10 +9,11 @@
 //
 // - "bands" / "prefill" steer the generic projection path (shapes no C++ table registers,
 //   ops/generic/route_table.h): per exact problem (weight format, compute class, epilogue, N, K)
-//   the compiled schedule per token band, plus one prefill route for every call of 17 tokens or
-//   more under the prefill route profile, optionally narrowed by "prefill_bands" (per T band of
-//   17 tokens or more, a route that sums in the prefill route's order: the same bytes, a better
-//   schedule for that width). Written by `ninferno_route_tune`.
+//   the compiled schedule per token band, plus one prefill route for every call under the prefill
+//   route profile (one of fewer than 17 tokens asks as one of 17: ops::prefill_route_tokens),
+//   optionally narrowed by "prefill_bands" (per T band of 17 tokens or more, a route that sums in
+//   the prefill route's order: the same bytes, a better schedule for that width). Written by
+//   `ninferno_route_tune`.
 // - "route_as" re-asks a shape-owned Linear table (src/ops/linear/<format>/shapes) at a wider
 //   width T' for the calls of a token band (ops/common/shape_routes.h): the same compiled routes,
 //   crossovers moved for this card. Written by tools/route_as_table.py from
