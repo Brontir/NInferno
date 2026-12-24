@@ -1982,15 +1982,18 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // 3060's row.
 //
 // The forms round differently: the unfused one passes BF16 between its steps, the int8 one int8. A
-// profile under which a token's bytes must not follow the call that carries it takes one form at
-// every width.
+// token's bytes must not follow the call that carries it, so a profile takes one form at every
+// width where it can.
 //
-// The prefill profile: the int8 form where it runs, faster than the better of the others from 4
-// columns on (1.05 to 2 times, decision 162 has the boards) and level with it at one; for weights
-// it does not take, BF16, the fused one where the tensor cores have BF16. Quadro GV100 has neither,
-// and one form would cost its narrow calls or its wide ones two to fifteen times the other's time:
-// fused to 32 columns (18 / 59 / 124 us at 1 / 8 / 16 against 270 to 296, linear() being planned as
-// a wide call's), unfused above.
+// A policy that admits int8 activations: the int8 form where it runs, in a prompt and in a round,
+// so that an answer's tokens have the bytes a prompt would give them. It is level with the better
+// of the others at one column and 1.05 to 2 times as fast from two on (decisions 162 and 194 have
+// the boards).
+//
+// A prompt's calls over weights it does not take, BF16: the fused form where the tensor cores have
+// BF16. Quadro GV100 has neither, and one form would cost its narrow calls or its wide ones two to
+// fifteen times the other's time: fused to 32 columns (18 / 59 / 124 us at 1 / 8 / 16 against 270
+// to 296, linear() being planned as a wide call's), unfused above.
 //
 // The invariant profile, by its times fused / unfused at 1, 8 and 1024 columns:
 // - RTX 5090 6.9 / 12.5, 9.7 / 13.4, 208 / 281; RTX 4090 the last 293 / 406 (the unfused form took
@@ -2009,12 +2012,10 @@ detail::Qwen4HcForm detail::qwen4_hc_form(const Qwen4HcMixWeights& weights, Line
             dc.features.mma_tensor && !dc.features.mma_slow && !dc.features.mma_bf16_native;
         return linear_alone ? Qwen4HcForm::Unfused : Qwen4HcForm::Fused;
     }
-    if (prefill_routes_active()) {
-        if (allows_a8(policy) && qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
-            return Qwen4HcForm::Int8;
-        }
-        if (dc.features.mma_bf16_native) { return Qwen4HcForm::Fused; }
+    if (allows_a8(policy) && qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
+        return Qwen4HcForm::Int8;
     }
+    if (prefill_routes_active() && dc.features.mma_bf16_native) { return Qwen4HcForm::Fused; }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
     int fused_max           = kQwen4HcFusedMaxTokens;
     if (!dc.features.pdl) { fused_max = kDownCtas > 2 * dc.sms ? 4 : 8; }
