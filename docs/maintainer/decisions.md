@@ -5177,12 +5177,14 @@ BF16, FP8 and K8V4 prompts within 1 % by the median. Whole models over INT8 keys
 UD-Q4_K_S 3611 -> 3662 on an RTX 4090 (+1.4 %) and 1670 -> 1692 on an RTX 3090 (+1.3 %), Qwen3.5-9B Q4_K_M 5617 -> 5691 on an RTX 4070 Ti
 (+1.3 %). A decode step of one token takes the same time there: the DRAM bounds its attention.
 
-**The choice's numbers** read from the old code are read again, by scripts now, from rows in the repository. The prompt attention's
-costs (`fit_attention_tiles.py`) and how fast a token's call reads each KV codec (`fit_kv_read.py`), the op's bench on seven and nine
-boards; a census of a whole prompt on an RTX 4070 Ti has the same calls within 2 %, but the first of a prompt. The reading rates had
-aged by more than this change: they were read a day before the BF16 kernel's repair on Ampere (#856) and NVFP4's new kernel (#849). The
-choice held that an RTX 3090 reads the two at 53 and 36 % of the DRAM's rate; it reads them at 95 and 92 %, and every board from Ampere
-on does so. No recorded choice moves.
+**The choice's numbers** read from the old code are read again, by scripts now, from rows in the repository. The prompt attention's costs
+(`fit_attention_tiles.py`) and how fast a token's call reads each KV codec (`fit_kv_read.py`), the op's bench on seven and nine boards; a
+census of a whole prompt on an RTX 4070 Ti has the same calls within 2 %, but the first of a prompt. The reading rates had aged by more
+than this change: they were read a day before the BF16 kernel's repair on Ampere (#856) and NVFP4's new kernel (#849). The choice held that
+an RTX 3090 reads the two at 53 and 36 % of the DRAM's rate; it reads them at 95 and 92 %, and every board from Ampere on does so. Over the
+start choices of every board in `gpu_facts.json`, fifteen quantizations of five models, 8K, 32K and 128K of context and 1, 4 and 8 streams
+(22 545 cells) one configuration moves: Qwen3.5-9B Q4_K_S at 8K and one stream takes BF16 keys and an FP32 state on Blackwell, as Q4_K_M
+does there, for INT8 and FP16: 1.6 % less decode by the estimate, inside the choice's band of 1.7 %, and the more accurate of the two.
 
 **What it costs.** The compile time is the same within 1 % (seven files, 1009 CPU-seconds against 1002). An executable grows by 11 %, 40
 MB: whole code is stored uncompressed.

@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "kernel_facts"))
 import kernel_facts  # noqa: E402
+import merge_counts  # noqa: E402
 import sass_counts as sc  # noqa: E402
 
 
@@ -804,6 +805,23 @@ class StaticSchedule(unittest.TestCase):
         c.outside_bar = c.outside_total + 1
         self.assertEqual(len(c.schedule_problems()), 1)
         self.assertEqual(c.without_schedule().schedule_problems(), [])
+
+
+class MergeCopies(unittest.TestCase):
+    """merge_counts.py: an instance compiled into several files' code comes once a copy."""
+
+    NAME = "_ZN8ninferno27causal_natural_merge_kernelINS_14CausalGeometryILi256ELi16ELi4EEELi64ELb0ELb0ELb0ELb0EEEvv"
+
+    def copy(self, before):
+        load, bar = "LDG.E.128 R4, desc[UR8][R2.64] ;", "BAR.SYNC.DEFER_BLOCKING 0x0 ;"
+        body = ["MOV R1, c[0x0][0x28] ;"] * before + [load] * 12 + [bar] + [load] * 4 + [bar, "EXIT ;"]
+        return sass([(16 * i, t) for i, t in enumerate(body)]).replace("_Z6kernelv", self.NAME)
+
+    def test_every_copy_is_counted(self):
+        self.assertTrue(merge_counts.INSTANCE.search(self.NAME))
+        lines = (self.copy(3) + self.copy(3) + self.copy(4)).splitlines()
+        self.assertEqual(merge_counts.instance_counts(lines, {self.NAME: 64}),
+                         {64: [{"fixed": 17, "stage": 5}, {"fixed": 18, "stage": 5}]})
 
 
 class Snapshot(unittest.TestCase):
