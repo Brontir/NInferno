@@ -5,17 +5,17 @@
 // with more than it holds at once.
 //
 // ggml's matrix kernel is the exception: it splits K by the tiles of the piece it runs
-// (route_is_token_invariant). Its tiles are wider than a narrow call, so a token has one set of
-// bytes in every piece up to 48 tokens, the narrowest tile a format has at that width.
+// (route_is_token_invariant). A narrow call is a tile the board may fill with more columns, and its
+// tokens have the bytes of the call that fills it.
 //
 // Then the shapes with kernels of their own, the fused input projections among them: their plans
 // choose the arithmetic by prefill_route_tokens and must size their workspace by the same width.
-// Every call here runs in what the query gives a call of its width alone. The BF16 shapes, and the
-// FP8 ones without FP8 tensor cores, choose their split of K by the call's width: there the test
-// is that the call runs.
+// Every call here runs in what the query gives a call of its width alone. Some of their 16-bit
+// kernels choose the split of K by the call's width: there the test is that the call runs.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
+#include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/weight.h"
 #include "ninferno/ops/attn_input_proj.h"
@@ -24,20 +24,22 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/direct_bf16_weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
 #include "ops/linear/fp8/fp8_policy.h"
-#include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -150,320 +152,299 @@ std::vector<std::uint16_t> activation(std::int32_t rows, std::int32_t tokens, st
     return out;
 }
 
-struct Case {
-    Op op;
-    const Weight& weight;
-    ops::LinearPolicy policy;
+using Outputs = std::vector<std::vector<std::uint16_t>>;
 
-    [[nodiscard]] bool gated() const { return op == Op::SwiGlu || op == Op::GeGlu; }
+// The columns the activations here hold, and those of a wide call.
+constexpr std::int32_t kWide = 300;
 
-    [[nodiscard]] std::int32_t rows() const { return gated() ? weight.n / 2 : weight.n; }
-
-    [[nodiscard]] generic::Problem problem() const {
-        return {weight.qtype, policy, rows(), weight.k,
-                gated()         ? generic::Epilogue::SwiGlu
-                : op == Op::Add ? generic::Epilogue::AddResidual
-                                : generic::Epilogue::Store};
-    }
-
-    [[nodiscard]] std::size_t workspace_bytes(std::int32_t tokens) const {
-        switch (op) {
-        case Op::Store:
-            return ops::linear_workspace_capacity_bytes(weight.qtype, weight.n, weight.k, policy,
-                                                        tokens, tokens);
-        case Op::Add:
-            return ops::linear_add_workspace_capacity_bytes(weight.qtype, weight.n, weight.k,
-                                                            policy, tokens, tokens);
-        case Op::SwiGlu:
-            return ops::linear_swiglu_workspace_capacity_bytes(weight.qtype, weight.n, weight.k,
-                                                               policy, tokens, tokens);
-        case Op::GeGlu:
-            return ops::linear_geglu_workspace_capacity_bytes(weight.qtype, weight.n, weight.k,
-                                                              policy, tokens, tokens);
-        }
-        throw std::logic_error("op");
-    }
-
-    // The columns [offset, offset + tokens) of `x` as a call of their own, in the workspace the op
-    // asks for a call of that width.
-    [[nodiscard]] std::vector<std::uint16_t> run(const DeviceBuffer& x,
-                                                 const std::vector<std::uint16_t>& residual,
-                                                 std::int32_t offset, std::int32_t tokens) const {
-        const std::size_t values = static_cast<std::size_t>(rows()) * tokens;
-        DeviceBuffer out(values * 2);
-        out.copy_from_host(residual.data() + static_cast<std::size_t>(offset) * rows(), out.bytes);
-        Tensor tx(static_cast<std::uint16_t*>(x.p) + static_cast<std::size_t>(offset) * weight.k,
-                  DType::BF16, {weight.k, tokens});
-        Tensor tout(out.p, DType::BF16, {rows(), tokens});
-        DeviceArena workspace(std::max<std::size_t>(workspace_bytes(tokens), 256));
-        switch (op) {
-        case Op::Store:
-            ops::linear(tx, weight, tout, policy, workspace, nullptr);
-            break;
-        case Op::Add:
-            ops::linear_add(tx, weight, tout, policy, workspace, nullptr);
-            break;
-        case Op::SwiGlu:
-            ops::linear_swiglu(tx, weight, tout, policy, workspace, nullptr);
-            break;
-        case Op::GeGlu:
-            ops::linear_geglu(tx, weight, tout, policy, workspace, nullptr);
-            break;
-        }
-        cuda_check(cudaDeviceSynchronize(), "run");
-        std::vector<std::uint16_t> host(values);
-        cuda_check(cudaMemcpy(host.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "download");
-        return host;
-    }
+// One layer. `run` makes a call of its own of the columns [offset, offset + tokens), in the
+// workspace the op asks for a call of that width.
+struct Layer {
+    std::string label;
+    std::vector<std::int32_t> outputs; // the rows of each
+    std::function<Outputs(std::int32_t offset, std::int32_t tokens)> run;
+    // The tokens of a call whose bytes a token of a call of `tokens` has.
+    std::function<std::int32_t(std::int32_t tokens)> reference;
+    // False where the layer's kernels split K by the call's width: its calls must run, no more.
+    bool same_bytes = true;
 };
 
-// Whether a registered shape gives a token the same bytes in a call of any width (else its kernels
-// split K by the width).
-bool registered_invariant(QType qtype, ops::LinearPolicy policy) {
-    if (qtype == QType::BF16) return false;
-    return qtype != QType::FP8_E4M3FN_ROW_BF16 || ops::detail::fp8_a8_allowed(policy);
+// A whole column tile of ggml's matrix kernel; of the other routes any call.
+std::int32_t reference_tokens(const generic::Problem& problem, const Weight& weight,
+                              std::int32_t tokens) {
+    const generic::Route route = generic::select_route(problem, weight, tokens, true);
+    if (route.family != generic::Family::GgmlMmq) return kWide;
+    return generic::mmq_column_width(device_class(), problem, tokens);
 }
 
-int check(const Case& c, const std::string& format, const char* policy, bool same_bytes = true) {
-    const std::string label = format + ' ' + policy + ' ' + kOpNames[static_cast<int>(c.op)] +
-                              " [" + std::to_string(c.weight.n) + ',' + std::to_string(c.weight.k) +
-                              ']';
-    const auto route_at = [&](std::int32_t tokens) {
-        return generic::select_route(c.problem(), c.weight, tokens, true);
-    };
-    const generic::Route band = route_at(17);
-    const std::int32_t wide   = band.family == generic::Family::GgmlMmq ? 48 : 300;
-    const auto x_host         = activation(c.weight.k, wide, 11);
-    const auto residual       = activation(c.rows(), wide, 13);
-    DeviceBuffer x(x_host.size() * 2);
-    x.copy_from_host(x_host.data(), x.bytes);
+int check(const Layer& layer) {
+    int failures = 0;
+    std::map<std::pair<std::int32_t, std::int32_t>, Outputs> whole; // by the first token and width
     const std::uint64_t demotions = generic::route_demotion_count();
-    const auto reference          = c.run(x, residual, 0, wide);
-    int failures                  = 0;
     const auto compare            = [&](std::int32_t offset, std::int32_t tokens) {
-        const auto got = c.run(x, residual, offset, tokens);
-        if (!same_bytes) return;
-        const auto row = static_cast<std::size_t>(c.rows());
-        for (std::int32_t t = 0; t < tokens; ++t) {
-            if (std::memcmp(got.data() + t * row, reference.data() + (offset + t) * row, row * 2) ==
-                0)
-                continue;
-            std::cerr << "DIFFERS " << label << ": " << tokens << " tokens at " << offset
-                      << ", token " << t << " (" << generic::route_name(route_at(tokens))
-                      << " against " << generic::route_name(route_at(wide)) << " at " << wide
-                      << ")\n";
+        const Outputs got = layer.run(offset, tokens);
+        if (!layer.same_bytes) return;
+        const std::int32_t width = layer.reference(tokens);
+        const std::int32_t begin = std::max(0, offset + tokens - width);
+        Outputs& want            = whole[{begin, width}];
+        if (want.empty()) want = layer.run(begin, width);
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            const auto shift = static_cast<std::ptrdiff_t>(offset - begin) * layer.outputs[i];
+            if (std::equal(got[i].begin(), got[i].end(), want[i].begin() + shift)) continue;
+            std::cerr << "DIFFERS " << layer.label << ": " << tokens << " tokens at " << offset
+                      << " against " << width << " at " << begin << ", output " << i << '\n';
             ++failures;
             return;
         }
     };
-    for (std::int32_t tokens = 1; tokens <= 17; ++tokens) compare(0, tokens);
-    compare(1, 1);
-    compare(5, 3);
-    compare(16, 16);
-    compare(31, 7);
-    compare(wide - 1, 1);
+    try {
+        for (std::int32_t tokens = 1; tokens <= 17; ++tokens) compare(0, tokens);
+        compare(1, 1);
+        compare(5, 3);
+        compare(16, 16);
+        compare(31, 7);
+        compare(kWide - 1, 1);
+    } catch (const std::exception& error) {
+        std::cerr << "THROWS " << layer.label << ": " << error.what() << '\n';
+        ++failures;
+    }
     if (generic::route_demotion_count() != demotions) {
-        std::cerr << label << ": a call did not get the workspace of its route\n";
+        std::cerr << layer.label << ": a call did not get the workspace of its route\n";
         ++failures;
     }
     if (failures == 0) {
-        std::cout << label << (same_bytes ? ": 1 to 17 tokens as in " : ": 1 to 17 tokens beside ")
-                  << wide << " (" << generic::route_name(band) << ")\n";
-    }
-    return failures;
-}
-
-// A shape with kernels of its own, in the op that has them.
-struct Registered {
-    QType qtype;
-    Shape shape;
-    Op op;
-};
-
-constexpr Registered kRegistered[] = {
-    {QType::NVFP4, {14336, 5120}, Op::Store},
-    {QType::NVFP4, {16384, 5120}, Op::Store},
-    {QType::NVFP4, {34816, 5120}, Op::SwiGlu},
-    {QType::NVFP4, {5120, 6144}, Op::Add},
-    {QType::NVFP4, {5120, 17408}, Op::Add},
-    {QType::FP8_E4M3FN_ROW_BF16, {14336, 5120}, Op::Store},
-    {QType::FP8_E4M3FN_ROW_BF16, {16384, 5120}, Op::Store},
-    {QType::FP8_E4M3FN_ROW_BF16, {34816, 5120}, Op::SwiGlu},
-    {QType::FP8_E4M3FN_ROW_BF16, {5120, 6144}, Op::Add},
-    {QType::FP8_E4M3FN_ROW_BF16, {5120, 17408}, Op::Add},
-    {QType::Q8_G32_FP16, {12288, 2048}, Op::SwiGlu},
-    {QType::Q8_G32_FP16, {2048, 4096}, Op::Add},
-    {QType::Q8_G32_FP16, {5120, 6144}, Op::Add},
-    {QType::Q4_G64_FP16, {34816, 5120}, Op::SwiGlu},
-    {QType::Q5_G64_FP16, {5120, 6144}, Op::Add},
-    {QType::BF16, {5120, 6144}, Op::Add},
-};
-
-// A fused input projection: every output of a call, one after another.
-struct Projection {
-    std::string label;
-    std::int32_t hidden;
-    std::vector<std::int32_t> outputs; // the rows of each
-    std::function<std::size_t(std::int32_t)> workspace_bytes;
-    std::function<void(const Tensor&, std::vector<Tensor>&, WorkspaceArena&)> launch;
-
-    // One vector of columns an output.
-    [[nodiscard]] std::vector<std::vector<std::uint16_t>>
-    run(const DeviceBuffer& x, std::int32_t offset, std::int32_t tokens) const {
-        std::vector<DeviceBuffer> stores;
-        std::vector<Tensor> tensors;
-        for (const std::int32_t rows : outputs) {
-            stores.emplace_back(static_cast<std::size_t>(rows) * tokens * 2);
-            tensors.emplace_back(stores.back().p, DType::BF16,
-                                 std::initializer_list<std::int32_t>{rows, tokens});
-        }
-        const Tensor tx(static_cast<std::uint16_t*>(x.p) +
-                            static_cast<std::size_t>(offset) * hidden,
-                        DType::BF16, {hidden, tokens});
-        DeviceArena workspace(std::max<std::size_t>(workspace_bytes(tokens), 256));
-        launch(tx, tensors, workspace);
-        cuda_check(cudaDeviceSynchronize(), "run");
-        std::vector<std::vector<std::uint16_t>> host;
-        for (std::size_t i = 0; i < outputs.size(); ++i) {
-            auto& values = host.emplace_back(static_cast<std::size_t>(outputs[i]) * tokens);
-            cuda_check(
-                cudaMemcpy(values.data(), stores[i].p, stores[i].bytes, cudaMemcpyDeviceToHost),
-                "download");
-        }
-        return host;
-    }
-};
-
-int check(const Projection& p, bool same_bytes) {
-    constexpr std::int32_t kWide = 48;
-    const auto x_host            = activation(p.hidden, kWide, 17);
-    DeviceBuffer x(x_host.size() * 2);
-    x.copy_from_host(x_host.data(), x.bytes);
-    int failures         = 0;
-    const auto reference = p.run(x, 0, kWide);
-    const auto compare   = [&](std::int32_t offset, std::int32_t tokens) {
-        const auto got = p.run(x, offset, tokens);
-        if (!same_bytes) return;
-        for (std::size_t i = 0; i < p.outputs.size(); ++i) {
-            const auto row = static_cast<std::ptrdiff_t>(p.outputs[i]);
-            if (std::equal(got[i].begin(), got[i].end(), reference[i].begin() + offset * row))
-                continue;
-            std::cerr << "DIFFERS " << p.label << ": " << tokens << " tokens at " << offset
-                      << ", output " << i << '\n';
-            ++failures;
-            return;
-        }
-    };
-    for (const std::int32_t tokens : {1, 2, 4, 7, 12, 16, 17}) compare(0, tokens);
-    compare(5, 3);
-    compare(31, 7);
-    if (failures == 0) {
-        std::cout << p.label
-                  << (same_bytes ? ": 1 to 17 tokens as in " : ": 1 to 17 tokens beside ") << kWide
+        std::cout << layer.label << ": 1 to 17 tokens "
+                  << (layer.same_bytes ? "as in " + std::to_string(layer.reference(1)) : "run")
                   << '\n';
     }
     return failures;
 }
 
-std::vector<std::pair<ops::LinearPolicy, const char*>> policies(QType qtype) {
-    std::vector<std::pair<ops::LinearPolicy, const char*>> out{{ops::LinearPolicy::A16Only, "a16"},
-                                                               {ops::LinearPolicy::AllowA8, "a8"}};
-    if (qtype == QType::NVFP4) out.emplace_back(ops::LinearPolicy::AllowA4, "a4");
+struct Policy {
+    ops::LinearPolicy value;
+    const char* name;
+};
+
+std::vector<Policy> policies(QType qtype) {
+    std::vector<Policy> out{{ops::LinearPolicy::A16Only, "a16"},
+                            {ops::LinearPolicy::AllowA8, "a8"}};
+    if (qtype == QType::NVFP4) out.push_back({ops::LinearPolicy::AllowA4, "a4"});
     return out;
 }
 
-// A case that throws (no room in the workspace its query gave) fails alone.
-int guarded(const std::string& what, const std::function<int()>& run) {
-    try {
-        return run();
-    } catch (const std::exception& error) {
-        std::cerr << what << ": " << error.what() << '\n';
-        return 1;
-    }
+Tensor columns(const DeviceBuffer& data, std::int32_t rows, std::int32_t offset,
+               std::int32_t tokens) {
+    return {static_cast<std::uint16_t*>(data.p) + static_cast<std::size_t>(offset) * rows,
+            DType::BF16,
+            {rows, tokens}};
+}
+
+// linear, linear_add, linear_swiglu or linear_geglu of one weight.
+int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = true) {
+    const bool gated        = op == Op::SwiGlu || op == Op::GeGlu;
+    const std::int32_t rows = gated ? weight.n / 2 : weight.n;
+    const generic::Problem problem{weight.qtype, policy.value, rows, weight.k,
+                                   gated           ? generic::Epilogue::SwiGlu
+                                   : op == Op::Add ? generic::Epilogue::AddResidual
+                                                   : generic::Epilogue::Store};
+    const DeviceBuffer x = to_device(activation(weight.k, kWide, 11));
+    const auto residual  = activation(rows, kWide, 13);
+    const auto run       = [&](std::int32_t offset, std::int32_t tokens) -> Outputs {
+        const auto first       = residual.begin() + static_cast<std::ptrdiff_t>(offset) * rows;
+        const DeviceBuffer out = to_device(
+            std::vector<std::uint16_t>(first, first + static_cast<std::ptrdiff_t>(tokens) * rows));
+        const Tensor tx  = columns(x, weight.k, offset, tokens);
+        Tensor tout      = columns(out, rows, 0, tokens);
+        const auto arena = [&](auto&& capacity) {
+            return DeviceArena(std::max<std::size_t>(
+                capacity(weight.qtype, weight.n, weight.k, policy.value, tokens, tokens), 256));
+        };
+        switch (op) {
+        case Op::Store: {
+            DeviceArena ws = arena([](auto... a) { return ops::linear_workspace_capacity_bytes(a...); });
+            ops::linear(tx, weight, tout, policy.value, ws, nullptr);
+            break;
+        }
+        case Op::Add: {
+            DeviceArena ws =
+                arena([](auto... a) { return ops::linear_add_workspace_capacity_bytes(a...); });
+            ops::linear_add(tx, weight, tout, policy.value, ws, nullptr);
+            break;
+        }
+        case Op::SwiGlu: {
+            DeviceArena ws =
+                arena([](auto... a) { return ops::linear_swiglu_workspace_capacity_bytes(a...); });
+            ops::linear_swiglu(tx, weight, tout, policy.value, ws, nullptr);
+            break;
+        }
+        case Op::GeGlu: {
+            DeviceArena ws =
+                arena([](auto... a) { return ops::linear_geglu_workspace_capacity_bytes(a...); });
+            ops::linear_geglu(tx, weight, tout, policy.value, ws, nullptr);
+            break;
+        }
+        }
+        cuda_check(cudaDeviceSynchronize(), "run");
+        return {from_device<std::uint16_t>(out, out.bytes / 2)};
+    };
+    return check({.label      = generic::format_label(weight.qtype) + ' ' + policy.name + ' ' +
+                                kOpNames[static_cast<int>(op)] + " [" + std::to_string(weight.n) +
+                                ',' + std::to_string(weight.k) + ']',
+                  .outputs    = {rows},
+                  .run        = run,
+                  .reference  = [&](std::int32_t t) { return reference_tokens(problem, weight, t); },
+                  .same_bytes = same_bytes});
+}
+
+// A fused input projection: `launch` writes the outputs, of the rows given, in a workspace of
+// `workspace_bytes`.
+int check_projection(
+    std::string label, std::int32_t hidden, std::vector<std::int32_t> outputs,
+    const std::function<std::size_t(std::int32_t)>& workspace_bytes,
+    const std::function<void(const Tensor&, std::vector<Tensor>&, WorkspaceArena&)>& launch,
+    std::function<std::int32_t(std::int32_t)> reference, bool same_bytes) {
+    const DeviceBuffer x = to_device(activation(hidden, kWide, 17));
+    const auto run       = [&](std::int32_t offset, std::int32_t tokens) -> Outputs {
+        std::vector<DeviceBuffer> stores;
+        std::vector<Tensor> tensors;
+        for (const std::int32_t rows : outputs) {
+            stores.emplace_back(static_cast<std::size_t>(rows) * tokens * 2);
+            tensors.push_back(columns(stores.back(), rows, 0, tokens));
+        }
+        DeviceArena workspace(std::max<std::size_t>(workspace_bytes(tokens), 256));
+        launch(columns(x, hidden, offset, tokens), tensors, workspace);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        Outputs host;
+        for (const DeviceBuffer& store : stores) {
+            host.push_back(from_device<std::uint16_t>(store, store.bytes / 2));
+        }
+        return host;
+    };
+    return check({.label      = std::move(label),
+                  .outputs    = outputs,
+                  .run        = run,
+                  .reference  = std::move(reference),
+                  .same_bytes = same_bytes});
+}
+
+// A shape with kernels of its own, in the op that has them; `a16` whether its 16-bit ones add a
+// token up alike in calls of any width.
+struct Registered {
+    QType qtype;
+    Shape shape;
+    Op op;
+    bool a16;
+};
+
+constexpr Registered kRegistered[] = {
+    {QType::NVFP4, {14336, 5120}, Op::Store, true},
+    {QType::NVFP4, {16384, 5120}, Op::Store, true},
+    {QType::NVFP4, {34816, 5120}, Op::SwiGlu, true},
+    {QType::NVFP4, {5120, 6144}, Op::Add, true},
+    {QType::NVFP4, {5120, 17408}, Op::Add, true},
+    {QType::FP8_E4M3FN_ROW_BF16, {14336, 5120}, Op::Store, false},
+    {QType::FP8_E4M3FN_ROW_BF16, {16384, 5120}, Op::Store, false},
+    {QType::FP8_E4M3FN_ROW_BF16, {34816, 5120}, Op::SwiGlu, false},
+    {QType::FP8_E4M3FN_ROW_BF16, {5120, 6144}, Op::Add, false},
+    {QType::FP8_E4M3FN_ROW_BF16, {5120, 17408}, Op::Add, false},
+    {QType::Q8_G32_FP16, {12288, 2048}, Op::SwiGlu, false},
+    {QType::Q8_G32_FP16, {34816, 5120}, Op::SwiGlu, false},
+    {QType::Q8_G32_FP16, {2048, 4096}, Op::Add, true},
+    {QType::Q8_G32_FP16, {2048, 6144}, Op::Add, false},
+    {QType::Q8_G32_FP16, {5120, 6144}, Op::Add, false},
+    {QType::Q4_G64_FP16, {34816, 5120}, Op::SwiGlu, false},
+    {QType::Q5_G64_FP16, {5120, 6144}, Op::Add, false},
+    {QType::BF16, {5120, 6144}, Op::Add, false},
+};
+
+// Whether the policy has the shapes of `qtype` multiply quantized activations here, whose kernels
+// add a token up alike in calls of any width.
+bool quantizes(QType qtype, ops::LinearPolicy policy) {
+    if (policy == ops::LinearPolicy::A16Only || qtype == QType::BF16) return false;
+    return qtype != QType::FP8_E4M3FN_ROW_BF16 || ops::detail::fp8_a8_allowed(policy);
 }
 
 int check_projections(int& cases) {
-    int failures         = 0;
-    const auto run_check = [&](const Projection& p, bool same_bytes) {
-        failures += guarded(p.label, [&] { return check(p, same_bytes); });
-        ++cases;
-    };
-    // One parent: attention's q, gate, k, v and the Gated DeltaNet's qkv, z.
+    int failures = 0;
+    // One parent: attention's q, gate, k and v, and the Gated DeltaNet's qkv and z.
     for (const QType qtype :
          {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::Q8_G32_FP16, QType::BF16}) {
         if (!qtype_runs(qtype, "the input projections")) continue;
-        const bool narrow         = qtype == QType::Q8_G32_FP16; // the 35B's: 2048 values
-        const std::int32_t hidden = narrow ? 2048 : 5120;
-        const std::int32_t head   = narrow ? 4096 : 6144;
-        const std::int32_t small  = narrow ? 512 : 1024;
-        const std::int32_t attn_n = 2 * (head + small);
-        const std::int32_t gdn_n  = narrow ? 12288 : 16384;
-        const DeviceWeight attn   = weight_of(qtype, attn_n, hidden);
-        const std::string format  = generic::format_label(qtype);
-        for (const auto& [policy, name] : policies(qtype)) {
-            const bool same = registered_invariant(qtype, policy);
-            run_check(
-                {.label   = format + ' ' + name + " attention input",
-                 .hidden  = hidden,
-                 .outputs = {head, head, small, small},
-                 .workspace_bytes =
-                     [&, policy](std::int32_t t) {
-                         return ops::attn_input_proj_workspace_capacity_bytes(qtype, attn_n, hidden,
-                                                                              policy, t, t);
-                     },
-                 .launch =
-                     [&, policy](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                         ops::attn_input_proj(x, attn.weight, out[0], out[1], out[2], out[3],
-                                              policy, ws, nullptr);
-                     }},
-                same);
-            if (qtype == QType::BF16) continue; // no such parent
-            const DeviceWeight gdn = weight_of(qtype, gdn_n, hidden);
-            run_check(
-                {.label   = format + ' ' + name + " GDN input",
-                 .hidden  = hidden,
-                 .outputs = {gdn_n - head, head},
-                 .workspace_bytes =
-                     [&, policy](std::int32_t t) {
-                         return ops::gdn_input_proj_workspace_capacity_bytes(qtype, gdn_n, hidden,
-                                                                             policy, t, t);
-                     },
-                 .launch =
-                     [&, policy](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                         ops::gdn_input_proj(x, gdn.weight, out[0], out[1], policy, ws, nullptr);
-                     }},
-                same);
+        const bool q8             = qtype == QType::Q8_G32_FP16; // the 35B's, of 2048 values
+        const std::int32_t hidden = q8 ? 2048 : 5120;
+        const std::int32_t wide   = q8 ? 4096 : 6144;
+        const std::int32_t narrow = q8 ? 512 : 1024;
+        const DeviceWeight attention = weight_of(qtype, 2 * (wide + narrow), hidden);
+        // No Gated DeltaNet parent is BF16.
+        const DeviceWeight gdn = weight_of(qtype, q8 ? 12288 : 16384, hidden);
+        for (const Policy policy : policies(qtype)) {
+            const bool same = quantizes(qtype, policy.value) || q8 || qtype == QType::NVFP4;
+            const auto label = generic::format_label(qtype) + ' ' + policy.name;
+            const auto reference = [policy](const Weight& w) {
+                return [&w, policy](std::int32_t t) {
+                    return reference_tokens(
+                        {w.qtype, policy.value, w.n, w.k, generic::Epilogue::Store}, w, t);
+                };
+            };
+            failures += check_projection(
+                label + " attention input", hidden, {wide, wide, narrow, narrow},
+                [&](std::int32_t t) {
+                    return ops::attn_input_proj_workspace_capacity_bytes(
+                        qtype, attention.weight.n, hidden, policy.value, t, t);
+                },
+                [&](const Tensor& in, std::vector<Tensor>& out, WorkspaceArena& ws) {
+                    ops::attn_input_proj(in, attention.weight, out[0], out[1], out[2], out[3],
+                                         policy.value, ws, nullptr);
+                },
+                reference(attention.weight), same);
+            ++cases;
+            if (qtype == QType::BF16) continue;
+            failures += check_projection(
+                label + " GDN input", hidden, {gdn.weight.n - wide, wide},
+                [&](std::int32_t t) {
+                    return ops::gdn_input_proj_workspace_capacity_bytes(
+                        qtype, gdn.weight.n, hidden, policy.value, t, t);
+                },
+                [&](const Tensor& in, std::vector<Tensor>& out, WorkspaceArena& ws) {
+                    ops::gdn_input_proj(in, gdn.weight, out[0], out[1], policy.value, ws, nullptr);
+                },
+                reference(gdn.weight), same);
+            ++cases;
         }
     }
-    // The Q4 and Q5 parents of the 27B.
+    // The Q8 parents without a gate.
+    for (const std::int32_t hidden : {2048, 5120}) {
+        const DeviceWeight qkv = weight_of(QType::Q8_G32_FP16, 6144, hidden);
+        failures += check_projection(
+            "q8 a16 q, k, v of " + std::to_string(hidden), hidden, {4096, 1024, 1024},
+            [](std::int32_t) { return std::size_t{0}; },
+            [&](const Tensor& in, std::vector<Tensor>& out, WorkspaceArena&) {
+                ops::attn_input_proj(in, qkv.weight, out[0], out[1], out[2], nullptr);
+            },
+            [](std::int32_t) { return kWide; }, false);
+        ++cases;
+    }
+    // The 27B's Q4 and Q5 parents.
     const DeviceWeight qk = weight_of(QType::Q4_G64_FP16, 7168, 5120);
     const DeviceWeight gv = weight_of(QType::Q5_G64_FP16, 7168, 5120);
-    run_check({.label   = "q4, q5 attention input",
-               .hidden  = 5120,
-               .outputs = {6144, 6144, 1024, 1024},
-               .workspace_bytes =
-                   [](std::int32_t t) {
-                       return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t);
-                   },
-               .launch =
-                   [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                       ops::attn_input_proj(x, qk.weight, gv.weight, out[0], out[1], out[2], out[3],
-                                            ws, nullptr);
-                   }},
-              true);
-    const DeviceWeight qk4 = weight_of(QType::Q4_G64_FP16, 4096, 5120);
-    const DeviceWeight vz  = weight_of(QType::Q5_G64_FP16, 12288, 5120);
-    run_check(
-        {.label   = "q4, q5 GDN input",
-         .hidden  = 5120,
-         .outputs = {10240, 6144},
-         .workspace_bytes =
-             [](std::int32_t t) { return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t); },
-         .launch =
-             [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                 ops::gdn_input_proj(x, qk4.weight, vz.weight, out[0], out[1], ws, nullptr);
-             }},
-        true);
+    failures += check_projection(
+        "q4, q5 attention input", 5120, {6144, 6144, 1024, 1024},
+        [](std::int32_t t) { return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t); },
+        [&](const Tensor& in, std::vector<Tensor>& out, WorkspaceArena& ws) {
+            ops::attn_input_proj(in, qk.weight, gv.weight, out[0], out[1], out[2], out[3], ws,
+                                 nullptr);
+        },
+        [](std::int32_t) { return kWide; }, true);
+    const DeviceWeight gdn_qk = weight_of(QType::Q4_G64_FP16, 4096, 5120);
+    const DeviceWeight gdn_vz = weight_of(QType::Q5_G64_FP16, 12288, 5120);
+    failures += check_projection(
+        "q4, q5 GDN input", 5120, {10240, 6144},
+        [](std::int32_t t) { return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t); },
+        [&](const Tensor& in, std::vector<Tensor>& out, WorkspaceArena& ws) {
+            ops::gdn_input_proj(in, gdn_qk.weight, gdn_vz.weight, out[0], out[1], ws, nullptr);
+        },
+        [](std::int32_t) { return kWide; }, true);
+    cases += 2;
     return failures;
 }
 
@@ -479,13 +460,10 @@ int main() {
     for (const QType qtype : kFormats) {
         for (const Shape shape : kShapes) {
             const DeviceWeight stored = weight_of(qtype, shape.rows, shape.k);
-            const Weight& weight      = stored.weight;
-            if (!generic::supports(weight)) continue;
-            const std::string format = generic::format_label(qtype);
-            for (const auto& [policy, name] : policies(qtype)) {
+            if (!generic::supports(stored.weight)) continue;
+            for (const Policy policy : policies(qtype)) {
                 for (const Op op : {Op::Store, Op::Add, Op::SwiGlu, Op::GeGlu}) {
-                    failures += guarded(
-                        format, [&] { return check(Case{op, weight, policy}, format, name); });
+                    failures += check_linear(stored.weight, op, policy);
                     ++cases;
                 }
             }
@@ -494,12 +472,9 @@ int main() {
     for (const Registered& r : kRegistered) {
         if (!qtype_runs(r.qtype, "a registered shape")) continue;
         const DeviceWeight stored = weight_of(r.qtype, r.shape.rows, r.shape.k);
-        const std::string format  = generic::format_label(r.qtype);
-        for (const auto& [policy, name] : policies(r.qtype)) {
-            failures += guarded(format, [&] {
-                return check(Case{r.op, stored.weight, policy}, format, name,
-                             registered_invariant(r.qtype, policy));
-            });
+        for (const Policy policy : policies(r.qtype)) {
+            failures += check_linear(stored.weight, r.op, policy,
+                                     r.a16 || quantizes(r.qtype, policy.value));
             ++cases;
         }
     }

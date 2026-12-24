@@ -874,7 +874,8 @@ int run_q4_q5() {
     return failures;
 }
 
-// AllowA8 runs inside a prefill, whose calls of 17 tokens or more project in int8.
+// AllowA8 runs inside a prefill, whose projections apart from the convolution are int8: from 17
+// tokens, and at every width where the fused kernels' BF16 MMA is emulated.
 int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t initial_slot,
                 ops::LinearPolicy policy = ops::LinearPolicy::A16Only) {
     const ops::ScopedPrefillRoutes prefill(policy == ops::LinearPolicy::AllowA8);
@@ -930,7 +931,9 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
                 kHidden);
         });
     const std::vector<std::uint16_t> state_after = state.bits();
-    const bool a8 = policy == ops::LinearPolicy::AllowA8 && tokens >= 17;
+    const bool a8 = policy == ops::LinearPolicy::AllowA8 &&
+                    (tokens >= 17 || (!ops::invariant_routes_active() &&
+                                      ops::detail::generic::owned_bf16_emulated(QType::Q8_G32_FP16)));
     const ReductionCriterion& criterion =
         a8 ? kGdnInputProjConvSnapshotA8Tolerance : kGdnInputProjConvSnapshotA16Tolerance;
     const char* const profile = ops::invariant_routes_active() ? " Q8 exact T="

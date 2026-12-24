@@ -89,14 +89,15 @@ Q8AttnInputPlan q8_attn_input_resolve_plan(const Q8AttnInputProblem& problem) {
         throw std::invalid_argument(
             "Q8 attention input: exact problem or column count is not admitted");
     }
-    const auto resolve_from = [&](const auto& routes) -> Q8AttnInputPlan {
-        return {column_route(routes, prefill_route_tokens(problem.cols),
+    const auto resolve_from = [](const auto& routes, std::int32_t cols) -> Q8AttnInputPlan {
+        return {column_route(routes, cols,
                              "Q8 attention input: admitted problem has no covering route")};
     };
-    if (is_dflash2_shape(problem)) { return resolve_from(kDFlash2Routes); }
-    if (is_companion_shape(problem)) { return resolve_from(kCompanionRoutes); }
-    return prefill_routes_active() ? resolve_from(kTargetPrefillRoutes)
-                                   : resolve_from(kTargetRoutes);
+    if (is_dflash2_shape(problem)) { return resolve_from(kDFlash2Routes, problem.cols); }
+    if (is_companion_shape(problem)) { return resolve_from(kCompanionRoutes, problem.cols); }
+    return prefill_routes_active()
+               ? resolve_from(kTargetPrefillRoutes, prefill_route_tokens(problem.cols))
+               : resolve_from(kTargetRoutes, problem.cols);
 }
 
 void q8_attn_input_execute_plan(const Q8AttnInputPlan& plan, const Tensor& x, const Weight& weight,
