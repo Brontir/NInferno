@@ -3,26 +3,3 @@
 # families in families.txt to none):
 #   family | kernel | the most reads and writes an iteration | why they stay
 # nvcc 13.4.92
-ring | Iq1M 64x1 64 columns 16 bits launch plain | 2 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
-ring | Iq1S 128x1 80 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
-ring | Iq1S 128x1 88 columns 16 bits launch plain | 24 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 128x1 96 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq3S 128x1 96 columns 16 bits launch gated | 18 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq3S 128x1 96 columns 16 bits launch plain | 15 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq3Xxs 128x1 88 columns 16 bits launch gated | 13 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Iq3Xxs 64x1 64 columns 16 bits launch gated | 5 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
-ring | Iq4Xs 128x1 96 columns 16 bits launch gated | 7 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq4Xs 128x1 96 columns 16 bits launch plain | 9 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 72 columns 16 bits launch plain | 1 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 80 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 80 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 88 columns 16 bits launch gated | 3 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 88 columns 16 bits launch plain | 11 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 96 columns 16 bits launch gated | 20 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Q45K4 128x1 96 columns 16 bits launch plain | 17 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Q45K5 128x1 88 columns 16 bits launch gated | 2 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Q45K5 128x1 88 columns 16 bits launch plain | 6 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Q45K5 128x1 96 columns 16 bits launch gated | 7 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Q45K5 128x1 96 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Q6K 64x1 96 columns 16 bits launch gated | 17 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Q6K 64x1 96 columns 16 bits launch plain | 19 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products

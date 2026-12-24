@@ -36,6 +36,10 @@ struct CodecOf;
         using type = TYPE;                                                                         \
         static_assert(shared_of<type>() == RingCodec{ROW_BYTES, MINS, TABLE_BYTES} &&              \
                       type::kGroup == GROUP);                                                      \
+    };                                                                                             \
+    template <>                                                                                    \
+    struct WorkOf<TYPE> {                                                                          \
+        static constexpr RingWork value{GROUP, DECODE};                                            \
     };
 NINFERNO_RING_CODECS(NINFERNO_RING_CODEC_OF)
 #undef NINFERNO_RING_CODEC_OF
@@ -248,7 +252,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
         // A tile that writes no marks leaves no room, whatever its registers (ring_marks).
-        room = ring_marks(l.tile) && ring_leaves_companion(attributes, l, shared);
+        room = ring_marks(ring::shared_of<C>(), ring::WorkOf<C>::value, l.tile) &&
+               ring_leaves_companion(attributes, l, shared);
     }
     const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room, a.tokens);
     RingGrid work         = l.grid;

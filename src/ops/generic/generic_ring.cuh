@@ -124,6 +124,10 @@ template <class C>
     return {C::kRow, C::kMins, C::kTable};
 }
 
+// A codec's work (generic_ring_launch.cuh, by NINFERNO_RING_CODECS).
+template <class C>
+struct WorkOf;
+
 // The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the codec's tables, a
 // weight stage a slot and half, an activation stage a slot and superblock of the unit, the second
 // half's sums, a 16-bit tile's largest scales.
@@ -138,8 +142,9 @@ struct TileMemory {
     static constexpr int kSlots        = ring_slots(kTile); // of the activation
     static constexpr bool kDirect      = ring_direct(kTile);
     static constexpr bool kPastL1      = ring_past_l1(kCodec, kTile);
-    static constexpr bool kMarks       = ring_marks(kTile);
+    static constexpr bool kMarks       = ring_marks(kCodec, WorkOf<C>::value, kTile);
     static constexpr bool kShortReads  = ring_short_reads(kCodec, kTile);
+    static constexpr int kSpare        = ring_spare_registers(kCodec, WorkOf<C>::value, kTile);
     static constexpr int kSumsAt       = kActivationAt + kSlots * Superblocks * kActivation;
     static constexpr int kMostAt       = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
     // Within an activation stage, past its codes.
@@ -644,6 +649,42 @@ struct ExactSums {
     }
 };
 
+// N registers of a thread that the loop between begin and end leaves free (ring_spare_registers).
+//
+// ptxas first orders a loop's instructions and then gives its values their registers. It starts as
+// many loads and MMAs ahead of their use as the kernel's registers hold by its count, and the count
+// comes out short: a load of 128 bits wants four registers from a multiple of four on, and between
+// those that come and go some stay empty. What finds none goes to the thread's frame in local
+// memory, and that is what the loop only reads: its addresses, one load each, every unit. The frame
+// is not in L1 beside the tile's shared memory, and the weights stream through the L2, so a read
+// waits for the DRAM as they do (a call of Q2_K with five of them: +31 %, RTX 3090).
+//
+// These values are live through the loop as ptxas counts, for they are used behind it, and nothing
+// in it reads them: it starts N registers' worth less ahead. They cost the loop nothing: each is a
+// number of the thread that ptxas works out anew where it is used, so none has a register or a
+// place in the frame. The use is behind a test that is false in every call.
+//
+// tools/kernel_facts/frame_reads.py counts the loop's reads and writes of the frame in the SASS,
+// and ninferno_frame_reads_test holds every kernel to its list, and under a compiler the lists are
+// not of the family to a mean: that is the test to fail where a new ptxas counts otherwise.
+template <int N>
+struct SpareRegisters {
+    int value[N > 0 ? N : 1];
+
+    __device__ __forceinline__ void begin(int thread) {
+#pragma unroll
+        for (int i = 0; i < N; ++i) {
+            asm volatile("mov.b32 %0, %1;" : "=r"(value[i]) : "r"(thread + i));
+        }
+    }
+
+    __device__ __forceinline__ void end(bool never, uint4* to) const {
+        if (N == 0 || !never) return;
+#pragma unroll
+        for (int i = 0; i < N; ++i) to[i].x = static_cast<unsigned>(value[i]);
+    }
+};
+
 // What a thread quantizes of a stage's activation where the tile does (ring_direct): the pieces
 // thread, thread + Threads.. of its tokens' superblocks, a piece a block of 32 values, or half a
 // one where the stage has half as many blocks as threads. Loaded beside the stage's copies and
@@ -776,20 +817,18 @@ struct OwnBlock {
 // order of their index, which CUDA does not promise, and on nothing past it. check_ring_cuts
 // (test_generic_linear.cpp) runs every cut with all SMs but one held by other kernels.
 //
-// The launch bound names the CTAs an SM of the build's architecture holds (ring_bound_ctas): the
-// compiler keeps the registers that fit them, so the law that counts an SM's CTAs asks no kernel
-// for its registers (sm_89, Q3_K: the tile of eight columns that quantizes its own activation took
-// 133 and 145 registers a thread, three CTAs an SM where four were counted; 122 and 126 now).
+// Compiled to the registers of the CTAs that its SM runs (ring_registers), of which the units' loop
+// leaves some free (SpareRegisters). By __maxnreg__ and not by a launch bound of as many CTAs,
+// which cannot say the room of a kernel beside them, and with which ptxas orders Ampere's loops in
+// 2 % more clocks.
 //
 // `Direct`: the tile quantizes its activation itself, as ring_direct says it may; an int8 tile may
 // be launched after a quantizer all the same.
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
-__global__ __launch_bounds__(2 * Rows * Superblocks,
-                             ring_bound_ctas(shared_of<C>(),
-                                             RingTile{Columns, Rows, Superblocks,
-                                                      Planes})) void ring_kernel(Args a,
-                                                                                 Activation x,
-                                                                                 RingGrid grid) {
+__global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
+                                      RingTile{Columns, Rows, Superblocks,
+                                               Planes})) void ring_kernel(Args a, Activation x,
+                                                                          RingGrid grid) {
     using M              = TileMemory<C, Columns, Rows, Superblocks, Planes>;
     using Sums           = std::conditional_t<Planes == 1, FloatSums<C, M>, ExactSums<C, M>>;
     constexpr bool kPair = Superblocks == 2;
@@ -1006,6 +1045,8 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     };
     if constexpr (Planes == 2 && Direct && M::kMarks) mark(first);
 
+    SpareRegisters<M::kSpare> spare;
+    spare.begin(thread);
     int closing = -1; // the tile to close
     for (int unit = first;; ++unit) {
         const int slot       = (unit - first) & 1;
@@ -1067,6 +1108,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         tile = next_tile;
         step = next_step;
     }
+    spare.end(grid.tiles < 0, x.parts);
 }
 
 } // namespace ninferno::ops::detail::generic::ring
