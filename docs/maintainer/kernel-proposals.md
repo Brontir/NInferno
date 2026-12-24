@@ -1656,6 +1656,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on the four
   cards below 170 SMs and neutral on the RTX 5090. The missed auto predictions are recorded here; the router's share at verify widths is
   the next term to count before another router variant.
+- **Superseded (24.12).** `select_warps` is gone: a short call routes by counting, in code an SM
+  holds when the kernel starts (`moe_route_short.cuh`, DECISIONS 148).
 
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device

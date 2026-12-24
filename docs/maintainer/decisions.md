@@ -6272,3 +6272,96 @@ shorten below a thousand keys only. No board of sm_80, sm_90 or sm_100 was at ha
 BF16 kernels now holds more than 10 MB of device code, and nvcc compresses only what is larger. The INT8 file compiles in 121 s for 117.
 
 **What would reverse it.** A board on which the other tile serves a window of up to 2000 keys faster.
+
+## 148. A short expert call routes by counting, in code an SM holds when the kernel starts (24.12, a layer's times on seven boards, a model's rounds on three)
+
+**Question.** Between the router's last logit and the first expert's weights a MoE call picks the top-k experts of each token and writes the job list, and the memory waits. On an RTX 4090 that took 9.5 us of a call of 105 us at five tokens (Qwen 35B, Q4_K_M). Why so long?
+
+**Two causes, neither of them the work.**
+
+- *A chain.* `select_token` takes a warp's maximum once a pick, `plan_body` scans the experts twice, and a warp mostly waits for the step before. Eight tokens, 256 experts: 9 to 10 thousand clocks on every board, with the code on the SM.
+- *Code the SM did not have.* A launch brings the first 64 KB of a kernel's code to the SM (32 KB on Turing), whatever ran there before. The rest comes as the warps reach it. A KB of straight code, 64 instructions, takes 95 to 190 clocks on the SM, 280 to 370 from the L2, 670 to 840 from the DRAM (RTX 3060 to 5090). `select_plan_kernel` held three selections by the number of experts and two plans, 105 KB of code on Blackwell and 156 to 165 on Ada and Ampere, and between two calls a layer's weights push it out of the L2.
+
+Clocks from the first instruction to the finished plan, eight tokens, 256 experts, top-8, in thousands (a harness over the tree's own headers):
+
+| Board | before: code in the DRAM, as in a layer | code in the L2 | logits in the DRAM only | run again at once | now: as in a layer | run again |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | 21.7 | 13.9 | 20.7 | 13.3 | 5.5 | 5.4 |
+| RTX 3060 | 20.5 | 11.6 | 10.7 | 10.0 | 4.9 | 4.8 |
+| RTX 3090 | 21.8 | 12.7 | 10.7 | 10.1 | 5.2 | 4.9 |
+| RTX 4060 Ti | 25.1 | 13.0 | 11.1 | 10.3 | 5.2 | 5.0 |
+| RTX 4090 | 24.7 | 13.5 | 11.0 | 10.3 | 5.2 | 4.9 |
+| RTX 5070 Ti | 15.0 | 10.6 | 9.9 | 9.4 | 5.4 | 5.0 |
+| RTX 5090 | 16.2 | 10.7 | 10.0 | 9.4 | 5.5 | 5.0 |
+
+On the RTX 2080 Ti flushing the L2 takes the SM's copy of the code too, so its third column is the first again.
+
+**What runs now** (`moe_route_short.cuh`, at most 256 experts and top-k 8).
+
+- *A rank is a count.* An expert that fewer than k others precede is a pick, and how many precede it is its place. The sign of a difference, collected by a funnel shift, says who precedes whom: two instructions a comparison, no predicate, and the comparisons of a lane go side by side. All pairs of 256 experts would be 2048 comparisons a lane, so groups go first: 32 heads of eight consecutive experts (four up to 128), of the eight groups left 32 heads of pairs, of the eight pairs left 16 experts. Equal values go by the lower id at each step, as before.
+- *A slot is a population count.* Ballots give the 32 lanes' expert ids bit by bit, so a lane compares its expert with 32 others at once. The assignments of lower experts and its own expert's earlier ones are its slot, the lower experts' jobs its job.
+- *Where.* Up to four tokens in the router's last CTA, a warp a token. From five to sixteen in a launch of its own, 16 warps, a dependent launch on Blackwell. A kernel for each group size, 21 to 32 KB of code; the routers that select stay at 64 KB or below. No board is named.
+
+**Exact.** The ids, weights, slots and job lists are those of the old form bit for bit: 9600 cases on each of the seven boards (1 to 16 tokens, 32 to 256 experts, k 1 to 8, both scorings, bias, scale, ties, NaN and infinities), `check_short_plan` and `check_router_route` in the tests, and the output of every layer below.
+
+**Forecast.** The clocks saved over the board's clock: 7.5 us a call at five to eight tokens on the RTX 4090, 8.5 on the RTX 3090, 4.0 on the RTX 5090. The measured times below are within 15 % of it.
+
+**Measured, a layer.** The whole call of `moe_bench` (`--a8 1 --graph 1 --waits 1`, L2 flushed), after less before, us and %; medians of four processes:
+
+| Qwen 35B, Q4_K_M (256 experts) | 1 token | 2 tokens | 4 tokens | 5 tokens | 8 tokens | 16 tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | -3.5 (-6.0) | -3.5 (-4.0) | -3.3 (-2.3) | -8.5 (-4.9) | -8.6 (-3.8) | -8.3 (-2.2) |
+| RTX 3060 | -1.8 (-2.6) | -2.0 (-1.7) | -1.4 (-0.7) | -9.0 (-3.4) | -9.6 (-2.7) | -8.6 (-1.4) |
+| RTX 3090 | -2.1 (-5.8) | -1.8 (-3.2) | -1.6 (-1.7) | -8.3 (-7.1) | -8.3 (-5.4) | -7.9 (-3.2) |
+| RTX 4060 Ti | -0.9 (-1.2) | -1.9 (-1.4) | -1.3 (-0.5) | -7.5 (-2.4) | -8.1 (-1.9) | -6.9 (-0.9) |
+| RTX 4090 | -1.4 (-4.5) | -1.4 (-2.8) | -1.1 (-1.4) | -7.8 (-7.4) | -8.1 (-5.8) | -6.9 (-3.1) |
+| RTX 5070 Ti | -1.8 (-5.4) | -2.1 (-4.0) | -1.6 (-1.7) | -3.4 (-3.1) | -4.0 (-2.7) | -3.8 (-1.5) |
+| RTX 5090 | -1.4 (-6.2) | -1.4 (-4.0) | -2.0 (-3.7) | -3.6 (-5.6) | -4.0 (-4.8) | -3.8 (-2.8) |
+
+| Gemma 26B (128 experts) | 1 token | 2 tokens | 4 tokens | 5 tokens | 8 tokens | 16 tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | -5.6 (-6.3) | -5.2 (-3.6) | -4.5 (-1.8) | -6.8 (-2.2) | -6.6 (-1.5) | -5.5 (-0.8) |
+| RTX 3060 | -1.9 (-1.5) | -2.0 (-0.9) | -1.9 (-0.5) | -7.6 (-1.5) | -7.0 (-1.0) | -5.3 (-0.5) |
+| RTX 3090 | -2.1 (-3.5) | -2.7 (-2.8) | -2.2 (-1.3) | -7.2 (-3.4) | -7.3 (-2.5) | -4.9 (-1.1) |
+| RTX 4060 Ti | -1.4 (-1.0) | -1.4 (-0.6) | -1.3 (-0.3) | -5.8 (-1.0) | -5.6 (-0.7) | -4.7 (-0.3) |
+| RTX 4090 | -1.3 (-2.6) | -1.4 (-1.7) | -1.3 (-0.9) | -5.9 (-3.1) | -5.5 (-2.1) | -4.3 (-1.0) |
+| RTX 5070 Ti | -0.9 (-1.7) | -1.2 (-1.3) | -1.3 (-0.8) | -3.2 (-1.6) | -3.4 (-1.2) | -3.2 (-0.7) |
+| RTX 5090 | -1.9 (-5.4) | -1.0 (-1.9) | -0.6 (-0.7) | -4.2 (-3.8) | -4.1 (-2.7) | -3.3 (-1.3) |
+
+**Measured, a model.** Tokens a second of all requests together and milliseconds a round, servers in the order before, after, after, before (the mean of the two passes; 20 to 80 chats of 192 tokens a pass, drafts as the server chooses them for Qwen 35B, four by MTP for Gemma 26B):
+
+| Board, file | requests | tok/s before | after | | ms a round before | after | |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090, Qwen 35B UD-IQ3_XXS | 1 | 493 | 499 | +1.2 % | 4.68 | 4.62 | -1.2 % |
+|  | 2 | 783 | 800 | +2.1 % | 5.72 | 5.60 | -2.1 % |
+|  | 4 | 1067 | 1091 | +2.2 % | 5.93 | 5.79 | -2.3 % |
+|  | 8 | 1408 | 1410 | +0.1 % | 11.80 | 11.83 | +0.2 % |
+| RTX 4060 Ti, Qwen 35B UD-IQ3_XXS | 1 | 171 | 170 | -0.5 % | 14.39 | 14.41 | +0.1 % |
+|  | 2 | 256 | 263 | +2.7 % | 18.52 | 18.16 | -2.0 % |
+|  | 4 | 364 | 362 | -0.6 % | 25.42 | 25.45 | +0.1 % |
+|  | 8 | 468 | 467 | -0.2 % | 37.77 | 37.90 | +0.4 % |
+| RTX 5090, Gemma 26B UD-Q4_K_XL | 1 | 557 | 567 | +1.8 % | 5.09 | 4.99 | -1.9 % |
+|  | 2 | 833 | 844 | +1.4 % | 6.58 | 6.48 | -1.5 % |
+|  | 4 | 1243 | 1246 | +0.3 % | 8.50 | 8.49 | -0.1 % |
+|  | 8 | 1634 | 1638 | +0.3 % | 12.65 | 12.62 | -0.2 % |
+| RTX 3090, Gemma 26B UD-Q4_K_XL | 1 | 298 | 299 | +0.1 % | 9.63 | 9.62 | -0.2 % |
+|  | 2 | 420 | 423 | +0.7 % | 13.35 | 13.26 | -0.7 % |
+|  | 4 | 579 | 580 | +0.3 % | 18.23 | 18.13 | -0.5 % |
+|  | 8 | 756 | 756 | +0.1 % | 27.63 | 27.52 | -0.4 % |
+
+- Calls of more than 16 tokens keep their two launches: eight requests of Qwen 35B, four and eight of Gemma 26B.
+- *Gemma 26B on an RTX 3090 gains nothing*, though its experts start 16 us sooner. A trace of 21,456 layers before and as many after: 222.8 and 222.9 us a layer. Its dense MLP runs beside the router, on a stream of its own, and while the route was late the SMs worked on that. Now the experts' first stage takes the SMs at 17 us, not at 33, and the MLP's second matrix waits behind it, at 78 us and not at 22. The board has more work than SMs either way.
+- On the RTX 4060 Ti two requests (eight tokens a call) gain 2 %; one and four are within the spread of the passes.
+- From the start of the server to its first answer, Qwen 35B, seconds: 45.5 and 45.9 before, 44.5 and 44.0 after on the RTX 5090; 25.9, 26.7 and 34.7 before, 25.9 and 27.7 after on the RTX 4060 Ti (the file in the host's memory).
+
+**What went.** `select_warps`, `plan_warp` and `select_plan_warp_kernel`: the selection on four warps a token of #1403 and the plan of one warp. A layer of more than 256 experts or a larger k keeps `select_plan_kernel`, with the counted plan up to 128 assignments.
+
+**Tried and left out.**
+
+- Every expert against every other by 31 rotations of the warp: three dependent instructions a comparison. RTX 4060 Ti, one token: 4.5 thousand clocks at 128 experts and 11.4 at 256, the chain before 2.4.
+- The old code in the router at five to eight tokens, two tokens a warp (#1558): RTX 5090 1.0 % fewer tokens a second at five.
+- The new code there, two tokens a warp: its code lay behind the router's own, past the first 64 KB. RTX 3090, 256 experts, 4.5 to 6.6 us a call; 128 experts 0.0 to 0.5. In a launch of its own 8.3 to 9.1 and 7.2.
+- Relocatable against whole-program compilation of the same code: the same clocks.
+- Spare drafts beside the chain (decision 127) for a mixture of experts, now that five to eight tokens cost less: from four to nine tokens a layer grows by 72 to 75 us on an RTX 3090, 3 ms on a round of 9.6, for 14 % more tokens a round. They pay below 1.3 ms.
+
+**What would reverse it.** A board on which a layer of `moe_bench` takes 1 % longer than with `select_plan_kernel` at any width to sixteen tokens.

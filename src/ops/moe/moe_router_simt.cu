@@ -7,15 +7,16 @@
 // the same at every T (decode and speculative verify agree), not those of the MMA router; the
 // invariant profile keeps that one.
 //
-// Route (moe.cpp route_in_router): the CTA that finishes last (a ticket) then selects every token's
-// experts and plans the slots, select_plan_warp_kernel's arithmetic on the logits the grid just
-// wrote: one launch and one dependent round trip fewer per MoE layer. A routing router triggers no
-// dependents: the expert kernel starts when the grid has exited.
+// Route (moe.cpp route_in_router, up to four tokens): the CTA that finishes last (a ticket) then
+// selects every token's experts and plans the slots (moe_route_short.cuh) on the logits the grid
+// just wrote: one launch and one dependent round trip fewer per MoE layer. A routing router
+// triggers no dependents: the expert kernel starts when the grid has exited.
 #include "core/device.h"
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/moe/moe_route.cuh"
+#include "ops/moe/moe_route_short.cuh"
 
 #include <cuda_bf16.h>
 
@@ -27,21 +28,16 @@
 namespace ninferno::ops::detail::moe {
 namespace {
 
-// Warps a token in the routing router's selection: its four warps over T tokens.
-__host__ __device__ constexpr int router_select_wpt(int tokens) {
-    return tokens == 1 ? 4 : tokens == 2 ? 2 : 1;
-}
-
 // Steps of 256 values (32 lanes x 8) whose loads a warp has in flight at once: a whole row of
 // up to 3072 values.
 constexpr int kSimtSteps = 12;
 
-
+// Route: 0, or the experts a lane of the last CTA's selection (route_short's C).
 // The route ticket (`ticket`, Route only) is one int of the arena's ticket page (zero since the
 // page was made, #889) or of the call's workspace (zeroed by the call in stream order), zero when
 // the grid starts; the last CTA sets it back. Not a device global (#882): two engines' routers in
 // flight on one GPU each count on their own.
-template <int T, bool Route, bool Staged>
+template <int T, int Route, bool Staged>
 __global__ __launch_bounds__(kRouterSimtWarps *
                              32) void router_simt_kernel(GemmArgs a, SelectArgs s, PlanArgs p,
                                                          int* ticket) {
@@ -66,7 +62,7 @@ __global__ __launch_bounds__(kRouterSimtWarps *
     // launches as the last CTA exits after the plan. Triggered early, its CTAs sat resident on the
     // SMs through the router and the shared expert's kernels on the branch stream waited behind
     // them (RTX 5090, Qwen3.6-35B C=4: the layer 80.5 -> 87.3 us; #617 K).
-    if (!Route && threadIdx.x == 0) pdl::trigger_dependents();
+    if (Route == 0 && threadIdx.x == 0) pdl::trigger_dependents();
     if (a.xq != nullptr) {
         const std::int64_t tasks  = static_cast<std::int64_t>(a.tokens) * (a.xq_ld / 32);
         const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * kRouterSimtWarps * 32;
@@ -123,11 +119,17 @@ __global__ __launch_bounds__(kRouterSimtWarps *
             }
         }
     }
+    // One butterfly step for all tokens at once: their shuffles wait together.
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        float other[T];
+#pragma unroll
+        for (int t = 0; t < T; ++t) other[t] = __shfl_xor_sync(0xffffffffU, acc[t], o);
+#pragma unroll
+        for (int t = 0; t < T; ++t) acc[t] += other[t];
+    }
 #pragma unroll
     for (int t = 0; t < T; ++t) {
-        float v = acc[t];
-#pragma unroll
-        for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffU, v, o);
         if (lane == 0 && live) {
             float bias = 0.0F;
             if (a.bias != nullptr) {
@@ -135,15 +137,14 @@ __global__ __launch_bounds__(kRouterSimtWarps *
                            ? __bfloat162float(static_cast<const __nv_bfloat16*>(a.bias)[row])
                            : static_cast<const float*>(a.bias)[row];
             }
-            a.out_f32[static_cast<std::int64_t>(t) * a.rows + row] = v + bias;
+            a.out_f32[static_cast<std::int64_t>(t) * a.rows + row] = acc[t] + bias;
         }
     }
-    if constexpr (Route) {
+    if constexpr (Route != 0) {
         // Every CTA's logits out before its ticket; the last one reads them all. Each warp's lane
         // 0 stores its rows: every thread's fence, then the barrier, before thread 0 counts the
         // CTA in (without it a CTA counted itself in while its other warps were still summing,
-        // and the last CTA routed on the logits buffer's previous bytes). x's staging is done
-        // (the barrier), so its shared memory holds the ids and the job offsets.
+        // and the last CTA routed on the logits buffer's previous bytes).
         __threadfence();
         __syncthreads();
         bool last = false;
@@ -153,33 +154,17 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         }
         if (!__syncthreads_or(last)) return;
         __threadfence();
-        int* ids     = reinterpret_cast<int*>(router_smem);
-        int* jobs_at = ids + 32;
-        // The selection on the CTA's warps (moe_route.cuh select_warps): 4 a token at T = 1,
-        // 2 at T = 2, 1 from T = 3.
-        if constexpr (T <= kRouterSimtWarps) {
-            select_warps<router_select_wpt(T)>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
-        } else {
-            // The host routes in the router only up to kRouterSimtWarps tokens (moe.cpp
-            // route_in_router): a wider launch here would plan unselected ids.
-            __trap();
-        }
-        __syncthreads();
-        if (warp == 0) plan_warp(p, lane, ids, jobs_at);
+        // x's staging is done (the barrier), so its shared memory is the route's.
+        route_short<Route, 1>(s, p, warp, lane, router_smem);
     }
 }
 
-template <int T, bool Route, bool Staged>
+template <int T, int Route, bool Staged>
 void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs& plan, int* ticket,
                   cudaStream_t stream) {
     const dim3 grid(static_cast<unsigned>((args.rows + kRouterSimtWarps - 1) / kRouterSimtWarps));
-    // The route's ids and job offsets reuse x's staging: 64 ints, then the fast selection's
-    // scores, keys and picks.
-    const std::size_t route_smem =
-        64 * sizeof(int) +
-        (T <= kRouterSimtWarps ? select_warps_smem_bytes(T, router_select_wpt(T)) : std::size_t{0});
-    const std::size_t smem = std::max<std::size_t>(Staged ? router_simt_smem_bytes(T, args.w.k) : 0,
-                                                   Route ? route_smem : 0);
+    std::size_t smem = Staged ? router_simt_smem_bytes(T, args.w.k) : 0;
+    if constexpr (Route != 0) smem = std::max(smem, route_short_smem_bytes<Route, 1>(T));
     const auto kernel = router_simt_kernel<T, Route, Staged>;
     // Urgent: a decode layer's shared expert runs beside it on the branch stream (moe.cpp
     // shared_branch), and its pending CTAs otherwise go first.
@@ -191,28 +176,36 @@ template <int T>
 void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* plan, int* ticket,
               cudaStream_t stream) {
     const bool staged = router_simt_smem_bytes(T, args.w.k) <= kStaticSharedBytesPerBlock;
-    if (select != nullptr) {
+    const auto launch = [&]<int Route>() {
+        const SelectArgs s = select != nullptr ? *select : SelectArgs{};
+        const PlanArgs p   = plan != nullptr ? *plan : PlanArgs{};
         if (staged) {
-            launch_route<T, true, true>(args, *select, *plan, ticket, stream);
+            launch_route<T, Route, true>(args, s, p, ticket, stream);
         } else {
-            launch_route<T, true, false>(args, *select, *plan, ticket, stream);
+            launch_route<T, Route, false>(args, s, p, ticket, stream);
         }
-    } else if (staged) {
-        launch_route<T, false, true>(args, SelectArgs{}, PlanArgs{}, nullptr, stream);
-    } else {
-        launch_route<T, false, false>(args, SelectArgs{}, PlanArgs{}, nullptr, stream);
+    };
+    if constexpr (T <= kRouterSimtWarps) {
+        if (select != nullptr) {
+            if (select->experts <= 128) {
+                launch.template operator()<4>();
+            } else {
+                launch.template operator()<8>();
+            }
+            return;
+        }
     }
+    launch.template operator()<0>();
 }
 
 } // namespace
 
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {
-    if (select != nullptr &&
-        (plan == nullptr || plan->assignments > 32 || select->tokens > kRouterSimtWarps ||
-         select->experts > kRouterRouteExperts || select->top_k > kRouterRouteTopK)) {
+    if (select != nullptr && (plan == nullptr || select->tokens > kRouterSimtWarps ||
+                              !short_route(select->experts, select->top_k))) {
         throw std::invalid_argument(
-            "moe: the router routes at most 32 assignments of at most 256 experts, top-k <= 8");
+            "moe: the router routes at most four tokens, 256 experts and top-k 8");
     }
     if (select != nullptr && route_ticket == nullptr) {
         throw std::invalid_argument("moe: a routing router counts on the call's route ticket");
