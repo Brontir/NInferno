@@ -263,6 +263,25 @@ void speculative_select_accepted_hidden(const Tensor& hidden, const Tensor& sele
     detail::speculative_select_accepted_hidden_launch(hidden, selectors, out, stream);
 }
 
+void speculative_place_side_drafts(Tensor& verify_ids, Tensor& hidden,
+                                   const Tensor& accepted_drafts, const Tensor& last_columns,
+                                   cudaStream_t stream) {
+    constexpr const char* op = "speculative_place_side_drafts";
+    require_dtype(hidden, DType::BF16, op, "hidden");
+    require_dtype(verify_ids, DType::I32, op, "verify_ids");
+    if (hidden.ne[0] <= 0 || hidden.ne[1] <= 0 || hidden.ne[2] <= 0 || hidden.ne[3] != 1) {
+        throw std::invalid_argument("speculative_place_side_drafts: invalid hidden shape");
+    }
+    if (verify_ids.ne[0] != hidden.ne[1] || verify_ids.ne[1] != hidden.ne[2] ||
+        verify_ids.ne[2] != 1 || verify_ids.ne[3] != 1) {
+        throw std::invalid_argument("speculative_place_side_drafts: invalid verify_ids shape");
+    }
+    require_vector(accepted_drafts, DType::I32, hidden.ne[2], op, "accepted_drafts");
+    require_vector(last_columns, DType::I32, hidden.ne[2], op, "last_columns");
+    detail::speculative_place_side_drafts_launch(verify_ids, hidden, accepted_drafts, last_columns,
+                                                 stream);
+}
+
 void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_map, std::int32_t n,
                               cudaStream_t stream) {
     constexpr const char* op = "proposal_remap_token_ids";

@@ -884,22 +884,23 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
         }
     }
     // BF16 is no packed format (make_patterned_weight has none, so the grid above holds none): the
-    // weight by hand, for the authorities only a BF16 weight reaches (the staged MMA).
-    {
+    // weight by hand, for the authorities only a BF16 weight reaches (the staged MMA, the rule of
+    // few rows).
+    for (const auto& [n, k] : {Shape{4096, 4096}, Shape{256, 2560}}) {
         Weight bf16{};
         bf16.payload         = payload;
-        bf16.payload_bytes   = std::size_t{4096} * 4096 * 2;
+        bf16.payload_bytes   = static_cast<std::size_t>(n) * k * 2;
         bf16.qtype           = QType::BF16;
-        bf16.shape[0]        = 4096;
-        bf16.shape[1]        = 4096;
-        bf16.padded_shape[0] = 4096;
-        bf16.padded_shape[1] = 4096;
+        bf16.shape[0]        = n;
+        bf16.shape[1]        = k;
+        bf16.padded_shape[0] = n;
+        bf16.padded_shape[1] = k;
         bf16.ndim            = 2;
         bf16.qdata           = payload;
-        bf16.n               = 4096;
-        bf16.k               = 4096;
+        bf16.n               = n;
+        bf16.k               = k;
         bf16.layout          = QuantLayout::Contiguous;
-        const generic::Problem problem{QType::BF16, LinearPolicy::A16Only, 4096, 4096,
+        const generic::Problem problem{QType::BF16, LinearPolicy::A16Only, n, k,
                                        generic::Epilogue::Store};
         if (!generic::supports(bf16))
             fail(std::string(b.name) + ": a BF16 weight is not supported");
@@ -909,9 +910,10 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
             const bool prefill = profile == 1;
             for (const std::int32_t t : {1, 4, 9, 16, 17, 64, 512}) {
                 if (prefill && t < 17) continue;
-                const std::string where =
-                    std::string(b.name) + " bf16 4096x4096" + (prefill ? " prefill" : "") +
-                    (profile == 2 ? " invariant" : "") + " T=" + std::to_string(t);
+                const std::string where = std::string(b.name) + " bf16 " + std::to_string(n) + "x" +
+                                          std::to_string(k) + (prefill ? " prefill" : "") +
+                                          (profile == 2 ? " invariant" : "") +
+                                          " T=" + std::to_string(t);
                 try {
                     const generic::RouteAnswer a =
                         generic::select_answer(problem, bf16, t, prefill);

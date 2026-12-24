@@ -459,14 +459,17 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     };
     // The decode problem has the lent decode bands, the prefill problem only a lent prefill route
     // (its decode widths are timed as usual, so its retime is the bands' alone). The own table
-    // holds neither. Where the wide tile's rule takes Q8's prefill ahead of any table, the prefill
-    // problem is a BF16 weight, which that tile does not read.
+    // holds neither. The decode problem is a Q6 weight, whose verify calls the ring tile's rule
+    // leaves to the tables (format_rules.h ring_verify). Where the wide tile's rule takes Q8's
+    // prefill ahead of any table, the prefill problem is a BF16 weight, which that tile does not
+    // read.
+    const auto q6  = QType::Q6_G64_FP16;
     const auto q8  = QType::Q8_G32_FP16;
     const auto a16 = ops::LinearPolicy::A16Only;
     const bool wide_reads =
         generic::wide_capacity_bytes({q8, a16, 2560, 3072, generic::Epilogue::Store}, nullptr, 64,
                                      64) > 0;
-    const Case dec{"q8 lent decode", q8, a16, 2560, 2048};
+    const Case dec{"q6 lent decode", q6, a16, 2560, 2048};
     const Case pre{"lent prefill", wide_reads ? QType::BF16 : q8, a16, 2560, 3072};
     const auto dir = scratch / "tables";
     std::filesystem::create_directories(dir);
@@ -479,7 +482,7 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         << table(gpu, entry(q8, 4096, 1024, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])"));
     std::ofstream(dir / (similar.front() + ".json"))
         << table(similar.front(),
-                 entry(q8, dec.n, dec.k, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])") + ", " +
+                 entry(dec.qtype, dec.n, dec.k, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])") + ", " +
                      entry(pre.qtype, pre.n, pre.k, R"("prefill": "rmma.m1.n8.w4x1")"));
     // Restored before return: the scratch directory is removed after the test.
     const std::string previous_dir = ops::route_table_dir();
@@ -620,6 +623,7 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
                          generic::prefill_band_candidates(heuristic, ddec.weight, dec.policy)) {
                         options.push_back(r);
                     }
+                    options.push_back(*generic::parse_route("rmma.m1.n1.w1x16"));
                     for (const auto r : options) {
                         if (r == heuristic || !generic::route_admits(r, ddec.weight, dec.policy)) {
                             continue;

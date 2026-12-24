@@ -9,6 +9,8 @@
 #include "core/linear_attention_state.h"
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "ninferno/ops/draft_choices.h"
+#include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/qwen4_ple.h"
@@ -163,22 +165,30 @@ public:
                                const Tensor& linear_state_destination_slots,
                                ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                                Tensor& logits);
+    // `sides`: columns beside the rows' chains (side drafts), their places counted as
+    // cache_positions are.
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                             Tensor& logits, Tensor& target_tokens);
+                             Tensor& logits, Tensor& target_tokens,
+                             const ops::GdnSideColumns* sides = nullptr);
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                              Tensor& logits, Tensor& target_tokens, DFlashFeatureSink& sink);
+    // Every attention layer's keys and values of batch row b from position from[b] to to[b]
+    // (ops::causal_kv_move).
+    void move_text_keys(const Tensor& kv_table_rows, const Tensor& from, const Tensor& to);
     void mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidden,
                                   const Tensor& cache_positions, const Tensor& rope_positions,
                                   const Tensor& valid_columns, const Tensor& kv_table_rows,
                                   ops::CausalAttentionExecutionEnvelope envelope,
                                   Tensor& mtp_hidden, const Tensor* commit_slots = nullptr);
-    void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens);
+    // `choices` also takes the step's best tokens.
+    void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens,
+                           ops::DraftChoices* choices = nullptr);
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
                            int logits_column, Tensor* logits, Tensor* draft_token,
@@ -246,7 +256,8 @@ private:
                                   const Tensor& kv_table_rows,
                                   const Tensor& linear_state_source_slots,
                                   ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                                  Tensor& logits, Tensor& target_tokens, Tap& tap);
+                                  Tensor& logits, Tensor& target_tokens, Tap& tap,
+                                  const ops::GdnSideColumns* sides);
 
     void mtp_forward_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                           Tensor& x, Tensor& ah);
@@ -261,7 +272,8 @@ private:
                            const Tensor& positions, const Tensor& rope_positions,
                            ops::CausalAttentionExecutionEnvelope envelope, bool final_chunk,
                            Tensor* final_hidden, Tensor* logits, Tensor* draft_token);
-    void proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens);
+    void proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens,
+                         ops::DraftChoices* choices = nullptr);
 
     struct MultimodalPrefill {
         std::span<const int> token_ids;
@@ -299,6 +311,7 @@ private:
     const Tensor* active_linear_state_source_slots_                                = nullptr;
     const Tensor* active_linear_state_destination_slots_                           = nullptr;
     const Tensor* active_valid_columns_                                            = nullptr;
+    const ops::GdnSideColumns* active_sides_                                       = nullptr;
     const Tensor* active_backend_kv_table_rows_                                    = nullptr;
     const ops::CausalAttentionExecutionEnvelope* active_causal_attention_envelope_ = nullptr;
     std::int32_t active_sequence_batch_                                            = 0;

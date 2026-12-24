@@ -36,24 +36,27 @@ ring | Iq2S 128x1 96 columns 16 bits launch plain | 18 | 255 registers: a lane's
 ring | Iq2S 64x1 56 columns 16 bits launch gated | 8 | 255 registers: the codec's products beside the sums of 7 tiles of 8 columns
 ring | Iq2S 64x1 64 columns 16 bits launch gated | 3 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
 ring | Iq2S 64x1 64 columns 16 bits launch plain | 7 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
-ring | Iq2Xs 128x1 72 columns 16 bits launch gated | 7 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 128x1 72 columns 16 bits launch gated | 6 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
 ring | Iq2Xs 128x1 72 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 128x1 80 columns 16 bits launch gated | 9 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 128x1 80 columns 16 bits launch plain | 12 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 128x1 88 columns 16 bits launch gated | 12 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 128x1 80 columns 16 bits launch gated | 16 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 128x1 88 columns 16 bits launch gated | 14 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
 ring | Iq2Xs 128x1 88 columns 16 bits launch plain | 14 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 128x1 96 columns 16 bits launch gated | 17 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 128x1 96 columns 16 bits launch plain | 17 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq2Xs 64x1 64 columns 16 bits launch gated | 6 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
-ring | Iq2Xs 64x1 64 columns 16 bits launch plain | 2 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
-ring | Iq2Xxs 128x1 64 columns 8 bits launch gated | 5 | 128 registers, the compiler's choice where no bound is asked (ring_bound_ctas)
+ring | Iq2Xs 128x1 96 columns 16 bits launch gated | 18 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 128x1 96 columns 16 bits launch plain | 16 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq2Xs 32x2 16 columns 16 bits own plain | 1 | 128 registers, the compiler's choice where no bound is asked (ring_bound_ctas)
+ring | Iq2Xs 64x1 64 columns 16 bits launch plain | 4 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
+ring | Iq2Xxs 128x1 72 columns 16 bits launch gated | 6 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
+ring | Iq2Xxs 128x1 72 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
 ring | Iq2Xxs 128x1 80 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 128x1 80 columns 16 bits launch plain | 5 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
+ring | Iq2Xxs 128x1 80 columns 16 bits launch plain | 9 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
 ring | Iq2Xxs 128x1 88 columns 16 bits launch gated | 2 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 128x1 88 columns 16 bits launch plain | 10 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 128x1 96 columns 16 bits launch gated | 9 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 128x1 96 columns 16 bits launch plain | 13 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 64x2 56 columns 8 bits launch plain | 7 | 128 registers, the compiler's choice where no bound is asked (ring_bound_ctas)
+ring | Iq2Xxs 128x1 88 columns 16 bits launch plain | 5 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
+ring | Iq2Xxs 128x1 96 columns 16 bits launch gated | 6 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq2Xxs 128x1 96 columns 16 bits launch plain | 12 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq2Xxs 64x1 64 columns 16 bits launch gated | 3 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
+ring | Iq2Xxs 64x2 32 columns 16 bits own plain | 1 | 128 registers, the compiler's choice where no bound is asked (ring_bound_ctas)
+ring | Iq2Xxs 64x2 48 columns 8 bits launch gated | 3 | 128 registers, the compiler's choice where no bound is asked (ring_bound_ctas)
+ring | Iq2Xxs 64x2 56 columns 8 bits launch plain | 6 | 128 registers, the compiler's choice where no bound is asked (ring_bound_ctas)
 ring | Iq3S 128x1 72 columns 16 bits launch gated | 4 | 254 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
 ring | Iq3S 128x1 72 columns 16 bits launch plain | 9 | 255 registers: a lane's sums of 9 tiles of 8 columns beside the codec's products
 ring | Iq3S 128x1 80 columns 16 bits launch gated | 3 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products

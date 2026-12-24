@@ -6368,3 +6368,57 @@ On the RTX 2080 Ti flushing the L2 takes the SM's copy of the code too, so its t
 - Spare drafts beside the chain (decision 127) for a mixture of experts, now that five to eight tokens cost less: from four to nine tokens a layer grows by 72 to 75 us on an RTX 3090, 3 ms on a round of 9.6, for 14 % more tokens a round. They pay below 1.3 ms.
 
 **What would reverse it.** A board on which a layer of `moe_bench` takes 1 % longer than with `select_plan_kernel` at any width to sixteen tokens.
+
+## 151. The rounds of the Qwen family verify side drafts too (24.12, two models, servers on three boards)
+
+**Question.** A round of Gemma 4 verifies the drafter's next choices in the columns its chain leaves free
+([127](#127-side-drafts-a-rounds-free-columns-hold-the-drafters-next-choices-2312-rounds-recorded-on-three-models-servers-on-six-boards)).
+The tables there say that they mend as many breaks of Qwen3.8 27B. But its layers are of two kinds. An attention layer can read around a
+column. A GDN layer has a state that every column changes for the next. What does a side column cost there?
+
+**Decision.** `--side-drafts auto` gives them to every MTP round of Qwen 3.5, 3.6 and 3.8, by the price of 127.
+
+- *The recurrence walks the chain once.* A side column starts from the state its parent leaves and nothing starts from it: the kernel takes
+  it beside the chain's next column, from a copy of the state in the same registers, and drops the copy. So `m` side columns are `m` columns
+  of arithmetic and no pass over the state. The convolution before it reads the three tokens of the column's own path.
+- *What an accepted one leaves* is what a chain would have left, bit for bit. The record of a round keeps every column's transition. The
+  fold replays the chain up to the parent and then the side column's.
+- *Its keys and values* stand past the chain, and move to their place in all attention layers in one launch.
+- *The MTP layer* reads the target's hidden of the accepted column at its place, and the round goes on as one without side drafts.
+
+**Measured, rounds.** Greedy prompts of the real-model test (`ninferno_speculation_side_drafts_real_test`), Qwen3.8 27B with three drafts,
+rounds until all answers are written, no side drafts / 2 / 10:
+
+| Board and quantization | rounds | breaks mended |
+|---|---|---|
+| RTX 5090, UD-Q4_K_S | 250 / 231 / 219 | - / 52 / 84 |
+| RTX 3090, UD-Q4_K_S | 255 / 226 / 212 | - / 45 / 78 |
+| RTX 4070 Ti SUPER, UD-IQ3_XXS | 261 / 245 / 234 | - / 48 / 120 |
+
+**Measured, served.** `unsloth/Qwen3.5-9B-MTP-GGUF` Q4_K_M, whose default start drafts with its MTP layer, `--side-drafts auto` against `off`, 20
+chats of 256 tokens a stream, the arms in the order off, auto, auto, off: tokens a second and ms a round.
+
+| Board | requests | off | auto | |
+|---|---:|---:|---:|---:|
+| RTX 4070 Ti SUPER | 1 | 221.1, 11.74 | 252.1, 12.14 | +14.0 % |
+|  | 2 | 386.9, 12.27 | 431.6, 12.62 | +11.6 % |
+|  | 4 | 696.4, 13.65 | 732.8, 14.63 | +5.2 % |
+| RTX 5090 | 1 | 531.8 | 586.1 | +10.2 % |
+|  | 2 | 947.1 | 981.8 | +3.7 % |
+|  | 4 | 1610.9 | 1667.9 | +3.5 % |
+| RTX 3090 (off once) | 1 | 265.3, 9.78 | 289.2, 10.04 | +9.0 % |
+|  | 2 | 444.7, 10.81 | 480.8, 11.35 | +8.1 % |
+|  | 4 | 803.8, 11.25 | 793.5, 11.47 | -1.3 % |
+
+- *Four requests on the RTX 3090 lose 1.3 %.* The load table takes the depth by the chain's price alone and the side drafts after it;
+  the two want one price.
+
+**Not covered.**
+
+- *The choice of a drafter* rests on pairs measured without side drafts. The plain `unsloth/Qwen3.5-9B-GGUF` starts with DFlash, which has none:
+  234 and 651 tokens a second at one and four requests on an RTX 4070 Ti SUPER, less than MTP gives there now.
+- *Qwen4.* Its PLE history and its QSA tails advance along a chain. Three drafts with five side drafts would give 14 % more tokens a round,
+  and a column of a mixture of experts costs more than that yet (127).
+- *Mixtures of experts* of this family take none by default, for the same reason. `--side-drafts N` gives them.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol.

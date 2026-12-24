@@ -1,0 +1,96 @@
+#pragma once
+
+// How a call of Gemma 4's prompt kernel shares its rows and keys among CTAs. Plain C++: the launch
+// (prompt.cu), the kernel and the configuration choice's estimate (product/choice/choice.cpp) read
+// the same definitions.
+//
+// An item is 64 rows of a KV head, or 16 where a full layer's call has a few tokens. The keys of a
+// full layer are cut into blocks by their place in the text. A row's sums of every block start from
+// zero and join in the order of the text, so who sums which block, and when, is not in the bytes. A
+// sweep is a CTA over all blocks of an item, one after the other. A part is one over a single
+// block; gemma4_prompt_merge_kernel joins an item's. A call sweeps as many items as fill whole
+// waves of the board, and the blocks of those left over, its tail, are parts.
+
+#include "ops/common/math.h"
+
+#include <algorithm>
+#include <cstddef>
+
+namespace ninferno::ops {
+
+inline constexpr int kGemma4PromptItemRows   = 64;
+inline constexpr int kGemma4PromptNarrowRows = 16;
+inline constexpr int kGemma4PromptTileKeys   = 32;
+inline constexpr int kGemma4PromptBlockTiles = 64;
+inline constexpr int kGemma4PromptBlockKeys  = kGemma4PromptBlockTiles * kGemma4PromptTileKeys;
+inline constexpr int kGemma4PromptCutHeadDim = 512; // of the full layers
+
+[[nodiscard]] constexpr int gemma4_prompt_blocks(int keys) {
+    return div_up(std::max(keys, 1), kGemma4PromptBlockKeys);
+}
+
+// Whether a call over at most `keys` keys has more than one block.
+[[nodiscard]] constexpr bool gemma4_prompt_cuts(int head_dim, int window, int keys) {
+    return head_dim == kGemma4PromptCutHeadDim && window == 0 && gemma4_prompt_blocks(keys) > 1;
+}
+
+// The items of a call a KV head.
+[[nodiscard]] constexpr int gemma4_prompt_row_blocks(int tokens, int group,
+                                                     int rows = kGemma4PromptItemRows) {
+    return div_up(tokens * group, rows);
+}
+
+struct Gemma4PromptSchedule {
+    int rows;     // of an item: 64, or 16
+    int items;    // of the call
+    int sweeps;   // the first of them; an uncut call sweeps none
+    int parts;    // of the items after them, block by block
+    int a_launch; // and how many of the parts go at a time: their sums wait for the merge
+};
+
+// A full layer's call of `tokens` with `group` rows a KV head each, over at most `keys` keys,
+// `slots` CTAs running at a time.
+[[nodiscard]] constexpr Gemma4PromptSchedule
+gemma4_prompt_schedule(int tokens, int group, int kv_heads, int keys, int slots) {
+    const int blocks = gemma4_prompt_blocks(keys);
+    const int wide   = gemma4_prompt_row_blocks(tokens, group) * kv_heads;
+    const int narrow = gemma4_prompt_row_blocks(tokens, group, kGemma4PromptNarrowRows) * kv_heads;
+    // A call has four times as many items of 16 rows, and each takes a little over half the time:
+    // they are for a few tokens, whose parts leave much of the board idle.
+    if (div_up(narrow * blocks, slots) < 2 * div_up(wide * blocks, slots)) {
+        const int parts = narrow * blocks;
+        return {kGemma4PromptNarrowRows, narrow, 0, parts, std::min(parts, 3 * slots)};
+    }
+    // Parts take more than a sweep over the same keys, a twentieth of a block each for their start,
+    // and a launch of them ends with some of the board idle, for 0.4 of a block. Three waves a
+    // launch keep that in bounds, and a tail of nearly a wave is swept.
+    const int tail     = wide % slots;
+    const int parts    = tail * blocks;
+    const int a_launch = std::min(parts, 3 * slots);
+    const double sweep = static_cast<double>(keys) / kGemma4PromptBlockKeys;
+    const double side =
+        parts > 0 ? (sweep + 0.05 * blocks) * tail / slots + 0.4 * div_up(parts, a_launch) : 0.0;
+    if (blocks == 1 || side >= sweep) {
+        return {kGemma4PromptItemRows, wide, blocks > 1 ? wide : 0, 0, 0};
+    }
+    return {kGemma4PromptItemRows, wide, wide - tail, parts, a_launch};
+}
+
+// The sums of an item in memory: 17 vectors a lane, its rows' `head_dim` values in FP16 and, of
+// each lane's two rows, the weights' sum and exponent.
+inline constexpr int kGemma4PromptSumVectors = 17;
+
+[[nodiscard]] constexpr std::size_t gemma4_prompt_sum_bytes(int rows) {
+    return std::size_t(kGemma4PromptSumVectors) * 16 * (rows / 16 * kGemma4PromptCutHeadDim / 8);
+}
+
+// What calls of up to `tokens` over up to `keys` keys hold: an item's sums up to the block in hand,
+// and those of a launch's parts. Those of 16 rows, four for one of 64, take no more.
+[[nodiscard]] constexpr std::size_t gemma4_prompt_sums_bytes(int tokens, int group, int kv_heads,
+                                                             int keys, int slots) {
+    const int items = gemma4_prompt_row_blocks(tokens, group) * kv_heads;
+    const int parts = std::min(3 * slots, std::min(items, slots) * gemma4_prompt_blocks(keys));
+    return (items + parts) * gemma4_prompt_sum_bytes(kGemma4PromptItemRows);
+}
+
+} // namespace ninferno::ops

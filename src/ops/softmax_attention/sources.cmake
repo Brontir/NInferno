@@ -17,6 +17,7 @@ ninferno_target_sources(ninferno_ops PRIVATE
 )
 ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/common/causal_column_chunks.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/kv_move.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/bf16/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/prompt_fast_launch.cu"

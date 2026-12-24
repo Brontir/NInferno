@@ -173,6 +173,20 @@ void speculative_select_accepted_hidden_launch(const Tensor& hidden, const Tenso
     CUDA_CHECK(cudaGetLastError());
 }
 
+void speculative_place_side_drafts_launch(Tensor& verify_ids, Tensor& hidden,
+                                          const Tensor& accepted_drafts, const Tensor& last_columns,
+                                          cudaStream_t stream) {
+    constexpr int kBlock = 256;
+    const int rows       = hidden.ne[0];
+    const dim3 grid(static_cast<unsigned int>(std::max(1, div_up(rows, kBlock))),
+                    static_cast<unsigned int>(hidden.ne[2]));
+    speculative_place_side_drafts_kernel<<<grid, kBlock, 0, stream>>>(
+        static_cast<std::int32_t*>(verify_ids.data), static_cast<__nv_bfloat16*>(hidden.data),
+        static_cast<const std::int32_t*>(accepted_drafts.data),
+        static_cast<const std::int32_t*>(last_columns.data), rows, hidden.ne[1]);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t* id_map,
                                      std::int32_t n, cudaStream_t stream) {
     constexpr int kBlock = 256;

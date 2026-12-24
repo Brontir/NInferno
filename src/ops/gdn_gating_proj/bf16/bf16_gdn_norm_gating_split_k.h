@@ -16,17 +16,24 @@
 namespace ninferno::ops::detail::gdn_split {
 
 inline constexpr int kColumns = 64, kWarps = 8, kThreads = kWarps * 32;
-// The widest call, and the largest geometry: the 27B's 48 heads of 5120.
+// The widest call of one tile of tokens, and the largest geometry: the 27B's 48 heads of 5120.
 inline constexpr int kMostTokens = 32, kMostRows = 96, kMostD = 5120;
 // The tokens a CTA norms, and the lines (32 output rows of a token) a CTA adds up.
 inline constexpr int kNormTokens = 2, kLines = 2;
+
+// A wide call, a prompt's, runs a pass of kPassTokens at a time, in tiles of kTileTokens. A CTA
+// takes every kChains-th split of K one after another and adds their dots up as a fold does
+// (gdn_split_folds), so a token's sums are those of a call of one tile, and its partial dots take
+// D / 64 / kChains times less room. It norms kWideNormTokens tokens, or adds up kWideLines lines.
+inline constexpr int kPassTokens = 1024, kTileTokens = 64, kChains = 16;
+inline constexpr int kWideNormTokens = 4, kWideLines = 8;
 
 [[nodiscard]] NINFERNO_GDN_SPLIT_HD constexpr int lines_of(int heads) {
     return (2 * heads + 31) / 32;
 }
 
-// The CTAs of a call in the order of their index: a split of K each, then the tokens' norms, then
-// the sums of the splits' partial dots.
+// The CTAs of a call in the order of their index: the splits of K (a wide call's: the chains of
+// every tile of tokens), the tokens' norms, the sums of the partial dots.
 struct Grid {
     int splits = 0, norms = 0, folds = 0;
 
@@ -36,27 +43,46 @@ struct Grid {
     [[nodiscard]] NINFERNO_GDN_SPLIT_HD constexpr int ctas() const { return parts() + folds; }
 };
 
-[[nodiscard]] constexpr Grid grid_of(int d, int heads, int tokens) {
-    return {d / kColumns, (tokens + kNormTokens - 1) / kNormTokens,
-            (lines_of(heads) * tokens + kLines - 1) / kLines};
+[[nodiscard]] constexpr int ceil_div(int a, int b) { return (a + b - 1) / b; }
+
+[[nodiscard]] constexpr bool wide(int tokens) { return tokens > kMostTokens; }
+
+// The partial dots a call keeps of an output: of every split, or of every chain of them.
+[[nodiscard]] constexpr int kept_of(int d, int tokens) {
+    const int splits = d / kColumns;
+    return wide(tokens) && splits > kChains ? kChains : splits;
 }
 
-// Whether the kernel takes the call: whole MMA tiles of rows.
+// The grid of a call, or of a wide call's pass.
+[[nodiscard]] constexpr Grid grid_of(int d, int heads, int tokens) {
+    const int kept = kept_of(d, tokens), lines = lines_of(heads) * tokens;
+    if (!wide(tokens)) return {kept, ceil_div(tokens, kNormTokens), ceil_div(lines, kLines)};
+    return {kept * ceil_div(tokens, kTileTokens), ceil_div(tokens, kWideNormTokens),
+            ceil_div(lines, kWideLines)};
+}
+
+// Whether the kernel reads the geometry: whole MMA tiles of rows.
+[[nodiscard]] constexpr bool reads(int d, int heads) {
+    return d % kColumns == 0 && d <= kMostD && heads % 8 == 0 && 2 * heads <= kMostRows;
+}
+
+// Whether a call of one tile of tokens may take the kernel, a decode's or a verify's.
 [[nodiscard]] constexpr bool takes(int d, int heads, int tokens) {
-    return d % kColumns == 0 && d <= kMostD && heads % 8 == 0 && 2 * heads <= kMostRows &&
-           tokens >= 1 && tokens <= kMostTokens;
+    return reads(d, heads) && tokens >= 1 && !wide(tokens);
 }
 
 // The CTA's shared memory: the weight rows and the tokens in FP16, or a sum a thread.
 [[nodiscard]] constexpr int shared_bytes(int heads, int tokens) {
-    const int operands = (2 * heads + (tokens + 7) / 8 * 8) * kColumns * 2;
-    return operands > kThreads * 4 ? operands : kThreads * 4;
+    const int held     = wide(tokens) ? kTileTokens : ceil_div(tokens, 8) * 8;
+    const int operands = (2 * heads + held) * kColumns * 2, sums = kThreads * 4;
+    return operands > sums ? operands : sums;
 }
 
 // The partial dots of every split and the tokens' RMS scales.
 [[nodiscard]] constexpr std::size_t partial_bytes(int d, int heads, int tokens) {
     return static_cast<std::size_t>(tokens) *
-           (static_cast<std::size_t>(d / kColumns) * lines_of(heads) * 32 + 1) * sizeof(float);
+           (static_cast<std::size_t>(kept_of(d, tokens)) * lines_of(heads) * 32 + 1) *
+           sizeof(float);
 }
 
 } // namespace ninferno::ops::detail::gdn_split

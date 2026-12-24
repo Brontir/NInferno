@@ -346,8 +346,6 @@ const std::vector<Spec>& specs() {
              "kAttentionTileHeadDim",
              "kAttentionTiledMinWidth",
              "kGemmaChainMinTokens",
-             "kGemmaPromptRows",
-             "kGemmaPromptKeys",
              // measurements of accuracy (KLD against the exact reference): data, not fitted
              "kKldDefaultFamily",
              "kQuantKldFamily",
