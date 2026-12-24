@@ -239,8 +239,10 @@ void check_recurrence(std::int32_t value_heads, const Window& w, DType state_typ
     GdnReplayRecords records({storage.p, storage.bytes}, layout);
     auto layer      = records.layer(1, w.batch);
     const Bf16 conv = random_bf16(columns * channels, seed + 5, 1.0F);
-    cuda_check(cudaMemcpy(layer.conv.data, conv.data(), conv.size() * 2, cudaMemcpyHostToDevice),
+    cuda_check(cudaMemcpyAsync(layer.conv.data, conv.data(), conv.size() * 2,
+                               cudaMemcpyHostToDevice, nullptr),
                "conv record");
+    cuda_synchronize();
 
     LayoutBuilder state_plan;
     const auto state_layout =
