@@ -492,9 +492,17 @@ inline constexpr int kRingSmRegisters = 65536;
     // them run: Ampere's bring an SM more than six bytes a clock, later ones fewer. A later board
     // that brings more (RTX 5050, the laptops' RTX 4060 and 50 series, H100) runs as many CTAs as
     // the kernel leaves room for (ring_resident_ctas).
+    //   An int8 tile leaves it for twelve warps, a heavy one too. On the boards of two CTAs its
+    // loop is as fast in the 136 registers a thread of three as in 208 (44 calls of eleven formats
+    // at 5 and 8 tokens, RTX 4070 Ti and 4090: level; 24 on an RTX 4070 Ti SUPER: level), and a
+    // board that brings more has work for the third: with that RTX 4070 Ti SUPER slowed to the
+    // bytes a clock of a laptop's RTX 4060 the 24 calls take 2.5 % less than on tiles without these
+    // registers, the worst 1.1 more; by two CTAs 3.3 % less, but IQ3_S's SwiGLU 4.5 more.
     const double bytes = arch < 89 ? 2 * kRingRichBytes : kRingRichBytes;
+    const int warps =
+        tile.planes == 1 && arch >= 89 ? 12 : ring_fed_warps(codec, work, tile, bytes);
     const int held     = ring_held_ctas(codec, tile, ring_sm_bytes(arch), arch);
-    const int fed      = ring_fed_warps(codec, work, tile, bytes) * 32 / tile.threads();
+    const int fed      = warps * 32 / tile.threads();
     const int ctas     = fed < 1 ? 1 : fed < held ? fed : held;
     const int most     = (kRingSmRegisters - beside) / (tile.threads() * ctas) / 8 * 8;
     return most < 255 ? most : 255;
@@ -713,7 +721,7 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRt
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
                                 {.sms = 3, .shared_per_sm = 102400, .arch = 86}) == 4);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
-                                {24, 102400, 7.3, 128, 89}) == 2);
+                                {24, 102400, 7.3, 128, 89}) == 3);
 
 // The shared memory of a CTA that leaves an SM room for `each` of them and for no CTA more: the
 // least such, in whole KiBs. Where the weight walk's companion is on an SM, the SM keeps one split
