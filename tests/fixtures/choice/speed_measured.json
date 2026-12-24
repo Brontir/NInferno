@@ -330,9 +330,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 64.65,
-   "prefill": 1843,
-   "source": "run_sw.sh 2026-10-23 kv_bf16",
+   "decode": 80.61,
+   "prefill": 2398,
+   "source": "ninferno_bench 2026-12-24 kv_bf16",
    "prompt": 21365
   },
   {
@@ -344,9 +344,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 79.76,
-   "prefill": 2323,
-   "source": "run_sw.sh 2026-10-23 kv_fp8",
+   "decode": 80.47,
+   "prefill": 2384,
+   "source": "ninferno_bench 2026-12-24 kv_fp8",
    "prompt": 21365
   },
   {
@@ -358,9 +358,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 79.05,
-   "prefill": 2427,
-   "source": "run_sw.sh 2026-10-23 kv_k8v4",
+   "decode": 80.09,
+   "prefill": 2495,
+   "source": "ninferno_bench 2026-12-24 kv_k8v4",
    "prompt": 21365
   },
   {
@@ -372,9 +372,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 80.49,
-   "prefill": 2018,
-   "source": "run_sw.sh 2026-10-23 kv_nvfp4",
+   "decode": 81.13,
+   "prefill": 2081,
+   "source": "ninferno_bench 2026-12-24 kv_nvfp4",
    "prompt": 21365
   },
   {
@@ -442,9 +442,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 75.62,
-   "prefill": 5506,
-   "source": "run_sw.sh 2026-10-23 kv_bf16",
+   "decode": 76.75,
+   "prefill": 5713,
+   "source": "ninferno_bench 2026-12-24 kv_bf16",
    "prompt": 21365
   },
   {
@@ -456,9 +456,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 80.59,
-   "prefill": 5720,
-   "source": "run_sw.sh 2026-10-23 kv_fp8",
+   "decode": 81.42,
+   "prefill": 5899,
+   "source": "ninferno_bench 2026-12-24 kv_fp8",
    "prompt": 21365
   },
   {
@@ -470,9 +470,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 81.88,
-   "prefill": 5694,
-   "source": "run_sw.sh 2026-10-23 kv_k8v4",
+   "decode": 82.42,
+   "prefill": 5876,
+   "source": "ninferno_bench 2026-12-24 kv_k8v4",
    "prompt": 21365
   },
   {
@@ -484,9 +484,9 @@
    "state": "f16",
    "concurrency": 1,
    "context": 22184,
-   "decode": 82.38,
-   "prefill": 4938,
-   "source": "run_sw.sh 2026-10-23 kv_nvfp4",
+   "decode": 83.54,
+   "prefill": 5322,
+   "source": "ninferno_bench 2026-12-24 kv_nvfp4",
    "prompt": 21365
   },
   {

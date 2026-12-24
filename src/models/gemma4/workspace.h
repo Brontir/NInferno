@@ -34,11 +34,13 @@ inline constexpr std::size_t kTargetWorkspaceReserve = std::size_t(64) << 20;
 // The widest Op's transient capacity in a call of up to `columns` tokens: the projections given,
 // the attention of either kind over `max_context`, the Gemma MoE kernel, the head (its policy and
 // A16 for the exact logits) and the sampler. `routed_experts`: a generic MoE layer's own capacity
-// (moe_workspace_bytes over its weights; 0 when none or unknown).
+// (moe_workspace_bytes over its weights; 0 when none or unknown). `ring_call`: the widest call the
+// lanes' sliding rings hold, 0 for every one; the keys and values of a wider one lie beside its
+// attention.
 [[nodiscard]] std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
                                           const WorkspaceLinear& head, std::int32_t max_context,
                                           std::int32_t columns, std::int32_t head_columns,
-                                          std::size_t routed_experts);
+                                          std::size_t routed_experts, std::int32_t ring_call);
 
 // The signals (ArenaPage::signals) of the attention of either kind in rounds of `batch` rows of up
 // to `tokens` columns each over `max_context`: 0 outside the invariant route profile.

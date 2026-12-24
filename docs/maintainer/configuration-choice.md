@@ -166,11 +166,9 @@ DECISIONS 82) but no exact-route factor; Turing has one lab card. A reference ca
 the compute capability its lab cards share (DECISIONS 83): the GB10 (12.1) lies in gb20x's row,
 whose lab cards are 12.0, and keeps the family's defaults (gate `reference_other_capability`: the
 KV codec, the quantization by the rule, the drafter by the profile, and no MoE chunk decided there).
-Within one capability every board decides the same, even where its own DRAM bytes a SM-clock put a
-codec in another bound form than the reference card's (the L4, L40 and L40S read Qwen 3.5's NVFP4 KV
-DRAM-bound where Ada's reference card reads it SM-bound; the RTX 4060 and 4070 lie above the lab
-cards' span): the byte class reads no continuous fact (B1), and the estimate, priced on the board,
-shows the difference.
+Within one capability every board decides the same, even where its own DRAM bytes a SM-clock lie
+outside the lab cards' span (the RTX 4060 and 4070 above it): the byte class reads no continuous fact
+(B1), and the estimate, priced on the board, shows the difference.
 
 **Auto's steps.** Each own-context step (`quant_own_targets`: min(native, 32K), 16K, 8K) is tried
 above the quality floor before any quantization below it. Where the worth decides, a narrower KV

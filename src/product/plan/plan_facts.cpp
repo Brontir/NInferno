@@ -297,8 +297,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         break;
     case models::StateFamily::Gemma4:
         if (s.sliding_layers == 0) { return "a Gemma 4 model without sliding layers"; }
-        // Without KV sharing a prefill splits its sliding layers' calls (gemma4 Config::
-        // splits_ring_calls): every attending layer owns its keys and values.
+        // Without KV sharing the sliding rings are short (gemma4 Config::short_rings): every
+        // attending layer owns its keys and values.
         if (g.full_attending == g.full_layers && g.sliding_attending == g.sliding_layers) {
             s.ring_call = models::kGemma4RingCallTokens;
         }
