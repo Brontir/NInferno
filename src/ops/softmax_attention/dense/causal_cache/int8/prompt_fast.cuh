@@ -27,7 +27,6 @@
 
 #include "ops/softmax_attention/common/causal_epilogue.cuh"
 #include "ops/softmax_attention/common/causal_operands.h"
-#include "ops/softmax_attention/common/key_block_mask.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_layout.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/tile_io.cuh"
 
@@ -186,10 +185,7 @@ struct Int8PromptRows {
 // A sweep (Parallel false) takes its rows over every block in turn. Parallel: a CTA takes one block
 // of a KV head's rows, (token, query head) pairs side by side, 16 a warp, so that a call of a few
 // tokens still fills the warps that wait on the same key tile.
-// KeyMask: key_mask (Qwen4 QSA's selection, rows = the call's columns) restricts every row's keys
-// further; a warp skips a tile none of its rows admits. Its keys run as one block.
-template <typename Geometry, typename Metadata, int Warps, bool KeyMask = false,
-          bool Parallel = false>
+template <typename Geometry, typename Metadata, int Warps, bool Parallel = false>
 __global__ __launch_bounds__(
     Int8PromptFastShape<Warps, Parallel>::kThreads,
     Parallel ? 2 : 1) void int8_kv_prompt_fast_kernel(const __nv_bfloat16* __restrict__ q,
@@ -201,8 +197,7 @@ __global__ __launch_bounds__(
                                                       const std::int32_t* __restrict__ positions,
                                                       float scale, __nv_bfloat16* __restrict__ out,
                                                       std::int32_t width, std::int32_t narrow_slots,
-                                                      Int8PromptBlocks blocks,
-                                                      CausalKeyBlockMask key_mask = {}) {
+                                                      Int8PromptBlocks blocks) {
     constexpr int D             = kInt8PromptFastD;
     constexpr int DB16          = D / 2;
     using Shape                 = Int8PromptFastShape<Warps, Parallel>;
@@ -439,12 +434,6 @@ __global__ __launch_bounds__(
         tile_live    = false;
         const int k0 = kb * Bc;
         if (!warp_active || k0 > warp_max_qabs) { return; }
-        [[maybe_unused]] unsigned admit0 = 0U, admit1 = 0U;
-        if constexpr (KeyMask) {
-            admit0 = qabs0 >= 0 ? key_mask.blocks<Bc / 4>(rows.token(gid), k0) : 0U;
-            admit1 = qabs1 >= 0 ? key_mask.blocks<Bc / 4>(rows.token(gid + 8), k0) : 0U;
-            if (!__any_sync(FullMask, (admit0 | admit1) != 0U)) { return; }
-        }
         const unsigned char* base  = stage_base(kb);
         const __nv_bfloat16* k_b16 = reinterpret_cast<const __nv_bfloat16*>(base);
         const __half* ks_s         = reinterpret_cast<const __half*>(base + KScaleOffset);
@@ -489,7 +478,7 @@ __global__ __launch_bounds__(
             }
         }
 
-        const bool full_tile = !KeyMask && k0 + Bc - 1 <= warp_min_qabs;
+        const bool full_tile = k0 + Bc - 1 <= warp_min_qabs;
         float bm0            = -CUDART_INF_F;
         float bm1            = -CUDART_INF_F;
 #pragma unroll
@@ -497,14 +486,10 @@ __global__ __launch_bounds__(
             if (!full_tile) {
                 const int key0 = k0 + nt * 8 + 2 * lid;
                 const int key1 = key0 + 1;
-                // key0 and key1 share a block: bit (key0 - k0) / 4.
-                const int blk = (nt * 8 + 2 * lid) >> 2;
-                const bool a0 = !KeyMask || ((admit0 >> blk) & 1U);
-                const bool a1 = !KeyMask || ((admit1 >> blk) & 1U);
-                score[nt][0]  = a0 && key0 <= qabs0 ? score[nt][0] : -CUDART_INF_F;
-                score[nt][1]  = a0 && key1 <= qabs0 ? score[nt][1] : -CUDART_INF_F;
-                score[nt][2]  = a1 && key0 <= qabs1 ? score[nt][2] : -CUDART_INF_F;
-                score[nt][3]  = a1 && key1 <= qabs1 ? score[nt][3] : -CUDART_INF_F;
+                score[nt][0]   = key0 <= qabs0 ? score[nt][0] : -CUDART_INF_F;
+                score[nt][1]   = key1 <= qabs0 ? score[nt][1] : -CUDART_INF_F;
+                score[nt][2]   = key0 <= qabs1 ? score[nt][2] : -CUDART_INF_F;
+                score[nt][3]   = key1 <= qabs1 ? score[nt][3] : -CUDART_INF_F;
             }
             bm0 = fmaxf(bm0, fmaxf(score[nt][0], score[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
@@ -784,9 +769,8 @@ __global__ __launch_bounds__(
         for (int block = 0;; ++block) {
             // From the block's number and the KV head alone: the same in every thread to the
             // compiler too, which then keeps the tile loop's addresses in uniform registers.
-            const int begin = KeyMask ? 0 : blocks.cuts.begin(block, kv_head);
-            const int end =
-                KeyMask ? end_tile : min(blocks.cuts.begin(block + 1, kv_head), end_tile);
+            const int begin = blocks.cuts.begin(block, kv_head);
+            const int end   = min(blocks.cuts.begin(block + 1, kv_head), end_tile);
 #pragma unroll 1
             for (int kb = begin; kb < end; ++kb) {
                 cp_wait<0>();

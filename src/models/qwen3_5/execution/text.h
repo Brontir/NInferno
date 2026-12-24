@@ -227,7 +227,11 @@ private:
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
                                                           std::int32_t axes) const;
-    bool qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden, const Tensor& qn,
+    [[nodiscard]] const Qwen4IndexerParameters* qwen4_indexer(bool mtp) const;
+    [[nodiscard]] std::int32_t qwen4_dense_rows(std::int32_t columns, Phase phase,
+                                                KvCacheStorage storage) const;
+    void qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std::int32_t fidx, bool mtp,
+                             const Tensor& hidden, std::int32_t dense, const Tensor& qn,
                              const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
                              Phase phase);
     // Every trunk QSA layer's tail after the call: `committed` device I32 [B] rows a sequence.
