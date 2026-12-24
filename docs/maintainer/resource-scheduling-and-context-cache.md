@@ -754,8 +754,8 @@ conversations take turns and all but one fit, the one silent for longest is the 
 | bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −22.5 % |
 | forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.5 % |
 
-A server that has just started has no pauses of its own yet. Over its first 32 requests, 200 streams of each kind, the four are at −0.02, +0.45
-(±0.29, one standard error), −14.1 and 0.00 %.
+A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at −0.01, +0.38
+(±0.15, one standard error), −16.2 and 0.00 %, over its first 64 at −0.19, −0.18 (±0.13), −28.5 and −0.84 %.
 
 Of a shared owner no uses are expected beyond those counted. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
 it is consumed on the first later exact match, or expires after 32 successful materializations.
@@ -879,7 +879,8 @@ operation itself. One unit is the nominal host cost of one construction-option s
 The planner predicts the next operation's cost from the units the previous ones were charged. Nothing bounds the search's
 wall time but these units, so an assessment and an expansion are charged at the worst host cost expected of one (about
 200 µs, against a typical 20 µs): at 200 µs an assessment, a busy boundary still ends within about 10 ms and an idle one
-within 50 ms. A construction option is charged 1 unit and assumed to take at most 1 µs, which is not measured yet. A
+within 50 ms. A construction option is charged 1 unit and assumed to take at most 1 µs. Beside an RTX 4070 Ti, over 512
+searches of 64 conversations, a unit took 0.23 µs on average and 0.55 µs in the slowest. A
 capture decision assesses at most 50 targets over all its scenarios and its private fallback (`kDecisionTargets`: 10 ms at
 a worst 200 µs a target), whatever the economic grant. Every unit cost and boundary size is a declared estimate awaiting calibration on lab hosts against the
 request log's `search_elapsed_ns` against `search_units` and `planning_elapsed_ns` against `planning_units`; a wrong one changes
@@ -890,7 +891,8 @@ inspection charge, so none of them resets it. It is 50 000 units when no other r
 wait (the former 50 ms and 10 ms at the nominal unit, and at most 250 and 50 assessments). The mandatory identity assessments are charged to it too. The planner
 first searches with a window of at most 5 000 units, then decides whether to extend it from the expected improvement still
 obtainable and the completion cost: a search may spend a twentieth of the predicted saving, at 1 000 predicted device
-nanoseconds a unit, shared by the affected requests. An incomplete prediction gets only one exploration episode of at most
+nanoseconds a unit, shared by the affected requests. Every extension after the first also needs a better plan found since the
+one before it; until there is any, work alone will do. An incomplete prediction gets only one exploration episode of at most
 5 000 units, and realized gains cannot be used repeatedly to extend the quota. Targets, work, and session storage are still
 independently bounded. A cancelled request keeps no optional headroom; its queue deadline is checked before inspection and
 does not shorten the search.
