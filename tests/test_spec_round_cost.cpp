@@ -883,6 +883,28 @@ int main() {
         p.chooses_columns = false;
         expect(over(1) == 1.0 && sides_of(p, mtp5, 1) == 0,
                "a family whose rounds verify whole chains");
+        // A published profile keeps its choices' tokens a round and no measurements.
+        {
+            sp::Profile published;
+            published.chooses_columns = true;
+            published.side_price      = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
+            expect(sides_of(published, mtp5, 1) == 0 &&
+                       sp::priced_columns(published, mtp5, 1).time == 1.0,
+                   "nothing known of its rounds");
+            published.overall.config           = mtp5;
+            published.overall.tokens_per_round = 3.4; // the two sections pooled
+            const auto pooled                  = sp::priced_columns(published, mtp5, 1);
+            expect(pooled.sides == 0 && near(pooled.time, 0.9588, 1e-3),
+                   "the default's rounds: two side drafts save 3.5 % of them for 4.4");
+            published.non_thinking                  = published.overall;
+            published.non_thinking.tokens_per_round = 2.4;
+            const auto hard_text                    = sp::priced_columns(published, mtp5, 1);
+            expect(hard_text.sides == 2 && hard_text.time < pooled.time,
+                   "the answers' own choice goes before it");
+            published.non_thinking.config = sp::SpecConfig::parse("mtp:5+head");
+            expect(sp::priced_columns(published, mtp5, 1).time == pooled.time,
+                   "a choice with another head says nothing of it");
+        }
         // The depth at several streams, by the whole chain's price and with the chosen columns:
         // three streams have room for ten drafts a row for next to nothing at depth 3 and none at
         // depth 5, whose chain alone is worth 3 % more there.
