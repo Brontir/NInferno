@@ -44,8 +44,8 @@ using ninferno::TokenId;
 
 constexpr std::uint32_t kOutputs = 192;
 // The columns chosen, none past the chain's length: what an automatic count without a price gives.
-constexpr std::uint32_t kNoMore  = ninferno::SpeculativeOptions::kSideDraftsAuto;
-constexpr double kBugGap         = 1.0; // nats: a divergence this decisive is a defect
+constexpr std::uint32_t kNoMore = ninferno::SpeculativeOptions::kSideDraftsAuto;
+constexpr double kBugGap        = 1.0; // nats: a divergence this decisive is a defect
 
 // A model and the marks of its chat template without thinking.
 struct Subject {
