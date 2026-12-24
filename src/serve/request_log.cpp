@@ -621,6 +621,7 @@ std::string format_server_start_json(
                    {"allowance_reserve_bytes", memory.kernel_warm_up_allowance_reserve_bytes},
                    {"stack_limit_before_bytes", memory.stack_limit_before_bytes},
                    {"stack_limit_bytes", memory.stack_limit_bytes},
+                   {"stack_limit_planned_bytes", memory.stack_limit_planned_bytes},
                    {"stack_limit_source", memory.stack_limit_source},
                    {"host_pin_device_bytes", memory.host_pin_device_bytes},
                    {"graph_returned_bytes", memory.graph_returned_bytes}}}};

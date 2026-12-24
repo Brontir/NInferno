@@ -867,7 +867,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // The ladder's axes and margins (plan_dry_run.h): the seams the dry run without the weights
     // (ninferno-serve --plan --no-load) shares with a start.
     const std::uint64_t warm_up_allowance =
-        plan_warm_up_allowance(device.device_class().sms, device.device_class().max_threads_per_sm);
+        plan_warm_up_allowance(device.device_class(), loaded.routed_experts != 0);
     const PlanAxes axes =
         plan_axes(unfitted, context.native, host_states_configured, class_reserve,
                   warm_up_allowance, loaded.routed_experts, loaded.experts_per_token,
@@ -1382,6 +1382,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         const StartupObserver unobserved   = {};
         warm_up.ran                        = true;
         warm_up.stack_limit_before_bytes   = stack_limit_at_load;
+        warm_up.stack_limit_planned_bytes  = plan_frame_bytes(
+            device.device_class().compute_capability(), loaded.routed_experts != 0);
         // The warm-up starts from no per-thread stack (the limit is the process's, for the device).
         // It goes up with each larger frame, by the driver at a kernel's first launch and here for
         // the kernels that are only asked for, so after the warm-up it is the largest frame among
@@ -1400,6 +1402,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         std::size_t probe_buffer_bytes   = 0;
         // Of the first probe's graphs, which the driver keeps for the rung's.
         std::size_t graphs_kept          = 0;
+        std::size_t widths_left          = 0; // of the allowance, by the prompts' kernels
         const auto probe_options         = [&](std::uint32_t max_context) {
             return probe_options_on(resolved, max_context);
         };
@@ -1512,12 +1515,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 }
                 left = taken_since_probe();
             }
-            // The warm-up is priced at the allowance the selection reserved for it, topping what it
-            // left up to it. What it left beyond that is the probe's graphs, as far as the rung's
-            // own graph allowance goes; more moves the plan down in the check below.
-            const std::size_t allowed       = std::min<std::size_t>(margins.allowance, left);
-            warm_up.allowance_reserve_bytes = margins.allowance - allowed;
-            graphs_kept                     = left - allowed;
+            // What the warm-up left beyond the allowance is the probe's graphs, as far as the
+            // rung's own graph allowance goes; more moves the plan down in the check below.
+            widths_left = left;
+            graphs_kept = left - std::min<std::size_t>(margins.allowance, left);
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
         std::uint32_t probed = 0;
@@ -1545,27 +1546,26 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const std::size_t free_now = current_free_device_bytes();
             // The Host tier's measured pins are held (pinning_device_bytes), so their page tables
             // are out of free_now already.
-            const std::size_t taken =
-                returned_graph_bytes + graph_shortfall_bytes + warm_up.allowance_reserve_bytes;
+            const std::size_t taken = returned_graph_bytes + graph_shortfall_bytes;
             // Until a probe has made the rung's own graphs its cost counts their allowance whole.
             const std::uint64_t free_for_rung =
                 free_now + (graph_memory_held
                                 ? 0
                                 : std::min<std::uint64_t>(graphs_kept,
                                                           graph_allowance_of(served, chosen.rung)));
-            const std::uint64_t measured = free_for_rung > taken ? free_for_rung - taken : 0;
-            last_measured                = measured;
             // The chosen rung keeps its admission tier (a WarmUp rung: its held bytes and the
             // base margin), so a probe's 6-40 MiB never refuse it before a graph is measured.
-            const std::optional<PlanSelection> kept =
+            const PlanCheck check =
                 plan_warm_up_check(served.rungs, cost_of(served, graph_memory_held, false),
-                                   free_for_rung, taken, margins, chosen);
-            if (!kept) { refuse(measured); }
-            chosen = *kept;
+                                   free_for_rung, widths_left, taken, margins, chosen);
+            last_measured                   = check.measured;
+            warm_up.allowance_reserve_bytes = check.allowance;
+            if (!check.kept) { refuse(check.measured); }
+            chosen = *check.kept;
             // A move to the last rung on its held bytes holds the graphs from here on.
             graph_memory_held = plan_graphs_held(chosen, probed != 0);
             apply_rung(chosen.rung);
-            resolution = resolution_of(chosen.rung, measured, chosen.reserve);
+            resolution = resolution_of(chosen.rung, check.measured, chosen.reserve);
             if (const auto sizes = host_tier_sizes(); sizes != pinned_sizes) {
                 const auto [pinned, device_bytes] = pinning_device_bytes();
                 warm_up.host_pin_device_bytes     = device_bytes;

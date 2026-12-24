@@ -321,7 +321,7 @@ void test_seams() {
             const rt::PlanAxes axes =
                 rt::plan_axes(options, model.native_context, host_states,
                               rt::plan_class_reserve(device.total_bytes, false, false, false),
-                              rt::plan_warm_up_allowance(board.sms, board.max_threads_per_sm));
+                              rt::plan_warm_up_allowance(board, model.experts != 0));
             check(axes.context_ceiling == dry.axes.context_ceiling &&
                       axes.states_minimum == dry.axes.states_minimum &&
                       axes.states_pinned == dry.axes.states_pinned &&

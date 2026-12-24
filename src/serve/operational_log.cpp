@@ -609,8 +609,8 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     if (memory.kernel_warm_up) {
         logger_->info(
             "kernel warm-up | prefill widths {} | decode graphs {} {} | {:.1f}s | kept {} (kernel "
-            "code, stack, graphs; {} more reserved) | stack {} B per thread (driver default {} "
-            "B{}) | Host tier pinning takes {} | graphs given back {}",
+            "code, stack, graphs; {} more reserved) | stack {} B per thread of {} planned (driver "
+            "default {} B{}) | Host tier pinning takes {} | graphs given back {}",
             warm_up_widths_summary(memory.kernel_warm_up_widths_run,
                                    memory.kernel_warm_up_prefill_widths),
             memory.kernel_warm_up_graph_passes,
@@ -618,7 +618,8 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             memory.kernel_warm_up_seconds,
             product::format_pretty_bytes(memory.kernel_warm_up_lasting_bytes),
             product::format_pretty_bytes(memory.kernel_warm_up_allowance_reserve_bytes),
-            memory.stack_limit_bytes, memory.stack_limit_before_bytes,
+            memory.stack_limit_bytes, memory.stack_limit_planned_bytes,
+            memory.stack_limit_before_bytes,
             memory.stack_limit_source.empty() ? std::string()
                                               : "; raised last by " + memory.stack_limit_source,
             product::format_pretty_bytes(memory.host_pin_device_bytes),

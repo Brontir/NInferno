@@ -139,9 +139,9 @@ every resident thread. Neither is given back.
   kernels of the plan, instead of the driver's 1 KiB default for every resident thread.
 - The log line names the memory this keeps: kernel code, the stack, and the memory of the probe's
   CUDA graphs. The driver keeps the graphs and the served graphs take them again, so the check after
-  it reserves no separate graph allowance (the selection before it kept the planner's bound and a
-  declared 64 MiB for the kernel code and the stack). The line also gives the limit, the driver's default, and the
-  warm-up step that raised it last.
+  it reserves no separate graph allowance (the selection before it kept the planner's bound, and
+  for the warm-up 64 MiB of code and the card's stack). The line also gives the limit, the frame
+  the plan kept memory for, the driver's default, and the warm-up step that raised the limit last.
 - Pinning the context cache's Host tier takes GPU memory too (the driver's page tables for the
   pinned bytes, about 2 MiB per GiB). The warm-up pins buffers of the Host tier's sizes once,
   measures the cost, and the check reserves it (`Host tier pinning takes ...`).
@@ -2389,11 +2389,13 @@ pinning) the selection keeps:
   alone keeps the rung above out, a warning names it and the override (`the 1.00 GiB kept for the
   Windows desktop limits the context to <k>; --max-context <n> (or --kv-capacity <n>)
   gives it up, and the desktop may stall when Windows pages the card out`);
-- 64 MiB for the kernel warm-up's code and stack. The warm-up then checks the rung on the memory it
-  left and may only move the plan down (`selected_rung` in `meta.plan` records the rung before
-  it). A rung
-  admitted only on the warm-up's measurement (`reserve warm_up`: nothing fits with the margins) keeps
-  that admission: its graphs are measured, not bounded, and no reserve is added back.
+- what the kernel warm-up takes: 64 MiB for the kernels' code, and the stack of every thread the
+  card can run, 512 bytes each (21 MiB on an RTX 3060, 96 on a 4090, 128 on a 5090) and less on an
+  RTX 20 (128 bytes, 336 for a model with routed experts: 9 and 22 MiB on an RTX 2080 Ti). The
+  warm-up then checks the rung on the memory it left and may only move the plan down
+  (`selected_rung` in `meta.plan` records the rung before it). A rung admitted only on the warm-up's
+  measurement (`reserve warm_up`: nothing fits with the margins) keeps that admission: its graphs
+  are measured, not bounded, and no reserve is added back.
 
 The startup line names the rung, its sizes and how much more free memory the rung above and the top
 would need:

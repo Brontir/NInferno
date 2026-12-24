@@ -102,7 +102,8 @@ struct KernelWarmUpResolution {
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
     std::size_t stack_limit_before_bytes = 0;
-    std::size_t stack_limit_bytes        = 0;
+    std::size_t stack_limit_bytes         = 0;
+    std::size_t stack_limit_planned_bytes = 0; // plan_frame_bytes
     std::string stack_limit_source;
     // Device memory the Host tier's pinning takes (page tables for the pinned bytes), measured and
     // reserved in the fit.

@@ -55,6 +55,10 @@
 #include <string_view>
 #include <vector>
 
+namespace ninferno {
+struct DeviceClass;
+} // namespace ninferno
+
 namespace ninferno::runtime {
 
 // The shortest context the context steps reach before the survival rungs (the model's own when
@@ -94,18 +98,27 @@ inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
 // Whether a family's MoE takes the widest automatic chunk: every family but
 // kPlanUnwidenedFamilies.
 [[nodiscard]] bool plan_family_widens(std::string_view model_type) noexcept;
+
 // What the kernel warm-up takes for good after the selection's measurement besides the planned
 // graphs. Declared by the card, not measured, so --plan and a start say the same; a start that
 // takes more moves the plan down after it.
 //   The stack: the driver keeps the largest frame of the kernels' for every thread the card can
-//   hold (SMs x threads an SM x frame, measured on ten cards to its steps of 2 MiB: 21 MiB at 512
-//   bytes on an RTX 3060, 128 on an RTX 5090). The plans' kernels have frames of 48 to 496 bytes.
+//   hold (SMs x threads an SM x frame, measured on ten cards to its steps of 2 MiB).
 //   The kernels' code: 58 MiB at most, beside the probe's graphs (Qwen3.8 27B on an RTX 4090; 18
 //   on an RTX 5090, 6 to 36 for smaller models).
-inline constexpr std::uint64_t kPlanFrameBytes      = 512;
 inline constexpr std::uint64_t kPlanKernelCodeBytes = std::uint64_t{64} << 20;
 
-[[nodiscard]] std::uint64_t plan_warm_up_allowance(int sms, int threads_per_sm) noexcept;
+// The largest frame of a plan's kernels, over the families, formats and KV codecs of decision
+// 185's table: 432 to 496 bytes, on Turing 112 without routed experts and 336 with them.
+// tools/audit/plan_frames.sh reads it for any artifact; ninferno_engine_warm_up_real_test fails
+// where a plan's kernel asks for more.
+[[nodiscard]] constexpr std::uint64_t plan_frame_bytes(int compute_capability,
+                                                       bool experts) noexcept {
+    if (compute_capability != 75) { return 512; }
+    return experts ? 336 : 128;
+}
+
+[[nodiscard]] std::uint64_t plan_warm_up_allowance(const DeviceClass& card, bool experts) noexcept;
 // The VRAM class: the device's total memory rounded down to this grain, so the same chip with a
 // few MiB more reserved by its firmware keeps one class.
 inline constexpr std::uint64_t kPlanVramClassGrainBytes = std::uint64_t{256} << 20;
@@ -249,8 +262,7 @@ select_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost
 // (the allowance taken: what it was for is now measured). The chosen rung keeps the tier it was
 // admitted at: a WarmUp rung (the last) needs its held bytes beside the base margin, no class
 // reserve, and stays or is refused; a Kept or Soft one, and each rung below it, needs what the
-// selection asked less the allowance, and when none of them fits, the last rung is taken on its
-// held bytes (WarmUp), as the selection would. Re-measuring never moves the plan up.
+// selection asked less the allowance. Re-measuring never moves the plan up.
 [[nodiscard]] std::optional<PlanSelection>
 verify_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
                  std::uint64_t free_bytes, const PlanMargins& margins, PlanSelection chosen);
@@ -263,14 +275,23 @@ verify_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost
     return probed || chosen.reserve == PlanReserve::WarmUp;
 }
 
-// One check of the warm-up loop: the free memory now less what the warm-up took beyond its
-// allowance (`taken`: the Host tier's pinning, graph memory a WDDM driver gave back, a probe's
-// shortfall), verified from `chosen` down. `cost` plans with the graphs held when
-// plan_graphs_held(chosen, probed). nullopt: the measurement refuses the plan.
-[[nodiscard]] std::optional<PlanSelection>
-plan_warm_up_check(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
-                   std::uint64_t free_now, std::uint64_t taken, const PlanMargins& margins,
-                   PlanSelection chosen);
+// What a check of the warm-up loop found.
+struct PlanCheck {
+    std::optional<PlanSelection> kept; // nullopt: the measurement refuses the plan
+    std::uint64_t measured  = 0;       // the free memory it went by
+    std::uint64_t allowance = 0;       // what it still keeps of the warm-up allowance
+};
+
+// One check of the warm-up loop, from `chosen` down. `free_now` is less by `left`, what the widths'
+// kernels left on the card; the rest of the allowance is still kept, so that a rung does not
+// depend on how much of it a start took. A WarmUp rung was admitted without the allowance: nothing
+// is kept for it, and a start is not refused for a stack its kernels do not take. `taken`: what
+// was taken beside the allowance (graph memory a WDDM driver gave back, a probe's shortfall).
+// `cost` plans with the graphs held when plan_graphs_held(chosen, probed).
+[[nodiscard]] PlanCheck plan_warm_up_check(const std::vector<PlanRung>& ladder,
+                                           const PlanRungCostFn& cost, std::uint64_t free_now,
+                                           std::uint64_t left, std::uint64_t taken,
+                                           const PlanMargins& margins, PlanSelection chosen);
 
 // "262,144 tokens x 4 contexts, 8 cached states, chunk 1024" for a rung of C lanes.
 [[nodiscard]] std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency);

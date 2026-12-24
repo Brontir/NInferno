@@ -7,6 +7,7 @@
 // the same byte model, and against master's continuous fit. CPU.
 
 #include "runtime/engine/kv_capacity.h"
+#include "core/device_class.h"
 #include "runtime/engine/plan_ladder.h"
 
 #include <algorithm>
@@ -401,12 +402,21 @@ int selection() {
                   rt::plan_class_reserve(128 * kGiB, false, false, true) == 16 * kGiB &&
                   rt::plan_class_reserve(16 * kGiB + 100 * kMiB, true, true, false) == 2 * kGiB,
               "the class reserve: WDDM an 8th/32nd, unified an 8th, by the 256 MiB class");
-    // The stack at 512 bytes a thread: 127.5 MiB on an RTX 5090, 34 on an RTX 2080 Ti.
-    failures +=
-        check(rt::plan_warm_up_allowance(170, 1536) ==
-                      rt::kPlanKernelCodeBytes + 127 * kMiB + 512 * 1024 &&
-                  rt::plan_warm_up_allowance(68, 1024) == rt::kPlanKernelCodeBytes + 34 * kMiB,
-              "the warm-up's allowance: the kernels' code and every thread's stack");
+    // The stack: 512 bytes a thread, 127.5 MiB on an RTX 5090, 80 on a GV100; on an RTX 2080 Ti
+    // 8.5, with routed experts 22.3.
+    const auto stack = [](int major, int minor, int sms, int threads, bool experts) {
+        ninferno::DeviceClass card;
+        card.major              = major;
+        card.minor              = minor;
+        card.sms                = sms;
+        card.max_threads_per_sm = threads;
+        return rt::plan_warm_up_allowance(card, experts) - rt::kPlanKernelCodeBytes;
+    };
+    failures += check(stack(12, 0, 170, 1536, true) == 127 * kMiB + kMiB / 2 &&
+                          stack(7, 0, 80, 2048, false) == 80 * kMiB &&
+                          stack(7, 5, 68, 1024, false) == 8 * kMiB + kMiB / 2 &&
+                          stack(7, 5, 68, 1024, true) == 68 * 1024 * 336,
+                      "the warm-up's allowance: the kernels' code and every thread's stack");
     return failures;
 }
 
@@ -473,8 +483,8 @@ int select_then_check_pass_zero() {
         // Pass 0: the prefill-width probe took 20 MiB for good (kernel code, stack).
         const auto pass0 =
             rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 20 * kMiB, 0, wddm, *selected);
-        failures += check(pass0 && *pass0 == *selected,
+                                   free - 20 * kMiB, 20 * kMiB, 0, wddm, *selected);
+        failures += check(pass0.kept == selected && pass0.allowance == 0,
                           "pass 0 keeps the WarmUp rung on its held bytes (no allowance, no "
                           "class reserve added back)");
         // The old check: the graph allowance and the reserve added back refuse it before any
@@ -486,7 +496,8 @@ int select_then_check_pass_zero() {
             "the Kept tier on pass 0 would refuse the asked plan");
         // More than the slack taken (a probe's shortfall): the last rung is refused.
         failures += check(!rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true),
-                                                  free, 128 * kMiB, wddm, *selected),
+                                                  free, 0, 128 * kMiB, wddm, *selected)
+                               .kept,
                           "a WarmUp rung the probe outgrew is refused");
     }
     // An automatic plan (Linux): pass 0 keeps the rung (the probe took less than the allowance),
@@ -502,17 +513,17 @@ int select_then_check_pass_zero() {
                           "a Kept admission keeps the graph allowance until a probe");
         const auto pass0 =
             rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 0, headless, *selected);
-        failures += check(pass0 && pass0->rung == selected->rung,
-                          "pass 0 keeps a rung the prefill probe took 40 MiB of");
+                                   free - 40 * kMiB, 40 * kMiB, 0, headless, *selected);
+        failures += check(pass0.kept == selected && pass0.allowance == 24 * kMiB,
+                          "pass 0 keeps a rung the prefill probe took 40 MiB of, and the other 24");
         const auto shortfall =
             rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 512 * kMiB, headless, *selected);
-        failures += check(shortfall && shortfall->rung > selected->rung,
+                                   free - 40 * kMiB, 40 * kMiB, 512 * kMiB, headless, *selected);
+        failures += check(shortfall.kept && shortfall.kept->rung > selected->rung,
                           "a probe's shortfall moves the plan down");
         const auto after = rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true),
-                                                  40 * kGiB, 0, headless, *selected);
-        failures += check(after && after->rung == selected->rung,
+                                                  40 * kGiB, 40 * kMiB, 0, headless, *selected);
+        failures += check(after.kept && after.kept->rung == selected->rung,
                           "a later pass with more free memory never moves the plan up");
     }
     // A desktop on a small card, automatic context: the floor without the reserve before 7,808.
@@ -535,8 +546,8 @@ int select_then_check_pass_zero() {
                           "the floor admitted Soft comes first in the survival range");
         const auto pass0 =
             rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 0, wddm, *selected);
-        failures += check(pass0 && *pass0 == *selected, "pass 0 keeps the Soft floor");
+                                   free - 40 * kMiB, 40 * kMiB, 0, wddm, *selected);
+        failures += check(pass0.kept == selected, "pass 0 keeps the Soft floor");
     }
     return failures;
 }
@@ -877,8 +888,8 @@ int sweep_free_memory(const ByteModel& m, const PlanLadderInputs& in,
         // was measured (the graphs held only for a WarmUp admission).
         const auto first =
             rt::plan_warm_up_check(ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, false)),
-                                   free, 70 * kMiB, margins, *pick);
-        if (first) {
+                                   free - 70 * kMiB, 70 * kMiB, 0, margins, *pick);
+        if (first.kept) {
             served_first = true;
         } else {
             failures += check(!served_first, at + ": the first check refuses after a smaller free "
@@ -887,7 +898,8 @@ int sweep_free_memory(const ByteModel& m, const PlanLadderInputs& in,
         // A later check on the held graphs (30 MiB kept for good).
         const auto kept =
             rt::plan_warm_up_check(ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, true)),
-                                   free, 30 * kMiB, margins, *pick);
+                                   free - 30 * kMiB, 30 * kMiB, 0, margins, *pick)
+                .kept;
         if (!kept) {
             failures +=
                 check(!served_held, at + ": the check refuses after a smaller free size served");

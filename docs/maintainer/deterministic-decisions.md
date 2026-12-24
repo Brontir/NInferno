@@ -418,7 +418,7 @@ allowance and a margin:
 | Weights | not in the need: the free memory is read after the target's and a separate drafter's weights are uploaded, and the plan reports their sum | the family load |
 | Base margin | 32 MiB (`--kv-auto-headroom-mib`), 0 with an explicit `--kv-capacity` | option |
 | Class reserve | under WDDM (native Windows, WSL 2) an 8th of the VRAM class, at most 4 GiB, on a card driving the display, a 32nd, at most 1 GiB, headless; an 8th, at least 4 GiB, on a GPU sharing the host's memory; else 0. The VRAM class is the total memory rounded down to 256 MiB | driver model, display, integrated: discrete facts |
-| Warm-up allowance | the card's stack, SMs x threads an SM x 512 bytes (128 MiB on an RTX 5090, 96 on a 4090, 53 on a 5070 Ti, 21 on a 3060), and 64 MiB for the kernels' code; 0 when nothing is automatic | the card's facts and a declared size; a start whose warm-up takes more moves the plan down after it |
+| Warm-up allowance | the card's stack, SMs x threads an SM x 512 bytes (128 MiB on an RTX 5090, 96 on a 4090, 53 on a 5070 Ti, 21 on a 3060; on Turing 128 bytes, 336 with routed experts: 9 and 22 on a 2080 Ti), and 64 MiB for the kernels' code; 0 when nothing is automatic | the card's facts and a declared size; a start whose warm-up takes more moves the plan down after it |
 
 - Boards of one memory and one generation plan alike (#304), but for the stack: it follows from the
   SMs, a discrete fact of the board like its memory. `tests/test_plan_dry_run.cpp` checks both.

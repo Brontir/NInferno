@@ -1900,6 +1900,7 @@ struct MemorySummary {
     std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
+    std::size_t stack_limit_planned_bytes              = 0; // the frame the plan keeps memory for
     std::string stack_limit_source;
     // Device memory pinning the context cache's Host tier takes (the driver's page tables for the
     // pinned bytes), measured by the warm-up and reserved in the fit.

@@ -743,7 +743,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
         device.total_bytes, device.paravirtual, device.drives_display, device.integrated);
     const DeviceClass card = plan_device_class(device);
     out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
-                                       plan_warm_up_allowance(card.sms, card.max_threads_per_sm), model.experts,
+                                       plan_warm_up_allowance(card, model.experts != 0), model.experts,
                                        model.experts_used, model.model_type);
     out.margins            = plan_margins(out.axes);
 

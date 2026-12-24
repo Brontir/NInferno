@@ -46,6 +46,7 @@ template <class Instance>
     out.kernel_warm_up_allowance_reserve_bytes    = warm_up.allowance_reserve_bytes;
     out.stack_limit_before_bytes          = warm_up.stack_limit_before_bytes;
     out.stack_limit_bytes                 = warm_up.stack_limit_bytes;
+    out.stack_limit_planned_bytes                 = warm_up.stack_limit_planned_bytes;
     out.stack_limit_source                = warm_up.stack_limit_source;
     out.host_pin_device_bytes             = warm_up.host_pin_device_bytes;
     out.graph_returned_bytes              = warm_up.graph_returned_bytes;
