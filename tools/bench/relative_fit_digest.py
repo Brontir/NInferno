@@ -9,10 +9,12 @@ ROOT = Path(__file__).resolve().parents[2]
 RULES = "src/ops/generic/relative_fit_inputs.txt"
 GLOB = re.compile(r"([A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)/\*\.(cu|cuh|h|txt)")
 EXACT = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+")
-# The ring tile's sources, which the rules' globs match too. No input of the ranking describes the
-# tile, so no race of a fit timed it: a change of it leaves the fit's kernels as they were. The
-# route duel times it, and keeps its winners under duel_digest beside the fit's kernels.
+# The ring tile's sources and the wide tile's, which the rules' globs match too. No input of the
+# ranking describes them, so no race of a fit timed them: a change of either leaves the fit's
+# kernels as they were. The route duel times the ring, and keeps its winners under duel_digest
+# beside the fit's kernels.
 RING = "src/ops/generic/generic_ring"
+WIDE = "src/ops/generic/generic_wide"
 # The ops with kernels of their own for a registered shape, which the duel times too.
 OWN = ("attn_input_proj", "gdn_input_proj", "linear", "linear_add", "linear_swiglu")
 
@@ -41,7 +43,7 @@ def selected_inputs(root=ROOT):
             paths.add(rule)
         else:
             raise ValueError(f"Invalid relative-fit input {rule}")
-    return sorted(path for path in paths if not path.startswith(RING))
+    return sorted(path for path in paths if not path.startswith((RING, WIDE)))
 
 
 def source_digest(root, paths):

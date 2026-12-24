@@ -37,6 +37,8 @@ const char* family_key(Family family) {
         return "fp8b";
     case Family::RingMma:
         return "ring";
+    case Family::WideMma:
+        return "wide";
     }
     return "unknown";
 }

@@ -155,6 +155,14 @@ ggml_mmq::detail::vec_kernel< ?
 # the other CTAs' sums (216..240), written by the launch before it, are read after the wait.
 generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 
+# The wide tile (generic_wide.cuh wide_kernel): before the wait a CTA loads the start of its first
+# superblock of the weight - the planes codes (24), high (32) and scales (40) - at K (12), placed by
+# row_begin (76), rows (80), SwiGLU's up_offset (84) and the launch's grid (248..268), and copies its
+# codec's grid, a static device table complete before any call ('?'), into shared memory. The
+# activation (216, 224), which the launch before it prepares, and the other CTAs' sums (232, 240) are
+# read after the wait.
+generic::wide::wide_kernel< 12,24,32,40,76,80,84,248,252,256,260,264,268,?
+
 # Qwen4 hyper-connection mixer (ops/qwen4_hc/qwen4_hc.cu): the down / up projections (SIMT and
 # register-MMA) stream their weight rows before the wait - the WRef's codes (0), high bits (8),
 # scales (16), row stride (24) and block count (32) - with the row clamped by the call's row count

@@ -1,0 +1,281 @@
+#pragma once
+
+// The geometry of the wide tile (Family::WideMma, generic_wide.cuh): how a call is cut into CTAs,
+// what they leave one another, and which values of the activation a lane multiplies. The host and
+// the kernels read it.
+//
+// A unit is 256 rows of the grid by 32, 64 or 96 tokens by the whole K. Its K is cut into parts, each
+// summed from zero, and the unit's sums add the parts in their order. Where the units of the last
+// wave are too few for the SMs, one CTA of each sums its first parts, and other CTAs share the rest
+// evenly, whichever unit it is of; or all of them share all the parts, and a second kernel adds
+// those up. The parts follow from K alone, so neither the call's width nor the board nor the
+// sharing changes a byte.
+
+#include <cstddef>
+#include <cstdint>
+
+// The kernels ask these at run time too.
+#ifdef __CUDACC__
+#    define NINFERNO_WIDE_HD __host__ __device__
+#else
+#    define NINFERNO_WIDE_HD
+#endif
+
+namespace ninferno::ops::detail::generic {
+
+inline constexpr int kWideStageK = 256; // K of a superblock
+
+// A CTA's eight warps take 32 of the rows each and all of the tokens. Their registers fill an SM.
+// They read one activation: two CTAs of four would hide each other's pauses, but ask the L2 for it
+// twice (an RTX 5090: 386 us for 354).
+inline constexpr int kWideRows     = 256;
+inline constexpr int kWideWarps    = 8;
+inline constexpr int kWideWarpRows = kWideRows / kWideWarps;
+inline constexpr int kWideThreads  = 32 * kWideWarps;
+// The tokens of a unit, by the call (wide_grid). 96 spread a weight's decoding over the most
+// products; fewer fit more calls, and leave less of a unit empty.
+inline constexpr int kWideColumns[]   = {96, 64, 32};
+inline constexpr int kWideMostColumns = 96;
+inline constexpr int kWideColumnStep  = 32; // that both are multiples of
+
+// Which quarter of a superblock's values a lane multiplies, four a K step of the MMA: the codec's
+// choice, by which of its codes lie together (generic_wide_codecs.cuh).
+enum class WideOrder : std::uint8_t {
+    Halves,   // blocks 2c and 2c + 1 of 32 values, eight of each in turn
+    Quarters, // 16 values of each of the four blocks 4 (c / 2) .. + 3
+    Nibbles,  // block 2c, its values j and 16 + j together, then block 2c + 1
+    Straight, // blocks 2c and 2c + 1, as their values follow one another
+};
+
+// The first of the four values lane column c multiplies at step 0 .. 15 of a superblock.
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_value(WideOrder order, int c, int step) noexcept {
+    const int run = step >> 2, odd = step & 1, second = (step >> 1) & 1;
+    if (order == WideOrder::Halves) return 64 * c + 32 * second + 8 * run + 4 * odd;
+    if (order == WideOrder::Quarters) {
+        return 128 * (c >> 1) + 32 * (step & 3) + 16 * (c & 1) + 4 * run;
+    }
+    if (order == WideOrder::Straight) return 64 * c + 4 * step;
+    return 64 * c + 32 * (run >> 1) + 16 * second + 8 * (run & 1) + 4 * odd;
+}
+
+// Every value once.
+[[nodiscard]] constexpr bool wide_order_is_whole(WideOrder order) noexcept {
+    bool taken[kWideStageK] = {};
+    for (int c = 0; c < 4; ++c) {
+        for (int step = 0; step < 16; ++step) {
+            for (int i = 0; i < 4; ++i) taken[wide_value(order, c, step) + i] = true;
+        }
+    }
+    for (const bool t : taken) {
+        if (!t) return false;
+    }
+    return true;
+}
+
+static_assert(wide_order_is_whole(WideOrder::Halves) && wide_order_is_whole(WideOrder::Quarters) &&
+              wide_order_is_whole(WideOrder::Nibbles) && wide_order_is_whole(WideOrder::Straight));
+
+// The parts of K. An output adds the products of a part to an FP16, sixteen a time, and then the
+// parts, and of both sums the longer makes most of its error: 16 superblocks (K 4096) or fewer are a
+// part each.
+inline constexpr int kWideMostParts = 16;
+
+[[nodiscard]] constexpr int wide_part(int superblocks) noexcept {
+    return (superblocks + kWideMostParts - 1) / kWideMostParts;
+}
+
+// What a CTA sums at once: parts first .. last - 1 of a unit. A CTA that shares what units leave
+// goes on with the handed parts next .. end - 1 (WideGrid::rest).
+struct WidePiece {
+    int unit, first, last;
+    int next = 0, end = 0;
+};
+
+struct WideGrid {
+    int row_units = 0, column_units = 0;
+    int columns     = 0; // of a unit
+    int superblocks = 0; // of K
+    int part        = 0; // superblocks of a part; the last may have fewer
+    int parts       = 0; // of a unit
+    int whole       = 0; // the first units, a CTA each
+    int own         = 0; // the parts of any other unit that the CTA that stores it sums itself; 0:
+                         // no CTA of the tile stores it, wide_collect_kernel does
+    int helpers     = 0; // the CTAs that share the rest
+
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int units() const noexcept { return row_units * column_units; }
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int shared() const noexcept { return units() - whole; }
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int ctas() const noexcept {
+        return whole + helpers + (own > 0 ? shared() : 0);
+    }
+    // The warps of wide_collect_kernel: each has a warp's rows of a unit.
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int collectors() const noexcept {
+        return own > 0 ? 0 : shared() * kWideWarps;
+    }
+
+    // The parts the helpers sum and hand over, and the place of one among them.
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int handed() const noexcept { return shared() * (parts - own); }
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int handed_at(int unit, int p) const noexcept {
+        return (unit - whole) * (parts - own) + p - own;
+    }
+
+    // From handed part `at` on, before `end`: those of one unit.
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr WidePiece rest(int at, int end) const noexcept {
+        const int each = parts - own, first = own + at % each;
+        const int last = first + end - at < parts ? first + end - at : parts;
+        return {whole + at / each, first, last, at + last - first, end};
+    }
+
+    // CTAs start in their order, so those that wait for others are the last ones.
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr WidePiece piece(int cta) const noexcept {
+        if (cta < whole) return {cta, 0, parts};
+        const int j = cta - whole;
+        if (j >= helpers) return {whole + j - helpers, 0, own};
+        return rest(j * handed() / helpers, (j + 1) * handed() / helpers);
+    }
+
+    // The units of the same rows run together, so that their weights are read once from memory:
+    // the other order took 15 % longer on an RTX 3060, and no less anywhere.
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int row_of(int unit) const noexcept {
+        return unit / column_units * kWideRows;
+    }
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int token_of(int unit) const noexcept {
+        return unit % column_units * columns;
+    }
+};
+
+// A lane's sums of a part, in chunks of sixteen bytes: an FP16 for each of its rows and tokens, and
+// its rows' units.
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_sum_chunks(int columns) noexcept {
+    return columns / 8 + 1;
+}
+
+// The warps of a CTA of wide_collect_kernel: as few as a CTA an SM leaves.
+[[nodiscard]] constexpr int wide_collect_warps(const WideGrid& g, int sms) noexcept {
+    const int warps = (g.collectors() + sms - 1) / sms;
+    return warps < 1 ? 1 : warps < kWideWarps ? warps : kWideWarps;
+}
+
+// What the tile takes, in clocks of its SM: a superblock, whose products alone are 128 a token; a
+// CTA's start and its outputs; a part handed over, and one added by the CTA that waited for it; and
+// the bytes a clock an SM reads of the parts in wide_collect_kernel. Fitted to every way to share
+// the last wave of 275 calls (five shapes, 32 to 1,024 tokens, on an RTX 3060, 4070 Ti SUPER, 4090,
+// 5070 Ti and 5090): the plan it takes is 0.8 % slower than the best one on average, 14 % at most.
+struct WideClocks {
+    int superblock, start, handed, added;
+};
+
+[[nodiscard]] constexpr WideClocks wide_clocks_of(int columns) noexcept {
+    return {columns == 96   ? 13600
+            : columns == 64 ? 9500
+                            : 6400,
+            6500 + 100 * columns, 2700, 800 + 27 * columns};
+}
+
+inline constexpr int kWideCollectBytes = 11;
+
+// The clocks of a launch: whole waves, then what is left. There a CTA that stores a unit sums its
+// own parts and adds up the others' when the slowest helper has ended.
+[[nodiscard]] constexpr std::int64_t wide_clocks(const WideGrid& g, int sms) noexcept {
+    const WideClocks c      = wide_clocks_of(g.columns);
+    const std::int64_t unit = c.start + std::int64_t{g.superblocks} * c.superblock;
+    if (g.shared() == 0) return (g.units() + sms - 1) / sms * unit;
+    const std::int64_t part   = std::int64_t{g.part} * c.superblock;
+    const std::int64_t helper = (g.handed() + g.helpers - 1) / g.helpers * (part + c.handed);
+    const std::int64_t waves  = g.whole / sms * unit + c.start;
+    if (g.own == 0) {
+        const std::int64_t bytes =
+            std::int64_t{g.parts} * wide_sum_chunks(g.columns) * 512 * wide_collect_warps(g, sms);
+        return waves + helper + bytes / kWideCollectBytes;
+    }
+    const std::int64_t own = g.own * part;
+    return waves + (own > helper ? own : helper) + std::int64_t{g.parts - g.own} * c.added;
+}
+
+// The launch of `tokens` tokens into `rows` rows of the grid by units of `columns` tokens: of the
+// ways to share the last wave the one of the fewest clocks.
+[[nodiscard]] constexpr WideGrid wide_grid(int rows, int superblocks, int tokens, int sms,
+                                           int columns) noexcept {
+    WideGrid g;
+    g.row_units    = (rows + kWideRows - 1) / kWideRows;
+    g.column_units = (tokens + columns - 1) / columns;
+    g.columns      = columns;
+    g.superblocks  = superblocks;
+    g.part         = wide_part(superblocks);
+    g.parts        = (superblocks + g.part - 1) / g.part;
+    g.whole        = g.units();
+    g.own          = g.parts;
+    WideGrid best  = g;
+    const int over = g.units() % sms;
+    g.whole -= over;
+    for (g.own = g.parts - 1; over > 0 && g.own >= 0; --g.own) {
+        const int free = g.own > 0 ? sms - over : sms;
+        g.helpers      = g.handed() < free ? g.handed() : free;
+        if (wide_clocks(g, sms) < wide_clocks(best, sms)) best = g;
+    }
+    return best;
+}
+
+// The best of the widths.
+[[nodiscard]] constexpr WideGrid wide_grid(int rows, int superblocks, int tokens,
+                                           int sms) noexcept {
+    WideGrid best = wide_grid(rows, superblocks, tokens, sms, kWideColumns[0]);
+    for (const int columns : kWideColumns) {
+        const WideGrid g = wide_grid(rows, superblocks, tokens, sms, columns);
+        if (wide_clocks(g, sms) < wide_clocks(best, sms)) best = g;
+    }
+    return best;
+}
+
+// The shared memory of a CTA: what a warp's outputs pass through (generic_wide_call.cuh), its sums
+// of sixteen tokens, two tokens a word, and its rows' units; then the codec's table.
+inline constexpr int kWideWarpWords   = 32 * 8 + kWideWarpRows;
+inline constexpr int kWideOutputBytes = kWideWarps * kWideWarpWords * 4;
+
+// The CTAs of the activation's preparation: each takes tokens q and q + 8 of a sixteen.
+[[nodiscard]] constexpr int wide_prepare_ctas(int tokens) noexcept {
+    const int rest = tokens % 16;
+    return tokens / 16 * 8 + (rest < 8 ? rest : 8);
+}
+
+// A K step of a unit's activation, in bytes. The tile loads up to four steps past the last one.
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_step_bytes(int columns) noexcept {
+    return 16 * columns * 2;
+}
+
+// What a call takes of the workspace, in bytes and in the order it allocates it.
+struct WidePlanes {
+    std::size_t values = 0; // the activation, FP16
+    std::size_t scales = 0; // FP32 [tokens]
+    std::size_t sums   = 0; // the parts CTAs leave one another
+    std::size_t flags  = 0; // that they have come: a word a warp
+};
+
+[[nodiscard]] constexpr WidePlanes wide_planes(const WideGrid& g) noexcept {
+    const auto units  = static_cast<std::size_t>(g.column_units);
+    const auto handed = static_cast<std::size_t>(g.handed());
+    const auto step   = static_cast<std::size_t>(wide_step_bytes(g.columns));
+    return {.values = (units * static_cast<std::size_t>(g.superblocks) * 16 + 4) * step,
+            .scales = units * static_cast<std::size_t>(g.columns) * 4,
+            .sums   = handed * static_cast<std::size_t>(wide_sum_chunks(g.columns)) * 16 * kWideThreads,
+            .flags  = g.own > 0 ? handed * kWideWarps * 4 : 0};
+}
+
+// A part's sums of a row are in a power of two that keeps a weight below 64, and below 4 times that
+// where a later superblock's scale is larger (generic_wide.cuh). The activation is below a power of
+// two that keeps the sum of K such products inside FP16, whatever the values.
+inline constexpr int kWideWeightBound = 64;
+inline constexpr int kWideGrowth      = 4;
+
+[[nodiscard]] NINFERNO_WIDE_HD constexpr float wide_activation_bound(int k) noexcept {
+    float bound = 32768.0F / (kWideWeightBound * kWideGrowth);
+    for (int values = 1; values < k; values *= 2) bound *= 0.5F;
+    return bound;
+}
+
+static_assert(wide_activation_bound(3840) == 0x1p-5F && wide_activation_bound(15360) == 0x1p-7F);
+static_assert(3840 * wide_activation_bound(3840) * kWideWeightBound * kWideGrowth <= 32768.0F);
+static_assert(4352 * wide_activation_bound(4352) * kWideWeightBound * kWideGrowth <= 32768.0F);
+
+} // namespace ninferno::ops::detail::generic
+
+#undef NINFERNO_WIDE_HD

@@ -8,14 +8,17 @@
 #include "ops/generic/generic_ring_compiled.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
+#include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_analyzer.h"
 
+#include <algorithm>
 #include <cmath>
-
+#include <cstddef>
 #include <iostream>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace gen = ninferno::ops::detail::generic;
 namespace kf  = ninferno::ops::detail::generic::kernel_facts;
@@ -130,6 +133,85 @@ void ring_ctas_leave_the_companion_room() {
               std::to_string(alone) + " times");
 }
 
+// The wide tile's launches (generic_wide_shape.h wide_grid): the CTAs of every one sum each part of
+// each unit once, a part handed over has a place of its own among those its CTA is given, the CTAs
+// that wait for others start last, and after its whole waves a launch is one wave more at most. The
+// parts are the same for every board and width, which is what makes a token's bytes so.
+void wide_grids() {
+    int launches = 0, waits = 0, collected = 0, uncut = 0;
+    std::set<int> widths;
+    for (const int sms : {1, 3, 7, 24, 28, 34, 66, 70, 82, 128, 170}) {
+        for (const int rows : {256, 520, 2048, 3840, 15360}) {
+            for (const int superblocks : {1, 2, 11, 15, 19, 60}) {
+                for (const int tokens : {1, 17, 32, 33, 97, 230, 641, 1024}) {
+                    const gen::WideGrid g = gen::wide_grid(rows, superblocks, tokens, sms);
+                    const std::string what =
+                        "wide grid of " + std::to_string(rows) + " rows, " +
+                        std::to_string(superblocks) + " superblocks, " + std::to_string(tokens) +
+                        " tokens on " + std::to_string(sms) + " SMs";
+                    ++launches;
+                    widths.insert(g.columns);
+                    check(g.part == gen::wide_part(superblocks) && g.parts <= gen::kWideMostParts &&
+                              (g.parts - 1) * g.part < superblocks &&
+                              g.parts * g.part >= superblocks,
+                          what + ": the parts are K's alone");
+                    check(g.row_units * gen::kWideRows >= rows &&
+                              g.column_units * g.columns >= tokens &&
+                              (g.column_units - 1) * g.columns < tokens,
+                          what + ": the units cover the call");
+                    std::vector<int> summed(static_cast<std::size_t>(g.units() * g.parts), 0);
+                    std::vector<int> handed(static_cast<std::size_t>(g.handed()), 0);
+                    bool own_place = true;
+                    for (int cta = 0; cta < g.ctas(); ++cta) {
+                        for (gen::WidePiece piece = g.piece(cta);;) {
+                            const int first = piece.next - (piece.last - piece.first);
+                            for (int part = piece.first; part < piece.last; ++part) {
+                                ++summed[static_cast<std::size_t>(piece.unit * g.parts + part)];
+                                if (piece.next == 0) continue;
+                                const int at = g.handed_at(piece.unit, part);
+                                own_place = own_place && at == first + part - piece.first &&
+                                            at < g.handed();
+                                if (at < g.handed()) ++handed[static_cast<std::size_t>(at)];
+                            }
+                            if (piece.next == piece.end) break;
+                            piece = g.rest(piece.next, piece.end);
+                        }
+                    }
+                    const auto once = [](const std::vector<int>& counts) {
+                        return std::all_of(counts.begin(), counts.end(),
+                                           [](int n) { return n == 1; });
+                    };
+                    check(once(summed), what + ": every part once");
+                    check(own_place && once(handed), what + ": every handed part in its place");
+                    if (g.shared() == 0) {
+                        ++uncut;
+                        check(g.helpers == 0 && g.collectors() == 0, what + ": nothing shared");
+                        continue;
+                    }
+                    check(g.whole % sms == 0 && g.ctas() - g.whole <= sms,
+                          what + ": one wave after the whole ones");
+                    if (g.own > 0) {
+                        ++waits;
+                        check(g.piece(g.ctas() - g.shared()).next == 0 &&
+                                  g.piece(g.ctas() - g.shared() - 1).next > 0,
+                              what + ": the CTAs that wait start last");
+                    } else {
+                        ++collected;
+                        const int warps = gen::wide_collect_warps(g, sms);
+                        check(warps >= 1 && warps <= gen::kWideWarps &&
+                                  (g.collectors() + warps - 1) / warps <= sms,
+                              what + ": the second kernel is one wave");
+                    }
+                }
+            }
+        }
+    }
+    check(waits > 100 && collected > 100 && uncut > 100 && widths.size() == 3,
+          "wide grids of every kind: " + std::to_string(waits) + " whose CTAs wait, " +
+              std::to_string(collected) + " collected after, " + std::to_string(uncut) +
+              " uncut of " + std::to_string(launches));
+}
+
 } // namespace
 
 int main() {
@@ -159,7 +241,8 @@ int main() {
     for (const gen::Route fixed :
          {gen::Route{gen::Family::Scalar, 0}, gen::Route{gen::Family::GgmlMmq, 0},
           gen::Route{gen::Family::GgmlVec, 0}, gen::Route{gen::Family::RingMma, 0},
-          gen::Route{gen::Family::RingMma, 1}, gen::Route{gen::Family::RingMma, 2}}) {
+          gen::Route{gen::Family::RingMma, 1}, gen::Route{gen::Family::RingMma, 2},
+          gen::Route{gen::Family::WideMma, 0}}) {
         const auto parsed = gen::parse_route(gen::route_name(fixed));
         check(parsed && *parsed == fixed, "fixed route parses back: " + gen::route_name(fixed));
     }
@@ -200,6 +283,7 @@ int main() {
 
     ring_ctas_by_memory();
     ring_ctas_leave_the_companion_room();
+    wide_grids();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

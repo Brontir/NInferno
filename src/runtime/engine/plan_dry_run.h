@@ -656,10 +656,11 @@ void set_plan_moe_route_query(PlanMoeRouteQuery query);
 // The kernel a trunk linear's prefill call runs (#613 PR-9), as the generic selector answers it
 // (ops/generic route_query, prefill = true, on the device's class): ggml's matrix kernel, the W4A8
 // tiles (classic or producer-warp), another kernel of 8- or 4-bit activations (I8, R8, the vector
-// kernel, W4A4), or one of 16-bit activations (the register, tiled and staged MMA, the scalar
-// route). Unknown: no answer (the selector does not read such a weight, or the format is not one
-// the format facts name).
-enum class PlanPrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16 };
+// kernel, W4A4), one of 16-bit activations (the register, tiled and staged MMA, the scalar
+// route), or the wide tile (16-bit activations too, their products added in FP16). Unknown: no
+// answer (the selector does not read such a weight, or the format is not one the format facts
+// name).
+enum class PlanPrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16, Wide };
 
 // The kernel a prefill call of `tokens` tokens of an `n` x `k` linear stored as `format` (the
 // format facts' name: "ggml_q4_k", "q8_g32_fp16"; a gated pair `gated`, `n` both matrices' rows,

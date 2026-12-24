@@ -1,0 +1,114 @@
+// Host side of the wide tile (generic_wide.h): its admission, its launch's grid and its workspace.
+// A host object of the selector's closure (host_sources.cmake).
+
+#include "ops/generic/generic_wide.h"
+
+#include "core/device_class.h"
+#include "core/format_facts.h"
+#include "core/layout.h"
+#include "ops/generic/generic_select_internal.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <exception>
+#include <limits>
+
+namespace ninferno::ops::detail::generic {
+namespace {
+
+static_assert(kWideMmaFacts.stage_k == kWideStageK && kWideMmaFacts.tile_rows == kWideRows &&
+              kWideMmaFacts.column_step == kWideColumnStep);
+
+bool wide_on_device() {
+    try {
+        return has_features(device_class().features, route_requires(Route{Family::WideMma, 0}));
+    } catch (const std::exception&) { return false; }
+}
+
+bool on_16_bytes(const void* p) { return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0; }
+
+bool wide_k(std::int32_t k) { return k >= kWideStageK && k % kWideStageK == 0; }
+
+// The tile counts a plane's bytes in 32 bits (plane_load); no plane has more than Q8_0's, one a
+// value.
+bool wide_extent(std::int64_t n, std::int32_t k) {
+    return wide_k(k) && n * k <= std::numeric_limits<std::uint32_t>::max();
+}
+
+std::size_t pass_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue, std::int32_t tokens) {
+    const WidePlanes p = wide_planes(wide_launch_grid(k, rows, epilogue, tokens));
+    WorkspaceLayoutBuilder layout;
+    for (const std::size_t bytes : {p.values, p.scales, p.sums, p.flags}) {
+        (void)layout.alloc_bytes(bytes, 256);
+    }
+    return layout.peak_bytes(1);
+}
+
+} // namespace
+
+bool wide_compiled(WeightCodec codec) noexcept {
+    switch (codec) {
+#define NINFERNO_WIDE_CASE(CODEC, TYPE) case WeightCodec::CODEC:
+        NINFERNO_WIDE_CODECS(NINFERNO_WIDE_CASE)
+#undef NINFERNO_WIDE_CASE
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool wide_supports(QType qtype) {
+    const auto codec = format_facts(qtype).codec;
+    return codec.has_value() && wide_compiled(*codec);
+}
+
+int wide_schedule_count() noexcept { return 1; }
+
+ScheduleRefusal wide_refusal(int index, const Weight& w) {
+    if (index < 0 || index >= wide_schedule_count()) return ScheduleRefusal::NotDeclared;
+    if (!supports(w) || !wide_supports(w.qtype)) return ScheduleRefusal::Format;
+    if (!wide_on_device()) return ScheduleRefusal::Instruction;
+    if (!on_16_bytes(w.qdata) || !on_16_bytes(w.qhigh) || !on_16_bytes(w.scales)) {
+        return ScheduleRefusal::Alignment;
+    }
+    return wide_extent(w.n, w.k) ? ScheduleRefusal::None : ScheduleRefusal::Extent;
+}
+
+WideGrid wide_launch_grid(std::int32_t k, std::int32_t rows, Epilogue epilogue,
+                          std::int32_t tokens) {
+    return wide_grid(epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k / kWideStageK,
+                     tokens, device_class().sms);
+}
+
+std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue,
+                                 std::int32_t tokens) {
+    const std::int32_t rest = tokens % kWidePassTokens;
+    std::size_t most        = 0;
+    if (tokens >= kWidePassTokens) most = pass_bytes(k, rows, epilogue, kWidePassTokens);
+    return rest > 0 ? std::max(most, pass_bytes(k, rows, epilogue, rest)) : most;
+}
+
+std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t max_tokens) {
+    if (max_tokens < kPrefillBandMinTokens) return 0;
+    const bool takes = weight != nullptr ? wide_refusal(0, *weight) == ScheduleRefusal::None
+                                         : wide_supports(p.qtype) && wide_extent(p.n, p.k) &&
+                                               wide_on_device();
+    if (!takes) return 0;
+    // By steps of the units' columns: what the CTAs leave one another need not grow with the call.
+    std::size_t most = 0;
+    for (std::int32_t t = kWideColumnStep;; t += kWideColumnStep) {
+        most = std::max(most, pass_bytes(p.k, p.n, p.epilogue, t));
+        if (t >= std::min(max_tokens, kWidePassTokens)) return most;
+    }
+}
+
+std::optional<Route> wide_prefill_route(const Problem& problem, const Weight& weight,
+                                        std::int32_t tokens) {
+    const Route wide{Family::WideMma, 0};
+    if (tokens < kPrefillBandMinTokens || !route_admits(wide, weight, problem.policy)) {
+        return std::nullopt;
+    }
+    return wide;
+}
+
+} // namespace ninferno::ops::detail::generic

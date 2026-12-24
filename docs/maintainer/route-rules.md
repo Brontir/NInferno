@@ -346,3 +346,65 @@ Tried and left out: starting each CTA a random time late (no call faster, so the
 by running in step), and a grid of more CTAs than an SM runs at once (2 to 23 % faster on Ada,
 nothing on the RTX 3060, slower on the RTX 5090; the cause is not known, and on an RTX 5090 its
 counts pass the 1000 marks of the weight walk's companion).
+
+## The wide tile's plan (`wide_grid`)
+
+`src/ops/generic/generic_wide_shape.h` decides how a prefill call is cut for the wide tile
+(`Family::WideMma`): how many tokens a unit has, and how the SMs share the last wave. It is a law over
+the call and the board's SM count, not a table of cards, and it changes no byte: each part of K is
+summed from zero and the parts are added in their order, whoever sums them. `test_generic_linear.cpp`
+(`check_wide_widths`) compares a token's bytes over widths and over boards of 1 to 170 SMs, and
+`ninferno_generic_routes_host_test` holds the grids of eleven SM counts to every part once.
+
+A unit is 256 rows by 32, 64 or 96 tokens by the whole K. A CTA takes a unit, and an SM runs one CTA:
+its registers fill the SM. Whole waves run first. The units of the last wave are shared in one of two
+ways:
+
+- the CTA that stores a unit sums the first `own` parts of its K and waits for the others, which the
+  SMs that would stand idle sum and hand over through the workspace;
+- every SM sums parts (`own` 0), and a second kernel, `wide_collect_kernel`, adds them up.
+
+`wide_clocks` prices a plan in clocks of the SM and `wide_grid` takes the cheapest of all widths and
+all values of `own`:
+
+| clocks | 32 tokens | 64 | 96 |
+|---|---:|---:|---:|
+| a superblock of 256 values (its products alone: 128 a token) | 6 400 | 9 500 | 13 600 |
+| a CTA's start and its outputs | 9 700 | 12 900 | 16 100 |
+| a part handed over | 2 700 | 2 700 | 2 700 |
+| a part added by the CTA that waited | 1 664 | 2 528 | 3 392 |
+
+The second kernel reads the parts at 11 bytes a clock an SM. A width of 96 tokens spreads a weight's
+decoding over the most products and 32 over the fewest, but 32 leave less of a unit empty and give a
+small call more units to spread over the SMs.
+
+### The measurement
+
+Every plan of 275 calls, 6 434 times (the kernel's harness, 2026-12-24): matrices of 2048x3840,
+2560x2560, 3840x3840, 3840x15360 and 15360x3840 in Q4_K at 32 to 1 024 tokens. How much slower the
+plan the law takes is than the best plan of the call, and the same with the constants fitted again
+without the board:
+
+| board | calls | mean | worst | fitted without it: mean | worst |
+|---|---:|---:|---:|---:|---:|
+| RTX 3060 | 55 | 0.6 % | 3.8 % | 0.8 % | 3.8 % |
+| RTX 4070 Ti SUPER | 55 | 0.8 % | 7.1 % | 0.8 % | 7.1 % |
+| RTX 4090 | 55 | 0.7 % | 8.3 % | 0.8 % | 8.3 % |
+| RTX 5070 Ti | 55 | 0.5 % | 6.7 % | 1.2 % | 15.7 % |
+| RTX 5090 | 55 | 0.9 % | 13.6 % | 3.6 % | 21.4 % |
+
+- By the call's length the mean is 0.3 % at 1 024 tokens, 0.7 % at 512 and 1.1 % at 64. The worst call
+  is 15360x3840 at 32 tokens on the RTX 5090: 30.0 us for 26.4.
+- One width for all calls, each at its best plan, would cost 5.9 % (64 tokens) or 17 % (96). Without
+  the second kernel the mean call would take 5 % longer and the worst 66 %: a small matrix on a board
+  of many SMs.
+- The boards differ in the clocks they reach, not in the counts: against the law's clocks at the
+  registry's rate the kernel takes 0.95 of the time on the RTX 3060, 0.95 and 0.98 on the RTX 4070 Ti
+  SUPER and 4090, 0.85 and 0.87 on the RTX 5070 Ti and 5090 (`kWideTileCost`, which the plan's price of
+  a prefill reads).
+
+Tried and left out: two CTAs of four warps an SM (386 us for 354 on the RTX 5090: each asks the L2 for
+the activation), loads of a superblock's weights in one place (8 % slower), weights decoded ahead of
+the products (18 % slower on the RTX 5090), the units of the same tokens run together (15 % slower on
+the RTX 3060, which then reads the weights again), and the parts of three CTAs collected at a time
+(no gain).

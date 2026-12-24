@@ -15,6 +15,7 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
@@ -759,7 +760,7 @@ std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const
     take(Family::TiledMma, tiled_coverage(w), R8CallRefusal::None);
     take(Family::StagedMma, staged_coverage(w), R8CallRefusal::None);
     for (const Family f : {Family::W4a4Mma, Family::Nvfp4TiledMma, Family::GgmlMmq, Family::GgmlVec,
-                           Family::RingMma}) {
+                           Family::RingMma, Family::WideMma}) {
         take(f, other_family_coverage(f, w, problem.policy), R8CallRefusal::None);
     }
     return out;
@@ -1161,6 +1162,9 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         return;
     case Family::RingMma:
         launch_ring(route.schedule, codec, call.epilogue, args, workspace, stream);
+        return;
+    case Family::WideMma:
+        launch_wide(codec, call.epilogue, args, workspace, stream);
         return;
     case Family::I8Mma: {
         if (workspace == nullptr) {

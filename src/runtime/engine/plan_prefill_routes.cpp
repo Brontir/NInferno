@@ -39,6 +39,8 @@ PlanPrefillKernel kernel_of(generic::Family family) {
     case generic::Family::StagedMma:
     case generic::Family::Nvfp4TiledMma:
         return PlanPrefillKernel::A16;
+    case generic::Family::WideMma:
+        return PlanPrefillKernel::Wide;
     }
     return PlanPrefillKernel::Unknown;
 }
