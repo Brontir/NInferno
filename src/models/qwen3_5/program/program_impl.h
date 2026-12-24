@@ -155,6 +155,16 @@ struct PressureKVDecision {
                                                    PressureKVDecision) noexcept = default;
 };
 
+// How a dropped checkpoint comes back: from `kept`, the nearest one its owner has left below it, or
+// from the root where that is null.
+struct CheckpointRebuild {
+    std::optional<runtime::CheckpointRef> kept;
+    runtime::PrefillWork work;
+
+    [[nodiscard]] friend bool operator==(const CheckpointRebuild&,
+                                         const CheckpointRebuild&) noexcept = default;
+};
+
 // One Program-private complete outcome for one eligible owner. It may combine State, Main KV,
 // Backend KV, and checkpoint changes; common scheduling never observes these physical decisions.
 struct PressureDecision {
@@ -163,6 +173,7 @@ struct PressureDecision {
     std::vector<PressureKVDecision> main_kv_changes;
     std::vector<PressureKVDecision> backend_kv_changes;
     std::vector<runtime::CheckpointRef> dropped_checkpoints;
+    std::vector<CheckpointRebuild> dropped_rebuilds; // of dropped_checkpoints, by index
     PhysicalDelta checkpoint_drop_effect;
     PhysicalDelta effect;
     std::vector<runtime::ContextTransferRequirement> transfer_requirements;
@@ -1818,7 +1829,7 @@ struct PressurePlanningSessionImpl {
     std::vector<runtime::CheckpointRecoveryAlternativeWork> assessment_recovery_alternatives;
     Core::PressureRecoveryScratch recovery_scratch;
     std::vector<runtime::PressureOwnerOutcome> guidance_outcomes;
-    std::vector<runtime::PressureCheckpointOutcome> guidance_checkpoint_changes;
+    std::vector<runtime::PressureCheckpointLoss> guidance_checkpoint_losses;
     std::vector<runtime::PressureOwnerRecoveryGuidance> guidance_recovery;
     std::array<ConstructionSlot, 4> construction_slots;
     std::uint32_t construction_generation = 0;

@@ -1055,18 +1055,29 @@ private:
             const auto outcome =
                 std::find_if(guidance.owner_outcomes.begin(), guidance.owner_outcomes.end(),
                              [&](const auto& item) { return item.owner == checkpoint.owner; });
-            const auto change =
-                std::find_if(guidance.checkpoint_changes.begin(), guidance.checkpoint_changes.end(),
+            const auto loss =
+                std::find_if(guidance.checkpoint_losses.begin(), guidance.checkpoint_losses.end(),
                              [&](const auto& item) {
                                  return item.owner == checkpoint.owner &&
                                         item.checkpoint == checkpoint.checkpoint;
                              });
-            std::uint64_t recovery = checkpoint.baseline_recovery_ns;
-            if ((outcome != guidance.owner_outcomes.end() &&
-                 outcome->disposition == VictimDisposition::Evicted) ||
-                (change != guidance.checkpoint_changes.end() && !change->survives)) {
+            // An owner that keeps the checkpoint continues from it. One that loses it continues
+            // from the nearest one it keeps below, plus the prefill between the two, as in the
+            // exact assessment: the endpoint a few tokens past a turn closure costs next to
+            // nothing.
+            const MaterializationCheckpointPolicy* kept = &checkpoint;
+            std::uint64_t recovery                      = 0;
+            if (loss != guidance.checkpoint_losses.end()) {
+                kept     = loss->kept ? checkpoint_policy_for(checkpoint_policies, checkpoint.owner,
+                                                              *loss->kept)
+                                      : nullptr;
+                recovery = machine_cost.prefill_ns(loss->rebuild);
+            }
+            if (kept == nullptr || (outcome != guidance.owner_outcomes.end() &&
+                                    outcome->disposition == VictimDisposition::Evicted)) {
                 recovery = checkpoint.rebuild_ns;
             } else {
+                recovery            = saturating_add(recovery, kept->baseline_recovery_ns);
                 const auto estimate = std::find_if(
                     guidance.recovery_estimates.begin(), guidance.recovery_estimates.end(),
                     [&](const auto& item) { return item.owner == checkpoint.owner; });

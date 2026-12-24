@@ -117,7 +117,7 @@ PressurePlanningSessionImpl::PressurePlanningSessionImpl(
     projected_owner_decisions.assign(owners.size(), nullptr);
     assessment_outcomes.reserve(owners.size());
     guidance_outcomes.reserve(owners.size());
-    guidance_checkpoint_changes.reserve(
+    guidance_checkpoint_losses.reserve(
         owners.size() * (2U + owner.context_cache.max_long_anchors_per_continuation.value_or(0)));
     const std::size_t private_checkpoint_capacity =
         2U + owner.context_cache.max_long_anchors_per_continuation.value_or(0);
@@ -673,7 +673,7 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
     }
 
     guidance_outcomes.clear();
-    guidance_checkpoint_changes.clear();
+    guidance_checkpoint_losses.clear();
     guidance_recovery.clear();
     bool recovery_complete = true;
     PlanningTransferAccumulator estimated_pressure;
@@ -694,9 +694,11 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
         if (selected == nullptr) { continue; }
         const Owner& victim_owner        = owners[victim_options.owner_index];
         const PressureDecision& decision = *selected;
-        for (const auto checkpoint : decision.dropped_checkpoints) {
-            guidance_checkpoint_changes.push_back(
-                {.owner = victim_owner.id, .checkpoint = checkpoint, .survives = false});
+        for (std::size_t drop = 0; drop < decision.dropped_checkpoints.size(); ++drop) {
+            guidance_checkpoint_losses.push_back({.owner      = victim_owner.id,
+                                                  .checkpoint = decision.dropped_checkpoints[drop],
+                                                  .kept    = decision.dropped_rebuilds[drop].kept,
+                                                  .rebuild = decision.dropped_rebuilds[drop].work});
         }
         PlanningTransferAccumulator recovery;
         for (auto transfer : decision.transfer_requirements) {
@@ -827,7 +829,7 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
         .degradation_units          = total_degradation,
         .dropped_checkpoints        = total_dropped,
         .source_mode                = candidate.source_mode,
-        .checkpoint_changes         = guidance_checkpoint_changes,
+        .checkpoint_losses          = guidance_checkpoint_losses,
         .recovery_estimates         = guidance_recovery,
         .recovery_estimate_complete = recovery_complete,
     };
