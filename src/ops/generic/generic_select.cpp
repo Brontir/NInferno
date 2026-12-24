@@ -28,6 +28,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_i8_schedules.h"
 #include "ops/generic/generic_schedule_tables.h"
@@ -363,9 +364,27 @@ std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::i
     return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
 }
 
+namespace {
+
+// The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
+std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
+    if (!allows_a8(p.policy)) return std::nullopt;
+    const int schedule = heuristic_ring(p, prefill_route_tokens(tokens));
+    return tokens <= ring_pass_tokens(schedule) ? std::optional(schedule) : std::nullopt;
+}
+
+} // namespace
+
+std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    const auto schedule = ring_prefill_schedule(p, tokens);
+    if (!schedule) return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
+    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+}
+
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (invariant_routes_active()) return schedule == kRingExact;
-    if (prefill_routes_active()) return false;
+    if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
     return tokens >= kRingMinTokens && tokens <= kRingContestedTokens &&
            schedule == ring_call_schedule(p, tokens);
@@ -1753,6 +1772,7 @@ DeviceFeatures route_requires(Route route) {
         return f;
     case Family::I8Mma:   // m16n8k32 s8 x u8, ldmatrix, cp.async: sm_80 on
     case Family::RingMma: // the same with s8 x s8, and the BF16 MMA of the mins
+    case Family::WideMma: // m16n8k16 FP16: sm_80 on, as the BF16 one
         f.mma_bf16        = true;
         f.mma_bf16_native = true;
         return f;
@@ -2074,6 +2094,9 @@ bool route_admits(Route route, const Weight& w, LinearPolicy policy) {
     if (route.family == Family::RingMma) {
         return ring_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
+    if (route.family == Family::WideMma) {
+        return wide_refusal(route.schedule, w) == ScheduleRefusal::None;
+    }
     if (route.family == Family::W4a4Mma) {
         return w4a4_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
@@ -2127,6 +2150,7 @@ bool route_is_token_invariant(Route route) {
     case Family::I8Mma: // K groups ascending, never split: a token's sums are its own
         return true;
     case Family::Fp8BlockMma: // a token's E4M3 codes and scales are its own, K blocks ascending
+    case Family::WideMma:     // the parts of K are K's alone (wide_part)
         return true;
     }
     return false;

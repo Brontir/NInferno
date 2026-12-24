@@ -15,6 +15,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/route_pins.h"
 
@@ -97,6 +98,8 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qt
     case Family::RingMma:
         return ring_workspace_bytes(route.schedule, *format_facts(qtype).codec, k, rows, epilogue,
                                     tokens);
+    case Family::WideMma:
+        return wide_workspace_bytes(k, rows, epilogue, tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:
@@ -351,6 +354,10 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
             forced != 0 ? ring_capacity_bytes(problem, weight, min_tokens, max_tokens) : 0;
         ring > 0) {
         mmq = std::max(mmq, ring + kGgmlArenaSlack);
+    }
+    // The wide tile of the prefill profile; a route probe answers before it.
+    if (forced < 0) {
+        mmq = std::max(mmq, wide_capacity_bytes(problem, weight, min_tokens, max_tokens));
     }
     // Volta's tiled route decodes into FP16 rows for CUTLASS (volta_cutlass_runs).
     const bool only = weight != nullptr ? volta_cutlass_only(codec_of(*weight))

@@ -7,7 +7,7 @@ q4k p0 store 256x2048 speed T=256 rmma.m1.n2.w2x2 ws=0
 q4k p0 store 256x2048 speed T=512 rmma.m1.n2.w4x1 ws=0
 q4k p0 store 256x2048 speed T=1024 rmma.m1.n4.w4x1 ws=0
 q4k p0 store 256x2048 speed T=2048 tiled.64x128 ws=0
-q4k p0 store 256x2048 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 256x2048 prefill T=17..2048 wide ws=0
 q4k p0 store 256x2048 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 256x2048 speed T=1..4 rmma.m1.n1.w1x8.c8 ws=0
 q4k p0 add 256x2048 speed T=5..32 ring.exact ws=0
@@ -18,7 +18,7 @@ q4k p0 add 256x2048 speed T=256 rmma.m1.n2.w2x2 ws=0
 q4k p0 add 256x2048 speed T=512 rmma.m1.n2.w4x1 ws=0
 q4k p0 add 256x2048 speed T=1024 rmma.m1.n4.w4x1 ws=0
 q4k p0 add 256x2048 speed T=2048 tiled.64x128 ws=0
-q4k p0 add 256x2048 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 256x2048 prefill T=17..2048 wide ws=0
 q4k p0 add 256x2048 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 128x2048 speed T=1..4 rmma.m1.n1.w1x8.c8 ws=0
 q4k p0 swiglu 128x2048 speed T=5..32 ring.exact ws=0
@@ -28,7 +28,7 @@ q4k p0 swiglu 128x2048 speed T=192..256 rmma.m1.n2.w1x4 ws=0
 q4k p0 swiglu 128x2048 speed T=512 rmma.m1.n2.w2x2 ws=0
 q4k p0 swiglu 128x2048 speed T=1024 rmma.m1.n2.w4x1 ws=0
 q4k p0 swiglu 128x2048 speed T=2048 tiled.64x128 ws=0
-q4k p0 swiglu 128x2048 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 128x2048 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 128x2048 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 256x2048 speed T=1 r8.w8r1 ws=0
 q4k p1 store 256x2048 speed T=2..4 rmma.m1.n1.w1x8.c8 ws=0
@@ -39,7 +39,8 @@ q4k p1 store 256x2048 speed T=256 rmma.m1.n2.w2x2 ws=0
 q4k p1 store 256x2048 speed T=512 rmma.m1.n2.w4x1 ws=0
 q4k p1 store 256x2048 speed T=1024 w4a8ws.128x64.p4 ws=2621440
 q4k p1 store 256x2048 speed T=2048 w4a8ws.128x64.p4 ws=5242880
-q4k p1 store 256x2048 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 256x2048 prefill T=17..64 ring ws=0
+q4k p1 store 256x2048 prefill T=96..2048 wide ws=0
 q4k p1 store 256x2048 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 256x2048 speed T=1 r8.w8r1 ws=0
 q4k p1 add 256x2048 speed T=2..4 rmma.m1.n1.w1x8.c8 ws=0
@@ -50,7 +51,8 @@ q4k p1 add 256x2048 speed T=256 rmma.m1.n2.w2x2 ws=0
 q4k p1 add 256x2048 speed T=512 rmma.m1.n2.w4x1 ws=0
 q4k p1 add 256x2048 speed T=1024 w4a8ws.128x64.p4 ws=2621440
 q4k p1 add 256x2048 speed T=2048 w4a8ws.128x64.p4 ws=5242880
-q4k p1 add 256x2048 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 256x2048 prefill T=17..64 ring ws=0
+q4k p1 add 256x2048 prefill T=96..2048 wide ws=0
 q4k p1 add 256x2048 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 128x2048 speed T=1 r8.w8r1 ws=0
 q4k p1 swiglu 128x2048 speed T=2 ggml_vec ws=4608
@@ -62,7 +64,8 @@ q4k p1 swiglu 128x2048 speed T=192..256 rmma.m1.n2.w1x4 ws=0
 q4k p1 swiglu 128x2048 speed T=512 rmma.m1.n2.w2x2 ws=0
 q4k p1 swiglu 128x2048 speed T=1024 w4a8ws.128x64.p4 ws=2621440
 q4k p1 swiglu 128x2048 speed T=2048 w4a8ws.128x64.p4 ws=5242880
-q4k p1 swiglu 128x2048 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 128x2048 prefill T=17..64 ring ws=0
+q4k p1 swiglu 128x2048 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 128x2048 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 1024x4096 speed T=1..4 rmma.m1.n1.w1x8.c2 ws=0
 q4k p0 store 1024x4096 speed T=5..32 ring.exact ws=0
@@ -72,7 +75,7 @@ q4k p0 store 1024x4096 speed T=128..192 rmma.m1.n2.w4x1 ws=0
 q4k p0 store 1024x4096 speed T=256 rmma.m1.n4.w4x1 ws=0
 q4k p0 store 1024x4096 speed T=512 tiled.64x128 ws=0
 q4k p0 store 1024x4096 speed T=1024..2048 tiled.128x128 ws=0
-q4k p0 store 1024x4096 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 1024x4096 prefill T=17..2048 wide ws=0
 q4k p0 store 1024x4096 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 1024x4096 speed T=1..4 rmma.m1.n1.w1x8.c2 ws=0
 q4k p0 add 1024x4096 speed T=5..32 ring.exact ws=0
@@ -82,7 +85,7 @@ q4k p0 add 1024x4096 speed T=128..192 rmma.m1.n2.w4x1 ws=0
 q4k p0 add 1024x4096 speed T=256 rmma.m1.n4.w4x1 ws=0
 q4k p0 add 1024x4096 speed T=512 tiled.64x128 ws=0
 q4k p0 add 1024x4096 speed T=1024..2048 tiled.128x128 ws=0
-q4k p0 add 1024x4096 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 1024x4096 prefill T=17..2048 wide ws=0
 q4k p0 add 1024x4096 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 512x4096 speed T=1..4 rmma.m1.n1.w1x8.c8 ws=0
 q4k p0 swiglu 512x4096 speed T=5..32 ring.exact ws=0
@@ -92,7 +95,7 @@ q4k p0 swiglu 512x4096 speed T=192 rmma.m1.n2.w1x4 ws=0
 q4k p0 swiglu 512x4096 speed T=256 rmma.m1.n2.w4x1 ws=0
 q4k p0 swiglu 512x4096 speed T=512 tiled.64x128 ws=0
 q4k p0 swiglu 512x4096 speed T=1024..2048 tiled.128x128 ws=0
-q4k p0 swiglu 512x4096 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 512x4096 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 512x4096 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 1024x4096 speed T=1 r8.w4r1 ws=0
 q4k p1 store 1024x4096 speed T=2..4 rmma.m1.n1.w1x8.c2 ws=0
@@ -101,7 +104,8 @@ q4k p1 store 1024x4096 speed T=96..256 ggml_mmq ws=0
 q4k p1 store 1024x4096 speed T=512 w4a8ws.128x64.p4 ws=2621440
 q4k p1 store 1024x4096 speed T=1024 w4a8ws.128x64.p4 ws=5242880
 q4k p1 store 1024x4096 speed T=2048 w4a8ws.128x64.p4 ws=10485760
-q4k p1 store 1024x4096 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 1024x4096 prefill T=17..64 ring ws=0
+q4k p1 store 1024x4096 prefill T=96..2048 wide ws=0
 q4k p1 store 1024x4096 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 1024x4096 speed T=1 r8.w4r1 ws=0
 q4k p1 add 1024x4096 speed T=2..4 rmma.m1.n1.w1x8.c2 ws=0
@@ -110,7 +114,8 @@ q4k p1 add 1024x4096 speed T=96..256 ggml_mmq ws=0
 q4k p1 add 1024x4096 speed T=512 w4a8ws.128x64.p4 ws=2621440
 q4k p1 add 1024x4096 speed T=1024 w4a8ws.128x64.p4 ws=5242880
 q4k p1 add 1024x4096 speed T=2048 w4a8ws.128x64.p4 ws=10485760
-q4k p1 add 1024x4096 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 1024x4096 prefill T=17..64 ring ws=0
+q4k p1 add 1024x4096 prefill T=96..2048 wide ws=0
 q4k p1 add 1024x4096 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 512x4096 speed T=1 r8.w4r1 ws=0
 q4k p1 swiglu 512x4096 speed T=2 ggml_vec ws=9216
@@ -121,7 +126,8 @@ q4k p1 swiglu 512x4096 speed T=96..256 ggml_mmq ws=0
 q4k p1 swiglu 512x4096 speed T=512 w4a8ws.128x64.p4 ws=2621440
 q4k p1 swiglu 512x4096 speed T=1024 w4a8ws.128x64.p4 ws=5242880
 q4k p1 swiglu 512x4096 speed T=2048 w4a8ws.128x64.p4 ws=10485760
-q4k p1 swiglu 512x4096 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 512x4096 prefill T=17..64 ring ws=0
+q4k p1 swiglu 512x4096 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 512x4096 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 2048x1024 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 store 2048x1024 speed T=5..32 ring.exact ws=0
@@ -131,7 +137,7 @@ q4k p0 store 2048x1024 speed T=128 rmma.m1.n4.w4x1 ws=0
 q4k p0 store 2048x1024 speed T=192..256 tiled.64x128 ws=0
 q4k p0 store 2048x1024 speed T=512..1024 tiled.128x128 ws=0
 q4k p0 store 2048x1024 speed T=2048 tiled.64x128 ws=0
-q4k p0 store 2048x1024 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 2048x1024 prefill T=17..2048 wide ws=0
 q4k p0 store 2048x1024 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 2048x1024 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 add 2048x1024 speed T=5..32 ring.exact ws=0
@@ -141,7 +147,7 @@ q4k p0 add 2048x1024 speed T=128 rmma.m1.n4.w4x1 ws=0
 q4k p0 add 2048x1024 speed T=192..256 tiled.64x128 ws=0
 q4k p0 add 2048x1024 speed T=512..1024 tiled.128x128 ws=0
 q4k p0 add 2048x1024 speed T=2048 tiled.64x128 ws=0
-q4k p0 add 2048x1024 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 2048x1024 prefill T=17..2048 wide ws=0
 q4k p0 add 2048x1024 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 1024x1024 speed T=1..4 rmma.m1.n1.w1x8.c2 ws=0
 q4k p0 swiglu 1024x1024 speed T=5..32 ring.exact ws=0
@@ -150,7 +156,7 @@ q4k p0 swiglu 1024x1024 speed T=96..128 rmma.m1.n2.w4x1 ws=0
 q4k p0 swiglu 1024x1024 speed T=192..256 tiled.64x128 ws=0
 q4k p0 swiglu 1024x1024 speed T=512..1024 tiled.128x128 ws=0
 q4k p0 swiglu 1024x1024 speed T=2048 rmma.m2.n4.w4x1 ws=0
-q4k p0 swiglu 1024x1024 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 1024x1024 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 1024x1024 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 2048x1024 speed T=1 r8.w4r1 ws=0
 q4k p1 store 2048x1024 speed T=2..4 rmma.m1.n1.w1x8 ws=0
@@ -162,7 +168,8 @@ q4k p1 store 2048x1024 speed T=256 w4a8ws.128x64.p4 ws=327680
 q4k p1 store 2048x1024 speed T=512 w4a8ws.128x64.p4 ws=655360
 q4k p1 store 2048x1024 speed T=1024 w4a8ws.128x64.p4 ws=1310720
 q4k p1 store 2048x1024 speed T=2048 w4a8ws.128x64.p4 ws=2621440
-q4k p1 store 2048x1024 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 2048x1024 prefill T=17..64 ring ws=0
+q4k p1 store 2048x1024 prefill T=96..2048 wide ws=0
 q4k p1 store 2048x1024 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 2048x1024 speed T=1 r8.w4r1 ws=0
 q4k p1 add 2048x1024 speed T=2..4 rmma.m1.n1.w1x8 ws=0
@@ -174,7 +181,8 @@ q4k p1 add 2048x1024 speed T=256 w4a8ws.128x64.p4 ws=327680
 q4k p1 add 2048x1024 speed T=512 w4a8ws.128x64.p4 ws=655360
 q4k p1 add 2048x1024 speed T=1024 w4a8ws.128x64.p4 ws=1310720
 q4k p1 add 2048x1024 speed T=2048 w4a8ws.128x64.p4 ws=2621440
-q4k p1 add 2048x1024 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 2048x1024 prefill T=17..64 ring ws=0
+q4k p1 add 2048x1024 prefill T=96..2048 wide ws=0
 q4k p1 add 2048x1024 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 1024x1024 speed T=1 r8.w4r1 ws=0
 q4k p1 swiglu 1024x1024 speed T=2 ggml_vec ws=2304
@@ -188,7 +196,8 @@ q4k p1 swiglu 1024x1024 speed T=256 w4a8ws.128x64.p4 ws=327680
 q4k p1 swiglu 1024x1024 speed T=512 w4a8ws.128x64.p4 ws=655360
 q4k p1 swiglu 1024x1024 speed T=1024 w4a8ws.128x64.p4 ws=1310720
 q4k p1 swiglu 1024x1024 speed T=2048 w4a8ws.128x64.p4 ws=2621440
-q4k p1 swiglu 1024x1024 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 1024x1024 prefill T=17..64 ring ws=0
+q4k p1 swiglu 1024x1024 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 1024x1024 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 4096x4096 speed T=1..4 rmma.m1.n1.w1x4 ws=0
 q4k p0 store 4096x4096 speed T=5..32 ring.exact ws=0
@@ -198,7 +207,7 @@ q4k p0 store 4096x4096 speed T=96..128 tiled.64x128 ws=0
 q4k p0 store 4096x4096 speed T=192..512 tiled.128x128 ws=0
 q4k p0 store 4096x4096 speed T=1024 tiled.64x128 ws=0
 q4k p0 store 4096x4096 speed T=2048 tiled.128x128 ws=0
-q4k p0 store 4096x4096 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 4096x4096 prefill T=17..2048 wide ws=0
 q4k p0 store 4096x4096 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 4096x4096 speed T=1..4 rmma.m1.n1.w1x4 ws=0
 q4k p0 add 4096x4096 speed T=5..32 ring.exact ws=0
@@ -208,7 +217,7 @@ q4k p0 add 4096x4096 speed T=96..128 tiled.64x128 ws=0
 q4k p0 add 4096x4096 speed T=192..512 tiled.128x128 ws=0
 q4k p0 add 4096x4096 speed T=1024 tiled.64x128 ws=0
 q4k p0 add 4096x4096 speed T=2048 tiled.128x128 ws=0
-q4k p0 add 4096x4096 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 4096x4096 prefill T=17..2048 wide ws=0
 q4k p0 add 4096x4096 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 2048x4096 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 swiglu 2048x4096 speed T=5..32 ring.exact ws=0
@@ -218,7 +227,7 @@ q4k p0 swiglu 2048x4096 speed T=96..128 tiled.64x128 ws=0
 q4k p0 swiglu 2048x4096 speed T=192..512 tiled.128x128 ws=0
 q4k p0 swiglu 2048x4096 speed T=1024 tiled.64x128 ws=0
 q4k p0 swiglu 2048x4096 speed T=2048 rmma.m2.n4.w4x1 ws=0
-q4k p0 swiglu 2048x4096 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 2048x4096 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 2048x4096 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 4096x4096 speed T=1 r8.w4r1 ws=0
 q4k p1 store 4096x4096 speed T=2..3 rmma.m1.n1.w1x4 ws=0
@@ -231,7 +240,8 @@ q4k p1 store 4096x4096 speed T=256 w4a8ws.128x64.p4 ws=1310720
 q4k p1 store 4096x4096 speed T=512 ggml_mmq ws=0
 q4k p1 store 4096x4096 speed T=1024 w4a8ws.128x64.p4 ws=5242880
 q4k p1 store 4096x4096 speed T=2048 w4a8ws.128x64.p4 ws=10485760
-q4k p1 store 4096x4096 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 4096x4096 prefill T=17..64 ring ws=0
+q4k p1 store 4096x4096 prefill T=96..2048 wide ws=0
 q4k p1 store 4096x4096 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 4096x4096 speed T=1 r8.w4r1 ws=0
 q4k p1 add 4096x4096 speed T=2..4 rmma.m1.n1.w1x4 ws=0
@@ -243,7 +253,8 @@ q4k p1 add 4096x4096 speed T=256 w4a8ws.128x64.p4 ws=1310720
 q4k p1 add 4096x4096 speed T=512 ggml_mmq ws=0
 q4k p1 add 4096x4096 speed T=1024 w4a8ws.128x64.p4 ws=5242880
 q4k p1 add 4096x4096 speed T=2048 w4a8ws.128x64.p4 ws=10485760
-q4k p1 add 4096x4096 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 4096x4096 prefill T=17..64 ring ws=0
+q4k p1 add 4096x4096 prefill T=96..2048 wide ws=0
 q4k p1 add 4096x4096 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 2048x4096 speed T=1 r8.w8r1 ws=0
 q4k p1 swiglu 2048x4096 speed T=2 ggml_vec ws=9216
@@ -257,7 +268,8 @@ q4k p1 swiglu 2048x4096 speed T=256 w4a8ws.128x64.p4 ws=1310720
 q4k p1 swiglu 2048x4096 speed T=512 ggml_mmq ws=0
 q4k p1 swiglu 2048x4096 speed T=1024 w4a8ws.128x64.p4 ws=5242880
 q4k p1 swiglu 2048x4096 speed T=2048 w4a8ws.128x64.p4 ws=10485760
-q4k p1 swiglu 2048x4096 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 2048x4096 prefill T=17..64 ring ws=0
+q4k p1 swiglu 2048x4096 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 2048x4096 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 6144x5120 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 store 6144x5120 speed T=5..32 ring.exact ws=0
@@ -267,7 +279,7 @@ q4k p0 store 6144x5120 speed T=96 rmma.m2.n4.w4x1 ws=0
 q4k p0 store 6144x5120 speed T=128 tiled.128x128 ws=0
 q4k p0 store 6144x5120 speed T=192..512 tiled.64x128 ws=0
 q4k p0 store 6144x5120 speed T=1024..2048 tiled.128x128 ws=0
-q4k p0 store 6144x5120 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 6144x5120 prefill T=17..2048 wide ws=0
 q4k p0 store 6144x5120 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 6144x5120 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 add 6144x5120 speed T=5..32 ring.exact ws=0
@@ -277,7 +289,7 @@ q4k p0 add 6144x5120 speed T=96 rmma.m2.n4.w4x1 ws=0
 q4k p0 add 6144x5120 speed T=128 tiled.128x128 ws=0
 q4k p0 add 6144x5120 speed T=192..512 tiled.64x128 ws=0
 q4k p0 add 6144x5120 speed T=1024..2048 tiled.128x128 ws=0
-q4k p0 add 6144x5120 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 6144x5120 prefill T=17..2048 wide ws=0
 q4k p0 add 6144x5120 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 3072x5120 speed T=1..4 rmma.m1.n1.w1x8.c2 ws=0
 q4k p0 swiglu 3072x5120 speed T=5..32 ring.exact ws=0
@@ -287,7 +299,7 @@ q4k p0 swiglu 3072x5120 speed T=96 rmma.m1.n4.w4x1 ws=0
 q4k p0 swiglu 3072x5120 speed T=128 tiled.128x128 ws=0
 q4k p0 swiglu 3072x5120 speed T=192..512 tiled.64x128 ws=0
 q4k p0 swiglu 3072x5120 speed T=1024..2048 tiled.128x128 ws=0
-q4k p0 swiglu 3072x5120 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 3072x5120 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 3072x5120 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 6144x5120 speed T=1 r8.w4r2 ws=0
 q4k p1 store 6144x5120 speed T=2 r8.w4r2 ws=12800
@@ -296,7 +308,8 @@ q4k p1 store 6144x5120 speed T=4 ggml_vec ws=23040
 q4k p1 store 6144x5120 speed T=5..64 ring ws=0
 q4k p1 store 6144x5120 speed T=96..1024 ggml_mmq ws=0
 q4k p1 store 6144x5120 speed T=2048 w4a8ws.128x64.p4 ws=13107200
-q4k p1 store 6144x5120 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 6144x5120 prefill T=17..64 ring ws=0
+q4k p1 store 6144x5120 prefill T=96..2048 wide ws=0
 q4k p1 store 6144x5120 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 6144x5120 speed T=1 r8.w4r2 ws=0
 q4k p1 add 6144x5120 speed T=2 r8.w4r2 ws=12800
@@ -305,7 +318,8 @@ q4k p1 add 6144x5120 speed T=4 ggml_vec ws=23040
 q4k p1 add 6144x5120 speed T=5..64 ring ws=0
 q4k p1 add 6144x5120 speed T=96..1024 ggml_mmq ws=0
 q4k p1 add 6144x5120 speed T=2048 w4a8ws.128x64.p4 ws=13107200
-q4k p1 add 6144x5120 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 6144x5120 prefill T=17..64 ring ws=0
+q4k p1 add 6144x5120 prefill T=96..2048 wide ws=0
 q4k p1 add 6144x5120 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 3072x5120 speed T=1 r8.w4r1 ws=0
 q4k p1 swiglu 3072x5120 speed T=2 r8.w4r1 ws=12800
@@ -314,7 +328,8 @@ q4k p1 swiglu 3072x5120 speed T=4 ggml_vec ws=23040
 q4k p1 swiglu 3072x5120 speed T=5..64 ring ws=0
 q4k p1 swiglu 3072x5120 speed T=96..1024 ggml_mmq ws=0
 q4k p1 swiglu 3072x5120 speed T=2048 w4a8ws.128x64.p4 ws=13107200
-q4k p1 swiglu 3072x5120 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 3072x5120 prefill T=17..64 ring ws=0
+q4k p1 swiglu 3072x5120 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 3072x5120 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 17408x5120 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 store 17408x5120 speed T=5..32 ring.exact ws=0
@@ -323,7 +338,7 @@ q4k p0 store 17408x5120 speed T=96 rmma.m2.n4.w4x1 ws=0
 q4k p0 store 17408x5120 speed T=128 tiled.128x128 ws=0
 q4k p0 store 17408x5120 speed T=192..256 tiled.64x128 ws=0
 q4k p0 store 17408x5120 speed T=512..2048 tiled.128x128 ws=0
-q4k p0 store 17408x5120 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 17408x5120 prefill T=17..2048 wide ws=0
 q4k p0 store 17408x5120 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 17408x5120 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 add 17408x5120 speed T=5..32 ring.exact ws=0
@@ -332,7 +347,7 @@ q4k p0 add 17408x5120 speed T=96 rmma.m2.n4.w4x1 ws=0
 q4k p0 add 17408x5120 speed T=128 tiled.128x128 ws=0
 q4k p0 add 17408x5120 speed T=192..256 tiled.64x128 ws=0
 q4k p0 add 17408x5120 speed T=512..2048 tiled.128x128 ws=0
-q4k p0 add 17408x5120 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 17408x5120 prefill T=17..2048 wide ws=0
 q4k p0 add 17408x5120 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 8704x5120 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 swiglu 8704x5120 speed T=5..32 ring.exact ws=0
@@ -341,7 +356,7 @@ q4k p0 swiglu 8704x5120 speed T=96 rmma.m1.n4.w4x1 ws=0
 q4k p0 swiglu 8704x5120 speed T=128 tiled.128x128 ws=0
 q4k p0 swiglu 8704x5120 speed T=192..256 tiled.64x128 ws=0
 q4k p0 swiglu 8704x5120 speed T=512..2048 tiled.128x128 ws=0
-q4k p0 swiglu 8704x5120 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 8704x5120 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 8704x5120 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 17408x5120 speed T=1 r8.w8r1 ws=0
 q4k p1 store 17408x5120 speed T=2 ggml_vec ws=11520
@@ -349,7 +364,8 @@ q4k p1 store 17408x5120 speed T=3 ggml_vec ws=17280
 q4k p1 store 17408x5120 speed T=4 ggml_vec ws=23040
 q4k p1 store 17408x5120 speed T=5..64 ring ws=0
 q4k p1 store 17408x5120 speed T=96..2048 ggml_mmq ws=0
-q4k p1 store 17408x5120 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 17408x5120 prefill T=17..64 ring ws=0
+q4k p1 store 17408x5120 prefill T=96..2048 wide ws=0
 q4k p1 store 17408x5120 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 17408x5120 speed T=1 r8.w8r1 ws=0
 q4k p1 add 17408x5120 speed T=2 ggml_vec ws=11520
@@ -357,7 +373,8 @@ q4k p1 add 17408x5120 speed T=3 ggml_vec ws=17280
 q4k p1 add 17408x5120 speed T=4 ggml_vec ws=23040
 q4k p1 add 17408x5120 speed T=5..64 ring ws=0
 q4k p1 add 17408x5120 speed T=96..2048 ggml_mmq ws=0
-q4k p1 add 17408x5120 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 17408x5120 prefill T=17..64 ring ws=0
+q4k p1 add 17408x5120 prefill T=96..2048 wide ws=0
 q4k p1 add 17408x5120 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 8704x5120 speed T=1 r8.w8r1 ws=0
 q4k p1 swiglu 8704x5120 speed T=2 ggml_vec ws=11520
@@ -365,7 +382,8 @@ q4k p1 swiglu 8704x5120 speed T=3 ggml_vec ws=17280
 q4k p1 swiglu 8704x5120 speed T=4 ggml_vec ws=23040
 q4k p1 swiglu 8704x5120 speed T=5..64 ring ws=0
 q4k p1 swiglu 8704x5120 speed T=96..2048 ggml_mmq ws=0
-q4k p1 swiglu 8704x5120 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 8704x5120 prefill T=17..64 ring ws=0
+q4k p1 swiglu 8704x5120 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 8704x5120 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 5120x17408 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 store 5120x17408 speed T=5..32 ring.exact ws=0
@@ -373,7 +391,7 @@ q4k p0 store 5120x17408 speed T=48 rmma.m1.n2.w4x1 ws=0
 q4k p0 store 5120x17408 speed T=64 rmma.m1.n4.w4x1 ws=0
 q4k p0 store 5120x17408 speed T=96..128 tiled.64x128 ws=0
 q4k p0 store 5120x17408 speed T=192..2048 tiled.128x128 ws=0
-q4k p0 store 5120x17408 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 5120x17408 prefill T=17..2048 wide ws=0
 q4k p0 store 5120x17408 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 5120x17408 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 add 5120x17408 speed T=5..32 ring.exact ws=0
@@ -381,7 +399,7 @@ q4k p0 add 5120x17408 speed T=48 rmma.m1.n2.w4x1 ws=0
 q4k p0 add 5120x17408 speed T=64 rmma.m1.n4.w4x1 ws=0
 q4k p0 add 5120x17408 speed T=96..128 tiled.64x128 ws=0
 q4k p0 add 5120x17408 speed T=192..2048 tiled.128x128 ws=0
-q4k p0 add 5120x17408 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 5120x17408 prefill T=17..2048 wide ws=0
 q4k p0 add 5120x17408 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 2560x17408 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 swiglu 2560x17408 speed T=5..32 ring.exact ws=0
@@ -389,7 +407,7 @@ q4k p0 swiglu 2560x17408 speed T=48 rmma.m1.n2.w2x2 ws=0
 q4k p0 swiglu 2560x17408 speed T=64 rmma.m1.n2.w4x1 ws=0
 q4k p0 swiglu 2560x17408 speed T=96..128 tiled.64x128 ws=0
 q4k p0 swiglu 2560x17408 speed T=192..2048 tiled.128x128 ws=0
-q4k p0 swiglu 2560x17408 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 2560x17408 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 2560x17408 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 5120x17408 speed T=1 r8.w8r1 ws=0
 q4k p1 store 5120x17408 speed T=2 r8.w8r2 ws=43520
@@ -399,7 +417,8 @@ q4k p1 store 5120x17408 speed T=5..64 ring ws=0
 q4k p1 store 5120x17408 speed T=96 ggml_mmq ws=0
 q4k p1 store 5120x17408 speed T=128 w4a8ws.128x64.p4 ws=2785280
 q4k p1 store 5120x17408 speed T=192..2048 ggml_mmq ws=0
-q4k p1 store 5120x17408 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 5120x17408 prefill T=17..64 ring ws=0
+q4k p1 store 5120x17408 prefill T=96..2048 wide ws=0
 q4k p1 store 5120x17408 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 5120x17408 speed T=1 r8.w8r1 ws=0
 q4k p1 add 5120x17408 speed T=2 r8.w8r2 ws=43520
@@ -409,7 +428,8 @@ q4k p1 add 5120x17408 speed T=5..64 ring ws=0
 q4k p1 add 5120x17408 speed T=96 ggml_mmq ws=0
 q4k p1 add 5120x17408 speed T=128 w4a8ws.128x64.p4 ws=2785280
 q4k p1 add 5120x17408 speed T=192..2048 ggml_mmq ws=0
-q4k p1 add 5120x17408 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 5120x17408 prefill T=17..64 ring ws=0
+q4k p1 add 5120x17408 prefill T=96..2048 wide ws=0
 q4k p1 add 5120x17408 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 2560x17408 speed T=1 r8.w8r1 ws=0
 q4k p1 swiglu 2560x17408 speed T=2 ggml_vec ws=39168
@@ -419,7 +439,8 @@ q4k p1 swiglu 2560x17408 speed T=5..64 ring ws=0
 q4k p1 swiglu 2560x17408 speed T=96 ggml_mmq ws=0
 q4k p1 swiglu 2560x17408 speed T=128 w4a8ws.128x64.p4 ws=2785280
 q4k p1 swiglu 2560x17408 speed T=192..2048 ggml_mmq ws=0
-q4k p1 swiglu 2560x17408 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 2560x17408 prefill T=17..64 ring ws=0
+q4k p1 swiglu 2560x17408 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 2560x17408 invariant T=1..2048 ring.exact ws=0
 q4k p0 store 28672x8192 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 store 28672x8192 speed T=5..32 ring.exact ws=0
@@ -428,7 +449,7 @@ q4k p0 store 28672x8192 speed T=96 rmma.m2.n4.w4x1 ws=0
 q4k p0 store 28672x8192 speed T=128 tiled.128x128 ws=0
 q4k p0 store 28672x8192 speed T=192..256 tiled.64x128 ws=0
 q4k p0 store 28672x8192 speed T=512..2048 tiled.128x128 ws=0
-q4k p0 store 28672x8192 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 store 28672x8192 prefill T=17..2048 wide ws=0
 q4k p0 store 28672x8192 invariant T=1..2048 ring.exact ws=0
 q4k p0 add 28672x8192 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 add 28672x8192 speed T=5..32 ring.exact ws=0
@@ -437,7 +458,7 @@ q4k p0 add 28672x8192 speed T=96 rmma.m2.n4.w4x1 ws=0
 q4k p0 add 28672x8192 speed T=128 tiled.128x128 ws=0
 q4k p0 add 28672x8192 speed T=192..256 tiled.64x128 ws=0
 q4k p0 add 28672x8192 speed T=512..2048 tiled.128x128 ws=0
-q4k p0 add 28672x8192 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 add 28672x8192 prefill T=17..2048 wide ws=0
 q4k p0 add 28672x8192 invariant T=1..2048 ring.exact ws=0
 q4k p0 swiglu 14336x8192 speed T=1..4 rmma.m1.n1.w1x8 ws=0
 q4k p0 swiglu 14336x8192 speed T=5..32 ring.exact ws=0
@@ -448,7 +469,7 @@ q4k p0 swiglu 14336x8192 speed T=192..256 tiled.64x128 ws=0
 q4k p0 swiglu 14336x8192 speed T=512 tiled.128x128 ws=0
 q4k p0 swiglu 14336x8192 speed T=1024 rmma.m1.n8.w4x1 ws=0
 q4k p0 swiglu 14336x8192 speed T=2048 tiled.128x128 ws=0
-q4k p0 swiglu 14336x8192 prefill T=17..2048 tiled.128x128 ws=0
+q4k p0 swiglu 14336x8192 prefill T=17..2048 wide ws=0
 q4k p0 swiglu 14336x8192 invariant T=1..2048 ring.exact ws=0
 q4k p1 store 28672x8192 speed T=1 r8.w4r2 ws=0
 q4k p1 store 28672x8192 speed T=2 r8.w4r2 ws=20480
@@ -456,7 +477,8 @@ q4k p1 store 28672x8192 speed T=3 ggml_vec ws=27648
 q4k p1 store 28672x8192 speed T=4 ggml_vec ws=36864
 q4k p1 store 28672x8192 speed T=5..64 ring ws=0
 q4k p1 store 28672x8192 speed T=96..2048 ggml_mmq ws=0
-q4k p1 store 28672x8192 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 store 28672x8192 prefill T=17..64 ring ws=0
+q4k p1 store 28672x8192 prefill T=96..2048 wide ws=0
 q4k p1 store 28672x8192 invariant T=1..2048 ring.exact ws=0
 q4k p1 add 28672x8192 speed T=1 r8.w4r2 ws=0
 q4k p1 add 28672x8192 speed T=2 r8.w4r2 ws=20480
@@ -464,7 +486,8 @@ q4k p1 add 28672x8192 speed T=3 ggml_vec ws=27648
 q4k p1 add 28672x8192 speed T=4 ggml_vec ws=36864
 q4k p1 add 28672x8192 speed T=5..64 ring ws=0
 q4k p1 add 28672x8192 speed T=96..2048 ggml_mmq ws=0
-q4k p1 add 28672x8192 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 add 28672x8192 prefill T=17..64 ring ws=0
+q4k p1 add 28672x8192 prefill T=96..2048 wide ws=0
 q4k p1 add 28672x8192 invariant T=1..2048 ring.exact ws=0
 q4k p1 swiglu 14336x8192 speed T=1 r8.w4r1 ws=0
 q4k p1 swiglu 14336x8192 speed T=2 ggml_vec ws=18432
@@ -472,5 +495,6 @@ q4k p1 swiglu 14336x8192 speed T=3 ggml_vec ws=27648
 q4k p1 swiglu 14336x8192 speed T=4 ggml_vec ws=36864
 q4k p1 swiglu 14336x8192 speed T=5..64 ring ws=0
 q4k p1 swiglu 14336x8192 speed T=96..2048 ggml_mmq ws=0
-q4k p1 swiglu 14336x8192 prefill T=17..2048 ggml_mmq ws=0
+q4k p1 swiglu 14336x8192 prefill T=17..64 ring ws=0
+q4k p1 swiglu 14336x8192 prefill T=96..2048 wide ws=0
 q4k p1 swiglu 14336x8192 invariant T=1..2048 ring.exact ws=0

@@ -60,6 +60,8 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_select_internal.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
 
@@ -512,8 +514,11 @@ bool timed_band(const Problem& problem, const Weight& weight, std::int32_t t, Ro
     if (weight.qtype == QType::NVFP4 && base.family != Family::W4a8Mma) return false;
     // Without tensor mma.sync (Volta) the tiled or the HMMA kernel takes the width before any band
     // (volta_fixed_route, asked for the prefill profile: the bands' own, whatever scope this runs
-    // in): a band timed there is never dispatched.
-    if (volta_fixed_route(problem, weight, t, false)) return false;
+    // in): a band timed there is never dispatched. Nor is one the ring tile or the wide one takes.
+    if (volta_fixed_route(problem, weight, t, false) || ring_prefill_route(problem, weight, t) ||
+        wide_prefill_route(problem, weight, t)) {
+        return false;
+    }
     return prefill_candidates(base, weight, problem.policy).size() >= 2;
 }
 

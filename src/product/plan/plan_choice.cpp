@@ -453,6 +453,8 @@ choice::PrefillKernel prefill_kernel_of(runtime::PlanPrefillKernel kernel) {
         return choice::PrefillKernel::OtherA8;
     case runtime::PlanPrefillKernel::A16:
         return choice::PrefillKernel::A16;
+    case runtime::PlanPrefillKernel::Wide:
+        return choice::PrefillKernel::Wide;
     }
     return choice::PrefillKernel::Unknown;
 }

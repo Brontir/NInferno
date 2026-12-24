@@ -537,15 +537,18 @@ void check_known() {
         {"rtx4090", q8, big, a16, 4, false, 2, "route-probe"},
         {"rtx4090", q8, big, a16, 4, false, 3, "route-pin"},
         {"rtx4090", q8, big, a16, 512, true, 4, "route-pin"},
-        // the route table (an entry of ad102.json itself, measured on the board), the cost model,
-        // the rules, the MMQ gate
-        {"rtx4090", q4k, own, a16, 512, true, 0, "route-table", "measured"},
-        // the 4096x4096 store entry ad102.json lacks: borrowed, and under --route-policy evidence
-        // (#614 F2) demoted to the rules, the borrowed answer named
-        {"rtx4090", q4k, big, a16, 512, true, 0, "tiled-rule", "demoted=route-table:borrowed"},
+        // a prefill call: the ring tile where the policy allows int8 activations and one pass of it
+        // holds the call, else the wide one, ahead of the table, the gate and the other rules
+        {"rtx4090", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "ring-prefill-rule", "", "ring"},
+        {"rtx4090", q6k, big, LinearPolicy::AllowA8, 1, true, 0, "ring-prefill-rule", "", "ring"},
+        {"rtx4090", QType::GGML_IQ3_S, big, LinearPolicy::AllowA8, 512, true, 0,
+            "wide-prefill-rule", "", "wide"},
+        {"rtx4090", q6k, big, a16, 24, true, 0, "wide-prefill-rule", "", "wide"},
+        {"rtx4090", q4k, own, a16, 512, true, 0, "wide-prefill-rule", "", "wide"},
         // AD102 is held out of the analyzer at T 1-8 (route_analyzer.h kHeldChips, #1211): its
-        // decode
-        // calls keep the table and the rules
+        // decode calls keep the route table (an entry of ad102.json itself, measured on the board)
+        // and the rules. The 4096x4096 store entry ad102.json lacks: borrowed, and under
+        // --route-policy evidence (#614 F2) demoted to the rules, the borrowed answer named.
         {"rtx4090", q4k, own, a16, 1, false, 0, "route-table", "measured"},
         {"rtx4090", q4k, big, a16, 1, false, 0, "rmma-rule", "demoted=route-table:borrowed"},
         // a decode call on a board the analyzer prices: its ranked routes (route_analyzer.h
@@ -568,12 +571,13 @@ void check_known() {
         {"rtx5090", q4k, big, a16, 9, false, 0, "ring-verify-rule", "", "ring.exact"},
         {"rtx5090", q4k, big, a16, 1, false, 1, "invariant-profile", "", "ring.exact"},
         {"rtx5090", q4k, big, a16, 512, true, 1, "invariant-profile", "", "ring.exact"},
+        // the cost model, the rules, the MMQ gate: what the tiles of a prefill leave them
         {"rtx4090", q8, big, a16, 64, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
-        {"rtx4090", q6k, big, a16, 24, true, 0, "rmma-rule"},
-        {"rtx4090", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
-        {"rtx4090", QType::GGML_IQ3_S, big, LinearPolicy::AllowA8, 512, true, 0,
+        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "rmma-rule"},
+        {"rtx4090", QType::GGML_IQ2_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
+        {"rtx2080ti", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
         // keeps the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,

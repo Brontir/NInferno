@@ -227,6 +227,8 @@ std::string route_name(Route route) {
         return route.schedule == kRingSplit   ? "ring.rows"
                : route.schedule == kRingExact ? "ring.exact"
                                               : "ring";
+    case Family::WideMma:
+        return "wide";
     }
     return "unknown";
 }
@@ -259,6 +261,8 @@ std::string_view family_name(Family family) noexcept {
         return "fp8b";
     case Family::RingMma:
         return "ring";
+    case Family::WideMma:
+        return "wide";
     }
     return "unknown";
 }
@@ -272,6 +276,7 @@ std::optional<Route> parse_route(std::string_view name) {
     if (name == "ring") return Route{Family::RingMma, kRingA8};
     if (name == "ring.rows") return Route{Family::RingMma, kRingSplit};
     if (name == "ring.exact") return Route{Family::RingMma, kRingExact};
+    if (name == "wide") return Route{Family::WideMma, 0};
     for (int i = 0; i < rmma_schedule_count(); ++i) {
         const Route r{Family::RegisterMma, static_cast<std::uint8_t>(i)};
         if (route_name(r) == name) return r;
@@ -442,6 +447,7 @@ std::optional<PreparedRule> prepared_rule(const ResolvedRoute& route, const Weig
         return PreparedRule{R::I8Blocks64};
     case Family::Fp8BlockMma: // quantized at its launch
     case Family::RingMma:
+    case Family::WideMma: // laid out at its launch
         return std::nullopt;
     case Family::GgmlMmq:
         return PreparedRule{R::GgmlQ8_1Mmq, 0, static_cast<std::int32_t>(weight.qtype)};

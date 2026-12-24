@@ -299,7 +299,8 @@ bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int*
  *
  * Token invariance: under the prefill route profile (ops::ScopedPrefillRoutes) every call sums
  * every dot product in one fixed order and the experts in rank order, so a column's bytes do not
- * depend on T or on its position in the call.
+ * depend on T or on its position in the call. A shared expert is a dense linear: of a GGUF block
+ * format under an int8 policy its kernel goes by the call's width (ninferno/ops/prefill_routes.h).
  *
  * Effects: out is the only observable mutation. x, out, every weight plane and live workspace are
  * pairwise non-overlapping. Stream-ordered, no host synchronisation, CUDA-graph capturable; the

@@ -188,6 +188,10 @@ enum class Family : std::uint8_t {
     // 64 tokens, both in a ring of shared-memory slots over K, the weight's raw blocks decoded in
     // registers.
     RingMma,
+    // generic_wide.cuh: block-quantized weights times FP16 activations, both straight from global
+    // memory, the products added in FP16: the calls of a prefill, 256 rows by 32 to 96 tokens a
+    // CTA.
+    WideMma,
 };
 
 struct Route {
@@ -217,6 +221,8 @@ bool operator==(Route a, Route b);
         return kFp8BlockMmaFacts;
     case Family::RingMma:
         return kRingMmaFacts;
+    case Family::WideMma:
+        return kWideMmaFacts;
     default:
         return {};
     }
@@ -685,6 +691,11 @@ struct R8Coverage {
 // the int8 MMA, its planes on 16 bytes, K two whole 256-value superblocks or more.
 [[nodiscard]] int ring_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
+// The wide tile (WideMma, one schedule): a format with a wide codec (NINFERNO_WIDE_CODECS), the
+// FP16 MMA of sm_80 and newer, its planes on 16 bytes, K whole 256-value superblocks and a weight
+// of fewer than 2^32 values. Any policy: its activations have 16 bits.
+[[nodiscard]] int wide_schedule_count() noexcept;
+[[nodiscard]] ScheduleRefusal wide_refusal(int index, const Weight& weight);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal
 // (compiled: every schedule for Q4 / Q5 / Q6 G64), and the family's pick, the tile with the
 // fewest weighted waves of those that fit the build (i8_route takes it where the weight is

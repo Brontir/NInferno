@@ -117,3 +117,11 @@ if(NINFERNO_CUTLASS_INCLUDE)
   # The route's sizes (host code, generic_volta_cutlass_sizes.cpp) take the same definition in
   # host_sources.cmake.
 endif()
+
+# The wide tile fills an SM's registers. With RDC ptxas keeps some of a warp's state in memory and
+# loads it in the loop: 372 us for 214 on an RTX 4070 Ti SUPER (Q4_K 3840x3840, 1024 tokens).
+ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_codebook.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_ggml32.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_kquant.cu")

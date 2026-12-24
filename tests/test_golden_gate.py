@@ -220,6 +220,12 @@ NOT_DECIDING = {
     "src/ops/generic/generic_ring_iq2xxs.cu", "src/ops/generic/generic_ring_iq2xs.cu",
     "src/ops/generic/generic_ring_iq2s.cu", "src/ops/generic/generic_ring_iq1s.cu",
     "src/ops/generic/generic_ring_iq1m.cu", "src/ops/generic/generic_ring_q40.cu",
+    # the wide tile's kernels; admission: generic_wide.cpp
+    "src/ops/generic/generic_wide.cu", "src/ops/generic/generic_wide.cuh",
+    "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
+    "src/ops/generic/generic_wide_codecs.cuh",
+    "src/ops/generic/generic_wide_ggml32.cu", "src/ops/generic/generic_wide_kquant.cu",
+    "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
