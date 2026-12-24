@@ -124,6 +124,7 @@ void launch_pass(const wide::CallArgs<Gated>& a, Epilogue epilogue, WorkspaceAre
     WideGrid work = wide_launch_grid(a.k, a.rows, epilogue, a.tokens);
     work.ahead    = wide::kAsksAhead<C> && wide_asks_ahead(work, device_class().sms);
     work.under    = pdl::supported() && wide_begins_under(work, a.tokens, device_class().sms);
+    work.early    = work.under ? wide_early_ctas(a.tokens, device_class().sms) : 0;
     if (work.columns == kWideColumns[0]) {
         launch_pass<C, kWideColumns[0]>(a, work, workspace, stream);
     } else if (work.columns == kWideColumns[1]) {

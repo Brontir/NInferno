@@ -349,10 +349,12 @@ __global__ void __launch_bounds__(kWideThreads, 1)
     WidePiece piece     = grid.piece(blockIdx.x);
     const bool hands    = piece.next > 0; // its parts are other CTAs' to add up
 #if NINFERNO_HAS_PDL
-    // The CTA is on its SM while the activation is still being prepared (launch_pass). The weights
-    // wait for no one: it asks the L2 for the first superblocks it will read, a row a thread, and
-    // only then waits for the preparation.
-    if (grid.under) {
+    // One of the first CTAs of a tile under its preparation is on its SM while the activation is
+    // still being prepared (launch_pass). The weights wait for no one: it asks the L2 for the
+    // first superblocks it will read, a row a thread, and only then waits for the preparation. A
+    // CTA that begins when the preparation has left asks for nothing here: it reads at once, and
+    // the asks before its reads cost a call 3 to 12 % (Q4_K to Q6_K, RTX 5090).
+    if (static_cast<int>(blockIdx.x) < grid.early) {
         const unsigned first = static_cast<unsigned>(a.row(grid.row_of(piece.unit) + thread)) *
                                    static_cast<unsigned>(grid.superblocks) +
                                static_cast<unsigned>(piece.first * grid.part);

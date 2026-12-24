@@ -163,6 +163,10 @@ void wide_grids() {
                           what + ": under the preparation with a CTA an SM of each");
                     check(begins || g.ctas() > sms || tokens > 2 * sms - 8,
                           what + ": behind it only with more CTAs than SMs");
+                    // Together with the preparation's CTAs, a CTA an SM: the ones that ask early.
+                    const int early = gen::wide_early_ctas(tokens, sms);
+                    check(!begins || (early >= 0 && early + gen::wide_prepare_ctas(tokens) == sms),
+                          what + ": the tile's first CTAs have the SMs the preparation leaves");
                     check(g.part == gen::wide_part(superblocks) && g.parts <= gen::kWideMostParts &&
                               (g.parts - 1) * g.part < superblocks &&
                               g.parts * g.part >= superblocks,
