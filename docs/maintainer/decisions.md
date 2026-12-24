@@ -5191,7 +5191,7 @@ MB: whole code is stored uncompressed.
 
 **What would reverse it.** A compiler that keeps relocatable code's shuffles inline: then one mode serves all.
 
-## 141. An INT8 prompt call folds blocks of 2048 keys, so a token's bytes do not follow its call (24.12, three boards)
+## 141. An INT8 prompt call folds blocks of 2048 keys, so a token's bytes do not follow its call (24.12, the call's time on seven boards)
 
 **Question.** A prompt's end may run beside the decodes of other requests, in one pass over the weights, a few tokens at a time. Its INT8
 attention then runs in calls of other widths than a prompt's chunks. How do its keys and values stay the same bytes?
@@ -5204,9 +5204,9 @@ them side by side and merges. The cost of both (`kInt8PromptScheduleCost`) picks
 **Why blocks.** One sweep over all keys, the wide call's order before, gives a narrow call no work to share: 16 tokens over 32K keys took
 1395 us for the verify kernel's 72 on an RTX 5090. The verify kernels split the keys by the call's width and the board.
 
-**Exam.** A prompt's call of 1024 tokens after 0 to 20K, against the kernel before: -1.1 % by the median on an RTX 4070 Ti (-2.8 to +3.1),
-+1.0 % on an RTX 5070 Ti (-0.8 to +2.4). A narrow call in the prompt profile against the verify kernels of the same width, us, 16 heads
-over 4:
+**Exam.** A prompt's call of 1024 tokens after 0 to 20K, against the kernel before, by the median: -0.1 % on an RTX 3060 (-0.8 to +1.9),
+-0.4 % on an RTX 3090 (-2.5 to +5.8), -1.1 % on an RTX 4070 Ti (-2.8 to +3.1), +1.0 % on an RTX 5070 Ti (-0.8 to +2.4). A narrow call in the
+prompt profile against the verify kernels of the same width, us, 16 heads over 4:
 
 | Tokens | RTX 4070 Ti, 8K keys | 32K | RTX 5070 Ti, 8K | 32K |
 |---:|---:|---:|---:|---:|
@@ -5219,6 +5219,10 @@ over 4:
 
 Up to 8K keys a call of a few tokens pays 40 to 80 us for its bytes, in the exact mode and beside a decode alone: a decode's own calls keep
 the verify kernels. From 64 tokens on the prompt profile is the faster one.
+
+**The choice's numbers** for an INT8 prompt call (`kAttentionTileCost`) are read again by their script from seven boards' calls of the new
+kernel: a generation's costs move by 0 to 9 %, a board's error by the fit of its generation's others from 15.3 to 14.3 %. None of 22 545
+start choices moves (every board in `gpu_facts.json`, fifteen quantizations, 8K, 32K and 128K of context, 1, 4 and 8 streams).
 
 **What it costs.** Scratch: a sweep's state between two blocks or a narrow call's partials, whichever is more, 26 MB at most for 2048
 tokens of 16 heads.
