@@ -514,9 +514,10 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // An explicit --spec mtp takes its side drafts by the price of the model's own rounds.
+        // An explicit --spec mtp or dflash2 takes its side drafts by the price of the model's own
+        // rounds.
         if (cli.spec_explicit &&
-            engine_options.speculative.backend == ninferno::SpeculativeBackend::Mtp) {
+            ninferno::drafts_beside_chains(engine_options.speculative.backend)) {
             const auto measured = ninferno::product::speculation_subject(
                 cli.artifact_path, cli.device, cli.spec_profile);
             engine_options.speculative.side_drafts = ninferno::product::priced_side_drafts(
