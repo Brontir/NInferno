@@ -4872,6 +4872,7 @@ is the round's price, not a count in a table.
 - It also runs over up to `kPassedCaptures` = 2 captures of a turn when no more than `kPassedColumns` = 255 columns lie past the first. The widest chunk still bounds it.
 - The sequence then stands at each stop in turn while the cache captures it. What was computed past the stop waits beside it (`PrefillAhead`): the hidden row, the recurrent and convolution states of each stop, a DFlash drafter's features. The KV pages past the frontier stay the writer's: a snapshot shares the pages before it and leaves the later ones alone.
 - One lane at a time is ahead. Another lane that reaches a capture meanwhile ends its call there, as before.
+- What is left of a prompt for its last call can be 1 to 16 tokens. Such a call takes its routes as one of 17 (`prefill_route_tokens`), so that its tokens are computed as in the wide call that would have held them; its workspace is that of its own width. A few kernels keep the narrow call, for they compute it at 16 bits and faster: Qwen's attention, the Gated DeltaNet's norm and control, the router of a fused NVFP4 MoE, and the kernels of registered shapes that choose their split of K by the width in a prefill as elsewhere. The head's one column and the drafts a prompt starts run on decode's kernels.
 - The same in every activation mode. Under `exact` a restored state continues to the bytes of a cold prefill. Under `fast` a token's bytes may depend on the size of the call that carries it, and a prompt read in one call and one resumed from the cache are now more often calls of different sizes: the answer may differ in its last bits, as the reference has always said of this mode.
 - A family states whether its calls join (`models::family_joins_prefill`): Qwen 3.5 and later, the dense decoders and Gemma 4. Qwen4 does not (its n-gram and indexer states would have to be left twice), nor do Nemotron-H and Inkling 2, whose recurrent states run in one piece a call. Only these have tail calls in a plan (`prompt_tail_calls`).
 
@@ -4916,6 +4917,8 @@ The master of 24.12 against this change, the mean of each kind of prompt, no dra
 The gain grows with the streams because a prefill call stops every stream that decodes.
 
 **Not taken.** Anchoring the reuse point at the first capture instead of keeping two: a restored state has to stand at a boundary the template's rewrite can reach, and the first capture of a turn need not be one.
+
+**What it cost to find.** A plan and its workspace query have to widen a narrow call alike. Where one did and the other did not, the call ran a slower kernel with other bytes (Q6_K and NVFP4 on Volta) or threw (NVFP4 34816x5120). `ninferno_prefill_narrow_calls_test` runs every format, every registered shape and the fused input projections in the workspace of the call's exact width.
 
 **What would reverse it.** A prompt whose restored continuation differs from its cold prefill under `--activations exact`, or a served cell that loses 1 % or more, twice.
 
