@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -157,14 +158,13 @@ namespace ninferno::models::qwen3_5::detail {
 
 namespace {
 
-// Flags the speculative rows whose verified target hidden [H,width,B] is not finite, over the
-// columns each row verified.
-template <typename Frame>
-void check_target_hidden(NumericStatus& status, const Frame& frame, std::uint32_t batch,
-                         cudaStream_t stream) {
+// Flags the speculative rows whose verified target `hidden` [H,width,B] is not finite, over the
+// `columns` [B] each row verified.
+void check_target_hidden(NumericStatus& status, const Tensor& hidden, const Tensor& columns,
+                         std::uint32_t batch, cudaStream_t stream) {
     status.check(NumericStatus::Launch::Speculative,
-                 frame.target_hidden.slice(2, 0, static_cast<std::int32_t>(batch)),
-                 static_cast<const std::int32_t*>(frame.target_valid_columns.data), stream);
+                 hidden.slice(2, 0, static_cast<std::int32_t>(batch)),
+                 static_cast<const std::int32_t*>(columns.data), stream);
 }
 
 // The verify columns a step's stopped rows may take in the speculative launch (their count times
@@ -315,6 +315,9 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
     request.judged_rounds    = 0;
     request.judged_accepted  = 0;
     request.drafting_stopped = false;
+    request.copy_count       = 0;
+    request.copied_drafts    = 0;
+    request.copies           = {};
     request.watchdog         = spec::AcceptanceWatchdog(spec::WatchdogPolicy{
                 .floor_tokens_per_round =
             speculation.acceptance_floor,
@@ -390,12 +393,13 @@ void ProgramImpl::enqueue_dflash_context_append(std::span<const std::uint32_t> l
         throw std::logic_error("DFlash context append has invalid membership");
     }
 
-    std::uint32_t minimum_count = draft_window + 1U;
+    const auto widest_append    = static_cast<std::uint32_t>(dflash->pending_features.ne[1]);
+    std::uint32_t minimum_count = widest_append;
     std::uint32_t maximum_count = 0;
     *dflash_host_ingress        = {};
     for (std::size_t row = 0; row < lanes.size(); ++row) {
         const std::uint32_t lane = lanes[row];
-        if (lane >= max_concurrency || counts[row] == 0 || counts[row] > draft_window + 1U ||
+        if (lane >= max_concurrency || counts[row] == 0 || counts[row] > widest_append ||
             std::find(lanes.begin(), lanes.begin() + static_cast<std::ptrdiff_t>(row), lane) !=
                 lanes.begin() + static_cast<std::ptrdiff_t>(row)) {
             throw std::logic_error("DFlash context append contains an invalid row");
@@ -441,15 +445,25 @@ void ProgramImpl::enqueue_dflash_context_append(std::span<const std::uint32_t> l
     Tensor device_starts            = frame.context_frontiers.slice(0, 0, batch);
     Tensor device_ends              = frame.execution_frontiers.slice(0, 0, batch);
     Tensor table_rows               = frame.dflash_kv_table_rows.slice(0, 0, batch);
-    Tensor positions                = frame.append_positions.slice(1, 0, batch);
-    Tensor device_counts            = frame.append_counts.slice(0, 0, batch);
+    // The columns of the narrowest launch that brings a row so many and had so many rows
+    // (launched_widths plans the workspace of each).
+    std::int32_t columns = 0;
+    for (const LaunchWindow& window : launch_windows) {
+        const auto width = static_cast<std::int32_t>(window.drafts) + 1;
+        if (width >= static_cast<std::int32_t>(maximum_count) &&
+            std::bit_width(window.batches) >= batch && (columns == 0 || width < columns)) {
+            columns = width;
+        }
+    }
+    if (columns == 0) { throw std::logic_error("no launch window brings a row so many features"); }
+    Tensor positions(frame.append_positions.data, DType::I32, {columns, batch});
+    Tensor device_counts = frame.append_counts.slice(0, 0, batch);
 
     work.reset();
-    Tensor features =
-        work.alloc(DType::BF16, {model.traits().draft_feature_rows,
-                                 static_cast<std::int32_t>(draft_window + 1U), batch});
-    ops::prepare_ragged_prefix(dflash->pending_features, active_lane_tensor, device_starts,
-                               device_ends, features, positions, device_counts, device.stream);
+    Tensor features = work.alloc(DType::BF16, {model.traits().draft_feature_rows, columns, batch});
+    ops::prepare_ragged_prefix(dflash->pending_features.slice(1, 0, columns), active_lane_tensor,
+                               device_starts, device_ends, features, positions, device_counts,
+                               device.stream);
 
     execution::DFlashAppendContext state{{device, model, work, *state_images,
                                           replay_records ? &*replay_records : nullptr, io,
@@ -605,7 +619,7 @@ ProgramImpl::decode_raw(std::span<const std::uint32_t> lanes,
     // this choice, and with it the constraints of its step.
     const runtime::StepMaskPlan mask_plan = runtime::plan_step_masks(
         std::span<const runtime::StepMaskRow>(constrained_rows.data(), constrained_count), mtp,
-        speculative.size != 0, draft_window);
+        speculative.size != 0, own_window);
     const bool masks_first              = mask_plan.masks_first;
     dflash_masks_follow_drafts          = mask_plan.dflash_masks_follow_drafts;
     const std::uint32_t requested_steps = timed_round ? round_pacing->steps() : 1U;
@@ -745,15 +759,7 @@ void ProgramImpl::fill_dflash_draft_masks(const LaunchRows& part, runtime::Maske
 
 std::uint32_t ProgramImpl::launch_depth(std::uint32_t lane, std::uint32_t bound) const {
     const RequestControl& request = requests[lane];
-    if (speculative_backend == SpeculativeBackend::Mtp) {
-        return request.drafting_stopped ? 0U : std::min(request.draft_depth, bound);
-    }
-    const SequenceState& sequence = active_sequence(lane);
-    const std::uint32_t frontier  = sequence.execution_frontier;
-    const std::uint32_t context   = sequence.dflash_context_frontier;
-    const std::uint32_t pending   = frontier >= context ? frontier - context : 0U;
-    return std::max(request.drafting_stopped ? 1U : std::min(request.draft_depth, bound),
-                    pending > 0 ? pending - 1U : 0U);
+    return request.drafting_stopped ? 0U : std::min(request.draft_depth, bound);
 }
 
 std::uint32_t ProgramImpl::load_bound(std::size_t rows) const noexcept {
@@ -762,6 +768,26 @@ std::uint32_t ProgramImpl::load_bound(std::size_t rows) const noexcept {
 
 DFlashDraftWidth ProgramImpl::speculation_draft_width(std::size_t rows) const noexcept {
     return dflash_draft_width(draft_width, speculation_load, rows);
+}
+
+std::uint32_t ProgramImpl::pending_features_of(std::uint32_t lane) const {
+    const SequenceState& sequence = active_sequence(lane);
+    return sequence.execution_frontier - sequence.dflash_context_frontier;
+}
+
+void ProgramImpl::append_past(const LaunchRows& part, std::uint32_t width) {
+    for (std::size_t row = 0; row < part.size; ++row) {
+        const std::array<std::uint32_t, 1> lanes{part.lanes[row]};
+        const std::array<std::uint32_t, 1> counts{pending_features_of(lanes[0])};
+        if (counts[0] <= width) { continue; }
+        SequenceState& sequence = active_sequence(lanes[0]);
+        const std::array<std::uint32_t, 1> starts{sequence.dflash_context_frontier};
+        enqueue_dflash_context_append(lanes, starts, counts);
+        device.synchronize(); // the launch fills the same host ingress next
+        work.reset();
+        sequence.dflash_context_frontier = sequence.execution_frontier;
+        commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
+    }
 }
 
 // The narrowest window covering `drafts` whose graphs cover a speculative batch of `batch` rows (a
@@ -773,6 +799,58 @@ std::size_t ProgramImpl::launch_window_for(std::uint32_t drafts, std::uint32_t b
     }
     if (const auto window = launch_window_of(launch_windows, drafts, batch)) { return *window; }
     throw std::logic_error("no speculative launch window covers the step's rows");
+}
+
+// Copies (SpeculativeOptions::ngram_draft_tokens): what followed the most recent longest occurrence
+// of a row's last tokens is a second drafter of its tree (choose_draft_columns). None for a row
+// whose drafting stopped, or whose depth caps its drafts (a depth the client named), nor for a
+// constrained DFlash row, whose masks follow its drafter's chain. The launch takes the copy window
+// where the copies promise enough tokens past its own window's drafts (copy_window_pays), and one
+// row's copy goes alone where that brings more a second (copy_alone_pays; no row with a token
+// mask, whose verify columns are staged up to draft_window). One row keeps to its step's load
+// bound, as rows that decode plainly wait for it.
+std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::MaskedUnit& masks,
+                                     std::size_t window, std::uint32_t bound) {
+    if (copy_window_drafts == 0) { return window; }
+    // The copy windows this many rows run: that of the tree and one row's alone.
+    std::size_t tree = window, alone = window;
+    for (std::size_t i = 0; i < launch_windows.size(); ++i) {
+        if (launch_windows[i].copy &&
+            window_runs_batch(launch_windows[i].batches, static_cast<std::uint32_t>(part.size))) {
+            (launch_windows[i].alone ? alone : tree) = i;
+        }
+    }
+    float gain = 0.0F;
+    for (std::size_t row = 0; row < part.size; ++row) {
+        RequestControl& request       = requests[part.lanes[row]];
+        const SequenceState& sequence = active_sequence(part.lanes[row]);
+        request.copy_count            = 0;
+        request.copied_drafts         = 0;
+        if (request.drafting_stopped || request.caps_drafts ||
+            sequence.execution_frontier + 1U >= capacity ||
+            (speculative_backend != SpeculativeBackend::Mtp && masks.active(part.rows[row]))) {
+            continue;
+        }
+        const std::uint32_t remaining = part.budgets[row].generated_tokens_remaining;
+        const std::size_t limit =
+            std::min({static_cast<std::size_t>(copy_window_drafts), request.copy.size(),
+                      static_cast<std::size_t>(remaining > 1 ? remaining - 1 : 0U),
+                      static_cast<std::size_t>(capacity - sequence.execution_frontier - 1U)});
+        const CopyProposal copy =
+            copy_proposal(std::span<const TokenId>(sequence.ledger.data(), sequence.ledger.size()),
+                          copy_min_match, limit, request.copy.data());
+        request.copy_count = static_cast<std::uint32_t>(copy.tokens);
+        request.copy_match = static_cast<std::uint32_t>(copy.match);
+        gain += copy_tokens(request.copy_drafts(), launch_windows[tree].drafts) -
+                copy_tokens(request.copy_drafts(), launch_windows[window].drafts);
+    }
+    if (part.size == 1 && bound < copy_window_drafts) { return window; }
+    const std::size_t taken = copy_window_pays(gain, part.size) ? tree : window;
+    return alone != window && !masks.active(part.rows[0]) &&
+                   copy_alone_pays(requests[part.lanes[0]].copy_drafts(),
+                                   launch_windows[taken].drafts, launch_windows[alone].drafts)
+               ? alone
+               : taken;
 }
 
 runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
@@ -1057,69 +1135,8 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     for (std::size_t row = 0; row < part.size; ++row) {
         deepest = std::max(deepest, launch_depth(part.lanes[row], bound));
     }
-    // Copy rounds: a drafting row whose context repeats verifies the copy proposal instead of its
-    // MTP drafts when it holds more tokens; it replaces the row's drafts (the verify masks read
-    // them too). Where the copy window runs the batch (every batch, launch_window_batches), a lone
-    // row where the step's load bound allows it, and a launch of several rows where at least half
-    // of them copy (copy_launch_runs): the launch window is the batch's, so every row verifies at
-    // the copy's width. 27B MTP 3 with agreeing copies, C=4, every row copying against none:
-    // RTX 3090 -3.9 %, V100 -2.2 %, RTX 4090 +0.3 % on short answers; one row +0.4 % (3090) to
-    // +2.6 % (4090) on short answers, +36 % on 24K summaries. Edit requests at C > 1 (#1559,
-    // RTX 3090, Qwen4-35B-A3B IQ3_XXS, decode tok/s): two edits +62 %, four +16 %, one rename
-    // among three summaries +30 % (the summaries copy code too), C1 unchanged.
-    if (copy_window_drafts != 0 && (part.size > 1 || bound >= copy_window_drafts) &&
-        window_runs_batch(launch_windows.back().batches, static_cast<std::uint32_t>(part.size))) {
-        std::array<std::array<TokenId, kMtpDecodeMaximumDrafts>, detail::kMaximumCopyLaunchRows>
-            copies{};
-        std::array<std::size_t, detail::kMaximumCopyLaunchRows> lengths{};
-        std::size_t copying = 0;
-        for (std::size_t row = 0; row < part.size && row < detail::kMaximumCopyLaunchRows; ++row) {
-            RequestControl& request = requests[part.lanes[row]];
-            SequenceState& sequence = active_sequence(part.lanes[row]);
-            request.copy_round      = false;
-            // A request whose depth caps its drafts (caps_drafts: a depth the client named) takes
-            // no copy round: a copy verifies up to the copy window's tokens, past its depth.
-            if (request.drafting_stopped || request.caps_drafts ||
-                sequence.execution_frontier + 1 >= capacity) {
-                continue;
-            }
-            const std::uint32_t remaining = part.budgets[row].generated_tokens_remaining;
-            const std::size_t limit =
-                std::min({copy_window_drafts, remaining > 1 ? remaining - 1 : 0U,
-                          capacity - sequence.execution_frontier - 1});
-            std::array<TokenId, kMtpDecodeMaximumDrafts>& copy = copies[row];
-            const std::size_t copied = detail::copy_proposal(
-                std::span<const TokenId>(sequence.ledger.data(), sequence.ledger.size()),
-                copy_min_match, std::min(limit, copy.size()), copy.data());
-            if (copied <= sequence.mtp_draft_count) { continue; }
-            // The copy runs only where the MTP drafter's first draft equals the copy's first
-            // token: a recurring suffix the drafter does not follow at all is a coincidence, and
-            // its wide round is wasted (on an RTX 4090, 27B C=4 lost 7 % with no agreement). The
-            // drafter's later drafts need not agree: they are where a copy beats it. Against every
-            // draft agreeing, 24K summaries at C=1 (MTP 3 + head): RTX 5090 NVFP4 +2.9 %, RTX 4090
-            // +0.5..1.5 %, RTX 5070 Ti IQ3_S +0.7 %, short answers even to +1.1 %; with no agreement
-            // at all the RTX 5070 Ti lost 3.7 % on short answers.
-            if (sequence.mtp_draft_count != 0 && sequence.mtp_drafts[0] != copy[0]) { continue; }
-            lengths[row] = copied;
-            ++copying;
-        }
-        for (std::size_t row = 0; detail::copy_launch_runs(copying, part.size) && row < part.size &&
-                                  row < detail::kMaximumCopyLaunchRows;
-             ++row) {
-            if (lengths[row] == 0) { continue; }
-            SequenceState& sequence = active_sequence(part.lanes[row]);
-            std::copy_n(copies[row].begin(), lengths[row], sequence.mtp_drafts.begin());
-            sequence.mtp_draft_count             = static_cast<std::uint32_t>(lengths[row]);
-            sequence.mtp_choice_count            = 0;
-            requests[part.lanes[row]].copy_round = true;
-            // A launch of several rows takes the copy window itself: only it runs every batch
-            // (launch_window_batches); a shorter copy (a nearly spent budget) would otherwise pick
-            // an intermediate window its load bound leaves out at this batch.
-            deepest = std::max(deepest, part.size > 1 ? copy_window_drafts
-                                                      : static_cast<std::uint32_t>(lengths[row]));
-        }
-    }
-    launch_window_index        = launch_window_for(deepest, static_cast<std::uint32_t>(part.size));
+    launch_window_index = find_copies(
+        part, masks, launch_window_for(deepest, static_cast<std::uint32_t>(part.size)), bound);
     LaunchWindow& window       = launch_windows[launch_window_index];
     const std::uint32_t k      = window.drafts;
     const std::uint32_t width  = k + 1;
@@ -1147,7 +1164,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     const auto batch                  = static_cast<std::uint32_t>(part.size);
     DecodeGraphExecutable* executable = nullptr;
     execution::MtpCausalAttentionEnvelopes envelopes =
-        mtp_causal_attention_envelopes(maximum_frontier, k, capacity);
+        mtp_causal_attention_envelopes(maximum_frontier, k, window.depth, capacity);
     // The load bounds cap every row of an MTP launch, so its window runs this batch
     // (launch_window_batches); the round workspace and graphs are planned for no other.
     if (!window_runs_batch(window.batches, batch)) {
@@ -1157,12 +1174,13 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         DecodeGraphProfile& profile =
             select_graph_profile(window.graphs, batch, maximum_frontier, "MTP batch");
         executable = &install_graph_profile(window.graphs, profile, "MTP batch");
-        envelopes  = mtp_causal_attention_envelopes(profile.max_execution_frontier, k, capacity);
+        envelopes  = mtp_causal_attention_envelopes(profile.max_execution_frontier, k, window.depth,
+                                                    capacity);
     }
 
     for (std::size_t row = 0; row < part.size; ++row) {
         SequenceState& sequence           = active_sequence(part.lanes[row]);
-        const RequestControl& request     = requests[part.lanes[row]];
+        RequestControl& request           = requests[part.lanes[row]];
         const std::uint32_t frontier      = sequence.execution_frontier;
         const std::uint32_t max_by_budget = part.budgets[row].generated_tokens_remaining > 1
                                                 ? part.budgets[row].generated_tokens_remaining - 1
@@ -1170,7 +1188,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         // A row drafts at the launch's width: the columns are verified for the whole batch
         // anyway, and a longer accepted run only saves rounds. A row's own depth decides how wide
         // a launch it needs, and caps its drafts only where it caps them (caps_drafts, which also
-        // keeps the row out of copy rounds).
+        // keeps copies out of the row).
         const std::uint32_t depth = request.caps_drafts ? request.draft_depth : k;
         const std::uint32_t drafted =
             request.drafting_stopped ? 0U
@@ -1180,18 +1198,33 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
         mtp_host_ingress->remaining_budgets[row] = checked_i32(
             part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
-        // The row's columns go to the likeliest places of its chain and beside it
-        // (choose_draft_columns); to the whole chain under a token mask (the mask rows follow it)
-        // or at a depth the request named.
+        // The row's columns go to the likeliest places of its drafter's chain, its copy's and
+        // beside them (choose_draft_columns). A row with a token mask (the mask rows follow its
+        // chain) or a drafter that weighs no other tokens verifies a chain alone, the drafter's
+        // whole one without a copy; the drafts of such a drafter count as sure. So does a row
+        // whose depth the request named.
         std::array<SideDraft, kMaximumRowDrafts> sides{};
-        DraftColumns columns{.chain = drafted, .sides = 0};
-        if (drafted != 0 && drafted <= sequence.mtp_choice_count && !request.caps_drafts &&
-            !masks.active(part.rows[row])) {
-            columns = choose_draft_columns(
-                std::span<const DraftStepChoices>(sequence.mtp_choices.data(), drafted),
-                draft_columns_room(k, frontier, std::min(capacity, entitled_places(sequence))),
-                sides);
+        DraftColumns columns{.chain = drafted};
+        const bool weighed = drafted != 0 && drafted <= sequence.mtp_choice_count;
+        const bool beside  = weighed && !masks.active(part.rows[row]);
+        const std::uint32_t room =
+            draft_columns_room(k, frontier, std::min(capacity, entitled_places(sequence)));
+        if (window.alone) { // the chain is the copy
+            columns.chain = columns.copied = std::min(request.copy_count, room);
+        } else if (!request.caps_drafts && (beside || request.copy_count != 0)) {
+            std::array<DraftStepChoices, kMaximumRowDrafts> steps{};
+            for (std::uint32_t j = 0; j < drafted; ++j) {
+                steps[j].tokens[0]        = sequence.mtp_drafts[j];
+                steps[j].probabilities[0] = 1.0F;
+                if (weighed) { steps[j] = sequence.mtp_choices[j]; }
+            }
+            std::array<TokenId, kMaximumRowDrafts> chain{};
+            columns = choose_draft_columns(std::span<const DraftStepChoices>(steps.data(), drafted),
+                                           request.copy_drafts(), room, beside, sides, chain);
+            std::copy_n(chain.begin(), columns.chain, sequence.mtp_drafts.begin());
         }
+        const TokenId* chained = window.alone ? request.copy.data() : sequence.mtp_drafts.data();
+        request.copied_drafts  = columns.copied;
         const std::uint32_t extent                  = columns.chain;
         const std::uint32_t verified                = extent + columns.sides;
         mtp_host_ingress->current_extents[row]      = static_cast<std::int32_t>(extent);
@@ -1199,7 +1232,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->verify_extents[row]       = static_cast<std::int32_t>(verified);
         mtp_host_ingress->target_valid_columns[row] = static_cast<std::int32_t>(verified + 1);
         for (std::uint32_t j = 0; j < k; ++j) {
-            mtp_host_ingress->current_drafts[row * k + j] = j < extent     ? sequence.mtp_drafts[j]
+            mtp_host_ingress->current_drafts[row * k + j] = j < extent     ? chained[j]
                                                             : j < verified ? sides[j - extent].token
                                                                            : sequence.ledger.back();
         }
@@ -1221,9 +1254,10 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->state_destination_slots[row] = selectors.destination;
         mtp_host_ingress->rope_deltas[row]             = sequence.rope_delta;
         mtp_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
-        ensure_sequence_kv_mapped(
-            sequence, frontier + verified + 1,
-            backend_kv_cache() != nullptr ? std::min(capacity, frontier + extent + k) : 0U);
+        ensure_sequence_kv_mapped(sequence, frontier + verified + 1,
+                                  backend_kv_cache() != nullptr
+                                      ? std::min(capacity, frontier + extent + window.depth)
+                                      : 0U);
     }
 
     poison_ingress_tail(*mtp_host_ingress, part.size, k, width);
@@ -1247,12 +1281,14 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         *mtp_host_egress,
         state_images->continuation_hidden_store(),
         window.depth,
-        side_drafts};
+        side_drafts,
+        window.alone};
 
     mark_workspace_usage(workspace_plan.mtp_round);
     model.mtp_decode_batch(schedule_state, static_cast<std::int32_t>(batch), k, envelopes,
                            executable);
-    check_target_hidden(numeric_status, *window.mtp, batch, device.stream);
+    check_target_hidden(numeric_status, window.mtp->target_hidden, window.mtp->target_valid_columns,
+                        batch, device.stream);
 }
 
 void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& masks,
@@ -1262,15 +1298,18 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     }
     model.between_rounds(device.stream);
     // The launch window: the smallest captured depth that covers every row's depth (capped by the
-    // step's load bound, itself a captured window) and holds the target features each row still
-    // has to append to its drafter context (at most the width of the round that produced them:
-    // the first bounded step after a wider round may run wider than the bound).
+    // step's load bound, itself a captured window), or a copy window.
     std::uint32_t deepest = 1;
     for (std::size_t row = 0; row < part.size; ++row) {
         deepest = std::max(deepest, launch_depth(part.lanes[row], bound));
     }
-    launch_window_index = launch_window_for(deepest, static_cast<std::uint32_t>(part.size));
+    launch_window_index = find_copies(
+        part, masks, launch_window_for(deepest, static_cast<std::uint32_t>(part.size)), bound);
     LaunchWindow& window                = launch_windows[launch_window_index];
+    // What a wider round before brought past this window's append (a round with copies, or one
+    // from before a load bound's step grew) goes first, in a launch of its own: half a
+    // millisecond, less than a round of the wider window would cost.
+    append_past(part, window.append);
     const std::uint32_t k               = window_chain(window);
     const std::uint32_t width           = k + 1U;             // the drafter's block
     const std::uint32_t verify          = window.drafts + 1U; // the target's, side drafts too
@@ -1294,13 +1333,18 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         return masks.active(part.rows[row]) && !dflash_masks_follow_drafts;
     };
     const auto extent_of = [&](std::size_t row, const SequenceState& sequence) {
+        if (window.alone) { // the chain is the copy
+            return std::min(requests[part.lanes[row]].copy_count,
+                            draft_columns_room(k, sequence.execution_frontier,
+                                               std::min(capacity, entitled_places(sequence))));
+        }
         return masks_withhold_drafts(row) ? 0U : drafts_of(row, sequence);
     };
     // Whether the round gives a row's columns to the likeliest places of its chain and beside it:
     // to the whole chain under a token mask or at a depth the request named, as in launch_mtp.
     const auto chooses_columns = [&](std::size_t row, std::uint32_t extent) {
-        return side_drafts && extent != 0 && !requests[part.lanes[row]].caps_drafts &&
-               !masks.active(part.rows[row]);
+        return side_drafts && !window.alone && extent != 0 &&
+               !requests[part.lanes[row]].caps_drafts && !masks.active(part.rows[row]);
     };
     // The drafts a row verifies at most.
     const auto room_of = [&](std::size_t row, const SequenceState& sequence) {
@@ -1322,7 +1366,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
             sequence.execution_frontier >= capacity ||
             sequence.text_kv_valid != sequence.execution_frontier ||
             sequence.dflash_context_frontier > sequence.execution_frontier ||
-            sequence.execution_frontier - sequence.dflash_context_frontier > width ||
+            sequence.execution_frontier - sequence.dflash_context_frontier > window.append ||
             sequence.ledger_frontier != sequence.execution_frontier + 1 ||
             sequence.ledger.size() != sequence.ledger_frontier ||
             sequence.prefix_identity.size() != sequence.ledger_frontier ||
@@ -1336,39 +1380,16 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
 
     const auto batch                     = static_cast<std::uint32_t>(part.size);
     DecodeGraphExecutable* executable    = nullptr;
-    execution::DFlashEnvelopes envelopes = dflash_envelopes(maximum_frontier, k);
+    execution::DFlashEnvelopes envelopes = dflash_envelopes(maximum_frontier, window.append);
     ops::CausalAttentionExecutionEnvelope target_envelope{1, maximum_target_tokens};
     if (use_cuda_graph) {
-        // A window the load bounds leave out at this batch (a row still appending the features of
-        // a wider round from before its step grew) runs without a graph, over the envelopes the
-        // graph of its profile would have, so its kernels are the same.
-        GraphExecutionProfile covering{};
-        if (window_runs_batch(window.batches, batch)) {
-            DecodeGraphProfile& profile =
-                select_graph_profile(window.graphs, batch, maximum_frontier, "DFlash batch");
-            executable   = &install_graph_profile(window.graphs, profile, "DFlash batch");
-            covering.min = profile.min_execution_frontier;
-            covering.max = profile.max_execution_frontier;
-        } else {
-            bool covered = false;
-            for (const GraphExecutionProfile& planned :
-                 dflash_graph_profiles(speculative_backend, capacity, k, batch)) {
-                if (planned.min <= maximum_frontier && maximum_frontier <= planned.max) {
-                    covering = planned;
-                    covered  = true;
-                    break;
-                }
-            }
-            if (!covered) {
-                throw std::logic_error("DFlash batch graph profiles do not cover the frontier");
-            }
-            for (std::size_t row = 0; row < part.size; ++row) {
-                requests[part.lanes[row]].speculative_stats.ungraphed_rounds += 1;
-            }
-        }
-        envelopes       = dflash_envelopes(covering.max, k);
-        target_envelope = {1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                                  capacity, static_cast<std::uint64_t>(covering.max) + verify))};
+        DecodeGraphProfile& profile =
+            select_graph_profile(window.graphs, batch, maximum_frontier, "DFlash batch");
+        executable = &install_graph_profile(window.graphs, profile, "DFlash batch");
+        const std::uint32_t covered = profile.max_execution_frontier;
+        envelopes                   = dflash_envelopes(covered, window.append);
+        target_envelope             = {1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                                  capacity, static_cast<std::uint64_t>(covered) + verify))};
     }
 
     for (std::size_t row = 0; row < part.size; ++row) {
@@ -1390,6 +1411,14 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->target_valid_columns[row]   = static_cast<std::int32_t>(extent + 1U);
         dflash_host_ingress->draft_room[row]             = static_cast<std::int32_t>(room);
         dflash_host_ingress->whole_chains[row]           = chooses_columns(row, extent) ? 0 : 1;
+        const CopyDrafts copy                            = request.copy_drafts();
+        const std::uint32_t copied            = std::min(request.copy_count, window.drafts);
+        dflash_host_ingress->copy_counts[row] = static_cast<std::int32_t>(copied);
+        for (std::uint32_t j = 0; j < copied; ++j) {
+            dflash_host_ingress->copies[row * window.drafts + j] = copy.tokens[j];
+            dflash_host_ingress->copy_misses[row * window.drafts + j] =
+                copy_miss_chance(copy.miss, copy.match + j);
+        }
         for (std::uint32_t column = 0; column < verify; ++column) {
             const std::uint32_t position = frontier + std::min(column, extent);
             dflash_host_ingress->target_rope_positions[row * verify + column] =
@@ -1418,13 +1447,18 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         *dflash_host_ingress,
         *dflash_host_egress,
         state_images->continuation_hidden_store(),
-        side_drafts};
+        side_drafts,
+        window.alone};
 
     dflash_host_ingress->round_epoch = ++dflash_round_epoch;
     mark_workspace_usage(workspace_plan.dflash_round);
     model.dflash_decode_batch(schedule_state, static_cast<std::int32_t>(batch), k, envelopes,
                               target_envelope, executable);
-    check_target_hidden(numeric_status, *window.dflash, batch, device.stream);
+    // Where the round chose its columns, the card has their count.
+    check_target_hidden(numeric_status, window.dflash->target_hidden,
+                        schedule_state.verifies_sides() ? window.dflash->verified_columns
+                                                        : window.dflash->target_valid_columns,
+                        batch, device.stream);
 }
 
 void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
@@ -1434,8 +1468,10 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
     const std::uint32_t chain  = window_chain(window);
     // The launch's DFlash drafter drafted only the anchor and its k drafts (dflash_draft_width, by
     // the launch's rows, as the model's round resolved it).
-    const bool narrow = !mtp && (!model.traits().dflash_block_width ||
-                                 speculation_draft_width(part.size) == DFlashDraftWidth::Drafts);
+    const bool narrow = !mtp && !window.alone &&
+                        (!model.traits().dflash_block_width ||
+                         speculation_draft_width(part.size) == DFlashDraftWidth::Drafts);
+    const bool sides = side_drafts && !window.alone;
     std::vector<std::size_t> tripping; // rows whose watchdog tripped on this round
     std::uint32_t drafting_on = 0;     // rows that drafted and whose watchdog held
     for (std::size_t row = 0; row < part.size; ++row) {
@@ -1448,12 +1484,12 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         const std::int32_t accepted_i =
             mtp ? mtp_host_egress->accepted_drafts[row] : dflash_host_egress->accepted_drafts[row];
         // The drafts of the row's chain that the round verified, and those with its side drafts.
-        const std::int32_t extent_i   = mtp           ? mtp_host_ingress->current_extents[row]
-                                        : side_drafts ? dflash_host_egress->chain_extents[row]
-                                                      : dflash_host_ingress->proposal_extents[row];
-        const std::int32_t verified_i = mtp           ? mtp_host_ingress->verify_extents[row]
-                                        : side_drafts ? dflash_host_egress->valid_columns[row] - 1
-                                                      : extent_i;
+        const std::int32_t extent_i   = mtp     ? mtp_host_ingress->current_extents[row]
+                                        : sides ? dflash_host_egress->chain_extents[row]
+                                                : dflash_host_ingress->proposal_extents[row];
+        const std::int32_t verified_i = mtp     ? mtp_host_ingress->verify_extents[row]
+                                        : sides ? dflash_host_egress->valid_columns[row] - 1
+                                                : extent_i;
         if (extent_i < 0 || verified_i < extent_i ||
             verified_i > static_cast<std::int32_t>(window.drafts)) {
             throw std::runtime_error("speculative batch returned invalid draft columns");
@@ -1476,12 +1512,19 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
                 std::span<TokenId>(tokens + row * width, static_cast<std::size_t>(count_i)))) {
             domain_faults[part.rows[row]] = runtime::kRowFaultTokenDomain;
         }
-        const bool copy_round = mtp && request.copy_round;
-        request.copy_round    = false;
+        // A round whose chain held copied drafts, and what the text says of the row's copy.
+        const bool copy_round = window.alone ? extent != 0
+                                : mtp        ? request.copied_drafts != 0
+                                             : sides && dflash_host_egress->copied_drafts[row] != 0;
+        request.copies.learn(
+            request.copy_drafts().tokens, request.copy_match,
+            std::span<const TokenId>(tokens + row * width, static_cast<std::size_t>(count_i)));
+        request.copy_count    = 0;
+        request.copied_drafts = 0;
         // The column that drew the last token: the last accepted draft's, which a round that went
         // on from a side draft finds past its chain.
         auto last_column = static_cast<std::uint32_t>(accepted_i);
-        if (side_drafts) {
+        if (sides) {
             const std::int32_t column =
                 mtp ? mtp_host_egress->last_columns[row] : dflash_host_egress->last_columns[row];
             if (column != accepted_i && (column <= extent_i || column > verified_i)) {
@@ -1519,7 +1562,7 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
             }
         }
         if (copy_round) {
-            ++drafting_on; // its MTP drafts were not judged: its watchdog stays where it was
+            ++drafting_on; // its drafter was not judged: its watchdog stays where it was
         } else if (observe_watchdog(request)) {
             tripping.push_back(row);
         } else if (extent > 0) {

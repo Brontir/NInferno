@@ -907,8 +907,9 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                                            Tap& tap, const ops::GdnSideColumns* sides) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
-    if (width <= 0 || width > static_cast<std::int32_t>(kDFlashDecodeMaximumWidth) || batch <= 0 ||
-        batch > static_cast<std::int32_t>(kMaximumConcurrency)) {
+    if (width <= 0 || batch <= 0 ||
+        !holds_rows(static_cast<std::uint64_t>(batch),
+                    static_cast<std::uint64_t>(std::max(width - 1, 1)))) {
         throw std::invalid_argument("target verify batch shape is outside the supported domain");
     }
     const std::int32_t columns = width * batch;

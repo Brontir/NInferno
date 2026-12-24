@@ -704,7 +704,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                               ops::CausalAttentionExecutionEnvelope target_envelope) {
     return [&state, batch_size, k, envelopes, target_envelope] {
         if (batch_size <= 0 || batch_size > static_cast<std::int32_t>(kMaximumConcurrency) ||
-            k == 0 || k > kDFlashDecodeMaximumDrafts) {
+            !holds_rows(static_cast<std::uint64_t>(batch_size), k)) {
             throw std::logic_error("DFlash decode batch state is incomplete");
         }
         qwen3_5::DFlashDecodeState& frame = state.frame;
@@ -712,7 +712,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         // The columns the target verifies: the chain's, or in an engine with side drafts the
         // likeliest places of the chain and beside it.
         const std::int32_t verify = frame.verify_ids.ne[0];
-        const bool side_drafts    = state.side_drafts;
+        const bool side_drafts    = state.verifies_sides();
         if (side_drafts ? frame.candidate_ids.data == nullptr : verify != width) {
             throw std::logic_error("DFlash decode frame does not match its launch window");
         }
@@ -733,7 +733,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         Tensor state_destinations = frame.state_destination_slots.slice(0, 0, batch_size);
         Tensor append_positions   = frame.append_positions.slice(1, 0, batch_size);
         Tensor append_counts      = frame.append_counts.slice(0, 0, batch_size);
-        Tensor drafts             = frame.draft_tokens.slice(1, 0, batch_size);
+        Tensor drafts = (state.alone ? frame.copies : frame.draft_tokens).slice(1, 0, batch_size);
         Tensor verify_ids         = frame.verify_ids.slice(1, 0, batch_size);
         Tensor target_positions   = frame.verify_positions.slice(1, 0, batch_size);
         Tensor target_tokens      = frame.target_argmax.slice(1, 0, batch_size);
@@ -745,13 +745,14 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         Tensor accepted           = frame.accepted_drafts.slice(0, 0, batch_size);
 
         state.execution.work.reset();
-        Tensor compact_features = state.execution.work.alloc(
+        // What the round before brought: its drafter's block at most (features past it are of side
+        // columns, whose accepted one stands at its place by now), in the copy window every column.
+        const std::int32_t append = append_positions.ne[0];
+        Tensor compact_features   = state.execution.work.alloc(
             DType::BF16, {dimension(qwen3_5::detail::qwen_parameters(state.execution)
-                                        .draft->feature_projection.weight.k),
-                          width, batch_size});
-        // A round commits its chain's width at most: features past it are of side columns, whose
-        // accepted one stands at its place by now.
-        ops::prepare_ragged_prefix(pending_features_of(state).slice(1, 0, width), active_lanes,
+                                          .draft->feature_projection.weight.k),
+                            append, batch_size});
+        ops::prepare_ragged_prefix(pending_features_of(state).slice(1, 0, append), active_lanes,
                                    context_starts, frontiers, compact_features, append_positions,
                                    append_counts, state.execution.device.stream);
         append_context_impl(state, compact_features, append_positions, append_counts,
@@ -760,8 +761,9 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         // A round that chooses its columns drafts every row's likeliest tokens, sampled rows too: a
         // draw must not decide which draft is verified, and its columns bring a sampled row more
         // than drawn drafts do (Qwen3.8 27B, 7 drafts at temperature 0.7: 3.23 tokens a round
-        // against 3.02). Its accept needs no proposal distribution then.
-        propose_batch_impl(state, frame, batch_size, k, envelopes);
+        // against 3.02). Its accept needs no proposal distribution then. A copy alone needs none
+        // either: its drafts are the host's.
+        if (!state.alone) { propose_batch_impl(state, frame, batch_size, k, envelopes); }
         const ops::SpeculativeSideDrafts sides{
             .valid_columns = frame.verified_columns.slice(0, 0, batch_size),
             .places        = frame.verify_places.slice(1, 0, batch_size),
@@ -779,7 +781,13 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                                  .rope_positions = target_rope,
                                                  .valid_columns  = sides.valid_columns,
                                                  .chain_extents  = chain_extents,
-                                                 .chain_columns  = chain_columns};
+                                                 .chain_columns  = chain_columns,
+                                                 .copied_drafts =
+                                                     frame.copied_drafts.slice(0, 0, batch_size)};
+            const ops::SpeculativeCopies copies{.tokens = frame.copies.slice(1, 0, batch_size),
+                                                .misses = frame.copy_misses.slice(1, 0, batch_size),
+                                                .counts = frame.copy_counts.slice(0, 0, batch_size),
+                                                .odds   = qwen3_5::detail::kCopyOdds};
             ops::speculative_prepare_draft_columns(frame.candidate_ids.slice(2, 0, batch_size),
                                                    frame.proposal_q.slice(2, 0, batch_size),
                                                    anchors, drafts, frontiers, extents,
@@ -787,19 +795,22 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                                    frame.whole_chains.slice(0, 0, batch_size),
                                                    {.sharpness = qwen3_5::detail::kChoiceSharpness,
                                                     .cover     = qwen3_5::detail::kChoiceCover},
-                                                   columns, state.execution.device.stream);
+                                                   columns, state.execution.device.stream, &copies);
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    target_positions, state.execution.device.stream);
         }
         // The drafts reach the host now, stamped with the round's epoch, so the host computes a
-        // constrained row's verify masks along them while the target verifies.
-        ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
-                                 state.execution.device.stream);
-        ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
-                                 static_cast<const unsigned char*>(frame.ingress.data) +
-                                     offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
-                                 sizeof(std::uint32_t), state.execution.device.stream);
+        // constrained row's verify masks along them while the target verifies (no such row goes
+        // with a copy alone).
+        if (!state.alone) {
+            ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
+                                     state.execution.device.stream);
+            ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
+                                     static_cast<const unsigned char*>(frame.ingress.data) +
+                                         offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
+                                     sizeof(std::uint32_t), state.execution.device.stream);
+        }
 
         TextContext card(state.execution.device, qwen3_5::detail::qwen_parameters(state.execution),
                          state.execution.work, {}, state.execution.state_images.linear(),
@@ -807,7 +818,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                          state.execution.prefill_chunk, 0, {}, &state.text_cache);
         card.bind_qwen4_state(state.execution.qwen4_state);
         const Tensor& verified = side_drafts ? sides.valid_columns : valid_columns;
-        const bool drawn       = !side_drafts && frame.proposal_q.data != nullptr;
+        const bool drawn       = !side_drafts && !state.alone && frame.proposal_q.data != nullptr;
         DFlashFeatureSink sink =
             batch_feature_sink_impl(state, active_lanes, verified, verify, batch_size);
         {
