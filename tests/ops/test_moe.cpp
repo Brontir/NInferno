@@ -48,6 +48,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -886,9 +887,9 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
                 }
             }
         }
-        for (std::int32_t t = both + 1; t <= widest + 1; ++t) {
+        for (std::int32_t t = both + 1; t <= past_r8; ++t) {
             const auto p  = moe::select_plan(l.weights, c.config, t, false);
-            const bool r8 = t <= widest && !p.volta_hmma &&
+            const bool r8 = t < past_r8 && !p.volta_hmma && !p.w4a8() &&
                             expect_gate_up_r8(c.gate_up, c.experts, c.config.top_k, t);
             if ((p.gate_up_r8 == 0) != r8 ||
                 p.down_r8 != (r8 && expect_down_r8(l.weights, t) ? 0 : -1)) {
@@ -1037,8 +1038,9 @@ int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     const ops::ScopedPrefillRoutes profile(false);
     int failures = 0;
     // The streaming plans of the calls of 64 tokens and more that give an expert few of them.
-    for (const std::int32_t t : {moe::kJobColumns, narrow}) {
-        if (t > narrow) { continue; }
+    for (const std::int32_t t :
+         std::set<std::int32_t>{std::min(moe::kJobColumns, narrow), narrow}) {
+        if (t < moe::kJobColumns) { continue; }
         const auto p = moe::select_plan(l.weights, c.config, t, false);
         if (p.w4a8()) {
             std::cerr << c.label << ": the speed profile took W4A8 at T=" << t << '\n';
