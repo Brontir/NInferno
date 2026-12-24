@@ -117,13 +117,13 @@ ops::LinearPolicy policy_of(QType qtype) {
 // sizes it (gemma4::drafter_pass_bytes) from its config's width, feed-forward and head rows,
 // every projection and the head in each format it is or may be stored in (the widest of them; a
 // start prepares them A16: ActivationProfile::A16, gemma4/load_mtp.cpp); its backbone width,
-// query heads and head geometry are the target's `c` (the load refuses another). Plus the round's
-// 1 KiB of ids.
+// query heads and head geometry are the target's `c` (the load refuses another). `choices`: its
+// steps report their best tokens (SpeculativeOptions::side_drafts). Plus the round's 1 KiB of ids.
 // nullopt with why where the facts lack the assistant.
 std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
                                                 const std::optional<PlanDrafterGeometry>& d,
                                                 std::int32_t context, std::int32_t rows,
-                                                std::string& why) {
+                                                bool choices, std::string& why) {
     if (!d || d->hidden == 0 || d->intermediate == 0 || d->head_rows == 0) {
         why = "the assistant's dimensions are not in the facts";
         return std::nullopt;
@@ -176,7 +176,8 @@ std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
         if (!head) { head = linear; }
         projections.push_back(linear);
     }
-    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1)) + 1024;
+    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices) +
+           1024;
 }
 
 // A generic MoE layer's capacity over a call of up to `columns` tokens, as the start sizes it
@@ -332,16 +333,19 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     detail::SequencePlanImpl own;
     if (plan == nullptr && options.speculative.backend == SpeculativeBackend::Mtp) {
         const bool copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
+        const bool side_drafts  = detail::family_side_drafts(models::StateFamily::Gemma4);
         EngineOptions planned   = options;
         planned.max_concurrency = concurrency;
         planned.max_context     = rung.max_context;
         planned.prefill_chunk   = rung.prefill_chunk;
-        planned.speculative     = detail::resolve_copy_window(planned.speculative, copy_rounds);
+        planned.speculative     = detail::resolve_windows(planned, copy_rounds, side_drafts);
         const detail::SequencePlanningInputs in =
-            detail::sequence_planning_inputs(planned, copy_rounds, 0, false);
+            detail::sequence_planning_inputs(planned, copy_rounds, 0, false, side_drafts);
         own.max_concurrency         = in.max_concurrency;
         own.draft_window            = in.draft_window;
         own.launch_windows          = in.launch_windows;
+        own.launch_window_shapes    = in.launch_window_shapes;
+        own.side_drafts             = in.side_drafts;
         own.launch_window_batches   = in.launch_window_batches;
         own.speculative_batch_limit = in.speculative_batch_limit;
         own.speculative_backend     = in.speculative_backend;
@@ -361,8 +365,9 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // The prefill drafts one row; a round drafts its rows (program_family.cpp mtp_prefill,
         // mtp_round).
         std::string why;
-        const auto one   = gemma_drafter_pass(c, m.drafter_geometry, context, 1, why);
-        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows, why);
+        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, why);
+        const auto round =
+            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {

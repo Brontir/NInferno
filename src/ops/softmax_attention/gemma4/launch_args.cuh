@@ -46,10 +46,12 @@ inline Gemma4AttentionArgs gemma4_attention_args(const Gemma4AttentionLaunch& la
         .chain_state  = nullptr,
         .chain_blocks = 0,
         .chain_spans  = 0,
+        .places = launch.places != nullptr ? static_cast<const std::int32_t*>(launch.places->data)
+                                           : nullptr,
     };
 }
 
-// Batch row b of a batched call: its slice of q, positions and out, and its binding.
+// Batch row b of a batched call: its slice of q, positions, places and out, and its binding.
 inline Gemma4AttentionArgs gemma4_batch_row_args(Gemma4AttentionArgs args, std::int32_t b,
                                                  std::int32_t head_dim) {
     const std::int64_t columns = static_cast<std::int64_t>(b) * args.tokens;
@@ -57,7 +59,8 @@ inline Gemma4AttentionArgs gemma4_batch_row_args(Gemma4AttentionArgs args, std::
     args.q                     = args.q + q_row;
     args.out                   = args.out + q_row;
     args.positions             = args.positions + columns;
-    args.batch_row             = b;
+    if (args.places != nullptr) { args.places += columns; }
+    args.batch_row = b;
     return args;
 }
 

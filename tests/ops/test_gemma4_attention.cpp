@@ -120,6 +120,10 @@ struct CallSpec {
     Mask mask                   = kCausal;
     bool hot_last               = false; // plant a dominant key at the call's last position
     bool sinks                  = false; // per-query-head sink logits (gpt-oss)
+    // The last columns stand beside the chain of the others: column (tokens - size + i) is another
+    // token for the place after the chain's column parents[i]. Every key of the call is then hot,
+    // each place a little more than the one before, so a wrong visible set shows.
+    std::vector<int> parents{};
 };
 
 // Logical (represented) values of one call, independent of storage.
@@ -135,6 +139,12 @@ struct Logical {
     double v_max = 0.0;
 
     [[nodiscard]] int last() const { return p0 + T - 1; }
+
+    // The place of a column in its text: its position, or the one after its parent's.
+    [[nodiscard]] int place(int token) const {
+        const int side = token - (T - static_cast<int>(spec.parents.size()));
+        return p0 + (side < 0 ? token : spec.parents[static_cast<std::size_t>(side)] + 1);
+    }
 
     [[nodiscard]] const float* key(int pos, int head) const {
         return k.data() + (static_cast<std::size_t>(pos - pos_lo) * Hkv + head) * D;
@@ -182,7 +192,7 @@ Logical make_logical(const CallSpec& spec) {
     // Scores scale*q.k have a standard deviation near 2 for any scale: realistic, neither flat
     // nor one-hot. V carries a per-(head, feature) bias so outputs are not averages near zero.
     const float q_amp = 6.0F / std::sqrt(static_cast<float>(data.D)) / spec.scale;
-    const bool hot    = spec.hot_token >= 0 || spec.hot_last;
+    const bool hot    = spec.hot_token >= 0 || spec.hot_last || !spec.parents.empty();
     const float q_off = hot ? q_amp / 3.0F : 0.0F;
     std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
 
@@ -222,6 +232,13 @@ Logical make_logical(const CallSpec& spec) {
             }
         }
     }
+    for (int t = 0; !spec.parents.empty() && t < data.T; ++t) {
+        const float h_in = 0.75F * (1.0F + 0.02F * static_cast<float>(data.place(t) - data.p0));
+        for (int head = 0; head < data.Hkv; ++head) {
+            float* key = data.key(data.p0 + t, head);
+            for (int d = 0; d < data.D; ++d) { key[d] = bf16_round(h_in / spec.scale); }
+        }
+    }
     for (const float value : data.v) { data.v_max = std::max(data.v_max, std::abs(double(value))); }
     if (spec.sinks) {
         // Sinks in score units around the typical score: some heads' sink dominates, some vanish.
@@ -238,6 +255,8 @@ struct Mutation {
     bool no_causal   = false;  // every column sees every key up to the last position of the call
                                // (on a full layer this is the Block formula)
     bool force_causal = false; // the Causal formula even where the call asked for Block
+    bool siblings     = false; // a column beside the chain sees the chain up to itself
+    bool no_own       = false; // a column beside the chain does not see its own key
 };
 
 // The sole oracle: the documented formula evaluated naively in FP64 from the represented values,
@@ -256,9 +275,13 @@ std::vector<double> oracle(const Logical& data, const std::vector<int>& columns,
             const int head   = item % data.Hq;
             const int token  = columns[static_cast<std::size_t>(column)];
             const int p      = data.p0 + token;
+            const int place  = data.place(token);
             const int kvh    = mutation.gqa_modulo ? head % data.Hkv : head / data.G;
             const int window = data.W > 0 ? data.W + mutation.window_delta : 0;
-            const int j_lo   = window > 0 ? std::max(0, p - window + 1) : 0;
+            const int j_lo   = window > 0 ? std::max(0, place - window + 1) : 0;
+            const auto sees  = [&](int j) {
+                return place == p || j < place || (j == p ? !mutation.no_own : mutation.siblings);
+            };
             const bool block =
                 (data.spec.mask == kBlock || mutation.no_causal) && !mutation.force_causal;
             const int j_hi = block ? data.last() : p;
@@ -266,6 +289,11 @@ std::vector<double> oracle(const Logical& data, const std::vector<int>& columns,
             weights.assign(static_cast<std::size_t>(j_hi - j_lo + 1), 0.0);
             double maximum = -std::numeric_limits<double>::infinity();
             for (int j = j_lo; j <= j_hi; ++j) {
+                if (!sees(j)) {
+                    weights[static_cast<std::size_t>(j - j_lo)] =
+                        -std::numeric_limits<double>::infinity();
+                    continue;
+                }
                 const float* key = data.key(j, kvh);
                 double dot       = 0.0;
                 for (int d = 0; d < data.D; ++d) { dot += double(q[d]) * double(key[d]); }
@@ -357,6 +385,7 @@ struct Storage {
     std::vector<std::uint16_t> k_new, v_new; // [T][Hkv][D]
     std::vector<std::uint16_t> q;            // [T][Hq][D]
     std::vector<int> positions;
+    std::vector<int> places;
     std::vector<float> sinks;
 };
 
@@ -384,6 +413,7 @@ Storage make_storage(const Logical& data) {
     for (int t = 0; t < data.T; ++t) {
         const int pos = data.p0 + t;
         s.positions.push_back(pos);
+        s.places.push_back(data.place(t));
         for (int head = 0; head < data.Hkv; ++head) {
             const auto kb = to_bits(data.key(pos, head), data.D);
             const auto vb = to_bits(data.value(pos, head), data.D);
@@ -407,6 +437,7 @@ struct Device {
           k_new(static_cast<std::size_t>(T) * Hkv * D * 2),
           v_new(static_cast<std::size_t>(T) * Hkv * D * 2),
           q(static_cast<std::size_t>(T) * Hq * D * 2), positions(static_cast<std::size_t>(T) * 4),
+          places(static_cast<std::size_t>(T) * 4), has_places(!shape.spec.parents.empty()),
           out(static_cast<std::size_t>(T) * Hq * D * 2), sinks(static_cast<std::size_t>(Hq) * 4),
           has_sinks(!shape.sinks.empty()),
           workspace(std::max<std::size_t>(
@@ -424,6 +455,7 @@ struct Device {
         v_new.copy_from_host(s.v_new.data(), v_new.bytes());
         q.copy_from_host(s.q.data(), q.bytes());
         positions.copy_from_host(s.positions.data(), positions.bytes());
+        places.copy_from_host(s.places.data(), places.bytes());
         if (!s.sinks.empty()) { sinks.copy_from_host(s.sinks.data(), sinks.bytes()); }
         const std::vector<std::uint16_t> canary(out.bytes() / 2, kOutputCanary);
         out.copy_from_host(canary.data(), out.bytes());
@@ -443,7 +475,11 @@ struct Device {
             .window = window,
         };
         if (append) { ops::gemma4_kv_append(k_tensor, v_tensor, p_tensor, layer, stream); }
-        if (has_sinks) {
+        if (has_places) {
+            const Tensor places_tensor(places.data(), DType::I32, {T});
+            ops::gemma4_attention(q_tensor, p_tensor, layer, scale, envelope, workspace, o_tensor,
+                                  stream, mask, nullptr, &places_tensor);
+        } else if (has_sinks) {
             Tensor s_tensor(sinks.data(), DType::FP32, {Hq});
             ops::gemma4_attention(q_tensor, p_tensor, layer, scale, envelope, workspace, o_tensor,
                                   stream, mask, &s_tensor);
@@ -458,7 +494,9 @@ struct Device {
     }
 
     int T, D, Hq, Hkv, capacity, window;
-    GuardedDeviceBuffer cache_k, cache_v, k_new, v_new, q, positions, out, sinks;
+    GuardedDeviceBuffer cache_k, cache_v, k_new, v_new, q, positions, places;
+    bool has_places = false;
+    GuardedDeviceBuffer out, sinks;
     bool has_sinks = false;
     WorkspaceArena workspace;
     ops::Gemma4AttentionEnvelope envelope;
@@ -471,7 +509,8 @@ std::string describe(const Logical& data) {
            " C=" + std::to_string(data.capacity) +
            (data.spec.scale != 1.0F ? " scale=" + std::to_string(data.spec.scale) : "") +
            (data.spec.hot_token >= 0 ? " boundary@" + std::to_string(data.spec.hot_token) : "") +
-           (data.spec.hot_last ? " hot@P_last" : "") + (data.spec.sinks ? " sinks" : "");
+           (data.spec.hot_last ? " hot@P_last" : "") + (data.spec.sinks ? " sinks" : "") +
+           (data.spec.parents.empty() ? "" : " beside=" + std::to_string(data.spec.parents.size()));
 }
 
 double g_worst_ratio = 0.0;
@@ -889,6 +928,17 @@ int run_rejections() {
         expect_invalid("Block on the 31B D512 full layer", [&] { attempt(512, 32, 4, 0, kBlock); });
     failures += expect_invalid("an unknown mask value",
                                [&] { attempt(128, 32, 8, 0, static_cast<Mask>(7)); });
+    const auto with_places = [&](int D, int tokens) {
+        Tensor q(scratch.p, DType::BF16, {D, 16, tokens});
+        Tensor positions(scratch.p, DType::I32, {tokens});
+        Tensor out(scratch.p, DType::BF16, {D, 16, tokens});
+        const ops::Gemma4KvLayer layer{Tensor(scratch.p, DType::BF16, {D, 32, 8}),
+                                       Tensor(scratch.p, DType::BF16, {D, 32, 8}), 0};
+        ops::gemma4_attention(q, positions, layer, 1.0F, {32, 17}, workspace, out, nullptr, kCausal,
+                              nullptr, &positions);
+    };
+    failures += expect_invalid("places in a prefill call", [&] { with_places(256, 17); });
+    failures += expect_invalid("places on a D128 layer", [&] { with_places(128, 8); });
     failures += expect_invalid("append D192", [&] { append(192, 4, 0); });
     failures += expect_invalid("append a negative window", [&] { append(128, 8, -1); });
     failures += expect_invalid("workspace D256 group 17", [&] {
@@ -941,6 +991,23 @@ int main() {
         failures += run_call({&kSliding31, 16, 3000, 0, 0, 0, 1.0F, 9, seed++});
         failures += run_call({&kSliding26, 17, 1100, 0, 0, 0, 1.0F, 10, seed++});
         failures += run_call({&kSliding31, 64, 5000, 1, 0, 0, 1.0F, 20, seed++});
+
+        // Columns beside the chain (a verify's side drafts): one eight and two of them, from an
+        // empty history, past the wrap of a ring, and with a call's keys in several splits.
+        for (const Geometry* geometry : kGeometries) {
+            if (geometry->head_dim < 256) { continue; }
+            const bool sliding = geometry->window > 0;
+            for (const int base : {0, sliding ? 5000 : 3001}) {
+                CallSpec eight{geometry, 8, base, 0, 0, 0, 1.0F, -1, seed++};
+                eight.parents = {0, 3};
+                failures += run_call(eight);
+                CallSpec sixteen{geometry, 16, base, 3, 0, 0, 1.0F, -1, seed++};
+                sixteen.parents = {0, 1, 0, 2, 0, 1, 4, 3, 0, 2};
+                failures += run_call(sixteen);
+                failures += run_control("sees siblings", sixteen, {.siblings = true});
+                failures += run_control("misses itself", sixteen, {.no_own = true});
+            }
+        }
 
         std::printf("prefill split invariance (parts of T >= 17 on the prefill route)\n");
         for (const Geometry* geometry : kGeometries) {

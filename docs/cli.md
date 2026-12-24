@@ -155,6 +155,7 @@ for the lab restrictions. A plan with `--no-load` cannot verify that a table loa
 | `--lm-head-draft` | off | Use the optimized proposal head. Needs an explicit `--spec mtp\|dflash\|dflash2`; Qwen models only. |
 | `--ngram-draft-tokens N` | auto (`15` where the family runs copy rounds) | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. |
 | `--ngram-min-match M` | `12` | Tokens that must recur before a copy round runs, at least 1. |
+| `--side-drafts auto\|off\|N` | `auto` | Side drafts beside an MTP chain (Gemma 4): up to `N` of the drafter's next choices for places of the chain, verified in the same round. Where the chain breaks at one the target agrees with, the round goes on from it. Output unchanged. `auto` takes as many as the round's price pays for at each depth and number of requests, and none for a mixture of experts or under `--activations exact`; other families refuse a nonzero `N`. |
 | `--acceptance-floor TOKENS_PER_ROUND` | profile's, or off without a profile | Watchdog floor, `0..1000`. |
 
 ### Thinking and templates

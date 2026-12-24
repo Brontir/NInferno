@@ -1622,8 +1622,9 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
     out << "\n";
     if (s.engine.backend != SpeculativeBackend::None) {
         out << "         load " << spec::load_label(s.load) << ", at "
-            << inputs.options.max_concurrency << " streams depth " << s.depth_at_concurrency
-            << "\n";
+            << inputs.options.max_concurrency << " streams depth " << s.depth_at_concurrency;
+        if (!s.side_drafts.empty()) { out << ", side drafts " << side_drafts_label(s.side_drafts); }
+        out << "\n";
     }
     if (s.with_thinking && s.without_thinking) {
         const auto text = [](const SpeculationReport::ThinkingVariant& v) {

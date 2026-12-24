@@ -321,18 +321,34 @@ double plain_pass(const PassFacts& t, double kappa, std::int32_t streams,
     return std::max(facts, shared);
 }
 
+// The verify of `streams` chains of `rows` columns with `sides` more beside each (no MoE's:
+// joint_round_cost): those at the price of a verify's further columns where the curve knows both
+// widths, else as rows of the chains.
+double verify_cost(const PassFacts& p, std::int32_t rows, std::int32_t sides, double kappa,
+                   std::int32_t streams, bool tiles, const VerifyLinears* verify) {
+    const std::int32_t chains = rows * streams;
+    const std::int32_t all    = (rows + sides) * streams;
+    if (sides == 0 || verify == nullptr || !verify->covers(all) ||
+        !(verify->dispatched[all - 1] > 0 && verify->dispatched[chains - 1] > 0)) {
+        return pass_cost(p, rows + sides, kappa, streams, tiles, verify);
+    }
+    return pass_cost(p, rows, kappa, streams, tiles, verify) +
+           verify_columns_cost(p, chains, all, kappa, *verify);
+}
+
 std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                   const ProposalRows& head_rows, double launch_bytes,
                                   const RoundLaunches& launches, std::int32_t streams, bool tiles,
                                   std::string_view generation = {},
-                                  const VerifyLinears* verify = nullptr) {
+                                  const VerifyLinears* verify = nullptr, std::int32_t sides = 0) {
     if (!config.enabled() || config.k < 1 || streams < 1) { return std::nullopt; }
     const std::string mode = mode_name(config.mode);
     const auto d           = facts.drafters.find(mode);
     if (d == facts.drafters.end()) { return std::nullopt; }
     const DraftFacts& draft_facts = d->second;
     const double plain            = plain_pass(facts.target, kappa, streams, generation);
-    const double verify_pass = pass_cost(facts.target, config.k + 1, kappa, streams, tiles, verify);
+    const double verify_pass =
+        verify_cost(facts.target, config.k + 1, sides, kappa, streams, tiles, verify);
     const double passes           = draft_facts.per_draft ? double(config.k) : 1.0;
     double head                   = 0;
     if (draft_facts.head) {
@@ -369,16 +385,34 @@ std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
     return kVerifyTokenTile * ((rows + kVerifyTokenTile - 1) / kVerifyTokenTile);
 }
 
+namespace {
+
+// A row's dense operations at the small-T rate, in the price's bytes.
+double small_row(const PassFacts& p, double kappa) { return kappa * 2.0 * p.params; }
+
+// What a further row takes beside the linears (VerifyLinears::rest_share).
+double further_row_rest(const PassFacts& p, double kappa, const VerifyLinears& verify) {
+    const double slope = verify.dram_bytes_per_s *
+                         (verify.seconds[kPricedVerifyRows - 1] - verify.seconds[0]) /
+                         double(kPricedVerifyRows - 1);
+    return verify.rest_share * std::max(0.0, small_row(p, kappa) - slope);
+}
+
+} // namespace
+
 double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                          const VerifyLinears& verify) noexcept {
-    const double row    = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
     const double anchor = verify.seconds[kPricedVerifyRows - 1];
-    const double slope =
-        verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
-    const double outside = verify.rest_share * std::max(0.0, row - slope);
-    return row * double(kPricedVerifyRows) +
+    return small_row(p, kappa) * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
-           outside * double(rows - kPricedVerifyRows);
+           further_row_rest(p, kappa, verify) * double(rows - kPricedVerifyRows);
+}
+
+double verify_columns_cost(const PassFacts& p, std::int32_t from, std::int32_t to, double kappa,
+                           const VerifyLinears& verify) noexcept {
+    const double step = verify.dispatched[to - 1] - verify.dispatched[from - 1];
+    return verify.dram_bytes_per_s * std::max(0.0, step) +
+           further_row_rest(p, kappa, verify) * double(to - from);
 }
 
 namespace {
@@ -386,6 +420,7 @@ namespace {
 struct LinearPrice {
     LinearPriceNs ns;
     double rest_share = kRowRestShare;
+    LinearPriceNs dispatched;
 };
 
 LinearPrice& linear_price() {
@@ -406,15 +441,16 @@ VerifyCurves& verify_curves() {
 
 } // namespace
 
-void set_linear_price(LinearPriceNs price, double rest_share) {
-    linear_price() = {std::move(price), rest_share};
+void set_linear_price(LinearPriceNs price, double rest_share, LinearPriceNs dispatched) {
+    linear_price() = {std::move(price), rest_share, std::move(dispatched)};
     const std::lock_guard<std::mutex> lock(verify_curves().mutex);
     verify_curves().by_key.clear();
 }
 
 std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
                                                     const CardRates& card) {
-    const LinearPriceNs& price = linear_price().ns;
+    const LinearPriceNs& price      = linear_price().ns;
+    const LinearPriceNs& dispatched = linear_price().dispatched;
     if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
         card.dram_bytes_per_s <= 0) {
         return nullptr;
@@ -441,18 +477,18 @@ std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
     auto out              = std::make_shared<VerifyLinears>();
     out->dram_bytes_per_s = card.dram_bytes_per_s;
     out->rest_share       = linear_price().rest_share;
-    out->seconds.assign(kVerifyColumnRows, 0.0);
-    for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
+    const auto at         = [&](const LinearPriceNs& one, std::int32_t t) {
         double ns = 0;
         for (const LinearGroup* g : dense) {
-            const double call = price(card, *g, t);
-            if (!(call > 0)) {
-                ns = 0;
-                break;
-            }
+            const double call = one(card, *g, t);
+            if (!(call > 0)) { return 0.0; }
             ns += double(g->count) * call;
         }
-        out->seconds[t - 1] = ns * 1e-9;
+        return ns * 1e-9;
+    };
+    for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
+        out->seconds.push_back(at(price, t));
+        out->dispatched.push_back(dispatched ? at(dispatched, t) : out->seconds.back());
     }
     std::shared_ptr<const VerifyLinears> done;
     if (out->seconds[0] > 0 && out->seconds[kPricedVerifyRows - 1] > 0) { done = std::move(out); }
@@ -465,14 +501,16 @@ std::optional<double> joint_round_cost(const RoundFacts& facts, const SpecConfig
                                        double kappa, const ProposalRows& head_rows,
                                        double launch_bytes, const RoundLaunches& launches,
                                        std::int32_t streams, bool mma_tiles,
-                                       std::string_view generation, const VerifyLinears* verify) {
-    const std::int64_t rows = std::int64_t(streams) * (std::int64_t(config.k) + 1);
-    if (!config.enabled() || streams < 1 || rows > kVerifyColumnRows ||
-        (!mma_tiles && rows > kPricedVerifyRows)) {
+                                       std::string_view generation, const VerifyLinears* verify,
+                                       std::int32_t sides) {
+    const std::int64_t rows =
+        std::int64_t(streams) * (std::int64_t(config.k) + 1 + std::int64_t(sides));
+    if (!config.enabled() || streams < 1 || sides < 0 || rows > kVerifyColumnRows ||
+        (!mma_tiles && rows > kPricedVerifyRows) || (sides > 0 && facts.target.experts > 0)) {
         return std::nullopt;
     }
     return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, true,
-                       generation, verify);
+                       generation, verify, sides);
 }
 
 double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,

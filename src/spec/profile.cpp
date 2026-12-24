@@ -8,9 +8,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -709,6 +711,75 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
     }
     if (plain <= 0 || at <= 0) { return std::nullopt; }
     return plain / at;
+}
+
+double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
+    constexpr std::int32_t kDepth = 5;
+    constexpr double kShare[]     = {0.0,   0.198, 0.328, 0.400, 0.466, 0.524,
+                                     0.555, 0.570, 0.593, 0.614, 0.630};
+    constexpr std::size_t kLast   = std::size(kShare) - 1;
+    if (sides <= 0 || depth <= 0) { return 0.0; }
+    const double at   = double(kDepth) * double(sides) / double(depth);
+    const auto below  = std::min(static_cast<std::size_t>(at), kLast);
+    const auto above  = std::min(below + 1, kLast);
+    const double part = std::min(at, double(kLast)) - double(below);
+    return kShare[below] + part * (kShare[above] - kShare[below]);
+}
+
+std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
+                                std::int32_t streams) {
+    const auto priced = profile.side_price.find(config.label());
+    if (priced == profile.side_price.end()) { return 0; }
+    const auto prices = priced->second.find(streams);
+    if (prices == priced->second.end()) { return 0; }
+    // The measured depth nearest to this one, the shallower of two as near.
+    SpecConfig nearest;
+    for (const Measurement& m : profile.measurements) {
+        SpecConfig same = m.config;
+        same.k          = config.k;
+        if (!m.config.enabled() || !(same == config) || m.rounds <= 0) { continue; }
+        const std::int32_t off  = std::abs(m.config.k - config.k);
+        const std::int32_t best = std::abs(nearest.k - config.k);
+        if (!nearest.enabled() || off < best || (off == best && m.config.k < nearest.k)) {
+            nearest = m.config;
+        }
+    }
+    if (!nearest.enabled()) { return 0; }
+
+    struct Section {
+        double weight, chain, breaks;
+    };
+
+    std::vector<Section> mix;
+    for (const auto& [key, m] : aggregate(profile.measurements)) {
+        const double weight = section_weight(key.second);
+        if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
+        const double tokens =
+            m.drafted > 0 ? 1.0 + double(nearest.k) * m.acceptance() : m.tokens_per_round();
+        const double rate = geometric_rate(tokens, nearest.k);
+        mix.push_back({.weight = weight,
+                       .chain  = geometric_tokens(rate, config.k),
+                       .breaks = 1.0 - std::pow(rate, double(config.k))});
+    }
+    // The rounds of the mix's tokens, each at `price` of the chain's alone.
+    const auto time = [&](std::int32_t sides, double price) {
+        double rounds = 0;
+        for (const Section& s : mix) {
+            rounds += s.weight / (s.chain + s.breaks * mended_share(sides, config.k));
+        }
+        return rounds * price;
+    };
+    std::int32_t best = 0;
+    double least      = time(0, 1.0);
+    for (std::size_t i = 0; i < prices->second.size(); ++i) {
+        const auto sides  = static_cast<std::int32_t>(i) + 1;
+        const double with = time(sides, prices->second[i]);
+        if (prices->second[i] > 0 && with < least) {
+            least = with;
+            best  = sides;
+        }
+    }
+    return best;
 }
 
 bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {

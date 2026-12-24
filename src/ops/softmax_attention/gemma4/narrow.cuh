@@ -50,11 +50,11 @@ struct Gemma4NarrowMemory {
     uint4* peaks;
     // The units handed out so far (ArenaPage::tickets); the second kernel sets it back.
     int* ticket;
-    int key_tiles; // the most of a row tile
-    int chunks;    // of them, Gemma4WeighTile::Tiles each
-    int row_tiles; // the most of a call
-    int batch;     // batch rows of the launch
-    int rows_log2; // log2 of a token's rows, the query heads of a KV head: a tile has 16
+    int key_tiles;  // the most of a row tile
+    int chunks;     // of them, Gemma4WeighTile::Tiles each
+    int row_tiles;  // the most of a call
+    int batch;      // batch rows of the launch
+    int rows_log2;  // log2 of a token's rows, the query heads of a KV head: a tile has 16
     int heads_log2; // of the KV heads
 };
 
@@ -263,8 +263,8 @@ struct Gemma4KeyScores {
                                               int tig) {
 #pragma unroll
         for (int r = 0; r < 2; ++r) {
-            const int m         = gid + 8 * r;
-            const bool live     = rows.live(m);
+            const int m     = gid + 8 * r;
+            const bool live = rows.live(m);
             const auto* const x =
                 q_ +
                 (static_cast<std::int64_t>(rows.token(m)) * a.q_heads + rows.head(kv_head, m)) * D +
