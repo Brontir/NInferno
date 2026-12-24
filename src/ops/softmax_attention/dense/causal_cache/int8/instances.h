@@ -26,7 +26,7 @@ struct Int8KvGroupedInstance {
                                                     : kRowTiles == 3 ? 12
                                                                      : 16,
                                                     kWideKeys ? 64 : 32, 1, true>;
-    using Merge          = Int8KvMergeSchedule<G::KVHeads == 4 ? 256 : 64>;
+    using Merge          = Int8KvMergeSchedule;
 };
 
 // 90 KiB tuned; Turing's 64 KiB takes 32-key tiles (54 KiB).
