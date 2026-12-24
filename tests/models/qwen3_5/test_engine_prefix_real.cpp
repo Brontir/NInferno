@@ -3458,6 +3458,10 @@ int exercise_cancel_after_capture(const char* artifact, bool tight) {
             engine.generate(engine.prepare(prompt(round)), fixed_output(8));
         const ninferno::GenerationResult cold =
             engine.generate(engine.prepare(prompt(round)), fixed_output(8, false));
+        // The engine answers a request before it lets go of it (idle_stats).
+        (void)wait_for(engine, "was not released", [](const ninferno::RuntimeStats& stats) {
+            return stats.running_requests <= 1;
+        });
         if (engine.runtime_stats().running_requests != 1) {
             std::cerr << where << round << ": the request beside it ended with it\n";
             return 1;
