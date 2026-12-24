@@ -14,6 +14,10 @@
 
 namespace ninferno::ops::detail::generic {
 
+// What workspace_capacity_bytes answers, laid out anew: that one keeps an interval's answers.
+[[nodiscard]] std::size_t laid_out_capacity_bytes(const Problem& problem, const Weight* weight,
+                                                  std::int32_t min_tokens, std::int32_t max_tokens);
+
 // The token-major grid of the W4A8 tiles (W4a8Activation::token_major), first the 128-token
 // ones on the RTX 4090 (sm_89), where the row-major grid streams a large matrix from DRAM once per
 // token tile: Muse 30B

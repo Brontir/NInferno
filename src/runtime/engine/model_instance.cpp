@@ -24,6 +24,7 @@
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/measurement.h"
 #include "models/qwen3_5/model.h"
+#include "models/qwen3_5/program/planning/workspace_plan.h"
 #include "models/qwen3_5/program/program.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/route_table.h"
@@ -814,8 +815,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         bool main = false; // the served ladder: an option its top rung cannot plan is refused
     };
 
-    // A rung's planner (no device state is read). `held`: the driver holds the graphs' memory.
+    // A rung's planner (no device state is read). `held`: the driver holds the graphs' memory. The
+    // rungs ask the capacities of the same layers.
+    models::qwen3_5::detail::CapacityMemo capacities;
     const auto planner_at = [&](const Ladder& ladder, const PlanRung& rung, bool held) {
+        const models::qwen3_5::detail::ScopedCapacityMemo remembered(capacities);
         return models::qwen3_5::make_sequence_planner(
             execution, device,
             planned_at(rung.max_context, rung.cached_states, ladder.concurrency, rung.prefill_chunk,

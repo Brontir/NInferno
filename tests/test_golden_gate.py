@@ -162,6 +162,7 @@ NOT_DECIDING = {
     "src/core/cuda_error.h", "src/core/device.cu", "src/core/device.h", "src/core/file_io.h",
     "src/core/hex.h", "src/core/per_device.h", "src/core/sha256.cpp", "src/core/sha256.h",
     "src/core/per_device.cpp",  # the current device's ordinal (cudaGetDevice) for PerDevice (#620)
+    "src/core/device_class_asks.h",  # how often a thread asked for its board, for the tests
     "src/core/sys.cpp", "src/core/sys.h", "src/core/tensor.cpp", "src/core/tensor.h",
     "src/core/tune_timer.cu", "src/core/tune_timer.h", "src/core/units.h",
     "src/core/weight_view.cpp", "src/core/weight_view.h",

@@ -2764,6 +2764,7 @@ int exercise_vision_engines(const char* artifact) {
 }
 
 int exercise_truncated_endpoint(const char* artifact);
+int exercise_cancel_after_capture(const char* artifact);
 
 int exercise_artifact(const char* artifact) {
     // Own engines, independent of the shared-engine cases below.
@@ -2821,6 +2822,7 @@ int exercise_artifact(const char* artifact) {
     }
     if (const int result = exercise_host_restore(artifact); result != 0) { return result; }
     if (const int result = exercise_truncated_endpoint(artifact); result != 0) { return result; }
+    if (const int result = exercise_cancel_after_capture(artifact); result != 0) { return result; }
     {
         // Production C=1/H=1 topology: repeated exact use promotes the shared prefix under one
         // cache Device slot; its Fork/Restore and the later ResponseReplay must then rotate
@@ -3247,18 +3249,119 @@ int exercise_truncated_endpoint(const char* artifact) {
     return failures == 0 ? 0 : 1;
 }
 
+// A capture inside a prompt leaves the lane on a fork of the captured state until its next chunk.
+// Cancelled before that chunk, while the other lane decodes, a request keeps its prefix: the same
+// prompt goes on from it with a cold run's answer, and the other lane keeps running. In a cache
+// that holds two continuations the planner may read the short prefix again rather than evict a
+// longer one, so there only the answers and the other lane count.
+int exercise_cancel_after_capture(const char* artifact, bool tight) {
+    constexpr std::uint32_t kRounds          = 8;
+    ninferno::EngineOptions options          = ninferno::test::engine_options();
+    options.artifact_path                    = artifact;
+    options.max_context                      = 16384;
+    options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(32768);
+    options.prefill_chunk                    = 256;
+    options.activations                      = ninferno::ActivationMode::Exact;
+    options.speculative.backend              = ninferno::SpeculativeBackend::None;
+    options.enable_vision                    = false;
+    options.max_concurrency                  = 2;
+    options.max_pending_requests             = 2;
+    options.context_cache.device_state_slots = tight ? 8 : 6 * kRounds;
+    options.context_cache.host_state_slots   = 0;
+    options.context_cache.host_kv_capacity_bytes            = 0;
+    options.context_cache.max_private_continuations         = tight ? 4 : 2 + 2 * kRounds;
+    options.context_cache.max_shared_prefixes               = 0;
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    ninferno::Engine engine(std::move(options));
+
+    // Three messages with an anchor after each of the first two.
+    const auto prompt = [](std::uint32_t round) {
+        ninferno::PromptInput input;
+        for (std::uint32_t part = 0; part < 3; ++part) {
+            ninferno::ChatMessage message;
+            message.role = ninferno::ChatRole::User;
+            message.parts.push_back({.kind  = ninferno::MessagePartKind::Text,
+                                     .text  = random_words(8U * round + part + 1U, 160),
+                                     .media = {}});
+            input.messages.push_back(std::move(message));
+            if (part == 2) { break; }
+            input.context_cache.markers.push_back(
+                {.after_message_count = part + 1U,
+                 .kind                = ninferno::PromptCacheMarkerKind::PrivateLongAnchor,
+                 .location            = ninferno::PromptCacheMarkerLocation::MessageBoundary});
+        }
+        input.options.enable_thinking = false;
+        return input;
+    };
+    const ninferno::GenerationHandle beside = engine.submit(
+        engine.prepare(session_turn("beside", "Count up from one.")), fixed_output(10000));
+    if (!wait_for(engine, "did not begin to decode",
+                  [](const ninferno::RuntimeStats& stats) { return stats.decode_rounds > 0; })) {
+        return 1;
+    }
+    const std::string where =
+        tight ? "cancel after capture, a small cache, round " : "cancel after capture, round ";
+    int failures       = 0;
+    std::uint32_t kept = 0;
+    for (std::uint32_t round = 0; round < kRounds; ++round) {
+        const std::uint64_t captures = engine.runtime_stats().active_captures_completed;
+        {
+            const ninferno::GenerationHandle cancelled =
+                engine.submit(engine.prepare(prompt(round)), fixed_output(1));
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            // The first anchor in even rounds, the second in odd ones.
+            while (engine.runtime_stats().active_captures_completed <= captures + round % 2U) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    std::cerr << where << round << ": no anchor was captured\n";
+                    return 1;
+                }
+                std::this_thread::yield();
+            }
+        }
+        const ninferno::GenerationResult again =
+            engine.generate(engine.prepare(prompt(round)), fixed_output(8));
+        const ninferno::GenerationResult cold =
+            engine.generate(engine.prepare(prompt(round)), fixed_output(8, false));
+        if (engine.runtime_stats().running_requests != 1) {
+            std::cerr << where << round << ": the request beside it ended with it\n";
+            return 1;
+        }
+        if (again.reused_prompt_tokens != 0) { ++kept; }
+        if (!same_generation(again, cold)) {
+            std::cerr << where << round << ": another answer after " << again.reused_prompt_tokens
+                      << " reused tokens\n";
+            ++failures;
+        }
+    }
+    // A cancel that comes while the next capture is offered keeps none.
+    if (!tight && kept < kRounds / 2) {
+        std::cerr << "cancel after capture: " << kept << " of " << kRounds << " kept a prefix\n";
+        ++failures;
+    }
+    return failures == 0 ? 0 : 1;
+}
+
+int exercise_cancel_after_capture(const char* artifact) {
+    const int roomy = exercise_cancel_after_capture(artifact, false);
+    return roomy != 0 ? roomy : exercise_cancel_after_capture(artifact, true);
+}
+
 int run_scenarios() {
     const char* artifact = std::getenv("NINFERNO_TEST_ARTIFACT");
     if (!artifact || !*artifact) {
         std::cout << "skip: NINFERNO_TEST_ARTIFACT is not set\n";
         return 77;
     }
-    // The truncated-endpoint case needs no drafter: it is the dense and hybrid models' own.
-    if (const char* only = std::getenv("NINFERNO_PREFIX_REAL_SCENARIO");
-        only != nullptr && std::string_view(only) == "truncated-endpoint") {
-        const int truncated = exercise_truncated_endpoint(artifact);
-        if (truncated == 0) { std::cout << "ok\n"; }
-        return truncated;
+    // Two cases need no drafter: they are the dense and hybrid models' own.
+    if (const char* only = std::getenv("NINFERNO_PREFIX_REAL_SCENARIO"); only != nullptr) {
+        const std::string_view name(only);
+        if (name == "truncated-endpoint" || name == "cancel-after-capture") {
+            const int alone = name == "truncated-endpoint"
+                                  ? exercise_truncated_endpoint(artifact)
+                                  : exercise_cancel_after_capture(artifact);
+            if (alone == 0) { std::cout << "ok\n"; }
+            return alone;
+        }
     }
     // Every prefix case drafts with MTP; an artifact without it has nothing to run here.
     if (!ninferno::test::real_artifact(artifact).mtp) {
