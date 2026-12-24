@@ -454,6 +454,8 @@ public:
             bool feasibility_first        = false;
             bool repair                   = false;
             bool restore                  = false;
+            // Leaves the target it completes to the pending ones, which are assessed best first.
+            bool deferred = false;
             GuidanceCost parent;
             std::optional<GuidanceCost> best;
             PressureConstructionOptionId best_option;
@@ -482,8 +484,10 @@ public:
             return cost;
         };
         const auto start_path = [&](ConstructionPath& path, std::uint32_t candidate,
-                                    PressureTargetHandle target, bool feasibility, bool restore) {
+                                    PressureTargetHandle target, bool feasibility, bool restore,
+                                    bool deferred = false) {
             path.cursor.reset();
+            path.deferred          = deferred;
             path.candidate_index   = candidate;
             path.feasibility_first = feasibility;
             path.restore           = restore;
@@ -499,9 +503,112 @@ public:
         bool search_stopped    = false;
         bool rescue_done       = false;
         bool refinement_seeded = false;
-        const auto have_paths  = [&] {
+        // One step of a path: the next option of its scan, or, at the end of the scan, the move to
+        // the best option found.
+        const auto construct = [&](ConstructionPath& path) {
+            const auto& forecast  = path.best ? *path.best : path.parent;
+            const auto optimistic = identity_costs_[path.candidate_index].lower_bound_ns;
+            const bool complete =
+                forecast.unsatisfied_constraints == 0 && forecast.recovery_complete;
+            const auto estimate = complete ? forecast.estimated_total_ns : optimistic;
+            const auto gain =
+                incumbent.cost.total_ns > estimate ? incumbent.cost.total_ns - estimate : 0;
+            const auto steps =
+                std::min<std::uint64_t>(64, 1ULL + forecast.estimated_remaining_steps);
+            const auto completion =
+                assessment_step +
+                option_step * steps * std::max<std::size_t>(1, pressure.owner_policy.size());
+            search_phase = path.restore ? MaterializationSearchPhase::Refinement
+                                        : MaterializationSearchPhase::Construction;
+            if (!allow_work(option_step, completion, gain, complete,
+                            !candidate_seeded[path.candidate_index])) {
+                search_stopped = search_work >= work_limit || allowance.remaining() == 0;
+                path.cursor.reset();
+                return;
+            }
+            const auto step = session.next_construction_option(*path.cursor);
+            observe_step(option_step, PlanningWork::kOption);
+            ++search_work;
+            if (step.guidance) {
+                auto cost = rank_guidance(path.candidate_index, *step.guidance);
+                if (construction_option_better(path.parent, path.best, cost, path.feasibility_first,
+                                               path.restore)) {
+                    path.best        = cost;
+                    path.best_option = step.option;
+                }
+            }
+            if (!step.exhausted) { return; }
+            if (!path.best || optional_targets >= kTargetBudget) {
+                path.cursor.reset();
+                return;
+            }
+            session.choose_construction(*path.cursor, path.best_option);
+            const auto target = session.construction_target(*path.cursor);
+            if (!target) {
+                stop_reason      = MaterializationStopReason::ExpansionCapacity;
+                budget_exhausted = search_stopped = true;
+                return;
+            }
+            auto chosen = rank_guidance(path.candidate_index, session.guidance(*target));
+            if (std::find(path.visited.begin(), path.visited.end(), chosen.stable_target_ordinal) !=
+                path.visited.end()) {
+                path.cursor.reset();
+                return;
+            }
+            path.visited.push_back(chosen.stable_target_ordinal);
+            if (!target_marked(chosen.stable_target_ordinal, kTargetDiscovered)) {
+                mark_target(chosen.stable_target_ordinal, kTargetDiscovered);
+                ++optional_targets;
+                pending_push({.target          = *target,
+                              .candidate_index = path.candidate_index,
+                              .lower_bound_ns  = optimistic,
+                              .guidance        = chosen});
+            }
+            path.parent = chosen;
+            path.best.reset();
+            if (!path.feasibility_first && !path.repair && !path.restore) {
+                // The cheapest way on from a target is the same whichever path reaches it.
+                if (target_marked(chosen.stable_target_ordinal, kTargetContinued)) {
+                    path.cursor.reset();
+                    return;
+                }
+                mark_target(chosen.stable_target_ordinal, kTargetContinued);
+            }
+            if (chosen.unsatisfied_constraints != 0 && !path.repair && !path.restore) { return; }
+            if (path.deferred) {
+                path.cursor.reset();
+                return;
+            }
+            if (!target_marked(chosen.stable_target_ordinal, kTargetAssessed)) {
+                const auto target_gain = incumbent.cost.total_ns > chosen.estimated_total_ns
+                                             ? incumbent.cost.total_ns - chosen.estimated_total_ns
+                                             : 0;
+                search_phase           = MaterializationSearchPhase::Assessment;
+                if (!allow_work(assessment_step, assessment_step,
+                                chosen.recovery_complete ? target_gain : gain,
+                                chosen.recovery_complete && chosen.unsatisfied_constraints == 0,
+                                !candidate_seeded[path.candidate_index])) {
+                    search_stopped = search_work >= work_limit || allowance.remaining() == 0;
+                    path.cursor.reset();
+                    return;
+                }
+                const auto before = projection_work;
+                (void)assess_target(*target, path.candidate_index, chosen.stable_target_ordinal);
+                observe_step(assessment_step, assessment_charge(before));
+                ++search_work;
+            }
+            const bool feasible = target_marked(chosen.stable_target_ordinal, kTargetFeasible);
+            path.cursor.reset();
+            if (!feasible && !path.restore &&
+                target_marked(chosen.stable_target_ordinal, kTargetExpandable)) {
+                // The Program resumes from its exact residual/geometry evidence.
+                path.cursor.emplace(session.begin_construction(*target));
+                path.repair = true;
+            }
+        };
+        const auto have_paths = [&] {
             return std::any_of(paths.begin(), paths.end(),
-                                [](const auto& path) { return bool(path.cursor); });
+                               [](const auto& path) { return bool(path.cursor); });
         };
         while (!search_stopped &&
                (next_path < 2U * order.size() || have_paths() || !refinement_seeded)) {
@@ -549,108 +656,20 @@ public:
                     ++next_path;
                 }
                 if (!path.cursor) { continue; }
-                for (unsigned slice = 0; slice < 8 && path.cursor; ++slice) {
-                    const auto& forecast  = path.best ? *path.best : path.parent;
-                    const auto optimistic = identity_costs_[path.candidate_index].lower_bound_ns;
-                    const bool complete =
-                        forecast.unsatisfied_constraints == 0 && forecast.recovery_complete;
-                    const auto estimate = complete ? forecast.estimated_total_ns : optimistic;
-                    const auto gain =
-                        incumbent.cost.total_ns > estimate ? incumbent.cost.total_ns - estimate : 0;
-                    const auto steps =
-                        std::min<std::uint64_t>(64, 1ULL + forecast.estimated_remaining_steps);
-                    const auto completion =
-                        assessment_step +
-                        option_step * steps *
-                            std::max<std::size_t>(1, pressure.owner_policy.size());
-                    search_phase = path.restore ? MaterializationSearchPhase::Refinement
-                                                : MaterializationSearchPhase::Construction;
-                    if (!allow_work(option_step, completion, gain, complete,
-                                    !candidate_seeded[path.candidate_index])) {
-                        search_stopped = search_work >= work_limit || allowance.remaining() == 0;
-                        path.cursor.reset();
-                        break;
-                    }
-                    const auto step = session.next_construction_option(*path.cursor);
-                    observe_step(option_step, PlanningWork::kOption);
-                    ++search_work;
-                    if (step.guidance) {
-                        auto cost = rank_guidance(path.candidate_index, *step.guidance);
-                        if (construction_option_better(path.parent, path.best, cost,
-                                                       path.feasibility_first, path.restore)) {
-                            path.best        = cost;
-                            path.best_option = step.option;
-                        }
-                    }
-                    if (!step.exhausted) { continue; }
-                    if (!path.best || optional_targets >= kTargetBudget) {
-                        path.cursor.reset();
-                        break;
-                    }
-                    session.choose_construction(*path.cursor, path.best_option);
-                    const auto target = session.construction_target(*path.cursor);
-                    if (!target) {
-                        stop_reason      = MaterializationStopReason::ExpansionCapacity;
-                        budget_exhausted = search_stopped = true;
-                        break;
-                    }
-                    auto chosen = rank_guidance(path.candidate_index, session.guidance(*target));
-                    if (std::find(path.visited.begin(), path.visited.end(),
-                                  chosen.stable_target_ordinal) != path.visited.end()) {
-                        path.cursor.reset();
-                        break;
-                    }
-                    path.visited.push_back(chosen.stable_target_ordinal);
-                    if (!target_marked(chosen.stable_target_ordinal, kTargetDiscovered)) {
-                        mark_target(chosen.stable_target_ordinal, kTargetDiscovered);
-                        ++optional_targets;
-                        pending_push({.target          = *target,
-                                      .candidate_index = path.candidate_index,
-                                      .lower_bound_ns  = optimistic,
-                                      .guidance        = chosen});
-                    }
-                    path.parent = chosen;
-                    path.best.reset();
-                    if (chosen.unsatisfied_constraints != 0 && !path.repair && !path.restore) {
-                        continue;
-                    }
-                    if (!target_marked(chosen.stable_target_ordinal, kTargetAssessed)) {
-                        const auto target_gain =
-                            incumbent.cost.total_ns > chosen.estimated_total_ns
-                                ? incumbent.cost.total_ns - chosen.estimated_total_ns
-                                : 0;
-                        search_phase = MaterializationSearchPhase::Assessment;
-                        if (!allow_work(assessment_step, assessment_step,
-                                        chosen.recovery_complete ? target_gain : gain,
-                                        chosen.recovery_complete &&
-                                            chosen.unsatisfied_constraints == 0,
-                                        !candidate_seeded[path.candidate_index])) {
-                            search_stopped =
-                                search_work >= work_limit || allowance.remaining() == 0;
-                            path.cursor.reset();
-                            break;
-                        }
-                        const auto before = projection_work;
-                        (void)assess_target(*target, path.candidate_index,
-                                            chosen.stable_target_ordinal);
-                        observe_step(assessment_step, assessment_charge(before));
-                        ++search_work;
-                    }
-                    const bool feasible =
-                        target_marked(chosen.stable_target_ordinal, kTargetFeasible);
-                    path.cursor.reset();
-                    if (!feasible && !path.restore &&
-                        target_marked(chosen.stable_target_ordinal, kTargetExpandable)) {
-                        // The Program resumes from its exact residual/geometry evidence.
-                        path.cursor.emplace(session.begin_construction(*target));
-                        path.repair = true;
-                    }
+                for (unsigned slice = 0; slice < 8 && path.cursor && !search_stopped; ++slice) {
+                    construct(path);
                 }
                 if (search_stopped) { break; }
             }
         }
         for (auto& path : paths) { path.cursor.reset(); }
 
+        // Further actions can cancel a target's copies but only add to what it loses: one that is
+        // no cheaper than the incumbent even without its copies leads to nothing cheaper.
+        const auto no_gain = [&](const GuidanceCost& guidance) {
+            return guidance.recovery_complete &&
+                   guidance.optimistic_total_ns >= incumbent.cost.total_ns;
+        };
         // Ordinary alternatives remain available: construction heuristics are not pruning proofs.
         for (;;) {
             if (search_stopped) { break; }
@@ -667,8 +686,34 @@ public:
             const bool assess_pending =
                 !pending_.empty() && (queue_.empty() || pending_.front().lower_bound_ns <=
                                                             queue_.front().lower_bound_ns);
+            // An assessment costs as much as hundreds of construction options, and a target that
+            // its forecast leaves short of room would only be confirmed short: it is completed
+            // first, and what it becomes is assessed in its turn.
+            if (assess_pending && !pending_.front().guidance.requires_exact_feedback &&
+                (pending_.front().guidance.unsatisfied_constraints != 0 ||
+                 !pending_.front().guidance.logical_ready)) {
+                const auto next = pending_pop();
+                if (no_gain(next.guidance) ||
+                    target_marked(next.guidance.stable_target_ordinal, kTargetContinued)) {
+                    continue;
+                }
+                mark_target(next.guidance.stable_target_ordinal, kTargetContinued);
+                ConstructionPath& path = paths.front();
+                start_path(path, next.candidate_index, next.target, false, false, true);
+                while (path.cursor && !search_stopped) { construct(path); }
+                path.cursor.reset();
+                continue;
+            }
             const auto estimate = assess_pending ? pending_.front().guidance.estimated_total_ns
                                                  : queue_.front().lower_bound_ns;
+            if (assess_pending && no_gain(pending_.front().guidance)) {
+                (void)pending_pop();
+                continue;
+            }
+            if (!assess_pending && estimate >= incumbent.cost.total_ns) {
+                (void)queue_pop();
+                continue;
+            }
             const auto gain =
                 incumbent.cost.total_ns > estimate ? incumbent.cost.total_ns - estimate : 0;
             const auto predicted_step = assess_pending ? assessment_step : expansion_step;
@@ -862,6 +907,8 @@ private:
 
     struct GuidanceCost {
         std::uint64_t estimated_total_ns        = 0;
+        // The same without the copies that a further action could still cancel.
+        std::uint64_t optimistic_total_ns       = 0;
         bool recovery_complete                  = false;
         bool requires_exact_feedback            = false;
         bool logical_ready                      = false;
@@ -1099,13 +1146,13 @@ private:
         }
         const auto value =
             portfolio_value_.fold(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
-        cost.estimated_total_ns = priced.immediate_ns;
-        cost.estimated_total_ns = saturating_add(
-            cost.estimated_total_ns, value.baseline_public_value > value.target_public_value
-                                         ? value.baseline_public_value - value.target_public_value
-                                         : 0);
-        cost.estimated_total_ns =
-            saturating_add(cost.estimated_total_ns, value.private_transition_loss);
+        const std::uint64_t loss =
+            saturating_add(value.baseline_public_value > value.target_public_value
+                               ? value.baseline_public_value - value.target_public_value
+                               : 0,
+                           value.private_transition_loss);
+        cost.estimated_total_ns  = saturating_add(priced.immediate_ns, loss);
+        cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, loss);
         cost.recovery_complete = guidance.recovery_estimate_complete && !value.saturated;
         return cost;
     }
@@ -1304,6 +1351,7 @@ private:
 
     static constexpr std::uint8_t kTargetFeasible   = 8U;
     static constexpr std::uint8_t kTargetExpandable = 16U;
+    static constexpr std::uint8_t kTargetContinued  = 32U; // by a cheapest-relief construction
     static constexpr std::uint8_t kTargetDiscovered = BoundedTargetLedger::Discovered;
     static constexpr std::uint8_t kTargetAssessed   = BoundedTargetLedger::Assessed;
     static constexpr std::uint8_t kTargetExpanded   = BoundedTargetLedger::Expanded;

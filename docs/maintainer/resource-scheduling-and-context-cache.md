@@ -626,6 +626,10 @@ The Program generates semantic successors from the current residual deficit, che
 A single owner action temporarily yields no reclaim and cannot be deleted before the joint post-state, because it may form a last-reference release
 together with another action.
 
+A target changes each KV page and each StateImage once. Owners that begin with one system prompt hold the same pages, so the successors
+of an owner leave out what the target's other owners already move or free; a target that changed a page twice would be structurally
+invalid. The drop of a checkpoint beside pages on their way to Host takes the pages it frees out of that move.
+
 ---
 
 ## 8. Planning Objective and Algorithm
@@ -753,8 +757,16 @@ For a target that has not been assessed, the Program returns the physical residu
 stable ordinal. The ResourceManager merges these facts with the portfolio policy and the logical publication conditions into a priority.
 The construction target contains both the physical capacity and the logical adoptability; a zero physical deficit cannot substitute for the publication-slot check.
 
-These values only decide the exploration order and whether the optional quota boundary is worth continuing to search: they cannot mark a target feasible, cannot prove that the
-incumbent is optimal, and cannot participate in physical readiness. A combined action may cancel a copy, so the predicted cost is not a mathematical lower bound usable for pruning. Only a complete exact assessment together with the logical-adoption check can produce an adoptable plan.
+The search is as good as this forecast, so it is made of what the exact assessment is made of:
+
+- A dropped checkpoint comes back from the nearest one its owner keeps below it plus the prefill between the two, and from the root where
+  none is left (`checkpoint_rebuilds`). Priced from the root, an endpoint a few tokens past its own turn closure, the cheapest thing there
+  is to give up, looked like the dearest.
+- What several owners hold together comes free when the last of them lets go (`joint_release`); no owner's own effect says so.
+
+These values only decide the exploration order, which targets are assessed, and whether the optional quota boundary is worth continuing to search: they cannot mark a target feasible, cannot prove that the
+incumbent is optimal, and cannot participate in physical readiness. A combined action may cancel a copy, so the predicted cost is not a lower bound of what a target leads to. Without the request's copies it is:
+further actions only add to what a target loses. A target that is no cheaper than the incumbent even so is not assessed. Only a complete exact assessment together with the logical-adoption check can produce an adoptable plan.
 
 ### 8.5 No-pressure Path
 
@@ -796,9 +808,19 @@ Within one planning problem:
    balancing value against forming a feasible plan quickly, without constructing State/KV actions.
 3. Complete candidates are evaluated first, and after a failure repair continues according to the exact physical and logical feedback. Conditions such as Host geometry that cannot be proven from total bytes
    require earlier exact feedback. Ordinary alternatives are kept outside the local construction.
-4. The complete joint post-state settles unique objects, aliases, Move/Fork, COW, Host geometry, and stage peaks.
+4. An alternative that its forecast leaves short of room is first completed by the cheapest construction options, once a target: an
+   assessment costs as much as two hundred of them and would only confirm that room is short.
+5. The complete joint post-state settles unique objects, aliases, Move/Fork, COW, Host geometry, and stage peaks.
    Only results that are physically feasible and logically adoptable participate in the final J and the stable tie-break comparison.
-5. When any optional planning, work, or capacity budget is exhausted, the best verified incumbent is returned.
+6. When any optional planning, work, or capacity budget is exhausted, the best verified incumbent is returned.
+
+`ninferno_qwen3_5_pressure_plan_test` (no GPU) holds the search to the best plan there is, found by trying every one, on random small
+caches. The chosen plan's price over the best one's, on 1000 caches of private conversations and on 1000 where a system prompt is shared:
+
+| | best plan found | mean | worst | assessments |
+|---|---:|---:|---:|---:|
+| private conversations | 98.7 % | +0.01 % | +3 % | 3.7 |
+| with a shared system prompt | 84 % | +0.2 % | +6 % | 5.1 |
 
 Construction, repair, ordinary expansion, the maximal target, and seal share the candidate-specific domain and the exact evaluator.
 Cursors, the target arena, and borrowed summaries are valid only within the same planning session/revision; stopping or discarding a batch cannot produce a
