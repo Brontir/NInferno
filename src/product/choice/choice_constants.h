@@ -855,8 +855,9 @@ inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
 // of full work gives each of its CTAs `start` SM-clocks and `key` a key, for the heads of 256
 // (sliding) and of 512 (full). A CTA of the first fills half of an SM and takes `lone` times that
 // with nothing beside it. Of the second a sweep takes `turn` more for every key block after its
-// first. A CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64.
-// fit_gemma_prompt.py.
+// first. A CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. No
+// call is shorter than the reads of its keys and values, once each at kGemmaPromptDramShare of the
+// DRAM's rate: a few tokens over many KV heads are. fit_gemma_prompt.py.
 struct GemmaPromptCost {
     std::string_view generation;
     double sliding_start, sliding_key, sliding_lone, sliding_narrow;
@@ -865,9 +866,10 @@ struct GemmaPromptCost {
 };
 
 inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
+inline constexpr double kGemmaPromptDramShare       = 0.9;
 inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
-    {"ada", 13230, 76.2, 1.20, 0.352, 19920, 153.3, 31470, 0.355, 3},
-    {"gb20x", 13260, 59.1, 1.68, 0.412, 16490, 126.0, 41920, 0.406, 2}};
+    {"ada", 13350, 75.8, 1.25, 0.354, 19930, 153.3, 31470, 0.355, 3},
+    {"gb20x", 14860, 57.9, 1.34, 0.410, 16490, 126.0, 41880, 0.411, 2}};
 
 // The attention a prefill runs over its prompt (choice.cpp attention_seconds: the full layers over
 // every earlier token, the sliding ones over the window) reaches this share of the BF16 tensor peak

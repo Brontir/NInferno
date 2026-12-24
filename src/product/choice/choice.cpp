@@ -1439,6 +1439,13 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         return kGemma4PromptTileKeys *
                (div_up(last, kGemma4PromptTileKeys) - first / kGemma4PromptTileKeys);
     };
+    // The keys and values that some row sees, a byte a value.
+    const int seen    = layer.window > 0 ? std::min(keys, layer.window + n - 1) : keys;
+    const double read = 2.0 * layer.head_dim * layer.kv_heads * seen /
+                        (kGemmaPromptDramShare * card.dram_bytes_per_s);
+    const auto call_seconds = [&](double clocks) {
+        return kGemmaPromptLaunchSeconds + std::max(clocks / card.clock_hz, read);
+    };
     std::vector<double> ctas;
     if (!cut) {
         for (int item = 0; item < plan.items; ++item) {
@@ -1447,9 +1454,8 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         // Two CTAs of 64 rows of heads of 256 share an SM; one alone takes `lone` times the share
         // of two.
         const double lone = layer.sliding && !narrow ? cost.sliding_lone : 1.0;
-        return kGemmaPromptLaunchSeconds +
-               std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())) /
-                   card.clock_hz;
+        return call_seconds(
+            std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())));
     }
     for (int item = 0; item < plan.sweeps; ++item) {
         const int of = keys_of(item);
@@ -1467,7 +1473,7 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         clocks += deal(ctas, card.sms);
         ctas.clear();
     } while (part < plan.parts);
-    return kGemmaPromptLaunchSeconds + clocks / card.clock_hz;
+    return call_seconds(clocks);
 }
 
 // Gemma 4's attention by its CTAs: over FP8 rows the prompt kernel's where the generation has it

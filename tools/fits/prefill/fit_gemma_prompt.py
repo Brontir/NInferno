@@ -9,7 +9,8 @@ An SM of full work gives `start` SM-clocks at the board's reference clock and `k
 dealt as the launch deals them (src/ops/softmax_attention/gemma4/prompt_cut.h), and the call takes 5 us besides. A
 CTA of heads of 256 fills half of an SM and takes `lone` times that where nothing runs beside it: no call is
 shorter than its longest one so. In a full layer a sweep takes `turn` more for every key block after its first. A
-CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64.
+CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. And no call is shorter than the
+reads of its keys and values, once each at nine tenths of the DRAM's rate.
 choice.cpp gemma_prompt_call_seconds repeats this, and ninferno_choice_test holds the constants to the same rows.
 A generation's cards are fitted together, least squares of the relative error. --holdout predicts each card by
 the fit of its generation's others.
@@ -25,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 KEYS, BLOCK, WIDE, NARROW = 32, 2048, 64, 16
 LAUNCH_US = 5  # kGemmaPromptLaunchSeconds
+DRAM_SHARE = 0.9  # kGemmaPromptDramShare
 NAMES = {256: ("start", "key", "lone", "narrow"), 512: ("start", "key", "turn", "narrow")}
 FROM = {256: [15000.0, 100.0, 1.5, 0.4], 512: [15000.0, 130.0, 10000.0, 0.4]}
 
@@ -91,9 +93,18 @@ def clocks(row, sms, x):
                for launch in row["launches"])
 
 
+def read_us(geometry, tokens, prefix, card):
+    """The reads of the keys and values that some row of the call sees, a byte a value."""
+    keys, window = prefix + tokens, geometry["window"]
+    if window:
+        keys = min(keys, window + tokens - 1)
+    bytes_a_us = card["bus_bits"] / 8 * card["gbps"] * 1e3
+    return 2 * geometry["head_dim"] * geometry["kv_heads"] * keys / (DRAM_SHARE * bytes_a_us)
+
+
 def seconds(row, cards, x):
     card = cards[row["card"]]
-    return LAUNCH_US + clocks(row, card["sms"], x) / card["boost_mhz"]
+    return LAUNCH_US + max(clocks(row, card["sms"], x) / card["boost_mhz"], row["read_us"])
 
 
 def fit(rows, cards, head):
@@ -124,7 +135,8 @@ def main():
             geometry = data["layers"][layer]
             narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"])
             rows.append({"card": card, "layer": layer, "tokens": tokens, "prefix": prefix, "us": us,
-                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas})
+                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas,
+                         "read_us": read_us(geometry, tokens, prefix, cards[card])})
     left_out = []
     for generation, names in data["generations"].items():
         for head in (256, 512):
