@@ -271,6 +271,29 @@ void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, c
     detail::gemma4_kv_move_launch(moves, from, to, stream);
 }
 
+void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Tensor& positions,
+                    cudaStream_t stream) {
+    constexpr const char* op    = "gemma4_kv_copy";
+    const std::int32_t head_dim = from.k.ne[0], kv_heads = from.k.ne[2];
+    if (!head_width(head_dim) || kv_heads < 1) { fail(op, "unsupported KV geometry"); }
+    const detail::Gemma4KvMove sides[] = {
+        {&from, detail::gemma4_kv_binding(from, head_dim, kv_heads, op), kv_heads},
+        {&to, detail::gemma4_kv_binding(to, head_dim, kv_heads, op), kv_heads}};
+    if (from.window < 1 || to.window != from.window || to.k.dtype != from.k.dtype ||
+        to.k.data == from.k.data || to.v.data == from.v.data) {
+        fail(op, "the two storages must be of one window and dtype, on distinct planes");
+    }
+    const std::int32_t tokens = positions.ne[0];
+    require_positions(positions, tokens, 1, op);
+    const std::int32_t rows = std::min(tokens, sides[1].binding.visible_rows);
+    for (const detail::Gemma4KvMove& side : sides) {
+        if (side.binding.paged || side.binding.batch != 1 || side.binding.visible_rows < rows) {
+            fail(op, "a storage must be one batch row's slots and hold the call's last rows");
+        }
+    }
+    detail::gemma4_kv_copy_launch(sides[0], sides[1], positions, rows, stream);
+}
+
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,
                                              std::int32_t kv_heads,
                                              Gemma4AttentionEnvelope envelope,
@@ -346,7 +369,7 @@ std::size_t gemma4_attention_batch_workspace_bytes(const WorkspaceArena& arena, 
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream, Gemma4AttentionMask mask,
-                      const Tensor* sinks, const Tensor* places) {
+                      const Tensor* sinks, const Tensor* places, const Gemma4KvLayer* call_rows) {
     constexpr const char* op = "gemma4_attention";
     // A page pool keeps its pages on the third axis and its heads on the fourth.
     const std::int32_t kv_heads =
@@ -374,7 +397,17 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     require_bf16_batch(q, profile->head_dim, profile->q_heads, tokens, binding.batch, op, "q");
     require_bf16_batch(out, profile->head_dim, profile->q_heads, tokens, binding.batch, op, "out");
     require_positions(positions, tokens, binding.batch, op);
-    if (profile->window > 0 && !binding.paged) {
+    if (call_rows != nullptr) {
+        const detail::Gemma4KvBinding own =
+            detail::gemma4_kv_binding(*call_rows, profile->head_dim, profile->kv_heads, op);
+        if (profile->window == 0 || binding.paged || binding.batch != 1 || own.paged ||
+            call_rows->rows.data != nullptr || call_rows->window != cache.window ||
+            own.fp8 != binding.fp8 || own.visible_rows < tokens ||
+            tokens <= detail::kGemma4DecodeMaxTokens || binding.visible_rows < cache.window - 1) {
+            fail(op, "call_rows go with one row of more than 16 tokens over a sliding ring of "
+                     "window - 1 rows or more: slot storage of T rows, of the cache's kind");
+        }
+    } else if (profile->window > 0 && !binding.paged) {
         if (static_cast<std::int64_t>(binding.visible_rows) <
             static_cast<std::int64_t>(profile->window) + envelope.max_tokens - 1) {
             fail(op, "sliding ring capacity is below window + max_tokens - 1");
@@ -422,7 +455,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                                                sinks,
                                                binding.fp8 ? &cache.k_scale : nullptr,
                                                binding.fp8 ? &cache.v_scale : nullptr,
-                                               places};
+                                               places,
+                                               call_rows};
     // The invariant route profile (prefill_routes.h): every call takes the prefill kernel, whose
     // row blocks and key tiles sit on the absolute-position grid, so a prompt cut anywhere, a
     // verify call and the decode steps of its columns give each token the same bytes. The decode
