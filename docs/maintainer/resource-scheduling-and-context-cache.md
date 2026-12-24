@@ -695,7 +695,8 @@ digest as the domain; each request without a session key forms an independent do
 The records tell of the requests to come (`demands_of_window`):
 
 - a conversation that began in the window, of another that begins the same way: one use of each prefix it asked for, but not of the end of its own
-  question, behind which only the conversation itself goes on;
+  question, behind which only the conversation itself goes on, unless two conversations have asked for it word for word: that is a beginning as well,
+  and it takes no number of requests to tell;
 - the last turn of an idle conversation, of its next turns: as many uses as are expected of it (\(u_o\) below). They go on from the conversation's own
   checkpoints or, with none left, from the deepest prefix of others that this turn asked for.
 
@@ -835,7 +836,7 @@ and the other requests blocked by this global transition. Publication happens on
 positive gain, the baseline is kept.
 
 A legal `ConsumedToActive` of the selected source is an ownership transfer and is not counted as eviction. What the source gives up with it (a closure
-past the anchor it goes on from, the images it shares only with the plan's victims) is counted among the resources that the plan frees
+past the anchor it goes on from, the images and pages it shares only with the plan's victims) is counted among the resources that the plan frees
 (`source_release_added`). Other checkpoints that are deleted
 or degraded along with the pressure enter the future loss through the public value and the private transition loss.
 
