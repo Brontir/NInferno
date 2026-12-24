@@ -63,10 +63,7 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
     constexpr int ConsumerWarpsPerTile = Wc / RowTiles;
     constexpr int PVNtPerWarp          = D / (ConsumerWarpsPerTile * 8);
     constexpr int PVKs                 = Bc / 16;
-    // Two producer warps per row tile split the key tile's QK columns when that still leaves half
-    // of the CTA streaming V; they meet on the row max and sum. Prompts and the invariant route
-    // profile keep one of four row tiles: the sum's order is in their bytes.
-    constexpr int QkSplit              = Wc >= 4 * RowTiles && (RowTiles <= 3 || Decode) ? 2 : 1;
+    constexpr int QkSplit              = Schedule::template kQkSplit<RowTiles>;
     constexpr int QkWarps              = RowTiles * QkSplit;
     constexpr int QkNtPerWarp          = QKNt / QkSplit;
     constexpr int ProducerThreads      = QkWarps * 32;

@@ -6036,3 +6036,153 @@ on that is the tile. No A100 and no A10 was at hand.
 **What it costs.** The code of a tile, 40 to 70 KB on sm_75. The server grows by 5.5 MB of 1366 on Blackwell and by 2 of 423 on Ada.
 
 **What would reverse it.** A board on which two CTAs an SM serve a decode's window 2 % faster, twice: it takes a bound as Ampere's.
+
+## 145. The exact profile's decode attention sums its values in sixteen chains side by side (24.12, the call's time and bytes on eight boards, rounds of two models on four)
+
+**Question.** Under `--activations exact` an attention call of a few hundred keys took 50 to 80 us on every board, four to six times what
+the default profile needs. Its keys are read in 2. What is the rest?
+
+**Decision.** There a call of 1 to 16 tokens, a decode's or a verify's, takes a kernel of its own, `causal_cache/narrow_split.cuh`, which
+gives the bytes of the tile that wider calls keep. That tile keeps some of the narrow calls as well, those with its CTAs full of rows and a
+deep window: over INT8 keys where the call takes the new kernel more than 4.5 turns of the card (3 on Blackwell) for each turn of the other
+tile, over BF16 keys on sm_89 past twenty turns.
+
+**Why.** The profile splits a window every 512 keys at least, wherever the call comes from. So a short window is one split a KV head, and
+the tile works through its sixteen key tiles one after another, each with its reads, its barriers and its waits. It has to: a key tile's
+weights are taken against the largest score so far, the value sums are FP32 additions in the order of the keys, and both orders are in the
+bytes.
+
+But few of its operations need the ones before. Scores depend on no order. The largest score so far is that of the tiles before and one's
+own. And the value sums of different head dims never meet. The new kernel has sixteen query rows of a split a CTA, and in it sixteen warps:
+
+- Each takes the scores of 32 of 512 keys, all at the same time, and leaves its largest for the others.
+- Each finds the base of its own keys from those, and leaves their weights, the rescale factor and their sum.
+- Each then sums sixteen of the 256 head dims over the 512 keys, in their order. The chain is still one of the split's length, but of four
+  MMAs a step of 32 keys, with the values on their way eight steps (BF16: four) ahead.
+
+A call over INT8 keys also writes its new keys itself, in every CTA that reads them, the same bytes. The append's own kernel before it cost
+3 us.
+
+**Exam.** One call with its merge, us, exact before → after, and the default profile in brackets, 24 heads over 4, one sequence:
+
+INT8 keys, 1 token:
+
+| Board | 512 keys | 2 000 keys | 8 000 keys | 28 000 keys |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 55 → 16 (8) | 55 → 16 (10) | 55 → 20 (18) | 68 → 47 (45) |
+| RTX 5070 Ti | 55 → 16 (8) | 55 → 16 (12) | 57 → 29 (29) | 121 → 82 (79) |
+| RTX 4090 | 52 → 15 (10) | 52 → 16 (12) | 53 → 26 (27) | 85 → 73 (70) |
+| RTX 4070 Ti SUPER | 52 → 16 (10) | 53 → 17 (14) | 55 → 36 (35) | 135 → 105 (102) |
+| RTX 4070 Ti | 51 → 15 (10) | 52 → 17 (16) | 62 → 48 (43) | 156 → 135 (133) |
+| RTX 4060 Ti | 51 → 15 (12) | 51 → 23 (23) | 82 → 71 (70) | 291 → 231 (226) |
+| RTX 3090 | 71 → 20 (12) | 71 → 20 (17) | 72 → 31 (33) | 154 → 84 (81) |
+| RTX 3060 | 72 → 20 (15) | 73 → 25 (24) | 156 → 67 (62) | 352 → 198 (187) |
+
+INT8 keys, 8 tokens:
+
+| Board | 512 keys | 2 000 keys | 8 000 keys | 28 000 keys |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 55 → 16 (16) | 55 → 18 (18) | 57 → 31 (27) | 72 → 71 (53) |
+| RTX 5070 Ti | 55 → 16 (16) | 55 → 18 (22) | 57 → 45 (39) | 127 → 127 (96) |
+| RTX 4090 | 56 → 17 (20) | 57 → 18 (29) | 60 → 35 (39) | 95 → 94 (83) |
+| RTX 4070 Ti SUPER | 57 → 18 (20) | 58 → 19 (28) | 65 → 49 (50) | 154 → 155 (125) |
+| RTX 4070 Ti | 56 → 17 (19) | 57 → 19 (28) | 72 → 60 (53) | 173 → 174 (143) |
+| RTX 4060 Ti | 57 → 19 (24) | 57 → 35 (34) | 90 → 90 (83) | 342 → 342 (237) |
+| RTX 3090 | 78 → 23 (27) | 78 → 25 (36) | 82 → 60 (61) | 183 → 173 (139) |
+| RTX 3060 | 82 → 27 (33) | 83 → 48 (49) | 183 → 144 (120) | 430 → 430 (329) |
+
+INT8 keys, 16 tokens:
+
+| Board | 512 keys | 2 000 keys | 8 000 keys | 28 000 keys |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 55 → 18 (27) | 55 → 20 (33) | 57 → 43 (47) | 123 → 123 (94) |
+| RTX 5070 Ti | 55 → 18 (27) | 55 → 33 (37) | 67 → 68 (70) | 221 → 221 (180) |
+| RTX 4090 | 57 → 17 (28) | 58 → 20 (47) | 65 → 48 (57) | 152 → 152 (123) |
+| RTX 4070 Ti SUPER | 59 → 19 (32) | 60 → 36 (43) | 84 → 84 (79) | 270 → 269 (206) |
+| RTX 4070 Ti | 58 → 19 (31) | 59 → 36 (43) | 115 → 98 (83) | 291 → 290 (216) |
+| RTX 4060 Ti | 60 → 29 (37) | 63 → 50 (52) | 147 → 147 (128) | 490 → 489 (374) |
+| RTX 3090 | 79 → 25 (38) | 80 → 44 (55) | 106 → 106 (99) | 316 → 315 (234) |
+| RTX 3060 | 87 → 42 (54) | 108 → 88 (81) | 284 → 284 (204) | 827 → 828 (613) |
+
+BF16 keys, 1 token:
+
+| Board | 512 keys | 2 000 keys | 8 000 keys | 28 000 keys |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 66 → 16 (10) | 68 → 16 (14) | 70 → 27 (29) | 90 → 76 (78) |
+| RTX 5070 Ti | 66 → 16 (12) | 67 → 18 (18) | 76 → 45 (47) | 195 → 147 (145) |
+| RTX 4090 | 57 → 16 (11) | 58 → 18 (17) | 67 → 42 (43) | 135 → 129 (129) |
+| RTX 4070 Ti SUPER | 58 → 16 (12) | 59 → 20 (23) | 70 → 59 (60) | 224 → 191 (189) |
+| RTX 4070 Ti | 57 → 16 (12) | 60 → 24 (26) | 85 → 80 (77) | 282 → 252 (248) |
+| RTX 4060 Ti | 56 → 17 (15) | 63 → 37 (38) | 132 → 126 (128) | 468 → 437 (426) |
+| RTX 3090 | 78 → 22 (13) | 78 → 23 (20) | 85 → 46 (49) | 269 → 142 (141) |
+| RTX 3060 | 79 → 23 (17) | 84 → 34 (35) | 195 → 111 (108) | 634 → 356 (346) |
+
+BF16 keys, 8 tokens:
+
+| Board | 512 keys | 2 000 keys | 8 000 keys | 28 000 keys |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 68 → 16 (14) | 68 → 16 (20) | 72 → 37 (39) | 109 → 82 (90) |
+| RTX 5070 Ti | 66 → 16 (16) | 68 → 18 (27) | 78 → 51 (57) | 240 → 168 (158) |
+| RTX 4090 | 58 → 17 (14) | 59 → 18 (23) | 69 → 45 (50) | 178 → 139 (138) |
+| RTX 4070 Ti SUPER | 58 → 17 (15) | 60 → 23 (29) | 77 → 62 (68) | 254 → 216 (198) |
+| RTX 4070 Ti | 58 → 17 (17) | 61 → 25 (32) | 87 → 82 (83) | 307 → 282 (258) |
+| RTX 4060 Ti | 58 → 19 (22) | 66 → 43 (44) | 162 → 133 (136) | 516 → 496 (436) |
+| RTX 3090 | 79 → 23 (18) | 80 → 24 (31) | 97 → 69 (69) | 496 → 196 (167) |
+| RTX 3060 | 84 → 27 (31) | 91 → 51 (53) | 298 → 169 (134) | 1101 → 574 (394) |
+
+BF16 keys, 16 tokens:
+
+| Board | 512 keys | 2 000 keys | 8 000 keys | 28 000 keys |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 67 → 16 (14) | 68 → 18 (23) | 74 → 49 (43) | 174 → 131 (108) |
+| RTX 5070 Ti | 66 → 18 (18) | 70 → 32 (31) | 96 → 82 (75) | 327 → 266 (223) |
+| RTX 4090 | 59 → 18 (15) | 60 → 20 (27) | 72 → 54 (54) | 196 → 177 (145) |
+| RTX 4070 Ti SUPER | 60 → 19 (20) | 63 → 36 (33) | 98 → 94 (82) | 321 → 308 (238) |
+| RTX 4070 Ti | 60 → 19 (22) | 63 → 36 (36) | 120 → 101 (89) | 342 → 342 (270) |
+| RTX 4060 Ti | 62 → 24 (29) | 69 → 54 (51) | 170 → 173 (153) | 605 → 605 (479) |
+| RTX 3090 | 80 → 25 (22) | 82 → 45 (40) | 157 → 114 (95) | 680 → 350 (266) |
+| RTX 3060 | 89 → 39 (40) | 103 → 95 (77) | 438 → 306 (229) | 1631 → 1014 (739) |
+
+**Bytes.** Outputs and caches are those of the build before in all 896 cells on each of the RTX 5090, 5070 Ti, 4090, 4070 Ti SUPER, 4070 Ti,
+4060 Ti and 3090: four geometries, both caches, one sequence and two, 1 to 16 tokens, 40 to 33 thousand keys. The op's test holds narrow
+calls to those of 130 and 300 tokens up to 70 thousand keys, with masked columns, several sequences, and rows whose own splits are finer
+than the call's; it passes on the RTX 5070 Ti, 4070 Ti, 4060 Ti and 3090.
+
+**Rounds**, `--activations exact`, one conversation, ms before → after, the texts the same:
+
+| Board, model, cache | short chats | 7 to 8 thousand tokens | 23 to 28 thousand |
+|---|---:|---:|---:|
+| RTX 5090, Qwen3.8-27B UD-Q4_K_S, BF16 | 14.80 → 14.52 (-1.9 %) | 15.67 → 14.98 (-4.4 %) | 16.65 → 16.00 (-3.9 %) |
+| RTX 4090, Qwen3.8-27B UD-Q4_K_S, INT8 | 22.86 → 22.59 (-1.2 %) | 23.40 → 23.18 (-1.0 %) | 24.27 → 24.28 (0.0 %) |
+| RTX 5070 Ti, Qwen3.5-9B UD-Q4_K_XL, BF16 | 11.00 → 10.85 (-1.4 %) | 11.67 → 11.42 (-2.2 %) | 12.27 → 12.13 (-1.1 %) |
+| RTX 4070 Ti SUPER, Qwen3.5-9B Q4_K_M, BF16 | 13.44 → 13.31 (-0.9 %) | 14.17 → 14.03 (-1.0 %) | 15.39 → 15.22 (-1.1 %) |
+
+**The rule.** A CTA of the other tile has the rows of eight tokens (BF16: 32 rows) over a split and takes 50 to 60 us for 512 keys, however
+few its rows. The new kernel's has sixteen rows, for a fifth to a third of that. A call that fills the card many times over is the same work
+for both. So what decides is whether the other tile's CTAs are full, and how many turns of the card either needs. Over INT8 keys, on 1792
+calls (eight boards, four geometries, 3 to 16 tokens, 1 to 28 thousand keys), the other tile alone takes 42 % more than the better one of
+each call, the rule 0.3 %. Each board left out of the fit in turn gives the same constant, but for one: without the RTX 4070 Ti SUPER it is
+5 for 4.5, and one call of that board 6 % slower than with the other tile. Over BF16 keys the new kernel is the faster one at every depth
+but on an RTX 4060 Ti and in one call of an RTX 4070 Ti: on 1792 such calls the rule costs 0.04 % over the better one of each, the other
+tile alone 51 %.
+
+**Worst.** Of 2352 cells (one to eight sequences) one is 5 % slower than before: 16 heads over 4, sixteen tokens at 28 thousand INT8 keys on
+an RTX 5090, 84 → 88 us. Three are 3 % slower: sixteen tokens of two and of four sequences at two thousand BF16 keys on an RTX 4060 Ti, 99 →
+102 and 188 → 195, and of four at 512 INT8 keys on an RTX 3060, 144 → 148. Four are 2 % slower, all others 1 % at most.
+
+**Tried and left.**
+- All reads of a block asked for ahead, into the L2: 1 to 4 us slower in short windows, a tenth in deep ones with several row tiles.
+- Each warp refilling its own part of the ring, two steps between barriers, the next block's keys on their way during the value sums, a CTA
+  over two or four splits: 1 to 3 % in short windows and 5 to 8 % in deep ones for twice the ways through the code.
+- A quarter fewer instructions in the value loop: nothing. Without the widening of the codes, the reads of the weights, the rescale and the
+  barriers, all four left out at once, a call would take 16 % less.
+- Two CTAs an SM of eight warps each: 1.1 of the time on an RTX 4060 Ti, 1.3 on an RTX 5070 Ti.
+
+**Not covered.** Turing and Volta keep the other tile: they have no asynchronous copies into shared memory, and a CTA on Turing has 64 KB of
+it where the kernel takes 84 to 98. So do caches of FP8, K8V4 and NVFP4 keys, and calls of 17 to 64 tokens, which the new kernel would
+shorten below a thousand keys only. No board of sm_80, sm_90 or sm_100 was at hand: they take the constants of sm_86.
+
+**What it costs.** The server grows by 2.0 MB of 1374 on Blackwell. On Ada and Ampere it shrinks, by 7.7 of 426 and of 434: the file of the
+BF16 kernels now holds more than 10 MB of device code, and nvcc compresses only what is larger. The INT8 file compiles in 121 s for 117.
+
+**What would reverse it.** A board on which the other tile serves a window of up to 2000 keys faster.
