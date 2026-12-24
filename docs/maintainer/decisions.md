@@ -5285,10 +5285,10 @@ row of its sparse attention sees at most 513 blocks of four keys, its own choice
 And its hyper-connection mixers (`qwen4_hc_mix`) ran two fused kernels in FP32 at decode widths, a chain through `linear()` with BF16
 between the steps at a prompt's. What gives the same bytes at every width, and what does it cost?
 
-**The attention.** Over INT8 keys, from sm_80 on, one kernel at every width and in both activation modes (`row_attention.cuh`): a CTA reads the
-blocks of one row for the query heads of one KV head. The kernel that read the union of 8 or 16 rows' blocks no longer runs there; it stays
-for BF16 and FP8 keys and for Volta and Turing, which lack the integer MMA. In the default mode a prompt's wide calls over short contexts
-keep the dense prompt kernel with the selection as a mask.
+**The attention.** Over INT8 keys, from sm_80 on, one kernel at every width and in both activation modes (`row_attention.cuh`): a CTA reads
+the blocks of one row for the query heads of one KV head. The kernel that read the union of 8 or 16 rows' blocks no longer runs there; it
+stays for BF16 and FP8 keys and for Volta and Turing, which lack the integer MMA. In the default mode a prompt's wide calls over short
+contexts keep the dense prompt kernel with the selection as a mask.
 
 **How.** The keys are the MMA's 16 rows and the query heads its 8 columns, so eight heads fill it. The query is encoded as the cache's rows
 are, and scores are integer products; a value enters as its code, exactly, and its scale goes with the probabilities. A row's blocks run in
@@ -5367,15 +5367,29 @@ for 19 at one. The default mode keeps its form by width. One mix of the exact mo
 
 The bytes, on the RTX 5070 Ti in the exact mode: 64 tokens after 2100, scored 1, 6, 17, 64, 128 to a call and in a prompt's chunk, have the
 same 545 intermediates of every layer. The default mode's KLD against the exact one over FP8 keys, 261 161 tokens: 0.006113 -> 0.006112.
-@DET@ `ninferno_qwen4_exact_calls_test` holds the promise on a small Qwen4 of random weights that it makes and converts: the same
-log-probabilities at six widths, and the same answers alone, four and eight at once, plain and with MTP.
+`ninferno_qwen4_exact_calls_test` holds the promise on a small Qwen4 of random weights that it makes and converts: the same
+log-probabilities at six widths over INT8 and FP8 keys, and the same answers alone, four and eight at once, plain and with MTP. The exact
+mode refuses BF16 keys, as before.
+
+**The forecast and the model.** The attention call of a layer in the default mode, us, before -> now: the median over the ten sparse layers
+of a real Qwen4 (nsys, a prompt of 22 528 tokens in chunks of 1024, then 48 steps). The last column is the time the whole prompt lost: as
+the kernel's bench (`ninferno_qwen4_qsa_test --bench`) foretold it, as the calls sum up, as the clock shows it.
+
+| Board | A chunk at 8K keys | at 22K | A step after 7K | after 22K | Prompt, ms: bench, calls, clock |
+|---|---:|---:|---:|---:|---:|
+| RTX 5090 | 584 -> 448 | 1441 -> 459 | 14.9 -> 14.9 | 15.5 -> 15.7 | 95, 86, 84 |
+| RTX 4090 | 590 -> 515 | 1528 -> 531 | 19.6 -> 14.4 | 20.1 -> 15.0 | 87, 81, 83 |
+| RTX 4060 Ti | 2163 -> 1664 | 5675 -> 1683 | 32.8 -> 18.8 | 33.6 -> 19.4 | 358, 348, 334 |
 
 **Where the dense kernel stays** (`dense_masked_takes`). Its launch is a makespan of sweeps, S, that its own layout gives
 (`int8_prompt_fast_layout`: CTAs of 128 rows, one an SM), each over the N visible keys, N - W / 2 on average in a chunk of W rows. The row
-kernel's time follows the rows an SM and a row's own keys, 2052 at most. So the dense kernel runs while 2.8 x S x (N - W / 2) < W / SMs x
-min(N, 2052), up to about 6K keys; both times follow the SM's clock, and the board enters by its SMs alone. The one number, 2.8, was read on
-the seven boards. Over their 237 cells of 64 to 2048 tokens and 3K to 14K keys the rule loses 0.16 % to the better kernel by the mean and
-9 % at worst; the row kernel alone would lose 15 %. By two numbers, a key's cost and a wave's keys, it lost 0.21 % and 24 %.
+kernel's time follows the rows an SM and a row's own keys, 2052 at most. So the dense kernel runs while 2.65 x S x (N - W / 2) < W / SMs x
+min(N, 2052), up to about 6K keys; both times follow the SM's clock, and the board enters by its SMs alone. The bench of seven boards gives
+2.8 for the one number: over its 237 cells of 64 to 2048 tokens and 3K to 14K keys the rule then loses 0.16 % to the better kernel by the
+mean and 9 % at worst; the law before it, of two numbers, a key's cost and a wave's keys, lost 0.21 % and 24 %, the row kernel alone 15 %.
+In the model's calls the rows are 3 to 8 % dearer against a sweep than in the bench (the table's three boards), and at 2.8 the RTX 5090 left
+the dense kernel a chunk too soon, 437 us for 378 at 5K keys. With the cells corrected so, 2.65 loses 0.26 % and 17 %, 2.8 loses 0.31 % and
+17 %.
 
 **What was tried and lost.** Tiles of 64 keys at fixed places, the dense kernel's, for all rows, those no row admits skipped: byte-equal
 too, but on an RTX 4070 Ti 49 to 123 us for one token and 4559 us for 1024 over 14K keys. A split's four tiles loaded at once: one token +7

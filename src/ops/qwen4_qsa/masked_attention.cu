@@ -64,8 +64,9 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
 //
 // INT8's dense launch is a makespan of sweeps, CTAs of 128 rows (int8/prompt_fast_layout.h); the
 // row kernel's time follows a row's own keys, 2052 at most, and the rows an SM. A key of a sweep
-// takes 2.8x a key of a row an SM. Both follow the SM's clock, so the board enters by its SMs
-// alone. DECISIONS 142 has the times.
+// takes 2.65x a key of a row an SM: 2.8x by the kernels' bench on seven boards, less the 3 to 8 %
+// by which a real Qwen4's calls have the rows dearer. Both follow the SM's clock, so the board
+// enters by its SMs alone. DECISIONS 142 has the times.
 //
 // FP8's union-sparse kernel multiplies, per group of 8 rows, the union of their blocks: for rows
 // choosing their 513 blocks independently (the worst realistic case; a real prompt's neighbouring
@@ -78,7 +79,7 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
 //   N 24576:  8.83  vs 10.09 / 3.70
 // so the rule takes the sparse kernel from about N = 30K, where it is no slower even for
 // independent rows.
-constexpr double kDenseSweepOverRowAnSm  = 2.8;
+constexpr double kDenseSweepOverRowAnSm  = 2.65;
 constexpr double kSparseOverDenseKeyCost = 2.2;
 constexpr int kDenseMaskedMinWidth       = 64;
 
