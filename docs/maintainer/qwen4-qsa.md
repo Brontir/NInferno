@@ -214,7 +214,8 @@ follows neither the context nor the overlap.
 - The FP8 / INT8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
   `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
   profile. With N the envelope's max visible keys, INT8 takes the dense kernel while
-  N - W / 2 < 2.7 x min(N, 2052) and N x SMs < 1050 x W: a prompt's chunks up to about 6K keys
+  2.8 x S x (N - W / 2) < W / SMs x min(N, 2052), S the makespan of its launch in sweeps of a full
+  CTA (`int8_prompt_fast_layout`): a prompt's wide chunks up to about 6K keys
   ([decision 142](decisions.md)). FP8 takes it for W >= 64 unless
   2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the union-sparse kernel's cost for rows
   choosing independently against the dense kernel's; from N of about 30K on with W = 2048). Rows
