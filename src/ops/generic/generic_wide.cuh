@@ -66,16 +66,18 @@ inline constexpr int kPrepareMost  = 99 * 1024;
 // preparation's split is all shared, and the tile under it has no L1 for the activation that its
 // eight warps read together: an RTX 5090 took 163 us for 93 (3840x3840, 1024 tokens). So the three
 // kernels of such a pass ask for one split, kCarveout per cent of it shared (a hint: the
-// preparation of a long K gets what it needs), and the tile asks for its first kAskedUnder
-// superblocks of weights while it waits. A cold call behind the preparation and under it, us:
+// preparation of a long K gets what it needs), and the tile's CTAs that begin at once ask for
+// their first kAskedUnder superblocks of weights while they wait (wide_early_ctas). A cold call
+// of Q4_K behind the preparation and under it, us (the RTX 5090 has more CTAs than SMs in the
+// last and stays behind):
 //
 //                         RTX 5090        RTX 5070 Ti
-//   2048x3840,  84 tokens  17.0  16.3      26.7  23.1
-//   4096x3840,  84 tokens  27.1  25.7      35.6  34.4
-//   4096x3840, 128 tokens  26.6  24.7      39.7  39.8
-//   3840x15360, 84 tokens  60.2  57.6     100.6  99.6
-//   4096x12288, 84 tokens  50.5  48.3      82.0  79.1
-//   15360x3840, 84 tokens  51.5  51.5      83.3  79.5
+//   2048x3840,  84 tokens  17.1  16.2      26.7  22.7
+//   4096x3840,  84 tokens  27.1  25.7      35.5  33.8
+//   4096x3840, 128 tokens  26.6  24.7      39.7  39.0
+//   3840x15360, 84 tokens  60.6  58.3     100.8 100.0
+//   4096x12288, 84 tokens  50.5  48.5      81.9  79.7
+//   15360x3840, 84 tokens  51.6            83.3  78.8
 //
 // A fifth of the memory shared loses it again on the calls of many rows (15360x3840 on the RTX
 // 5090: 53.0), a half everywhere. Every other pass launches as it does where no kernel begins
@@ -353,7 +355,9 @@ __global__ void __launch_bounds__(kWideThreads, 1)
     // still being prepared (launch_pass). The weights wait for no one: it asks the L2 for the
     // first superblocks it will read, a row a thread, and only then waits for the preparation. A
     // CTA that begins when the preparation has left asks for nothing here: it reads at once, and
-    // the asks before its reads cost a call 3 to 12 % (Q4_K to Q6_K, RTX 5090).
+    // the asks before its reads cost a call 3 to 12 % (Q4_K to Q6_K, RTX 5090). With every CTA
+    // asking, Q6_K 1024x4096 at 128 tokens took 15.4 us there for 15.1 behind the preparation,
+    // and takes 14.6 so.
     if (static_cast<int>(blockIdx.x) < grid.early) {
         const unsigned first = static_cast<unsigned>(a.row(grid.row_of(piece.unit) + thread)) *
                                    static_cast<unsigned>(grid.superblocks) +
