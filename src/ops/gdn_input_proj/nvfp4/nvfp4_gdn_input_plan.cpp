@@ -17,14 +17,13 @@ enum class Nvfp4GdnInputRoute : std::uint8_t {
     A16,
     A16Exact, // A16Only: tensor-core A16 invariant in T (nvfp4_a16_exact.cuh)
     A4,
-    W4A8, // AllowA8 from 17 tokens: the generic path's int8 W4A8 (generic::owned_prefill_w4a8)
+    W4A8, // AllowA8 in a prefill: the generic path's int8 W4A8 (generic::owned_prefill_w4a8)
 };
 
 // A16Only is the exact contract (ActivationMode::Exact): one token-invariant A16 route at every
-// width. AllowA8 has no 8-bit form among these kernels: it keeps the tuned A16 routes below 17
-// tokens and outside a prefill (decode, any verify), and a prefill call from 17 takes the generic
-// W4A8, both parts in one call (the dispatch asks generic::owned_prefill_w4a8; the workspace
-// query, which cannot know the profile, reserves its planes).
+// width. AllowA8 has no 8-bit form among these kernels: it keeps the tuned A16 routes outside a
+// prefill (decode, any verify), and a prefill call takes the generic W4A8, both parts in one call
+// (the dispatch asks generic::owned_prefill_w4a8; the workspace query reserves its planes).
 Nvfp4GdnInputRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("nvfp4 gdn_input_proj: T must be positive"); }
     tokens = prefill_route_tokens(tokens);

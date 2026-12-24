@@ -1,5 +1,6 @@
 #pragma once
 #include "core/device.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/linear/nvfp4/nvfp4_launch.h"
 #include "ops/linear/nvfp4/nvfp4_template_launch.cuh"
 #include "ops/linear/nvfp4/nvfp4_a16_simt.cuh"
@@ -90,15 +91,16 @@ void launch_nvfp4_a16_chunks(const Tensor& x, const Weight& weight, Tensor& out,
 // launch_nvfp4_a16_chunks for the Gemma 4 prefill. The narrower schedules sum K in another order
 // than the full chunk's (another code run width or another K split across warps). Plain chunking
 // would run a call's ragged tail on one of them, so a token's bytes would depend on where its call
-// ends, and a prompt cut elsewhere would compute its tokens differently. A call of more than
-// kVerifyTokens tokens therefore runs every chunk, the tail included, on the full chunk's schedule
-// (the kernel masks the missing columns). Calls of up to kVerifyTokens (decode, speculative verify)
-// keep the tuned narrow schedules; the profile-default A4 routes take over from 17 tokens anyway.
+// ends, and a prompt cut elsewhere would compute its tokens differently. A prefill call, and any of
+// more than kVerifyTokens tokens, therefore runs every chunk, the tail included, on the full
+// chunk's schedule (the kernel masks the missing columns). Decode and speculative verify calls of
+// up to kVerifyTokens keep the tuned narrow schedules; the profile-default A4 routes take over from
+// 17 tokens anyway.
 template <int Chunk, Nvfp4Launch (*Select)(std::int32_t)>
 void launch_nvfp4_a16_chunks_prefill(const Tensor& x, const Weight& weight, Tensor& out,
                                      cudaStream_t stream) {
     constexpr std::int32_t kVerifyTokens = 16;
-    if (x.ne[1] <= kVerifyTokens) {
+    if (prefill_route_tokens(x.ne[1]) <= kVerifyTokens) {
         launch_nvfp4_a16_chunks<Chunk, Select>(x, weight, out, stream);
         return;
     }

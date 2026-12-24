@@ -12,6 +12,7 @@
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/option_enums.h"
 #include "ops/generic/family_facts.h"
 #include "ops/generic/kernel_facts.h"
@@ -1126,12 +1127,14 @@ void set_group_sums_plane_enabled(bool on) noexcept;
 inline constexpr std::int32_t kGgmlVecMaxTokens = 8;
 // Which ggml gated pair a call of `tokens` tries first (segmented_swiglu_pair): the vector pair up
 // to kGgmlVecMaxTokens, the matrix pair above (a vector-band call that cannot take its pair does
-// not fall through to the matrix pair). The launch and the fusion-site manifest ask this one
+// not fall through to the matrix pair) and at every width of a prefill, whose calls the vector
+// kernel does not run (prefill_route_tokens). The launch and the fusion-site manifest ask this one
 // function.
 enum class GgmlGatedPair : std::uint8_t { Vec, Mmq };
 
-[[nodiscard]] constexpr GgmlGatedPair ggml_gated_pair_for(std::int32_t tokens) noexcept {
-    return tokens <= kGgmlVecMaxTokens ? GgmlGatedPair::Vec : GgmlGatedPair::Mmq;
+[[nodiscard]] inline GgmlGatedPair ggml_gated_pair_for(std::int32_t tokens) noexcept {
+    return prefill_route_tokens(tokens) <= kGgmlVecMaxTokens ? GgmlGatedPair::Vec
+                                                             : GgmlGatedPair::Mmq;
 }
 // The widest call ggml's matrix kernel takes (its 5..16-token band).
 inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;

@@ -53,9 +53,9 @@ Nvfp4LinearSwiGluRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
         throw std::invalid_argument("nvfp4 linear_swiglu: invalid compute policy");
     }
     // A16Only is the exact contract (ActivationMode::Exact): one token-invariant route at every
-    // width. AllowA8 has no 8-bit form here and keeps the tuned A16 routes (a prefill call of 17
-    // tokens or more the wrapper hands to the generic W4A8, generic::owned_prefill_w4a8; a wider
-    // verify stays here); so does a route probe that forces A16.
+    // width. AllowA8 has no 8-bit form here and keeps the tuned A16 routes (a prefill call the
+    // wrapper hands to the generic W4A8, generic::owned_prefill_w4a8; a verify stays here); so does
+    // a route probe that forces A16.
     if (policy == LinearPolicy::A16Only || nvfp4_verify_exact(tokens)) {
         return Nvfp4LinearSwiGluRoute::ExactA16;
     }
