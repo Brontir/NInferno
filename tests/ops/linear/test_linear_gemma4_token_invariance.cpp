@@ -3,14 +3,16 @@
 // T-token call has to equal, byte for byte, the same column of a longer call over the same leading
 // tokens. Every registered 26B-A4B / 31B shape is run once at the widest T and again at every T
 // where a route or tile switches, and the leading columns are compared bitwise; windows further
-// into the widest call check that a column does not depend on its place in the call either. The
-// A16 rows are the planes the --a16 and --a16-full profiles run.
+// into the widest call check that a column does not depend on its place in the call either. A call
+// short enough for the ring tile, whose sums go by its width, is left out (prefill_widths.h). The A16
+// rows are the planes the --a16 and --a16-full profiles run.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
 #include "core/weight.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
+#include "ops/prefill_widths.h"
 
 #include <cuda_runtime.h>
 
@@ -37,12 +39,13 @@ struct ShapeUnderTest {
     ops::LinearPolicy policy;
 };
 
-// The prefill chunk sizes of a session run T in [17, chunk]; decode and verify (T <= 16) are
-// separate routes by design. Every frontier of the registered route tables is probed from both
-// sides, plus ragged values inside the tiles.
-constexpr std::int32_t kTokens[] = {17,  31,  32,  33,  44,  63,  64,  65,  100, 128, 129,
-                                    160, 161, 224, 225, 236, 256, 257, 300, 448, 449, 512,
-                                    513, 640, 641, 896, 897, 1000, 1024, 1025, 1348, 2048};
+// A prefill's last call can be of any width; decode and verify of the same widths are separate
+// routes by design. Every frontier of the registered route tables is probed from both sides, plus
+// ragged values inside the tiles.
+constexpr std::int32_t kTokens[] = {1,   2,   3,   4,   5,    7,    8,    9,    12,  16,  17,
+                                    31,  32,  33,  44,  63,   64,   65,   100,  128, 129, 160,
+                                    161, 224, 225, 236, 256,  257,  300,  448,  449, 512, 513,
+                                    640, 641, 896, 897, 1000, 1024, 1025, 1348, 2048};
 constexpr std::int32_t kWidest = 2048;
 
 // A later chunk's tokens are the leading columns of their own call but sit anywhere in a wider
@@ -53,7 +56,8 @@ struct Window {
     std::int32_t offset, tokens;
 };
 
-constexpr Window kWindows[] = {{700, 700}, {1400, 648}, {33, 100}, {60, 17}, {1000, 1048}};
+constexpr Window kWindows[] = {{2047, 1},   {33, 3},   {60, 7},  {700, 16},   {700, 700},
+                               {1400, 648}, {33, 100}, {60, 17}, {1000, 1048}};
 
 // Activations whose partial sums round in FP32: normal values spread over thirteen octaves. The
 // patterned activations of the accuracy tests, and plain normal ones, left the narrow A16 tail
@@ -100,9 +104,11 @@ int check_shape(const ShapeUnderTest& shape) {
     DeviceBuffer x_all(activation.size() * sizeof(std::uint16_t));
     x_all.copy_from_host(activation.data(), x_all.bytes);
 
-    const auto reference = run(shape, weight, x_all, kWidest);
+    const auto reference     = run(shape, weight, x_all, kWidest);
+    const std::int32_t apart = ring_prefill_tokens(weight, shape.policy);
     int failures = 0;
     for (const std::int32_t t : kTokens) {
+        if (t <= apart) { continue; }
         const auto got = run(shape, weight, x_all, t);
         std::int64_t differing = 0;
         std::int32_t first     = -1;
@@ -121,6 +127,7 @@ int check_shape(const ShapeUnderTest& shape) {
         }
     }
     for (const Window& window : kWindows) {
+        if (window.tokens <= apart) { continue; }
         const auto got         = run(shape, weight, x_all, window.tokens, window.offset);
         std::int64_t differing = 0;
         std::int32_t first     = -1;

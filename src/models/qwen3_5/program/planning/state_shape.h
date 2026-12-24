@@ -9,6 +9,8 @@
 // per-family rules (codecs, ring capacities, convolution widths) live there alone. Plain data: no
 // CUDA, no weights.
 
+#include "ninferno/ops/prefill_routes.h"
+
 #include <cstdint>
 #include <optional>
 
@@ -24,6 +26,39 @@ enum class StateFamily : std::uint8_t {
     Qwen4,        // Qwen4 (qwen4_moe_text): Qwen 3.5's state, plus the QSA indexer cache, the
                   // PLE convolution history and the hyper-connection residual
 };
+
+// Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
+// execution boundaries and the captures of a turn. Elsewhere each of them ends a call, the
+// boundaries behind the last message too (a plan's tail calls). Not Qwen4, whose n-gram and indexer
+// states a call past a capture would have to leave twice, nor the families whose recurrent or
+// convolution states run in one piece a call (Nemotron-H, Inkling 2).
+[[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
+    return family == StateFamily::Qwen35 || family == StateFamily::DenseDecoder ||
+           family == StateFamily::Gemma4;
+}
+
+// Whether the attention of the family's prefill gives a token the same bytes in a call of any width
+// outside the exact mode (in which every KV storage does): gemma4_attention's prefill kernel by its
+// grid of absolute positions, but for Gemma 4's own over FP8 rows from sm_89 on, where the calls of
+// more than 16 tokens have a kernel for themselves (gemma4_prompt_takes); causal_softmax_attention
+// by the storage of the keys and values and the architecture the tree is built for.
+[[nodiscard]] constexpr bool family_attention_ignores_width(StateFamily family,
+                                                            KvCacheStorage storage,
+                                                            int build_arch) noexcept {
+    switch (family) {
+    case StateFamily::DenseDecoder:
+        return true;
+    case StateFamily::Gemma4:
+        return storage != KvCacheStorage::Fp8E4M3Row256 || build_arch < 89;
+    case StateFamily::Qwen35:
+        return ops::prefill_attention_ignores_width(storage, build_arch);
+    case StateFamily::NemotronH:
+    case StateFamily::Inkling2:
+    case StateFamily::Qwen4:
+        break;
+    }
+    return false;
+}
 
 // A DFlash drafter's own state: its full layers' paged KV and, per StateImage slot, its sliding
 // layers' ring; the target features it reads (taps x hidden rows a column).

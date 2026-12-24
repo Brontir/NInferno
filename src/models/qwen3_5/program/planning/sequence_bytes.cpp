@@ -1,3 +1,4 @@
+#include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 
 #include "core/checked.h"
@@ -140,6 +141,31 @@ DFlashPersistentLayout plan_drafter_state(LayoutBuilder& builder, const DrafterS
     return out;
 }
 
+// PersistentLayout::prefill_ahead of a family whose prefill calls join; `recurrent`: its recurrent
+// state pool, null without recurrent layers.
+void plan_prefill_ahead(LayoutBuilder& builder, const StateShape& shape,
+                        const SequencePlanImpl& plan, const LinearAttentionStatePoolSpec* recurrent,
+                        PersistentLayout& out) {
+    if (!family_joins_prefill(shape.family)) { return; }
+    constexpr auto stops = static_cast<std::int32_t>(runtime_support::kPassedCaptures);
+    PrefillAheadLayout ahead{.hidden = add_tensor(builder, DType::BF16, {shape.hidden, stops},
+                                                  "prefill past a capture: hidden")};
+    if (recurrent != nullptr) {
+        LinearAttentionStatePoolSpec state = *recurrent;
+        state.slot_count                   = stops;
+        ahead.recurrent                    = plan_linear_attention_state_pool(builder, state);
+    }
+    if (plan.features.masked_draft()) {
+        const std::uint32_t columns =
+            std::min({plan.prefill_chunk, plan.capacity, runtime_support::kPassedColumns});
+        ahead.features =
+            add_tensor(builder, DType::BF16,
+                       {drafter_of(shape).prefill_feature_rows, static_cast<std::int32_t>(columns)},
+                       "prefill past a capture: DFlash target features");
+    }
+    out.prefill_ahead = ahead;
+}
+
 // The paged pool of a ring decoder, Gemma 4 and NemotronH: head-major planes the gemma4 attention
 // reads, BF16 or one-byte rows (E4M3 codes, or int8 on the sm_75 to sm_88 builds: the build's row
 // codec, ops/softmax_attention/gemma4/row_codec.h; and an FP32 scale per row).
@@ -260,6 +286,7 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
         };
     }
     out.state_images = qwen3_5::plan_state_image_device_pool(builder, state_image_spec);
+    plan_prefill_ahead(builder, shape, plan, &state_image_spec.linear, out);
     if (plan.speculative_backend != SpeculativeBackend::None) {
         out.replay_records = plan_gdn_replay_records(
             builder, GdnReplayRecordSpec{
@@ -339,6 +366,7 @@ PersistentLayout dense_layout(const StateShape& shape, const SequencePlanImpl& p
         }
     }
     out.state_images = qwen3_5::plan_state_image_device_pool(builder, images);
+    plan_prefill_ahead(builder, shape, plan, nullptr, out);
     if (plan.features.masked_draft()) {
         // The drafter's full layers keep their keys and values in a paged pool of their own, at
         // the target's page geometry with head-major BF16 planes (the Program's DFlash layout).
@@ -388,6 +416,7 @@ PersistentLayout gemma4_layout(const StateShape& shape, const SequencePlanImpl& 
                         .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
                         .window   = shape.window}},
         });
+    plan_prefill_ahead(builder, shape, plan, nullptr, out);
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes = out.decoder.kv_payload_bytes();
     return out;

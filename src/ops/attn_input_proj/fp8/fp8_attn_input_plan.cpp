@@ -21,6 +21,7 @@ enum class Fp8AttnInputRoute : std::uint8_t {
 
 Fp8AttnInputRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("fp8 attn_input_proj: T must be positive"); }
+    tokens = prefill_route_tokens(tokens);
     if (policy == LinearPolicy::A16Only) { return Fp8AttnInputRoute::A16; }
     if (!allows_a8(policy)) {
         throw std::invalid_argument("fp8 attn_input_proj: unsupported policy");

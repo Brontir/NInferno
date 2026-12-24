@@ -9,6 +9,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_duel.h"
@@ -127,6 +128,23 @@ std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, con
     return std::nullopt;
 }
 
+// The ring tile for a call of the prefill band that one pass of it holds (ring_prefill_route).
+std::optional<RouteAnswer> ring_prefill(const Ask& ask, const Problem& problem,
+                                        const Weight& weight) {
+    if (!ask.prefill_band()) return std::nullopt;
+    const auto ring = ring_prefill_route(problem, weight, ask.tokens);
+    return ring ? std::optional(by_rule(*ring, "ring-prefill-rule")) : std::nullopt;
+}
+
+// The wide tile for every other call of the prefill band it reads the weight of (generic_wide.h):
+// 16-bit activations whatever the policy allows, and the same bytes at every width.
+std::optional<RouteAnswer> wide_prefill(const Ask& ask, const Problem& problem,
+                                        const Weight& weight) {
+    if (!ask.prefill_band()) return std::nullopt;
+    const auto wide = wide_prefill_route(problem, weight, ask.tokens);
+    return wide ? std::optional(by_rule(*wide, "wide-prefill-rule")) : std::nullopt;
+}
+
 // Volta's HMMA route of the verify widths (volta_hmma_route).
 std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {
@@ -192,6 +210,8 @@ constexpr NamedAuthority kSelectAuthorities[] = {
     {"route-probe", route_probe},
     {"volta-tiled", volta_tiled},
     {"route-pin", route_pin},
+    {"ring-prefill-rule", ring_prefill},
+    {"wide-prefill-rule", wide_prefill},
     {"volta-hmma", volta_hmma},
     {"ring-verify-rule", ring_verify},
     {"analyzer", analyzer_entry},
@@ -636,16 +656,21 @@ bool profile_admits_as(Route route, const Ask& ask, Route reference) {
     return !ask.prefill() || same_summation(route, reference);
 }
 
+// The prefill profile's calls below its band ask for the band's first width (prefill_route_tokens).
+static std::int32_t asked_tokens(Profile profile, std::int32_t tokens) {
+    return profile == Profile::Prefill ? std::max(tokens, kPrefillBandMinTokens) : tokens;
+}
+
 Ask resolve_ask(std::int32_t tokens, bool prefill) {
-    return Ask{invariant_routes_active() ? Profile::Invariant
-               : prefill                 ? Profile::Prefill
-                                         : Profile::Speed,
-               tokens, ops::round_lanes(), ops::route_policy()};
+    const Profile profile = invariant_routes_active() ? Profile::Invariant
+                            : prefill                 ? Profile::Prefill
+                                                      : Profile::Speed;
+    return Ask{profile, asked_tokens(profile, tokens), ops::round_lanes(), ops::route_policy()};
 }
 
 Ask ask_below_profiles(std::int32_t tokens, bool prefill) {
-    return Ask{prefill ? Profile::Prefill : Profile::Speed, tokens, ops::round_lanes(),
-               ops::route_policy()};
+    const Profile profile = prefill ? Profile::Prefill : Profile::Speed;
+    return Ask{profile, asked_tokens(profile, tokens), ops::round_lanes(), ops::route_policy()};
 }
 
 std::span<const NamedAuthority> select_authorities() noexcept { return kSelectAuthorities; }
@@ -722,9 +747,12 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
                            bool prefill, Route ranked) {
     const Ask asked = nvfp4_promoted(
         without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
-    // The ring rule and the analyzer's list answer in the select list, ahead of the tuner's entry:
-    // their widths are not timed.
-    if (ring_verify(asked, problem, weight) || analyzer_entry(asked, problem, weight)) return true;
+    // The rules of the ring tile and the wide one and the analyzer's list answer in the select list,
+    // ahead of the tuner's entry: their widths are not timed.
+    if (ring_prefill(asked, problem, weight) || wide_prefill(asked, problem, weight) ||
+        ring_verify(asked, problem, weight) || analyzer_entry(asked, problem, weight)) {
+        return true;
+    }
     // auto_answer's order: the half-L2 rule, then the table, then the tuner's entry.
     if (nvfp4_half_l2(asked, problem, weight)) return true;
     // With a native BF16 MMA the MMQ verify rule is measured end to end at rounds of several

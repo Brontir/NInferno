@@ -195,7 +195,9 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
         double absmax = 0.0;
         for (int i = 0; i < d; ++i) { absmax = std::max(absmax, std::fabs(dense_rows[src + i])); }
         const double scale = scales[row];
-        const double want  = absmax / static_cast<double>(ops::kGemma4RowCodeMax);
+        // A row of zeros has the scale of a maximum of 1 and zeros for codes.
+        const double want =
+            (absmax > 0.0 ? absmax : 1.0) / static_cast<double>(ops::kGemma4RowCodeMax);
         if (std::fabs(scale - want) > 0.01 * want + 1e-30) {
             std::cerr << label << " rows: " << what << " scale " << scale << ", want " << want
                       << '\n';
@@ -210,7 +212,7 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
                 (ops::kGemma4RowInt8 ? 0.5 * scale : std::fabs(x) / 16.0 + scale / 512.0) +
                 std::fabs(x) / 128.0 + 1e-6;
             worst = std::max(worst, std::fabs(got - x) / (bound > 0 ? bound : 1.0));
-            if (!(std::fabs(got - x) <= bound)) {
+            if (!(std::fabs(got - x) <= (absmax > 0.0 ? bound : 0.0))) {
                 std::cerr << label << " rows: " << what << " row " << row << " dim " << i << " got "
                           << got << ", dense " << x << '\n';
                 ++failures;

@@ -4,11 +4,12 @@
 // of one KV head, D values) is one byte a value times one FP32 scale. Every writer of a Gemma 4 /
 // dense KV row (gemma4_kv_append, gemma4_qkv_prepare, dense_qkv_prepare) and the attention
 // kernels' widening go through these helpers, so the stored and the read values agree.
-//   - FP8 (sm_89 and newer): E4M3FN codes, scale = absmax(row) / 448 (0 for a zero row), code =
-//     E4M3(x / scale), saturating; the conversion is in hardware.
+//   - FP8 (sm_89 and newer): E4M3FN codes, scale = absmax(row) / 448, code = E4M3(x / scale),
+//     saturating; the conversion is in hardware.
 //   - INT8 (sm_75 to sm_88, kGemma4RowInt8, #619 steps 9-10): cuda_fp8.h widens E4M3 in software
 //     there, so the same layout holds int8 codes instead: scale = absmax(row) / 127, code =
 //     round(x / scale) (|code| <= 127), read back as code x scale (one I2F and one FMUL a value).
+//   - A row of zeros has the scale of a largest value of 1, 1 / 448 or 1 / 127, and codes of zero.
 // One tree builds one architecture (NINFERNO_BUILD_ARCH), so the writer and the reader of a build
 // use one codec, and the host allocates its planes in the codec's dtype (kGemma4RowDtype).
 
@@ -28,10 +29,12 @@ using ops::kGemma4RowInt8; // row_codec.h: the build's codec (Volta keeps E4M3)
 
 inline constexpr float kGemma4RowMax = ops::kGemma4RowCodeMax;
 
-// The row scale and its reciprocal from the row's absolute maximum.
+// The row scale and its reciprocal from the row's absolute maximum. A row of zeros takes the scale
+// of a largest value 1: its codes are zeros whatever it is, and the logarithm of a scale is finite
+// (prompt.cuh).
 __device__ __forceinline__ void gemma4_fp8_row_scale(float absmax, float& scale, float& inverse) {
-    scale   = absmax > 0.0f ? absmax / kGemma4RowMax : 0.0f;
-    inverse = scale > 0.0f ? 1.0f / scale : 0.0f;
+    scale   = (absmax > 0.0f ? absmax : 1.0f) / kGemma4RowMax;
+    inverse = 1.0f / scale;
 }
 
 // One int8 code of x / scale (x * inverse), rounded to nearest and held to +-127.

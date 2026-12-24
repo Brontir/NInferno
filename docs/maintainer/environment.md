@@ -99,8 +99,8 @@ clearing a pin restores every route).
 
 | Option | Values | Band | Families |
 |---|---|---|---|
-| `--prefill-route` | `auto`, `a16`, `w4a8`, `i8`, `mmq`, `w4a4` | calls of 17 tokens or more | `a16`: what the automatic selection takes for an A16Only weight (register MMA, tiled or staged tiles, the route tables' A16 entries); `w4a8`: the W4A8 heuristic's int8 tile (with its tuned prefill band); `i8`: the Q4/Q5/Q6 G64 int8 tiles; `mmq`: ggml's int8 matrix kernel in 512-token slices; `w4a4`: NVFP4 activations on NVFP4 weights |
-| `--decode-route` | `auto`, `a16`, `r8`, `vec`, `mmq` | calls of 1..16 tokens | `a16`: the automatic selection for an A16Only weight; `r8`: the int8 R8 kernel at 1 token (where the activation fits a CTA) and 2..8 tokens (the pre-quantized form); `vec`: ggml's dp4a vector kernel, 1..8 tokens (16 without tensor mma.sync); `mmq`: ggml's matrix kernel, 5..16 tokens |
+| `--prefill-route` | `auto`, `a16`, `w4a8`, `i8`, `mmq`, `w4a4` | every prefill call, and verify calls of 17 tokens or more | `a16`: what the automatic selection takes for an A16Only weight (register MMA, tiled or staged tiles, the route tables' A16 entries); `w4a8`: the W4A8 heuristic's int8 tile (with its tuned prefill band); `i8`: the Q4/Q5/Q6 G64 int8 tiles; `mmq`: ggml's int8 matrix kernel in 512-token slices; `w4a4`: NVFP4 activations on NVFP4 weights |
+| `--decode-route` | `auto`, `a16`, `r8`, `vec`, `mmq` | decode and verify calls of 1..16 tokens | `a16`: the automatic selection for an A16Only weight; `r8`: the int8 R8 kernel at 1 token (where the activation fits a CTA) and 2..8 tokens (the pre-quantized form); `vec`: ggml's dp4a vector kernel, 1..8 tokens (16 without tensor mma.sync); `mmq`: ggml's matrix kernel, 5..16 tokens |
 | `--expert-file-layers` | `N` | the routed layers at load, under `--expert-offload` | the last N routed layers (the MTP block's last) stay in the artifact's file and their misses are read from it a call at a time, whatever the host could pin: the file path against the pinned one on a host with RAM for both (#1574) |
 | `--moe-path` | `auto`, `fused`, `generic` | each MoE layer at load | `fused`: Qwen 3.5/3.6 SparseMoe (top-8 experts it reads) or Gemma 4's NVFP4 MoE (calibrated NVFP4 experts, sm_120a); `generic`: the generic MoE Op, which reads every expert format |
 
@@ -172,20 +172,9 @@ single-token decode and ordinary four-sequence decode. The server does no calibr
 load or service. `evidence` is the walk alone, the release's selection from #614 F2 until the
 ranking and deprecated as an option (`ninferno_selector_golden_test` holds the walk, which still
 answers every call the ranking abstains on); `legacy` is the selection before F2: the
-first authority that answers decides, and the expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
-`tools/bench/moe_expert_law.py pick`, #987): under `evidence` they answer a grouped MoE layer at
-decode widths (T 1-8) where the board's table holds no entry for the layer measured on this board
-or a near one (an entry lent by another table, or of a far table, yields to them), for the banks'
-layouts they were priced for, on a board whose facts equal those of the one their `gpu.pci_id`
-names (board distance 0), and only for the
-layers whose sealed grid on that board passed (`moe_expert_law.py` `PICKS`). `moe_expert_law.py pick
---check` fails when the law, the kernel facts' moegemm and moer8 sections, the board's
-warp_inflight probe or gpu_facts.json's arch rows moved since the files were written, and a run of
-`pick` that would move a sealed layer's bands is refused without `--rebands`. An explicit
-`--route-table FILE` reads no MoE picks. The
-startup's route-table line and the plan's sources still name the MoE pick file under `legacy`. `evidence` demotes route-table entries only: a route-table answer whose evidence is `borrowed` (an entry lent by a
-farther board's table) or `transferred` (the nearest table lies past the carry distance) goes
-below the ranker. The walk goes on to the dense tuner's entry, then the cost model where it prices
+first authority that answers decides. `evidence` demotes route-table entries only: a route-table
+answer whose evidence is `borrowed` (an entry lent by a farther board's table) or `transferred` (the
+nearest table lies past the carry distance) goes below the ranker. The walk goes on to the dense tuner's entry, then the cost model where it prices
 the call, else the rules. Where the ranker has no candidate (only the scalar fallback answers) the
 demoted entry stands. So does a demoted `ggml_mmq` entry at 9 to 16 tokens where the ranker would
 answer `rmma` (`keeps_mmq_boundary`): F1's end-to-end A/B lost there on the RTX 5070 Ti, 3060 and
@@ -301,7 +290,7 @@ never for timing. Graph-captured passes are skipped.
 | `NINFERNO_DENSE_DUMP_ROWS` | `lo:hi` | Only these absolute positions. Default: all. |
 | `NINFERNO_SCORE_LOGITS` | file path | `ninferno-perplexity` on Qwen3.5: appends each scored column's logits over the public vocabulary as FP32, for comparing distributions with a reference. |
 | `NINFERNO_SCORE_ARGMAX` | file path | The same, the argmax id per scored column, for top-1 agreement. |
-| `NINFERNO_MOE_PLAN_RECORD` | file path | Appends every distinct call of the generic MoE op as `<gate_up> <down> E<n> k<n> H<n>[ pad<n>] F<n> p<policy> T=<n> <speed\|prefill\|invariant> <plan> <authority>`, the layer named as the MoE plan goldens name it (a ggml_frag_v1 bank is `<format>.frag`): the plan a model's MoE layers take at each width and which authority of the plan cascade chose it (`moe-pick`, `decode-r8`, `decode-streaming`, `table`, `tuner`, ...). Distinct also by device class and route profile. Steers no decision. |
+| `NINFERNO_MOE_PLAN_RECORD` | file path | Appends every distinct call of the generic MoE op as `<gate_up> <down> E<n> k<n> H<n>[ pad<n>] F<n> p<policy> T=<n> <speed\|prefill\|invariant> <plan> <authority>`, the layer named as the MoE plan goldens name it (a ggml_frag_v1 bank is `<format>.frag`): the plan a model's MoE layers take at each width and which authority of the plan cascade chose it (`decode-r8`, `decode-streaming`, `table`, `tuner`, ...). Distinct also by device class and route profile. Steers no decision. |
 | `NINFERNO_PROJECTION_RECORD` | file path | Appends every distinct specialized NVFP4 projection call (attention input, GDN input, linear-add, SwiGLU, plain linear) as `<op> <route> <T> <N> <K>`: the route a call of that width took (`a4`, `a16`, `a16_exact` under the exact contract, `a16_verify` for the same kernel at 2..8 tokens under another policy, `w4a8`, fused variants). Also records generic calls after workspace fallback as `generic.<format>.<policy>.<epilogue>.<phase>.l<lanes> <route> <T> <N> <K>`. Includes CUDA graph capture. Graph replay adds no new projection records. With replay logging enabled, captured generic calls have a `capture.<id>.` prefix. |
 | `NINFERNO_GRAPH_RECORD` | file path | Lab diagnostics. For each successful decode graph launch, append the host steady-clock timestamp in nanoseconds and the process-local graph definition ID, separated by a space. Pair with `NINFERNO_PROJECTION_RECORD` in the same process. Use fresh files and disable both logs for independent throughput tests. While launches continue they are written out up to four times a second, and the rest at a clean stop: a process that dies while launching loses less than a quarter second of launches, one that dies idle loses the tail of its last burst, and the last line can be incomplete. |
 | `NINFERNO_ROUTE_RECORD` | file path | Appends every distinct problem that reaches the generic GEMM path, in `ninferno_route_tune --shapes` format, so a model's shapes come from running it (see [bench/README.md](../../bench/README.md)). |

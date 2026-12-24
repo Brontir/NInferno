@@ -356,7 +356,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "timing of its own (the timing is the single-sequence rule's, RTX 5070 Ti)",
      ""},
     {"Ask: lanes at the builders", Basis::Structural, "route_authorities.cpp",
-     "tokens, ops::round_lanes(),", 0, kUnknown, kUnknown,
+     "asked_tokens(profile, tokens), ops::round_lanes(),", 0, kUnknown, kUnknown,
      "resolve_ask and ask_below_profiles read the lane count from ops::round_lanes() (the rule "
      "above reads it from the Ask): a contract of where the value comes from, with no timing of "
      "its own (the timing is mmq_verify_rule's single-sequence rule, RTX 5070 Ti)",

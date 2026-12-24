@@ -1,6 +1,7 @@
 #include "ops/linear_add/nvfp4/nvfp4_linear_add_plan.h"
 #include "core/weight.h"
 
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
@@ -46,6 +47,7 @@ Nvfp4LinearAddRoute resolve_route(std::int32_t output_rows, std::int32_t input_r
     if (tokens <= 0 || !nvfp4_linear_add_registered(output_rows, input_rows)) {
         throw std::invalid_argument("nvfp4 linear_add: unsupported shape");
     }
+    tokens = prefill_route_tokens(tokens);
     if (policy == LinearPolicy::A16Only || nvfp4_verify_exact(tokens)) {
         return Nvfp4LinearAddRoute::A16Exact;
     }

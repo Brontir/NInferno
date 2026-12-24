@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <iostream>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -457,6 +458,128 @@ void test_staged_prefill_unit_end() {
     expect(mismatches == 0, "staged prefill units do not match the projected service work");
 }
 
+// Where the model's calls join, a prompt's captures cut it alone, and its last call passes the last
+// of them where the rest of the prompt lies on that capture's KV page. Every capture is offered at
+// its frontier, and the units (a call, and the step after a passed capture) are no more than the
+// admission plan projects: ceil(segment / chunk) for each segment between two captures.
+void test_joined_prefill_calls() {
+    namespace rs    = q36::runtime_support;
+    using Call      = rs::JoinedPrefillCall;
+    const auto call = [](std::uint32_t chunk, std::uint32_t cursor, std::uint32_t prompt,
+                         std::initializer_list<std::uint32_t> captures) {
+        return rs::joined_prefill_call(chunk, cursor, prompt, {captures.begin(), captures.size()});
+    };
+    expect(call(1024, 0, 28, {21}) == Call{28, 1} && call(1024, 0, 28, {21, 28}) == Call{28, 1},
+           "the last call of a short prompt does not pass its turn's capture");
+    expect(call(1024, 0, 28, {}) == Call{28, 0} && call(1024, 0, 28, {28}) == Call{28, 0},
+           "a prompt without a capture inside it is not one call");
+    expect(call(1024, 502, 590, {505, 583}) == Call{590, 2},
+           "the call of a turn does not pass its anchor and its end");
+    expect(call(1024, 502, 590, {505, 540, 583}) == Call{583, 2} &&
+               call(1024, 583, 590, {}) == Call{590, 0},
+           "a call passed more captures than the program keeps states for");
+    expect(call(1024, 0, 400, {100, 390}) == Call{100, 0} &&
+               call(1024, 0, 355, {100, 345}) == Call{355, 2} &&
+               call(1024, 0, 356, {100, 345}) == Call{345, 1},
+           "a call left more columns past a capture than a ring keeps rows for");
+    expect(call(128, 0, 157, {150}) == Call{150, 0} && call(128, 128, 157, {150}) == Call{157, 1},
+           "a call passed a capture short of its end");
+
+    std::mt19937 random(1);
+    const auto below = [&](std::uint32_t limit) {
+        return std::uniform_int_distribution<std::uint32_t>(0, limit - 1)(random);
+    };
+    int wrong = 0;
+    for (int round = 0; round < 20000; ++round) {
+        const std::uint32_t chunk = 128U << below(4), prompt = 1 + below(3000);
+        const std::uint32_t apart = 1 + below(500);
+        std::vector<std::uint32_t> captures;
+        for (std::uint32_t at = 1 + below(prompt); at <= prompt; at += 1 + below(apart)) {
+            captures.push_back(at);
+        }
+        std::uint64_t projected = 0, units = 0;
+        std::uint32_t begin = 0;
+        for (const std::uint32_t capture : captures) {
+            if (capture == prompt) { break; }
+            projected += 1ULL + (capture - begin - 1ULL) / chunk;
+            begin = capture;
+        }
+        projected += 1ULL + (prompt - begin - 1ULL) / chunk;
+        std::size_t next     = 0;
+        std::uint32_t cursor = 0;
+        while (cursor < prompt && units <= projected) {
+            const auto ahead = std::span<const std::uint32_t>(captures).subspan(next);
+            const Call step  = rs::joined_prefill_call(chunk, cursor, prompt, ahead);
+            // The program names one capture more than a call passes.
+            wrong += step != rs::joined_prefill_call(chunk, cursor, prompt,
+                                                     ahead.first(std::min<std::size_t>(
+                                                         ahead.size(), rs::kPassedCaptures + 1)));
+            const std::uint32_t end = std::min(step.end, cursor + chunk);
+            if (step.passed != 0) {
+                wrong += step.passed > rs::kPassedCaptures || step.passed > ahead.size() ||
+                         end != step.end || end - ahead[0] > rs::kPassedColumns;
+                next += step.passed;
+            }
+            // A step for the call, and one for each stop after the first.
+            units += 1ULL + step.passed;
+            if (end != prompt && next < captures.size() && end == captures[next]) { ++next; }
+            wrong += step.passed != 0 && end != prompt && end != captures[next - 1];
+            cursor = end;
+        }
+        // A capture at the prompt's end is offered with the first token's commit.
+        next += next < captures.size() && captures[next] == prompt;
+        wrong += cursor != prompt || next != captures.size() || units > projected;
+    }
+    expect(wrong == 0, "joined prefill calls miss a capture or outrun the projected service work");
+}
+
+// The joined calls of a recurrence that counts blocks from every execution frontier: a call that
+// stops between two frontiers does so whole grid steps after the last one, none is narrow but at a
+// capture or the prompt's end, and the calls are no more than one a chunk of every segment between
+// two frontiers, as the admission plan projects.
+void test_joined_calls_on_segment_grid() {
+    namespace ex = q36::execution;
+    const std::array<std::uint32_t, 3> turn{100, 140, 1000};
+    expect(ex::joined_call_end(128, 0, 2000, turn) == 100 &&
+               ex::joined_call_end(256, 0, 2000, turn) == 204 &&
+               ex::joined_call_end(256, 204, 2000, turn) == 460 &&
+               ex::joined_call_end(1024, 0, 1040, turn) == 1000 &&
+               ex::joined_call_end(1024, 0, 1024, turn) == 1024 &&
+               ex::joined_call_end(128, 0, 140, std::array<std::uint32_t, 1>{10}) == 74,
+           "a joined call does not end on the grid of the last frontier inside it");
+    std::mt19937 random(2);
+    const auto below = [&](std::uint32_t limit) {
+        return std::uniform_int_distribution<std::uint32_t>(0, limit - 1)(random);
+    };
+    int wrong = 0;
+    for (int round = 0; round < 20000; ++round) {
+        const std::uint32_t chunk = 128U << below(4), prompt = 1 + below(4000);
+        std::vector<std::uint32_t> frontiers;
+        for (std::uint32_t at = 1 + below(400); at < prompt; at += 1 + below(400)) {
+            frontiers.push_back(at);
+        }
+        std::uint64_t projected = 0, calls = 0;
+        std::uint32_t begin = 0;
+        for (const std::uint32_t frontier : frontiers) {
+            projected += 1ULL + (frontier - begin - 1ULL) / chunk;
+            begin = frontier;
+        }
+        projected += 1ULL + (prompt - begin - 1ULL) / chunk;
+        for (std::uint32_t cursor = 0; cursor < prompt; ++calls) {
+            const std::uint32_t to      = ex::joined_call_end(chunk, cursor, prompt, frontiers);
+            const auto last             = std::upper_bound(frontiers.begin(), frontiers.end(), to);
+            const std::uint32_t segment = last == frontiers.begin() ? 0U : *(last - 1);
+            wrong +=
+                to <= cursor || to - cursor > chunk ||
+                (to != prompt && (to - cursor < ex::kPrefillMinTokens || (to - segment) % 16 != 0));
+            if (to <= cursor) { break; }
+            cursor = to;
+        }
+        wrong += calls > projected;
+    }
+    expect(wrong == 0, "joined calls leave the scan's grid, end narrow or outrun the projection");
+}
+
 // Every call boundary of a segment lies a multiple of the scan's 16-token chunk after the
 // segment's start, for every --prefill-chunk (a multiple of 128) and for a start on the 64-token
 // grid or off it (a turn's rewrite frontier), so the Gated DeltaNet scan folds the same chunks
@@ -694,6 +817,8 @@ int main() {
     test_prefix_identity();
     test_rebuild_work_prompt_frontier_boundary();
     test_staged_prefill_unit_end();
+    test_joined_prefill_calls();
+    test_joined_calls_on_segment_grid();
     test_prefill_calls_on_segment_grid();
     test_neutral_prefill_frontier();
     test_neutral_cache_opportunities();

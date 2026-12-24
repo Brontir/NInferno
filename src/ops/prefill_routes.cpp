@@ -1,5 +1,7 @@
 #include "ninferno/ops/prefill_routes.h"
 
+#include "ops/route_pins.h"
+
 namespace ninferno::ops {
 namespace {
 
@@ -11,6 +13,11 @@ thread_local int t_round_lanes       = 0;
 } // namespace
 
 bool prefill_routes_active() noexcept { return t_prefill_routes; }
+
+std::int32_t prefill_route_tokens(std::int32_t tokens) noexcept {
+    const bool widened = t_prefill_routes && !t_invariant_routes && tokens < kPrefillPinMinTokens;
+    return widened ? kPrefillPinMinTokens : tokens;
+}
 
 ScopedPrefillRoutes::ScopedPrefillRoutes(bool active) noexcept : previous_(t_prefill_routes) {
     t_prefill_routes = active && !t_speed_only;

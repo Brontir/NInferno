@@ -120,11 +120,6 @@ struct MoeStageShape {
     // width for a gate/up, whose bank K is larger where x is padded. The W4A8 quantizer reads this
     // many; every BF16 kernel reads the row at `cols` (the zero tail included).
     std::int32_t x_cols = 0;
-    // The router's CTAs quantize x for an R8 gate/up (the bank's K is the router's: x is not
-    // padded); only then an R8 gate/up reads int8 codes, else it reads BF16 x and quantizes itself.
-    // moe_stage_shape sets it from the geometry; moe_layer_price from the call's production rule
-    // (moe_router_quantizes_x: also no W4A8 stage and T <= kR8Tokens).
-    bool router_quantizes_x = false;
     // The bank's optional bias tensor, all experts (0 without one): a call reads its touched
     // experts' share.
     double bias_bytes = 0;

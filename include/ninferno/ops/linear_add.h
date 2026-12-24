@@ -55,7 +55,7 @@ namespace ninferno::ops {
  *
  * Compute policy:
  *   All policies permit the A16 implementations of Q4, Q5, Q8 and BF16. NVFP4 uses A16 for
- *   A16Only and for AllowA8 (A8 without A4) except a call of 17 tokens or more inside a prefill
+ *   A16Only and for AllowA8 (A8 without A4) except a call inside a prefill
  *   (ops::prefill_routes_active), which takes the generic int8 W4A8 (decode and speculative
  *   verify of any width keep A16); it may use A4 under AllowA4. FP8 may use A8 under
  *   AllowA8/AllowA4. Each registration owns its production plan. A permissive policy allows the

@@ -13,7 +13,8 @@
 // both masks), and the useful FLOPs of the visible scores beside it: at head_dim 128 with
 // T=16 the drafter's full layer carries 4 * 128 * Hq * T FLOPs per 4 KiB key, which puts the
 // 31B drafter (Hq=64) at the tensor-core ridge rather than purely on the bandwidth roof. Prefill
-// rows report useful FLOPs (only visible scores: 4 * D * Hq * sum of visible keys) per second.
+// rows run in the prefill route profile, at any width, and report useful FLOPs (only visible
+// scores: 4 * D * Hq * sum of visible keys) per second.
 //
 // The *-draft-* geometries are the DFlash drafters' layers. They take scale 1/sqrt(128) and, on
 // the full layer, `--mask block` (or both) times the bidirectional Block mask.
@@ -23,6 +24,7 @@
 
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "ninferno_bench_common.h"
 
 #include <cuda_bf16.h>
@@ -162,7 +164,7 @@ Options parse(int argc, char** argv) {
         } else if (arg == "--contexts") {
             options.contexts = parse_list(next(), 1, 1 << 20);
         } else if (arg == "--prefill-tokens") {
-            options.prefill_tokens = parse_list(next(), 17, 1 << 16);
+            options.prefill_tokens = parse_list(next(), 1, 1 << 16);
         } else if (arg == "--bases") {
             options.bases = parse_list(next(), 0, 1 << 20);
         } else if (arg == "--slices") {
@@ -284,7 +286,7 @@ public:
           // Small layers (the drafter at short context) need more than 64 to exceed L2.
           count_(static_cast<int>(
               std::clamp<std::size_t>((kColdBytes + 4 * plane_ - 1) / (4 * plane_), 2, 256))),
-          envelope_{max_visible, tokens},
+          envelope_{max_visible, tokens, /*unit_values=*/true},
           q_(random_bf16(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * g_lanes, 11,
                          6.0F / std::sqrt(static_cast<float>(g.head_dim)))),
           k_(g_fp8 ? random_fp8(plane_ * count_, 12) : random_bf16(plane_ * count_, 12, 1.0F)),
@@ -313,7 +315,7 @@ public:
         const Tensor q(q_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
         const Tensor positions(positions_.p, DType::I32, {tokens_, g_lanes});
         Tensor out(out_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
-        const DType stored = g_fp8 ? DType::FP8_E4M3FN : DType::BF16;
+        const DType stored = g_fp8 ? ninferno::ops::kGemma4RowDtype : DType::BF16;
         for (int layer = 0; layer < count_; ++layer) {
             const std::size_t at = plane_ * layer * (g_fp8 ? 1 : 2);
             const auto plane     = [&](const DeviceBuffer& b) {
@@ -434,7 +436,8 @@ void run_decode(const Options& options, cudaStream_t stream) {
 }
 
 void run_prefill(const Options& options, cudaStream_t stream) {
-    std::printf("prefill (T > 16); TFLOP/s of useful work (visible scores only)\n");
+    const ops::ScopedPrefillRoutes prefill;
+    std::printf("prefill; TFLOP/s of useful work (visible scores only)\n");
     for (const Geometry& g : kGeometries) {
         if (!selected(options, g)) { continue; }
         for (const int tokens : options.prefill_tokens) {

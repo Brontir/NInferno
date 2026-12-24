@@ -1104,10 +1104,10 @@ bool ProgramImpl::can_clear_lane_strict(const SequenceState& sequence) const {
         if (shared_prefix_states[index].active_references < required) { return false; }
     }
 
+    // The source of a pending fork is another owner's or, after a capture, the lane's own.
     if (!state_store->valid(sequence.state.read) || !state_store->valid(sequence.state.write) ||
         (sequence.state.fork_pending &&
-         (!sequence.state.borrows_read() ||
-          !state_store->can_abort_fork(sequence.state.read, sequence.state.write)))) {
+         !state_store->can_abort_fork(sequence.state.read, sequence.state.write))) {
         return false;
     }
     enum class ForkEndpoint : std::uint8_t { None, Source, Destination };
