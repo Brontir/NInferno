@@ -61,6 +61,19 @@ bool expect_down_r8(const ops::MoeWeights& w, std::int32_t t) {
            moe::r8_admits(w, w.down, moe::kR8Tokens);
 }
 
+// The widths whose tokens the SIMT router routes: R8 at every one of them, a token's bytes a
+// one-token call's. Past them the gate/up's rule from its numbers, apart from the production
+// predicate (gate_up_r8_rule): at most two and a half slots an expert on average, one and a quarter
+// for Q4_0, four for Q4_K, Q5_K and Q5_1, any number without tensor mma.sync.
+constexpr std::int32_t kDecodeWidth = 8;
+
+bool expect_gate_up_r8(QType gate_up, std::int32_t experts, std::int32_t top_k, std::int32_t t) {
+    const bool dear =
+        gate_up == QType::GGML_Q4_K || gate_up == QType::GGML_Q5_K || gate_up == QType::GGML_Q5_1;
+    const std::int32_t quarters = gate_up == QType::GGML_Q4_0 ? 5 : dear ? 16 : 10;
+    return t <= kDecodeWidth || !build_features().mma_tensor || 4 * t * top_k <= quarters * experts;
+}
+
 bool cuda_available() {
     int count = 0;
     return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
@@ -682,29 +695,32 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
-// The grouped R8 route under an A8 expert policy (decode and verify, T up to moe::kR8Tokens): every
-// R8 schedule on both stages and on each stage alone against the oracle of the quantized
-// activations; a slot's bytes depend on its own activation only, so every call with R8 on both
-// stages gives a token the bytes of the widest one whatever its schedule, T or position.
-// The default route takes R8 (w4r1) on gate/up, on Volta's build on the down stage too; its bytes,
-// too, do not depend on T or position (the heuristic route: a measured table's bands may change the
-// down stage between widths). Two exceptions keep A16: a call past kR8Tokens (prefill: refused for
-// a forced R8 plan), and a bank whose K is too wide for a CTA's shared memory (check_r8_k_limit).
-// Any R8 plan under A16Only is refused, and the default route there stays on the register MMA.
+// The grouped R8 route under an A8 expert policy: every R8 schedule on both stages and on each
+// stage alone against the oracle of the quantized activations; a slot's bytes depend on its own
+// activation only, so every call with R8 on both stages gives a token the bytes of the widest one
+// of the same router whatever its schedule, T or position (the SIMT router's calls to kDecodeWidth,
+// the register MMA's from there to moe::kR8Tokens). The default route takes R8 (w4r1) on gate/up by
+// expect_gate_up_r8, on Volta's build on the down stage too; its bytes, too, do not depend on T or
+// position (the heuristic route: a measured table's bands may change the down stage between
+// widths). Two exceptions keep A16: a call past kR8Tokens (refused for a forced R8 plan), and a
+// bank whose K is too wide for a CTA's shared memory (check_r8_k_limit). Any R8 plan under A16Only
+// is refused, and the default route there stays on the register MMA.
 int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths) {
     if (filtered_out(base.label)) return 0;
     namespace moe = ops::detail::moe;
     Case c         = base;
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l  = make_layer(c, seed);
-    constexpr std::int32_t both = moe::kR8Tokens;
-    const auto x = random_bf16(static_cast<std::size_t>(moe::kR8Tokens + 1) * c.hidden, seed + 21,
-                               -1.0, 1.0);
+    constexpr std::int32_t both = kDecodeWidth, widest = moe::kR8Tokens;
+    const auto x =
+        random_bf16(static_cast<std::size_t>(widest + 1) * c.hidden, seed + 21, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
     int failures        = 0;
     // The default plan at T with the given R8 stages.
     const auto forced = [&](std::int32_t t, int gate_up_r8, int down_r8) {
-        auto p        = moe::select_plan(l.weights, c.config, t, false);
+        // One router schedule at every width: Volta's HMMA plan from 17 tokens on has its own, and
+        // another order of the logits' sums.
+        auto p        = moe::select_plan(l.weights, c.config, std::min(t, kDecodeWidth), false);
         p.gate_up_r8  = gate_up_r8;
         p.down_r8     = down_r8;
         p.volta_hmma  = false; // the forced stages, not Volta's HMMA plan
@@ -729,7 +745,7 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
     };
     for (const std::int32_t t : widths) {
         if (t > both) {
-            std::cerr << c.label << ": width " << t << " past the R8 limit " << both << '\n';
+            std::cerr << c.label << ": width " << t << " past the SIMT router's " << both << '\n';
             ++failures;
             continue;
         }
@@ -759,21 +775,42 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
             }
         }
     }
+    // The wide calls: jobs of up to kR8JobColumns slots, an expert of more in several.
+    {
+        const auto wide_plan = forced(widest, 0, 0);
+        const Run wide       = run_op(c, l, x, 0, widest, residual, &wide_plan);
+        failures += compare_run(c, l, x, residual, 0, widest, wide, {true, true},
+                                c.label + " A8 T=" + std::to_string(widest) + " (" +
+                                    moe::plan_name(wide_plan) + ")");
+        for (const std::int32_t t : {both + 1, 24}) {
+            const auto p  = forced(t, 0, 0);
+            const Run run = run_op(c, l, x, widest - t, t, residual, &p);
+            const std::string label =
+                c.label + " A8 T=" + std::to_string(t) + " (" + moe::plan_name(p) + ")";
+            // A shared expert's projections take the generic path's route at each width.
+            if (c.shared_inter > 0) {
+                failures +=
+                    compare_run(c, l, x, residual, widest - t, t, run, a8_stages(c, p), label);
+            } else {
+                same_bytes(run, wide, widest, widest - t, label);
+            }
+        }
+    }
     // One token past the widest R8 call is refused, on each stage.
     for (const bool gate_up_stage : {true, false}) {
-        const auto past = forced(both + 1, gate_up_stage ? 0 : -1, gate_up_stage ? -1 : 0);
+        const auto past = forced(widest + 1, gate_up_stage ? 0 : -1, gate_up_stage ? -1 : 0);
         bool refused    = false;
         try {
-            (void)run_op(c, l, x, 0, both + 1, residual, &past);
+            (void)run_op(c, l, x, 0, widest + 1, residual, &past);
         } catch (const std::invalid_argument&) { refused = true; }
         if (!refused) {
             std::cerr << c.label << ": an R8 " << (gate_up_stage ? "gate/up" : "down")
-                      << " ran a call of " << both + 1 << " tokens\n";
+                      << " ran a call of " << widest + 1 << " tokens\n";
             ++failures;
         }
     }
-    // The default route at every T up to the limit, each token's bytes those of the widest call at
-    // any T and position.
+    // The default route at every T up to the SIMT router's widest, each token's bytes those of the
+    // widest call at any T and position; past it the rule's.
     {
         // The heuristic route, not a measured table's plans: the class's shipped table may
         // carry this shape (ad106's does); it comes back afterwards.
@@ -797,11 +834,15 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
                 }
             }
         }
-        // One token past the limit: A16 by default.
-        const auto past = moe::select_plan(l.weights, c.config, both + 1, false);
-        if (past.gate_up_r8 >= 0 || past.down_r8 >= 0) {
-            std::cerr << c.label << ": T=" << both + 1 << " took " << moe::plan_name(past) << '\n';
-            ++failures;
+        for (std::int32_t t = both + 1; t <= widest + 1; ++t) {
+            const auto p  = moe::select_plan(l.weights, c.config, t, false);
+            const bool r8 = t <= widest && !p.volta_hmma &&
+                            expect_gate_up_r8(c.gate_up, c.experts, c.config.top_k, t);
+            if ((p.gate_up_r8 == 0) != r8 ||
+                p.down_r8 != (r8 && expect_down_r8(l.weights, t) ? 0 : -1)) {
+                std::cerr << c.label << ": T=" << t << " took " << moe::plan_name(p) << '\n';
+                ++failures;
+            }
         }
         if (shipped.loaded) { (void)ops::load_route_table(shipped.path); }
     }
@@ -847,11 +888,6 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
 
 const char* qname(QType q);
 
-// The A8 route under a route table: a band of register-MMA stages keeps its measured schedules
-// and takes an R8 gate/up on top at
-// T <= kR8Tokens, A16 above it; a band marked A16 ("|a16") stays A16 at every T; a band that names
-// an R8 stage (the loader keeps those within T = 1..kR8Tokens) runs it, and the heuristic streaming
-// register MMA takes the wider calls. Each executed plan matches the oracle.
 // The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tile,
 // against the oracle with both stages' activations quantized per 32 values, and each token's bytes
 // those of the widest call at any T and position (no K split; a slot's sums do not depend on its
@@ -969,6 +1005,10 @@ int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     return failures;
 }
 
+// The A8 route under a route table: a band of register-MMA stages keeps its measured schedules and
+// takes an R8 gate/up on top where the rule puts it (expect_gate_up_r8), A16 past it; a band marked
+// A16 ("|a16") stays A16 at every T; a band that names an R8 stage runs it, and the heuristic route
+// takes the wider calls. Each executed plan matches the oracle.
 int check_r8_table() {
     if (filtering()) return 0;
     namespace moe                = ops::detail::moe;
@@ -987,7 +1027,7 @@ int check_r8_table() {
         f << R"({"schema": "ninferno-route-table/1", "gpu": {"class": ")" << ops::route_gpu_class()
           << R"("}, "entries": [], "moe": [)" << entry("iq3xxs", tuned) << ", "
           << entry("iq2s", tuned + "|a16") << ", "
-          << entry("iq2xxs", "r8.w4r1|" + tuned_down, moe::kR8Tokens) << "]}";
+          << entry("iq2xxs", "r8.w4r1|" + tuned_down, kDecodeWidth) << "]}";
     }
     const auto status = ops::load_route_table(path);
     if (!status.loaded) {
@@ -1012,18 +1052,19 @@ int check_r8_table() {
         for (std::int32_t t = 1; t <= 16; ++t) {
             const auto p = moe::select_plan(l.weights, c.config, t, false);
             const std::string name = moe::plan_name(p);
-            const bool decode      = t <= moe::kR8Tokens;
+            const bool r8          = expect_gate_up_r8(q, c.experts, c.top_k, t);
             std::string expected;
             if (q == QType::GGML_IQ3_XXS) {
-                // The measured down under an R8 gate/up at decode widths.
-                expected = decode ? "r8.w4r1|" + tuned_down : tuned;
+                // The measured down under an R8 gate/up.
+                expected = r8 ? "r8.w4r1|" + tuned_down : tuned;
             } else if (q == QType::GGML_IQ2_S) {
                 expected = tuned + "|a16";
             } else {
-                // The named R8 gate/up at decode widths; above the band, the heuristic A16 plan.
-                expected = decode ? "r8.w4r1|" + tuned_down
-                                  : (p.gate_up_r8 < 0 && p.down_r8 < 0 ? name
-                                                                       : "a register-MMA plan");
+                // The named R8 gate/up in the band; past it the heuristic plan.
+                expected = t <= kDecodeWidth           ? "r8.w4r1|" + tuned_down
+                           : (p.gate_up_r8 >= 0) == r8 ? name
+                           : r8                        ? "an R8 gate/up"
+                                                       : "a register-MMA plan";
             }
             if (name != expected) {
                 std::cerr << c.label << " T=" << t << ": plan " << name << ", expected " << expected
@@ -1031,7 +1072,7 @@ int check_r8_table() {
                 ++failures;
                 continue;
             }
-            if (t == 2 || t == 5) {
+            if (t == 2 || t == 5 || t == 10) {
                 const Run run = run_op(c, l, x, 0, t, residual);
                 failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, p),
                                         c.label + " T=" + std::to_string(t) + " (" + name + ")");
@@ -1045,8 +1086,8 @@ int check_r8_table() {
 
 // The K limit of R8's shared memory: a layer of hidden 12288, whose four-slot activation passes a
 // CTA's 48 KiB, keeps its gate/up on the register MMA at every T, T = 1 and 2 too (a token's bytes
-// are the same at T = 1 and at kR8Tokens), and an R8 plan for it is refused; at hidden 8192 it
-// takes an R8 gate/up at every T. T = 2, 3 and kR8Tokens match the oracle.
+// are the same at T = 1 and at kDecodeWidth), and an R8 plan for it is refused; at hidden 8192 it
+// takes an R8 gate/up at each of those T. T = 2, 3 and kDecodeWidth match the oracle.
 int check_r8_k_limit(std::int32_t hidden, bool fits) {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -1068,12 +1109,11 @@ int check_r8_k_limit(std::int32_t hidden, bool fits) {
     c.shared_gate    = false;
     c.epilogue       = ops::MoeEpilogue::Store;
     const Layer l    = make_layer(c, 141U);
-    const auto x =
-        random_bf16(static_cast<std::size_t>(moe::kR8Tokens) * c.hidden, 142U, -1.0, 1.0);
+    const auto x = random_bf16(static_cast<std::size_t>(kDecodeWidth) * c.hidden, 142U, -1.0, 1.0);
     const std::vector<std::uint16_t> residual(x.size(), 0);
     int failures = 0;
-    for (std::int32_t t = 1; t <= moe::kR8Tokens; ++t) {
-        const auto p  = moe::select_plan(l.weights, c.config, t, false);
+    for (std::int32_t t = 1; t <= kDecodeWidth; ++t) {
+        const auto p = moe::select_plan(l.weights, c.config, t, false);
         const std::string label =
             c.label + " T=" + std::to_string(t) + " (" + moe::plan_name(p) + ")";
         const int down = fits && expect_down_r8(l.weights, t) ? p.gate_up_r8 : -1;
@@ -1083,15 +1123,15 @@ int check_r8_k_limit(std::int32_t hidden, bool fits) {
             ++failures;
             continue;
         }
-        if (t == 2 || t == 3 || t == moe::kR8Tokens) {
+        if (t == 2 || t == 3 || t == kDecodeWidth) {
             const Run run = run_op(c, l, x, 0, t, residual);
             failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, p), label);
         }
     }
     const Run one  = run_op(c, l, x, 0, 1, residual);
-    const Run wide = run_op(c, l, x, 0, moe::kR8Tokens, residual);
+    const Run wide = run_op(c, l, x, 0, kDecodeWidth, residual);
     if (fits && std::memcmp(one.out.data(), wide.out.data(), one.out.size() * 2) != 0) {
-        std::cerr << c.label << ": token 0's bytes differ between T=1 and T=" << moe::kR8Tokens
+        std::cerr << c.label << ": token 0's bytes differ between T=1 and T=" << kDecodeWidth
                   << '\n';
         ++failures;
     }
@@ -1099,9 +1139,11 @@ int check_r8_k_limit(std::int32_t hidden, bool fits) {
     return failures;
 }
 
-// Jobs of more slots than an R8 gate/up CTA holds in registers and shared memory (kR8NearSlots): with
-// every token alike each of the top-k experts holds T slots. Every width matches the oracle, and every
-// token's bytes are the one-token call's.
+// Jobs of more slots than an R8 gate/up CTA holds in registers and shared memory (kR8NearSlots):
+// with every token alike each of the top-k experts holds T slots. Every width matches the oracle,
+// and every token's bytes are the one-token call's; past the SIMT router's widths, where an
+// expert's slots fill several jobs and a last one of any size, every token's bytes are the first
+// token's.
 int check_r8_wide_jobs() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -1130,17 +1172,22 @@ int check_r8_wide_jobs() {
     const std::vector<std::uint16_t> residual(x.size(), 0);
     int failures = 0, far = 0;
     const Run one = run_op(c, l, x, 0, 1, residual);
-    for (std::int32_t t = 2; t <= moe::kR8Tokens; ++t) {
-        const auto p = moe::select_plan(l.weights, c.config, t, false);
-        if (p.gate_up_r8 < 0) continue;
+    for (const std::int32_t t : {2, 3, 4, 5, 6, 7, 8, 11, 22, 37, moe::kR8Tokens}) {
+        auto p = moe::select_plan(l.weights, c.config, t, false);
+        if (t <= kDecodeWidth && p.gate_up_r8 < 0) continue;
+        if (t > kDecodeWidth) {
+            p.volta_hmma = false;
+            p            = moe::with_r8(p, 0, p.down_r8);
+        }
         far += t > moe::kR8NearSlots ? 1 : 0;
         const std::string label =
             c.label + " T=" + std::to_string(t) + " (" + moe::plan_name(p) + ")";
-        const Run run = run_op(c, l, x, 0, t, residual);
+        const Run run = run_op(c, l, x, 0, t, residual, &p);
         failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, p), label);
+        const auto& first = t <= kDecodeWidth ? one.out : run.out;
         for (std::int32_t i = 0; i < t; ++i) {
-            if (!std::equal(one.out.begin(), one.out.end(), run.out.begin() + i * row)) {
-                std::cerr << label << ": token " << i << "'s bytes are not the one-token call's\n";
+            if (!std::equal(first.begin(), first.begin() + row, run.out.begin() + i * row)) {
+                std::cerr << label << ": token " << i << "'s bytes are not the first token's\n";
                 ++failures;
             }
         }
@@ -1214,7 +1261,7 @@ int check_expert_policy() {
                       << (a8 ? "AllowA8" : "A16Only") << '\n';
             ++failures;
         }
-        for (std::int32_t t = 1; t <= moe::kR8Tokens; ++t) {
+        for (std::int32_t t = 1; t <= kDecodeWidth; ++t) {
             const auto p = moe::select_plan(w, config, t, false);
             const int expected = a8 ? 0 : -1;
             const int down = expected >= 0 && expect_down_r8(w, t) ? expected : -1;
@@ -1237,7 +1284,7 @@ int check_expert_policy() {
         w.down           = native_weight(rows(dn, 0, E * H, F));
         w.gate_up.layout = w.down.layout = QuantLayout::GgmlFrag;
         w.expert_policy  = ops::LinearPolicy::AllowA8;
-        for (std::int32_t t = 1; t <= moe::kR8Tokens; ++t) {
+        for (std::int32_t t = 1; t <= kDecodeWidth; ++t) {
             const auto p       = moe::select_plan(w, config, t, false);
             const int down     = expect_down_r8(w, t) ? 0 : -1;
             if (p.gate_up_r8 != 0 || p.down_r8 != down || !moe::r8_admits(w, w.gate_up, t)) {

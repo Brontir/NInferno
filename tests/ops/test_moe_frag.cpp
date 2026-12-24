@@ -242,9 +242,9 @@ int check_case(const Case& c, std::uint32_t seed) {
 }
 
 // The A8 route (R8, moe_r8.cuh) on a frag bank: under an A8 expert policy an IQ2_S, IQ3_XXS,
-// Q4_K or Q4_0 frag bank gives the published bank's bytes at every decode width, on the default
-// route and on every R8 schedule of either stage the bank admits (Q4_0 at any K of whole blocks,
-// its natural tail too); the fragment-order bytes read as published differ.
+// Q4_K or Q4_0 frag bank gives the published bank's bytes, on the default route up to eight tokens
+// and on every R8 schedule of either stage the bank admits up to the widest R8 call (Q4_0 at any K
+// of whole blocks, its natural tail too); the fragment-order bytes read as published differ.
 int check_a8(const Case& c, std::uint32_t seed) {
     if (c.gate_up != QType::GGML_IQ2_S && c.gate_up != QType::GGML_IQ3_XXS &&
         c.gate_up != QType::GGML_Q4_K && c.gate_up != QType::GGML_Q4_0) {
@@ -258,7 +258,7 @@ int check_a8(const Case& c, std::uint32_t seed) {
     const auto x = random_bf16(static_cast<std::size_t>(dmoe::kR8Tokens) * c.hidden, seed + 7);
     int failures = 0, compared = 0;
     // The default route takes w4r1 on the frag bank at every T.
-    for (std::int32_t t = 1; t <= dmoe::kR8Tokens; ++t, ++compared) {
+    for (std::int32_t t = 1; t <= 8; ++t, ++compared) {
         const auto p = dmoe::select_plan(l.frag, l.config, t, false);
         if (p.gate_up_r8 != 0) {
             std::cerr << c.label << " T=" << t << ": the frag bank took " << dmoe::plan_name(p)
@@ -269,7 +269,7 @@ int check_a8(const Case& c, std::uint32_t seed) {
                             run(c, l, l.published, x, t), run(c, l, l.frag, x, t));
     }
     for (int s = 0; s < dmoe::r8_schedule_count(); ++s) {
-        for (const std::int32_t t : {1, 3, dmoe::kR8Tokens}) {
+        for (const std::int32_t t : {1, 3, 8, dmoe::kR8Tokens}) {
             auto p        = dmoe::select_plan(l.published, l.config, t, false);
             p.gate_up_r8  = s;
             p.down_r8     = down_r8 ? s : -1;

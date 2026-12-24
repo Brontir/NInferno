@@ -88,10 +88,10 @@ struct PlanArgs {
 };
 
 // The SIMT router (moe_router_simt.cu): warps per CTA, the widest call, and its dynamic shared
-// memory: x staged as BF16 (read from global memory when it does not fit). The widest call is
-// the R8 route's (kR8Tokens): an A8 verify of up to eight tokens routes as decode does (with the
-// register-MMA router from T = 5 it did not: other logits, other weights), and where both expert
-// stages keep one kernel its tokens' bytes are a decode call's.
+// memory: x staged as BF16 (read from global memory when it does not fit). A verify of up to eight
+// tokens routes as decode does (with the register-MMA router from T = 5 it did not: other logits,
+// other weights), and where both expert stages keep one kernel its tokens' bytes are a decode
+// call's.
 inline constexpr int kRouterSimtWarps     = 4;
 inline constexpr int kRouterSimtMaxTokens = 8;
 // A routing router's last CTA selects for at most this many experts and top-k (its warps' fast
@@ -230,10 +230,20 @@ struct R8ScheduleInfo {
 [[nodiscard]] R8ScheduleInfo r8_schedule_info(int index);
 
 // The grouped R8 route: the experts of every format its kernel reads (r8_expert_format) under an
-// A8 expert policy, for calls of at most kR8Tokens tokens (the dense R8's decode scope), on every
-// board: one R8 CTA covers a whole job, at most kR8JobColumns slots, whose quantized activation
-// must fit its shared memory (r8_admits). Wider calls compute A16.
-inline constexpr std::int32_t kR8Tokens = 8;
+// A8 expert policy, for every decode and verify width (a call of 64 tokens takes the grouped W4A8:
+// kMoeW4a8SpeedMinTokens), on every board: one R8 CTA covers a whole job, at most kR8JobColumns
+// slots, whose quantized activation must fit its shared memory (r8_admits).
+inline constexpr std::int32_t kR8Tokens = 63;
+// Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call wider
+// than the SIMT router's runs a heuristic plan's gate/up on R8 (gate_up_r8_rule). A register-MMA
+// tile multiplies eight columns for one decode of the weights; R8 decodes them cheaper and pays
+// every slot's dot products, so its lead shrinks slot by slot, and it ends the sooner the less the
+// register MMA's decode costs: first at Q4_0 (a nibble under one scale), last at the formats of a
+// min beside a second plane of codes or of scales (Q4_K, Q5_K, Q5_1: kR8MeanSlotsDear). Measured at
+// T = 10..62 with E 32 to 256 on four boards (DECISIONS 136, tools/fits/moe/expert_slots.py).
+inline constexpr double kR8MeanSlots      = 2.5;
+inline constexpr double kR8MeanSlotsCheap = 1.25;
+inline constexpr double kR8MeanSlotsDear  = 4;
 // The slots of a job of a plan with an R8 stage, and of the widest R8 kernel: an expert that more
 // tokens of a call chose takes two jobs, each of which reads its weights. The kernel of eight holds
 // what the kernel of four does (kR8NearSlots, moe_r8_body.inc): with eight slots' sums and
@@ -313,12 +323,6 @@ struct MoePlan {
 // tuner, benches and tests); the explicit route's workspace need.
 [[nodiscard]] MoePlan select_plan(const MoeWeights& weights, const MoeConfig& config,
                                   std::int32_t tokens, bool prefill);
-// The width of the calls moe() runs a call of `tokens` as, 0 where it runs whole: on a build
-// without tensor mma.sync (Volta's), a call wider than kR8Tokens and below the prefill band,
-// outside the prefill and invariant profiles (the thread's), whose call of kR8Tokens takes R8, runs
-// as calls of at most that many, each on its own plan. moe() and moe_route_query read it.
-[[nodiscard]] std::int32_t moe_split_tokens(const MoeWeights& weights, const MoeConfig& config,
-                                            std::int32_t tokens);
 void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& config,
                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
                    cudaStream_t stream, const MoePlan& plan, const Tensor* router_input = nullptr);
@@ -337,6 +341,12 @@ void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& 
 // carries each block's sum too (40 bytes a 32-value block instead of 36): r8_admits' shared-memory
 // bound and the stage price (moe_cost.h) read this one definition.
 [[nodiscard]] bool moe_format_has_min(QType qtype);
+// Whether a heuristic plan's gate/up takes R8 at T, where the layer admits it: at every width the
+// SIMT router takes (a verify token's bytes are then a decode call's), past it while an expert has
+// few slots (kR8MeanSlots); on a build without tensor mma.sync (Volta's), against the emulated
+// register MMA, at every width.
+[[nodiscard]] bool gate_up_r8_rule(const MoeWeights& weights, const MoeConfig& config,
+                                   std::int32_t tokens);
 // Whether a heuristic plan's down stage takes R8 at T: on a build without tensor mma.sync
 // (Volta's register MMA runs on FP32 FMAs) wherever the layer admits it; never elsewhere.
 [[nodiscard]] bool down_r8_rule(const MoeWeights& weights, std::int32_t tokens);

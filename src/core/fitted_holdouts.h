@@ -70,6 +70,7 @@ inline constexpr std::string_view kBf16Vector   = "src/ops/common/bf16_vector.cu
 inline constexpr std::string_view kQ8LinearAdd  = "src/ops/linear_add/q8/q8_linear_add_plan.cpp";
 inline constexpr std::string_view kCapturePlanner =
     "src/runtime/engine/context_cache/capture_planner.h";
+inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
 inline constexpr std::string_view kQ4LinearSwiglu =
     "src/ops/linear_swiglu/q4/q4_linear_swiglu_gemm_mma.cu";
 inline constexpr std::string_view kRope    = "src/ops/launcher/rope.cu";
@@ -803,6 +804,27 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "39-43 ms a capture, about 10 us a target; the nominal cost is its mean",
                    "one board, one measurement: none left out; it awaits calibration",
                    "context_cache/capture_planner.h at kNominalTargetNs")},
+    {kMoeInternal, "kR8MeanSlots",
+     Holdout::checked(
+         "moe_bench, a call's gate/up on R8 against the register MMA at T = 10..62, 770 cells of "
+         "17 formats, E 32 to 256: RTX 2080 Ti, 3060, 4060 Ti, 5070 Ti",
+         "each board in turn: the limit of least mean loss on the other three (3.5 to 4)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136",
+         "2.5 is taken for its worst case: R8 at most 5.0 % behind the register MMA, 10.6 at 3.5")},
+    {kMoeInternal, "kR8MeanSlotsCheap",
+     Holdout::checked(
+         "the same runs, 76 cells of Q4_0",
+         "each board in turn: the limit of least mean loss on the other three (1.25 or 1.5)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136")},
+    {kMoeInternal, "kR8MeanSlotsDear",
+     Holdout::checked(
+         "the same runs, 264 cells of Q4_K, Q5_K and Q5_1",
+         "each board in turn: the limit of least mean loss on the other three (4.5 or 5)",
+         "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
+         "tools/fits/moe/expert_slots.py, DECISIONS 136",
+         "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
     {kQ4LinearSwiglu, "kNarrowTailCols",
      Holdout::none("a remainder of at most 40 columns measured cheaper on the narrow routes than "
                    "a second, almost empty 128-wide tile",

@@ -838,7 +838,26 @@ bool r8_stages_admitted(const MoeWeights& w, const MoePlan& p, std::int32_t toke
 // The R8 schedule of a heuristic plan's stage (NINFERNO_MOE_R8_SCHEDULES).
 constexpr int kR8Schedule = 0;
 
+double r8_mean_slots(QType gate_up) {
+    switch (gate_up) {
+    case QType::GGML_Q4_0:
+        return kR8MeanSlotsCheap;
+    case QType::GGML_Q4_K:
+    case QType::GGML_Q5_K:
+    case QType::GGML_Q5_1:
+        return kR8MeanSlotsDear;
+    default:
+        return kR8MeanSlots;
+    }
+}
+
 } // namespace
+
+bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t tokens) {
+    return r8_admits(w, w.gate_up, tokens) &&
+           (tokens <= kRouterSimtMaxTokens || !build_features().mma_tensor ||
+            static_cast<double>(tokens) * c.top_k <= r8_mean_slots(w.gate_up.qtype) * w.router.n);
+}
 
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
     return !build_features().mma_tensor && r8_admits(w, w.down, tokens);
@@ -846,10 +865,11 @@ bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
 
 namespace {
 
-// The plan with its gate/up on R8 where the layer admits it (`tuned`: a route-table band, whose down
-// schedule was measured and stays).
-MoePlan with_decode_r8(const MoeWeights& w, MoePlan p, std::int32_t tokens, bool tuned = false) {
-    if (!r8_admits(w, w.gate_up, tokens)) { return p; }
+// The plan with its gate/up on R8 where the rule puts it there (`tuned`: a route-table band, whose
+// down schedule was measured and stays).
+MoePlan with_decode_r8(const MoeWeights& w, const MoeConfig& c, MoePlan p, std::int32_t tokens,
+                       bool tuned = false) {
+    if (!gate_up_r8_rule(w, c, tokens)) { return p; }
     // Without tensor mma.sync (Volta's build) the down stage's register MMA runs on FP32 FMAs
     // while R8 reads the same bytes with integer dot products: a heuristic plan's down stage takes
     // R8 wherever the layer admits it (V100, gpt-oss-20b decode: the down's emulated MMA 142 us a
@@ -1091,7 +1111,7 @@ std::optional<MoeAnswer> table_authority(const MoeCall& c) {
     }
     if (tuned->gate_up_r8 < 0 && tuned->down_r8 < 0 && !tuned->a16) {
         // Not admitted (an A16 policy, no R8 at this width): the band stands as measured.
-        const MoePlan on_top = with_decode_r8(c.weights, *tuned, c.tokens, true);
+        const MoePlan on_top = with_decode_r8(c.weights, c.config, *tuned, c.tokens, true);
         return answer(on_top, on_top.gate_up_r8 >= 0 ? MoeAuthority::TableR8
                                                      : MoeAuthority::TableAsMeasured);
     }
@@ -1128,7 +1148,7 @@ std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
 
 // Decode widths: the streaming schedules by K, and R8 on top where the layer admits it.
 std::optional<MoeAnswer> decode_authority(const MoeCall& c) {
-    const MoePlan decode = with_decode_r8(c.weights, c.p, c.tokens);
+    const MoePlan decode = with_decode_r8(c.weights, c.config, c.p, c.tokens);
     if (decode.gate_up_r8 < 0 && decode.down_r8 < 0) {
         // plan_for's wide schedule (T >= 64 outside the prefill band, the grouped W4A8 refused) is
         // not a decode schedule.
@@ -1836,18 +1856,6 @@ void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
     run(x, w, c, epilogue, out, workspace, stream, p, router_input);
 }
 
-std::int32_t moe_split_tokens(const MoeWeights& w, const MoeConfig& c, std::int32_t t) {
-    // Without tensor mma.sync (Volta's build) the register-MMA stages run on FP32 FMAs, and R8
-    // stops at kR8Tokens: a verify step of 9..16 tokens runs as calls of at most eight, each on its
-    // own plan, where eight tokens take R8 (V100, Gemma 4 26B experts, tuned: R8 at T = 4 214 us
-    // against the register MMA's 1535 at T = 5). R8 sums a token the same way at every T, so a
-    // column's bytes are those of plain decode.
-    const bool split = !build_features().mma_tensor && t > kR8Tokens && t < kMoeBandEdgeTokens &&
-                       !prefill_routes_active() && !invariant_routes_active() &&
-                       select_plan(w, c, kR8Tokens, false).gate_up_r8 >= 0;
-    return split ? kR8Tokens : 0;
-}
-
 namespace {
 
 // Under NINFERNO_MOE_PLAN_RECORD=<file>: each distinct call of the op (both banks' formats and
@@ -1928,20 +1936,6 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
          const Tensor* router_input) {
     const std::int32_t t = x.ne[1];
-    // Volta's build: calls of at most the R8 limit, each on its own plan (moe_split_tokens).
-    if (const std::int32_t r8_tokens = detail::moe::moe_split_tokens(w, c, t); r8_tokens > 0) {
-        for (std::int32_t begin = 0; begin < t; begin += r8_tokens) {
-            const std::int32_t n = std::min(r8_tokens, t - begin);
-            const Tensor xs      = x.slice(1, begin, n);
-            Tensor outs          = out.slice(1, begin, n);
-            const Tensor routes  = router_input != nullptr ? router_input->slice(1, begin, n) : xs;
-            const auto plan      = detail::moe::select_plan(w, c, n, false);
-            detail::moe::record_plan(w, c, n, false);
-            detail::moe::moe_with_plan(xs, w, c, epilogue, outs, workspace, stream, plan,
-                                       router_input != nullptr ? &routes : nullptr);
-        }
-        return;
-    }
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
     detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);

@@ -31,9 +31,10 @@
 //
 // --plans auto times the route the Op selects (under the prefill profile with --prefill); sweep
 // times every (gate/up schedule, down schedule) pair the compiled list allows, the router on its
-// selected schedule; gate-up and down every schedule of that stage, the other on its selected one.
-// Output: one CSV row per (T, plan): median and minimum microseconds, and the weight bytes the call
-// streams (selected experts' distinct rows) as a read-bandwidth figure.
+// selected schedule; gate-up and down every schedule of that stage, the other on its selected one
+// (tools/fits/moe reads those rows). Output: one CSV row per (T, plan): median and minimum
+// microseconds, and the weight bytes the call streams (selected experts' distinct rows) as a
+// read-bandwidth figure.
 
 #include "core/device.h"
 #include "core/ggml_frag.h"

@@ -3080,14 +3080,16 @@ void test_moe_routes() {
         check(has(2, int8, K::Unknown, K::Unknown, 1000) &&
                   has(2, exact, K::Unknown, K::Unknown, 1000),
               "MoE routes: under exact and int8 only the kind not read whole unknown");
-        // A build without tensor mma.sync (Volta's) runs other kernels (moe_split_tokens).
+        // A build without tensor mma.sync (Volta's) runs other kernels.
         if (ninferno::build_features().mma_tensor) {
             check(has(4, fast, K::R8, K::RegisterMma, 3000),
                   "MoE routes: MXFP4 at four rows, R8 on the gate/up");
             check(has(8, fast, K::R8, K::RegisterMma, 3000),
                   "MoE routes: MXFP4 at eight rows, the same");
-            check(has(9, fast, K::RegisterMma, K::RegisterMma, 3000),
-                  "MoE routes: MXFP4 at nine rows, the register MMA");
+            check(has(20, fast, K::R8, K::RegisterMma, 3000),
+                  "MoE routes: MXFP4 at twenty rows, two and a half an expert, the same");
+            check(has(21, fast, K::RegisterMma, K::RegisterMma, 3000),
+                  "MoE routes: MXFP4 past them, the register MMA");
             check(has(2, exact, K::RegisterMma, K::RegisterMma, 3500),
                   "MoE routes: exact activations, the invariant profile");
             check(has(4, int8, K::R8, K::RegisterMma, 3500),
