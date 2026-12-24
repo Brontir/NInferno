@@ -31,6 +31,25 @@ struct CodecOf;
 NINFERNO_WIDE_CODECS(NINFERNO_WIDE_CODEC_OF)
 #undef NINFERNO_WIDE_CODEC_OF
 
+// What a kernel of the wide tile asks of a device, once: dynamic shared memory up to `most` bytes
+// where it takes more than a kernel has by default, and, where the call's kernels run under one
+// another, their one split of an SM's memory (kCarveout). The caller owns the slot, as that of
+// allow_dynamic_smem.
+template <class Kernel>
+void ask_device(::ninferno::PerDevice<bool>& slot, Kernel kernel, std::size_t most) {
+    (void)slot.get([&](int) {
+        if (most > 0) {
+            CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                            static_cast<int>(most)));
+        }
+        if (pdl::supported()) {
+            CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+                                            kCarveout));
+        }
+        return true;
+    });
+}
+
 } // namespace wide
 
 // The launch that prepares the call's activation for units of `columns` tokens (generic_wide.cu).
@@ -68,14 +87,11 @@ void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, Workspace
     if (p.flags > 0) x.flags = static_cast<unsigned*>(workspace->alloc_bytes(p.flags, 256).data);
     launch_wide_prepare(C::kOrder, a, Columns, x, static_cast<int>(p.flags / sizeof(unsigned)),
                         stream);
-    static ::ninferno::PerDevice<bool> raised;
-    ::ninferno::allow_dynamic_smem(raised, kernel, kShared);
-    // Behind the preparation, not beside it. A kernel that starts on an SM before the one ahead has
-    // left it keeps that one's split of the SM's memory, and the preparation's, all shared, leaves
-    // no L1 for the activation that this kernel's eight warps read together: an RTX 5090 took 163
-    // us for 93 (3840x3840, 1024 tokens).
+    static ::ninferno::PerDevice<bool> asked;
+    wide::ask_device(asked, kernel, kShared);
+    // Under the preparation where the device can (wide::kCarveout).
     CUDA_CHECK(
-        pdl::launch({grid, dim3(kWideThreads), kShared, stream}, false, false, kernel, a, x, work));
+        pdl::launch_dependent({grid, dim3(kWideThreads), kShared, stream}, kernel, a, x, work));
     if (work.collectors() > 0) launch_wide_collect(a, work, x, stream);
 }
 

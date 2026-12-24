@@ -21,8 +21,8 @@ void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const 
                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(a.tokens);
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
-    static ::ninferno::PerDevice<bool> raised[kWideOrders];
-    ::ninferno::allow_dynamic_smem(raised[static_cast<int>(order)], kernel, wide::kPrepareMost);
+    static ::ninferno::PerDevice<bool> asked[kWideOrders];
+    wide::ask_device(asked[static_cast<int>(order)], kernel, wide::kPrepareMost);
     CUDA_CHECK(pdl::launch_dependent(
         {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream}, kernel,
         static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, columns, x, flags, ctas));
@@ -34,13 +34,15 @@ void launch_wide_collect(const wide::CallArgs<Gated>& a, const WideGrid& work,
                          const wide::Activation& x, cudaStream_t stream) {
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     static_assert(std::size(kWideColumns) == 3);
-    const auto kernel = work.columns == kWideColumns[0]
-                            ? wide::wide_collect_kernel<kWideColumns[0], wide::CallArgs<Gated>>
-                        : work.columns == kWideColumns[1]
-                            ? wide::wide_collect_kernel<kWideColumns[1], wide::CallArgs<Gated>>
-                            : wide::wide_collect_kernel<kWideColumns[2], wide::CallArgs<Gated>>;
-    const int warps   = wide_collect_warps(work, device_class().sms);
-    const int ctas    = (work.collectors() + warps - 1) / warps;
+    const int width = work.columns == kWideColumns[0] ? 0 : work.columns == kWideColumns[1] ? 1 : 2;
+    const auto kernel =
+        width == 0   ? wide::wide_collect_kernel<kWideColumns[0], wide::CallArgs<Gated>>
+        : width == 1 ? wide::wide_collect_kernel<kWideColumns[1], wide::CallArgs<Gated>>
+                     : wide::wide_collect_kernel<kWideColumns[2], wide::CallArgs<Gated>>;
+    const int warps = wide_collect_warps(work, device_class().sms);
+    const int ctas  = (work.collectors() + warps - 1) / warps;
+    static ::ninferno::PerDevice<bool> asked[std::size(kWideColumns)];
+    wide::ask_device(asked[width], kernel, 0);
     CUDA_CHECK(
         pdl::launch_dependent({dim3(static_cast<unsigned>(ctas)),
                                dim3(static_cast<unsigned>(32 * warps)), kWideOutputBytes, stream},

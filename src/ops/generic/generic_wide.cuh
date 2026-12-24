@@ -59,6 +59,21 @@ inline constexpr int kPrepareMost  = 99 * 1024;
     return kept <= kPrepareMost ? kept : kPrepareFound;
 }
 
+// Where a kernel may begin while the one before it still runs (pdl::supported), the three kernels
+// of a call run under one another: the tile under the preparation, the second kernel under the
+// tile. A kernel that begins on an SM before the one ahead has left it keeps that one's split of
+// the SM's memory between shared memory and the L1. Left to the driver, the preparation's split is
+// all shared, and the tile under it has no L1 for the activation that its eight warps read
+// together: an RTX 5090 took 163 us for 93 (3840x3840, 1024 tokens). So the three ask for one
+// split, kCarveout per cent of it shared (a hint: the preparation of a long K gets what it needs),
+// and the tile asks for its first kAskedUnder superblocks of weights while it waits. RTX 5090, a
+// cold call, us, behind the preparation and under it: 4096x3840 at 84 tokens 27.1 and 25.7, at 128
+// tokens 26.6 and 24.7; 3840x15360 at 84 60.2 and 57.6; 4096x12288 at 84 50.5 and 48.3; 15360x3840
+// at 84 51.5 and 51.5. A fifth of the memory shared loses it again on the calls of many rows
+// (15360x3840: 53.0), a half everywhere.
+inline constexpr int kCarveout   = 12;
+inline constexpr int kAskedUnder = 2;
+
 // The CTAs that prepare a call's tokens: one takes tokens q and q + 8 of a sixteen.
 __device__ __forceinline__ int prepared_token(int cta) { return cta / 8 * 16 + cta % 8; }
 
@@ -323,6 +338,20 @@ __global__ void __launch_bounds__(kWideThreads, 1)
 
     WidePiece piece     = grid.piece(blockIdx.x);
     const bool hands    = piece.next > 0; // its parts are other CTAs' to add up
+#if NINFERNO_HAS_PDL
+    // The CTA is on its SM while the activation is still being prepared (launch_pass). The weights
+    // wait for no one: it asks the L2 for the first superblocks it will read, a row a thread, and
+    // only then waits for the preparation.
+    {
+        const unsigned first = static_cast<unsigned>(a.row(grid.row_of(piece.unit) + thread)) *
+                                   static_cast<unsigned>(grid.superblocks) +
+                               static_cast<unsigned>(piece.first * grid.part);
+        const int many = min(kAskedUnder, min(piece.last * grid.part, grid.superblocks) -
+                                              piece.first * grid.part);
+        for (int s = 0; s < many; ++s) prefetch_superblock<C>(a, first + static_cast<unsigned>(s));
+    }
+    pdl::wait_for_dependencies();
+#endif
     Sums<kEights> total = {};             // of the unit's parts so far
     int row0 = 0, token0 = 0;
 #pragma unroll
