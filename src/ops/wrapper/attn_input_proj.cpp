@@ -187,9 +187,9 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& q, Te
         stream);
 }
 
-// Int8 prefill activations (prefill_a8_policy, generic_gemm.h): inside a prefill a call of 17 columns or more of the
-// Q4/Q5 pair takes the generic path's int8 tiers, one call per parent writing its two parts, as
-// linear and the Q4/Q5 GDN input do. Off unless the option asks for it.
+// Int8 prefill activations (prefill_a8_policy, generic_gemm.h): inside a prefill a call of the Q4/Q5
+// pair takes the generic path's int8 tiers, one call per parent writing its two parts, as linear and
+// the Q4/Q5 GDN input do. Off unless the option asks for it.
 constexpr std::int32_t kPairHidden = 5120;
 constexpr std::int32_t kPairQRows  = 6144;
 constexpr std::int32_t kPairKvRows = 1024;
@@ -333,8 +333,8 @@ std::size_t attn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::in
     throw std::invalid_argument("attn_input_proj workspace: unsupported parent qtype");
 }
 
-// Without tensor mma.sync (Volta) a call of 17 tokens or more that the tiled tensor-core route
-// takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run on FP32 FMAs on
+// Without tensor mma.sync (Volta) a call of 17 tokens or more, and any of a prefill, that the tiled
+// tensor-core route takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run on FP32 FMAs on
 // that GPU. One generic call per parent weight, its rows written segment by segment.
 static bool volta_tiled_parent(const Tensor& x, const Weight& weight,
                                std::initializer_list<Tensor*> outs,

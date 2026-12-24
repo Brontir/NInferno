@@ -2,7 +2,8 @@
 // prompt for its last call can be 1 to 16 tokens, and each of them gets the bytes the wide call
 // would have given it that held it too. Every format under every activation policy it has, stored,
 // added and gated, on a shape of the generic path with tiles for a part of the board and on one
-// with more than it holds at once.
+// with more than it holds at once. Then the gate and up projection of a GGUF layer, two weights
+// whose products a pair of launches multiplies.
 //
 // ggml's matrix kernel is the exception: it splits K by the tiles of the piece it runs
 // (route_is_token_invariant). A narrow call is a tile the board may fill with more columns, and its
@@ -24,6 +25,7 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_select_internal.h"
@@ -297,6 +299,35 @@ int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = t
                   .same_bytes = same_bytes});
 }
 
+// segmented_swiglu of a gate and an up projection of the format, each a weight of its own.
+int check_gated_pair(QType qtype, Shape shape, Policy policy, bool gelu) {
+    const DeviceWeight gate = weight_of(qtype, shape.rows, shape.k);
+    const DeviceWeight up   = weight_of(qtype, shape.rows, shape.k);
+    ops::SegmentedProjectionWeights weights;
+    weights.slices.push_back({gate.weight, 0, shape.rows, policy.value});
+    weights.slices.push_back({up.weight, 0, shape.rows, policy.value});
+    const DeviceBuffer x = to_device(activation(shape.k, kWide, 19));
+    const auto run       = [&](std::int32_t offset, std::int32_t tokens) -> Outputs {
+        const DeviceBuffer out(static_cast<std::size_t>(shape.rows) * tokens * 2);
+        Tensor tout = columns(out, shape.rows, 0, tokens);
+        DeviceArena workspace(std::max<std::size_t>(
+            ops::segmented_swiglu_workspace_capacity_bytes(weights, tokens, tokens), 256));
+        ops::segmented_swiglu(columns(x, shape.k, offset, tokens), weights, gelu, tout, workspace,
+                              nullptr);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        return {from_device<std::uint16_t>(out, out.bytes / 2)};
+    };
+    const generic::Problem half{qtype, policy.value, shape.rows, shape.k, generic::Epilogue::Store};
+    return check({.label = generic::format_label(qtype) + ' ' + policy.name +
+                           (gelu ? " geglu" : " swiglu") + " of two weights [" +
+                           std::to_string(shape.rows) + ',' + std::to_string(shape.k) + ']',
+                  .outputs   = {shape.rows},
+                  .run       = run,
+                  .reference = [&](std::int32_t t) {
+                      return reference_tokens(half, gate.weight, t);
+                  }});
+}
+
 // A fused input projection: `launch` writes the outputs, of the rows given, in a workspace of
 // `workspace_bytes`.
 int check_projection(
@@ -467,6 +498,15 @@ int main() {
                     failures += check_linear(stored.weight, op, policy);
                     ++cases;
                 }
+            }
+        }
+    }
+    for (const QType qtype : {QType::GGML_Q4_K, QType::GGML_Q6_K, QType::GGML_IQ2_S,
+                              QType::GGML_Q4_1, QType::Q8_G32_FP16}) {
+        for (const Policy policy : policies(qtype)) {
+            for (const bool gelu : {false, true}) {
+                failures += check_gated_pair(qtype, {4096, 3840}, policy, gelu);
+                ++cases;
             }
         }
     }

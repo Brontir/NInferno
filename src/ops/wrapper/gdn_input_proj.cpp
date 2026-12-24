@@ -428,8 +428,8 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& qkv, 
         stream);
 }
 
-// Without tensor mma.sync (Volta) a call of 17 tokens or more that the tiled tensor-core route
-// takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run on FP32 FMAs on
+// Without tensor mma.sync (Volta) a call of 17 tokens or more, and any of a prefill, that the tiled
+// tensor-core route takes (generic::volta_tiled_route) runs there: the shape plans' MMA tiles run on FP32 FMAs on
 // that GPU. One generic call per parent weight, its rows written segment by segment, each at its
 // row offset into its output (a row slice of a [rows, T] matrix is not contiguous).
 bool volta_tiled_parent(const Tensor& x, const Weight& weight, std::initializer_list<Tensor*> outs,

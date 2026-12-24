@@ -348,8 +348,7 @@ bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tok
 
 bool owned_prefill_w4a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
     // Without tensor mma.sync Volta's generic path owns such a call, as in select_route: the
-    // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns); below 17
-    // tokens the W4A8 rule does not act.
+    // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns).
     const bool volta = !current_features().mma_tensor &&
                        volta_generic_owns(weight, policy, prefill_route_tokens(tokens));
     const bool w4a8 = prefill_routes_active() && weight.qtype == QType::NVFP4 && supports(weight) &&
@@ -412,7 +411,7 @@ LinearPolicy prefill_a8_policy(QType qtype, LinearPolicy policy) {
 std::size_t prefill_a8_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
                                        std::int32_t max_tokens) {
     // NVFP4 under a policy with A8 and without W4A4 (owned_prefill_w4a8): the W4A8 planes of its
-    // calls of 17 tokens or more, which the shape's own plan does not run.
+    // prefill calls, which the shape's own plan does not run.
     if (nvfp4_prefill_a8_policy(problem.qtype, problem.policy)) {
         if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
         return workspace_capacity_bytes(
