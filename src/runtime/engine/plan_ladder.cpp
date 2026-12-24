@@ -307,6 +307,11 @@ prune_plan_ladder(const std::vector<PlanRung>& candidates,
     return out;
 }
 
+std::uint64_t plan_warm_up_allowance(int sms, int threads_per_sm) noexcept {
+    return kPlanKernelCodeBytes + static_cast<std::uint64_t>(sms) *
+                                      static_cast<std::uint64_t>(threads_per_sm) * kPlanFrameBytes;
+}
+
 std::uint64_t plan_class_reserve(std::uint64_t total_bytes, bool paravirtual, bool drives_display,
                                  bool integrated) noexcept {
     constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;

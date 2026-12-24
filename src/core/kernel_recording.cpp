@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -12,11 +13,14 @@
 namespace ninferno {
 namespace {
 
+std::mutex turns;
 std::atomic<cudaStream_t> recorded{nullptr};
+thread_local bool records = false; // this thread has the turn
 
 // Ends the capture of `stream`; the graph is the caller's.
 cudaError_t end_capture(cudaStream_t stream, cudaGraph_t& graph) noexcept {
     recorded.store(nullptr);
+    records = false;
     return cudaStreamEndCapture(stream, &graph);
 }
 
@@ -68,14 +72,14 @@ void add_kernels(cudaGraph_t graph, RecordedKernels& found) {
 } // namespace
 
 KernelRecording::KernelRecording(const DeviceContext& device) : stream_(device.stream) {
-    cudaStream_t none = nullptr;
-    if (stream_ == nullptr || !recorded.compare_exchange_strong(none, stream_)) {
-        throw std::logic_error("a kernel recording needs a stream, and one at a time");
+    if (stream_ == nullptr || records) {
+        throw std::logic_error("a kernel recording needs a stream, and is a thread's only one");
     }
+    turn_ = std::unique_lock(turns);
     // Relaxed: the arenas may take host and device memory meanwhile.
-    const cudaError_t error = cudaStreamBeginCapture(stream_, cudaStreamCaptureModeRelaxed);
-    if (error != cudaSuccess) { recorded.store(nullptr); }
-    CUDA_CHECK(error);
+    CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeRelaxed));
+    records = true;
+    recorded.store(stream_);
 }
 
 KernelRecording::~KernelRecording() {
@@ -88,6 +92,7 @@ KernelRecording::~KernelRecording() {
 void KernelRecording::finish(RecordedKernels& found) {
     Graph held;
     CUDA_CHECK(end_capture(std::exchange(stream_, nullptr), held.graph));
+    turn_.unlock();
     add_kernels(held.graph, found);
 }
 

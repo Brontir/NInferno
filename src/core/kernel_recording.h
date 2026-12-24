@@ -6,6 +6,7 @@
 #include "core/device.h"
 
 #include <cstddef>
+#include <mutex>
 #include <unordered_set>
 
 namespace ninferno {
@@ -23,7 +24,7 @@ struct RecordedKernels {
 // once. CUDA refuses what cannot be recorded, a graph's launch or another wait for this stream,
 // and after a refused wait finish() throws even where the wait's own error was passed by. What
 // goes to another stream runs as ever, unless it waits for this one: then it is recorded too. One
-// recording at a time in a process.
+// recording at a time in a process: another thread's (a second Engine's start) waits for its turn.
 class KernelRecording {
 public:
     explicit KernelRecording(const DeviceContext& device);
@@ -40,6 +41,7 @@ public:
 
 private:
     cudaStream_t stream_;
+    std::unique_lock<std::mutex> turn_;
 };
 
 } // namespace ninferno

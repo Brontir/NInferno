@@ -409,8 +409,9 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   warning (the one-request CLI keeps no cached states); the rungs come
   from the model, the options and the planner's bytes for the whole enabled runtime layout:
   selected speculative backend, fixed sequence state, unified workspace and CUDA Graph allowance).
-  Beside a rung it keeps 32 MiB for the CUDA driver's own allocations (streams, events, kernel code
-  loaded on first launch) and 64 MiB for the kernel warm-up; under WDDM (native Windows and WSL 2),
+  Beside a rung it keeps 32 MiB for the CUDA driver's own allocations (streams, events) and what the
+  kernels take: 64 MiB for their code and the card's stack (21 MiB on an RTX 3060, 128 on an RTX
+  5090); under WDDM (native Windows and WSL 2),
   where Windows shares the card and pages it out to Host memory when full, a class reserve of a
   32nd of it, at most 1 GiB (an eighth, at most 4 GiB, on a card that also drives the display). On
   GPUs that share memory with the host (GB10, Jetson) the reserve is an eighth, at least 4 GiB, and

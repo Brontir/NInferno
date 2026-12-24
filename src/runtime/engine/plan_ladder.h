@@ -95,9 +95,17 @@ inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
 // kPlanUnwidenedFamilies.
 [[nodiscard]] bool plan_family_widens(std::string_view model_type) noexcept;
 // What the kernel warm-up takes for good after the selection's measurement besides the planned
-// graphs: kernel code loaded at first launch and the per-thread stack (6-40 MiB measured on an RTX
-// 5080; master kept 64 MiB for it in its refusal advice). Declared, not measured.
-inline constexpr std::uint64_t kPlanWarmUpAllowanceBytes = std::uint64_t{64} << 20;
+// graphs. Declared by the card, not measured, so --plan and a start say the same; a start that
+// takes more moves the plan down after it.
+//   The stack: the driver keeps the largest frame of the kernels' for every thread the card can
+//   hold (SMs x threads an SM x frame, to 2 MiB on ten cards: 22 MiB at 512 bytes on an RTX 3060,
+//   128 on an RTX 5090). The plans' kernels have frames of 48 to 496 bytes.
+//   The kernels' code: 58 MiB at most, beside the probe's graphs (Qwen3.8 27B on an RTX 4090; 18
+//   on an RTX 5090, 6 to 36 for smaller models).
+inline constexpr std::uint64_t kPlanFrameBytes      = 512;
+inline constexpr std::uint64_t kPlanKernelCodeBytes = std::uint64_t{64} << 20;
+
+[[nodiscard]] std::uint64_t plan_warm_up_allowance(int sms, int threads_per_sm) noexcept;
 // The VRAM class: the device's total memory rounded down to this grain, so the same chip with a
 // few MiB more reserved by its firmware keeps one class.
 inline constexpr std::uint64_t kPlanVramClassGrainBytes = std::uint64_t{256} << 20;

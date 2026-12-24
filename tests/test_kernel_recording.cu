@@ -1,17 +1,20 @@
 // core/kernel_recording.h: the kernels of a stretch of stream work are found with the largest frame
 // and nothing of it runs; what cannot be recorded is an error, never a kernel passed by; after
-// either the stream runs as before. GPU.
+// either the stream runs as before; two threads record in turn. GPU.
 #include "core/cuda_error.h"
 #include "core/device.h"
 #include "core/kernel_recording.h"
 
 #include <cuda_runtime.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -78,7 +81,7 @@ void finds_what_does_not_run(const Bench& b) {
     KernelRecording recording(b.device);
     expect(KernelRecording::on(b.device.stream) && !KernelRecording::on(b.device.transfer_stream),
            "the recording has the device's stream alone");
-    expect_throws([&] { KernelRecording second(b.device); }, "one recording at a time");
+    expect_throws([&] { KernelRecording second(b.device); }, "one recording at a time on a thread");
     b.launch(1);
     b.launch(2);
     store_through_frame<<<1, 1, 0, b.device.stream>>>(b.word, 3);
@@ -122,6 +125,32 @@ void a_wait_is_an_error(const Bench& b) {
     b.runs(8, "a refused recording");
 }
 
+// Two Engines that start together: the second's recording begins when the first's has ended.
+void another_thread_waits(const Bench& b) {
+    std::atomic<bool> begun{false};
+    RecordedKernels first, second;
+    std::exception_ptr failed;
+    KernelRecording recording(b.device);
+    b.launch(11);
+    std::thread other([&] {
+        try {
+            const Bench its;
+            KernelRecording theirs(its.device);
+            begun = true;
+            its.launch(12);
+            theirs.finish(second);
+            expect(its.read() == 7, "nothing of the second recording ran");
+        } catch (...) { failed = std::current_exception(); }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    expect(!begun, "a recording waits for another thread's");
+    recording.finish(first);
+    other.join();
+    if (failed) { std::rethrow_exception(failed); }
+    expect(first.launches == 1 && second.launches == 1, "each has its own kernels");
+    expect(b.read() == 8, "nothing of the first recording ran");
+}
+
 void an_exception_drops_it(const Bench& b) {
     try {
         KernelRecording recording(b.device);
@@ -145,6 +174,7 @@ int main() {
         finds_what_does_not_run(b);
         a_graph_is_an_error(b);
         a_wait_is_an_error(b);
+        another_thread_waits(b);
         an_exception_drops_it(b);
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

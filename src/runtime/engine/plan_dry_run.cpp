@@ -115,8 +115,9 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 }
 
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
-                   bool host_states_configured, std::uint64_t class_reserve, std::uint32_t experts,
-                   std::uint32_t experts_per_token, std::string_view model_type) {
+                   bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
+                   std::uint32_t experts, std::uint32_t experts_per_token,
+                   std::string_view model_type) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -136,6 +137,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                   ? plan_widest_chunk(experts, experts_per_token)
                                   : 0U;
     axes.class_reserve      = class_reserve;
+    axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     return axes;
 }
@@ -146,7 +148,7 @@ PlanMargins plan_margins(const PlanAxes& axes) {
     return PlanMargins{
         .base      = axes.kv_automatic ? axes.headroom_bytes : 0,
         .reserve   = axes.kv_automatic ? axes.class_reserve : 0,
-        .allowance = automatic_fit ? kPlanWarmUpAllowanceBytes : 0,
+        .allowance = automatic_fit ? axes.warm_up : 0,
     };
 }
 
@@ -154,7 +156,7 @@ PlanMargins plan_advice_margins(const PlanAxes& axes) {
     return PlanMargins{
         .base      = axes.kv_automatic ? axes.headroom_bytes : kDefaultKvCapacityHeadroomBytes,
         .reserve   = axes.class_reserve,
-        .allowance = kPlanWarmUpAllowanceBytes,
+        .allowance = axes.warm_up,
     };
 }
 
@@ -739,9 +741,11 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const bool host_states            = tier.slots != 0;
     const std::uint64_t class_reserve = plan_class_reserve(
         device.total_bytes, device.paravirtual, device.drives_display, device.integrated);
-    out.axes = plan_axes(options, model.native_context, host_states, class_reserve, model.experts,
-                         model.experts_used, model.model_type);
-    out.margins = plan_margins(out.axes);
+    const DeviceClass card = plan_device_class(device);
+    out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
+                                       plan_warm_up_allowance(card.sms, card.max_threads_per_sm), model.experts,
+                                       model.experts_used, model.model_type);
+    out.margins            = plan_margins(out.axes);
 
     // The Host tier's pinning (2 MiB of page tables per pinned GiB), from a rung's StateImage as
     // the planner's host_state_image_bytes gives it.

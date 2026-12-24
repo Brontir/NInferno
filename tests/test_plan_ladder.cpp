@@ -31,6 +31,8 @@ using rt::PlanStep;
 
 constexpr std::uint64_t kMiB = std::uint64_t{1} << 20;
 constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+// The warm-up's allowance of the scenarios.
+constexpr std::uint64_t kWarmUp = 64 * kMiB;
 
 int check(bool condition, const std::string& message) {
     if (condition) { return 0; }
@@ -399,6 +401,12 @@ int selection() {
                   rt::plan_class_reserve(128 * kGiB, false, false, true) == 16 * kGiB &&
                   rt::plan_class_reserve(16 * kGiB + 100 * kMiB, true, true, false) == 2 * kGiB,
               "the class reserve: WDDM an 8th/32nd, unified an 8th, by the 256 MiB class");
+    // The stack at 512 bytes a thread: 127.5 MiB on an RTX 5090, 34 on an RTX 2080 Ti.
+    failures +=
+        check(rt::plan_warm_up_allowance(170, 1536) ==
+                      rt::kPlanKernelCodeBytes + 127 * kMiB + 512 * 1024 &&
+                  rt::plan_warm_up_allowance(68, 1024) == rt::kPlanKernelCodeBytes + 34 * kMiB,
+              "the warm-up's allowance: the kernels' code and every thread's stack");
     return failures;
 }
 
@@ -451,8 +459,7 @@ int select_then_check_pass_zero() {
         asked.context_pinned   = true;
         asked.class_reserve                = true;
         const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(asked), model);
-        const rt::PlanMargins wddm{
-            .base = 32 * kMiB, .reserve = 2 * kGiB, .allowance = rt::kPlanWarmUpAllowanceBytes};
+        const rt::PlanMargins wddm{.base = 32 * kMiB, .reserve = 2 * kGiB, .allowance = kWarmUp};
         const std::size_t last = ladder.size() - 1;
         const std::uint64_t held_need =
             rt::plan_needed_bytes(*model.cost_fn(ladder)(last), wddm, PlanReserve::WarmUp);
@@ -801,7 +808,7 @@ Fit ladder_fit(const Scenario& s) {
     const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(in), m);
     const rt::PlanMargins margins{.base      = 32 * kMiB,
                                   .reserve   = static_cast<std::uint64_t>(s.reserve_gib * kGiB),
-                                  .allowance = rt::kPlanWarmUpAllowanceBytes};
+                                  .allowance = kWarmUp};
     const auto free = static_cast<std::uint64_t>(s.free_gib * kGiB);
     Fit out;
     out.rungs = static_cast<std::uint32_t>(ladder.size());
@@ -833,8 +840,7 @@ Fit ladder_fit(const Scenario& s) {
 // bound, the class reserve kept down to the floor): the best the grid could do.
 Fit continuous_fit(const Scenario& s) {
     Scenario with_allowance = s;
-    with_allowance.lasting_mib =
-        rt::kPlanWarmUpAllowanceBytes / static_cast<double>(kMiB) + (12.0 - 6.0) * s.lanes;
+    with_allowance.lasting_mib = kWarmUp / static_cast<double>(kMiB) + (12.0 - 6.0) * s.lanes;
     return master_fit(with_allowance, false, true);
 }
 
@@ -926,7 +932,7 @@ int content_monotone_in_free_memory() {
                 const rt::PlanMargins margins{.base = 32 * kMiB,
                                               .reserve =
                                                   static_cast<std::uint64_t>(reserve_gib * kGiB),
-                                              .allowance = rt::kPlanWarmUpAllowanceBytes};
+                                              .allowance = kWarmUp};
                 failures += sweep_free_memory(
                     m, in, margins,
                     std::string(c.model->name) + " C" + std::to_string(c.lanes) + " ctx " +
@@ -947,11 +953,10 @@ int content_monotone_in_free_memory() {
     PlanLadderInputs pinned = automatic(4096, 4);
     pinned.context_pinned   = true;
     pinned.class_reserve    = true;
-    failures += sweep_free_memory(cliff, pinned,
-                                  rt::PlanMargins{.base      = 32 * kMiB,
-                                                  .reserve   = 2 * kGiB,
-                                                  .allowance = rt::kPlanWarmUpAllowanceBytes},
-                                  "the round-4 cliff (4x4096, WDDM)");
+    failures += sweep_free_memory(
+        cliff, pinned,
+        rt::PlanMargins{.base = 32 * kMiB, .reserve = 2 * kGiB, .allowance = kWarmUp},
+        "the round-4 cliff (4x4096, WDDM)");
     return failures;
 }
 

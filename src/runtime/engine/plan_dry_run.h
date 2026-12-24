@@ -9,10 +9,10 @@
 //               config names (attention, sliding and recurrent layers, the widths a prefill chunk
 //               holds), the family's model_type and the weight bytes (the artifact's tensors, a
 //               GGUF's tensor table, else the listed file sizes: WeightBasis says which);
-//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec)
-//               and the discrete facts the class reserve reads (WDDM, a display, a GPU sharing the
-//               host's memory), from the CUDA device or from a named board of core/data/
-//               gpu_facts.json (a what-if);
+//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec),
+//               the SMs (plan_warm_up_allowance) and the discrete facts the class reserve reads
+//               (WDDM, a display, a GPU sharing the host's memory), from the CUDA device or from a
+//               named board of core/data/gpu_facts.json (a what-if);
 //   the options EngineOptions, as the server builds them.
 //
 // Each rung's bytes are a start's where the facts name the model's state whole
@@ -77,6 +77,7 @@ struct PlanAxes {
     // An automatic chunk's widest (plan_widest_chunk of the model's routed experts; 0: none).
     std::uint32_t widest_chunk   = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
+    std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
 
@@ -132,8 +133,9 @@ struct HostTierSpec {
 // family's (plan_family_widens).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
-                                 std::uint32_t experts = 0, std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type = {});
+                                 std::uint64_t warm_up, std::uint32_t experts = 0,
+                                 std::uint32_t experts_per_token = 0,
+                                 std::string_view model_type     = {});
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).

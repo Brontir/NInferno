@@ -843,6 +843,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         probe.context_cache = ContextCacheOptions{.enabled = false};
         return normalize_engine_options(std::move(probe));
     };
+    // The graph allowance a rung's cost counts until its graphs are held.
+    const auto graph_allowance_of = [&](const Ladder& ladder, std::size_t index) {
+        const std::optional<PlanRungCost> cost =
+            rung_cost(ladder, ladder.rungs.at(index), false, false, false, true);
+        return cost ? cost->bytes - cost->held_bytes : std::uint64_t{0};
+    };
     const auto cost_of = [&](const Ladder& ladder, bool graphs_held, bool with_pin) {
         return PlanRungCostFn([&, graphs_held, with_pin, ladder_ptr = &ladder](
                                   std::size_t index) -> std::optional<PlanRungCost> {
@@ -860,12 +866,15 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         device.props.totalGlobalMem, paravirtual, with_display, device.props.integrated != 0);
     // The ladder's axes and margins (plan_dry_run.h): the seams the dry run without the weights
     // (ninferno-serve --plan --no-load) shares with a start.
-    const PlanAxes axes = plan_axes(unfitted, context.native, host_states_configured, class_reserve,
-                                    loaded.routed_experts, loaded.experts_per_token,
-                                    artifact_model_type(unfitted.artifact_path));
+    const std::uint64_t warm_up_allowance =
+        plan_warm_up_allowance(device.device_class().sms, device.device_class().max_threads_per_sm);
+    const PlanAxes axes =
+        plan_axes(unfitted, context.native, host_states_configured, class_reserve,
+                  warm_up_allowance, loaded.routed_experts, loaded.experts_per_token,
+                  artifact_model_type(unfitted.artifact_path));
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
-        plan_margins(axes).allowance != (automatic_fit ? kPlanWarmUpAllowanceBytes : 0)) {
+        plan_margins(axes).allowance != (automatic_fit ? warm_up_allowance : 0)) {
         throw std::logic_error("the plan axes disagree with the start's options");
     }
     const PlanMargins margins        = plan_margins(axes);
@@ -1259,7 +1268,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // round, then takes a request of every class of prefill width in 1..chunk through the same
     // path, where its prefill is recorded and not run (core/kernel_recording.h: 27B on an RTX 4070
     // Ti SUPER, 0.5 s where running them took 32); and a probe Program at the rung's context
-    // captures every decode graph class of it. The selection kept kPlanWarmUpAllowanceBytes and the
+    // captures every decode graph class of it. The selection kept plan_warm_up_allowance() and the
     // planned graph allowance for this; the free memory left is then measured, and the rung stays
     // when it still fits, else the plan moves to the first lower rung that does (never to a higher
     // one: re-measuring cannot move the plan above the declared selection). The probes hold one
@@ -1389,6 +1398,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         };
         std::size_t probe_buffer_bytes   = 0;
+        // Of the first probe's graphs, which the driver keeps for the rung's.
+        std::size_t graphs_kept          = 0;
         const auto probe_options         = [&](std::uint32_t max_context) {
             return probe_options_on(resolved, max_context);
         };
@@ -1501,11 +1512,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 }
                 left = taken_since_probe();
             }
-            // The warm-up is priced at the allowance the selection reserved for it (plan_ladder.h,
-            // kPlanWarmUpAllowanceBytes), topping what it left up to it; more is measured, and the
-            // check below moves the plan down.
-            warm_up.allowance_reserve_bytes =
-                kPlanWarmUpAllowanceBytes - std::min<std::size_t>(kPlanWarmUpAllowanceBytes, left);
+            // The warm-up is priced at the allowance the selection reserved for it, topping what it
+            // left up to it. What it left beyond that is the probe's graphs, as far as the rung's
+            // own graph allowance goes; more moves the plan down in the check below.
+            const std::size_t allowed       = std::min<std::size_t>(margins.allowance, left);
+            warm_up.allowance_reserve_bytes = margins.allowance - allowed;
+            graphs_kept                     = left - allowed;
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
         std::uint32_t probed = 0;
@@ -1535,13 +1547,19 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             // are out of free_now already.
             const std::size_t taken =
                 returned_graph_bytes + graph_shortfall_bytes + warm_up.allowance_reserve_bytes;
-            const std::uint64_t measured = free_now > taken ? free_now - taken : 0;
+            // Until a probe has made the rung's own graphs its cost counts their allowance whole.
+            const std::uint64_t free_for_rung =
+                free_now + (graph_memory_held
+                                ? 0
+                                : std::min<std::uint64_t>(graphs_kept,
+                                                          graph_allowance_of(served, chosen.rung)));
+            const std::uint64_t measured = free_for_rung > taken ? free_for_rung - taken : 0;
             last_measured                = measured;
             // The chosen rung keeps its admission tier (a WarmUp rung: its held bytes and the
             // base margin), so a probe's 6-40 MiB never refuse it before a graph is measured.
             const std::optional<PlanSelection> kept =
                 plan_warm_up_check(served.rungs, cost_of(served, graph_memory_held, false),
-                                   free_now, taken, margins, chosen);
+                                   free_for_rung, taken, margins, chosen);
             if (!kept) { refuse(measured); }
             chosen = *kept;
             // A move to the last rung on its held bytes holds the graphs from here on.
