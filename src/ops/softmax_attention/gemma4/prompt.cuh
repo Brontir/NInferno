@@ -1,8 +1,7 @@
 #pragma once
 
-// The prompt kernel of Gemma 4's one-byte rows from sm_89: calls of more than 16 tokens outside the
-// invariant route profile, heads of 256 and 512. E4M3 throughout, two thousand products an MMA
-// (m16n8k32) with nothing widened:
+// The prompt kernel of Gemma 4's FP8 rows from sm_89 (which calls take it: prompt.h), heads of 256
+// and 512. E4M3 throughout, two thousand products an MMA (m16n8k32) with nothing widened:
 //
 //   scores   K's codes by Q in two digits. A BF16 value has eight significant bits, an E4M3 code
 //            four: the value is its rounded code and the code of the rest, but for bits below
@@ -13,23 +12,28 @@
 //            The row's sum runs over the rounded weights, so a row whose weight sits on one key
 //            returns that key's value exactly.
 //   units    The largest weight is a code exactly: its rounding would weigh the most. Blackwell
-//            adds the values of all tiles up in one unit a row, under which its largest weight so
-//            far is 448; a larger one rescales the sums. An E4M3 MMA of Ada keeps some 13 bits of
-//            an FP32 sum and drops the rest towards zero (#1662), which over a hundred tiles took
-//            a percent off a row. Its FP16 sums are sound, so there a tile is summed in FP16, in
-//            a unit of its own, and joins the row's FP32 sums by an FMA.
+//            adds the values of many tiles up in one unit a row, under which the largest weight
+//            that set it is 112 and one of 448 still fits; a larger one rescales the sums. An E4M3
+//            MMA of Ada keeps some 13 bits of an FP32 sum and drops the rest towards zero (#1662),
+//            which over a hundred tiles took a percent off a row. Its FP16 sums are sound, so
+//            there a tile is summed in FP16, in a unit of its own, and joins the row's FP32 sums by
+//            an FMA.
 //   lengths  V's rows are of one length, as Gemma 4 norms them
 //            (Gemma4AttentionEnvelope::unit_values): the codes' smallest step would swallow the
 //            weight of a key whose row is far shorter than another's.
 //   bytes    A key tile where a row sees nothing adds zeros and changes no unit: a row's bytes
-//            depend on the row and its keys alone, whatever call it comes in and whatever stands
-//            beside it.
+//            depend on the row and its keys alone, whatever call it comes in, of whatever width,
+//            and whatever stands beside it.
+//   blocks   A row's sums over every 2,048 keys of a full layer start from zero, are rounded to
+//            FP16 and join in the order of the text. So the blocks of a few rows may run on as many
+//            SMs (prompt_cut.h).
 //
 // A warp owns 16 query rows over all of their keys (heads of 256), or two warps share them, half of
 // the head dims each, and add their scores up (512). A CTA walks the keys in tiles of 32. Between
 // two barriers a warp scores tile p, sends for the values of p and the keys of p + 1, and folds the
 // values of p - 1 in; the other half of the warps scores last. So one warp of a scheduler has
-// matrix products to run while the other turns scores into weights or waits for its copies.
+// matrix products to run while the other turns scores into weights or waits for its copies. In a
+// CTA of 16 rows, a few tokens' one, a warp does one of the two (Gemma4PromptShape::Roles).
 
 #include "ops/common/fp8_e4m3.cuh"
 #include "ops/common/math.cuh"
@@ -37,6 +41,7 @@
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/kernel.cuh"
+#include "ops/softmax_attention/gemma4/prompt_walk.cuh"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <cuda_bf16.h>
@@ -47,28 +52,16 @@
 
 namespace ninferno::ops {
 
-template <int D>
-struct Gemma4PromptTile {
-    static_assert(D == 256 || D == 512);
-    static constexpr int Halves  = D / 256; // warps that share 16 rows
-    static constexpr int Warps   = 4 * Halves;
-    static constexpr int Threads = Warps * 32;
-    static constexpr int Rows    = 64;
-    static constexpr int Keys    = 32;
-    static constexpr int Codes   = Keys * D;
-    // Two tiles of keys and two of values; a tile's K scales stay a step longer than its keys, so
-    // there are four of them; and the scores of two tiles, FP16 pairs as the lanes hold them.
-    static constexpr int KeysAt        = 0;
-    static constexpr int ValuesAt      = 2 * Codes;
-    static constexpr int KeyScalesAt   = 4 * Codes;
-    static constexpr int ValueScalesAt = KeyScalesAt + 4 * Keys * 4;
-    static constexpr int ScoresAt      = ValueScalesAt + 2 * Keys * 4;
-    static constexpr int WarpScores    = 16 * Keys * 2;
-    static constexpr int Bytes         = ScoresAt + 2 * Warps * WarpScores;
-    // A thread copies the 16-byte chunks of one key of a tile: `KeyThreads` threads a key.
-    static constexpr int KeyThreads = Threads / Keys;
-    static constexpr int KeyCopies  = D / 16 / KeyThreads;
-    static_assert(KeyThreads * KeyCopies * 16 == D);
+template <int D, int R>
+struct Gemma4PromptTile : Gemma4PromptShape<D, R> {
+    using Shape = Gemma4PromptShape<D, R>;
+    // A tile's K scales stay a step longer than its keys, so there are four of them; and the scores
+    // of two tiles, FP16 pairs as the lanes hold them.
+    static constexpr int KeyScalesAt   = Shape::Staged;
+    static constexpr int ValueScalesAt = KeyScalesAt + 4 * Shape::Keys * 4;
+    static constexpr int ScoresAt      = ValueScalesAt + 2 * Shape::Keys * 4;
+    static constexpr int WarpScores    = 16 * Shape::Keys * 2;
+    static constexpr int Bytes         = ScoresAt + 2 * Shape::Folders * WarpScores;
 };
 
 namespace detail {
@@ -98,41 +91,6 @@ __device__ __forceinline__ void gemma4_mma_fp8_acc16(unsigned (&c)[2], const uns
 #endif
 }
 
-// cp.async to a shared address: 16 bytes past the L1, and 4; `bytes` 0 stores zeros and reads
-// nothing.
-__device__ __forceinline__ void gemma4_copy16(unsigned to, const void* from, int bytes) {
-#if NINFERNO_HAS_CP_ASYNC
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
-                 :
-                 : "r"(to), "l"(from), "r"(bytes));
-#endif
-}
-
-__device__ __forceinline__ void gemma4_copy4(unsigned to, const void* from, int bytes) {
-#if NINFERNO_HAS_CP_ASYNC
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;\n"
-                 :
-                 : "r"(to), "l"(from), "r"(bytes));
-#endif
-}
-
-// A barrier that warps may reach from different places of the code.
-__device__ __forceinline__ void gemma4_meet() {
-    asm volatile("barrier.cta.sync 0;\n" ::: "memory");
-}
-
-__device__ __forceinline__ float gemma4_rcp(float x) {
-    float y;
-    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
-    return y;
-}
-
-__device__ __forceinline__ float gemma4_log2(float x) {
-    float y;
-    asm("lg2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
-    return y;
-}
-
 // The largest E4M3 value of a normal binade at or below x.
 __device__ __forceinline__ float gemma4_e4m3_floor(float x) {
     return __uint_as_float(__float_as_uint(x) & 0xfff00000u);
@@ -149,14 +107,16 @@ __device__ __forceinline__ unsigned gemma4_hadd2(unsigned a, unsigned b) {
 
 } // namespace detail
 
-template <int D>
-__launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
-    void gemma4_prompt_kernel(const Gemma4AttentionArgs args) {
-    using Tile             = Gemma4PromptTile<D>;
+// Sweep: a CTA may walk over more than one key block (Gemma4PromptBlocks).
+template <int D, int R, bool Sweep>
+__launch_bounds__(Gemma4PromptTile<D, R>::Threads, D == 256 ? 2 : 1) __global__
+    void gemma4_prompt_kernel(const Gemma4AttentionArgs args, const detail::Gemma4PromptWork work) {
+    using Tile             = Gemma4PromptTile<D, R>;
+    using Walk             = detail::Gemma4PromptWalk<D, R>;
     constexpr int Halves   = Tile::Halves;
     constexpr int Keys     = Tile::Keys;
     constexpr int Steps    = 8;                       // a warp's 256 dims, 32 an MMA of K
-    constexpr int Chunks   = 16;                      // and 16 a chunk
+    constexpr int Chunks   = Tile::Chunks;            // and 16 a chunk
     constexpr bool OneUnit = kGemma4BuildArch >= 120; // for all the tiles of a row
     const float NegInf     = -CUDART_INF_F;
 
@@ -164,32 +124,14 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
     unsigned char* const smem = gemma4_prompt_smem;
     const unsigned base       = smem_addr(smem);
 
-    const int tid  = static_cast<int>(threadIdx.x);
-    const int warp = tid >> 5;
-    const int lane = tid & 31;
-    const int gid  = lane >> 2;
-    const int tig  = lane & 3;
-    const int half = Halves > 1 ? warp & 1 : 0;
-
-    const int tokens     = args.tokens;
-    const int group_log2 = 31 - __clz(args.q_heads / args.kv_heads);
-    const int group_mask = (1 << group_log2) - 1;
-    const int kv_head    = static_cast<int>(blockIdx.y);
-    const int window     = args.window;
-    const bool block     = args.block != 0;
-    const int p0         = args.positions[0];
-    // A padding column (positions repeating the last real one) is the last real column again.
-    const int p_last = gemma4_call_end(args.positions, tokens) - 1;
-    // The last rows see the most keys and go first.
-    const int block_row =
-        (static_cast<int>(gridDim.x) - 1 - static_cast<int>(blockIdx.x)) * Tile::Rows;
-    const int warp_row  = block_row + (warp / Halves) * 16;
-    const auto position = [&](int row) { return min(p0 + (row >> group_log2), p_last); };
-    const auto oldest   = [&](int p) { return window > 0 ? max(0, p - window + 1) : 0; };
+    const detail::Gemma4PromptPart part(work);
+    const Walk walk(args, base, part.item, work.row_blocks, part.block);
+    if (walk.tile0 >= walk.tiles) { return; } // a block past the item's keys
+    const int warp = walk.warp, lane = walk.lane, gid = walk.gid, tig = walk.tig;
+    const int half = walk.half;
 
     // The lane's rows, gid and gid + 8 of the warp's: the keys they see, what turns a sum of codes
     // into an exponent of two, and the digits of their Q as the MMA reads them.
-    int first[2], last[2];
     float unit[2];
     unsigned digits[2][Steps][4];
     {
@@ -197,26 +139,11 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
         float squares[2] = {0.0f, 0.0f};
 #pragma unroll
         for (int r = 0; r < 2; ++r) {
-            const int row           = warp_row + gid + 8 * r;
-            const int token         = row >> group_log2;
-            const bool live         = token < tokens;
-            first[r]                = live ? oldest(position(row)) : 0x7fffffff;
-            last[r]                 = !live ? -1 : block ? p_last : position(row);
-            const std::int64_t head = static_cast<std::int64_t>(token) * args.q_heads +
-                                      (kv_head << group_log2) + (row & group_mask);
-            const __nv_bfloat16* src = args.q + head * D + half * 256 + 4 * tig;
+            const int row = walk.warp_row + gid + 8 * r;
+            walk.query(row, q[r]);
 #pragma unroll
-            for (int c = 0; c < Chunks; ++c) {
-                const uint2 v =
-                    live ? __ldg(reinterpret_cast<const uint2*>(src + 16 * c)) : make_uint2(0u, 0u);
-                unsigned bits[4];
-                unpack_bf16x2_to_fp32_bits(v.x, bits[0], bits[1]);
-                unpack_bf16x2_to_fp32_bits(v.y, bits[2], bits[3]);
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    q[r][c][i] = __uint_as_float(bits[i]);
-                    squares[r] = __fmaf_rn(q[r][c][i], q[r][c][i], squares[r]);
-                }
+            for (int i = 0; i < 4 * Chunks; ++i) {
+                squares[r] = __fmaf_rn(q[r][i >> 2][i & 3], q[r][i >> 2][i & 3], squares[r]);
             }
             squares[r] = warp_sum<4>(squares[r]);
         }
@@ -258,108 +185,39 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
         }
     }
 
-    // The keys some row of the CTA sees, in tiles; and those every row of the warp sees, whose
-    // tiles need no mask.
-    const int end_row  = min(block_row + Tile::Rows, tokens << group_log2) - 1;
-    const int seen_lo  = oldest(position(block_row));
-    const int seen_hi  = block ? p_last : position(end_row);
-    const int tile0    = seen_lo / Keys;
-    const int tiles    = seen_hi / Keys + 1;
-    const bool whole   = warp_row + 15 <= end_row;
-    const int clear_lo = whole ? oldest(position(warp_row + 15)) : 0x7fffffff;
-    const int clear_hi = !whole ? -1 : block ? p_last : position(warp_row);
-
-    // Where a tile's rows lie: in the cache's ring, its page pool or among the call's own rows. A
-    // thread copies one key's chunks and looks up that row alone; rows nobody here sees are zeros.
-    struct Row {
-        unsigned at; // in rows, from the start of its plane
-        bool own;
-        bool seen;
-    };
-
-    const int binding         = detail::gemma4_kv_binding(args.kv, args.batch_row);
-    const std::int32_t* table = detail::gemma4_kv_table(args.kv, binding);
-    const auto plane = static_cast<unsigned>(detail::gemma4_kv_plane_offset(args.kv, binding) / D +
-                                             static_cast<std::int64_t>(kv_head) * args.capacity);
-    const auto own_plane = static_cast<unsigned>(kv_head * args.call_capacity);
-    const int own_from   = args.call_k != nullptr ? p0 : 0x7fffffff;
-    // The laps a ring has behind it: the keys of a CTA take in one end of its storage at most.
-    const int lap      = seen_lo / args.capacity * args.capacity;
-    const int own_lap  = args.call_k != nullptr ? p0 / args.call_capacity * args.call_capacity : 0;
-    const int my_key   = tid / Tile::KeyThreads;
-    const int my_chunk = tid % Tile::KeyThreads;
-    const auto find    = [&](int tile) {
-        const int key = tile * Keys + my_key;
-        Row row;
-        row.own  = key >= own_from;
-        row.seen = key >= seen_lo && key <= seen_hi;
-        if (table != nullptr) {
-            row.at = plane + static_cast<unsigned>(detail::gemma4_kv_page_slot(table, key));
-        } else {
-            const int turn = row.own ? args.call_capacity : args.capacity;
-            const int slot = key - (row.own ? own_lap : lap);
-            row.at         = (row.own ? own_plane : plane) +
-                     static_cast<unsigned>(slot >= turn ? slot - turn : slot);
-        }
-        return row;
-    };
-    // Sends for the values of a tile, whose row the thread has, and the keys of the next. The
-    // chunks of a key lie XORed with its number: an ldmatrix reads one chunk of eight keys. All
-    // the addresses come first: a copy holds its registers until it leaves the queue.
-    const unsigned my_place = base + my_key * D;
-    const auto codes_of     = [&](const Row& row, const void* cache, const void* own) {
-        return static_cast<const std::uint8_t*>(row.own ? own : cache) +
-               static_cast<std::size_t>(row.at) * D + my_chunk * 16;
-    };
-    const auto copy_codes = [&](unsigned to, const std::uint8_t* from, int bytes) {
-#pragma unroll
-        for (int i = 0; i < Tile::KeyCopies; ++i) {
-            const int chunk = my_chunk + i * Tile::KeyThreads;
-            const int place = Tile::KeyThreads == 8 ? (((my_chunk ^ my_key) & 7) << 4) + i * 128
-                                                    : (chunk ^ (my_key & 7)) << 4;
-            detail::gemma4_copy16(to + place, from + i * Tile::KeyThreads * 16, bytes);
-        }
-    };
-    const auto stage_keys = [&](const Row& row, int tile) {
-        copy_codes(my_place + Tile::KeysAt + (tile & 1) * Tile::Codes,
-                   codes_of(row, args.cache_k, args.call_k), row.seen ? 16 : 0);
+    // Sends for the values of a tile, whose row the thread has, and the keys of the next.
+    const int my_key      = walk.my_key;
+    const int my_chunk    = walk.my_chunk;
+    const auto stage_keys = [&](const detail::Gemma4PromptRow& row, int tile) {
+        walk.stage_keys(row, tile);
         if (my_chunk == 0) {
             detail::gemma4_copy4(base + Tile::KeyScalesAt + ((tile & 3) * Keys + my_key) * 4,
-                                 (row.own ? args.call_k_scale : args.k_scale) + row.at,
-                                 row.seen ? 4 : 0);
+                                 walk.key_scale(row), row.seen ? 4 : 0);
         }
     };
-    const auto stage = [&](Row& row, int tile) {
-        const std::uint8_t* const values = codes_of(row, args.cache_v, args.call_v);
-        const float* const value_scales  = (row.own ? args.call_v_scale : args.v_scale) + row.at;
-        const int seen                   = row.seen ? 16 : 0;
-        row                              = find(tile + 1); // past the last tile: a row nobody sees
-        copy_codes(my_place + Tile::ValuesAt + (tile & 1) * Tile::Codes, values, seen);
+    const auto stage = [&](detail::Gemma4PromptRow& row, int tile) {
+        const std::uint8_t* const values = walk.codes_of(row, args.cache_v, args.call_v);
+        const float* const value_scales  = walk.value_scale(row);
+        const bool seen                  = row.seen;
+        row = walk.find(tile + 1); // past the last tile: a row nobody sees
+        walk.stage_values(values, seen, tile);
         if (my_chunk == 0) {
             detail::gemma4_copy4(base + Tile::ValueScalesAt + ((tile & 1) * Keys + my_key) * 4,
-                                 value_scales, seen >> 2);
+                                 value_scales, seen ? 4 : 0);
         }
         stage_keys(row, tile + 1);
         cp_commit();
     };
 
-    // Four 8 x 16-byte matrices an ldmatrix: chunks c and c + 1 of two times eight keys; and the
-    // same chunk of all 32 keys of V.
-    const int lane8        = lane & 7;
-    const unsigned keys_at = base + Tile::KeysAt + ((lane >> 4) * 8 + lane8) * D + half * 256 +
-                             ((((lane >> 3) & 1) ^ lane8) << 4);
-    const unsigned values_at =
-        base + Tile::ValuesAt + ((lane >> 3) * 8 + lane8) * D + half * 256 + (lane8 << 4);
-    const auto scores_at = [&](int tile, int of_warp) {
+    const unsigned keys_at   = base + Tile::KeysAt + walk.keys_at();
+    const unsigned values_at = base + Tile::ValuesAt + walk.values_at();
+    const auto scores_at     = [&](int tile, int of_warp) {
         return reinterpret_cast<uint4*>(smem + Tile::ScoresAt +
-                                        ((tile & 1) * Tile::Warps + of_warp) * Tile::WarpScores) +
+                                            ((tile & 1) * Tile::Folders + of_warp) * Tile::WarpScores) +
                lane;
     };
     const auto score = [&](int tile) {
         const unsigned at = keys_at + (tile & 1) * Tile::Codes;
-        // Pairs of chunks in the order 0, 4, 1, 5, ...: a register's address serves two loads.
-        const auto place = [&](int k) { return (at ^ ((k >> 1) << 5)) + (k & 1) * 128; };
-        const auto step  = [](int k) { return (k >> 1) + (k & 1) * 4; };
         unsigned s[4][2]; // FP16 pairs of keys 8n + 2 tig and the next, rows gid and gid + 8
 #pragma unroll
         for (int n = 0; n < 4; ++n) { s[n][0] = s[n][1] = 0u; }
@@ -370,35 +228,35 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
         for (int k = 0; k < Steps; ++k) {
             // Three products of other sums stand between two of one, and a load goes out as soon as
             // its registers are free.
-            const unsigned next = place(k + 1);
-            detail::gemma4_mma_fp8_acc16(s[0], digits[0][step(k)], x[0], x[1]);
-            detail::gemma4_mma_fp8_acc16(s[1], digits[0][step(k)], x[2], x[3]);
-            detail::gemma4_mma_fp8_acc16(s[2], digits[0][step(k)], y[0], y[1]);
-            detail::gemma4_mma_fp8_acc16(s[3], digits[0][step(k)], y[2], y[3]);
-            detail::gemma4_mma_fp8_acc16(s[0], digits[1][step(k)], x[0], x[1]);
-            detail::gemma4_mma_fp8_acc16(s[1], digits[1][step(k)], x[2], x[3]);
+            const unsigned next = Walk::pair_place(at, k + 1);
+            detail::gemma4_mma_fp8_acc16(s[0], digits[0][Walk::pair_of(k)], x[0], x[1]);
+            detail::gemma4_mma_fp8_acc16(s[1], digits[0][Walk::pair_of(k)], x[2], x[3]);
+            detail::gemma4_mma_fp8_acc16(s[2], digits[0][Walk::pair_of(k)], y[0], y[1]);
+            detail::gemma4_mma_fp8_acc16(s[3], digits[0][Walk::pair_of(k)], y[2], y[3]);
+            detail::gemma4_mma_fp8_acc16(s[0], digits[1][Walk::pair_of(k)], x[0], x[1]);
+            detail::gemma4_mma_fp8_acc16(s[1], digits[1][Walk::pair_of(k)], x[2], x[3]);
             if (k + 1 < Steps) { ldmatrix_x4(x[0], x[1], x[2], x[3], next); }
-            detail::gemma4_mma_fp8_acc16(s[2], digits[1][step(k)], y[0], y[1]);
-            detail::gemma4_mma_fp8_acc16(s[3], digits[1][step(k)], y[2], y[3]);
+            detail::gemma4_mma_fp8_acc16(s[2], digits[1][Walk::pair_of(k)], y[0], y[1]);
+            detail::gemma4_mma_fp8_acc16(s[3], digits[1][Walk::pair_of(k)], y[2], y[3]);
             if (k + 1 < Steps) { ldmatrix_x4(y[0], y[1], y[2], y[3], next + 16 * D); }
         }
-        uint4* const to = scores_at(tile, warp);
+        uint4* const to = scores_at(tile, warp); // a folder of the same rows and dims
         to[0]           = make_uint4(s[0][0], s[0][1], s[1][0], s[1][1]);
         to[32]          = make_uint4(s[2][0], s[2][1], s[3][0], s[3][1]);
     };
 
-    // The rows' sums so far, in units of 2^exponent of the weights: of V's codes by P's (acc[2c +
-    // i]: dim 16c + 2 gid + i of the warp's), and of P's codes over the V scales.
-    float acc[2 * Chunks][4];
-#pragma unroll
-    for (int n = 0; n < 2 * Chunks; ++n) { acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0f; }
-    float sum[2]                 = {0.0f, 0.0f};
-    float exponent[2]            = {-1e30f, -1e30f};
-    constexpr float kCodeMaxLog2 = 8.807355f; // of 448, the largest code
+    // The rows' sums so far: of V's codes by P's (acc[2c + i]: dim 16c + 2 gid + i of the warp's),
+    // and of P's codes over the V scales.
+    detail::Gemma4PromptSums sums;
+    float (&acc)[detail::Gemma4PromptSums::Quads][4] = sums.acc;
+    float (&sum)[2]                                  = sums.sum;
+    float (&exponent)[2]                             = sums.exponent;
+    constexpr float kCodeMaxLog2                     = 8.807355f; // of 448, the largest code
+    constexpr float kDownLog2                        = 12.0f;     // before: sums into FP16's range
     const auto fold              = [&]<bool Masked>(int tile) {
         unsigned s[4][2]; // as `score` left them; of two halves the sum, the same in both warps
         {
-            const uint4* const x = scores_at(tile, warp - half);
+            const uint4* const x = scores_at(tile, warp % Tile::Folders - half);
             const uint4 u[2]     = {x[0], x[32]};
 #pragma unroll
             for (int n = 0; n < 4; ++n) {
@@ -414,23 +272,31 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
                 }
             }
         }
-        // Keys 8n + 2 tig + j of the tile: the inverse V scale; log2 of the weight in codes, for
-        // both rows; and the largest of a row.
+        // Keys 8n + 2 tig + j of the tile: log2 of the weight in codes, for both rows, and the
+        // largest of a row.
         const float* const k_scales =
             reinterpret_cast<const float*>(smem + Tile::KeyScalesAt) + (tile & 3) * Keys + 2 * tig;
         const float* const v_scales = reinterpret_cast<const float*>(smem + Tile::ValueScalesAt) +
                                       (tile & 1) * Keys + 2 * tig;
-        float inverse[4][2];
+        const auto v_scale = [&](int n) { // an unseen row's is 0
+            const float2 v = load_vec<float2>(v_scales + 8 * n);
+            return make_float2(fmaxf(v.x, 1e-30f), fmaxf(v.y, 1e-30f));
+        };
+        int first[2], last[2]; // the keys the rows see
+        if constexpr (Masked) {
+#pragma unroll
+            for (int r = 0; r < 2; ++r) {
+                first[r] = walk.first_key(walk.warp_row + gid + 8 * r);
+                last[r]  = walk.last_key(walk.warp_row + gid + 8 * r);
+            }
+        }
         float p[4][2][2];
         float top[2] = {NegInf, NegInf};
 #pragma unroll
         for (int n = 0; n < 4; ++n) {
-            const float2 k       = load_vec<float2>(k_scales + 8 * n);
-            const float2 v       = load_vec<float2>(v_scales + 8 * n);
-            const float scale[2] = {fmaxf(v.x, 1e-30f), fmaxf(v.y, 1e-30f)}; // 0: an unseen row
-            const float log2[2]  = {detail::gemma4_log2(scale[0]), detail::gemma4_log2(scale[1])};
-            inverse[n][0]        = detail::gemma4_rcp(scale[0]);
-            inverse[n][1]        = detail::gemma4_rcp(scale[1]);
+            const float2 k      = load_vec<float2>(k_scales + 8 * n);
+            const float2 v      = v_scale(n);
+            const float log2[2] = {detail::gemma4_log2(v.x), detail::gemma4_log2(v.y)};
 #pragma unroll
             for (int r = 0; r < 2; ++r) {
                 const __half2 pair = detail::gemma4_half2(s[n][r]);
@@ -446,33 +312,31 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
                 top[r] = fmaxf(top[r], fmaxf(p[n][r][0], p[n][r][1]));
             }
         }
-        float most[2]; // of the tile
+        float most[2], was[2], now[2]; // the tile's largest; the sums' unit before it and with it
 #pragma unroll
         for (int r = 0; r < 2; ++r) {
-            most[r] = warp_max<4>(top[r]);
-            top[r]  = fmaxf(exponent[r], OneUnit ? most[r] : ceilf(most[r]));
+            most[r]     = warp_max<4>(top[r]);
+            was[r]      = sums.unit(exponent[r]);
+            exponent[r] = sums.grown(exponent[r], most[r]);
+            now[r]      = sums.unit(exponent[r]);
         }
-        if (__any_sync(0xffffffffu, top[0] != exponent[0] || top[1] != exponent[1])) {
-            const float step[2] = {exp2_approx(exponent[0] - top[0]),
-                                   exp2_approx(exponent[1] - top[1])};
+        if (__any_sync(0xffffffffu, now[0] != was[0] || now[1] != was[1])) {
+            const float step[2] = {exp2_approx(was[0] - now[0]), exp2_approx(was[1] - now[1])};
 #pragma unroll
             for (int n = 0; n < 2 * Chunks; ++n) {
 #pragma unroll
                 for (int i = 0; i < 4; ++i) { acc[n][i] *= step[i >> 1]; }
             }
 #pragma unroll
-            for (int r = 0; r < 2; ++r) {
-                sum[r] *= step[r];
-                exponent[r] = top[r];
-            }
+            for (int r = 0; r < 2; ++r) { sum[r] *= step[r]; }
         }
-        // The weights in units of 2^exponent, 448 of them or, of a tile summed apart, as many as
+        // The weights in the sums' unit, 448 codes of it or, of a tile summed apart, as many as
         // keep its FP16 sums in range: 448 codes of 130 and their rounding at most, and the tile's
         // largest weight a code.
         float up[2], down[2];
 #pragma unroll
         for (int r = 0; r < 2; ++r) {
-            const float unit_log2 = (OneUnit ? kCodeMaxLog2 : 0.0f) - exponent[r];
+            const float unit_log2 = (OneUnit ? kCodeMaxLog2 : -kDownLog2) - now[r];
             float all             = 0.0f;
 #pragma unroll
             for (int n = 0; n < 4; ++n) {
@@ -506,22 +370,22 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
                 const unsigned code = detail::gemma4_e4m3x4(w[0], w[1], w[2], w[3]);
                 const float2 lo     = __half22float2(detail::e4m3x2_to_half2(code));
                 const float2 hi     = __half22float2(detail::e4m3x2_to_half2(code >> 16));
-                codes               = __fmaf_rn(lo.x, inverse[2 * h][0], codes);
-                codes               = __fmaf_rn(lo.y, inverse[2 * h][1], codes);
-                codes               = __fmaf_rn(hi.x, inverse[2 * h + 1][0], codes);
-                codes               = __fmaf_rn(hi.y, inverse[2 * h + 1][1], codes);
+                const float2 u = v_scale(2 * h), v = v_scale(2 * h + 1); // no register to keep them
+                codes               = __fmaf_rn(lo.x, detail::gemma4_rcp(u.x), codes);
+                codes               = __fmaf_rn(lo.y, detail::gemma4_rcp(u.y), codes);
+                codes               = __fmaf_rn(hi.x, detail::gemma4_rcp(v.x), codes);
+                codes               = __fmaf_rn(hi.y, detail::gemma4_rcp(v.y), codes);
                 weights[2 * h + r]  = code;
             }
             sum[r] = OneUnit ? sum[r] + codes : __fmaf_rn(codes, down[r], sum[r]);
         }
         const unsigned at = values_at + (tile & 1) * Tile::Codes;
-        // Chunks in the order 0, 8, 1, 9, ... likewise.
-        const auto load = [&](unsigned (&w)[4], int i) {
-            ldmatrix_x4_t(w[0], w[1], w[2], w[3], (at ^ ((i >> 1) << 4)) + (i & 1) * 128);
+        const auto load   = [&](unsigned (&w)[4], int i) {
+            ldmatrix_x4_t(w[0], w[1], w[2], w[3], Walk::chunk_place(at, i));
         };
         [[maybe_unused]] unsigned o[2][2][2];
         [[maybe_unused]] const auto join = [&](int i, const unsigned (&from)[2][2]) {
-            const int c = (i >> 1) + (i & 1) * 8;
+            const int c = Walk::chunk_of(i);
 #pragma unroll
             for (int k = 0; k < 2; ++k) {
                 float (&to)[4] = acc[2 * c + k];
@@ -545,7 +409,7 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
                                       __byte_perm(w[2], w[3], 0x7531)};
             if (i + 2 < Chunks) { load(w, i + 2); }
             if constexpr (OneUnit) {
-                const int c   = (i >> 1) + (i & 1) * 8;
+                const int c   = Walk::chunk_of(i);
                 float (&a)[4] = acc[2 * c];
                 float (&b)[4] = acc[2 * c + 1];
                 mma_fp8_e4m3(a[0], a[1], a[2], a[3], weights[0], weights[1], weights[2], weights[3],
@@ -568,11 +432,39 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
         }
     };
 
-    Row row = find(tile0);
+    const detail::Gemma4PromptBlocks<D, R, Sweep> blocks{work, part, walk};
+    const int tile0 = walk.tile0, tiles = walk.tiles;
+    detail::Gemma4PromptRow row = walk.find(tile0);
     stage_keys(row, tile0);
     cp_commit();
-    // After barrier p the keys of tile p and the values of p - 1 are there. The late half of the
-    // warps runs the same loop half a step ahead: it meets the others before it scores.
+    sums.clear();
+    const auto fold_any = [&](int tile) {
+        if (walk.clear(tile)) {
+            fold.template operator()<false>(tile);
+        } else {
+            fold.template operator()<true>(tile);
+        }
+    };
+    // After barrier p the keys of tile p are there, and the values of p - 1.
+    if constexpr (Tile::Roles) {
+#pragma unroll 1
+        for (int tile = tile0;; ++tile) {
+            cp_wait<0>();
+            __syncthreads();
+            if (tile < tiles) { stage(row, tile); }
+            if (warp < Tile::Folders) {
+                if (tile < tiles) { score(tile); }
+            } else if (tile > tile0) {
+                fold_any(tile - 1);
+            }
+            if (tile == tiles) { break; }
+        }
+        if (warp < Tile::Folders) { return; }
+        blocks.end(sums);
+        return;
+    }
+    // The late half of the warps runs the same loop half a step ahead: it meets the others before
+    // it scores.
     const bool late = warp >= Tile::Warps / 2;
 #pragma unroll 1
     for (int tile = late ? tile0 - 1 : tile0;; ++tile) {
@@ -582,42 +474,23 @@ __launch_bounds__(Gemma4PromptTile<D>::Threads, D == 256 ? 2 : 1) __global__
         }
         if (tile >= tile0) {
             if (tile < tiles) { stage(row, tile); }
-            if (tile > tile0) {
-                const int key = (tile - 1) * Keys;
-                if (key >= clear_lo && key + Keys - 1 <= clear_hi) {
-                    fold.template operator()<false>(tile - 1);
-                } else {
-                    fold.template operator()<true>(tile - 1);
-                }
-            }
+            if (tile > tile0) { fold_any(tile - 1); }
             if (tile == tiles) { break; }
         }
         if (late) {
             cp_wait<0>();
             detail::gemma4_meet();
         }
+        // One half before a barrier, the other after it: one has work while the other waits for the
+        // sums of the blocks before.
+        if (blocks.turns(tile)) {
+            blocks.leave(sums, tile);
+            sums.clear();
+        }
         const int next = late ? tile + 1 : tile;
         if (next < tiles) { score(next); }
     }
-
-#pragma unroll
-    for (int r = 0; r < 2; ++r) {
-        const int out_row  = warp_row + gid + 8 * r;
-        const int token    = out_row >> group_log2;
-        const float weight = 1.0f / warp_sum<4>(sum[r]);
-        if (token >= tokens) { continue; }
-        const std::int64_t head = static_cast<std::int64_t>(token) * args.q_heads +
-                                  (kv_head << group_log2) + (out_row & group_mask);
-        __nv_bfloat16* const to = args.out + head * D + half * 256 + 4 * tig;
-#pragma unroll
-        for (int c = 0; c < Chunks; ++c) {
-            const float (&a)[4] = acc[2 * c];
-            const float (&b)[4] = acc[2 * c + 1];
-            store_vec(to + 16 * c,
-                      make_uint2(pack_bf16x2(a[2 * r] * weight, b[2 * r] * weight),
-                                 pack_bf16x2(a[2 * r + 1] * weight, b[2 * r + 1] * weight)));
-        }
-    }
+    blocks.end(sums);
 }
 
 } // namespace ninferno::ops

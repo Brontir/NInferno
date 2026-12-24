@@ -13,6 +13,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -756,20 +758,24 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
 // tokens of a decode call: its outputs are one call's, bit for bit. A call's later rows are not
 // there yet. Then a verify of 20 of its tokens in a call of 32, whose other columns repeat the last
 // one: the 20 keep their bits, and the others are numbers.
-int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
-    constexpr int kTokens = 1024;
+//
+// In the prefill profile the calls of heads of 256 and 512 over FP8 rows may be of any width, 1
+// included, and however many CTAs of the board share them (`any_width`: CTAs at a time, 0 for the
+// board's, and calls): a full layer's 4,096 tokens go over several blocks of keys.
+int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed, int total = 1024,
+             const std::vector<std::pair<int, std::vector<int>>>& any_width = {}) {
     std::mt19937 rng(seed);
     const std::size_t column_kv = static_cast<std::size_t>(g.Hkv) * g.D;
     const std::size_t column_q  = static_cast<std::size_t>(g.Hq) * g.D;
-    const Row row{context, random_bits((context + kTokens) * column_kv, rng),
-                  random_bits((context + kTokens) * column_kv, rng),
-                  random_bits(kTokens * column_q, rng)};
-    const int capacity = std::max(context, g.window) + kTokens;
-    std::vector<int> positions(kTokens);
+    const Row row{context, random_bits((context + total) * column_kv, rng),
+                  random_bits((context + total) * column_kv, rng),
+                  random_bits(total * column_q, rng)};
+    const int capacity = std::max(context, g.window) + total;
+    std::vector<int> positions(total);
     std::iota(positions.begin(), positions.end(), context);
     auto dq = upload(row.q), dp = upload(positions);
-    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, kTokens});
-    const Tensor p(dp.data(), DType::I32, {kTokens});
+    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, total});
+    const Tensor p(dp.data(), DType::I32, {total});
     const DType dtype       = codes ? ops::kGemma4RowDtype : DType::BF16;
     const std::size_t rows  = static_cast<std::size_t>(capacity) * g.Hkv;
     const std::string label = std::string("cuts ") + g.name + (codes ? " codes" : " BF16") +
@@ -789,10 +795,14 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
                                        .k_scale = scale(ks),
                                        .v_scale = scale(vs)};
         const int all = queries.ne[2];
-        const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(context + kTokens),
-                                                    kTokens, /*unit_values=*/true};
-        WorkspaceArena workspace(std::max<std::size_t>(
-            1, ops::gemma4_attention_workspace_bytes(g.D, g.Hq, g.Hkv, envelope, g.window)));
+        // Of a call as a prompt's program gives it: the keys it reaches.
+        const auto reach = [&](int end, int tokens) {
+            return ops::Gemma4AttentionEnvelope{static_cast<std::uint32_t>(context + end), tokens,
+                                                /*unit_values=*/true};
+        };
+        WorkspaceArena workspace(
+            std::max<std::size_t>(1, ops::gemma4_attention_workspace_bytes(
+                                         g.D, g.Hq, g.Hkv, reach(total, total), g.window)));
         GuardedDeviceBuffer out(all * column_q * 2);
         const Tensor o(out.data(), DType::BF16, {g.D, g.Hq, all});
         fill(g, row, 0, context, 256, layer);
@@ -801,13 +811,23 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
             fill(g, row, context + at, context + std::min(at + n, real), n, layer);
             Tensor part = o.slice(2, at, n);
             ops::gemma4_attention(queries.slice(2, at, n), places.slice(0, at, n), layer, 1.0F,
-                                  envelope, workspace, part, nullptr);
+                                  reach(at + n, n), workspace, part, nullptr);
             at += n;
         }
         CUDA_CHECK(cudaDeviceSynchronize());
         return download<std::uint16_t>(out, all * column_q);
     };
-    const std::vector<std::uint16_t> whole = run({kTokens}, q, p, kTokens);
+    const std::vector<std::uint16_t> whole = run({total}, q, p, total);
+    for (const auto& [slots, cut] : any_width) {
+        const ops::ScopedPrefillRoutes prefill(true);
+        ops::detail::gemma4_prompt_set_slots(slots);
+        failures += compare(label + std::to_string(cut.size()) + " calls, the first of " +
+                                std::to_string(cut.front()) + ", on " + std::to_string(slots) +
+                                " CTAs at a time",
+                            run(cut, q, p, total), whole);
+        ops::detail::gemma4_prompt_set_slots(0);
+    }
+    if (!any_width.empty()) { return failures; }
     for (const std::vector<int>& cut : std::vector<std::vector<int>>{{17, 1007},
                                                                      {1007, 17},
                                                                      {500, 524},
@@ -816,7 +836,7 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
                                                                      std::vector<int>(32, 32)}) {
         failures += compare(label + std::to_string(cut.size()) + " calls, the first of " +
                                 std::to_string(cut.front()),
-                            run(cut, q, p, kTokens), whole);
+                            run(cut, q, p, total), whole);
     }
     constexpr int kWide = 32, kReal = 20;
     std::vector<std::uint16_t> wide_q(row.q.begin(), row.q.begin() + kWide * column_q);
@@ -1012,6 +1032,31 @@ int main() {
                 failures += run_cuts(g, 0, true, seed++);
                 failures += run_cuts(g, 2017, true, seed++);
                 failures += run_cuts(g, 700, false, seed++);
+            }
+        }
+        if (NINFERNO_BUILD_ARCH >= 89) {
+            std::vector<int> narrow(240, 17), single(40, 1);
+            narrow.push_back(16);
+            single.push_back(4056);
+            for (const Geometry& g : kGeometries) {
+                if (g.D == 256) {
+                    failures += run_cuts(g, 2017, true, seed++, 1024,
+                                         {{0, {1, 2, 5, 16, 1000}},
+                                          {0, std::vector<int>(128, 8)},
+                                          {0, {1008, 16}},
+                                          {0, {1023, 1}}});
+                }
+                if (g.D != 512) { continue; }
+                failures += run_cuts(g, 4903, true, seed++, 4096,
+                                     {{0, {1024, 1024, 1024, 1024}},
+                                      {0, std::vector<int>(64, 64)},
+                                      {0, narrow},
+                                      {0, single},
+                                      {1, {4096}},
+                                      {7, {4096}},
+                                      {7, std::vector<int>(64, 64)},
+                                      {50, {1000, 3096}},
+                                      {1000, {4096}}});
             }
         }
         failures += run_batch_workspace();
