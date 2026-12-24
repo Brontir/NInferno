@@ -128,7 +128,11 @@ public:
     // time.
     [[nodiscard]] static WalkMarks marks(cudaStream_t stream, const WalkCall& call,
                                          bool room = true, std::int32_t tokens = 0);
-    // A dense call launched on `stream` that leaves no marks: the `bytes` of weight it reads.
+    // Another call launched on `stream` that brings `bytes` through the L2: a dense one that leaves
+    // no marks, its weight; attention, its keys and values. A call past more of them than the
+    // window waits until that one has ended. Read before it, its weight would be gone again:
+    // Qwen3.8-27B at 28 thousand tokens on an RTX 4090, 117 MB of keys and values a layer and 72 of
+    // L2, spent as much on such reads as the companion saves.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
 
     // The warps of a companion, over all its CTAs.

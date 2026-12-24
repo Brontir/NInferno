@@ -2,6 +2,7 @@
 
 #include "core/layout.h"
 #include "core/paged_kv_cache.h"
+#include "core/weight_walk.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 #include "ops/softmax_attention/gemma4/launch.h"
@@ -336,6 +337,19 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
         (sinks->dtype != DType::FP32 || !sinks->is_contiguous() || sinks->data == nullptr ||
          sinks->numel() != profile->q_heads)) {
         fail(op, "sinks must be contiguous FP32 [Hq]");
+    }
+    // The keys and values it reads, for the companion of the graph the call is captured in
+    // (core/weight_walk.h). The lengths of a graph double from its first to its last: three
+    // quarters of the last are in the middle.
+    if (WeightWalk::follows(stream)) {
+        std::uint64_t keys = std::uint64_t{envelope.max_visible_keys} * 3 / 4;
+        if (profile->window > 0) {
+            keys = std::min<std::uint64_t>(keys, profile->window + envelope.max_tokens - 1);
+        }
+        WeightWalk::passes(stream, keys * static_cast<std::uint64_t>(binding.batch) *
+                                       static_cast<std::uint64_t>(profile->kv_heads) *
+                                       static_cast<std::uint64_t>(profile->head_dim) *
+                                       (binding.fp8 ? 2 : 4));
     }
     const detail::Gemma4AttentionLaunch launch{q,
                                                positions,
