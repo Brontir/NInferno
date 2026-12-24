@@ -7,6 +7,8 @@
 // four steps. What a codec states:
 //   kOrder         which quarter (WideOrder; the activation lies alike);
 //   kPlanes        a superblock's bytes in the planes of the call's weight;
+//   kAhead         whether its calls gain by asking the L2 for the next superblock, as timed
+//                  (wide_asks_ahead);
 //   kTable         bytes of its table in the CTA's shared memory, which tables() fills; none, 0;
 //   Head, head     what a superblock is scaled by, as it lies in the planes of the call's weight;
 //   largest        a bound of the superblock's weights over 64 (kWideWeightBound), one number for
@@ -113,7 +115,8 @@ struct PlaneBytes {
 };
 
 struct NoTable {
-    static constexpr int kTable = 0;
+    static constexpr int kTable  = 0;
+    static constexpr bool kAhead = false;
 
     __device__ __forceinline__ static void tables(int /*thread*/) {}
 };
@@ -123,6 +126,7 @@ struct NoTable {
 template <int Bits>
 struct Q45K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Halves;
+    static constexpr bool kAhead      = true;
     static constexpr unsigned kHigh   = Bits == 5 ? 32 : 0;
     static constexpr unsigned kBytes  = 16 + kHigh + 128;
     static constexpr PlaneBytes kPlanes{kBytes, 0, 0};
@@ -205,6 +209,7 @@ struct Q45K : NoTable {
 // an FP16 d (scales).
 struct Q6K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Eighths;
+    static constexpr bool kAhead      = true;
     static constexpr PlaneBytes kPlanes{192, 16, 2};
 
     struct Head {
@@ -269,6 +274,7 @@ struct Q6K : NoTable {
 // and bit 4h + j of the hmask bytes, and is less 4.
 struct Q3K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Quarters;
+    static constexpr bool kAhead      = true;
     static constexpr PlaneBytes kPlanes{96, 12, 2};
 
     struct Head {
@@ -540,6 +546,7 @@ template <class Codec, int Words>
 struct Grid {
     static constexpr WideOrder kOrder = WideOrder::Straight;
     static constexpr int kTable       = 4 * Words;
+    static constexpr bool kAhead      = true;
 
     __device__ __forceinline__ static void tables(int thread) {
         auto* const to = reinterpret_cast<std::uint32_t*>(wide_smem + kWideOutputBytes);

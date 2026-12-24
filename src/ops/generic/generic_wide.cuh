@@ -265,13 +265,13 @@ __device__ __forceinline__ void load_part(Sums<Eights>& part, const uint4* from)
     part.unit[1][0] = __uint_as_float(v.z), part.unit[1][1] = __uint_as_float(v.w);
 }
 
-// Which launches ask ahead (WideGrid::ahead) on this tree's boards.
+// Whether this tree's boards ask ahead for a codec (wide_asks_ahead): RTX 40.
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
-inline constexpr WideAhead kAhead{2, 4};
-#elif defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 120
-inline constexpr WideAhead kAhead{1, 8};
+template <class C>
+inline constexpr bool kAsksAhead = C::kAhead;
 #else
-inline constexpr WideAhead kAhead{0, 0};
+template <class C>
+inline constexpr bool kAsksAhead = false;
 #endif
 
 // The lines of a weight row's superblock, by an instruction that waits for nothing.
@@ -383,7 +383,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
             const unsigned ahead = s + 1 < end ? 1U : 0U;
             // Here once, or the compiler does it in every run.
             __syncwarp();
-            if (kAhead.units > 0 && grid.ahead && s + 1 < end) {
+            if (kAsksAhead<C> && grid.ahead && s + 1 < end) {
                 prefetch_superblock<C>(a, static_cast<unsigned>(a.row(row0 + lane)) *
                                                   static_cast<unsigned>(grid.superblocks) +
                                               s + 1);

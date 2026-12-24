@@ -4,9 +4,12 @@
 // added and gated, on a shape of the generic path with tiles for a part of the board and on one
 // with more than it holds at once.
 //
-// ggml's matrix kernel is the exception: it splits K by the tiles of the piece it runs
-// (route_is_token_invariant). Its tiles are wider than a narrow call, so a token has one set of
-// bytes in every piece up to 48 tokens, the narrowest tile a format has at that width.
+// Two kernels cut K by the call (route_is_token_invariant):
+//   - ggml's matrix kernel by the tiles of the piece it runs. They are wider than a narrow call, so
+//     a token has one set of bytes in every piece up to 48 tokens, the narrowest tile a format has
+//     at that width.
+//   - The ring tile, which takes the calls one pass of it holds, by its columns, eight at least: a
+//     token has the bytes of a call that fills them.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
@@ -17,6 +20,7 @@
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_table.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
@@ -28,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -215,25 +220,37 @@ int check(const Case& c, const std::string& format, const char* policy) {
         return generic::select_route(c.problem(), c.weight, tokens, true);
     };
     const generic::Route band = route_at(17);
-    const std::int32_t wide   = band.family == generic::Family::GgmlMmq ? 48 : 300;
+    const bool ring           = band.family == generic::Family::RingMma;
+    const std::int32_t wide   = ring || band.family == generic::Family::GgmlMmq ? 48 : 300;
     const auto x_host         = activation(c.weight.k, wide, 11);
     const auto residual       = activation(c.rows(), wide, 13);
     DeviceBuffer x(x_host.size() * 2);
     x.copy_from_host(x_host.data(), x.bytes);
     const std::uint64_t demotions = generic::route_demotion_count();
-    const auto reference          = c.run(x, residual, 0, wide);
     int failures                  = 0;
-    const auto compare            = [&](std::int32_t offset, std::int32_t tokens) {
-        const auto got = c.run(x, residual, offset, tokens);
-        const auto row = static_cast<std::size_t>(c.rows());
+    const auto row                = static_cast<std::size_t>(c.rows());
+    // The tokens of `x` by calls of one width.
+    std::map<std::int32_t, std::vector<std::uint16_t>> references;
+    const auto reference_of = [&](std::int32_t width) -> const std::vector<std::uint16_t>& {
+        std::vector<std::uint16_t>& all = references[width];
+        for (std::int32_t at = 0; all.size() < row * wide; at += width) {
+            const auto part = c.run(x, residual, at, width);
+            all.insert(all.end(), part.begin(), part.end());
+        }
+        return all;
+    };
+    const auto compare = [&](std::int32_t offset, std::int32_t tokens) {
+        const auto got           = c.run(x, residual, offset, tokens);
+        const generic::Route own = route_at(tokens);
+        const std::int32_t width = ring ? generic::ring_columns(own.schedule, tokens) : wide;
+        const auto& reference    = reference_of(width);
         for (std::int32_t t = 0; t < tokens; ++t) {
             if (std::memcmp(got.data() + t * row, reference.data() + (offset + t) * row, row * 2) ==
                 0)
                 continue;
             std::cerr << "DIFFERS " << label << ": " << tokens << " tokens at " << offset
-                      << ", token " << t << " (" << generic::route_name(route_at(tokens))
-                      << " against " << generic::route_name(route_at(wide)) << " at " << wide
-                      << ")\n";
+                      << ", token " << t << " (" << generic::route_name(own) << " against "
+                      << generic::route_name(route_at(width)) << " at " << width << ")\n";
             ++failures;
             return;
         }
@@ -249,8 +266,9 @@ int check(const Case& c, const std::string& format, const char* policy) {
         ++failures;
     }
     if (failures == 0) {
-        std::cout << label << ": 1 to 17 tokens as in " << wide << " (" << generic::route_name(band)
-                  << ")\n";
+        std::cout << label << ": 1 to 17 tokens as in "
+                  << (ring ? "a whole tile" : std::to_string(wide)) << " ("
+                  << generic::route_name(band) << ")\n";
     }
     return failures;
 }

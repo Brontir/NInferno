@@ -159,21 +159,19 @@ struct WideGrid {
     }
 };
 
-// A CTA asks the L2 for the next superblock of its weights while it multiplies one, where the DRAM
-// takes longer to bring a superblock to every SM than the products take: then both run side by
-// side. 32 tokens by 3840x15360 of Q4_K take 77 us for 108 on an RTX 4070 Ti SUPER, 93 for 142 on a
-// 4070 Ti, 158 for 227 on a 4060 Ti and 63 for 71 on a 5070 Ti. It costs where it brings nothing, 2
-// to 9 %: where several units of the same rows find them in the L2 anyway, and where a matrix
-// leaves an SM few superblocks. An RTX 3060's L2, 3 MiB, has lost a superblock by its turn (13 %
-// slower).
-struct WideAhead {
-    int units;       // of the same rows, at most; 0: never
-    int superblocks; // of one column of units, at least, for each SM
-};
+// On RTX 40 a CTA asks the L2 for the next superblock of its weights while it multiplies one, where
+// the DRAM takes longer to bring a superblock to every SM than the products take: then both run
+// side by side. A call of up to 128 tokens of Q6_K takes 16 % less by it, of Q5_K 8, of Q4_K 4 (the
+// sum of 16 to 26 calls on four boards). It costs 2 to 15 % where several units of the same rows
+// find the weights in the L2 anyway, and where a matrix leaves an SM few superblocks; 4 to 6 % for
+// the codecs that load a superblock's codes in few long pieces (kAhead); and 1 to 25 % on RTX 50.
+// An RTX 3060's L2, 3 MiB, has lost a superblock by its turn (13 % slower).
+inline constexpr int kWideAheadUnits       = 2; // of the same rows, at most
+inline constexpr int kWideAheadSuperblocks = 4; // of one column of units, at least, for each SM
 
-[[nodiscard]] constexpr bool wide_asks_ahead(const WideAhead& a, const WideGrid& g,
-                                             int sms) noexcept {
-    return g.column_units <= a.units && g.row_units * g.superblocks >= a.superblocks * sms;
+[[nodiscard]] constexpr bool wide_asks_ahead(const WideGrid& g, int sms) noexcept {
+    return g.column_units <= kWideAheadUnits &&
+           g.row_units * g.superblocks >= kWideAheadSuperblocks * sms;
 }
 
 // A lane's sums of a part, in chunks of sixteen bytes: an FP16 for each of its rows and tokens, and
