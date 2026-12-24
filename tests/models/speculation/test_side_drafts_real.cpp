@@ -492,8 +492,9 @@ void roomy(const Subject& subject, std::span<const Reference> references) {
             {.draft_tokens = subject.depth, .rows = 1, .columns = 4}};
         options.speculative.ngram_draft_tokens = 63;
         options.max_concurrency                = places;
-        options.kv_capacity =
-            ninferno::KvCapacityPolicy::explicit_capacity(places * options.max_context);
+        // Two contexts at most: one request runs, and the 27B's eight lanes fit a card of 16 GB.
+        options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(std::min(places, 2U) *
+                                                                            options.max_context);
         ninferno::Engine engine(options);
         for (std::size_t i = 0; i < references.size(); ++i) {
             const ninferno::GenerationResult result =
