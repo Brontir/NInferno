@@ -87,7 +87,8 @@ class EngineInclude(unittest.TestCase):
         return rules(dl.lint(diff(path, added=[line]), dl.DictTree({path: line + "\n"})))
 
     def test_an_op_header_or_a_kernel_that_reads_the_engine_api_fails(self):
-        for path in ("include/ninferno/ops/a.h", "src/ops/common/a.h", "src/ops/linear/a.cuh", "src/ops/a.cu"):
+        for path in ("include/ninferno/ops/a.h", "src/ops/common/a.h", "src/ops/linear/a.cuh", "src/ops/a.cu",
+                     "src/core/a.h"):
             self.assertEqual(self.found(path, self.API), ["engine-include"])
         self.assertEqual(self.found("src/ops/a.cu", "#include <ninferno/engine.h>"), ["engine-include"])
 

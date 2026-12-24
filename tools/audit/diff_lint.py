@@ -953,8 +953,9 @@ ENGINE_API_RX = re.compile(r'\s*#\s*include\s*["<]ninferno/(?:types|engine)\.h["
 
 
 def engine_includes(path, added):
-    """Added includes of the Engine API in a kernel source or a header under the ops."""
-    if ext(path) not in {".h", ".cuh", ".cu"} or not path.startswith(("include/ninferno/ops/", "src/ops/")):
+    """Added includes of the Engine API in a kernel source or in a header of the ops or the core."""
+    if ext(path) not in {".h", ".cuh", ".cu"} or not path.startswith(
+            ("include/ninferno/ops/", "src/ops/", "src/core/")):
         return []
     return [(path, num, "engine-include", "every change of an Engine option would compile this kernel "
              "again; its enumerations are in ninferno/option_enums.h")
