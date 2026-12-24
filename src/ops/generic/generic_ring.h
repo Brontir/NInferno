@@ -16,10 +16,11 @@
 
 namespace ninferno::ops::detail::generic {
 
-// The narrowest call the tile is a candidate for. Below the rule's first width
-// (ring_verify_min_tokens) a duel of the board alone gives it one: there it leads the vector kernel
-// and R8 on some formats and boards and trails them on others. The widest is one pass over the
-// weight, ring_pass_tokens; a launch takes any width, a pass at a time.
+// The narrowest call a duel times the tile for. Below the rule's first width
+// (ring_verify_min_tokens) nothing but a board's own timing gives it a call: there it leads the
+// vector kernel and R8 on some formats and boards and trails them on others. At one token it leads
+// nowhere alone, and beside a companion the rounds decide (rounds_tile). The widest is one pass
+// over the weight, ring_pass_tokens; a launch takes any width, a pass at a time.
 inline constexpr std::int32_t kRingMinTokens = 2;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, generic_ring_compiled.h).

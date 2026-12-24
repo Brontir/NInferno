@@ -1397,33 +1397,47 @@ int check_r8_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std:
     return failures;
 }
 
-// The vector family's two schedules on the same call (#1189): the dp4a kernel (Route{GgmlVec, 0})
-// and the few-row MMA tile (Route{GgmlVec, 1}, #1162) take the same q8_1 activation and the same
-// integer dot products of each 32-value block; only the float sums of the block terms run in
-// another order. So the tile matches the dp4a kernel to a few bf16 rounding steps, far tighter
-// than the A8 oracle's tolerance: a wrong sub-block scale or min term that the oracle passes fails
-// here. Each value may differ by 2^-7 of the larger of the two (one to two bf16 steps), and by
-// 2^-10 of the output's largest magnitude where the terms cancel.
-int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
-                              std::uint32_t seed, int& compared) {
-    const generic::Route vec{generic::Family::GgmlVec, 0};
-    const generic::Route mma{generic::Family::GgmlVec, 1};
+// Two kernels that take the same int8 activation of a call and the same integer dot products of
+// each 32-value block; only the float sums of the block terms run in another order. So they match
+// to a few bf16 rounding steps, far tighter than the A8 oracle's tolerance: a wrong sub-block scale
+// or min term that the oracle passes fails here. Each value may differ by 2^-7 of the larger of the
+// two (one to two bf16 steps), and by 2^-10 of the output's largest magnitude where the terms
+// cancel, `times` over, in calls of up to `widest` tokens.
+// The vector family's two schedules are such a pair (#1189): the dp4a kernel (Route{GgmlVec, 0})
+// and the few-row MMA tile (Route{GgmlVec, 1}, #1162). So are R8 and the int8 ring tile below its
+// rule's first width, where a start's rounds choose between them: 1.2 of the bound at most over
+// every format (RTX 4070 Ti SUPER).
+int check_routes_agree(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
+                       std::uint32_t seed, generic::Route first, generic::Route second,
+                       std::int32_t widest, float times, int& compared) {
     const std::int32_t rows_n  = gated(op) ? 2 * out_rows : out_rows;
     const CachedWeight& cached = cached_weight(f.qtype, rows_n, k, seed);
     const Weight& weight       = cached.device->weight;
-    if (!generic::route_admits(vec, weight, ops::LinearPolicy::AllowA8) ||
-        !generic::route_admits(mma, weight, ops::LinearPolicy::AllowA8)) {
+    if (!generic::route_admits(first, weight, ops::LinearPolicy::AllowA8) ||
+        !generic::route_admits(second, weight, ops::LinearPolicy::AllowA8)) {
         return 0;
     }
     ++compared;
-    constexpr std::int32_t wide = 8;
-    const auto activation       = make_linear_activation(k, wide, seed + 3U, ActivationCompute::A8);
+    const auto activation = make_linear_activation(k, widest, seed + 3U, ActivationCompute::A8);
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
-    DeviceArena workspace(std::max(generic::route_workspace_bytes(vec, k, wide),
-                                   generic::route_workspace_bytes(mma, k, wide)));
+    const auto epilogue  = gated(op)       ? generic::Epilogue::SwiGlu
+                           : op == Op::Add ? generic::Epilogue::AddResidual
+                                           : generic::Epilogue::Store;
+    std::size_t capacity = 256;
+    for (const generic::Route route : {first, second}) {
+        const bool ring = route.family == generic::Family::RingMma;
+        for (std::int32_t t = 1; t <= widest; ++t) {
+            const std::size_t bytes =
+                ring ? generic::ring_workspace_bytes(route.schedule, generic::codec_of(weight), k,
+                                                     out_rows, epilogue, t)
+                     : generic::route_workspace_bytes(route, k, t);
+            capacity = std::max(capacity, bytes);
+        }
+    }
+    DeviceArena workspace(capacity);
     // The add epilogue reads a residual: the same one for both schedules.
-    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * wide);
+    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * widest);
     {
         std::mt19937 rng(seed + 11U);
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
@@ -1441,9 +1455,7 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
         call.up_offset       = gated(op) ? out_rows : 0;
         call.gelu_gate       = op == Op::GeGlu;
         call.relu2           = op == Op::Relu2;
-        call.epilogue        = gated(op)       ? generic::Epilogue::SwiGlu
-                               : op == Op::Add ? generic::Epilogue::AddResidual
-                                               : generic::Epilogue::Store;
+        call.epilogue        = epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
         generic::run_route(route, call, &workspace, nullptr);
@@ -1452,22 +1464,23 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     };
     int failures = 0;
     double worst = 0.0; // the largest difference over its bound
-    for (std::int32_t t = 1; t <= wide; ++t) {
-        const auto a = run(vec, t);
-        const auto b = run(mma, t);
+    for (std::int32_t t = 1; t <= widest; ++t) {
+        const auto a = run(first, t);
+        const auto b = run(second, t);
         float scale  = 0.0F;
         for (const std::uint16_t v : a) scale = std::max(scale, std::fabs(bf16_to_f32(v)));
         int bad = 0;
         for (std::size_t i = 0; i < a.size(); ++i) {
             const float x0 = bf16_to_f32(a[i]), x1 = bf16_to_f32(b[i]);
-            const float bound =
-                std::ldexp(std::max(std::fabs(x0), std::fabs(x1)), -7) + std::ldexp(scale, -10);
+            const float bound = times * (std::ldexp(std::max(std::fabs(x0), std::fabs(x1)), -7) +
+                                         std::ldexp(scale, -10));
             const double d = std::fabs(static_cast<double>(x0) - x1);
             if (!(d <= bound)) {
                 if (++bad <= 3) {
                     std::cerr << f.name << " " << op_name(op) << " [" << rows_n << "," << k
-                              << "] T=" << t << " value " << i << ": schedule 0 " << x0
-                              << ", schedule 1 " << x1 << " (bound " << bound << ")\n";
+                              << "] T=" << t << " value " << i << ": " << generic::route_name(first)
+                              << " " << x0 << ", " << generic::route_name(second) << " " << x1
+                              << " (bound " << bound << ")\n";
                 }
             }
             if (bound > 0.0F) worst = std::max(worst, d / bound);
@@ -1476,7 +1489,9 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " [" << rows_n << "," << k
-                  << "]: ggml_vec.mma within " << worst << " of its bound of ggml_vec, T 1-8\n";
+                  << "]: " << generic::route_name(second) << " within " << worst
+                  << " of its bound of " << generic::route_name(first) << ", T 1-" << widest
+                  << "\n";
     }
     return failures;
 }
@@ -2986,8 +3001,10 @@ int main() {
             for (const auto& [n, k] :
                  std::vector<std::pair<std::int32_t, std::int32_t>>{{200, 2560}, {196, 5120}}) {
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
-                    failures += check_vec_schedules_agree(
-                        f, op, n, k, 43U + static_cast<std::uint32_t>(k), compared);
+                    failures +=
+                        check_routes_agree(f, op, n, k, 43U + static_cast<std::uint32_t>(k),
+                                           {generic::Family::GgmlVec, 0},
+                                           {generic::Family::GgmlVec, 1}, 8, 1.0F, compared);
                 }
             }
         }
@@ -3026,7 +3043,7 @@ int main() {
                 ++ring_calls;
             };
             for (const std::int32_t columns :
-                 {5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 48, 55, 56, 63, 64, 130}) {
+                 {1, 3, 5, 8, 13, 16, 24, 30, 32, 39, 40, 47, 48, 55, 56, 63, 64, 130}) {
                 const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
                                        generic::ring_planes_of(schedule);
                 if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;
@@ -3071,6 +3088,16 @@ int main() {
         }
     }
     std::cout << "ring tile: " << ring_calls << " calls against the oracle\n";
+    // A start's rounds may give the int8 tile a call its rule leaves to R8.
+    int ring_against_r8 = 0;
+    for (const Format& f : kFormats) {
+        if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+            failures += check_routes_agree(f, op, 196, 2560, 59U, {generic::Family::R8Mma, 0},
+                                           {generic::Family::RingMma, 0}, 4, 1.5F, ring_against_r8);
+        }
+    }
+    std::cout << "ring tile against R8: " << ring_against_r8 << " calls compared\n";
 
     // 2c'. A prefill chunk past the 65535 tokens of a grid's y extent: every token's epilogue runs.
     // Each SwiGLU half is a whole 128-row tile, as the kernel takes it (a 64-row half runs A16).

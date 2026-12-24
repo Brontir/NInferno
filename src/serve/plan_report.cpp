@@ -126,7 +126,8 @@ Json plan_summary_json(const ninferno::PlanSummary& plan, bool ladder) {
              {"next_shortfall_bytes", plan.next_shortfall_bytes},
              {"reserve_limited_context", plan.reserve_limited_context},
              {"reserve_limited_kv_tokens", plan.reserve_limited_kv_tokens},
-             {"advice", plan.advice}};
+             {"advice", plan.advice},
+             {"route_verdicts", plan.route_verdicts}};
     if (ladder) {
         Json rungs = Json::array();
         for (const ninferno::PlanRungSummary& rung : plan.ladder) {
@@ -175,6 +176,9 @@ std::string render_plan_text(const ServePlan& served, std::uint32_t max_concurre
                 << (max_concurrency == 1 ? " lane" : " lanes") << "\n";
         }
         for (const std::string& advice : plan.advice) { out << "  - " << advice << "\n"; }
+        for (const std::string& verdict : plan.route_verdicts) {
+            out << "route duel: " << verdict << "\n";
+        }
     };
     std::ostringstream out;
     out << "plan | speculation " << served.speculation << "\n";

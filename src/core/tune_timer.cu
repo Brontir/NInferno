@@ -29,9 +29,9 @@ __device__ void hold(unsigned long long ns) {
     do { asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); } while (t - t0 < ns);
 }
 
-// One thread holding the stream: outside the timed window the host enqueues a sample's calls
+// One thread holding the stream, outside the timed window: the host enqueues a sample's calls
 // meanwhile (TuneTimer::set_lead_us).
-__global__ void wait_kernel(unsigned long long ns) { hold(ns); }
+__global__ void lead_kernel(unsigned long long ns) { hold(ns); }
 
 // N times four independent multiply-adds, each with constants of its own: 64 bytes of code a step.
 template <int Kernel, int N>
@@ -152,17 +152,10 @@ void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i, boo
                                      std::min(read, half) / 16, release));
 }
 
-void TuneTimer::wait(double us) {
-    // Under a split of the whole shared memory. A kernel that comes to this one's SM and stays
-    // there keeps the split it came under, and beside it none that needs more finds room.
-    CUDA_CHECK(
-        cudaFuncSetAttribute(wait_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
-    wait_kernel<<<1, 1, 0, stream_>>>(static_cast<unsigned long long>(us * 1000.0));
-    CUDA_CHECK(cudaGetLastError());
-}
-
 void TuneTimer::lead() {
-    if (lead_us_ > 0.0) { wait(lead_us_); }
+    if (lead_us_ <= 0.0) { return; }
+    lead_kernel<<<1, 1, 0, stream_>>>(static_cast<unsigned long long>(lead_us_ * 1000.0));
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void TuneTimer::record(cudaEvent_t event) { CUDA_CHECK(cudaEventRecord(event, stream_)); }

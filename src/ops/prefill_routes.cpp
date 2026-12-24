@@ -7,6 +7,7 @@ thread_local bool t_prefill_routes   = false;
 thread_local bool t_speed_only       = false;
 thread_local bool t_invariant_routes = false;
 thread_local int t_round_lanes       = 0;
+thread_local int t_round_tokens      = 0;
 
 } // namespace
 
@@ -35,10 +36,17 @@ ScopedInvariantRoutes::~ScopedInvariantRoutes() { t_invariant_routes = previous_
 
 int round_lanes() noexcept { return t_round_lanes; }
 
-ScopedRoundLanes::ScopedRoundLanes(int lanes) noexcept : previous_(t_round_lanes) {
-    t_round_lanes = lanes;
+int round_tokens() noexcept { return t_round_tokens; }
+
+ScopedRoundLanes::ScopedRoundLanes(int lanes, int tokens) noexcept
+    : previous_lanes_(t_round_lanes), previous_tokens_(t_round_tokens) {
+    t_round_lanes  = lanes;
+    t_round_tokens = tokens;
 }
 
-ScopedRoundLanes::~ScopedRoundLanes() { t_round_lanes = previous_; }
+ScopedRoundLanes::~ScopedRoundLanes() {
+    t_round_lanes  = previous_lanes_;
+    t_round_tokens = previous_tokens_;
+}
 
 } // namespace ninferno::ops

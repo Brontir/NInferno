@@ -5294,6 +5294,93 @@ The server before differs from itself by as much between the widths.
 
 **What would reverse it.** A model's round 1 % slower than before on a measured board, twice, with an expert stage as its cause; or a down split that beats six steps by 1 % on the cells of `down_steps.py`.
 
+## 137. Beside its companion a round gives the ring tile all the calls that can take it or none, and a start asks the rounds before it holds duels (24.12, rounds of five models on four boards, A/B on seven boards)
+
+**Question.** The companion of [132](#132-a-companion-kernel-reads-the-next-weights-into-the-l2-while-a-rounds-light-kernels-run-2412-ab-on-eight-boards)
+reads the ring tile's next weight ahead. From five tokens on a rule gives the tile most calls. Below that
+[the duels of a start](route-regret.md#the-duel) decided, a call at a time, each kernel in a row of its own launches. On an RTX 5090
+their winners made the rounds of Gemma 4 E4B at one sequence 3.3 % longer than the ranking's kernels did. What does a row not see, and
+who should decide?
+
+**What the calls of a round do to one another.** E4B Q4_K_M on an RTX 5090, us a round without the companion and beside it, the better of
+two runs. The tile took the calls the duels had timed, eight at one sequence and five at two:
+
+| The ring tile runs | 1 sequence | 2 sequences |
+|---|---:|---:|
+| none of the calls | 2,812 / - | 2,935 / - |
+| the gate and up alone | 2,783 / 2,640 | 2,958 / 3,196 |
+| one of the others alone | 2,809 to 2,875 / 2,750 to 2,875 | 2,917 to 2,949 / 3,185 to 3,345 |
+| all of them | 2,866 / 2,397 | 2,917 / 2,559 |
+
+For one call the tile gains little or loses, and for all of them it takes 13 to 15 % off the round. What costs is the companion's place
+on its SMs, not what it reads: one that sits there and reads nothing makes the rounds of the middle rows at two sequences 3,210 to 3,357
+us. By kernels (`nsys`, graph nodes) a register MMA took 0.96 us longer a launch beside it, for some of its CTAs find their SM taken and
+run in a second wave. What it reads takes 456 us off a round whose calls all follow. It cannot leave before a kernel it does not serve
+and come back: a CTA does not get its SM again, so each return would be one more launch, for pauses of 3 to 8 us.
+
+**What else a row did not see: its neighbours.** The row's norm held the next kernel back, and the round's lets it start. R8 reads its
+weight under the norm, and ggml's vector kernel waits for its own quantizer. In a round it lost 1.9 to 2.8 us a launch of the gate and
+up, in the rows it led by 0.3. The rows have the round's neighbours now, and say 0.5 to 2.0 us against it.
+
+**Decision.**
+- *The rounds decide, for all their calls at once* (`rounds_tile`, `give_tiles` in `route_duel.h`). Before the duels a start captures
+  each kind of round, by its sequences and the tokens of each, that has calls of up to eight tokens no rule gives to the tile. It does
+  so twice, as the round is and with the tile for all of them, and replays both. The tile stays where the round is 0.5 % quicker.
+- *A kind of round, not a width.* One sequence of five tokens and five of one make the same calls among other kernels.
+- *From one token on.* No duel had set the tile against others there. That is where it brings most.
+- *Also for the calls that a kernel made for their shape runs* (`DuelCall::own`), which stand among the others.
+- *No duel sets the tile against another kernel beside a companion.* Nor does one where the rule gives the tile the call. In four
+  first starts of E4B on the RTX 5090 the duels of five to eight tokens gave four to six such calls a start to another kernel, and each
+  made its round 0.3 to 1.6 % longer.
+- *Without a companion nothing changes*: the rows decide. There they stand for the rounds. On an RTX 3060 the rounds of two models were
+  replayed with one winner of the duels after another, 19 of 67 calls of E4B and 2 of 12 of Gemma 4 12B: none made its round more than
+  0.2 % longer, and those of the large matrices made it 0.3 to 0.9 % shorter.
+- *A second is the bound*, before the three of the duels. A call that no timed round has takes the word on its matrix at the nearest
+  width, and the next start times what is left.
+
+**Tried and dropped.** Every winner of the duels before the rounds, one after another, then the tile: 0.3 to 2.7 s more a start, for the
+same kernels but for differences of 0.3 % of a round. And the tile only for the calls whose duels seemed worth their time: at two to four
+tokens that left six of the eleven matrices on kernels the companion slows, and cost 4 to 5 % of the tokens on the RTX 5090.
+
+**Exam.** Rounds of E4B at a first start, without the tile and with it for its eleven matrices, us:
+
+| Board | 1 sequence | 2 | 3 | 4 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 2,813 / 2,436 (-13.4 %) | 3,054 / 2,624 (-14.1 %) | 3,047 / 2,512 (-17.6 %) | 2,955 / 2,554 (-13.6 %) |
+| RTX 4090 | 4,265 / 3,674 (-13.9 %) | 4,512 / 3,702 (-18.0 %) | 4,530 / 3,726 (-17.7 %) | 4,498 / 3,740 (-16.9 %) |
+| RTX 4070 Ti | 7,201 / 6,694 (-7.0 %) | 7,602 / 6,733 (-11.4 %) | 7,575 / 6,761 (-10.7 %) | 7,587 / 6,778 (-10.7 %) |
+| RTX 4060 Ti | 11,728 / 10,993 (-6.3 %) | 12,086 / 11,034 (-8.7 %) | 12,045 / 11,078 (-8.0 %) | 12,065 / 11,113 (-7.9 %) |
+
+Larger models have less to win, for a rule gives the tile their verify rounds already. At one sequence of one token Qwen3.5 9B Q4_K_M
+gains 6.3 % on an RTX 5090, Muse Glimmer 1.5 30B 4.4 % there and 1.7 % on an RTX 4090, Qwen3.8 27B 4.0 %. The latter's round of five
+tokens takes 1.5 % longer with the tile and keeps its kernels.
+
+E4B served, tok/s before and after, starts in turns (A B B A A B), zero under 0.5 %:
+
+| Board | 1 request | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 329.7 / 392.3 (+19.0 %) | 720.2 / 755.4 (+4.9 %) | 1,352 / 1,405 (+3.9 %) | 2,432 / 2,433 (zero) |
+| RTX 4090 | 230.4 / 264.1 (+14.7 %) | 501.3 / 514.0 (+2.5 %) | 954.4 / 969.3 (+1.6 %) | 1,768 / 1,764 (zero) |
+| RTX 5070 Ti | 215.8 / 235.4 (+9.1 %) | 439.3 / 455.6 (+3.7 %) | 817.1 / 839.5 (+2.7 %) | 1,484 / 1,478 (zero) |
+| RTX 4070 Ti | 137.4 / 147.1 (+7.0 %) | 277.5 / 286.2 (+3.1 %) | 531.2 / 545.8 (+2.8 %) | 1,013 / 1,015 (zero) |
+| RTX 4060 Ti | 84.8 / 90.0 (+6.2 %) | 172.8 / 175.2 (+1.4 %) | 331.7 / 334.8 (+0.9 %) | 624.0 / 625.9 (zero) |
+| RTX 3060, no companion | 95.9 / 95.8 (zero) | 185.3 / 184.5 (zero) | 348.3 / 348.1 (zero) | 645.3 / 641.2 (-0.6 %) |
+
+Gemma 4 12B with its drafter is within 0.7 % at one, two and four requests on these boards but the RTX 4060 Ti, and on an RTX 2080 Ti.
+
+**What it costs.** One to six rounds take 0.1 to 0.8 s of a first start. The duels of the calls that are left take 0.3 to 0.5 s, those of
+all took 0.5 to 1.2. From the launch of a server to its first answer, s, before / after: E4B 15.0 / 13.7 on an RTX 4090 and 16.4 / 16.1 on
+an RTX 5070 Ti, 12B 23.4 / 23.0 and 27.8 / 27.2, Qwen3.8 27B 35.0 / 34.6 on the RTX 4090, Qwen3.5 9B 20.9 / 21.6 on the RTX 5070 Ti. A
+second start times nothing.
+
+**Open.** The rows run every kernel with its code read from memory, for in a round other kernels take its place on the SMs. That is not
+so for a kernel that the round's other calls run too. On the RTX 3060 the attention's output matrix of E4B (2560x2048) goes to the
+register MMA at two to eight tokens, for 0.4 us a launch. With its code left on the SMs the ring tile is 0.4 to 0.6 us ahead. At eight
+requests this call is all that differs in the table's last row.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--start-timing off`, twice, or a board whose rounds with the
+tile for some of the calls are quicker than with it for all.
+
 ## 138. A prefill chunk is one call of a sliding layer of Gemma 4, over the ring and its own rows (24.12, byte tests on five architectures, prompts on four boards)
 
 **Question.** A lane's sliding ring holds `window + 255` rows (#1252), so a chunk of 1,024 tokens went through a sliding

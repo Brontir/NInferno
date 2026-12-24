@@ -29,10 +29,6 @@ constexpr std::chrono::milliseconds kWarm{150};
 // adds to the residual (a feed-forward's or an attention's last) or reads more values than any
 // model's hidden state has.
 constexpr std::int32_t kWidestHidden = 8192;
-// A companion takes its SMs while they are idle, as at the start of a round, whose first kernels
-// are small. On one the filler's reads hold it would keep the split of shared memory they run under
-// for the whole row, and no kernel with shared memory would start beside it.
-constexpr double kSettleUs = 50;
 
 bool behind_a_norm(const TimedCall& c) {
     return c.problem.epilogue != Epilogue::AddResidual && c.x_values <= kWidestHidden;
@@ -108,16 +104,9 @@ std::size_t round_race_bytes(const TimedCall& call, int launches) {
     return scratch_bytes(call, launches, l2_bytes) + 2 * l2_bytes; // and the timer's flush
 }
 
-RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches, bool beside)
+RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches)
     : timer_(timer), call_(c.call), own_(c.own), launches_(launches), before_bytes_(c.before_bytes),
       weights_(c.weights) {
-    if (const auto shape = weight_walk_rule(device_class()); beside && shape) {
-        if (!timer.companion_) {
-            timer.companion_ = std::make_unique<WeightWalk>(WeightWalkShape{
-                .blocks = shape->blocks, .warps = shape->warps, .ahead_bytes = shape->ahead_bytes});
-        }
-        companion_ = timer.companion_.get();
-    }
     const std::size_t l2_bytes = device_class().l2_bytes;
     if (const auto bytes = scratch_bytes(c, launches, l2_bytes);
         !timer.scratch_ || bytes > timer.scratch_->capacity()) {
@@ -156,8 +145,6 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches, bool b
 void RoundRace::fill(int i) {
     TuneTimer& timer = timer_.timer_;
     timer.evict(i);
-    // More than a companion's window, so that it leaves the next launch's weight alone.
-    WeightWalk::passes(timer_.stream_, device_class().l2_bytes);
     // As the models have it: a norm joins the projection before it, and the call starts under the
     // norm; behind a projection alone the call starts at its end.
     const Tensor& product = hidden_ ? branch_ : x_;
@@ -170,22 +157,10 @@ void RoundRace::fill(int i) {
 
 template <class Launch>
 RoundRace::Row RoundRace::row(Launch&& launch) {
-    // A companion leaves the last call it follows alone, and a warp of it the last that has a share
-    // for it. So a row ends with two that no kernel begins, with a share for every warp and nothing
-    // to read, behind all the fillers' bytes: the companion waits for the first of them, in its
-    // places, to the row's end, whichever kernel the row launches and in a row of the filler alone.
-    const int warps = companion_ == nullptr ? 0 : companion_->warps();
-    const WalkCall last{
-        .rows = 32 * warps, .tile_rows = 32, .tiles = warps, .steps = 1, .shares = warps};
     Row r;
-    r.definition.capture(
-        timer_.stream_,
-        [&] {
-            if (companion_ != nullptr) timer_.timer_.wait(kSettleUs);
-            for (int i = 0; i < launches_; ++i) launch(i);
-            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(timer_.stream_, last); }
-        },
-        companion_);
+    r.definition.capture(timer_.stream_, [&] {
+        for (int i = 0; i < launches_; ++i) launch(i);
+    });
     r.graph.instantiate(r.definition);
     return r;
 }

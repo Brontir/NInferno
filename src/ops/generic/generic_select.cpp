@@ -367,8 +367,7 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return false;
     if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
-    return tokens >= kRingMinTokens && tokens <= kRingContestedTokens &&
-           schedule == ring_call_schedule(p, tokens);
+    return tokens <= kRingContestedTokens && schedule == ring_call_schedule(p, tokens);
 }
 
 // Split rows copy half the activation into the tile's shared memory and read a weight row 256

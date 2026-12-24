@@ -79,10 +79,6 @@ public:
     // memory ask for: beside another split none of those starts.
     void project(void* x, std::size_t bytes, std::size_t read, int i, bool release);
 
-    // Launches one thread that holds the stream for `us` microseconds, for a kernel of another
-    // stream to take its SMs meanwhile.
-    void wait(double us);
-
     // A wait of `us` microseconds on the stream before each sample's start, outside the timed
     // window (0, the default: none): a sample of many short calls is enqueued by the host while
     // the GPU waits, so the times are the GPU's and not the host's launch rate.

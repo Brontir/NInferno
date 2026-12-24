@@ -194,8 +194,9 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "selector's route, the mean on the RTX 5090 and the 5070 Ti: Q4_K 3 and 4 % ahead (at most "
      "14), Q3_K 7 and 2 ahead, IQ4_XS 2 behind and level, Q5_K 5 behind and 3 ahead, IQ3_S 6 "
      "behind "
-     "on both, Q6_K of 2048 rows 4 to 23 behind. An edge of the candidate list "
-     "(candidate_speed_width), not a choice: a duel decides there. One token is not timed",
+     "on both, Q6_K of 2048 rows 4 to 23 behind. An edge of what a duel times (duel_menu), not a "
+     "choice: the duel decides there. One token is for the rounds beside a companion "
+     "(rounds_tile)",
      ""},
     {"kRingContestedTokens", Basis::Measured, "generic_ring.h",
      "inline constexpr std::int32_t kRingContestedTokens = 8;", 8,
