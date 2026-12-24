@@ -22,6 +22,8 @@ struct WorkspaceLinear {
     std::int32_t k             = 0; // inputs
     ops::LinearPolicy policy   = ops::LinearPolicy::A16Only;
     bool geglu                 = false; // the fused gate/up GeGLU's own query too
+
+    bool operator==(const WorkspaceLinear&) const = default;
 };
 
 // The fixed reserve the target's arena keeps beside its rows and Ops.

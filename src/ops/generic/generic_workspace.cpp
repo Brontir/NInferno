@@ -6,6 +6,7 @@
 // generic_select_internal.h.
 #include "core/format_facts.h"
 #include "core/layout.h"
+#include "core/per_device.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/format_traits.h"
@@ -18,9 +19,16 @@
 #include "ops/route_pins.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace ninferno::ops::detail::generic {
 
@@ -161,14 +169,103 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
 // The route planes, and a prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): its
 // activation codes and scales (Fp8BlockMma's planes), sized wherever its rule can act. Under
 // --prefill-route a16 the pinned walk never reaches that rule: no planes are reserved for it.
-std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
-                                     std::int32_t min_tokens, std::int32_t max_tokens) {
+std::size_t laid_out_capacity_bytes(const Problem& problem, const Weight* weight,
+                                    std::int32_t min_tokens, std::int32_t max_tokens) {
     const std::size_t planes = route_planes_capacity_bytes(problem, weight, min_tokens, max_tokens);
     if (ops::route_pins().prefill == PrefillRoute::A16 ||
         !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens))
         return planes;
     return std::max(planes,
                     route_workspace_bytes(Route{Family::Fp8BlockMma, 0}, problem.k, max_tokens));
+}
+
+namespace {
+
+// The capacities of one board's token intervals. A plan asks for the same few shapes at every
+// layer, kind of round and rung, and an answer goes through all widths of the interval and asks the
+// CUDA runtime at each which board it is for.
+struct CapacityMemo {
+    // What an answer is read from beside the board and the weight: the problem, the interval, the
+    // calling thread's route profile and probe, and the process's pins and policy.
+    using Ask = std::array<std::int32_t, 18>;
+
+    std::mutex mutex;
+    std::map<Ask, std::vector<std::pair<Weight, std::size_t>>> answers;
+};
+
+CapacityMemo::Ask capacity_ask(const Problem& p, bool bound, std::int32_t min_tokens,
+                               std::int32_t max_tokens) {
+    const RoutePins pins = route_pins();
+    return {static_cast<std::int32_t>(p.qtype),
+            static_cast<std::int32_t>(p.policy),
+            static_cast<std::int32_t>(p.epilogue),
+            p.n,
+            p.k,
+            min_tokens,
+            max_tokens,
+            bound,
+            prefill_routes_active(),
+            invariant_routes_active(),
+            round_lanes(),
+            static_cast<std::int32_t>(pins.prefill),
+            static_cast<std::int32_t>(pins.decode),
+            static_cast<std::int32_t>(pins.moe),
+            static_cast<std::int32_t>(route_policy()),
+            route_probe_state.tokens_as,
+            route_probe_state.quantized_act,
+            group_sums_plane_enabled()};
+}
+
+// What an admission reads of a weight: its format, shape and layout, of its planes which there are
+// and where they start on 256 bytes, and whether it has a divisor for four-bit activations.
+bool same_weight(const Weight& a, const Weight& b) {
+    const auto place = [](const void* p) {
+        const auto at = reinterpret_cast<std::uintptr_t>(p);
+        return at == 0 ? 0 : 256 + at % 256;
+    };
+    const auto divides = [](const Weight& w) {
+        return std::isfinite(w.input_scale_divisor) && w.input_scale_divisor > 0;
+    };
+    return a.qtype == b.qtype && a.layout == b.layout && a.n == b.n && a.k == b.k &&
+           a.group == b.group && a.group_size == b.group_size && a.ndim == b.ndim &&
+           std::ranges::equal(a.shape, b.shape) &&
+           std::ranges::equal(a.padded_shape, b.padded_shape) && a.scale_dtype == b.scale_dtype &&
+           std::ranges::equal(a.scale_ne, b.scale_ne) &&
+           std::ranges::equal(a.scale_nb, b.scale_nb) && place(a.qdata) == place(b.qdata) &&
+           place(a.qhigh) == place(b.qhigh) && place(a.scales) == place(b.scales) &&
+           place(a.k_order) == place(b.k_order) && divides(a) == divides(b);
+}
+
+} // namespace
+
+std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
+                                     std::int32_t min_tokens, std::int32_t max_tokens) {
+    const auto anew = [&] {
+        return laid_out_capacity_bytes(problem, weight, min_tokens, max_tokens);
+    };
+    if (min_tokens == max_tokens) return anew(); // a call's own width: no interval to go through
+    static PerDevice<std::shared_ptr<CapacityMemo>> memos;
+    std::shared_ptr<CapacityMemo> memo;
+    try {
+        memo = memos.get([](int) { return std::make_shared<CapacityMemo>(); });
+    } catch (const std::exception&) { return anew(); } // no board to keep it for
+    const auto ask  = capacity_ask(problem, weight != nullptr, min_tokens, max_tokens);
+    const Weight of = weight != nullptr ? *weight : Weight{};
+    const auto kept = [&]() -> const std::size_t* {
+        const auto same = memo->answers.find(ask);
+        if (same == memo->answers.end()) return nullptr;
+        const auto it = std::ranges::find_if(
+            same->second, [&](const auto& a) { return same_weight(a.first, of); });
+        return it == same->second.end() ? nullptr : &it->second;
+    };
+    {
+        const std::lock_guard<std::mutex> lock(memo->mutex);
+        if (const std::size_t* bytes = kept()) return *bytes;
+    }
+    const std::size_t bytes = anew();
+    const std::lock_guard<std::mutex> lock(memo->mutex);
+    if (kept() == nullptr) memo->answers[ask].emplace_back(of, bytes);
+    return bytes;
 }
 
 namespace {
