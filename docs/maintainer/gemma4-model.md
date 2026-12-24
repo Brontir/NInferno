@@ -187,6 +187,39 @@ carried = post_projection(h)                    # H -> backbone
 The drafter's layers follow the target's sandwich schedule without an expert branch. The prefill
 writes the first carried state; every accepted round writes the state behind its new pending token.
 
+### Side drafts
+
+A round ends where the target takes another token than the chain's. In 33 to 40 % of those breaks it
+is the drafter's second choice for that place, in 13 to 17 % its third (12B, five drafts, 6,000
+rounds). A side draft (`--side-drafts`) is such a choice, verified in the same round beside the
+chain. Where the chain breaks at its parent and the target's token is the side draft, the round goes
+on from it and yields the token after it too: it is mended.
+
+- **Columns.** `[anchor, d1..dk, s1..sm]`, at most 16. A side draft whose parent is column `q` stands
+  at place `base + q + 1` of the text, for RoPE and the sliding window. Its keys and values are
+  written past the chain, at `base +` its column. It sees the chain up to its parent and itself, and
+  no other column sees it (`gemma4_attention`'s `places`, one more compare in the mask).
+- **Accept.** The chain is accepted as without side drafts. If it broke at column `n`, the first side
+  draft of parent `n` that holds the target's token there is accepted, and the target's token of its
+  column becomes the next anchor (`ops::SpeculativeSideDrafts`). A sampled request draws both tokens
+  from the same distributions as a chain would.
+- **State.** The accepted side draft's keys and values move to place `base + n + 1` in every layer
+  that owns them, one launch for all (`ops::gemma4_kv_move`). The round's hidden column is the side
+  draft's.
+- **Where they come from.** A drafter step returns its eight likeliest tokens with their
+  probabilities in the launch that takes its argmax (`ops::draft_choices`). The host ranks the
+  choices of every place by the choice's own probability times the cube of each draft's before it
+  (the drafter overrates its chain: a draft it gives 0.85 holds in 48 % of the rounds that reach
+  it), and gives the next launch as many as its columns leave free beside each row's chain
+  (`models/qwen3_5/program/planning/side_drafts.h`).
+- **How many.** For every depth and number of rows the count whose rounds take the least time over
+  the sections the pair was measured on: the tokens it adds to a section's round against the price
+  of a round with that many more columns (`spec::priced_side_drafts`, DECISIONS 127). Each count has
+  a launch window of its own, so a batch's graph has exactly the columns it runs. None on the
+  26B-A4B: a further column decodes experts of its own, which the price does not know.
+- **Without them.** The first round after a prefill (no drafter step ran yet), a request with a token
+  mask or a draft depth of its own, a copy round, and `--activations exact`.
+
 ## DFlash drafter
 
 The drafter conditions on the target's residual stream after the tapped layers (the layer output

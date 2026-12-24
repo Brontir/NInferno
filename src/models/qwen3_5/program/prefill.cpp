@@ -845,13 +845,11 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         throw std::logic_error("speculative pending batch is empty");
     }
     // The launch's window: its frames, egress stride, records and fold.
-    const std::uint32_t launch_drafts = requests[lanes.front()].pending.launch_window;
-    const auto window_it = std::find_if(launch_windows.begin(), launch_windows.end(),
-                                        [&](const LaunchWindow& w) { return w.drafts == launch_drafts; });
-    if (window_it == launch_windows.end()) {
+    const std::uint32_t launch_window = requests[lanes.front()].pending.launch_window;
+    if (launch_window >= launch_windows.size()) {
         throw std::logic_error("speculative pending batch names no launch window");
     }
-    const LaunchWindow& window = *window_it;
+    const LaunchWindow& window = launch_windows[launch_window];
 
     std::array<ops::GdnReplayFoldRow, kMaximumConcurrency> fold_rows{};
     std::array<std::int32_t, kMaximumConcurrency> hidden_selectors{};
@@ -865,7 +863,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         const std::uint32_t lane = lanes[row];
         if (lane >= max_concurrency || requests[lane].lifecycle != Lifecycle::Pending ||
             requests[lane].pending.kind != PendingKind::Speculative ||
-            requests[lane].pending.launch_window != launch_drafts) {
+            requests[lane].pending.launch_window != launch_window) {
             throw std::logic_error("speculative pending batch no longer matches Program state");
         }
         const PendingCandidate& pending = requests[lane].pending;
@@ -897,7 +895,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         const bool partial_terminal =
             !cancelled[row] && terminal[row] && committed < pending.produced;
         hidden_selectors[row] =
-            static_cast<std::int32_t>(partial_terminal ? committed - 1U : pending.produced - 1U);
+            static_cast<std::int32_t>(partial_terminal ? committed - 1U : pending.last_column);
         needs_hidden_correction = needs_hidden_correction || partial_terminal;
     }
 
@@ -1005,7 +1003,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
     }
 
     const double tail_seconds = std::chrono::duration<double>(Clock::now() - tail_started).count();
-    const std::uint32_t width = launch_drafts + 1U;
+    const std::uint32_t width = window.drafts + 1U;
     try {
         for (std::size_t row = 0; row < lanes.size(); ++row) {
             SequenceState& sequence = active_sequence(lanes[row]);
@@ -1044,6 +1042,16 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                     for (std::uint32_t step = 0; step < sequence.mtp_draft_count; ++step) {
                         sequence.mtp_drafts[step] =
                             mtp_host_egress->next_drafts[step * max_concurrency + row];
+                    }
+                    sequence.mtp_choice_count = side_drafts ? sequence.mtp_draft_count : 0U;
+                    for (std::uint32_t step = 0; step < sequence.mtp_choice_count; ++step) {
+                        const std::size_t first =
+                            (std::size_t{step} * max_concurrency + row) * kDraftStepChoices;
+                        DraftStepChoices& choices = sequence.mtp_choices[step];
+                        std::copy_n(mtp_host_egress->next_choices.begin() + first,
+                                    kDraftStepChoices, choices.tokens.begin());
+                        std::copy_n(mtp_host_egress->next_probabilities.begin() + first,
+                                    kDraftStepChoices, choices.probabilities.begin());
                     }
                 }
             } else {
@@ -1418,7 +1426,8 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             if (sequence.mtp_kv_valid != prompt_tokens) {
                 throw std::logic_error("staged MTP prefill did not reach the prompt frontier");
             }
-            sequence.mtp_draft_count = staged.initial_mtp_extent;
+            sequence.mtp_draft_count  = staged.initial_mtp_extent;
+            sequence.mtp_choice_count = 0;
             std::copy_n(initial_drafts.begin(), staged.initial_mtp_extent,
                         sequence.mtp_drafts.begin());
         } else if (is_masked_draft_backend(speculative_backend) &&

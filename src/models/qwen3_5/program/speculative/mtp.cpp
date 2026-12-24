@@ -185,7 +185,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
         }
 
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                 sizeof(qwen3_5::MtpDecodeEgress), state.execution.device.stream);
+                                 qwen3_5::kMtpDecodeChainEgressBytes,
+                                 state.execution.device.stream);
     };
 }
 

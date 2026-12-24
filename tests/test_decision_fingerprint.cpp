@@ -207,6 +207,10 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.speculative.ngram_draft_tokens = 0; }},
         {"speculative.ngram_min_match",
          [](EngineOptions& o) { o.speculative.ngram_min_match = 8; }},
+        {"speculative.side_draft_tokens",
+         [](EngineOptions& o) { o.speculative.side_draft_tokens = 2; }},
+        {"speculative.side_drafts",
+         [](EngineOptions& o) { o.speculative.side_drafts = {{5, 1, 10}}; }},
         {"speculative.proposal_head",
          [](EngineOptions& o) { o.speculative.proposal_head = ninferno::ProposalHead::Optimized; }},
         {"speculative.draft_width",
@@ -318,6 +322,8 @@ int plan_reaches_its_section() {
         {"kv_cache", [](MemorySummary& m) { m.kv_cache = ninferno::KvCacheStorage::Nvfp4Group16; }},
         {"speculative_windows",
          [](MemorySummary& m) { m.speculative_graph_windows = {{.draft_tokens = 3}}; }},
+        {"side_drafts",
+         [](MemorySummary& m) { m.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}}; }},
         // The plan ladder's rung and its sizes are the plan: the free memory picks a declared
         // rung, and the fingerprint records which (docs/maintainer/deterministic-decisions.md).
         {"rung", [](MemorySummary& m) { m.plan.rung = 3; }},

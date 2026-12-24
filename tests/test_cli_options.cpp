@@ -44,6 +44,16 @@ int main() {
         parse({"ninferno-cli", "model.ninferno", "--prompt", "hello", "--ngram-draft-tokens", "0"})
                 .speculative.ngram_draft_tokens == 0,
         "--ngram-draft-tokens 0 (no copy rounds) was not accepted");
+    const auto side_drafts = [](const std::string& value) {
+        return parse(
+                   {"ninferno-cli", "model.ninferno", "--prompt", "hello", "--side-drafts", value})
+            .speculative.side_draft_tokens;
+    };
+    failures += check(configured.speculative.side_draft_tokens ==
+                              ninferno::SpeculativeOptions::kSideDraftsAuto &&
+                          side_drafts("off") == 0 && side_drafts("14") == 14 &&
+                          rejects([&] { (void)side_drafts("15"); }),
+                      "--side-drafts was not parsed (default: by the round's price)");
     failures += check(ninferno::cli::usage_text("ninferno-cli").find("--thinking-budget") !=
                           std::string::npos,
                       "CLI help omits --thinking-budget");

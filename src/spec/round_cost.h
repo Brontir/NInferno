@@ -340,6 +340,11 @@ inline constexpr double kRowRestShare = 0.2;
 // T 9 and +0.98 at 17, the served rounds +1.2..1.5 and +1.1..1.3, flat and +0.1 ms a row inside.
 struct VerifyLinears {
     std::vector<double> seconds;
+    // The same on the routes the dispatch takes at every T, launched from a round's graph: up to
+    // kPricedVerifyRows `seconds` are those of the rounds the facts were fitted on, which ran
+    // before the ring tile. What a verify's further columns cost is read here
+    // (verify_columns_cost), so a launch more past some width (a quantizer's) costs a graph's node.
+    std::vector<double> dispatched;
     double dram_bytes_per_s = 0; // the card's: the seconds in the price's bytes
     double rest_share       = kRowRestShare;
 
@@ -361,14 +366,26 @@ struct VerifyLinears {
 [[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                                        const VerifyLinears& verify) noexcept;
 
+// What a verify of `from` columns takes more with `to`, its dense operations on `verify`'s card in
+// the price's bytes: the linears' step between the two widths on the dispatch's routes, and each
+// further column at VerifyLinears::rest_share of the small-T row price's rest, as a row past
+// kPricedVerifyRows. Side drafts are priced so (joint_round_cost): the rows of a chain within
+// kPricedVerifyRows cost what the facts' rounds did before the ring tile, and on the tile two more
+// columns beside six are free (RTX 5070 Ti, Gemma 4 12B Q4_K_M at five drafts: 12.010 and 12.015
+// ms a round, where the rows' price says +7 %). `verify` covers both widths.
+[[nodiscard]] double verify_columns_cost(const PassFacts& p, std::int32_t from, std::int32_t to,
+                                         double kappa, const VerifyLinears& verify) noexcept;
+
 // The time (ns) of one call of a dense linear on `card`'s board and at its activations: a matrix of
 // `group` at `tokens` columns; 0 where its board or the call has no price. The engine registers the
 // price of the route its dispatch takes, by the route analyzer (spec/analyzer_price.h
 // register_analyzer_linear_price); unset, no curve is built.
-// `rest_share`: the curves' VerifyLinears::rest_share.
+// `rest_share`: the curves' VerifyLinears::rest_share. `dispatched`: the same call as a round of
+// today runs it (VerifyLinears::dispatched), `price` itself where unset.
 using LinearPriceNs =
     std::function<double(const CardRates& card, const LinearGroup& group, std::int32_t tokens)>;
-void set_linear_price(LinearPriceNs price, double rest_share = kRowRestShare);
+void set_linear_price(LinearPriceNs price, double rest_share = kRowRestShare,
+                      LinearPriceNs dispatched = {});
 // The target pass's verify curve on `card` (#1526): every dense linear of the facts (the head
 // with them, the routed experts apart) at the registered price times its count, for T = 1..
 // kVerifyColumnRows, the same facts the round's price reads. Null where no price is registered,
@@ -409,13 +426,18 @@ void set_linear_price(LinearPriceNs price, double rest_share = kRowRestShare);
 // nullopt past them on a card without mma.sync tiles (`mma_tiles` false: CardRates::mma_tiles), or
 // past kVerifyColumnRows. load_gain and the joint verify's price (Profile::joint_scale) take both
 // R_1 and R_C from it, so their ratio is over one pricing. With `generation`, its plain step of
-// two streams or more is plain_step_cost's at that generation.
+// two streams or more is plain_step_cost's at that generation. `sides`: every stream verifies that
+// many more columns beside its chain (side drafts, SpeculativeOptions::side_draft_tokens), at
+// verify_columns_cost where `verify` covers them; its drafter's passes are the chain's. nullopt
+// with `sides` for a MoE: a further column decodes experts of its own, and the facts price their
+// bytes and not that decode nor the kernels a wider call takes. Gemma 4 26B-A4B's fifth column took
+// 19 % of a round on an RTX 3090 and its seventh 7 on an RTX 5090, where its bytes say 4.7 and 3.4.
 [[nodiscard]] std::optional<double>
 joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa,
                  const ProposalRows& head_rows = {}, double launch_bytes = 0,
                  const RoundLaunches& launches = {}, std::int32_t streams = 1,
                  bool mma_tiles = false, std::string_view generation = {},
-                 const VerifyLinears* verify = nullptr);
+                 const VerifyLinears* verify = nullptr, std::int32_t sides = 0);
 
 // A drafter's gain over plain decode at `streams` streams, from its one-request gain (#303): the
 // tokens a round yields are the pair's at any load, so the gain scales by the one-stream round's
