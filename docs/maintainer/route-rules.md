@@ -415,20 +415,22 @@ constants fitted again without the row's board:
 ### Asking ahead (`wide_asks_ahead`)
 
 A CTA asks the L2 for the next superblock of its weights while it multiplies one. That pays where the DRAM
-takes longer to bring a superblock to every SM than the products take, so it is on for a call of few units
-a row and a matrix that gives every SM several superblocks: from sm_89, two units and four superblocks an
-SM; from sm_120, one unit and eight (`kAhead`). Microseconds without and with it, Q4_K:
+takes longer to bring a superblock to every SM than the products take: a call of two units a row or fewer
+and a matrix that gives every SM four superblocks or more. It is on for those on sm_89 alone, in the
+formats that gain by it (`kAhead` of their codec). All such calls of up to 128 tokens on an RTX 4060 Ti,
+4070 Ti, 4070 Ti SUPER and 4090, their times together with it against without, and the range of a call:
 
-| tokens x matrix | RTX 4060 Ti | 4070 Ti | 4070 Ti SUPER | 4090 | 5070 Ti |
-|---|---:|---:|---:|---:|---:|
-| 32 x 3840x15360 | 226 / 158 | 142 / 93 | 108 / 77 | 69 / 55 | 71 / 63 |
-| 64 x 3840x15360 | 250 / 178 | 152 / 105 | 120 / 93 | 76 / 64 | 80 / 77 |
-| 128 x 3840x15360 | 282 / 255 | 169 / 140 | 153 / 139 | 101 / 98 | 116 / 119 (off) |
-| 32 x 15360x3840 | 154 / 147 | 128 / 86 | 93 / 71 | 66 / 54 | 59 / 52 |
+| Q6_K | Q5_K | Q4_K | Q3_K | IQ3_XXS | IQ3_S | Q2_K | IQ4_NL | Q4_0 | IQ4_XS | Q8_0 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| -16.1 % | -7.9 | -4.1 | -2.3 | -1.5 | -0.6 | +3.8 | +3.8 | +3.9 | +4.4 | +5.9 |
+| -23.5 to +0.4 | -19.1 to +0.1 | -17.0 to +2.9 | -8.6 to +6.3 | -5.3 to +6.5 | -6.7 to +4.2 | off | to +17.1, off | to +20.0, off | to +15.2, off | to +12.3, off |
 
-Left out: two or four superblocks at a time (3 to 14 % and 7 to 30 % slower), the first one of a CTA's next
-piece (no gain), and every board of 6 MB of L2 or less, which has lost the superblock by its turn (an
-RTX 3060 13 % slower).
+- An RTX 50 loses by it from 72 tokens on: 2 to 6 % on a 5070 Ti, 3 to 11 on a 5090 and 25 at worst. To 64
+  tokens, where it won, the ring tile takes the call.
+- A board of 6 MB of L2 or less has lost the superblock by its turn: an RTX 3060 took 13 % longer.
+- Left out: two or four superblocks at a time (3 to 14 % and 7 to 30 % slower), steps of 64 or 32 bytes for
+  128, the last line of a superblock too, one request a run of the loop and not all at once, two superblocks
+  ahead (none faster), and the first superblock of a CTA's next piece (no gain).
 
 Tried and left out of the plan: two CTAs of four warps an SM (386 us for 354 on the RTX 5090: each asks the
 L2 for the activation), loads of a superblock's weights in one place (8 % slower), weights decoded ahead of
