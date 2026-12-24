@@ -442,7 +442,10 @@ int check_projections(int& cases) {
                 {.label   = format + ' ' + name + " attention input",
                  .hidden  = hidden,
                  .outputs = {head, head, small, small},
-.reference = [&, policy](std::int32_t t) { return projection_reference(attn.weight, policy, t); },
+                 .reference =
+                     [&, policy](std::int32_t t) {
+                         return projection_reference(attn.weight, policy, t);
+                     },
                  .workspace_bytes =
                      [&, policy](std::int32_t t) {
                          return ops::attn_input_proj_workspace_capacity_bytes(qtype, attn_n, hidden,
@@ -460,7 +463,10 @@ int check_projections(int& cases) {
                 {.label   = format + ' ' + name + " GDN input",
                  .hidden  = hidden,
                  .outputs = {gdn_n - head, head},
-.reference = [&, policy](std::int32_t t) { return projection_reference(gdn.weight, policy, t); },
+                 .reference =
+                     [&, policy](std::int32_t t) {
+                         return projection_reference(gdn.weight, policy, t);
+                     },
                  .workspace_bytes =
                      [&, policy](std::int32_t t) {
                          return ops::gdn_input_proj_workspace_capacity_bytes(qtype, gdn_n, hidden,
@@ -476,10 +482,10 @@ int check_projections(int& cases) {
     // The Q4 and Q5 parents of the 27B.
     const DeviceWeight qk = weight_of(QType::Q4_G64_FP16, 7168, 5120);
     const DeviceWeight gv = weight_of(QType::Q5_G64_FP16, 7168, 5120);
-    run_check({.label   = "q4, q5 attention input",
-               .hidden  = 5120,
-               .outputs = {6144, 6144, 1024, 1024},
-.reference = [](std::int32_t) { return kProjectionTokens; },
+    run_check({.label     = "q4, q5 attention input",
+               .hidden    = 5120,
+               .outputs   = {6144, 6144, 1024, 1024},
+               .reference = [](std::int32_t) { return kProjectionTokens; },
                .workspace_bytes =
                    [](std::int32_t t) {
                        return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t);
@@ -493,10 +499,10 @@ int check_projections(int& cases) {
     const DeviceWeight qk4 = weight_of(QType::Q4_G64_FP16, 4096, 5120);
     const DeviceWeight vz  = weight_of(QType::Q5_G64_FP16, 12288, 5120);
     run_check(
-        {.label   = "q4, q5 GDN input",
-         .hidden  = 5120,
-         .outputs = {10240, 6144},
-.reference = [](std::int32_t) { return kProjectionTokens; },
+        {.label     = "q4, q5 GDN input",
+         .hidden    = 5120,
+         .outputs   = {10240, 6144},
+         .reference = [](std::int32_t) { return kProjectionTokens; },
          .workspace_bytes =
              [](std::int32_t t) { return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t); },
          .launch =
