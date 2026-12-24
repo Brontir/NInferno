@@ -8,8 +8,9 @@
 // each summed from zero, and the unit's sums add the parts in their order. Where the units of the
 // last wave are too few for the SMs, one CTA of each sums its first parts, and other CTAs share the
 // rest evenly, whichever unit it is of; or all of them share all the parts, and a second kernel
-// adds those up. The parts follow from K alone, so neither the call's width nor the board nor the
-// sharing changes a byte.
+// adds those up. The parts follow from K alone, so neither the call's width nor the number of SMs nor
+// the sharing changes a byte. (Between generations a byte does change: their FP16 MMAs round
+// differently.)
 
 #include <cstddef>
 #include <cstdint>
@@ -223,9 +224,9 @@ struct WideClocks {
     int superblock, start, handed, added;
 };
 
-// Fitted to the plans of 330 calls on six boards (tools/fits/wide_tile/fit_plan.py;
-// docs/maintainer/route-rules.md): the one the clocks take is 0.4 % slower than the best on
-// average, 9 % at most.
+// Fitted to the plans of 385 calls on seven boards (tools/fits/wide_tile/fit_plan.py;
+// docs/maintainer/route-rules.md): on eight, the one the clocks take is 0.4 % slower than the best
+// on average, 9 % at most.
 [[nodiscard]] constexpr WideClocks wide_clocks_of(int columns) noexcept {
     return {columns == 96   ? 13600
             : columns == 64 ? 9680
