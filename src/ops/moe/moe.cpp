@@ -1222,7 +1222,7 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     // A prefill call below the band plans as its first width (prefill_route_tokens).
     if (prefill && !invariant_routes_active()) { tokens = std::max(tokens, kMoeBandEdgeTokens); }
     const bool wide = wide_call(g, config.top_k, tokens, prefill);
-    const MoeCall call{weights, config, tokens, prefill, g, wide, plan_for(weights, g, wide),
+    const MoeCall call{weights,      config, tokens, prefill, g, wide, plan_for(weights, g, wide),
                        want_evidence};
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }

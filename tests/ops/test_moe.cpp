@@ -745,7 +745,7 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
 // stage alone against the oracle of the quantized activations; a slot's bytes depend on its own
 // activation only, so every call with R8 on both stages gives a token the bytes of the widest one
 // of the same router whatever its schedule, T or position (the SIMT router's calls to kDecodeWidth,
-// the register MMA's from there to moe::kR8Tokens). The default route takes R8 (w4r1) on gate/up by
+// the register MMA's from there to 63 tokens). The default route takes R8 (w4r1) on gate/up by
 // expect_gate_up_r8, on Volta's build on the down stage too; its bytes, too, do not depend on T or
 // position (the heuristic route: a measured table's bands may change the down stage between
 // widths). Two exceptions keep A16: a call past kR8Tokens (refused for a forced R8 plan), and a
@@ -757,12 +757,11 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
     Case c         = base;
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l  = make_layer(c, seed);
-    constexpr std::int32_t both = kDecodeWidth, widest = moe::kR8Tokens;
+    constexpr std::int32_t both = kDecodeWidth, widest = 63, past_r8 = moe::kR8Tokens + 1;
     // A shared expert's projections take the generic path's route at each width (a Q8 one's the
     // ring tile from five tokens), so the calls of such a layer are held to the oracle.
     const bool shared = c.shared_inter > 0;
-    const auto x =
-        random_bf16(static_cast<std::size_t>(widest + 1) * c.hidden, seed + 21, -1.0, 1.0);
+    const auto x = random_bf16(static_cast<std::size_t>(past_r8) * c.hidden, seed + 21, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
     int failures        = 0;
     // The default plan at T with the given R8 stages.
@@ -846,14 +845,14 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
     }
     // One token past the widest R8 call is refused, on each stage.
     for (const bool gate_up_stage : {true, false}) {
-        const auto past = forced(widest + 1, gate_up_stage ? 0 : -1, gate_up_stage ? -1 : 0);
+        const auto past = forced(past_r8, gate_up_stage ? 0 : -1, gate_up_stage ? -1 : 0);
         bool refused    = false;
         try {
-            (void)run_op(c, l, x, 0, widest + 1, residual, &past);
+            (void)run_op(c, l, x, 0, past_r8, residual, &past);
         } catch (const std::invalid_argument&) { refused = true; }
         if (!refused) {
             std::cerr << c.label << ": an R8 " << (gate_up_stage ? "gate/up" : "down")
-                      << " ran a call of " << widest + 1 << " tokens\n";
+                      << " ran a call of " << past_r8 << " tokens\n";
             ++failures;
         }
     }
@@ -1016,17 +1015,19 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
     return failures;
 }
 
-// The speed profile (a Gemma 4 prefill chunk, a verify of many rows) takes the grouped W4A8 from
-// kMoeW4a8SpeedMinTokens on, on admitted banks and by default; narrower calls keep the A16 / R8
-// plans. The selected wide plan matches the oracle with both stages' activations quantized.
+// The speed profile (a verify of many rows) takes the grouped W4A8 once the layer's experts have
+// more than kMoeNarrowMeanSlots slots on average, on admitted banks and by default; a call that
+// gives them no more, 64 tokens or not, keeps the A16 / R8 plans. The selected wide plan matches
+// the oracle with both stages' activations quantized.
 int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     if (filtered_out(base.label)) return 0;
     namespace moe   = ops::detail::moe;
     Case c          = base;
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l   = make_layer(c, seed);
-    const std::int32_t wide   = moe::kMoeW4a8SpeedMinTokens + 32;
-    const std::int32_t narrow = moe::kMoeW4a8SpeedMinTokens - 1;
+    const auto narrow =
+        static_cast<std::int32_t>(moe::kMoeNarrowMeanSlots * c.experts / c.config.top_k);
+    const std::int32_t wide = narrow + 1;
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
     const ops::ScopedPrefillRoutes profile(false);
