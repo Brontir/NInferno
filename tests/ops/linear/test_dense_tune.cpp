@@ -623,6 +623,7 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
                          generic::prefill_band_candidates(heuristic, ddec.weight, dec.policy)) {
                         options.push_back(r);
                     }
+                    options.push_back(*generic::parse_route("rmma.m1.n1.w1x16"));
                     for (const auto r : options) {
                         if (r == heuristic || !generic::route_admits(r, ddec.weight, dec.policy)) {
                             continue;
