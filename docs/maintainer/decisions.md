@@ -4880,7 +4880,7 @@ is the round's price, not a count in a table.
 - It also runs over up to `kPassedCaptures` = 2 captures of a turn when no more than `kPassedColumns` = 255 columns lie past the first. The widest chunk still bounds it.
 - The sequence then stands at each stop in turn while the cache captures it. What was computed past the stop waits beside it (`PrefillAhead`): the hidden row, the recurrent and convolution states of each stop, a DFlash drafter's features. The KV pages past the frontier stay the writer's: a snapshot shares the pages before it and leaves the later ones alone.
 - One lane at a time is ahead. Another lane that reaches a capture meanwhile ends its call there, as before.
-- What is left of a prompt for its last call can be 1 to 16 tokens. Such a call takes its routes as one of 17 (`prefill_route_tokens`), so that its tokens are computed as in the wide call that would have held them; its workspace is that of its own width. A few kernels keep the narrow call, for they compute it at 16 bits and faster: Qwen's attention but over INT8 keys, Gemma 4's over FP8 rows on RTX 40 and 50, the Gated DeltaNet's norm and control, the router of a fused NVFP4 MoE, and those 16-bit kernels of registered shapes that choose their split of K by the width. The head's one column and the drafts a prompt starts run on decode's kernels.
+- What is left of a prompt for its last call can be 1 to 16 tokens. Such a call takes its routes as one of 17 (`prefill_route_tokens`), so that its tokens are computed as in the wide call that would have held them; its workspace is that of its own width. A few kernels keep the narrow call, for they compute it at 16 bits and faster: Qwen's attention but over INT8 keys, the Gated DeltaNet's norm and control, the router of a fused NVFP4 MoE, and those 16-bit kernels of registered shapes that choose their split of K by the width. The head's one column and the drafts a prompt starts run on decode's kernels.
 - The same in every activation mode. Under `exact` a restored state continues to the bytes of a cold prefill. Under `fast` a token's bytes may depend on the size of the call that carries it, and a prompt read in one call and one resumed from the cache are now more often calls of different sizes: the answer may differ in its last bits, as the reference has always said of this mode.
 - A family states whether its calls join (`models::family_joins_prefill`): Qwen 3.5 and later, the dense decoders and Gemma 4. Qwen4 does not (its n-gram and indexer states would have to be left twice), nor do Nemotron-H and Inkling 2, whose recurrent states run in one piece a call. Only these have tail calls in a plan (`prompt_tail_calls`).
 
@@ -5585,7 +5585,8 @@ RTX 4070 Ti SUPER at 12,000 tokens): the attention can read two places as easily
 **Question.** The prompt kernel stages 32 keys at a time as BF16 tiles, decoded from their one-byte codes, and scores 32 rows on
 them: 46 TFLOP/s of an RTX 5090. The attention is a fifth of a long prompt there. Can a call work on the codes as they lie?
 
-**Decision.** Yes, in the default profile, for calls of more than 16 tokens over FP8 rows (`gemma4/prompt.cuh`, from sm_89 on).
+**Decision.** Yes, in the default profile, for a prompt's calls over FP8 rows (`gemma4/prompt.cuh`, from sm_89 on): of more than 16 tokens
+at first, of any width since DECISIONS 155, which also cut the keys of the full layers.
 
 - A warp owns 16 rows and walks all of their keys, 32 at a time. Every product is E4M3 by E4M3, m16n8k32, nothing widened.
 - Q goes in two digits: its rounded code and the code of the rest. The scores are summed in FP16, in a unit no K row can
@@ -5663,9 +5664,7 @@ mean scatters by 20 %, for a few positions of 7 to 15 nats carry it:
   four steps planned, stands at 0.0049 / 0.000090 from a near-exact reference (weights in two BF16 digits), today's exact
   arithmetic at 0.0032 / 0.000044. Twice the noise at the median: the exact profile keeps BF16 products with FP32 sums.
 
-**The estimate.** `--plan` prices the kernel by its CTAs (`kGemmaPromptCost`: 100 calls of five boards, 4.2 % in the root mean
-square, none off by 16 %). An SM runs one CTA's work at a time, a head of 512 in 17,520 clocks and 165.5 a key on Ada, 13,490
-and 129.8 on Blackwell.
+**The estimate.** `--plan` prices the kernel by its CTAs (`kGemmaPromptCost`, DECISIONS 155).
 
 **Not done.** sm_75 to 88 have no FP8 products and keep their kernel.
 
@@ -6186,3 +6185,100 @@ shorten below a thousand keys only. No board of sm_80, sm_90 or sm_100 was at ha
 BF16 kernels now holds more than 10 MB of device code, and nvcc compresses only what is larger. The INT8 file compiles in 121 s for 117.
 
 **What would reverse it.** A board on which the other tile serves a window of up to 2000 keys faster.
+
+## 155. A Gemma 4 prompt sums its keys in blocks of 2,048: a few tokens after a long context share the whole board and get the bytes of a long call (24.12, byte tests on five architectures, calls on six boards, a session, KL divergence on two boards)
+
+**Question.** In the prompt kernel of DECISIONS 139 a warp takes 16 rows over all of their keys. A turn of a few tokens then has work
+for a few SMs only: 17 tokens after 24K keys took 1.2 ms a full layer on an RTX 5090, as long as 128 did. Up to 16 tokens ran on decode's
+kernel, with other bytes. Can a call of any width share its keys among the SMs and keep one arithmetic?
+
+**Decision.** Yes. In a full layer a row's sums start from zero at every 2,048th key of the text, are rounded to FP16 and join in the order
+of the text (`gemma4/prompt_cut.h`, `Gemma4PromptBlockSums`). Neither the places of the cuts nor the one way to join knows the call, so
+the schedule is free:
+
+- A *sweep* is a CTA over all blocks of 64 rows, which joins them as it goes. A call sweeps as many items as fill whole waves of the board.
+- *Parts* are the blocks of the items left over, a CTA each, side by side; a second kernel joins them.
+- Where the call has a few tokens an item is 16 rows. Half of its warps score, half fold, in a little over half the time of 64 rows.
+
+Every call of a prompt runs on this kernel, one of a single token too. The one column of its head and the decode keep theirs. The sliding
+layers see 1,024 keys and are not cut.
+
+**A unit that seldom changes.** A row's sums are in units of its largest weight so far, and a larger one rescales 128 sums of every row the
+warp has. After each cut that begins anew. On Ada, whose codes are in a unit of their tile's, the sums' is a multiple of 2^32 now. On
+Blackwell it leaves a factor of four above the weight that set it, 2 of the 18 bits between an E4M3 code's largest and least. That took 1 to
+1.5 % off a long call on an RTX 5090 and 0.3 to 1.2 % on an RTX 4070 Ti SUPER, and 2 to 3 % off the sliding layers of both.
+
+**Bytes.** `test_gemma4_kv_bindings` holds the rows of one text equal over calls of 1 to 4,096 tokens, dealt to 1, 7, 50, 1,000 CTAs and to
+the board's number. In a session of the 12B on an RTX 5090, texts of 2,300 and 8,700 tokens were read whole and with a stop 1 to 1,500
+tokens before the end, over FP8 and over BF16 rows. Where the linears have one arithmetic at every width, all keys, values, logits and 24
+greedy tokens are the same in 40 of 40 cases.
+
+They do not have it yet: under `fast` a GGUF weight takes the int8 ring tile up to 64 tokens and the wide tile past that (DECISIONS 135).
+So 22 of 24 dialogues answered from the context cache still part from the same dialogues read whole. With the wide tile at every width none
+does. The attention no longer stands in the way.
+
+**Measured, a call.** A full layer of the 12B over FP8 rows, us. Before: decode's kernel at 1 and 16 tokens, the kernel of DECISIONS 139 past
+that.
+
+| Tokens | RTX 5090, after 8K | after 24K | RTX 4070 Ti SUPER, after 8K | after 24K |
+|---:|---:|---:|---:|---:|
+| 1 | 12.5 → 57.9 | 24.3 → 61.5 | 19.4 → 78.2 | 46.7 → 81.9 |
+| 16 | 42.1 → 60.7 | 104 → 107 | 104 → 126 | 288 → 132 |
+| 17 | 405 → 58.8 | 1202 → 108 | 500 → 127 | 1488 → 135 |
+| 32 | 403 → 62.0 | 1189 → 109 | 498 → 128 | 1475 → 258 |
+| 64 | 405 → 105 | 1190 → 230 | 501 → 134 | 1482 → 423 |
+| 128 | 412 → 112 | 1207 → 357 | 509 → 277 | 1496 → 836 |
+| 256 | 421 → 229 | 1218 → 637 | 551 → 550 | 1613 → 1609 |
+| 1,024 | 954 → 913 | 2741 → 2552 | 2294 → 2296 | 6575 → 6565 |
+| 4,096 | 4115 → 4114 | | 10812 → 10633 | |
+
+A call of 1 to 16 tokens pays 20 to 60 us a full layer for its bytes, up to half a millisecond a prompt of the 12B. A sliding layer's 1,024
+tokens take 60.9 for 62.7 and 149 for 157. On an RTX 4090 calls of 512 to 4,096 tokens after 7K and 24K are within 0.4 % of the kernel
+before, on an RTX 4060 Ti 1,024 after 7K take 4 % less. The kernels of RTX 30 are untouched.
+
+**Measured, a request.** Gemma 4 12B Q4_K_M, a turn of a few tokens after a text that is in the context cache, ms from the request to its
+first token, means of two (RTX 4070 Ti SUPER) or four servers' medians in turns:
+
+| Tokens of the turn | RTX 5090, after 7,000 | after 21,000 | RTX 4070 Ti SUPER, after 7,000 | after 21,000 |
+|---:|---:|---:|---:|---:|
+| 24 | 45.4 → 43.1 | 64.9 → 60.6 | 64.8 → 62.2 | 96.0 → 86.4 |
+| 47 | 45.3 → 44.5 | 66.9 → 60.4 | 69.1 → 65.5 | 98.6 → 90.2 |
+| 123 | 47.9 → 45.3 | 75.4 → 69.6 | 79.3 → 77.7 | 112 → 106 |
+| 423 | 73.6 → 72.4 | 96.4 → 94.1 | 139 → 138 | 180 → 177 |
+
+A prompt of 1,324 to 22,024 tokens read whole takes what it took, within 0.7 %, on both boards.
+
+**Measured, quality.** KL divergence from the exact profile, Gemma 4 12B Q4_K_M, mean / median of all positions. A single mean scatters by
+20 %:
+
+| Text, positions, window | Board | Before | After |
+|---|---|---:|---:|
+| the model's own dialogues, 84 K, 4,096 | RTX 5090 | 0.00343 / 0.000040 | 0.00352 / 0.000041 |
+|  | RTX 4070 Ti SUPER | 0.00464 / 0.000054 | 0.00415 / 0.000049 |
+| the same, 32,768 | RTX 5090 | 0.00386 / 0.000046 | 0.00338 / 0.000041 |
+|  | RTX 4070 Ti SUPER | 0.00312 / 0.000039 | 0.00322 / 0.000044 |
+| another model's dialogues, 88 K, 4,096 | RTX 5090 | 0.0373 / 0.000492 | 0.0348 / 0.000434 |
+|  | RTX 4070 Ti SUPER | 0.0399 / 0.000473 | 0.0360 / 0.000455 |
+| technical English, 267 K, 32,768 | RTX 5090 | 0.264 / 0.000780 | 0.266 / 0.000802 |
+| source code, 141 K, 32,768 | RTX 5090 | 0.367 / 0.0220 | 0.363 / 0.0222 |
+
+**Tried and dropped.**
+
+- Blocks of 4,096 keys: half as many joins, and twice the time of a call of a few tokens.
+- Cuts four or eight tiles apart for neighbouring CTAs, so that not all SMs move their sums at once: 1 to 2 % slower on an RTX 5090, for
+  its SMs then read the keys at different times. On an RTX 4070 Ti SUPER it is no change.
+- CTAs that draw their item from a counter in memory: the grid's own order is as good.
+- The sums of the blocks before in shared memory: a CTA has 18 KB left of the 70 they take.
+
+**The estimate.** `--plan` prices a call by the CTAs the launch deals (`kGemmaPromptCost`): 160 calls of five boards, 4.5 % in the root mean
+square and none off by 15 %; each board by the fit of its generation's others 6.3 %. An SM runs a CTA of 64 rows in 21,660 clocks and 152.1 a
+key on Ada, 16,030 and 120.3 on Blackwell, one of 16 rows in 0.56 and 0.50 of that.
+
+**What it costs.** Scratch for the sums of a call's items and of three waves of parts. A plan's first rung grows by 5 MB for the 12B,
+15 MB for the 26B at 4,096 tokens a chunk and 30 MB for the 31B on an RTX 5090. A call that is exactly one wave of a large board, 680
+tokens on an RTX 5090, takes 3 % longer than uncut.
+
+**Not done.** RTX 20 and 30 have no FP8 products and keep their kernels. Blocks in the exact profile: it has kernels of its own for a few
+tokens (DECISIONS 130).
+
+**What would reverse it.** A long prompt 2 % slower than without the cuts, twice, on two boards.
