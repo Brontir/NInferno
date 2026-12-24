@@ -174,8 +174,7 @@ rows' selections nearly independent, 0.1 strongly overlapping):
 | path | spread 1.0 | 0.3 | 0.1 |
 |---|---|---|---|
 | indexer (prepare + score + select) | 7.2 ms | 7.2 | 7.2 |
-| INT8 KV (shape rule: the row kernel, the dense prompt kernel + key mask on the first chunks) | 19.3 | 19.4 | 19.5 |
-| INT8 KV forced to the dense prompt kernel + key mask | 47.3 | 47.3* | 47.3* |
+| INT8 KV (by a row's place: the dense prompt kernel to key 2051, the row kernel past it; with the cheaper of the two for a chunk, before DECISIONS 163, 19.3 to 19.5) | 20.4 | 20.6 | 20.6 |
 | masked attention, BF16 KV (dense kernels + key mask) | 86.0 | 86.0 | 86.0 |
 | masked attention, FP8 KV (shape rule: the dense prompt kernel + key mask on every chunk) | 61.9 | 61.9* | 61.9* |
 | FP8 KV forced to the union-sparse kernel (8-row groups) | 86.6 | 55.0 | |
