@@ -4,8 +4,8 @@
 // tokens. Every registered 26B-A4B / 31B shape is run once at the widest T and again at every T
 // where a route or tile switches, and the leading columns are compared bitwise; windows further
 // into the widest call check that a column does not depend on its place in the call either. A call
-// short enough for the ring tile, whose sums go by its width, is left out (prefill_widths.h). The A16
-// rows are the planes the --a16 and --a16-full profiles run.
+// short enough for the ring tile, whose sums go by its width, is left out (prefill_widths.h). The
+// A16 rows are the planes the --a16 and --a16-full profiles run.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"

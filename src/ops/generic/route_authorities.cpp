@@ -747,8 +747,8 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
                            bool prefill, Route ranked) {
     const Ask asked = nvfp4_promoted(
         without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
-    // The rules of the ring tile and the wide one and the analyzer's list answer in the select list,
-    // ahead of the tuner's entry: their widths are not timed.
+    // The rules of the ring tile and the wide one and the analyzer's list answer in the select
+    // list, ahead of the tuner's entry: their widths are not timed.
     if (ring_prefill(asked, problem, weight) || wide_prefill(asked, problem, weight) ||
         ring_verify(asked, problem, weight) || analyzer_entry(asked, problem, weight)) {
         return true;

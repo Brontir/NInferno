@@ -461,8 +461,8 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     // (its decode widths are timed as usual, so its retime is the bands' alone). The own table
     // holds neither. Where the wide tile's rule takes Q8's prefill ahead of any table, the prefill
     // problem is a BF16 weight, which that tile does not read.
-    const auto q8         = QType::Q8_G32_FP16;
-    const auto a16        = ops::LinearPolicy::A16Only;
+    const auto q8  = QType::Q8_G32_FP16;
+    const auto a16 = ops::LinearPolicy::A16Only;
     const bool wide_reads =
         generic::wide_capacity_bytes({q8, a16, 2560, 3072, generic::Epilogue::Store}, nullptr, 64,
                                      64) > 0;

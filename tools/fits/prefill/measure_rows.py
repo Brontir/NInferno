@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measures how fast this machine's card reads a prompt: rows of
-tests/fixtures/choice/prefill_routes_measured.json.
+tests/fixtures/choice/prefill_wide_measured.json.
 
 One server a model file, without a drafter and without prefix reuse; requests of one answer token,
 one after another, each with another text. A row's number is the prompt's tokens over the median time

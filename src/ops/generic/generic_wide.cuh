@@ -7,8 +7,9 @@
 // half of it, and FP16 is enough where few additions follow one another:
 //   - an activation is an FP16, its token's values below a power of two (wide_activation_bound);
 //   - a weight is an FP16, in a power of two of its row that its superblocks' scales give;
-//   - an output adds sixteen MMAs of sixteen products, then a sum of those a superblock, then the
-//     sums of the parts of K. It is off by about half of what its own rounding to BF16 takes.
+//   - an output adds sixteen MMAs of sixteen products (an MMA of sm_86 and 89 adds twice, eight
+//     products each), then a sum of those a superblock, then the sums of the parts of K. Beside
+//     what its rounding to BF16 takes it is off by 0.6 of that at a K of 2816 and as much at 15360.
 // The bound of the activations keeps any sum inside FP16.
 //
 // The memory. A warp multiplies 32 rows of the grid by a unit's tokens from its registers alone:
@@ -166,9 +167,9 @@ __global__ void __launch_bounds__(kPrepareThreads)
 #pragma unroll
                         for (int i = 0; i < 2; ++i) {
                             const int at = value + wide_value_apart(Order, i);
-                            two[i] = keeps ? *reinterpret_cast<const unsigned*>(
-                                                 kept + 2 * (e * k + at))
-                                           : *reinterpret_cast<const unsigned*>(row + at);
+                            two[i] =
+                                keeps ? *reinterpret_cast<const unsigned*>(kept + 2 * (e * k + at))
+                                      : *reinterpret_cast<const unsigned*>(row + at);
                         }
                         v = make_uint2(__byte_perm(two[0], two[1], 0x5410U),
                                        __byte_perm(two[0], two[1], 0x7632U));
