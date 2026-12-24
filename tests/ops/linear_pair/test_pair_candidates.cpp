@@ -100,11 +100,14 @@ int main() {
             // the shape's table runs the call with tensor-core tiles the device's MMA takes. Where
             // linear() runs the call another way (the Volta tiled route, a route table, an int8
             // prefill) or its MMA is emulated (sm_70, sm_75) the separate side is unpriced and the
-            // fused kernel keeps the call.
+            // fused kernel keeps the call. The ring tile's band is not such a way: the pair's calls
+            // have no workspace for it.
             const auto r = ops::detail::linear_pair_requested_bytes(f.weight, s.weight, t);
-            const bool owned =
+            const auto claim =
                 ops::detail::linear_decision(f.weight, ninferno::ops::LinearPolicy::A16Only, t)
-                    .claim == ops::detail::LinearClaim::Owned;
+                    .claim;
+            const bool owned = claim == ops::detail::LinearClaim::Owned ||
+                               claim == ops::detail::LinearClaim::RingVerify;
             const bool priced =
                 owned && (t <= 4 || ninferno::device_class().features.mma_bf16_native);
             check(r.separate.has_value() == priced,
