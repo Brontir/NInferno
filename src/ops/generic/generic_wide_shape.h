@@ -37,6 +37,9 @@ inline constexpr int kWideThreads  = 32 * kWideWarps;
 inline constexpr int kWideColumns[]   = {96, 64, 32};
 inline constexpr int kWideMostColumns = 96;
 inline constexpr int kWideColumnStep  = 32; // that both are multiples of
+// The most tokens of a launch: a call of more runs a pass at a time, so that its activation does
+// not grow the workspace with it. A token's bytes are the same in any pass.
+inline constexpr int kWidePassTokens = 1024;
 
 // Which quarter of a superblock's values a lane multiplies, four a K step of the MMA: the codec's
 // choice, by which of its codes lie together (generic_wide_codecs.cuh).

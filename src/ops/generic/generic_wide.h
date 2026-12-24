@@ -33,10 +33,6 @@ namespace ninferno::ops::detail::generic {
 [[nodiscard]] bool wide_supports(QType qtype);
 [[nodiscard]] bool wide_compiled(WeightCodec codec) noexcept;
 
-// The most tokens of a launch: a call of more runs a pass at a time, so that its activation does
-// not grow the workspace with it. A token's bytes are the same in any pass.
-inline constexpr std::int32_t kWidePassTokens = 1024;
-
 // The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
 // SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two
 // factors of an output.

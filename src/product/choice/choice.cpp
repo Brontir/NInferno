@@ -974,10 +974,16 @@ double wide_seconds(const LinearShape& l, const CardFacts& card, double tokens,
     if (cost == nullptr) { cost = std::end(kWideTileCost) - 1; }
     const WideBoard board = wide_board(std::max(static_cast<int>(card.sms), 1), card.l2_bytes,
                                        card.dram_bytes_per_s, card.clock_hz);
-    const auto clocks     = wide_clocks(wide_grid(static_cast<int>(l.n),
-                                                  std::max(static_cast<int>(l.k) / kWideStageK, 1),
-                                                  static_cast<int>(std::ceil(tokens)), board),
-                                        board);
+    // A pass at a time: each ends in a wave of its own.
+    const auto pass   = [&](int width) {
+        const int superblocks = std::max(static_cast<int>(l.k) / kWideStageK, 1);
+        return width > 0 ? wide_clocks(wide_grid(static_cast<int>(l.n), superblocks, width, board),
+                                       board)
+                         : 0;
+    };
+    const int whole   = static_cast<int>(std::ceil(tokens));
+    const auto clocks = whole / kWidePassTokens * pass(kWidePassTokens) +
+                        pass(whole % kWidePassTokens);
     return l.per_token * (cost->clocks * static_cast<double>(clocks) / card.clock_hz +
                           2 * 2 * l.k * tokens / (cost->copy * card.dram_bytes_per_s));
 }
