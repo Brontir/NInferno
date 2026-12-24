@@ -80,6 +80,26 @@ class DupBlock(unittest.TestCase):
 DEF = ["double DrafterOption::measured_at(int k) const {", "    return table_[k];", "}"]
 
 
+class EngineInclude(unittest.TestCase):
+    API = '#include "ninferno/types.h"'
+
+    def found(self, path, line):
+        return rules(dl.lint(diff(path, added=[line]), dl.DictTree({path: line + "\n"})))
+
+    def test_an_op_header_or_a_kernel_that_reads_the_engine_api_fails(self):
+        for path in ("include/ninferno/ops/a.h", "src/ops/common/a.h", "src/ops/linear/a.cuh", "src/ops/a.cu",
+                     "src/core/a.h"):
+            self.assertEqual(self.found(path, self.API), ["engine-include"])
+        self.assertEqual(self.found("src/ops/a.cu", "#include <ninferno/engine.h>"), ["engine-include"])
+
+    def test_the_host_and_the_enumerations_are_quiet(self):
+        self.assertEqual(self.found("src/ops/generic/a.cpp", self.API), [])
+        self.assertEqual(self.found("src/models/a.h", self.API), [])
+        self.assertEqual(self.found("src/ops/a.h", '#include "ninferno/option_enums.h"'), [])
+        self.assertEqual(self.found("src/ops/a.h", "// " + self.API), [])
+        self.assertEqual(self.found("src/ops/a.h", self.API + " // diff-lint: allow"), [])
+
+
 class RemovedDefinition(unittest.TestCase):
     def test_removed_and_still_called_is_flagged_at_the_call(self):
         t = dl.DictTree({"a.h": "struct DrafterOption {};\n",
