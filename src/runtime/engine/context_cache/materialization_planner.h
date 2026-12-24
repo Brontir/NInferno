@@ -290,6 +290,9 @@ public:
                       assessment_step   = PlanningWork::kAssessment,
                       expansion_step    = PlanningWork::kExpansion;
         std::uint64_t search_work       = 0;
+        // What a further window has to show for the one before it: the work done, as long as
+        // nothing better was found, and then the place of the last improvement.
+        std::uint64_t improved_at       = 0;
         const auto work_limit           = static_cast<std::uint64_t>(kTargetBudget) *
                                 (16U + 16ULL * pressure.owner_policy.size());
         std::uint32_t optional_targets        = 0;
@@ -305,7 +308,8 @@ public:
                 return false;
             }
             if (!search_budget.allow(allowance.spent(), operation, completion, gain, complete,
-                                                     search_work, discovery_eligible)) {
+                                     improved_at != 0 ? improved_at : search_work,
+                                                     discovery_eligible)) {
                 stop_reason      = search_budget.stop_reason();
                 budget_exhausted = stop_reason == MaterializationStopReason::PlanningBudget;
                 return false;
@@ -396,8 +400,9 @@ public:
                     telemetry->first_improvement();
                 }
                 ++incumbent_improvements;
-                incumbent = make_incumbent(target, expected_candidate, assessment,
-                                           std::move(assessed), cost, *goal);
+                improved_at = search_work + 1;
+                incumbent   = make_incumbent(target, expected_candidate, assessment,
+                                             std::move(assessed), cost, *goal);
             }
             if (!assessment.expandable) { return std::nullopt; }
             mark_target(assessment.stable_target_ordinal, kTargetExpandable);
