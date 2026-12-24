@@ -1,1266 +1,215 @@
 {
-    "note":
-        "us: the median time of one layer's prompt attention over 1024 tokens after `prefix` (ninferno_causal_softmax_attention_bench, d256-h16-kv4, cold L2); fit_attention_tiles.py",
-    "rows": [
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 493.6
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 923.6
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 1397.8
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 1816.6
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 2267.1
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 3133.4
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 4006.9
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 5786.0
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 7556.1
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 9349.1
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 946.0
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 2095.1
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 3239.9
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 4162.5
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 4789.2
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 6195.2
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 7500.4
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 10200.2
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 12936.2
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 15606.8
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 501.8
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 1224.7
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 1937.0
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 2672.6
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 3415.0
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 4870.1
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 6343.4
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 9262.1
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 12204.3
-        },
-        {
-            "card": "GeForce RTX 3060",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 15149.1
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 166.1
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 357.4
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 512.0
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 688.1
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 864.3
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 1219.8
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 1600.5
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 2300.9
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 3035.1
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 3785.7
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 400.4
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 807.9
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 1172.6
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 1481.7
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 1702.9
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 2148.3
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 2598.7
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 3525.9
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 4455.4
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 5435.0
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 204.8
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 468.7
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 753.7
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 1040.4
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 1326.1
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 1897.4
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 2466.8
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 3607.3
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 4756.5
-        },
-        {
-            "card": "GeForce RTX 3090",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 5882.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 240.6
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 477.6
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 727.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 971.8
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 1213.3
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 1703.3
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 2195.5
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 3236.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 4245.5
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 5265.1
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 408.6
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 951.3
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 1318.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 1544.2
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 1787.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 2291.7
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 2788.6
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 3794.6
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 4792.3
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 5777.4
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 298.0
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 712.3
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 1121.3
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 1529.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 1938.4
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 2769.9
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 3591.2
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 5234.7
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 6878.2
-        },
-        {
-            "card": "GeForce RTX 4060 Ti",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 8521.7
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 166.8
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 316.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 486.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 644.1
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 805.9
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 1125.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 1450.0
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 2093.2
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 2749.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 3398.6
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 196.6
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 532.2
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 834.9
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 1046.5
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 1187.9
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 1474.7
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 1759.2
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 2318.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 2878.5
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 3446.8
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 191.5
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 443.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 702.5
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 960.6
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 1219.6
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 1737.4
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 2255.9
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 3296.3
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 4333.6
-        },
-        {
-            "card": "GeForce RTX 4070 Ti",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 5369.9
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 93.2
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 169.4
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 240.0
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 303.1
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 367.6
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 495.8
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 624.5
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 883.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 1139.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 1396.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 100.4
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 166.9
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 229.4
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 294.1
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 359.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 490.6
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 621.2
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 882.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 1143.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 1405.9
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 116.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 231.4
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 335.0
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 439.6
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 543.7
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 751.6
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 959.5
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 1375.6
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 1798.0
-        },
-        {
-            "card": "GeForce RTX 4090",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 2215.9
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 124.9
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 241.7
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 370.7
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 489.5
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 608.3
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 847.9
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 1085.4
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 1579.0
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 2067.5
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 2555.9
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 157.7
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 354.3
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 546.8
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 655.4
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 747.5
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 952.3
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 1142.8
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 1534.0
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 1914.9
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 2301.9
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 161.8
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 362.5
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 557.1
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 751.6
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 950.3
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 1339.4
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 1728.5
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 2507.8
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 3330.1
-        },
-        {
-            "card": "GeForce RTX 5070 Ti",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 4120.6
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 0,
-            "us": 81.9
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 1024,
-            "us": 161.8
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 2048,
-            "us": 231.4
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 3072,
-            "us": 292.9
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 4096,
-            "us": 354.3
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 6144,
-            "us": 475.1
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 8192,
-            "us": 598.0
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 12288,
-            "us": 841.7
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 16384,
-            "us": 1085.4
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "int8",
-            "prefix": 20480,
-            "us": 1337.3
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 0,
-            "us": 92.1
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 1024,
-            "us": 157.7
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 2048,
-            "us": 221.2
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 3072,
-            "us": 266.2
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 4096,
-            "us": 313.3
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 6144,
-            "us": 403.5
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 8192,
-            "us": 495.6
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 12288,
-            "us": 675.8
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 16384,
-            "us": 866.3
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "fp8",
-            "prefix": 20480,
-            "us": 1048.6
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 0,
-            "us": 94.2
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 1024,
-            "us": 196.6
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 2048,
-            "us": 294.9
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 3072,
-            "us": 395.3
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 4096,
-            "us": 493.6
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 6144,
-            "us": 692.2
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 8192,
-            "us": 890.9
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 12288,
-            "us": 1284.1
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 16384,
-            "us": 1681.4
-        },
-        {
-            "card": "GeForce RTX 5090",
-            "kv": "bf16",
-            "prefix": 20480,
-            "us": 2076.7
-        }
-    ]
+ "note": "us: the median time of one layer's prompt attention over 1024 tokens after `prefix` (ninferno_causal_softmax_attention_bench, d256-h16-kv4, cold L2); fit_attention_tiles.py",
+ "rows": [
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 0, "us": 493.6},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 1024, "us": 923.6},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 2048, "us": 1397.8},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 3072, "us": 1816.6},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 4096, "us": 2267.1},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 6144, "us": 3133.4},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 8192, "us": 4006.9},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 12288, "us": 5786.0},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 16384, "us": 7556.1},
+  {"card": "GeForce RTX 3060", "kv": "int8", "prefix": 20480, "us": 9349.1},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 0, "us": 946.0},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 1024, "us": 2095.1},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 2048, "us": 3239.9},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 3072, "us": 4162.5},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 4096, "us": 4789.2},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 6144, "us": 6195.2},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 8192, "us": 7500.4},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 12288, "us": 10200.2},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 16384, "us": 12936.2},
+  {"card": "GeForce RTX 3060", "kv": "fp8", "prefix": 20480, "us": 15606.8},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 0, "us": 501.8},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 1024, "us": 1224.7},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 2048, "us": 1937.0},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 3072, "us": 2672.6},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 4096, "us": 3415.0},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 6144, "us": 4870.1},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 8192, "us": 6343.4},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 12288, "us": 9262.1},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 16384, "us": 12204.3},
+  {"card": "GeForce RTX 3060", "kv": "bf16", "prefix": 20480, "us": 15149.1},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 0, "us": 166.1},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 1024, "us": 357.4},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 2048, "us": 512.0},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 3072, "us": 688.1},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 4096, "us": 864.3},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 6144, "us": 1219.8},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 8192, "us": 1600.5},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 12288, "us": 2300.9},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 16384, "us": 3035.1},
+  {"card": "GeForce RTX 3090", "kv": "int8", "prefix": 20480, "us": 3785.7},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 0, "us": 400.4},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 1024, "us": 807.9},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 2048, "us": 1172.6},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 3072, "us": 1481.7},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 4096, "us": 1702.9},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 6144, "us": 2148.3},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 8192, "us": 2598.7},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 12288, "us": 3525.9},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 16384, "us": 4455.4},
+  {"card": "GeForce RTX 3090", "kv": "fp8", "prefix": 20480, "us": 5435.0},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 0, "us": 204.8},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 1024, "us": 468.7},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 2048, "us": 753.7},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 3072, "us": 1040.4},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 4096, "us": 1326.1},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 6144, "us": 1897.4},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 8192, "us": 2466.8},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 12288, "us": 3607.3},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 16384, "us": 4756.5},
+  {"card": "GeForce RTX 3090", "kv": "bf16", "prefix": 20480, "us": 5882.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 0, "us": 240.6},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 1024, "us": 477.6},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 2048, "us": 727.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 3072, "us": 971.8},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 4096, "us": 1213.3},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 6144, "us": 1703.3},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 8192, "us": 2195.5},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 12288, "us": 3236.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 16384, "us": 4245.5},
+  {"card": "GeForce RTX 4060 Ti", "kv": "int8", "prefix": 20480, "us": 5265.1},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 0, "us": 408.6},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 1024, "us": 951.3},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 2048, "us": 1318.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 3072, "us": 1544.2},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 4096, "us": 1787.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 6144, "us": 2291.7},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 8192, "us": 2788.6},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 12288, "us": 3794.6},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 16384, "us": 4792.3},
+  {"card": "GeForce RTX 4060 Ti", "kv": "fp8", "prefix": 20480, "us": 5777.4},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 0, "us": 298.0},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 1024, "us": 712.3},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 2048, "us": 1121.3},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 3072, "us": 1529.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 4096, "us": 1938.4},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 6144, "us": 2769.9},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 8192, "us": 3591.2},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 12288, "us": 5234.7},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 16384, "us": 6878.2},
+  {"card": "GeForce RTX 4060 Ti", "kv": "bf16", "prefix": 20480, "us": 8521.7},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 0, "us": 166.8},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 1024, "us": 316.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 2048, "us": 486.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 3072, "us": 644.1},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 4096, "us": 805.9},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 6144, "us": 1125.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 8192, "us": 1450.0},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 12288, "us": 2093.2},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 16384, "us": 2749.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "int8", "prefix": 20480, "us": 3398.6},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 0, "us": 196.6},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 1024, "us": 532.2},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 2048, "us": 834.9},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 3072, "us": 1046.5},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 4096, "us": 1187.9},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 6144, "us": 1474.7},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 8192, "us": 1759.2},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 12288, "us": 2318.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 16384, "us": 2878.5},
+  {"card": "GeForce RTX 4070 Ti", "kv": "fp8", "prefix": 20480, "us": 3446.8},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 0, "us": 191.5},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 1024, "us": 443.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 2048, "us": 702.5},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 3072, "us": 960.6},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 4096, "us": 1219.6},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 6144, "us": 1737.4},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 8192, "us": 2255.9},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 12288, "us": 3296.3},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 16384, "us": 4333.6},
+  {"card": "GeForce RTX 4070 Ti", "kv": "bf16", "prefix": 20480, "us": 5369.9},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 0, "us": 93.2},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 1024, "us": 169.4},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 2048, "us": 240.0},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 3072, "us": 303.1},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 4096, "us": 367.6},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 6144, "us": 495.8},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 8192, "us": 624.5},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 12288, "us": 883.7},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 16384, "us": 1139.7},
+  {"card": "GeForce RTX 4090", "kv": "int8", "prefix": 20480, "us": 1396.7},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 0, "us": 100.4},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 1024, "us": 166.9},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 2048, "us": 229.4},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 3072, "us": 294.1},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 4096, "us": 359.7},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 6144, "us": 490.6},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 8192, "us": 621.2},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 12288, "us": 882.7},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 16384, "us": 1143.7},
+  {"card": "GeForce RTX 4090", "kv": "fp8", "prefix": 20480, "us": 1405.9},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 0, "us": 116.7},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 1024, "us": 231.4},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 2048, "us": 335.0},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 3072, "us": 439.6},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 4096, "us": 543.7},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 6144, "us": 751.6},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 8192, "us": 959.5},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 12288, "us": 1375.6},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 16384, "us": 1798.0},
+  {"card": "GeForce RTX 4090", "kv": "bf16", "prefix": 20480, "us": 2215.9},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 0, "us": 124.9},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 1024, "us": 241.7},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 2048, "us": 370.7},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 3072, "us": 489.5},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 4096, "us": 608.3},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 6144, "us": 847.9},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 8192, "us": 1085.4},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 12288, "us": 1579.0},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 16384, "us": 2067.5},
+  {"card": "GeForce RTX 5070 Ti", "kv": "int8", "prefix": 20480, "us": 2555.9},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 0, "us": 157.7},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 1024, "us": 354.3},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 2048, "us": 546.8},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 3072, "us": 655.4},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 4096, "us": 747.5},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 6144, "us": 952.3},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 8192, "us": 1142.8},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 12288, "us": 1534.0},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 16384, "us": 1914.9},
+  {"card": "GeForce RTX 5070 Ti", "kv": "fp8", "prefix": 20480, "us": 2301.9},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 0, "us": 161.8},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 1024, "us": 362.5},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 2048, "us": 557.1},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 3072, "us": 751.6},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 4096, "us": 950.3},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 6144, "us": 1339.4},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 8192, "us": 1728.5},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 12288, "us": 2507.8},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 16384, "us": 3330.1},
+  {"card": "GeForce RTX 5070 Ti", "kv": "bf16", "prefix": 20480, "us": 4120.6},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 0, "us": 81.9},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 1024, "us": 161.8},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 2048, "us": 231.4},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 3072, "us": 292.9},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 4096, "us": 354.3},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 6144, "us": 475.1},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 8192, "us": 598.0},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 12288, "us": 841.7},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 16384, "us": 1085.4},
+  {"card": "GeForce RTX 5090", "kv": "int8", "prefix": 20480, "us": 1337.3},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 0, "us": 92.1},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 1024, "us": 157.7},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 2048, "us": 221.2},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 3072, "us": 266.2},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 4096, "us": 313.3},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 6144, "us": 403.5},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 8192, "us": 495.6},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 12288, "us": 675.8},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 16384, "us": 866.3},
+  {"card": "GeForce RTX 5090", "kv": "fp8", "prefix": 20480, "us": 1048.6},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 0, "us": 94.2},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 1024, "us": 196.6},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 2048, "us": 294.9},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 3072, "us": 395.3},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 4096, "us": 493.6},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 6144, "us": 692.2},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 8192, "us": 890.9},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 12288, "us": 1284.1},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 16384, "us": 1681.4},
+  {"card": "GeForce RTX 5090", "kv": "bf16", "prefix": 20480, "us": 2076.7}
+ ]
 }
