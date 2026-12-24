@@ -130,6 +130,7 @@ void run(const char* artifact, SpeculativeBackend backend) {
     models::LoadOptions selected;
     selected.speculative   = backend;
     selected.proposal_head = ProposalHead::Full;
+    selected.activations   = ActivationMode::Exact;
     auto model             = qwen::load_model(artifact, selected, device);
     const execution::Parameters parameters(*model);
     const auto execution = qwen::detail::make_qwen3_5_execution(parameters);
