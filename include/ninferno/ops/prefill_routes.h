@@ -68,8 +68,11 @@ private:
  * call of any width (one token on) over a KV row of any capacity, by the KV storage and the
  * architecture the tree is built for (NINFERNO_BUILD_ARCH). BF16, INT8 and FP8 do from sm_80 on:
  * the prompt kernel folds blocks of keys cut by their position (causal_cache/prompt/schedule.h),
- * which a wide call runs in turn and a narrow one side by side. The others, and these below sm_80,
- * split the keys of a narrow call by its width. In the invariant profile below every storage does.
+ * which a wide call runs in turn and a narrow one side by side. INT8 has one exception: a tile of
+ * 64 keys with a value past 1016 divides its scales before it sums in FP16, so where such a key is
+ * the next one behind a call's last token, up to 63 tokens before it can differ in the last place
+ * from a call that holds it too. The others, and these below sm_80, split the keys of a narrow call
+ * by its width. In the invariant profile below every storage does.
  */
 [[nodiscard]] constexpr bool prefill_attention_ignores_width(KvCacheStorage storage,
                                                              int build_arch) noexcept {
