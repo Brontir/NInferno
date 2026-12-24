@@ -28,8 +28,8 @@
     X(GgmlQ40, ring::Q40, 144, 0, 0, 32, 420)                                                      \
     X(GgmlQ3K, ring::Q3K, 112, 0, 0, 16, 630)                                                      \
     X(GgmlQ2K, ring::Q2K, 84, 16, 0, 16, 520)                                                      \
-    X(GgmlIq2Xxs, ring::Iq2Xxs, 68, 0, 2176, 32, 670)                                              \
-    X(GgmlIq2Xs, ring::Iq2Xs, 80, 0, 4224, 16, 930)                                                \
+    X(GgmlIq2Xxs, ring::Iq2Xxs, 68, 0, 1536, 32, 670)                                              \
+    X(GgmlIq2Xs, ring::Iq2Xs, 80, 0, 3072, 16, 930)                                                \
     X(GgmlIq2S, ring::Iq2S, 96, 0, 8192, 16, 960)                                                  \
     X(GgmlIq1S, ring::Iq1S, 52, 0, 8192, 32, 630)                                                  \
     X(GgmlIq1M, ring::Iq1M, 56, 0, 8192, 16, 800)
