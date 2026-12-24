@@ -9,6 +9,8 @@
 // per-family rules (codecs, ring capacities, convolution widths) live there alone. Plain data: no
 // CUDA, no weights.
 
+#include "ninferno/ops/prefill_routes.h"
+
 #include <cstdint>
 #include <optional>
 
@@ -33,6 +35,27 @@ enum class StateFamily : std::uint8_t {
 [[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
     return family == StateFamily::Qwen35 || family == StateFamily::DenseDecoder ||
            family == StateFamily::Gemma4;
+}
+
+// Whether the attention of the family's prefill gives a token the same bytes in a call of any width
+// outside the exact mode (in which every KV storage does): gemma4_attention's prefill kernel by its
+// grid of absolute positions, causal_softmax_attention by the storage of the keys and values and
+// the architecture the tree is built for.
+[[nodiscard]] constexpr bool family_attention_ignores_width(StateFamily family,
+                                                            KvCacheStorage storage,
+                                                            int build_arch) noexcept {
+    switch (family) {
+    case StateFamily::DenseDecoder:
+    case StateFamily::Gemma4:
+        return true;
+    case StateFamily::Qwen35:
+        return ops::prefill_attention_ignores_width(storage, build_arch);
+    case StateFamily::NemotronH:
+    case StateFamily::Inkling2:
+    case StateFamily::Qwen4:
+        break;
+    }
+    return false;
 }
 
 // A DFlash drafter's own state: its full layers' paged KV and, per StateImage slot, its sliding

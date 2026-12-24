@@ -14,7 +14,20 @@ struct Int8KvCausalPlan {
     CausalAttentionExecutionEnvelope envelope;
     CausalKvPartition partition;
     int launch_columns; // the columns of one kernel launch (causal_launch_columns)
+    // Grouped: the decode graph's tile, one CTA an SM; else the tile of the other families
+    // (Int8KvGroupedInstance).
+    bool one_cta_per_sm = false;
 };
+
+// The tiles a build has for a decode graph: the one alone on its SM but on Volta, the one of two
+// CTAs an SM but on Turing, whose shared memory holds one, and from Ada on for calls of several
+// sequences alone.
+inline constexpr bool kInt8KvOneCtaTile = NINFERNO_BUILD_ARCH >= 75;
+
+[[nodiscard]] constexpr bool int8_kv_two_cta_tile(bool several_sequences) noexcept {
+    return NINFERNO_BUILD_ARCH < 75 ||
+           (NINFERNO_BUILD_ARCH >= 80 && (NINFERNO_BUILD_ARCH < 89 || several_sequences));
+}
 
 // The invariant route profile aligns the splits to each token's own position
 // (CausalKvPartition::aligned_to_positions), never to the call's KV row.

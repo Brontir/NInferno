@@ -144,6 +144,8 @@ void run(const char* artifact, SpeculativeBackend backend) {
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 0;
     options.use_cuda_graph                                  = false;
+    // One call is held against several, and only this mode gives a token the bytes of any call.
+    options.activations                                     = ActivationMode::Exact;
     options.speculative.backend                             = backend;
     options.speculative.draft_tokens                        = 3;
     options.speculative.proposal_head                       = ProposalHead::Full;

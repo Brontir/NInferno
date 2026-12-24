@@ -382,7 +382,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             const ops::Gemma4AttentionEnvelope promise{
                 envelope.max_visible_keys,
                 batch == 1 && ring_short(kv.layers[i], envelope.max_tokens) ? t
-                                                                            : envelope.max_tokens};
+                                                                            : envelope.max_tokens,
+                /*unit_values=*/true};
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             {
                 auto rows_scope = work_.scope();
@@ -413,8 +414,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                         const Tensor q_rows = q.view({d, c_.query_heads, row_tokens, batch});
                         Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
                         ops::gemma4_attention(q_rows, attention_pos, kv.layers[i],
-                                              c_.attention_scale, envelope, scratch, context_rows,
-                                              s, ops::Gemma4AttentionMask::Causal, nullptr, places);
+                                              c_.attention_scale, promise, scratch, context_rows, s,
+                                              ops::Gemma4AttentionMask::Causal, nullptr, places);
                     }
                 }
                 if (apart) { ops::gemma4_kv_copy(rows, kv.layers[i], pos, s); }

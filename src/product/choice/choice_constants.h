@@ -494,7 +494,7 @@ struct PrefillPredictionError {
 };
 
 inline constexpr PrefillPredictionError kPrefillPredictionError[] = {
-    {"ada", 0.0489, 0.1559, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
+    {"ada", 0.0497, 0.1577, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
 };
 // The shortest and the longest prompt of the fixture's rows the error is over (its 41K and 82K
 // rows have their own guard).
@@ -771,8 +771,8 @@ inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill 
 // `in_chunk` a key of its own chunk (the causal diagonal) and `prefix` a key before the chunk.
 // The three codecs' costs are fitted on the op's calls of 1024 tokens after 0 to 20K, each
 // generation's boards together (tools/fits/prefill/fit_attention_tiles.py prints them, and their
-// errors a board; DECISIONS 140). The nsys census of a 22K-token prompt on the RTX 4070 Ti has the
-// same calls within 2 %, but the first, 6 .. 12 % shorter there.
+// errors a board; DECISIONS 140, INT8's 141). The nsys census of a 22K-token prompt on the RTX 4070
+// Ti has the same calls within 2 %, but the first, 6 .. 12 % shorter there.
 struct AttentionTileCost {
     std::string_view generation;
     double in_chunk, prefix; // SM-clocks a key of a CTA
@@ -781,7 +781,7 @@ struct AttentionTileCost {
 };
 
 inline constexpr AttentionTileCost kAttentionTileCost[] = {
-    {"ada", 257, 156, 3, 20700}, {"ga10x", 252, 149, 2, 32200}, {"gb20x", 207, 144, 2, 32500}};
+    {"ada", 181, 155, 3, 60800}, {"ga10x", 259, 149, 2, 33300}, {"gb20x", 142, 148, 2, 67800}};
 // A 64-row CTA against a 128-row one: the kernel's own figure, from its one definition
 // (int8/prompt_fast_cost.h, which int8_prompt_fast_layout reads too).
 inline constexpr double kAttentionHalfCta = ::ninferno::ops::kInt8PromptHalfCtaPercent / 100.0;
@@ -849,6 +849,24 @@ inline constexpr double kGemmaChainMinTokens = 16; // gemma4/launch.h kGemma4Dec
 inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"ada", 186, 250, 1}, {"ga10x", 180, 255, 1}, {"gb20x", 157, 222, 2}, {"turing", 430, 575, 1},
     {"volta", 615, 805, 1}};
+
+// Gemma 4's prompt kernel over FP8 rows (gemma4/prompt.cuh, from sm_89 on, fast activations;
+// DECISIONS 139). A CTA takes 64 packed rows of a KV head, 64 / group tokens, over the union of
+// their keys in tiles of 32. An SM of full work gives each of its CTAs `start` SM-clocks and `key`
+// a key, for the heads of 256 (sliding) and of 512 (full). A CTA of the first fills half of an SM
+// and takes `lone` times that with nothing beside it. fit_gemma_prompt.py: 100 calls of five
+// boards, ada within -9 .. +8 %, gb20x within -15 .. +11 %.
+struct GemmaPromptCost {
+    std::string_view generation;
+    double sliding_start, sliding_key, sliding_lone, full_start, full_key;
+    int cards;
+};
+
+inline constexpr double kGemmaPromptRows            = 64;
+inline constexpr double kGemmaPromptKeys            = 32;
+inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
+inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
+    {"ada", 13870, 78.8, 1.26, 17520, 165.5, 3}, {"gb20x", 18700, 49.6, 1.25, 13490, 129.8, 2}};
 
 // The attention a prefill runs over its prompt (choice.cpp attention_seconds: the full layers over
 // every earlier token, the sliding ones over the window) reaches this share of the BF16 tensor peak

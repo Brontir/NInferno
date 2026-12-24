@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 162;
+constexpr std::size_t kExpectedRecords = 170;
 
 int failures = 0;
 
@@ -346,6 +346,8 @@ const std::vector<Spec>& specs() {
              "kAttentionTileHeadDim",
              "kAttentionTiledMinWidth",
              "kGemmaChainMinTokens",
+             "kGemmaPromptRows",
+             "kGemmaPromptKeys",
              // measurements of accuracy (KLD against the exact reference): data, not fitted
              "kKldDefaultFamily",
              "kQuantKldFamily",
