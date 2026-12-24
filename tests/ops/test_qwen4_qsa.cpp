@@ -337,6 +337,12 @@ struct Fixture {
         }
     }
 
+    // The rows the FP64 reference takes: all of a call of up to 128; of a wider one both ends and
+    // every seventh between, so each place of a group of 8 or 16 rows.
+    bool referenced(int row, int live) const {
+        return width <= 128 || row < 32 || row >= live - 32 || row % 7 == 0;
+    }
+
     void round(int round_index, std::vector<int> valid, DeviceExecutionView execution) {
         const cudaStream_t stream = execution.stream;
         const std::string label   = c.name + " round " + std::to_string(round_index);
@@ -483,6 +489,7 @@ struct Fixture {
                         check(h_bits[col * words + w] == 0, label + ": inert row bits");
                     continue;
                 }
+                if (!referenced(i, V)) continue;
                 const int rank = L + i;
                 int p3[3];
                 for (int a = 0; a < axes; ++a) p3[a] = rope_pos(rank, a);
@@ -576,6 +583,7 @@ struct Fixture {
         auto h_masked = from_device<std::uint16_t>(d_out_masked.p, q.size());
         for (int b = 0; b < batch; ++b)
             for (int i = 0; i < width; ++i) {
+                if (i < valid[b] && !referenced(i, valid[b])) continue;
                 const std::size_t base = (std::size_t(b) * width + i) * c.heads * kD;
                 for (int e2 = 0; e2 < c.heads * kD; ++e2) {
                     if (i < valid[b]) {

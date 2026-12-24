@@ -301,9 +301,10 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
 }
 
 // Under the invariant route profile a column's bytes are the same in every call that carries it:
-// one call of all the columns against calls of 1, 6, 16, 17 and what is left.
+// one call of all the columns against calls of each width that has tiles, passes or a cut of its
+// own (a wide call's rows go in bands where the board has the SMs for them).
 int invariant_case(const Pair& w, std::uint32_t seed) {
-    constexpr int T         = 70;
+    constexpr int T         = 150;
     const std::string label = std::string("qwen4_hc_mix invariant down=") +
                               qname(w.down.weight.qtype) + " up=" + qname(w.up.weight.qtype);
     const Inputs in    = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
@@ -339,7 +340,7 @@ int invariant_case(const Pair& w, std::uint32_t seed) {
                                              from_device_f32(inject, std::size_t(S) * T)};
         return got;
     };
-    if (run({T}) == run({1, 6, 16, 17, T - 40})) { return 0; }
+    if (run({T}) == run({1, 6, 16, 17, 40, T - 80})) { return 0; }
     std::cerr << "FAIL: " << label << ": a column's bytes follow the call that carries it\n";
     return 1;
 }
