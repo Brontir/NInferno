@@ -5608,28 +5608,42 @@ new time by up to a third at 128K keys, the old one's threefold; the new one is 
 call: the other form, and the order in which a warp's lanes were added, which went by the number of columns. The order is one now. From 17
 columns on tensor cores have tiles of their own, with the same sums in the same order: a CTA takes every row of the down weight by 32
 columns of one 512-value slice (`down_wide_kernel`), `down_reduce_kernel` adds the slices up, and the up projection takes 64 channels by 32
-columns a CTA. Volta runs passes of 16 columns side by side: 4499 us a mix of 1024 for the chain's 2277, but 17.7 for 93.7 at one column.
-Turing keeps the chain at every width, its `linear()` has tensor cores and the fused kernels have not: 678 us for 6566 at 1024 columns, 35
-for 19 at one. The default mode keeps its form by width. One mix of the exact mode, us, before -> now:
+columns a CTA. A call of a few dozen columns would leave most SMs of a large board idle so. There the rows go in four bands, a CTA each, and
+four warps take the quarters of a slice at the same time where one took them in turn: at 32 columns 23 us for 40 on the RTX 5090. Volta runs
+passes of 16 columns side by side: 4499 us a mix of 1024 for the chain's 2277, but 17.7 for 93.7 at one column. Turing keeps the chain at
+every width, its `linear()` has tensor cores and the fused kernels have not: 678 us for 6566 at 1024 columns, 35 for 19 at one. The default
+mode keeps its form by width. One mix of the exact mode, us, before -> now:
 
-| Board | 1 column | 8 | 64 | 1024 |
-|---|---:|---:|---:|---:|
-| RTX 5090 | 6.9 -> 6.9 | 9.7 -> 9.7 | 26 -> 43 | 281 -> 208 |
-| RTX 4090 | 10.9 -> 10.9 | 13.5 -> 13.5 | 30 -> 53 | 406 -> 293 |
+| Board | 1 column | 8 | 32 | 64 | 128 | 1024 |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 6.9 -> 6.9 | 9.7 -> 9.7 | 16 -> 23 | 24 -> 29 | 41 -> 47 | 279 -> 209 |
+| RTX 4090 | 10.9 -> 10.9 | 13.5 -> 13.5 | 20 -> 27 | 29 -> 34 | 50 -> 56 | 408 -> 291 |
 
 **A real Qwen4.** Qwen4-35B-A3B over INT8 keys, before -> now, tokens a second, two starts each way about:
 
 | Board, weights | Mode | Prompt of 24 576 | 40 960 | Decode |
 |---|---|---:|---:|---:|
-| RTX 5090, UD-IQ3_XXS | exact | 6776 -> 7334 (+8.2 %) | | 276.9 -> 277.1 |
-| | default | 14172 -> 15076 (+6.4 %) | | 313.2 -> 313.1 |
-| RTX 4090, UD-IQ3_XXS | exact | 5146 -> 5689 (+10.6 %) | | 193.4 -> 196.1 |
-| | default | 11309 -> 11883 (+5.1 %) | 10920 -> 11706 (+7.2 %) | 212.0 -> 215.1 |
+| RTX 5090, UD-IQ3_XXS | exact | 6749 -> 7314 (+8.4 %) | | 275.6 -> 275.5 |
+| | default | 14164 -> 15081 (+6.5 %) | | 312.9 -> 312.8 |
+| RTX 4090, UD-IQ3_XXS | exact | 5141 -> 5679 (+10.5 %) | | 193.0 -> 195.2 |
+| | default | 11223 -> 11774 (+4.9 %) | 10920 -> 11706 (+7.2 %) | 212.0 -> 215.2 |
 | RTX 5070 Ti, UD-IQ2_XXS | default | 7196 -> 7681 (+6.7 %) | 6891 -> 7553 (+9.6 %) | 222.7 -> 225.8 |
 | RTX 4060 Ti, UD-IQ2_XXS | default | +6.2 % | +8.3 % | +1.7 % |
 
+Several conversations in the exact mode with MTP, 512 tokens each: the RTX 5090 goes from 715 to 723 tokens a second at four and from 857 to
+898 at eight, a round from 17.5 to 16.8 ms and from 27.5 to 26.4.
+
+**What got slower.** A prompt's last piece of 17 to about 150 tokens in the exact mode, by its mixes; a prompt has one such call or none.
+After 2048 tokens, ms, before -> now:
+
+| Board | 24 tokens | 32 | 64 | 96 | 128 | 256 | A whole chunk of 1024 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 13.3 -> 13.6 | 15.0 -> 15.8 | 20.6 -> 20.9 | 26.6 -> 27.4 | 31.4 -> 31.4 | 50.1 -> 47.9 | 152 -> 140 |
+| RTX 4090 | 15.8 -> 16.5 | 17.6 -> 18.5 | 25.0 -> 25.5 | 32.3 -> 33.3 | 38.4 -> 38.5 | 62.3 -> 60.9 | 199 -> 180 |
+
 The bytes, on the RTX 5070 Ti in the exact mode: 64 tokens after 2100, scored 1, 6, 17, 64, 128 to a call and in a prompt's chunk, have the
-same 545 intermediates of every layer. The default mode's KLD against the exact one over FP8 keys, 261 161 tokens: 0.006113 -> 0.006112.
+same 545 intermediates of every layer; two to eight conversations at once, greedy and sampled, with MTP, 70 answers of up to 96 tokens, are
+those each gives alone. The default mode's KLD against the exact one over FP8 keys, 261 161 tokens: 0.006113 -> 0.006112.
 `ninferno_qwen4_exact_calls_test` holds the promise on a small Qwen4 of random weights that it makes and converts: the same
 log-probabilities at six widths over INT8 and FP8 keys, and the same answers alone, four and eight at once, plain and with MTP. The exact
 mode refuses BF16 keys, as before.
@@ -5661,7 +5675,7 @@ hyper-connections, the chain at every width: the exact mode's decode fell from 2
 small kernels launched early), from 193 to 185 on the RTX 4090. The narrow tiles in passes side by side: 514 us a mix of 1024 columns on the
 RTX 5090, 503 on the RTX 4090.
 
-**What is open.** The wide tiles are not the default mode's: its chain takes 147 us a mix of 1024 columns on the RTX 5090 and 231 on the RTX
+**What is open.** The wide tiles are not the default mode's: its chain takes 145 us a mix of 1024 columns on the RTX 5090 and 235 on the RTX
 4090, a fifth of a prompt's time. On the RTX 4090 the tiles issue 0.9 of 4 instructions a clock; the pipes they need are busy a sixth of the
 time.
 
