@@ -15,7 +15,8 @@ with the constants. The RTX 5090 is left out of the fit: its loss is that of a b
 seen.
 
     python tools/fits/wide_tile/fit_plan.py             the fit, and the stated constants' loss
-    python tools/fits/wide_tile/fit_plan.py --holdout   each board's loss under a fit without it
+    python tools/fits/wide_tile/fit_plan.py --holdout   the RTX 5090's loss under that fit
+    python tools/fits/wide_tile/fit_plan.py --each      each board's loss under a fit without it
 
 Python 3 alone.
 """
@@ -225,17 +226,27 @@ def line(name, values):
             f"worst {100 * max(values):4.1f} %, over 3 %: {sum(v > 0.03 for v in values)}")
 
 
+def left_out(timed, board):
+    """A board's losses under a fit without it."""
+    others = {c: p for c, p in timed.items() if c[0] != board}
+    constants = tuned(others, fitted(others)[0])
+    return losses({c: p for c, p in timed.items() if c[0] == board}, constants)[board]
+
+
 def main():
     timed = calls()
     if "--holdout" in sys.argv[1:]:
+        mine = left_out(timed, HELD)
+        print(line(HELD, mine))
+        print(f"holdout: {100 * sum(mine) / len(mine):.1f} %")
+        return
+    if "--each" in sys.argv[1:]:
         every = []
         for board in sorted({call[0] for call in timed}):
-            others = {c: p for c, p in timed.items() if c[0] != board}
-            constants = tuned(others, fitted(others)[0])
-            mine = losses({c: p for c, p in timed.items() if c[0] == board}, constants)[board]
+            mine = left_out(timed, board)
             print(line(board, mine), flush=True)
             every += mine
-        print(line("holdout", every))
+        print(line("each left out", every))
         return
     seen = {c: p for c, p in timed.items() if c[0] != HELD}
     constants, speeds = fitted(seen)
