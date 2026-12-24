@@ -1422,14 +1422,10 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
     using namespace ::ninferno::ops;
     const int keys = prefix + n; // of the call's last row
     const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
-    Gemma4PromptSchedule plan{};
-    if (layer.sliding) {
-        plan.rows  = kGemma4PromptItemRows;
-        plan.items = gemma4_prompt_row_blocks(n, layer.group) * layer.kv_heads;
-    } else {
-        plan = gemma4_prompt_schedule(n, layer.group, layer.kv_heads, keys, card.sms);
-    }
-    const double share   = plan.rows == kGemma4PromptItemRows ? 1.0 : cost.full_narrow;
+    const Gemma4PromptSchedule plan =
+        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms);
+    const bool narrow    = plan.rows == kGemma4PromptNarrowRows;
+    const double share   = !narrow ? 1.0 : layer.sliding ? cost.sliding_narrow : cost.full_narrow;
     const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);
     const double key     = share * (layer.sliding ? cost.sliding_key : cost.full_key);
     const int row_blocks = plan.items / layer.kv_heads;
@@ -1443,16 +1439,23 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         return kGemma4PromptTileKeys *
                (div_up(last, kGemma4PromptTileKeys) - first / kGemma4PromptTileKeys);
     };
+    // The keys and values that some row sees, a byte a value.
+    const int seen    = layer.window > 0 ? std::min(keys, layer.window + n - 1) : keys;
+    const double read = 2.0 * layer.head_dim * layer.kv_heads * seen /
+                        (kGemmaPromptDramShare * card.dram_bytes_per_s);
+    const auto call_seconds = [&](double clocks) {
+        return kGemmaPromptLaunchSeconds + std::max(clocks / card.clock_hz, read);
+    };
     std::vector<double> ctas;
     if (!cut) {
         for (int item = 0; item < plan.items; ++item) {
             ctas.push_back(start + key * keys_of(item));
         }
-        // Two CTAs of heads of 256 share an SM; one alone takes `lone` times the share of two.
-        const double lone = layer.sliding ? cost.sliding_lone : 1.0;
-        return kGemmaPromptLaunchSeconds +
-               std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())) /
-                   card.clock_hz;
+        // Two CTAs of 64 rows of heads of 256 share an SM; one alone takes `lone` times the share
+        // of two.
+        const double lone = layer.sliding && !narrow ? cost.sliding_lone : 1.0;
+        return call_seconds(
+            std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())));
     }
     for (int item = 0; item < plan.sweeps; ++item) {
         const int of = keys_of(item);
@@ -1470,7 +1473,7 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         clocks += deal(ctas, card.sms);
         ctas.clear();
     } while (part < plan.parts);
-    return kGemmaPromptLaunchSeconds + clocks / card.clock_hz;
+    return call_seconds(clocks);
 }
 
 // Gemma 4's attention by its CTAs: over FP8 rows the prompt kernel's where the generation has it
