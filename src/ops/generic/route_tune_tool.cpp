@@ -701,6 +701,8 @@ int route_tune_main(int argc, char** argv) {
                     timed.call.segment_rows[0] = p.n;
                     timed.out_values[0]        = p.n;
                     timed.weights              = {w.weight};
+                    // No round says what comes before the call: a projection of its size.
+                    timed.before_bytes         = w.weight.payload_bytes;
                     const int launches         = generic::round_launches(w.weight.payload_bytes);
                     generic::RoundRace race(*round_timer, timed, launches);
                     const auto space = generic::workspace_capacity_bytes(gp, &w.weight, t, t);
@@ -802,6 +804,9 @@ int route_tune_main(int argc, char** argv) {
             }
             for (int i = 0; i < generic::nvfp4_tiled_schedule_count(); ++i) {
                 routes.push_back({generic::Family::Nvfp4TiledMma, static_cast<std::uint8_t>(i)});
+            }
+            for (int i = 0; i < generic::wide_schedule_count(); ++i) {
+                routes.push_back({generic::Family::WideMma, static_cast<std::uint8_t>(i)});
             }
             std::erase_if(routes, [&](generic::Route r) {
                 return !generic::route_admits(r, w.weight, policy);
@@ -960,10 +965,11 @@ int route_tune_main(int argc, char** argv) {
                 generic::Route best_route{};
                 for (const auto r : routes) {
                     // A4 is taken only from 17 tokens (decode and verify run A16); the staged
-                    // family and the NVFP4 tiles serve prefill widths.
+                    // family, the NVFP4 tiles and the wide one serve prefill widths.
                     if ((r.family == generic::Family::W4a4Mma ||
                          r.family == generic::Family::StagedMma ||
                          r.family == generic::Family::Nvfp4TiledMma ||
+                         r.family == generic::Family::WideMma ||
                          r.family == generic::Family::TiledMma) &&
                         t < generic::kPrefillBandMinTokens) {
                         continue;

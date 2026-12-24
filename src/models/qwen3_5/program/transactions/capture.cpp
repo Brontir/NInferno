@@ -726,7 +726,6 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
             state_store->role(sequence.state.write) != StateImageRole::ActiveMutable) {
             throw std::logic_error("active capture source is not an in-place writer");
         }
-        trim_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
         transaction.active_text_destination = text_kv_addresses->create_inactive();
         if (!transaction.active_text_destination) {
             throw std::logic_error("selected capture has no Text KV address descriptor");

@@ -105,13 +105,10 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
  *                                    unspecified.
  * row_blocks:   I32  [words, W, B]   bit j % 32 of word j / 32: block j (keys 4j..4j+3) is
  *                                    attended by the row: j selected, or j the row's tail block.
- * union_count:  I32  [B]             written by qwen4_qsa_sparse_attention: the number of blocks
- *                                    some live row of the sequence attends.
  */
 struct Qwen4QsaSelection {
     Tensor scores;
     Tensor row_blocks;
-    Tensor union_count;
     std::int32_t max_keys = 0;
 };
 
@@ -152,7 +149,7 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
                             cudaStream_t stream);
 
 /**
- * Op: union-sparse attention for decode and verify rounds (W <= 16).
+ * Op: sparse attention for decode and verify rounds (W <= 16).
  *
  * q/out are contiguous BF16 [256, H, W, B] with H = 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
  * query heads, k/v contiguous BF16 [256, 2, W, B], the cache is the 2-KV-head D256 layer view in
@@ -162,10 +159,12 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
  *
  *   J(r) = { k : block floor(k / 4) attended by the row (selection.row_blocks), k <= r }.
  *
- * The kernel reads each block of the sequence's union once for all its rows (bytes <= the dense
- * read and <= W x the one-row read); each CTA forms the union from the rows' bitmaps. gate, when
- * given, multiplies the output by sigmoid(gate) as causal_softmax_attention does. Inert rows
- * produce exact zeros.
+ * Int8Group64 (sm_80+) runs the row kernel: every row reads its own blocks, in tiles and splits of
+ * its own, so its bytes do not depend on the call that carries it. The other storages run the
+ * union-sparse kernel: it reads each block of the sequence's union once for all its rows (bytes <=
+ * the dense read and <= W x the one-row read), or, under the invariant route profile
+ * (prefill_routes.h), each row's own blocks as the row kernel does. gate, when given, multiplies
+ * the output by sigmoid(gate) as causal_softmax_attention does. Inert rows produce exact zeros.
  */
 void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
@@ -173,21 +172,21 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
                                 DeviceExecutionView execution, const Tensor* gate = nullptr);
 
 /// `heads`: the query heads (16 or 24).
-[[nodiscard]] std::size_t qwen4_qsa_sparse_attention_workspace_bytes(std::int32_t max_keys,
-                                                                     std::int32_t width,
-                                                                     std::int32_t batch,
-                                                                     std::int32_t heads,
-                                                                     DeviceExecutionView execution);
+[[nodiscard]] std::size_t
+qwen4_qsa_sparse_attention_workspace_bytes(KvCacheStorage storage, std::int32_t max_keys,
+                                           std::int32_t width, std::int32_t batch,
+                                           std::int32_t heads, DeviceExecutionView execution);
 
 /**
  * Op: the same attention for any W, prefill included. Same inputs, append and result as
  * causal_softmax_attention restricted to J(r); envelope as there. BFloat16 storage runs the dense
  * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile);
- * Fp8E4M3Row256 and Int8Group64 (sm_80+, W >= 64) run the dense prompt kernels with the same key
- * mask, or the union-sparse kernel over groups of 8 rows; the choice is a fixed rule of W and the
- * envelope (docs/maintainer/qwen4-qsa.md section 7), never of the data. With 24 query heads
- * (Qwen3.8-Flash-Next) every storage runs the union-sparse kernel (the dense kernels' instances
- * are 16-head ones).
+ * Fp8E4M3Row256 and Int8Group64 (sm_80+) run the dense prompt kernels with the same key mask, or
+ * the sparse kernel of qwen4_qsa_sparse_attention (the union-sparse one over groups of 8 rows); the
+ * choice is a fixed rule of the call's shape (docs/maintainer/qwen4-qsa.md section 7), never of the
+ * data. With 24 query heads (Qwen3.8-Flash-Next) and under the invariant route profile every
+ * storage runs its sparse kernel (the dense kernels' instances are 16-head ones, and their choice
+ * follows the call).
  */
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,

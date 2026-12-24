@@ -3,6 +3,7 @@
 
 #include "core/layout.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/silu_mul.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_gemm.h"
@@ -47,13 +48,14 @@ constexpr std::int32_t kNvfp4SwiGluFusedA16MaxTokens = 4;
 // FUSION-SITE: nvfp4_linear_swiglu
 Nvfp4LinearSwiGluRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("nvfp4 linear_swiglu: T must be positive"); }
+    tokens = prefill_route_tokens(tokens);
     if (!valid_linear_policy(policy)) {
         throw std::invalid_argument("nvfp4 linear_swiglu: invalid compute policy");
     }
     // A16Only is the exact contract (ActivationMode::Exact): one token-invariant route at every
-    // width. AllowA8 has no 8-bit form here and keeps the tuned A16 routes (a prefill call of 17
-    // tokens or more the wrapper hands to the generic W4A8, generic::owned_prefill_w4a8; a wider
-    // verify stays here); so does a route probe that forces A16.
+    // width. AllowA8 has no 8-bit form here and keeps the tuned A16 routes (a prefill call the
+    // wrapper hands to the generic W4A8, generic::owned_prefill_w4a8; a verify stays here); so does
+    // a route probe that forces A16.
     if (policy == LinearPolicy::A16Only || nvfp4_verify_exact(tokens)) {
         return Nvfp4LinearSwiGluRoute::ExactA16;
     }
@@ -129,18 +131,20 @@ std::size_t nvfp4_linear_swiglu_workspace_capacity_bytes(LinearPolicy policy,
     }
     (void)resolve_route(policy, min_tokens);
     (void)resolve_route(policy, max_tokens);
+    // The width that picks the route (resolve_route); the planes are the call's own.
+    const std::int32_t widest = prefill_route_tokens(max_tokens);
     if (policy == LinearPolicy::A16Only) { return 0; }
     if (policy == LinearPolicy::AllowA8 || !route_quantized_activations(true)) {
-        return max_tokens > 16 ? projected_workspace_bytes(max_tokens) : 0;
+        return widest > 16 ? projected_workspace_bytes(max_tokens) : 0;
     }
     // The verify widths run the exact route without a workspace: an interval up to 8 tokens needs
     // the fused one only for a T = 1 call a route probe sends to A4.
-    if (nvfp4_verify_exact(max_tokens)) {
+    if (nvfp4_verify_exact(widest)) {
         return min_tokens == 1 && resolve_route(policy, 1) == Nvfp4LinearSwiGluRoute::FusedA4
                    ? fused_workspace_bytes(1)
                    : 0;
     }
-    if (max_tokens <= kNvfp4SwiGluFusedA16MaxTokens && route_probe_state.quantized_act != 1) {
+    if (widest <= kNvfp4SwiGluFusedA16MaxTokens && route_probe_state.quantized_act != 1) {
         return 0;
     }
 

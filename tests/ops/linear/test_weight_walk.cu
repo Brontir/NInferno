@@ -12,14 +12,12 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
-#include "ops/generic/round_timer.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -320,6 +318,38 @@ void check_trial(const DeviceContext& device) {
            "a companion that takes a light kernel's SMs goes");
 }
 
+// The companion takes no shared memory of its SMs: beside one on each the graph of check_trial has
+// its last kernel, now of two CTAs an SM with 40 KiB each, in one wave.
+void check_shared_memory(const DeviceContext& device) {
+    int sms = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
+    constexpr int kTrial = 8;
+    constexpr int kWarps = 4;
+    WeightWalk walk(
+        WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = kTrial});
+    const SmallCall followed(2 * sms * kWarps, sms * kWarps);
+    DecodeGraphDefinition definition;
+    definition.capture(
+        device.stream,
+        [&] {
+            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
+            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(device.stream, followed.call); }
+            light_kernel<<<static_cast<unsigned>(2 * sms), 128, std::size_t{40} << 10,
+                           device.stream>>>(500'000);
+        },
+        &walk);
+    DecodeGraphExecutable graph;
+    graph.instantiate(definition);
+    for (int replay = 0; replay <= kTrial; ++replay) {
+        graph.launch(device.stream);
+        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    }
+    expect(walk.totals().pieces > 0, "a companion beside the kernel");
+    const auto verdicts = walk.verdicts();
+    expect(verdicts.size() == 1 && verdicts[0].with_ms < 1.2 * verdicts[0].without_ms,
+           "which finds the shared memory of its SMs free");
+}
+
 // The CTAs of a followed call as the companion sees them, done.
 __global__ void done_kernel(WalkMarks marks, int shares) {
     const int share = static_cast<int>(threadIdx.x);
@@ -578,48 +608,6 @@ void check_gives_up(const DeviceContext& device) {
     }
 }
 
-// A race's rows beside the board's companion (ops/generic/round_timer.h). It keeps its places from
-// a row's start to its end though the row's kernel leaves no marks: one of 48 warps an SM, all it
-// holds, takes a second wave there. And it leaves every SM the room that it had: a kernel of two
-// CTAs an SM, each of 40 KiB of shared memory, takes one.
-void check_race(const DeviceContext& device) {
-    if (!weight_walk_rule(device.device_class())) return;
-    constexpr int kTokens = 6, kLaunches = 4;
-    const Round round(kTokens);
-    const Round::Layer& layer = round.layers.front();
-    generic::TimedCall timed;
-    timed.problem  = {layer.weight.qtype, ops::LinearPolicy::AllowA8, layer.rows, layer.weight.k,
-                      layer.epilogue};
-    timed.tokens   = kTokens;
-    timed.x_values = layer.weight.k;
-    timed.out_values[0]        = layer.rows;
-    timed.call.rows            = layer.rows;
-    timed.call.segment_rows[0] = layer.rows;
-    timed.weights              = {layer.weight};
-    generic::RoundTimer timer(device.stream, generic::ring_signal_bytes());
-    const auto waves = [&](const char* name, int an_sm, int threads, std::size_t shared) {
-        const auto grid = static_cast<unsigned>(an_sm * device.multiprocessor_count());
-        timed.own       = [=](const generic::Call&, cudaStream_t stream) {
-            light_kernel<<<grid, static_cast<unsigned>(threads), shared, stream>>>(200'000);
-            cuda_check(cudaGetLastError(), name);
-        };
-        double us[2];
-        for (const bool beside : {false, true}) {
-            generic::RoundRace race(timer, timed, kLaunches, beside);
-            race.add_own();
-            const auto row = race.time(std::array<std::size_t, 1>{0});
-            us[beside]     = (row[1] - row[0]) / kLaunches;
-        }
-        std::cout << name << ": " << us[0] << " us, " << us[1] << " beside a companion\n";
-        expect(us[0] > 20, name);
-        return us[1] / us[0];
-    };
-    expect(waves("a kernel of every warp", 3, 512, 0) > 1.5,
-           "a companion holds its places to a row's end");
-    expect(waves("two CTAs of 40 KiB an SM", 2, 128, std::size_t{40} << 10) < 1.5,
-           "and no SM's shared memory");
-}
-
 void check_rule() {
     const auto shape = [](std::uint32_t pci, int major, int sms, double l2_mib) {
         DeviceClass board;
@@ -633,6 +621,13 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
+    // A 16-bit tile wider than a pass of 8-bit columns, of 256 threads, writes no marks in any
+    // build: its registers leave a companion no room (generic_ring_shape.h ring_marks).
+    expect(!generic::ring_marks(generic::RingTile{96, 128, 1, 2}) &&
+               generic::ring_marks(generic::RingTile{96, 64, 1, 2}) == generic::kRingMarks &&
+               generic::ring_marks(generic::RingTile{64, 128, 1, 2}) == generic::kRingMarks &&
+               generic::ring_marks(generic::RingTile{64, 128, 1, 1}) == generic::kRingMarks,
+           "the marks of a build, but for the wide 16-bit tiles of 256 threads");
 }
 
 } // namespace
@@ -656,11 +651,11 @@ int main() {
         check_behind(device);
         check_places(device);
         check_trial(device);
+        check_shared_memory(device);
         check_trials_apart(device);
         check_last(device);
         check_crowded(device);
         check_passed(device);
-        check_race(device);
         check_late(device);
         check_gives_up(device);
     } catch (const std::exception& error) {

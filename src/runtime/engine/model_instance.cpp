@@ -660,6 +660,9 @@ std::string grouped_count(std::uint64_t value) {
 // boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of
 // it: the calls left out cost at most 0.04 % of a round.
 constexpr double kRouteDuelSeconds = 3.0;
+// And on the rounds before them that say whether a companion's tile takes their calls (time_tiles),
+// which then need no duel.
+constexpr double kTileSeconds = 1.0;
 
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
 // rung the free memory picks (no tuner, no kernel warm-up, no Program).
@@ -686,6 +689,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     }
     // An exact engine leaves the winners of a fast one beside it alone.
     const bool route_duels = takes_route_duels(options);
+    const auto model_identity =
+        route_duels ? artifact::source_identity(options.artifact_path).value_or("") : std::string();
     if (options.activations != ActivationMode::Exact) {
         const bool companion = options.use_cuda_graph &&
                                options.maintainer.weight_walk != WeightWalkMode::Off &&
@@ -1217,6 +1222,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.free_bytes         = free_bytes;
         out.base_margin_bytes  = margins.base;
         out.reserve_bytes      = margins.reserve;
+        if (route_duels) {
+            out.route_verdicts = ops::detail::generic::round_verdicts(model_identity);
+        }
         // What the warm-up was given on the chosen rung: the allowance, or the cold loop's
         // recorded bytes where they are larger and the start skips the loop.
         const std::optional<PlanRungCost> chosen_cost = cost(chosen.rung);
@@ -1555,7 +1563,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         const auto probe_options         = [&](std::uint32_t max_context) {
             return probe_options_on(resolved, max_context);
         };
-        const auto probe_program = [&](std::uint32_t max_context) {
+        const auto probe_program = [&](std::uint32_t max_context,
+                                       const models::qwen3_5::RoundTrial& trial = {}) {
             EngineOptions probe = probe_options(max_context);
             // Planned as with the graphs held: its reservation is the probe's buffers alone.
             models::qwen3_5::SequencePlanner planner =
@@ -1563,7 +1572,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const std::uint32_t pages = planner.capacity_curve().minimum_main_page_groups;
             probe_buffer_bytes        = planner.capacity_curve().reservation_bytes(pages);
             return models::qwen3_5::create_program(execution, std::move(planner).finalize(pages),
-                                                   device, unobserved);
+                                                   device, unobserved, {}, trial);
         };
         {
             // Whether this process launched kernels before: the loop then runs warm.
@@ -1692,10 +1701,26 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     std::max(margins.base, margins.reserve) + margins.allowance;
                 const std::uint64_t room = free_now > kept_free ? free_now - kept_free : 0;
                 try {
+                    const auto rounds = ops::detail::generic::tile_rounds(*recorder);
+                    const std::vector calls(recorder->calls().begin(), recorder->calls().end());
+                    recorder.reset(); // of the rounds below it has nothing to learn
+                    ops::detail::generic::TileReport tiles;
+                    if (std::ranges::any_of(rounds,
+                                            [](const auto& r) { return r.asks && r.open(); })) {
+                        const auto begun = Clock::now();
+                        try {
+                            (void)probe_program(probe_context, [&](const auto& us) {
+                                ops::detail::generic::time_tiles(tiles, rounds, model_identity, us,
+                                                                 kTileSeconds);
+                            });
+                            device.synchronize();
+                        } catch (const std::exception& error) { tiles.error = error.what(); }
+                        tiles.seconds = std::chrono::duration<double>(Clock::now() - begun).count();
+                    }
                     summary.moe_tune.push_back(ops::detail::generic::hold_duels(
-                                                   recorder->calls(),
+                                                   calls,
                                                    {.seconds = kRouteDuelSeconds, .bytes = room},
-                                                   device.stream)
+                                                   device.stream, std::move(tiles))
                                                    .text());
                 } catch (const std::exception& error) {
                     // A start serves without them: every call keeps the route it had.

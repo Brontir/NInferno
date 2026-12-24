@@ -65,6 +65,7 @@ bool owned_bf16_emulated(QType qtype) {
 
 RegisteredDecision registered_decision(const Weight& weight, LinearPolicy policy,
                                        std::int32_t tokens, Epilogue epilogue, bool registered) {
+    tokens                       = prefill_route_tokens(tokens);
     const LinearPolicy a8_policy = prefill_a8_policy(weight.qtype, policy);
     const bool prefill_a8        = q8_prefill_a8(weight, a8_policy, tokens);
     RegisteredDecision d{.policy = prefill_a8 ? a8_policy : policy};

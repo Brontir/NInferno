@@ -39,9 +39,8 @@ inline constexpr std::uint32_t kTruncatedReuseMinimumTokens = 256;
 // execution, or none. Every call of a segment but a lone short segment is at least
 // kNeutralMinTokens (17) long (a tail that would be narrower is avoided by stopping short), so only
 // the suffix is constrained: a restore leaves at least kNeutralMinTokens tokens before the end of
-// its segment, unless it is a static frontier of the prompt (every execution splits there) or the
-// prompt end. The 64-token grid of neutral_prefill_frontier belongs to the Gated DeltaNet scan and
-// does not apply.
+// its segment, unless it is a static frontier of the prompt or the prompt end. The 64-token grid of
+// neutral_prefill_frontier belongs to the Gated DeltaNet scan and does not apply.
 [[nodiscard]] constexpr std::optional<std::uint32_t>
 ungridded_neutral_frontier(std::uint32_t frontier, std::uint32_t prompt_tokens,
                            std::span<const std::uint32_t> static_frontiers) noexcept {

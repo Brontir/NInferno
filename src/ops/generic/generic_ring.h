@@ -16,10 +16,11 @@
 
 namespace ninferno::ops::detail::generic {
 
-// The narrowest call the tile is a candidate for. Below the rule's first width
-// (ring_verify_min_tokens) a duel of the board alone gives it one: there it leads the vector kernel
-// and R8 on some formats and boards and trails them on others. The widest is one pass over the
-// weight, ring_pass_tokens; a launch takes any width, a pass at a time.
+// The narrowest call a duel times the tile for. Below the rule's first width
+// (ring_verify_min_tokens) nothing but a board's own timing gives it a call: there it leads the
+// vector kernel and R8 on some formats and boards and trails them on others. At one token it leads
+// nowhere alone, and beside a companion the rounds decide (rounds_tile). The widest is one pass
+// over the weight, ring_pass_tokens; a launch takes any width, a pass at a time.
 inline constexpr std::int32_t kRingMinTokens = 2;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, generic_ring_compiled.h).
@@ -62,6 +63,11 @@ struct RingLaunch {
 [[nodiscard]] RingBoard ring_board(const DeviceClass& board);
 
 [[nodiscard]] RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k,
+                                     std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
+
+// Whether the schedule's tile takes a verify of the width whole on the current device
+// (ring_verify_pays): enough work for its CTAs, those of the tile its architecture compiles.
+[[nodiscard]] bool ring_verify_takes(int schedule, WeightCodec codec, std::int32_t k,
                                      std::int32_t rows, Epilogue epilogue, std::int32_t tokens);
 
 // What the format's codec costs the tile's warps, for a price of the call (route_analyzer.cpp).

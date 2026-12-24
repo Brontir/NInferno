@@ -48,6 +48,7 @@ bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int t
     case Family::TiledMma:
     case Family::Nvfp4TiledMma:
     case Family::I8Mma:
+    case Family::WideMma:
         return tokens >= kPrefillBandMinTokens;
     default:
         return false;

@@ -7,6 +7,7 @@
 #include "core/isa_facts.h"
 #include "core/launch_facts.h"
 #include "core/mmq_columns.h"
+#include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
 
@@ -763,6 +764,14 @@ QuantOption prefill_quant(const QuantOption& quant, ActivationMode activations) 
     return out;
 }
 
+// A linear's weight format: as the file names it, else the label's where that is one format alone.
+std::optional<QType> linear_format(const LinearShape& l, const QuantOption& quant) {
+    if (!l.format.empty()) { return find_format(l.format); }
+    const std::optional<std::set<QType>> label = label_formats(quant.label);
+    if (!label || label->size() != 1) { return std::nullopt; }
+    return *label->begin();
+}
+
 // The kernel the selector runs a trunk linear's prefill call of `tokens` tokens on
 // (ModelFacts::prefill_routes, #613 PR-9); Unknown where none is asked: no query, an expert's bank
 // (its route is QuantOption::expert_banks), a quantization off the int8 route or NVFP4, exact
@@ -779,9 +788,9 @@ PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
     }
     LinearShape asked = l;
     if (asked.format.empty()) {
-        const std::optional<std::set<QType>> label = label_formats(quant.label);
-        if (!label || label->size() != 1) { return PrefillKernel::Unknown; }
-        asked.format = std::string(format_facts(*label->begin()).name);
+        const std::optional<QType> format = linear_format(l, quant);
+        if (!format) { return PrefillKernel::Unknown; }
+        asked.format = std::string(format_facts(*format).name);
     }
     return model.prefill_routes(asked, static_cast<std::uint32_t>(std::ceil(tokens)), activations);
 }
@@ -960,6 +969,36 @@ double trunk_tile_seconds(const LinearShape& l, const TileCost& c, const CardFac
            tile;
 }
 
+// A trunk linear on the wide tile (kWideTileCost) over a chunk of `tokens`, seconds. A generation
+// without a row takes Blackwell's, `transferred`.
+double wide_seconds(const LinearShape& l, const QuantOption& quant, const CardFacts& card,
+                    double tokens, bool* transferred) {
+    using namespace ops::detail::generic;
+    const WideTileCost* cost = nullptr;
+    for (const WideTileCost& row : kWideTileCost) {
+        if (row.generation == generation_of(card)) { cost = &row; }
+    }
+    if (transferred != nullptr && (cost == nullptr || cost->cards < 2)) { *transferred = true; }
+    if (cost == nullptr) { cost = std::end(kWideTileCost) - 1; }
+    const WideBoard board = wide_board(std::max(static_cast<int>(card.sms), 1), card.l2_bytes,
+                                       card.dram_bytes_per_s, card.clock_hz);
+    // A pass at a time: each ends in a wave of its own.
+    const auto pass = [&](int width) {
+        const int superblocks = std::max(static_cast<int>(l.k) / kWideStageK, 1);
+        return width > 0
+                   ? wide_clocks(wide_grid(static_cast<int>(l.n), superblocks, width, board), board)
+                   : 0;
+    };
+    const int whole = static_cast<int>(std::ceil(tokens));
+    const auto clocks =
+        whole / kWidePassTokens * pass(kWidePassTokens) + pass(whole % kWidePassTokens);
+    const std::optional<QType> format = linear_format(l, quant);
+    const bool nibbles                = format == QType::GGML_Q4_K || format == QType::GGML_Q4_0;
+    return l.per_token * ((nibbles ? 1 : kWideOtherFormat) * cost->clocks *
+                              static_cast<double>(clocks) / card.clock_hz +
+                          2 * 2 * l.k * tokens / (cost->copy * card.dram_bytes_per_s));
+}
+
 // Whether a linear's file names Q8_0 for it (q8_g32_fp16: the W4A8 int8 tile's codec,
 // q8_prefill_a8).
 bool q8_linear(const LinearShape& l) noexcept {
@@ -980,6 +1019,10 @@ bool priced_off_route(const ModelFacts& model, const QuantOption& quant, const C
                       bool* transferred) {
     const PrefillKernel kind = selected_kernel(model, quant, card, l, tokens, activations);
     if (kind == PrefillKernel::Unknown || (kind == assumed && own_tile)) { return false; }
+    if (kind == PrefillKernel::Wide) {
+        seconds += wide_seconds(l, quant, card, tokens, transferred);
+        return true;
+    }
     if (kind == PrefillKernel::W4a8 && q8_linear(l)) {
         if (const TileCost* int8 = tile_cost(generation_of(card), TileKernel::Int8)) {
             if (transferred != nullptr && int8->cards < 2) { *transferred = true; }
@@ -1257,6 +1300,24 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
         return 0;
     }
     const bool moe = model.moe() && model.experts_per_token > 0;
+    // A dense model whose every linear the selector runs on the wide tile: its law alone, whatever
+    // the quantization's class. Where some take other kernels the laws below price each on its own.
+    if (!moe) {
+        double seconds = 0;
+        bool all = true, read = false;
+        for (const LinearShape& l : model.linears) {
+            if (selected_kernel(model, quant, card, l, tokens, activations) !=
+                PrefillKernel::Wide) {
+                all = false;
+                break;
+            }
+            seconds += wide_seconds(l, quant, card, tokens, &read);
+        }
+        if (all) {
+            if (transferred != nullptr && read) { *transferred = true; }
+            return seconds;
+        }
+    }
     const std::string_view gen = generation_of(card);
     const auto cost            = [gen](TileKernel kernel) { return tile_cost(gen, kernel); };
     // The banks' GEMM (product/plan expert_prefill_of): MXFP4 takes the block-scaled MMA on

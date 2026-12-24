@@ -26,12 +26,12 @@ struct RowsView {
     int batch;
     int axes;
     int group = 0; // rows a group of the union-sparse attention (0: min(width, 16))
+    int first_group = 0; // the group a launch starts at (its grid counts from there)
 };
 
 struct SelectionView {
     float* scores;
     std::uint32_t* row_blocks;
-    std::int32_t* union_count;
     int pools;
     int blocks;
     int words;
@@ -123,10 +123,8 @@ inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int b
     require_shape(s.scores, extent.pools > 0 ? extent.pools : 1, score_rows, batch, 1, op,
                   "scores");
     require_shape(s.row_blocks, extent.words, width, batch, 1, op, "row blocks");
-    require_shape(s.union_count, batch, 1, 1, 1, op, "union count");
     return {static_cast<float*>(s.scores.data),
             static_cast<std::uint32_t*>(s.row_blocks.data),
-            static_cast<std::int32_t*>(s.union_count.data),
             extent.pools,
             extent.blocks,
             extent.words,

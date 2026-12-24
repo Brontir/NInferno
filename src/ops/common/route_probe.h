@@ -11,7 +11,9 @@
 // through a probe. The probe changes which compiled route runs, never what a route computes, so
 // timing a call under each probe times every route a table holds on the running device
 // (bench/ops/linear_route_sweep_bench.cu). The engine never constructs one; unprobed, the hooks
-// below return their argument.
+// below return their argument, but for the prefill profile's width (prefill_route_tokens).
+
+#include "ninferno/ops/prefill_routes.h"
 
 #include <cstdint>
 
@@ -26,8 +28,9 @@ inline thread_local RouteProbeState route_probe_state{};
 
 // The width a route table is asked about for a call of `tokens` tokens.
 [[nodiscard]] inline std::int32_t route_tokens(std::int32_t tokens) noexcept {
-    const std::int32_t as = route_probe_state.tokens_as;
-    return as > tokens ? as : tokens;
+    const std::int32_t as    = route_probe_state.tokens_as;
+    const std::int32_t width = prefill_route_tokens(tokens);
+    return as > width ? as : width;
 }
 
 // The A4/A8 decision for a call the table planned as `planned`.

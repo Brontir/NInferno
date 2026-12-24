@@ -3,6 +3,7 @@
 // projection path's "bands" / "prefill" (ops/generic/route_table.h) and the shape-owned Linear
 // tables' "route_as" (ops/common/shape_routes.h).
 #include "core/per_device.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
 #include "core/sha256.h"
 #include "core/sys.h"
@@ -823,6 +824,7 @@ std::int32_t route_tokens(const ShapeRouteKey& key, std::int32_t tokens) {
     // A live route probe measures the shape table's own routes: the class overrides stand aside.
     const RouteProbeState& probe = route_probe_state;
     if (probe.tokens_as != 0 || probe.quantized_act >= 0) return route_tokens(tokens);
+    tokens          = prefill_route_tokens(tokens);
     DeviceTables& d = here();
     if (d.settled.load(std::memory_order_acquire) && !d.has_route_as.load(std::memory_order_acquire)) {
         return tokens;

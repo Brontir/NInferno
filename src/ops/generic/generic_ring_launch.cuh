@@ -180,7 +180,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
     if (WeightWalk::follows(stream)) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
-        room = kRingMarks && ring_leaves_companion(attributes, l, shared);
+        // A tile that writes no marks leaves no room, whatever its registers (ring_marks).
+        room = ring_marks(l.tile) && ring_leaves_companion(attributes, l, shared);
     }
     const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room, a.tokens);
     RingGrid work         = l.grid;
@@ -218,8 +219,9 @@ template <class C, int Schedule, int Columns, bool Gated>
 void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                     cudaStream_t stream) {
     constexpr RingCodec codec = ring::shared_of<C>();
-    if constexpr (Schedule == kRingSplit ? ring_split_compiled(codec, Columns)
-                                         : Columns >= ring_columns(Schedule, 1)) {
+    if constexpr (Columns <= ring_max_columns(Schedule) &&
+                  (Schedule == kRingSplit ? ring_split_compiled(codec, Columns)
+                                          : Columns >= ring_columns(Schedule, 1))) {
         constexpr int kShort = 2 * kRingStageK;
         launch_width<C, Schedule, Columns, kShort>(a, x, l, stream);
         if constexpr (!(ring_schedule_tile(codec, Schedule, Columns, kShort) ==
@@ -244,7 +246,7 @@ void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, co
 template <class C, bool Gated>
 void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
-    const std::make_integer_sequence<int, kRingMaxColumns / 8> eights{};
+    const std::make_integer_sequence<int, kRingMaxExactColumns / 8> eights{};
     const RingPlanes p = ring_planes(l, a.k);
     if (kernel_describe_target() != nullptr) {
         launch_kernel<C>(a, ring::Activation{}, l, stream, eights);

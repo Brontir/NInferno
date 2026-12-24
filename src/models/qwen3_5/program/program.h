@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -890,6 +891,11 @@ struct ReleaseResult {
     runtime::ConsumeStatus status = runtime::ConsumeStatus::InvariantMismatch;
 };
 
+// Gets what a replay of a Program's round takes, in microseconds: `lanes` sequences of `tokens`
+// each, one where it decodes plain and those of a verify where it speculates. The round's graph is
+// captured anew every time, with the routes its calls take then.
+using RoundTrial = std::function<void(const std::function<double(int lanes, int tokens)>& us)>;
+
 class Program {
 public:
     ~Program() noexcept;
@@ -1052,7 +1058,7 @@ private:
 
     friend std::unique_ptr<Program> create_program(const detail::ModelExecution&, SequencePlan&&,
                                                    DeviceContext&, const StartupObserver&,
-                                                   HostTierPins);
+                                                   HostTierPins, const RoundTrial&);
 };
 
 namespace detail {
@@ -1220,9 +1226,12 @@ struct RuntimeContractAccess {
                                                     const EngineOptions& options,
                                                     bool graph_memory_held);
 
+// With a `trial` the Program times rounds for it instead of preparing their graphs, and is good for
+// nothing else.
 [[nodiscard]] std::unique_ptr<Program> create_program(const detail::ModelExecution& model,
                                                       SequencePlan&& plan, DeviceContext& device,
                                                       const StartupObserver& startup_observer,
-                                                      HostTierPins host_pins = {});
+                                                      HostTierPins host_pins  = {},
+                                                      const RoundTrial& trial = {});
 
 } // namespace ninferno::models::qwen3_5

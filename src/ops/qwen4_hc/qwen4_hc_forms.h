@@ -9,8 +9,9 @@
 
 namespace ninferno::ops::detail {
 
-// Fused: the two decode kernels (T <= kQwen4HcFusedMaxTokens). Unfused: the entry and norm
-// kernel, linear() for down and up, and the two elementwise kernels (any T).
+// Fused: the entry, norm and down projection in one kernel, the up projection and the gate in
+// another. Unfused: the entry and norm kernel, linear() for down and up, and the two elementwise
+// kernels. Both take any T.
 enum class Qwen4HcForm : std::uint8_t { Fused, Unfused };
 
 [[nodiscard]] Qwen4HcForm qwen4_hc_form(std::int32_t tokens);

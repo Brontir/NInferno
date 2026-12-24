@@ -138,6 +138,18 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
     return out;
 }
 
+bool ring_verify_takes(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
+                       Epilogue epilogue, std::int32_t tokens) {
+    // The board's own tile, whatever build asks, as heuristic_ring does: a rule's answer for a
+    // board is one in every build (a golden set serves several).
+    const DeviceClass& device = device_class();
+    RingBoard board           = ring_board(device);
+    board.arch                = device.compute_capability();
+    return ring_verify_pays(ring_codec(codec), ring_work(codec), schedule,
+                            epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, tokens,
+                            board);
+}
+
 RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
     const RingTile& tile = launch.tile;
     const auto columns   = static_cast<std::size_t>(tile.columns);
@@ -158,7 +170,7 @@ std::size_t ring_signal_bytes() {
     std::size_t most      = 0;
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
         for (const int schedule : {kRingA8, kRingExact}) {
-            for (int columns = 8; columns <= kRingMaxColumns; columns += 8) {
+            for (int columns = 8; columns <= ring_max_columns(schedule); columns += 8) {
                 for (const int k : {2 * kRingStageK, kRingAnyK}) {
                     RingLaunch full{.codec = ring_codec(c.codec)};
                     full.tile = ring_schedule_tile(full.codec, schedule, columns, k);
@@ -183,11 +195,14 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
         }
         return layout.peak_bytes(1);
     };
-    const std::int32_t most = ring_pass_tokens(schedule), rest = tokens % most;
-    const std::size_t whole = pass_bytes(std::min(tokens, most));
-    // The last pass of a wide call may take more: its tile has 128 rows where a block does not hold
-    // as many of the codec's beside a whole pass's activation (Q8_0, 32 and 24 tokens of 16 bits).
-    return tokens > most && rest > 0 ? std::max(whole, pass_bytes(rest)) : whole;
+    // The passes of a call are its last and, of a wider one, those before it (ring_next_pass).
+    // The last may take more than they do, narrower or wider: its tile has 128 rows where a block
+    // does not hold as many of the codec's beside a whole pass's activation (Q8_0, 32 and 24
+    // tokens of 16 bits).
+    const std::size_t last = pass_bytes(ring_last_pass(schedule, tokens));
+    return tokens > ring_pass_tokens(schedule)
+               ? std::max(last, pass_bytes(ring_next_pass(schedule, tokens)))
+               : last;
 }
 
 std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,

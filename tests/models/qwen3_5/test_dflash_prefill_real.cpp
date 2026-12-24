@@ -3,6 +3,7 @@
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/program_impl.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "support/engine_options.h"
 
 #include <algorithm>
@@ -80,6 +81,16 @@ std::vector<std::byte> full_bytes(qwen::detail::ProgramImpl& program, std::int32
     return bytes;
 }
 
+// The recurrent state of one slot.
+std::vector<std::byte> recurrent_bytes(const LinearAttentionStatePool& pool, std::int32_t slot) {
+    std::vector<std::byte> bytes;
+    for (std::uint32_t layer = 0; layer < pool.layer_count(); ++layer) {
+        append_bytes(bytes, pool.conv_slot(layer, slot));
+        append_bytes(bytes, pool.recurrent_slot(layer, slot));
+    }
+    return bytes;
+}
+
 bool any_nonzero(const std::vector<std::byte>& bytes) {
     return std::any_of(bytes.begin(), bytes.end(),
                        [](std::byte value) { return value != std::byte{0}; });
@@ -112,10 +123,14 @@ void require_full_positions(qwen::detail::ProgramImpl& program, std::int32_t row
 }
 
 void run(const char* artifact, SpeculativeBackend backend) {
+    // One call is held against several, and only the exact mode gives a token the bytes of any
+    // call. The fixture calls the execution without the program that opens its routes.
+    const ops::ScopedInvariantRoutes routes;
     DeviceContext device;
     models::LoadOptions selected;
     selected.speculative   = backend;
     selected.proposal_head = ProposalHead::Full;
+    selected.activations   = ActivationMode::Exact;
     auto model             = qwen::load_model(artifact, selected, device);
     const execution::Parameters parameters(*model);
     const auto execution = qwen::detail::make_qwen3_5_execution(parameters);
@@ -134,12 +149,13 @@ void run(const char* artifact, SpeculativeBackend backend) {
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 0;
     options.use_cuda_graph                                  = false;
+    options.activations                                     = ActivationMode::Exact;
     options.speculative.backend                             = backend;
     options.speculative.draft_tokens                        = 3;
     options.speculative.proposal_head                       = ProposalHead::Full;
     auto planner = qwen::make_sequence_planner(*execution, device, options);
     auto plan    = std::move(planner).finalize(2 * pages);
-    qwen::detail::ProgramImpl program(*execution, *plan.impl_, device, {}, {});
+    qwen::detail::ProgramImpl program(*execution, *plan.impl_, device, {}, {}, {});
 
     auto& states      = *program.state_store;
     const auto source = states.reserve_reset(device.stream);
@@ -183,8 +199,7 @@ void run(const char* artifact, SpeculativeBackend backend) {
         source_slot,
         source_slot,
         0,
-        1,
-        program.dflash_prefill_host_ingress};
+        1};
     std::vector<TokenId> tokens(capacity);
     for (std::size_t i = 0; i < tokens.size(); ++i) { tokens[i] = 1000 + (i * 17) % 100; }
 
@@ -252,8 +267,71 @@ void run(const char* artifact, SpeculativeBackend backend) {
                 full_bytes(program, 0, pages) == untouched_full,
             "oversized prefill wrote outside its owned state or KV row");
     require_full_positions(program, 1, 28, context.text_kv_base);
-    std::cout << "prefill fork, conflicting decode binding, split and oversized append passed ("
-              << (backend == SpeculativeBackend::DFlash2 ? "dflash2" : "dflash") << ")\n";
+
+    // One call past two checkpoints' frontiers against a call to each and one from there: the slot
+    // stands at the first, the drafter's window too, and what the program keeps for the rest of the
+    // prompt brings both to the second and to the end.
+    constexpr std::uint32_t kPrompt = 62;
+    constexpr std::array<std::uint32_t, 2> frontiers{20, 40};
+    static_assert(frontiers.size() == qwen::runtime_support::kPassedCaptures);
+    if (program.dflash->full) {
+        auto& pool = program.dflash->full->page_pool();
+        for (std::size_t plane = 0; plane < pool.plane_count(); ++plane) {
+            CUDA_CHECK(cudaMemsetAsync(pool.plane(plane).data, 0, pool.plane(plane).bytes(),
+                                       device.stream));
+        }
+    }
+    auto& recurrent  = program.state_images->linear();
+    const auto start = [&](std::int32_t slot, std::int32_t row) {
+        program.state_images->zero_slot(slot, device.stream);
+        context.state_source_slot      = slot;
+        context.state_destination_slot = slot;
+        context.dflash_kv_table_row    = row;
+        context.text_kv_base           = 0;
+    };
+
+    struct Stand {
+        std::vector<std::byte> recurrent, window, full;
+        bool operator==(const Stand&) const = default;
+    };
+
+    const auto stand = [&](std::int32_t slot, std::int32_t row) {
+        return Stand{recurrent_bytes(recurrent, slot), local_bytes(program, slot),
+                     full_bytes(program, row, pages)};
+    };
+    start(other_slot, 0);
+    std::vector<Stand> stands;
+    for (const std::uint32_t stop : {frontiers[0], frontiers[1], kPrompt}) {
+        prefill(stop - context.text_kv_base);
+        stands.push_back(stand(other_slot, 0));
+    }
+
+    start(binding.destination, 1);
+    require(program.prefill_ahead && program.prefill_ahead->recurrent,
+            "the program keeps no recurrent state past a checkpoint");
+    auto& ahead                 = *program.prefill_ahead->recurrent;
+    context.execution_frontiers = frontiers;
+    context.passed_frontiers    = frontiers;
+    context.passed_states       = &ahead;
+    prefill(kPrompt);
+    require(stand(binding.destination, 1) == stands[0],
+            "a call past two frontiers does not leave the sequence at the first");
+    for (std::size_t i = 0; i < frontiers.size(); ++i) {
+        const std::uint32_t begin = frontiers[i],
+                            end   = i + 1 < frontiers.size() ? frontiers[i + 1] : kPrompt;
+        const auto column         = static_cast<std::int32_t>(begin);
+        const auto columns        = static_cast<std::int32_t>(end - begin);
+        recurrent.copy_slot_from(ahead, static_cast<std::int32_t>(i), binding.destination,
+                                 device.stream);
+        execution::append_prefill_context(
+            context, program.dflash->prefill_features.slice(1, column, columns),
+            program.dflash->prefill_positions.slice(0, column, columns));
+        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+        require(stand(binding.destination, 1) == stands[i + 1],
+                "what a call kept past a frontier differs from a call of its own there");
+    }
+    std::cout << "prefill fork, conflicting decode binding, split, oversized and passed append ("
+              << (backend == SpeculativeBackend::DFlash2 ? "dflash2" : "dflash") << ") passed\n";
 }
 
 } // namespace

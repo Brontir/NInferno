@@ -118,6 +118,16 @@ public:
         prefill_split_frontier_ = position;
     }
 
+    // Of a call that runs over its prompt's execution frontiers: those, and the ones it passes for
+    // checkpoints with a pool for the recurrent states past the first (PrefillContext).
+    void set_joined_prefill(std::span<const std::uint32_t> execution_frontiers,
+                            std::span<const std::uint32_t> passed_frontiers,
+                            LinearAttentionStatePool* passed_states) noexcept {
+        execution_frontiers_ = execution_frontiers;
+        passed_frontiers_    = passed_frontiers;
+        passed_states_       = passed_states;
+    }
+
     void set_rewrite_checkpoint_hidden_output(Tensor* output) noexcept {
         rewrite_checkpoint_hidden_output_ = output;
     }
@@ -196,6 +206,8 @@ private:
 
     void attn_mix(const BlockParameters& weights, Tensor& x, int index, Phase phase);
     void gdn_mix(const BlockParameters& weights, Tensor& x, int index, Phase phase);
+    // Sets prefill_parts_ for the chunk of `columns` tokens from `begin` on.
+    void cut_prefill_parts(std::uint32_t begin, std::int32_t columns);
     void mlp_tail(const BlockParameters& weights, Tensor& x, Phase phase,
                   const ops::SparseMoeHints& hints);
     [[nodiscard]] ops::SparseMoeHints next_projection_hints(int layer) const;
@@ -294,6 +306,19 @@ private:
     const GdnReplayRecords* replay_records_   = nullptr;
     std::int64_t prefill_split_frontier_      = -1;
     Tensor* rewrite_checkpoint_hidden_output_ = nullptr;
+    std::span<const std::uint32_t> execution_frontiers_;
+    std::span<const std::uint32_t> passed_frontiers_;
+    LinearAttentionStatePool* passed_states_ = nullptr;
+
+    // The running prefill chunk's columns apart for its recurrence: a part runs on from the state
+    // the one before it left and leaves its own in the sequence's slot (state -1) or in a slot of
+    // passed_states_.
+    struct PrefillPart {
+        std::int32_t end   = 0;
+        std::int32_t state = -1;
+    };
+
+    std::vector<PrefillPart> prefill_parts_;
     std::uint32_t mtp_proposal_extent_        = 0;
 
     const Weight* embed_                        = nullptr;
