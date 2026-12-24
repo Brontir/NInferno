@@ -26,6 +26,7 @@ struct MaterializationCheckpointPolicy {
     std::uint64_t selected_hit_count   = 0;
     std::uint64_t last_hit_epoch       = 0;
     std::uint32_t demand_mask          = 0;
+    std::uint32_t own_demand           = 0;
     std::uint64_t rebuild_ns           = 0;
     std::uint64_t baseline_recovery_ns = 0;
 };
@@ -35,7 +36,7 @@ struct MaterializationOwnerPolicy {
     RetentionClass retention_class         = RetentionClass::RecentPrivate;
     std::uint64_t selected_hit_count       = 0;
     std::uint64_t last_hit_epoch           = 0;
-    std::uint32_t private_retention_weight = 0;
+    std::uint32_t expected_uses            = 0; // of a private owner (conversation_pace.h)
     bool explicit_shared_credit            = false;
 };
 
@@ -232,6 +233,7 @@ public:
             pressure.shared_owners.size() != pressure.shared_owner_ids.size()) {
             throw std::logic_error("materialization pressure owner arrays are not aligned");
         }
+        begin_guidance(pressure.owner_policy, pressure.checkpoint_policy);
         auto session = program.begin_pressure_planning(
             candidate_handles, candidate_ids, pressure.private_owners, pressure.private_owner_ids,
             pressure.shared_owners, pressure.shared_owner_ids);
@@ -288,6 +290,9 @@ public:
                       assessment_step   = PlanningWork::kAssessment,
                       expansion_step    = PlanningWork::kExpansion;
         std::uint64_t search_work       = 0;
+        // What a further window has to show for the one before it: the work done, as long as
+        // nothing better was found, and then the place of the last improvement.
+        std::uint64_t improved_at       = 0;
         const auto work_limit           = static_cast<std::uint64_t>(kTargetBudget) *
                                 (16U + 16ULL * pressure.owner_policy.size());
         std::uint32_t optional_targets        = 0;
@@ -303,7 +308,8 @@ public:
                 return false;
             }
             if (!search_budget.allow(allowance.spent(), operation, completion, gain, complete,
-                                                     search_work, discovery_eligible)) {
+                                     improved_at != 0 ? improved_at : search_work,
+                                                     discovery_eligible)) {
                 stop_reason      = search_budget.stop_reason();
                 budget_exhausted = stop_reason == MaterializationStopReason::PlanningBudget;
                 return false;
@@ -394,8 +400,9 @@ public:
                     telemetry->first_improvement();
                 }
                 ++incumbent_improvements;
-                incumbent = make_incumbent(target, expected_candidate, assessment,
-                                           std::move(assessed), cost, *goal);
+                improved_at = search_work + 1;
+                incumbent   = make_incumbent(target, expected_candidate, assessment,
+                                             std::move(assessed), cost, *goal);
             }
             if (!assessment.expandable) { return std::nullopt; }
             mark_target(assessment.stable_target_ordinal, kTargetExpandable);
@@ -454,6 +461,8 @@ public:
             bool feasibility_first        = false;
             bool repair                   = false;
             bool restore                  = false;
+            // Leaves the target it completes to the pending ones, which are assessed best first.
+            bool deferred = false;
             GuidanceCost parent;
             std::optional<GuidanceCost> best;
             PressureConstructionOptionId best_option;
@@ -482,8 +491,10 @@ public:
             return cost;
         };
         const auto start_path = [&](ConstructionPath& path, std::uint32_t candidate,
-                                    PressureTargetHandle target, bool feasibility, bool restore) {
+                                    PressureTargetHandle target, bool feasibility, bool restore,
+                                    bool deferred = false) {
             path.cursor.reset();
+            path.deferred          = deferred;
             path.candidate_index   = candidate;
             path.feasibility_first = feasibility;
             path.restore           = restore;
@@ -499,9 +510,112 @@ public:
         bool search_stopped    = false;
         bool rescue_done       = false;
         bool refinement_seeded = false;
-        const auto have_paths  = [&] {
+        // One step of a path: the next option of its scan, or, at the end of the scan, the move to
+        // the best option found.
+        const auto construct = [&](ConstructionPath& path) {
+            const auto& forecast  = path.best ? *path.best : path.parent;
+            const auto optimistic = identity_costs_[path.candidate_index].lower_bound_ns;
+            const bool complete =
+                forecast.unsatisfied_constraints == 0 && forecast.recovery_complete;
+            const auto estimate = complete ? forecast.estimated_total_ns : optimistic;
+            const auto gain =
+                incumbent.cost.total_ns > estimate ? incumbent.cost.total_ns - estimate : 0;
+            const auto steps =
+                std::min<std::uint64_t>(64, 1ULL + forecast.estimated_remaining_steps);
+            const auto completion =
+                assessment_step +
+                option_step * steps * std::max<std::size_t>(1, pressure.owner_policy.size());
+            search_phase = path.restore ? MaterializationSearchPhase::Refinement
+                                        : MaterializationSearchPhase::Construction;
+            if (!allow_work(option_step, completion, gain, complete,
+                            !candidate_seeded[path.candidate_index])) {
+                search_stopped = search_work >= work_limit || allowance.remaining() == 0;
+                path.cursor.reset();
+                return;
+            }
+            const auto step = session.next_construction_option(*path.cursor);
+            observe_step(option_step, PlanningWork::kOption);
+            ++search_work;
+            if (step.guidance) {
+                auto cost = rank_guidance(path.candidate_index, *step.guidance);
+                if (construction_option_better(path.parent, path.best, cost, path.feasibility_first,
+                                               path.restore)) {
+                    path.best        = cost;
+                    path.best_option = step.option;
+                }
+            }
+            if (!step.exhausted) { return; }
+            if (!path.best || optional_targets >= kTargetBudget) {
+                path.cursor.reset();
+                return;
+            }
+            session.choose_construction(*path.cursor, path.best_option);
+            const auto target = session.construction_target(*path.cursor);
+            if (!target) {
+                stop_reason      = MaterializationStopReason::ExpansionCapacity;
+                budget_exhausted = search_stopped = true;
+                return;
+            }
+            auto chosen = rank_guidance(path.candidate_index, session.guidance(*target));
+            if (std::find(path.visited.begin(), path.visited.end(), chosen.stable_target_ordinal) !=
+                path.visited.end()) {
+                path.cursor.reset();
+                return;
+            }
+            path.visited.push_back(chosen.stable_target_ordinal);
+            if (!target_marked(chosen.stable_target_ordinal, kTargetDiscovered)) {
+                mark_target(chosen.stable_target_ordinal, kTargetDiscovered);
+                ++optional_targets;
+                pending_push({.target          = *target,
+                              .candidate_index = path.candidate_index,
+                              .lower_bound_ns  = optimistic,
+                              .guidance        = chosen});
+            }
+            path.parent = chosen;
+            path.best.reset();
+            if (!path.feasibility_first && !path.repair && !path.restore) {
+                // The cheapest way on from a target is the same whichever path reaches it.
+                if (target_marked(chosen.stable_target_ordinal, kTargetContinued)) {
+                    path.cursor.reset();
+                    return;
+                }
+                mark_target(chosen.stable_target_ordinal, kTargetContinued);
+            }
+            if (chosen.unsatisfied_constraints != 0 && !path.repair && !path.restore) { return; }
+            if (path.deferred) {
+                path.cursor.reset();
+                return;
+            }
+            if (!target_marked(chosen.stable_target_ordinal, kTargetAssessed)) {
+                const auto target_gain = incumbent.cost.total_ns > chosen.estimated_total_ns
+                                             ? incumbent.cost.total_ns - chosen.estimated_total_ns
+                                             : 0;
+                search_phase           = MaterializationSearchPhase::Assessment;
+                if (!allow_work(assessment_step, assessment_step,
+                                chosen.recovery_complete ? target_gain : gain,
+                                chosen.recovery_complete && chosen.unsatisfied_constraints == 0,
+                                !candidate_seeded[path.candidate_index])) {
+                    search_stopped = search_work >= work_limit || allowance.remaining() == 0;
+                    path.cursor.reset();
+                    return;
+                }
+                const auto before = projection_work;
+                (void)assess_target(*target, path.candidate_index, chosen.stable_target_ordinal);
+                observe_step(assessment_step, assessment_charge(before));
+                ++search_work;
+            }
+            const bool feasible = target_marked(chosen.stable_target_ordinal, kTargetFeasible);
+            path.cursor.reset();
+            if (!feasible && !path.restore &&
+                target_marked(chosen.stable_target_ordinal, kTargetExpandable)) {
+                // The Program resumes from its exact residual/geometry evidence.
+                path.cursor.emplace(session.begin_construction(*target));
+                path.repair = true;
+            }
+        };
+        const auto have_paths = [&] {
             return std::any_of(paths.begin(), paths.end(),
-                                [](const auto& path) { return bool(path.cursor); });
+                               [](const auto& path) { return bool(path.cursor); });
         };
         while (!search_stopped &&
                (next_path < 2U * order.size() || have_paths() || !refinement_seeded)) {
@@ -549,108 +663,20 @@ public:
                     ++next_path;
                 }
                 if (!path.cursor) { continue; }
-                for (unsigned slice = 0; slice < 8 && path.cursor; ++slice) {
-                    const auto& forecast  = path.best ? *path.best : path.parent;
-                    const auto optimistic = identity_costs_[path.candidate_index].lower_bound_ns;
-                    const bool complete =
-                        forecast.unsatisfied_constraints == 0 && forecast.recovery_complete;
-                    const auto estimate = complete ? forecast.estimated_total_ns : optimistic;
-                    const auto gain =
-                        incumbent.cost.total_ns > estimate ? incumbent.cost.total_ns - estimate : 0;
-                    const auto steps =
-                        std::min<std::uint64_t>(64, 1ULL + forecast.estimated_remaining_steps);
-                    const auto completion =
-                        assessment_step +
-                        option_step * steps *
-                            std::max<std::size_t>(1, pressure.owner_policy.size());
-                    search_phase = path.restore ? MaterializationSearchPhase::Refinement
-                                                : MaterializationSearchPhase::Construction;
-                    if (!allow_work(option_step, completion, gain, complete,
-                                    !candidate_seeded[path.candidate_index])) {
-                        search_stopped = search_work >= work_limit || allowance.remaining() == 0;
-                        path.cursor.reset();
-                        break;
-                    }
-                    const auto step = session.next_construction_option(*path.cursor);
-                    observe_step(option_step, PlanningWork::kOption);
-                    ++search_work;
-                    if (step.guidance) {
-                        auto cost = rank_guidance(path.candidate_index, *step.guidance);
-                        if (construction_option_better(path.parent, path.best, cost,
-                                                       path.feasibility_first, path.restore)) {
-                            path.best        = cost;
-                            path.best_option = step.option;
-                        }
-                    }
-                    if (!step.exhausted) { continue; }
-                    if (!path.best || optional_targets >= kTargetBudget) {
-                        path.cursor.reset();
-                        break;
-                    }
-                    session.choose_construction(*path.cursor, path.best_option);
-                    const auto target = session.construction_target(*path.cursor);
-                    if (!target) {
-                        stop_reason      = MaterializationStopReason::ExpansionCapacity;
-                        budget_exhausted = search_stopped = true;
-                        break;
-                    }
-                    auto chosen = rank_guidance(path.candidate_index, session.guidance(*target));
-                    if (std::find(path.visited.begin(), path.visited.end(),
-                                  chosen.stable_target_ordinal) != path.visited.end()) {
-                        path.cursor.reset();
-                        break;
-                    }
-                    path.visited.push_back(chosen.stable_target_ordinal);
-                    if (!target_marked(chosen.stable_target_ordinal, kTargetDiscovered)) {
-                        mark_target(chosen.stable_target_ordinal, kTargetDiscovered);
-                        ++optional_targets;
-                        pending_push({.target          = *target,
-                                      .candidate_index = path.candidate_index,
-                                      .lower_bound_ns  = optimistic,
-                                      .guidance        = chosen});
-                    }
-                    path.parent = chosen;
-                    path.best.reset();
-                    if (chosen.unsatisfied_constraints != 0 && !path.repair && !path.restore) {
-                        continue;
-                    }
-                    if (!target_marked(chosen.stable_target_ordinal, kTargetAssessed)) {
-                        const auto target_gain =
-                            incumbent.cost.total_ns > chosen.estimated_total_ns
-                                ? incumbent.cost.total_ns - chosen.estimated_total_ns
-                                : 0;
-                        search_phase = MaterializationSearchPhase::Assessment;
-                        if (!allow_work(assessment_step, assessment_step,
-                                        chosen.recovery_complete ? target_gain : gain,
-                                        chosen.recovery_complete &&
-                                            chosen.unsatisfied_constraints == 0,
-                                        !candidate_seeded[path.candidate_index])) {
-                            search_stopped =
-                                search_work >= work_limit || allowance.remaining() == 0;
-                            path.cursor.reset();
-                            break;
-                        }
-                        const auto before = projection_work;
-                        (void)assess_target(*target, path.candidate_index,
-                                            chosen.stable_target_ordinal);
-                        observe_step(assessment_step, assessment_charge(before));
-                        ++search_work;
-                    }
-                    const bool feasible =
-                        target_marked(chosen.stable_target_ordinal, kTargetFeasible);
-                    path.cursor.reset();
-                    if (!feasible && !path.restore &&
-                        target_marked(chosen.stable_target_ordinal, kTargetExpandable)) {
-                        // The Program resumes from its exact residual/geometry evidence.
-                        path.cursor.emplace(session.begin_construction(*target));
-                        path.repair = true;
-                    }
+                for (unsigned slice = 0; slice < 8 && path.cursor && !search_stopped; ++slice) {
+                    construct(path);
                 }
                 if (search_stopped) { break; }
             }
         }
         for (auto& path : paths) { path.cursor.reset(); }
 
+        // Further actions can cancel a target's copies but only add to what it loses: one that is
+        // no cheaper than the incumbent even without its copies leads to nothing cheaper.
+        const auto no_gain = [&](const GuidanceCost& guidance) {
+            return guidance.recovery_complete &&
+                   guidance.optimistic_total_ns >= incumbent.cost.total_ns;
+        };
         // Ordinary alternatives remain available: construction heuristics are not pruning proofs.
         for (;;) {
             if (search_stopped) { break; }
@@ -667,8 +693,34 @@ public:
             const bool assess_pending =
                 !pending_.empty() && (queue_.empty() || pending_.front().lower_bound_ns <=
                                                             queue_.front().lower_bound_ns);
+            // An assessment costs as much as hundreds of construction options, and a target that
+            // its forecast leaves short of room would only be confirmed short: it is completed
+            // first, and what it becomes is assessed in its turn.
+            if (assess_pending && !pending_.front().guidance.requires_exact_feedback &&
+                (pending_.front().guidance.unsatisfied_constraints != 0 ||
+                 !pending_.front().guidance.logical_ready)) {
+                const auto next = pending_pop();
+                if (no_gain(next.guidance) ||
+                    target_marked(next.guidance.stable_target_ordinal, kTargetContinued)) {
+                    continue;
+                }
+                mark_target(next.guidance.stable_target_ordinal, kTargetContinued);
+                ConstructionPath& path = paths.front();
+                start_path(path, next.candidate_index, next.target, false, false, true);
+                while (path.cursor && !search_stopped) { construct(path); }
+                path.cursor.reset();
+                continue;
+            }
             const auto estimate = assess_pending ? pending_.front().guidance.estimated_total_ns
                                                  : queue_.front().lower_bound_ns;
+            if (assess_pending && no_gain(pending_.front().guidance)) {
+                (void)pending_pop();
+                continue;
+            }
+            if (!assess_pending && estimate >= incumbent.cost.total_ns) {
+                (void)queue_pop();
+                continue;
+            }
             const auto gain =
                 incumbent.cost.total_ns > estimate ? incumbent.cost.total_ns - estimate : 0;
             const auto predicted_step = assess_pending ? assessment_step : expansion_step;
@@ -862,6 +914,8 @@ private:
 
     struct GuidanceCost {
         std::uint64_t estimated_total_ns        = 0;
+        // The same without the copies that a further action could still cancel.
+        std::uint64_t optimistic_total_ns       = 0;
         bool recovery_complete                  = false;
         bool requires_exact_feedback            = false;
         bool logical_ready                      = false;
@@ -870,7 +924,7 @@ private:
         std::uint64_t normalized_residual_q20   = 0;
         std::uint64_t affected_selected_hits    = 0;
         std::uint64_t newest_affected_hit_epoch = 0;
-        std::uint64_t retention_weight          = 0;
+        std::uint64_t expected_uses             = 0;
         std::uint32_t explicit_shared_losses    = 0;
         std::uint32_t owner_evictions           = 0;
         std::uint32_t checkpoint_drops          = 0;
@@ -896,7 +950,7 @@ private:
                 estimated_remaining_steps,
                 unsatisfied_constraints,
                 normalized_residual_q20,
-                retention_weight,
+                expected_uses,
                 degradation_units,
                 estimated_immediate_ns,
                 copy_operations,
@@ -999,6 +1053,28 @@ private:
         return cost;
     }
 
+    // What every fold_guidance of one search is measured against.
+    void begin_guidance(std::span<const MaterializationOwnerPolicy> owner_policies,
+                        std::span<const MaterializationCheckpointPolicy> checkpoint_policies) {
+        portfolio_owner_scratch_.clear();
+        for (const MaterializationOwnerPolicy& policy : owner_policies) {
+            portfolio_owner_scratch_.push_back(
+                {.owner                  = policy.owner,
+                 .expected_uses          = policy.expected_uses,
+                 .explicit_shared_credit = policy.explicit_shared_credit});
+        }
+        portfolio_checkpoint_scratch_.clear();
+        for (const MaterializationCheckpointPolicy& policy : checkpoint_policies) {
+            portfolio_checkpoint_scratch_.push_back(
+                {.owner                = policy.owner,
+                 .demand_mask          = policy.demand_mask,
+                 .own_demand           = policy.own_demand,
+                 .rebuild_ns           = policy.rebuild_ns,
+                 .baseline_recovery_ns = policy.baseline_recovery_ns});
+        }
+        portfolio_loss_.begin(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
+    }
+
     [[nodiscard]] GuidanceCost
     fold_guidance(const CandidateInput& candidate, const PressureTargetGuidance& guidance,
                   std::span<const MaterializationOwnerPolicy> owner_policies,
@@ -1024,78 +1100,67 @@ private:
         cost.candidate_ordinal       = candidate.stable_ordinal;
         cost.stable_target_ordinal   = guidance.stable_target_ordinal;
 
+        // Both lists follow the order of the outcomes: what is left of them.
+        std::span<const PressureOwnerRecoveryGuidance> estimates = guidance.recovery_estimates;
+        std::span<const PressureCheckpointLoss> losses           = guidance.checkpoint_losses;
         for (const PressureOwnerOutcome& outcome : guidance.owner_outcomes) {
-            const MaterializationOwnerPolicy* policy =
-                owner_policy_for(owner_policies, outcome.owner);
-            if (policy == nullptr) {
+            const std::size_t place = portfolio_loss_.place_of(outcome.owner);
+            if (place == owner_policies.size()) {
                 throw std::logic_error("pressure guidance references an unknown logical owner");
             }
-            if (outcome.disposition == VictimDisposition::Evicted) { ++cost.owner_evictions; }
-            const bool may_reduce_recovery_value =
-                outcome.disposition == VictimDisposition::Evicted ||
-                outcome.dropped_checkpoints != 0 || outcome.degradation_units != 0;
-            if (!may_reduce_recovery_value) { continue; }
-            cost.affected_selected_hits =
-                saturating_add(cost.affected_selected_hits, policy->selected_hit_count);
-            cost.newest_affected_hit_epoch =
-                std::max(cost.newest_affected_hit_epoch, policy->last_hit_epoch);
-            cost.retention_weight =
-                saturating_add(cost.retention_weight, policy->private_retention_weight);
-            if (policy->explicit_shared_credit) { ++cost.explicit_shared_losses; }
-        }
-        portfolio_owner_scratch_.clear();
-        for (const auto& policy : owner_policies) {
-            portfolio_owner_scratch_.push_back(
-                {.owner                    = policy.owner,
-                 .private_retention_weight = policy.private_retention_weight,
-                 .explicit_shared_credit   = policy.explicit_shared_credit});
-        }
-        portfolio_checkpoint_scratch_.clear();
-        for (const auto& checkpoint : checkpoint_policies) {
-            const auto outcome =
-                std::find_if(guidance.owner_outcomes.begin(), guidance.owner_outcomes.end(),
-                             [&](const auto& item) { return item.owner == checkpoint.owner; });
-            const auto change =
-                std::find_if(guidance.checkpoint_changes.begin(), guidance.checkpoint_changes.end(),
-                             [&](const auto& item) {
-                                 return item.owner == checkpoint.owner &&
-                                        item.checkpoint == checkpoint.checkpoint;
-                             });
-            std::uint64_t recovery = checkpoint.baseline_recovery_ns;
-            if ((outcome != guidance.owner_outcomes.end() &&
-                 outcome->disposition == VictimDisposition::Evicted) ||
-                (change != guidance.checkpoint_changes.end() && !change->survives)) {
-                recovery = checkpoint.rebuild_ns;
-            } else {
-                const auto estimate = std::find_if(
-                    guidance.recovery_estimates.begin(), guidance.recovery_estimates.end(),
-                    [&](const auto& item) { return item.owner == checkpoint.owner; });
-                if (estimate != guidance.recovery_estimates.end()) {
-                    for (std::size_t direction = 0; direction < 3; ++direction) {
-                        recovery = saturating_add(
-                            recovery, machine_cost.transfer_ns(
-                                          static_cast<ContextTransferDirection>(direction),
-                                          estimate->additional_restore[direction]));
-                    }
-                }
+            const MaterializationOwnerPolicy& policy = owner_policies[place];
+            const bool evicted = outcome.disposition == VictimDisposition::Evicted;
+            if (evicted) { ++cost.owner_evictions; }
+            if (evicted || outcome.dropped_checkpoints != 0 || outcome.degradation_units != 0) {
+                cost.affected_selected_hits =
+                    saturating_add(cost.affected_selected_hits, policy.selected_hit_count);
+                cost.newest_affected_hit_epoch =
+                    std::max(cost.newest_affected_hit_epoch, policy.last_hit_epoch);
+                cost.expected_uses = saturating_add(cost.expected_uses, policy.expected_uses);
+                if (policy.explicit_shared_credit) { ++cost.explicit_shared_losses; }
             }
-            portfolio_checkpoint_scratch_.push_back(
-                {.owner                = checkpoint.owner,
-                 .demand_mask          = checkpoint.demand_mask,
-                 .rebuild_ns           = checkpoint.rebuild_ns,
-                 .baseline_recovery_ns = checkpoint.baseline_recovery_ns,
-                 .target_recovery_ns   = recovery});
+            std::uint64_t restore = 0; // of what the target moves to Host
+            if (!estimates.empty() && estimates.front().owner == outcome.owner) {
+                for (std::size_t direction = 0; direction < 3; ++direction) {
+                    restore = saturating_add(
+                        restore,
+                        machine_cost.transfer_ns(static_cast<ContextTransferDirection>(direction),
+                                                 estimates.front().additional_restore[direction]));
+                }
+                estimates = estimates.subspan(1);
+            }
+            std::size_t lost = 0; // of the losses left, the first ones are its own
+            while (lost < losses.size() && losses[lost].owner == outcome.owner) { ++lost; }
+            // An owner that keeps the checkpoint continues from it. One that loses it continues
+            // from the nearest one it keeps below, plus the prefill between the two, as in the
+            // exact assessment: the endpoint a few tokens past a turn closure costs next to
+            // nothing.
+            portfolio_loss_.change(place, [&](std::uint32_t index) {
+                const MaterializationCheckpointPolicy& checkpoint = checkpoint_policies[index];
+                if (evicted) { return checkpoint.rebuild_ns; }
+                const MaterializationCheckpointPolicy* kept = &checkpoint;
+                std::uint64_t prefill                       = 0;
+                for (const PressureCheckpointLoss& loss : losses.first(lost)) {
+                    if (loss.checkpoint != checkpoint.checkpoint) { continue; }
+                    kept    = loss.kept ? checkpoint_policy_for(checkpoint_policies, outcome.owner,
+                                                                *loss.kept)
+                                        : nullptr;
+                    prefill = machine_cost.prefill_ns(loss.rebuild);
+                }
+                return kept == nullptr
+                           ? checkpoint.rebuild_ns
+                           : saturating_add(saturating_add(prefill, kept->baseline_recovery_ns),
+                                            restore);
+            });
+            losses = losses.subspan(lost);
         }
-        const auto value =
-            portfolio_value_.fold(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
-        cost.estimated_total_ns = priced.immediate_ns;
-        cost.estimated_total_ns = saturating_add(
-            cost.estimated_total_ns, value.baseline_public_value > value.target_public_value
-                                         ? value.baseline_public_value - value.target_public_value
-                                         : 0);
-        cost.estimated_total_ns =
-            saturating_add(cost.estimated_total_ns, value.private_transition_loss);
-        cost.recovery_complete = guidance.recovery_estimate_complete && !value.saturated;
+        if (!estimates.empty() || !losses.empty()) {
+            throw std::logic_error("pressure guidance does not follow the order of its owners");
+        }
+        const ContextPortfolioLoss::Loss loss = portfolio_loss_.take();
+        cost.estimated_total_ns               = saturating_add(priced.immediate_ns, loss.ns);
+        cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, loss.ns);
+        cost.recovery_complete   = guidance.recovery_estimate_complete && !loss.saturated;
         return cost;
     }
 
@@ -1151,9 +1216,9 @@ private:
         portfolio_owner_scratch_.clear();
         for (const MaterializationOwnerPolicy& policy : owner_policies) {
             portfolio_owner_scratch_.push_back(ContextPortfolioOwnerPolicy{
-                .owner                    = policy.owner,
-                .private_retention_weight = policy.private_retention_weight,
-                .explicit_shared_credit   = policy.explicit_shared_credit,
+                .owner                  = policy.owner,
+                .expected_uses          = policy.expected_uses,
+                .explicit_shared_credit = policy.explicit_shared_credit,
             });
         }
         portfolio_checkpoint_scratch_.clear();
@@ -1173,6 +1238,7 @@ private:
             portfolio_checkpoint_scratch_.push_back(ContextPortfolioCheckpointValue{
                 .owner                = policy.owner,
                 .demand_mask          = policy.demand_mask,
+                .own_demand           = policy.own_demand,
                 .rebuild_ns           = policy.rebuild_ns,
                 .baseline_recovery_ns = policy.baseline_recovery_ns,
                 .target_recovery_ns   = target_recovery,
@@ -1293,6 +1359,7 @@ private:
 
     static constexpr std::uint8_t kTargetFeasible   = 8U;
     static constexpr std::uint8_t kTargetExpandable = 16U;
+    static constexpr std::uint8_t kTargetContinued  = 32U; // by a cheapest-relief construction
     static constexpr std::uint8_t kTargetDiscovered = BoundedTargetLedger::Discovered;
     static constexpr std::uint8_t kTargetAssessed   = BoundedTargetLedger::Assessed;
     static constexpr std::uint8_t kTargetExpanded   = BoundedTargetLedger::Expanded;
@@ -1338,6 +1405,7 @@ private:
     BoundedTargetLedger target_ledger_;
     std::vector<CombinedImpact> impact_scratch_;
     ContextPortfolioValue portfolio_value_;
+    ContextPortfolioLoss portfolio_loss_;
     std::vector<ContextPortfolioOwnerPolicy> portfolio_owner_scratch_;
     std::vector<ContextPortfolioCheckpointValue> portfolio_checkpoint_scratch_;
 };

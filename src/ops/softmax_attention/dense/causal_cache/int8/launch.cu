@@ -4,11 +4,12 @@
 #include "ops/softmax_attention/dense/causal_cache/int8/instances.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/narrow_split.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/plan.h"
-#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_launch.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/template_launch.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/key_major_kt.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/volta_splitd.h"
 #include "ops/kv_cache/append/launch.h"
+#include "ops/softmax_attention/dense/causal_cache/int8/prompt_launch.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "core/device_class.h"
 
@@ -160,17 +161,16 @@ void execute_parallel(const CausalAttentionOperands& p, Int8KvCacheView<Writable
         });
 }
 
-// The tiled family: from sm_80 on the register-resident prompt kernel (int8/prompt_fast.cuh, which
-// needs 98 KiB of shared memory and m16n8k32 integer MMA).
-void tiled(const CausalAttentionOperands& p, Int8KvReadView cache, int multiprocessors,
-           WorkspaceArena& workspace, cudaStream_t stream) {
-#if NINFERNO_BUILD_ARCH >= 80
-    int8_kv_prompt_fast(p, cache, multiprocessors, workspace, stream);
-#else
-    (void)multiprocessors, (void)workspace;
+// The tiled family, below sm_80 alone: from there on the prompt kernel takes its calls
+// (causal_prompt_takes).
+void tiled(const CausalAttentionOperands& p, Int8KvReadView cache, cudaStream_t stream) {
+#if NINFERNO_BUILD_ARCH < 80
     with_causal_geometry(p.query_heads, p.kv_heads, [&]<class G>() {
         launch_int8_kv_tiled_mma<G, Int8KvTiledInstance>(p, cache, stream);
     });
+#else
+    (void)p, (void)cache, (void)stream;
+    throw std::logic_error("INT8 attention: a tiled plan where the prompt kernel serves");
 #endif
 }
 
@@ -279,6 +279,15 @@ bool int8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               Tensor& out, DeviceExecutionView execution, const Tensor* gate,
                               const Tensor* places) {
     const cudaStream_t stream = execution.stream;
+    if (places == nullptr && causal_prompt_takes(KvCacheStorage::Int8Group64, q.ne[3], q.ne[2],
+                                                 kInt8KvGroupedMaxWidth)) {
+        kv_cache_append_batch_launch(k, v, positions, valid, rows, cache, stream);
+        int8_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                            cache.num_kv_heads),
+                       make_quantized_causal_cache_view<Int8KvReadView>(cache, &valid, &rows),
+                       execution.multiprocessor_count, workspace, stream);
+        return false;
+    }
     const auto* gate_data = gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr;
     auto plan = make_int8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3], envelope,
                                          execution.multiprocessor_count);
@@ -310,7 +319,7 @@ bool int8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                                       envelope.max_visible_keys)) {
                 int8_volta_splitd(q, rows, scale, cache, envelope, workspace, out, stream);
             } else {
-                tiled(p, view, execution.multiprocessor_count, workspace, stream);
+                tiled(p, view, stream);
             }
             return false;
         }
@@ -331,14 +340,20 @@ void int8_kv_cached_attention(const Tensor& q, const Tensor& positions, float sc
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                               Tensor& out, DeviceExecutionView execution) {
     const cudaStream_t stream = execution.stream;
+    const auto view           = single_row_paged_kv_batch_view(cache);
+    if (causal_prompt_takes(KvCacheStorage::Int8Group64, 1, q.ne[2], kInt8KvGroupedMaxWidth)) {
+        int8_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                            cache.num_kv_heads),
+                       make_quantized_causal_cache_view<Int8KvReadView>(view),
+                       execution.multiprocessor_count, workspace, stream);
+        return;
+    }
     const auto plan = make_int8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], 1, envelope,
                                                execution.multiprocessor_count);
-    const auto view = single_row_paged_kv_batch_view(cache);
     if (plan.family == Int8KvFamily::Tiled)
         tiled(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                    cache.num_kv_heads),
-              make_quantized_causal_cache_view<Int8KvCacheView<false>>(view),
-              execution.multiprocessor_count, workspace, stream);
+              make_quantized_causal_cache_view<Int8KvCacheView<false>>(view), stream);
     else if (key_major_takes())
         execute_key_major(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                                cache.num_kv_heads),

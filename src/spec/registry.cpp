@@ -99,6 +99,12 @@ bool same_conversion(const DrafterDecl& a, const DrafterDecl& b) {
            std::tie(b.repo, b.revision, b.gguf, b.recipe, b.quant, b.proposal_rows, b.ranking);
 }
 
+std::string drafter_file_tail(const std::string& recipe, const std::string& quant,
+                              std::uint64_t proposal_rows) {
+    return "." + recipe + (quant.empty() ? "" : "." + quant) +
+           (proposal_rows ? "_sl" + std::to_string(proposal_rows) : "") + ".ninferno";
+}
+
 ModelEntry parse_model_entry(const Json& item) {
     ModelEntry entry;
     entry.id       = json_text(item, "id");
@@ -142,7 +148,8 @@ Registry Registry::parse(const std::string& text) {
         kind.name          = name;
         kind.architectures = strings(info, "architectures");
         kind.recipe        = json_text(info, "recipe");
-        kind.quant         = json_text(info, "quant");
+        const auto by_arch = info.value("quant_by_arch", Json::object());
+        kind.quant = by_arch.value(std::to_string(NINFERNO_BUILD_ARCH), json_text(info, "quant"));
         kind.proposal_rows = info.value("proposal_rows", std::uint64_t{0});
         kind.ranking       = json_text(info, "ranking");
         out.kinds_.push_back(std::move(kind));

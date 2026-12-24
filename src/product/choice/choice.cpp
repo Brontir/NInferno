@@ -1422,14 +1422,10 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
     using namespace ::ninferno::ops;
     const int keys = prefix + n; // of the call's last row
     const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
-    Gemma4PromptSchedule plan{};
-    if (layer.sliding) {
-        plan.rows  = kGemma4PromptItemRows;
-        plan.items = gemma4_prompt_row_blocks(n, layer.group) * layer.kv_heads;
-    } else {
-        plan = gemma4_prompt_schedule(n, layer.group, layer.kv_heads, keys, card.sms);
-    }
-    const double share   = plan.rows == kGemma4PromptItemRows ? 1.0 : cost.full_narrow;
+    const Gemma4PromptSchedule plan =
+        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms);
+    const bool narrow    = plan.rows == kGemma4PromptNarrowRows;
+    const double share   = !narrow ? 1.0 : layer.sliding ? cost.sliding_narrow : cost.full_narrow;
     const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);
     const double key     = share * (layer.sliding ? cost.sliding_key : cost.full_key);
     const int row_blocks = plan.items / layer.kv_heads;
@@ -1443,16 +1439,23 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         return kGemma4PromptTileKeys *
                (div_up(last, kGemma4PromptTileKeys) - first / kGemma4PromptTileKeys);
     };
+    // The keys and values that some row sees, a byte a value.
+    const int seen    = layer.window > 0 ? std::min(keys, layer.window + n - 1) : keys;
+    const double read = 2.0 * layer.head_dim * layer.kv_heads * seen /
+                        (kGemmaPromptDramShare * card.dram_bytes_per_s);
+    const auto call_seconds = [&](double clocks) {
+        return kGemmaPromptLaunchSeconds + std::max(clocks / card.clock_hz, read);
+    };
     std::vector<double> ctas;
     if (!cut) {
         for (int item = 0; item < plan.items; ++item) {
             ctas.push_back(start + key * keys_of(item));
         }
-        // Two CTAs of heads of 256 share an SM; one alone takes `lone` times the share of two.
-        const double lone = layer.sliding ? cost.sliding_lone : 1.0;
-        return kGemmaPromptLaunchSeconds +
-               std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())) /
-                   card.clock_hz;
+        // Two CTAs of 64 rows of heads of 256 share an SM; one alone takes `lone` times the share
+        // of two.
+        const double lone = layer.sliding && !narrow ? cost.sliding_lone : 1.0;
+        return call_seconds(
+            std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())));
     }
     for (int item = 0; item < plan.sweeps; ++item) {
         const int of = keys_of(item);
@@ -1470,7 +1473,7 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         clocks += deal(ctas, card.sms);
         ctas.clear();
     } while (part < plan.parts);
-    return kGemmaPromptLaunchSeconds + clocks / card.clock_hz;
+    return call_seconds(clocks);
 }
 
 // Gemma 4's attention by its CTAs: over FP8 rows the prompt kernel's where the generation has it
@@ -1568,90 +1571,6 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
 } // namespace
 
 namespace {
-
-// The INT8 prompt kernel's layout of a call (int8/prompt_fast_layout.h int8_prompt_fast_layout):
-// its leading 64-row slots, every slot when `all`.
-struct Int8PromptLayout {
-    bool all  = false;
-    int slots = 0;
-};
-
-// The layout and the CTA cost read the kernel's one half-CTA figure (int8/prompt_fast_cost.h).
-static_assert(kAttentionHalfCta == ::ninferno::ops::kInt8PromptHalfCtaPercent / 100.0,
-              "the estimate's half-CTA share is the INT8 prompt kernel's");
-
-// The makespan the kernel weighs a layout by, in hundredths of a 128-row CTA (int8_prompt_fast_makespan).
-long long int8_prompt_makespan(int wide, int narrow, int sms) {
-    std::vector<long long> free(static_cast<std::size_t>(sms), 100LL * (wide / sms));
-    for (int sm = 0; sm < wide % sms; ++sm) { free[static_cast<std::size_t>(sm)] += 100; }
-    long long end = *std::max_element(free.begin(), free.end());
-    for (int i = 0; i < narrow; ++i) {
-        const auto sm = std::min_element(free.begin(), free.end());
-        *sm += ::ninferno::ops::kInt8PromptHalfCtaPercent;
-        end = std::max(end, *sm);
-    }
-    return end;
-}
-
-Int8PromptLayout int8_prompt_layout(int width, int heads, int sms) {
-    const auto up = [](int a, int b) { return (a + b - 1) / b; };
-    Int8PromptLayout best;
-    long long best_cost = int8_prompt_makespan(up(width, 128) * heads, 0, sms);
-    const int most      = std::min(up(width, 64), 2 * up(2 * sms, heads));
-    for (int slots = 1; slots <= most; ++slots) {
-        const long long cost = int8_prompt_makespan(up(std::max(width - slots * 64, 0), 128) * heads, slots * heads, sms);
-        if (cost < best_cost) {
-            best_cost  = cost;
-            best.slots = slots;
-        }
-    }
-    const long long half = ::ninferno::ops::kInt8PromptHalfCtaPercent;
-    if (half * up(up(width, 64) * heads, sms) <= best_cost) { return {true, 0}; }
-    return best;
-}
-
-// The FP8-KV prompt kernel's chunk of `width` tokens after `prefix` over one layer of `heads`
-// heads, and its merge (kFp8AttentionTileCost); seconds.
-double fp8_attention_chunk_seconds(const Fp8AttentionTileCost& cost, const CardFacts& card, double heads,
-                                   double prefix, double width) {
-    const auto up      = [](double a, double b) { return std::ceil(a / b); };
-    const double tiles = up(width, 128);
-    // mxfp8_tiled_partition: the split count with the fewest waves a split, fewer on a tie.
-    const double ctas = heads * tiles;
-    double target = 1, waves = up(ctas, card.sms);
-    for (double splits = 2; splits <= kFp8AttentionMaxSplits; ++splits) {
-        const double next = up(ctas * splits, card.sms);
-        if (next * target < waves * splits) {
-            target = splits;
-            waves  = next;
-        }
-    }
-    const double visible = prefix + width;
-    const double active  = std::min(up(visible, kFp8AttentionSplitKeys), target);
-    const double keys    = up(visible, kFp8AttentionKeyTile); // the call's key tiles
-    std::vector<double> grid;
-    for (double z = 0; z < active; ++z) {
-        const double first = std::floor(z * keys / active), end = std::floor((z + 1) * keys / active);
-        for (double h = 0; h < heads; ++h) {
-            for (double x = 0; x < tiles; ++x) {
-                const double last   = std::floor((prefix + std::min(x * 128 + 128, width) - 1) / kFp8AttentionKeyTile);
-                const double blocks = std::max(0.0, std::min(end, last + 1) - first);
-                grid.push_back(cost.cta + blocks * kFp8AttentionKeyTile * cost.key);
-            }
-        }
-    }
-    // The merge (causal_tiled_merge.cuh, after every call): each row's partial of every active split
-    // (a CTA with no keys stores an empty one), its 256 FP32 sums and the maximum and the sum, in;
-    // the BF16 row out.
-    const double bytes = width * heads * (active * (256 * 4 + 8) + 256 * 2);
-    const bool held    = card.l2_bytes > 0 && bytes < card.l2_bytes;
-    return deal(grid, card.sms) / card.clock_hz +
-           bytes / (card.dram_bytes_per_s * (held ? kAttentionMergeL2Share : kAttentionMergeDramShare));
-}
-
-} // namespace
-
-namespace {
 double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFacts& card,
                                            KvCacheStorage kv, double prompt, std::uint32_t chunk,
                                            bool* transferred);
@@ -1699,93 +1618,33 @@ namespace {
 double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFacts& card,
                                            KvCacheStorage kv, double prompt, std::uint32_t chunk,
                                            bool* transferred) {
-    const bool bf16 = kv == KvCacheStorage::BFloat16;
-    const bool fp8  = kv == KvCacheStorage::Fp8E4M3Row256;
-    if (prompt <= 0 || chunk == 0 || (kv != KvCacheStorage::Int8Group64 && !bf16 && !fp8) || model.full_layers == 0 ||
-        model.full_head_dim != kAttentionTileHeadDim || model.sliding_attention_width > 0 ||
+    if (prompt <= 0 || chunk == 0 || model.full_layers == 0 ||
+        model.full_head_dim != kAttentionPromptHeadDim || model.sliding_attention_width > 0 ||
         model.family.rfind("qwen3_5", 0) != 0 || card.sms <= 0 || card.clock_hz <= 0) {
         return 0;
     }
-    const std::string_view gen = generation_of(card);
-    if (fp8) {
-        const Fp8AttentionTileCost* cost = nullptr;
-        for (const Fp8AttentionTileCost& row : kFp8AttentionTileCost) {
-            if (row.generation == gen) { cost = &row; }
-        }
-        const double heads =
-            std::round(model.full_attention_width / (model.full_layers * 2 * model.full_head_dim));
-        // A call of at most kFp8AttentionTiledMinWidth tokens takes the grouped kernels: the share.
-        if (cost == nullptr || heads < 1 || card.dram_bytes_per_s <= 0 || prompt <= kFp8AttentionTiledMinWidth) {
-            return 0;
-        }
-        if (transferred != nullptr && cost->cards < 2) { *transferred = true; }
-        bool share_transferred = false;
-        const double share     = attention_eta(gen, share_transferred) * peak(card, Route::Bf16);
-        double seconds         = 0;
-        for (double prefix = 0; prefix < prompt; prefix += chunk) {
-            const double width = std::min<double>(chunk, prompt - prefix);
-            if (width <= kFp8AttentionTiledMinWidth) {
-                seconds += 2 * model.full_attention_width * (width * prefix + width * width / 2) / share;
-                if (transferred != nullptr && share_transferred) { *transferred = true; }
-                continue;
-            }
-            seconds += model.full_layers * fp8_attention_chunk_seconds(*cost, card, heads, prefix, width);
-        }
-        return seconds;
+    const AttentionPromptCost* cost = nullptr;
+    for (const AttentionPromptCost& row : kAttentionPromptCost) {
+        if (row.generation == generation_of(card) && row.kv == kv) { cost = &row; }
     }
-    const AttentionTileCost* cost = nullptr;
-    for (const AttentionTileCost& row : bf16 ? std::span(kBf16AttentionTileCost) : std::span(kAttentionTileCost)) {
-        if (row.generation == gen) { cost = &row; }
-    }
-    if (cost == nullptr) { return 0; }
-    // INT8 keys: 128 rows a CTA issued longest first; BF16 keys: 64 rows in plain launch order.
-    const double rows  = bf16 ? kBf16AttentionQueryRows : kAttentionQueryRows;
-    const double heads = std::round(model.full_attention_width / (model.full_layers * 2 * model.full_head_dim));
-    if (heads < 1) { return 0; }
-    // A call of at most kAttentionTiledMinWidth tokens takes the grouped kernels (int8/plan.cpp: the
-    // keys split over the SMs), not this one: its share of the BF16 peak, as attention_seconds.
-    if (prompt <= kAttentionTiledMinWidth) { return 0; }
+    const int heads = static_cast<int>(
+        std::round(model.full_attention_width / (model.full_layers * 2 * model.full_head_dim)));
+    if (cost == nullptr || heads < 1) { return 0; }
     if (transferred != nullptr && cost->cards < 2) { *transferred = true; }
-    bool share_transferred = false;
-    const double share     = attention_eta(gen, share_transferred) * peak(card, Route::Bf16);
-    double clocks = 0, seconds = 0;
+    const int kv_heads = model.full_kv_heads > 0 ? static_cast<int>(std::round(model.full_kv_heads))
+                                                 : std::min(heads, kAttentionPromptKvHeads);
+    double sweeps      = 0; // in percent of a sweep's CTA over 2048 keys
     for (double prefix = 0; prefix < prompt; prefix += chunk) {
-        const double width  = std::min<double>(chunk, prompt - prefix);
-        // BF16 keys of Qwen 3.5's group-8 geometry (16 heads over 2) take 128-row tiles past an 8K
-        // prefix (bf16/plan.cpp Tiled128): not read, the share.
-        const bool tiled128 = bf16 && heads == 16 && model.full_kv_heads == 2 && width >= 1024 &&
-                              std::fmod(width, 128) == 0 && prefix >= 8192;
-        if (width <= kAttentionTiledMinWidth || tiled128) {
-            seconds += model.full_layers * 2 * (model.full_attention_width / model.full_layers) *
-                       (width * prefix + width * width / 2) / share;
-            if (transferred != nullptr && share_transferred) { *transferred = true; }
-            continue;
-        }
-        // The kernel's issue order, each CTA to the SM that frees first; a CTA of the rows up to `last`.
-        std::vector<double> ctas;
-        const auto cta = [&](double last, double scale) {
-            return scale * (cost->cta + prefix * cost->prefix + std::min(last, width) * cost->in_chunk);
-        };
-        if (bf16) {
-            const double blocks = std::ceil(width / rows);
-            for (double h = 0; h < heads; ++h) {
-                for (double b = 0; b < blocks; ++b) { ctas.push_back(cta((b + 1) * rows, 1)); }
-            }
-        } else { // longest first: the last row block of every head, then the one before
-            const Int8PromptLayout layout = int8_prompt_layout(static_cast<int>(width), static_cast<int>(heads), card.sms);
-            const double half   = rows / 2;
-            const double narrow = layout.all ? std::ceil(width / half) : layout.slots;
-            const double wide   = layout.all ? 0 : std::ceil(std::max(width - narrow * half, 0.0) / rows);
-            for (double s = wide - 1; s >= 0; --s) {
-                for (double h = 0; h < heads; ++h) { ctas.push_back(cta(narrow * half + (s + 1) * rows, 1)); }
-            }
-            for (double s = narrow - 1; s >= 0; --s) {
-                for (double h = 0; h < heads; ++h) { ctas.push_back(cta((s + 1) * half, kAttentionHalfCta)); }
-            }
-        }
-        clocks += deal(ctas, card.sms);
+        const int width = static_cast<int>(std::min<double>(chunk, prompt - prefix));
+        const int keys  = static_cast<int>(prefix) + width;
+        sweeps +=
+            ::ninferno::ops::causal_prompt_schedule(::ninferno::ops::causal_prompt_ctas(kv), heads,
+                                                    kv_heads, width, keys, card.sms,
+                                                    ::ninferno::ops::causal_prompt_workspace_bytes(
+                                                        heads, kv_heads, width, keys, card.sms))
+                .cost;
     }
-    return model.full_layers * clocks / card.clock_hz + seconds;
+    return model.full_layers * sweeps / 100 * cost->cta / card.clock_hz;
 }
 } // namespace
 

@@ -167,7 +167,7 @@ struct SequencePlanningInputs {
     double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the copy window
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
-    bool side_drafts                  = false; // a launch window has side drafts
+    bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
@@ -195,7 +195,7 @@ struct SequencePlanImpl {
     std::vector<std::uint32_t> launch_windows;           // SequencePlanningInputs
     std::vector<LaunchWindowShape> launch_window_shapes; // SequencePlanningInputs
     std::vector<std::uint32_t> launch_window_batches;    // SequencePlanningInputs
-    bool side_drafts                       = false;      // one of them has side drafts
+    bool side_drafts                       = false;      // as SequencePlanningInputs'
     std::uint32_t speculative_batch_limit  = 0;         // SequencePlanningInputs
     std::uint32_t default_draft_depth      = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;

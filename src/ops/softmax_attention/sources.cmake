@@ -19,8 +19,9 @@ ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/common/causal_column_chunks.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/kv_move.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/bf16/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/bf16/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/prompt_fast_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/volta_splitd.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/packed/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch.cu"
@@ -38,6 +39,7 @@ endif()
 ninferno_target_sources(${codec_kernels} PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/launch.cu"

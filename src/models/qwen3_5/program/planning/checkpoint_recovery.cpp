@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/planning/pressure_planner.h"
+#include "models/qwen3_5/program/planning/pressure_successors.h"
 #include "core/fnv.h"
 
 #include <algorithm>
@@ -17,30 +18,9 @@ namespace ninferno::models::qwen3_5::detail {
 
 namespace {
 
-runtime::PrefillWork interval_rebuild_work(std::uint32_t begin_frontier,
-                                           runtime::PrefillWork begin_work,
-                                           std::uint32_t end_frontier,
-                                           runtime::PrefillWork end_work,
-                                           std::uint32_t prefill_chunk);
-
 std::optional<qwen3_5::TargetKVRequirement>
 retained_requirement_after_drop(const qwen3_5::ContinuationSummary& summary,
                                 runtime::CheckpointRef dropped) noexcept;
-
-runtime::PrefillWork interval_rebuild_work(std::uint32_t begin_frontier,
-                                           runtime::PrefillWork begin_work,
-                                           std::uint32_t end_frontier,
-                                           runtime::PrefillWork end_work,
-                                           std::uint32_t prefill_chunk) {
-    if (end_frontier < begin_frontier || end_work.vision_items < begin_work.vision_items ||
-        end_work.vision_patches < begin_work.vision_patches) {
-        throw std::logic_error("checkpoint rebuild interval is not monotonic");
-    }
-    return runtime::make_prefill_work(begin_frontier, end_frontier - begin_frontier,
-                                      end_work.vision_items - begin_work.vision_items,
-                                      end_work.vision_patches - begin_work.vision_patches,
-                                      prefill_chunk);
-}
 
 std::optional<qwen3_5::TargetKVRequirement>
 retained_requirement_after_drop(const qwen3_5::ContinuationSummary& summary,
@@ -491,10 +471,7 @@ bool ProgramImpl::pressure_checkpoint_recovery_impacts(
                       owner.decision->dropped_checkpoints.end());
         }
         std::sort(checkpoints.begin(), checkpoints.end(), [](const auto& left, const auto& right) {
-            return std::tuple{left.checkpoint.ref.frontier, left.checkpoint.ref.kind,
-                              left.checkpoint.ref.ordinal} <
-                   std::tuple{right.checkpoint.ref.frontier, right.checkpoint.ref.kind,
-                              right.checkpoint.ref.ordinal};
+            return checkpoint_precedes(left.checkpoint.ref, right.checkpoint.ref);
         });
 
         target_direct.resize(checkpoints.size());
@@ -514,10 +491,8 @@ bool ProgramImpl::pressure_checkpoint_recovery_impacts(
                     continue;
                 }
                 runtime::CheckpointRecoveryAlternativeWork alternative = *target_direct[prior];
-                alternative.prefill                                    = interval_rebuild_work(
-                    checkpoints[prior].checkpoint.ref.frontier,
-                    checkpoints[prior].checkpoint.rebuild_work, checkpoint.checkpoint.ref.frontier,
-                    checkpoint.checkpoint.rebuild_work, prefill_chunk);
+                alternative.prefill = interval_rebuild_work(checkpoints[prior].checkpoint,
+                                                            checkpoint.checkpoint, prefill_chunk);
                 alternatives.push_back(alternative);
             }
             const std::size_t count = alternatives.size() - offset;
@@ -557,6 +532,8 @@ std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_checkpoint
         return std::nullopt;
     }
     option.checkpoint_drops = planning_saturating_u32(option.dropped_checkpoints.size());
+    option.dropped_rebuilds =
+        checkpoint_rebuilds(summary, option.dropped_checkpoints, prefill_chunk);
 
     struct DroppedState {
         runtime::CheckpointRef checkpoint;
@@ -814,9 +791,8 @@ ProgramImpl::checkpoint_recovery_work(const ContinuationHandle& owner,
             !state_store->valid(source.state)) {
             continue;
         }
-        const runtime::PrefillWork interval = interval_rebuild_work(
-            source.checkpoint->ref.frontier, source.checkpoint->rebuild_work,
-            selected->checkpoint->ref.frontier, selected->checkpoint->rebuild_work, prefill_chunk);
+        const runtime::PrefillWork interval =
+            interval_rebuild_work(*source.checkpoint, *selected->checkpoint, prefill_chunk);
         alternatives.push_back(recovery_alternative_work(
             checkpoint_restore_requirements(*sequence.kv, source.checkpoint->required_kv,
                                             source.state),

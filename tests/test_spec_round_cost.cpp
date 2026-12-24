@@ -804,14 +804,15 @@ int main() {
                    home.side_price.empty(),
                "a MoE prices its joint verify and no side drafts");
     }
-    // How many side drafts a row takes: the count whose round yields the most tokens for its
-    // price, from the chain's own measurements and the share of its breaks that many mend.
+    // How many more columns a row takes: the count whose round yields the most tokens for its
+    // price, from the chain's own measurements and the share of its breaks that many give back.
     {
-        expect(sp::mended_share(0, 5) == 0 && near(sp::mended_share(1, 5), 0.198, 1e-12) &&
-                   near(sp::mended_share(10, 5), 0.630, 1e-12) &&
-                   near(sp::mended_share(3, 3), sp::mended_share(5, 5), 1e-12) &&
-                   sp::mended_share(14, 1) == sp::mended_share(10, 5),
-               "the share of the breaks mended is the measured curve, read by side drafts a place");
+        expect(sp::mended_share(0, 1) == 0 && near(sp::mended_share(0, 5), 0.197670, 1e-5) &&
+                   near(sp::mended_share(2, 5), 0.369669, 1e-5) &&
+                   near(sp::mended_share(10, 5), 0.631880, 1e-5) &&
+                   near(sp::mended_share(8, 7), 0.585848, 1e-5) &&
+                   near(sp::mended_share(14, 1), 0.845653, 1e-5) && sp::mended_share(-1, 5) == 0,
+               "the share of the breaks that columns at the likeliest places give back");
         for (std::int32_t depth = 1; depth <= 14; ++depth) {
             for (std::int32_t sides = 1; sides <= 15 - depth; ++sides) {
                 expect(sp::mended_share(sides, depth) >= sp::mended_share(sides - 1, depth) &&
@@ -820,6 +821,10 @@ int main() {
             }
         }
         const sp::SpecConfig mtp5 = sp::SpecConfig::parse("mtp:5");
+        const auto sides_of       = [](const sp::Profile& profile, const sp::SpecConfig& config,
+                                 std::int32_t streams) {
+            return sp::priced_side_drafts(profile, config, streams);
+        };
         sp::Profile p;
         sp::Measurement m;
         m.config       = mtp5;
@@ -836,19 +841,19 @@ int main() {
                             {3, {1.2, 1.2, 1.4}}}},
                           {"mtp:3", {{1, {1.0, 1.0}}}},
                           {"mtp:4+head", {{1, {1.0}}}}};
-        expect(sp::priced_side_drafts(p, mtp5, 1) == 10, "columns that cost nothing are all taken");
-        expect(sp::priced_side_drafts(p, mtp5, 2) == 2,
+        expect(sides_of(p, mtp5, 1) == 10, "columns that cost nothing are all taken");
+        expect(sides_of(p, mtp5, 2) == 2,
                "the count stops where the next column costs more than it mends");
-        expect(sp::priced_side_drafts(p, mtp5, 3) == 0, "none where every count costs more");
-        expect(sp::priced_side_drafts(p, mtp5, 4) == 0, "none at a count of streams not priced");
-        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:3"), 1) == 2,
+        expect(sides_of(p, mtp5, 3) == 0, "none where every count costs more");
+        expect(sides_of(p, mtp5, 4) == 0, "none at a count of streams not priced");
+        expect(sides_of(p, sp::SpecConfig::parse("mtp:3"), 1) == 2,
                "a depth not measured reads the nearest one's acceptance");
-        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:4+head"), 1) == 0,
+        expect(sides_of(p, sp::SpecConfig::parse("mtp:4+head"), 1) == 0,
                "none where its drafter was not measured");
-        expect(sp::priced_side_drafts(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
+        expect(sides_of(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
                "none where the depth is not priced");
         // Two sections of as many tokens: the hard one holds twice the time and most of the breaks,
-        // so two side drafts save the mix 10.4 % of its rounds, and 7.8 % of the pooled round's.
+        // so two side drafts save the mix 4.7 % of its rounds, and 3.7 % of the pooled round's.
         m.rounds             = 200;
         m.drafted            = 1000;
         m.accepted           = 800;
@@ -859,9 +864,28 @@ int main() {
         hard.drafted         = 2000;
         hard.accepted        = 560;
         p.measurements       = {m, hard};
-        p.side_price         = {{"mtp:5", {{1, {1.2, 1.09}}, {2, {1.2, 1.11}}}}};
-        expect(sp::priced_side_drafts(p, mtp5, 1) == 2 && sp::priced_side_drafts(p, mtp5, 2) == 0,
+        p.side_price         = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
+        expect(sides_of(p, mtp5, 1) == 2 && sides_of(p, mtp5, 2) == 0,
                "the breaks weigh by the time their section takes");
+        // A published profile keeps its choices' tokens a round and no measurements.
+        {
+            sp::Profile published;
+            published.side_price = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
+            expect(sides_of(published, mtp5, 1) == 0, "nothing known of its rounds");
+            published.overall.config           = mtp5;
+            published.overall.tokens_per_round = 3.4; // the two sections pooled
+            expect(sides_of(published, mtp5, 1) == 0,
+                   "the default's rounds: two side drafts save 3.5 % of them for 4.4");
+            published.non_thinking                  = published.overall;
+            published.non_thinking.tokens_per_round = 2.4;
+            expect(sides_of(published, mtp5, 1) == 2, "the answers' own choice goes before it");
+            const auto headed = sp::SpecConfig::parse("mtp:5+head");
+            expect(sides_of(published, headed, 1) == 2,
+                   "a head nobody priced reads the other one's");
+            published.non_thinking.config = headed;
+            expect(sides_of(published, mtp5, 1) == 0,
+                   "a choice with another head says nothing of it");
+        }
     }
     // Under the generation median the profile is selected on the record that measured the most
     // configurations, which may be another card's. A card with a lab record of its own is priced

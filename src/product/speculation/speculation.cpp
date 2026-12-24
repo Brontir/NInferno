@@ -440,10 +440,12 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
-    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds and side drafts ride MTP
+    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds ride MTP
         picked.ngram_draft_tokens = given.ngram_draft_tokens;
         picked.ngram_min_match    = given.ngram_min_match;
-        picked.side_draft_tokens  = given.side_draft_tokens;
+    }
+    if (drafts_beside_chains(picked.backend)) {
+        picked.side_draft_tokens = given.side_draft_tokens;
     }
     return picked;
 }
@@ -1537,13 +1539,23 @@ bool snap_load_to_captured(SpeculativeOptions& options, std::uint32_t max_concur
     return moved;
 }
 
+namespace {
+
+// The spec mode of a backend whose rounds have side drafts (drafts_beside_chains).
+spec::Mode side_draft_mode(SpeculativeBackend backend) noexcept {
+    return backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2 : spec::Mode::Mtp;
+}
+
+} // namespace
+
 std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                            const spec::Profile& priced) {
     std::vector<SideDrafts> out;
-    if (options.backend != SpeculativeBackend::Mtp) { return out; }
+    if (!drafts_beside_chains(options.backend)) { return out; }
+    const spec::Mode mode      = side_draft_mode(options.backend);
     const std::uint32_t window = speculative_window(options);
     for (std::uint32_t depth = 1; depth <= window; ++depth) {
-        const spec::SpecConfig config{.mode = spec::Mode::Mtp,
+        const spec::SpecConfig config{.mode = mode,
                                       .k    = static_cast<std::int32_t>(depth),
                                       .proposal_head =
                                           options.proposal_head == ProposalHead::Optimized};
@@ -1558,6 +1570,13 @@ std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
         }
     }
     return out;
+}
+
+std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
+                                           const SpeculationSubject& subject) {
+    if (!drafts_beside_chains(options.backend) || !subject.resolved) { return {}; }
+    return priced_side_drafts(options,
+                              drafter_priced_profile(subject, side_draft_mode(options.backend)));
 }
 
 std::vector<SpeculationLoad> engine_load(const std::vector<spec::LoadBound>& load,

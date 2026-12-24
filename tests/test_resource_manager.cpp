@@ -6,10 +6,12 @@
 #include <atomic>
 #include <map>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -37,6 +39,7 @@ using ninferno::runtime::ContextTransactionStatus;
 using ninferno::runtime::ContextTransferObservation;
 using ninferno::runtime::ContextTransferRequirement;
 using ninferno::runtime::FinishDisposition;
+using ninferno::runtime::kPaceUnit;
 using ninferno::runtime::LaneId;
 using ninferno::runtime::MaterializationMachineWork;
 using ninferno::runtime::PrefillWork;
@@ -1954,8 +1957,8 @@ void test_private_portfolio_loss_keeps_checkpoint_identity_fixed() {
     using ninferno::runtime::ContextPortfolioValue;
 
     const std::array owners{
-        ContextPortfolioOwnerPolicy{.owner                    = PlanningOwnerId{.value = 0},
-                                    .private_retention_weight = 4},
+        ContextPortfolioOwnerPolicy{.owner         = PlanningOwnerId{.value = 0},
+                                    .expected_uses = 4 * kPaceUnit},
     };
     const std::array checkpoints{
         ContextPortfolioCheckpointValue{
@@ -2010,10 +2013,10 @@ void test_portfolio_demand_and_owner_aggregation() {
 
     {
         const std::array owners{
-            ContextPortfolioOwnerPolicy{.owner                    = PlanningOwnerId{.value = 0},
-                                        .private_retention_weight = 1},
-            ContextPortfolioOwnerPolicy{.owner                    = PlanningOwnerId{.value = 1},
-                                        .private_retention_weight = 4},
+            ContextPortfolioOwnerPolicy{.owner         = PlanningOwnerId{.value = 0},
+                                        .expected_uses = 1 * kPaceUnit},
+            ContextPortfolioOwnerPolicy{.owner         = PlanningOwnerId{.value = 1},
+                                        .expected_uses = 4 * kPaceUnit},
         };
         const std::array checkpoints{
             ContextPortfolioCheckpointValue{
@@ -2034,6 +2037,100 @@ void test_portfolio_demand_and_owner_aggregation() {
         require(result.private_transition_loss == 700,
                 "private checkpoint transition losses were not summed across owners");
     }
+
+    // A conversation, and the system prompt its last turn began with.
+    const std::array owners{
+        ContextPortfolioOwnerPolicy{.owner         = PlanningOwnerId{.value = 0},
+                                    .expected_uses = 2 * kPaceUnit},
+        ContextPortfolioOwnerPolicy{.owner = PlanningOwnerId{.value = 1}},
+    };
+    const auto losses = [&](bool conversation, bool prompt) {
+        const std::array checkpoints{
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 0},
+                .demand_mask          = 1,
+                .own_demand           = 1,
+                .rebuild_ns           = 1000,
+                .baseline_recovery_ns = 100,
+                .target_recovery_ns   = conversation ? 1000U : 100U,
+            },
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 1},
+                .demand_mask          = 1,
+                .rebuild_ns           = 600,
+                .baseline_recovery_ns = 100,
+                .target_recovery_ns   = prompt ? 600U : 100U,
+            },
+        };
+        const auto result = ContextPortfolioValue{}.fold(owners, checkpoints);
+        return std::pair{result.baseline_public_value - result.target_public_value,
+                         result.private_transition_loss};
+    };
+    require(losses(true, false) == std::pair<std::uint64_t, std::uint64_t>{0, 1800},
+            "the last turn of a conversation counted beside the next one expected of it");
+    require(losses(false, true) == std::pair<std::uint64_t, std::uint64_t>{0, 0},
+            "a system prompt was asked for by a turn that has a state of its own");
+    require(losses(true, true) == std::pair<std::uint64_t, std::uint64_t>{500, 1800},
+            "a system prompt lost with its conversation was asked for by nobody");
+}
+
+// A forecast looks at what its target changes; the exact price folds the whole portfolio. One rule.
+void test_portfolio_loss_of_a_change_is_that_of_the_whole_fold() {
+    using namespace ninferno::runtime;
+    std::mt19937 random(154);
+    const auto draw = [&](std::uint32_t low, std::uint32_t high) {
+        return std::uniform_int_distribution<std::uint32_t>(low, high)(random);
+    };
+    ContextPortfolioLoss loss;
+    std::uint32_t lost = 0;
+    for (std::uint32_t problem = 0; problem < 2000; ++problem) {
+        std::vector<ContextPortfolioOwnerPolicy> owners;
+        std::vector<ContextPortfolioCheckpointValue> checkpoints;
+        const std::uint32_t count = draw(1, 6), first = draw(0, 2);
+        for (std::uint32_t place = 0; place < count; ++place) {
+            // Mostly numbered in order, as the ResourceManager does it.
+            const PlanningOwnerId owner{.value = first == 2 ? 7 * (count - place) : place};
+            const bool shared = draw(0, 2) == 0;
+            owners.push_back({.owner                  = owner,
+                              .expected_uses          = shared ? 0 : draw(1, 8 * kPaceUnit),
+                              .explicit_shared_credit = shared && draw(0, 1) != 0});
+            for (std::uint32_t left = draw(0, 3); left != 0; --left) {
+                const std::uint32_t rebuild = draw(0, 1000), demands = draw(0, 63) & draw(0, 63);
+                checkpoints.push_back({.owner                = owner,
+                                       .demand_mask          = demands,
+                                       .own_demand           = shared ? 0 : demands & draw(0, 63),
+                                       .rebuild_ns           = rebuild,
+                                       .baseline_recovery_ns = draw(0, rebuild + 10)});
+            }
+        }
+        loss.begin(owners, checkpoints);
+        for (std::uint32_t target = 0; target < 4; ++target) {
+            for (auto& checkpoint : checkpoints) {
+                checkpoint.target_recovery_ns = checkpoint.baseline_recovery_ns;
+            }
+            for (const ContextPortfolioOwnerPolicy& owner : owners) {
+                if (draw(0, 2) == 0) { continue; }
+                for (auto& checkpoint : checkpoints) {
+                    if (checkpoint.owner == owner.owner && draw(0, 3) != 0) {
+                        checkpoint.target_recovery_ns = draw(0, 1010);
+                    }
+                }
+                loss.change(loss.place_of(owner.owner), [&](std::uint32_t index) {
+                    return checkpoints[index].target_recovery_ns;
+                });
+            }
+            const auto whole = ContextPortfolioValue{}.fold(owners, checkpoints);
+            const std::uint64_t of_public =
+                whole.baseline_public_value > whole.target_public_value
+                    ? whole.baseline_public_value - whole.target_public_value
+                    : 0;
+            const ContextPortfolioLoss::Loss change = loss.take();
+            require(change.ns == of_public + whole.private_transition_loss && !change.saturated,
+                    "a forecast priced a change differently from the whole portfolio");
+            lost += of_public != 0 && whole.private_transition_loss != 0;
+        }
+    }
+    require(lost > 2000, "the random targets lost next to nothing");
 }
 
 void test_shared_capture_subtracts_private_transition_loss() {
@@ -2052,7 +2149,7 @@ void test_shared_capture_subtracts_private_transition_loss() {
     const std::array<const FakeContinuationHandle*, 1> private_owners{&owner};
     const std::array<PlanningOwnerId, 1> private_owner_ids{PlanningOwnerId{.value = 0}};
     const std::array<Planner::OwnerPolicy, 1> owner_policies{
-        Planner::OwnerPolicy{.owner = PlanningOwnerId{.value = 0}, .private_retention_weight = 4},
+        Planner::OwnerPolicy{.owner = PlanningOwnerId{.value = 0}, .expected_uses = 4 * kPaceUnit},
     };
     const std::array<Planner::CheckpointPolicy, 1> checkpoint_policies{
         Planner::CheckpointPolicy{
@@ -2102,8 +2199,8 @@ void test_private_capture_is_priced_by_the_shared_rule() {
         const std::array<const FakeContinuationHandle*, 1> private_owners{&owner};
         const std::array<PlanningOwnerId, 1> private_owner_ids{PlanningOwnerId{.value = 0}};
         const std::array<Planner::OwnerPolicy, 1> owner_policies{
-            Planner::OwnerPolicy{.owner = PlanningOwnerId{.value = 0},
-                                 .private_retention_weight = 4},
+            Planner::OwnerPolicy{.owner         = PlanningOwnerId{.value = 0},
+                                 .expected_uses = 4 * kPaceUnit},
         };
         const std::array<Planner::CheckpointPolicy, 1> checkpoint_policies{
             Planner::CheckpointPolicy{
@@ -2118,15 +2215,15 @@ void test_private_capture_is_priced_by_the_shared_rule() {
         Planner planner;
         return planner.plan(program, test_cost_model(),
                             Planner::Input{
-                                .capture                            = &capture,
-                                .private_owners                     = private_owners,
-                                .private_owner_ids                  = private_owner_ids,
-                                .shared_owners                      = {},
-                                .shared_owner_ids                   = {},
-                                .owner_policies                     = owner_policies,
-                                .checkpoint_policies                = checkpoint_policies,
-                                .candidate_rebuild_ns               = candidate_rebuild_ns,
-                                .candidate_private_retention_weight = 4,
+                                .capture                 = &capture,
+                                .private_owners          = private_owners,
+                                .private_owner_ids       = private_owner_ids,
+                                .shared_owners           = {},
+                                .shared_owner_ids        = {},
+                                .owner_policies          = owner_policies,
+                                .checkpoint_policies     = checkpoint_policies,
+                                .candidate_rebuild_ns    = candidate_rebuild_ns,
+                                .candidate_expected_uses = 4 * kPaceUnit,
                             });
     };
     const auto worth = plan(2000);
@@ -2451,15 +2548,15 @@ DeepReusePlan plan_deep_reuse(std::uint32_t assessment_delay_us               = 
         ninferno::runtime::MaterializationOwnerPolicy{.owner = PlanningOwnerId{.value = 0},
                                                       .retention_class =
                                                           RetentionClass::LiveSession,
-                                                      .private_retention_weight = 16},
+                                                      .expected_uses = 16 * kPaceUnit},
         ninferno::runtime::MaterializationOwnerPolicy{.owner = PlanningOwnerId{.value = 1},
                                                       .retention_class =
                                                           RetentionClass::LiveSession,
-                                                      .private_retention_weight = 16},
+                                                      .expected_uses = 16 * kPaceUnit},
         ninferno::runtime::MaterializationOwnerPolicy{.owner = PlanningOwnerId{.value = 2},
                                                       .retention_class =
                                                           RetentionClass::LiveSession,
-                                                      .private_retention_weight = 16},
+                                                      .expected_uses = 16 * kPaceUnit},
     };
     const std::array<ninferno::runtime::MaterializationCheckpointPolicy, 3> checkpoint_policy{
         ninferno::runtime::MaterializationCheckpointPolicy{
@@ -3078,6 +3175,208 @@ void test_session_publication_order_controls_tied_source() {
                 manager.catalog_state(1) == FakeManager::CatalogState::Catalogued &&
                 manager.catalog_state(2) == FakeManager::CatalogState::Catalogued,
             "session replacement did not retain its old binding as anonymous cache");
+}
+
+// The uses expected of a conversation: the window over its pause, or over its silence once that is
+// longer.
+void test_expected_uses_follow_the_pace() {
+    using ninferno::runtime::ConversationPace;
+    using ninferno::runtime::expected_uses;
+    using ninferno::runtime::UsualPause;
+    const auto uses = [](RetentionClass retention, const ConversationPace& pace, std::uint64_t next,
+                         const UsualPause& usual = {}) {
+        return static_cast<double>(expected_uses(retention, pace, next, usual)) / kPaceUnit;
+    };
+    const ConversationPace fresh{.first = 5, .latest = 5};
+    require(uses(RetentionClass::LiveSession, fresh, 6) == 4.0 &&
+                uses(RetentionClass::RecentPrivate, fresh, 6) == 1.0 &&
+                expected_uses(RetentionClass::Disposable, fresh, 6, {}) == 1 &&
+                uses(RetentionClass::SharedStable, fresh, 6) == 0.0,
+            "a conversation of one turn does not begin with the usual pause of its class");
+    require(uses(RetentionClass::LiveSession, fresh, 13) == 4.0 &&
+                uses(RetentionClass::LiveSession, fresh, 21) == 2.0 &&
+                uses(RetentionClass::LiveSession, fresh, 69) == 0.5,
+            "a conversation loses before it is late, or keeps its uses after");
+    // Turns 10, 12, 16 and 26, and a pause of 8 to begin with: 24 requests over 4 pauses.
+    const ConversationPace paced{.first = 10, .latest = 26, .returns = 3};
+    require(std::abs(uses(RetentionClass::LiveSession, paced, 27) - 32.0 / 6.0) < 1e-4 &&
+                std::abs(uses(RetentionClass::LiveSession, paced, 32) - 32.0 / 6.0) < 1e-4 &&
+                uses(RetentionClass::LiveSession, paced, 42) == 2.0,
+            "a conversation is not late by its own pause");
+    require(expected_uses(RetentionClass::Disposable, paced, 27, {}) == 1,
+            "a disposable conversation is expected back because it came back before");
+    // Six conversations in a circle are never late, whichever of them spoke last.
+    for (std::uint64_t turn = 0; turn < 6; ++turn) {
+        const ConversationPace round{.first = turn, .latest = 600 + turn, .returns = 100};
+        require(std::abs(uses(RetentionClass::LiveSession, round, 606) - 32.0 * 101 / 608) < 1e-3,
+                "a conversation counts less because its turn is the next");
+    }
+    UsualPause usual;
+    usual.observe(24);
+    require(usual.value() == 9 * kPaceUnit, "the usual pause did not grow by a sixteenth");
+    for (int i = 0; i < 200; ++i) { usual.observe(3); }
+    require(std::abs(static_cast<double>(usual.value()) / kPaceUnit - 3.0) < 0.01,
+            "the usual pause does not forget where it began");
+    require(std::abs(uses(RetentionClass::LiveSession, {.first = 0, .latest = 0}, 1000, usual) -
+                     32.0 / 1000.0) < 1e-4,
+            "a long silence counts by another law");
+}
+
+// A session of many turns falls silent while two others go on. All cost the same to rebuild, and
+// it has the more hits: it still gives way, not the one that has only begun.
+void test_silent_conversation_gives_way_to_a_live_one() {
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    const auto turn       = [&](std::uint32_t session) {
+        const ActiveRequest active = start_active(
+            manager, program, session,
+            make_base(session, FakeCacheSessionKey{session}, RetentionClass::LiveSession),
+            ++request);
+        (void)finish_active(manager, program, active);
+        return active.sequence.id;
+    };
+    std::uint32_t silent = 0;
+    for (int round = 0; round < 8; ++round) {
+        silent = turn(1);
+        (void)turn(2);
+    }
+    for (int round = 0; round < 12; ++round) { (void)turn(2); }
+    (void)turn(3);
+    (void)turn(2);
+    (void)turn(3);
+
+    // What the manager has counted: turns 1, 3 to 15 of the first, 2, 4 to 16, 17 to 28 and 30 of
+    // the second, 29 and 31 of the third; and in the usual pause every one of their pauses.
+    ninferno::runtime::UsualPause usual;
+    for (int pause = 0; pause < 14; ++pause) { usual.observe(2); }
+    for (int pause = 0; pause < 12; ++pause) { usual.observe(1); }
+    for (int pause = 0; pause < 2; ++pause) { usual.observe(2); }
+    std::vector<std::uint32_t> expected, counted;
+    for (const ninferno::runtime::ConversationPace& pace :
+         {ninferno::runtime::ConversationPace{.first = 1, .latest = 15, .returns = 7},
+          ninferno::runtime::ConversationPace{.first = 2, .latest = 30, .returns = 20},
+          ninferno::runtime::ConversationPace{.first = 29, .latest = 31, .returns = 1}}) {
+        expected.push_back(
+            ninferno::runtime::expected_uses(RetentionClass::LiveSession, pace, 32, usual));
+    }
+    for (std::uint32_t slot = 0; slot < 4; ++slot) {
+        if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued) {
+            counted.push_back(manager.catalog_expected_uses(slot));
+        }
+    }
+    std::sort(expected.begin(), expected.end());
+    std::sort(counted.begin(), counted.end());
+    require(counted == expected, "the manager lost count of the turns of a conversation");
+
+    program.required_pressure_actions       = 1;
+    program.require_evictions               = true;
+    program.pressure_checkpoint_recovery_ns = 1600; // sixteen tokens computed again
+    auto inspection = manager.inspect(program, FakePreparedPrompt{4}, make_base(4), ++request);
+    require(inspection.choice.has_value(), "pressure between three sessions found no plan");
+    program.abort_start = true;
+    (void)manager.reserve_materialization(program, std::move(*inspection.choice),
+                                          FakePreparedPrompt{4}, {});
+    require(program.started_action_ids.size() == 1 &&
+                program.started_action_ids.front() == 2000U + silent,
+            "a session that fell silent kept its place before one that had just begun");
+}
+
+// A session a router keeps counts in full however long it is silent, until it is released. The
+// branch a session has left counts as one that never came back.
+void test_kept_and_replaced_sessions_have_their_own_pace() {
+    using ninferno::runtime::ConversationPace;
+    using ninferno::runtime::expected_uses;
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+    manager.set_kept_tokens(1000);
+    ninferno::runtime::UsualPause usual;
+    std::uint64_t request = 0;
+    const auto turn       = [&](std::uint32_t content, std::uint32_t session, bool kept) {
+        FakeRequestBasePlan base =
+            make_base(content, FakeCacheSessionKey{session}, RetentionClass::LiveSession);
+        base.cache.kept            = kept;
+        const ActiveRequest active = start_active(manager, program, content, base, ++request);
+        (void)finish_active(manager, program, active);
+    };
+    const auto uses_of = [&](RetentionClass retention, bool kept) -> std::optional<std::uint32_t> {
+        for (std::uint32_t slot = 0; slot < 4; ++slot) {
+            if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued &&
+                manager.catalog_retention(slot) == retention &&
+                manager.catalog_kept(slot) == kept) {
+                return manager.catalog_expected_uses(slot);
+            }
+        }
+        return std::nullopt;
+    };
+    turn(1, 1, true);
+    for (int i = 0; i < 40; ++i) {
+        turn(2, 2, false);
+        if (i != 0) { usual.observe(1); }
+    }
+    const ConversationPace silent{.first = 1, .latest = 1};
+    require(uses_of(RetentionClass::LiveSession, true) ==
+                expected_uses(RetentionClass::LiveSession, silent, 2, usual),
+            "a kept session lost its value in silence");
+    require(manager.release_kept_session(FakeCacheSessionKey{1}) ==
+                    ninferno::KeptSessionRelease::Released &&
+                uses_of(RetentionClass::RecentPrivate, false) ==
+                    expected_uses(RetentionClass::RecentPrivate, silent, 42, usual),
+            "a released session is not as late as any other");
+
+    // The other session starts over: what it has come to so far is a branch it left.
+    turn(3, 2, false);
+    std::vector<std::uint32_t> counted,
+        expected{
+            expected_uses(RetentionClass::RecentPrivate, silent, 43, usual),
+            expected_uses(RetentionClass::RecentPrivate, {.first = 41, .latest = 41}, 43, usual),
+            expected_uses(RetentionClass::LiveSession, {.first = 42, .latest = 42}, 43, usual)};
+    for (std::uint32_t slot = 0; slot < 4; ++slot) {
+        if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued) {
+            counted.push_back(manager.catalog_expected_uses(slot));
+        }
+    }
+    std::sort(counted.begin(), counted.end());
+    std::sort(expected.begin(), expected.end());
+    require(counted == expected, "the branch a session left still counts by the session's pace");
+}
+
+// The request that left a checkpoint has not asked for it again. A one-time request, just answered,
+// gives way before a session that may still come back, however late it is.
+void test_request_does_not_ask_for_its_own_checkpoint() {
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    const auto turn       = [&](std::uint32_t content, std::optional<FakeCacheSessionKey> session,
+                          RetentionClass retention) {
+        // The end of its prompt is a place it could start from, and where its answer ends here.
+        FakeRequestBasePlan base = make_base(content, session, retention);
+        base.cache.opportunities.push_back(FakeContextCache::Opportunity{
+                  .kind     = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
+                  .evidence = ninferno::SharedCandidateEvidence::DefaultAutomatic,
+                  .frontier = 16,
+        });
+        const ActiveRequest active = start_active(manager, program, content, base, ++request);
+        (void)finish_active(manager, program, active, 16);
+        return active.sequence.id;
+    };
+    (void)turn(1, FakeCacheSessionKey{1}, RetentionClass::LiveSession);
+    for (int i = 0; i < 64; ++i) {
+        (void)turn(2, FakeCacheSessionKey{2}, RetentionClass::LiveSession);
+    }
+    const std::uint32_t once = turn(3, std::nullopt, RetentionClass::Disposable);
+
+    program.required_pressure_actions       = 1;
+    program.require_evictions               = true;
+    program.pressure_checkpoint_recovery_ns = 1600; // sixteen tokens computed again
+    auto inspection = manager.inspect(program, FakePreparedPrompt{4}, make_base(4), ++request);
+    require(inspection.choice.has_value(), "pressure beside a one-time request found no plan");
+    program.abort_start = true;
+    (void)manager.reserve_materialization(program, std::move(*inspection.choice),
+                                          FakePreparedPrompt{4}, {});
+    require(program.started_action_ids.size() == 1 &&
+                program.started_action_ids.front() == 2000U + once,
+            "a one-time request counted as asked for by itself");
 }
 
 void test_canonical_pressure_starts_with_disposable_owner() {
@@ -4450,7 +4749,7 @@ void test_complete_search_against_small_exhaustive_oracle() {
     const std::array<std::uint64_t, 3> rebuild{600 * ms, 200 * ms, 100 * ms};
     const std::array<std::uint64_t, 3> spill{40 * ms, 200 * ms, 10 * ms};
     const std::array<std::uint64_t, 3> drop{ms, 2 * ms, 3 * ms};
-    for (unsigned weight_rotation = 0; weight_rotation < 3; ++weight_rotation) {
+    for (unsigned rotation = 0; rotation < 3; ++rotation) {
         for (unsigned required = 0; required <= 3; ++required) {
             for (bool full_catalog : {false, true}) {
                 FakeProgram program;
@@ -4462,13 +4761,13 @@ void test_complete_search_against_small_exhaustive_oracle() {
                 std::array<PlanningOwnerId, 3> ids;
                 std::array<ninferno::runtime::MaterializationOwnerPolicy, 3> policies;
                 std::array<ninferno::runtime::MaterializationCheckpointPolicy, 3> checkpoints;
-                const std::array<unsigned, 3> weights{1, 4, 16};
+                const std::array<unsigned, 3> uses{1, 4, 16};
                 for (unsigned i = 0; i < 3; ++i) {
                     handles[i]     = FakeContinuationHandle{i + 1, 0};
                     owners[i]      = &handles[i];
                     ids[i]         = {.value = i};
-                    policies[i]    = {.owner                    = ids[i],
-                                      .private_retention_weight = weights[(i + weight_rotation) % 3]};
+                    policies[i]    = {.owner         = ids[i],
+                                      .expected_uses = uses[(i + rotation) % 3] * kPaceUnit};
                     checkpoints[i] = {.owner       = ids[i],
                                       .checkpoint  = {.kind     = CheckpointKind::SessionEndpoint,
                                                       .frontier = 16,
@@ -4534,8 +4833,7 @@ void test_complete_search_against_small_exhaustive_oracle() {
                             relief += choice;
                             if (choice == 2) {
                                 frees_slot = true;
-                                cost += drop[owner] +
-                                        rebuild[owner] * weights[(owner + weight_rotation) % 3];
+                                cost += drop[owner] + rebuild[owner] * uses[(owner + rotation) % 3];
                             } else {
                                 remaining_public_saving =
                                     std::max(remaining_public_saving, rebuild[owner]);
@@ -4558,7 +4856,7 @@ void test_complete_search_against_small_exhaustive_oracle() {
                 require(result && result->plan,
                         "exhaustive-oracle problem lost its feasible fallback");
                 if (result->diagnostics.predicted_total_ns != oracle) {
-                    std::cerr << "oracle rotation=" << weight_rotation << " relief=" << required
+                    std::cerr << "oracle rotation=" << rotation << " relief=" << required
                               << " full=" << full_catalog << " expected=" << oracle
                               << " selected=" << result->diagnostics.predicted_total_ns << '\n';
                 }
@@ -4608,6 +4906,8 @@ int main() {
     run_test("private checkpoint identity loss",
              test_private_portfolio_loss_keeps_checkpoint_identity_fixed);
     run_test("portfolio demand and owner aggregation", test_portfolio_demand_and_owner_aggregation);
+    run_test("portfolio loss of a change is that of the whole fold",
+             test_portfolio_loss_of_a_change_is_that_of_the_whole_fold);
     run_test("shared capture private transition loss",
              test_shared_capture_subtracts_private_transition_loss);
     run_test("private capture priced by the shared rule",
@@ -4651,6 +4951,10 @@ int main() {
              test_aborted_source_selection_does_not_create_hit_history);
     run_test("retained source protection", test_retained_source_is_protected_until_terminal);
     run_test("session publication order", test_session_publication_order_controls_tied_source);
+    run_test("expected uses", test_expected_uses_follow_the_pace);
+    run_test("silent conversation", test_silent_conversation_gives_way_to_a_live_one);
+    run_test("kept and replaced sessions", test_kept_and_replaced_sessions_have_their_own_pace);
+    run_test("own checkpoint", test_request_does_not_ask_for_its_own_checkpoint);
     run_test("canonical pressure", test_canonical_pressure_starts_with_disposable_owner);
     run_test("all preserving pressure alternatives",
              test_pressure_tries_every_preserving_alternative_before_eviction);

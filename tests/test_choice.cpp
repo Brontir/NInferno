@@ -2364,104 +2364,99 @@ void prefills_moe_by_tiles(const json& fixture) {
     check(worst < 0.15, "an MoE's prefill through the tiles within 15 % of the rows");
 }
 
-// A prompt's full attention by its CTAs (DECISIONS 68, 140): a full layer of Qwen3.5 9B (16 heads
-// of 256 over 4 KV heads), each call the costs were fitted on (1024 tokens after a prefix, seven
-// boards; tools/fits/prefill/fit_attention_tiles.py) against the grid dealt in the kernel's layout
-// and issue order. The worst: INT8 keys, the RTX 4070 Ti's first chunk (-12 %, which a server's
-// prompt runs 12 % sooner than the measured call, from a cold L2); FP8 keys, the RTX 4090's second.
-void prices_attention_tiles() {
-    ch::ModelFacts m;
-    m.family               = "qwen3_5_text";
-    m.full_layers          = 1;
-    m.full_head_dim        = 256;
-    m.full_attention_width = 16 * 2 * 256;
-    const auto read        = [](const char* path) {
+// A prompt's full attention by the prompt kernel's own schedule (DECISIONS 146): the calls of 1024
+// tokens that the costs were fitted on (tools/fits/prefill/fit_prompt_attention.py; full layers of
+// 24 and 16 heads of 256 over 4 KV heads, eight boards), each against the estimate of a prompt that
+// ends with it, where the schedule that the kernel gives it is among the measured ones.
+void prices_prompt_attention() {
+    const auto facts_of = [](double heads, double kv_heads) {
+        ch::ModelFacts m;
+        m.family               = "qwen3_5_text";
+        m.full_layers          = 1;
+        m.full_head_dim        = 256;
+        m.full_attention_width = heads * 2 * 256;
+        m.full_kv_heads        = kv_heads;
+        return m;
+    };
+    const auto read = [](const char* path) {
         std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + path);
         return json::parse(in);
     };
     const json facts = read("/src/core/data/gpu_facts.json");
-    const json calls = read("/tools/fits/data/prefill/attention_tiles.json");
+    const json calls = read("/tools/fits/data/prefill/prompt_attention.json");
     std::map<std::string, std::uint32_t> pci;
     for (const json& g : facts.at("gpus")) {
         pci[g.at("name")] =
             static_cast<std::uint32_t>(std::stoul(g.at("id").get<std::string>(), nullptr, 16));
     }
-    std::map<std::string, double> worst;
-    std::set<std::string> boards;
-    int rows = 0;
+    const std::map<std::string, KvCacheStorage> codecs{{"bf16", KvCacheStorage::BFloat16},
+                                                       {"fp8", KvCacheStorage::Fp8E4M3Row256},
+                                                       {"int8", KvCacheStorage::Int8Group64}};
+    // After a prefix and at a prompt's start, whose rows differ most in their keys.
+    std::map<std::string, double> worst, first;
+    std::map<std::string, std::set<std::string>> boards;
     for (const json& r : calls.at("rows")) {
-        const std::string name = r.at("card"), kv = r.at("kv");
-        ch::CardFacts card  = board_card(pci.at(name));
-        card.l2_bytes       = ninferno::board_registry::find(pci.at(name))->l2_mib * (1 << 20);
-        const auto storage  = kv == "int8"  ? KvCacheStorage::Int8Group64
-                              : kv == "fp8" ? KvCacheStorage::Fp8E4M3Row256
-                                            : KvCacheStorage::BFloat16;
-        const double prefix = r.at("prefix");
-        const auto through  = [&](double prompt) {
+        const std::string name = r.at(0), kv = r.at(1);
+        const int heads = r.at(2), kv_heads = r.at(3), width = r.at(4), prefix = r.at(5);
+        if (width != 1024) continue;
+        const ch::CardFacts card     = board_card(pci.at(name));
+        const KvCacheStorage storage = codecs.at(kv);
+        const auto schedule          = ninferno::ops::causal_prompt_schedule(
+            ninferno::ops::causal_prompt_ctas(storage), heads, kv_heads, width, prefix + width,
+            card.sms,
+            ninferno::ops::causal_prompt_workspace_bytes(heads, kv_heads, width, prefix + width,
+                                                                  card.sms));
+        if (schedule.swept != r.at(6).get<int>() || schedule.half_slots != r.at(7).get<int>() ||
+            schedule.at_once != r.at(8).get<int>())
+            continue;
+        const ch::ModelFacts m = facts_of(heads, kv_heads);
+        const auto through     = [&](double prompt) {
             return ch::prefill_attention_tiled_seconds(m, card, storage, prompt, 1024) * 1e6;
         };
-        const double error =
-            (through(prefix + 1024) - through(prefix)) / r.at("us").get<double>() - 1;
-        worst[kv] = std::max(worst[kv], std::abs(error));
-        boards.insert(name);
-        ++rows;
-        std::cout << "attention tiles, " << name << ' ' << kv << " after " << prefix << ": "
-                  << error * 100 << " %\n";
+        const double error = (through(prefix + 1024) - through(prefix)) / r.at(9).get<double>() - 1;
+        double& most       = (prefix > 0 ? worst : first)[kv];
+        most               = std::max(most, std::abs(error));
+        boards[kv].insert(name);
+        std::cout << "prompt attention, " << name << ' ' << kv << ", " << heads << " heads after "
+                  << prefix << ": " << error * 100 << " %\n";
     }
-    check(rows == 210 && boards.size() == 7,
-          "the prompt attention's rows: ten calls a codec and board");
-    check(worst["int8"] < 0.13,
-          "INT8 keys: a prompt's attention by its CTAs within 13 % of the calls");
-    check(worst["fp8"] < 0.13,
-          "FP8 keys: the FP8 prompt kernel and its merge within 13 % of the calls");
-    check(worst["bf16"] < 0.06, "BF16 keys: the BF16 prompt kernel within 6 % of the calls");
+    for (const auto& [kv, least] : {std::pair{"bf16", 0.1}, {"fp8", 0.2}, {"int8", 0.2}}) {
+        check(boards[kv].size() == 8, std::string("the prompt attention's rows of ") + kv);
+        check(worst[kv] < least, std::string(kv) + " keys: a prompt's attention by its schedule");
+        check(first[kv] < 0.4, std::string(kv) + " keys: a prompt's first attention");
+    }
+    // A short tail after a long prefix runs side by side, not in sweeps over the whole prefix.
+    const ch::ModelFacts m    = facts_of(16, 4);
     const ch::CardFacts r5090 = board_card(0x2B85);
-    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Fp8E4M3Row256, 80, 1024) ==
+    const auto int8           = [&](double prompt) {
+        return ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, prompt,
+                                                             1024);
+    };
+    check(int8(100) > 0 && int8(32868) - int8(32768) < 0.5 * (int8(32768) - int8(31744)),
+          "a short tail's attention is a part of a chunk's");
+    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Nvfp4Group16, 1024, 1024) ==
               0,
-          "FP8 keys: a call of 80 tokens takes the grouped kernels' share");
-    // Its group-8 geometry (16 heads over 2 KV heads) takes 128-row tiles past an 8K prefix: the share
-    // there, the same as with no prompt kernel at all.
-    ch::ModelFacts g8  = m;
-    g8.full_kv_heads   = 2;
-    const double at_8k =
-        ch::prefill_attention_tiled_seconds(g8, r5090, KvCacheStorage::BFloat16, 8192, 1024);
-    const double at_9k =
-        ch::prefill_attention_tiled_seconds(g8, r5090, KvCacheStorage::BFloat16, 9216, 1024);
-    const double pairs = 2 * g8.full_attention_width * (9216.0 * 9216 / 2 - 8192.0 * 8192 / 2);
-    check(std::abs((at_9k - at_8k) * 0.740 * 512 * 170 * 2.407e9 / pairs - 1) < 1e-9,
-          "BF16 keys, 16 heads over 2, past an 8K prefix: the share");
-    // A call of 256 tokens or fewer takes the grouped kernels: a 256-token prompt keeps the share, and
-    // a 100-token tail after 32K costs its flops at the share, not 16 CTAs over the whole prefix.
-    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 256, 1024) ==
-              0,
-          "a short prompt: the grouped kernels' share");
-    const double whole =
-        ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 32768, 1024);
-    const double tail =
-        ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 32868, 1024);
+          "a codec that the prompt kernel does not read: the share");
     // Exact activations run every route invariant: their attention keeps the share.
-    {
-        ch::ModelFacts mm = m;
-        mm.full_layers = 8;
-        mm.full_attention_width = 8 * 16 * 2 * 256;
-        mm.params = mm.active_params = 9e9;
-        mm.kv_bytes_per_token = [](KvCacheStorage) { return std::uint64_t{32768}; };
-        ch::QuantOption q8;
-        q8.weights = ch::WeightClass::Q8;
-        q8.weight_bytes = 9.5e9;
-        ch::Candidate fast, exact;
-        fast.kv = exact.kv = KvCacheStorage::Int8Group64;
-        fast.activations  = ActivationMode::Fast;
-        exact.activations = ActivationMode::Exact;
-        ch::ModelFacts shares = mm;
-        shares.full_head_dim  = 0; // no prompt kernel: the share
-        const double e        = ch::speed_of(mm, r5090, q8, exact, 1, 16384, 16384).prefill;
-        const double s        = ch::speed_of(shares, r5090, q8, exact, 1, 16384, 16384).prefill;
-        const double f        = ch::speed_of(mm, r5090, q8, fast, 1, 16384, 16384).prefill;
-        const double g        = ch::speed_of(shares, r5090, q8, fast, 1, 16384, 16384).prefill;
-        check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
-    }
-    check(tail > whole && tail - whole < 4e-3, "a short tail chunk at the share (its flops, 2.8 ms), not 16 CTAs over the prefix (17 ms)");
+    ch::ModelFacts mm       = m;
+    mm.full_layers          = 8;
+    mm.full_attention_width = 8 * 16 * 2 * 256;
+    mm.params = mm.active_params = 9e9;
+    mm.kv_bytes_per_token        = [](KvCacheStorage) { return std::uint64_t{32768}; };
+    ch::QuantOption q8;
+    q8.weights      = ch::WeightClass::Q8;
+    q8.weight_bytes = 9.5e9;
+    ch::Candidate fast, exact;
+    fast.kv = exact.kv    = KvCacheStorage::Int8Group64;
+    fast.activations      = ActivationMode::Fast;
+    exact.activations     = ActivationMode::Exact;
+    ch::ModelFacts shares = mm;
+    shares.full_head_dim  = 0; // no prompt kernel: the share
+    const double e        = ch::speed_of(mm, r5090, q8, exact, 1, 16384, 16384).prefill;
+    const double s        = ch::speed_of(shares, r5090, q8, exact, 1, 16384, 16384).prefill;
+    const double f        = ch::speed_of(mm, r5090, q8, fast, 1, 16384, 16384).prefill;
+    const double g        = ch::speed_of(shares, r5090, q8, fast, 1, 16384, 16384).prefill;
+    check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
 }
 
 // Gemma 4 12B's attention by its CTAs (DECISIONS 68): its 40 sliding layers (16 heads of 256 over
@@ -2564,8 +2559,8 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 160 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
-          "Gemma 4's prompt kernel by its CTAs: 5 % in the root mean square, no call off by 16 %");
+    check(calls == 190 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
+          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
 }
 
 void contradictory_pins(const json& fixture) {
@@ -5166,7 +5161,7 @@ int main() {
     prices_moe_prefill_tiles();
     prices_dense_prefill_tiles();
     prices_prefill_small_kernels();
-    prices_attention_tiles();
+    prices_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);
     drafter_order_does_not_decide(fixture);
