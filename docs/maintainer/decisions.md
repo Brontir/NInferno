@@ -6169,4 +6169,3 @@ shorten below a thousand keys only. No board of sm_80, sm_90 or sm_100 was at ha
 BF16 kernels now holds more than 10 MB of device code, and nvcc compresses only what is larger. The INT8 file compiles in 121 s for 117.
 
 **What would reverse it.** A board on which the other tile serves a window of up to 2000 keys faster.
-
