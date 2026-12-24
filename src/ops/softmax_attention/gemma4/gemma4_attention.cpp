@@ -137,6 +137,7 @@ std::size_t narrow_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32
 // A prompt call's (prompt.h), which may be of any width up to the envelope's.
 std::size_t prompt_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
                          Gemma4AttentionEnvelope envelope, std::int32_t window) {
+    if (!envelope.coded_rows) return 0;
     return detail::gemma4_prompt_scratch(head_dim, q_heads, kv_heads, window, envelope.max_tokens,
                                          static_cast<std::int32_t>(envelope.max_visible_keys));
 }
@@ -306,11 +307,11 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
 
 namespace {
 
-// Of a decode call on the line of stages, a batch row of any batch.
-std::size_t step_bytes(const Profile& of, std::int32_t tokens) {
+// Of a decode call on the line of stages, a batch row of any batch; 0 where the rows are not coded.
+std::size_t step_bytes(const Profile& of, std::int32_t tokens, bool coded) {
     const DeviceClass& board = device_class();
     if (!detail::gemma4_step_takes(board.major * 10 + board.minor, of.head_dim, of.q_heads,
-                                   of.kv_heads, of.window, true, false)) {
+                                   of.kv_heads, of.window, coded, false)) {
         return 0;
     }
     auto plan   = detail::gemma4_step_plan(of.q_heads, of.kv_heads, of.window, tokens, 1);
@@ -340,7 +341,8 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
         (void)allocate_partials(
             layout, profile,
             detail::gemma4_attention_decode_plan(head_dim, q_heads, kv_heads, window, tokens));
-        capacity = std::max({capacity, layout.peak_bytes(1), step_bytes(profile, tokens)});
+        capacity = std::max(
+            {capacity, layout.peak_bytes(1), step_bytes(profile, tokens, envelope.coded_rows)});
     }
     return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window),
                      narrow_bound(head_dim, q_heads, kv_heads, envelope, window),
@@ -363,7 +365,8 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
             detail::gemma4_attention_decode_plan(head_dim, q_heads, kv_heads, 0, tokens);
         WorkspaceLayoutBuilder layout;
         (void)allocate_partials(layout, profile, plan);
-        capacity = std::max({capacity, layout.peak_bytes(1), step_bytes(profile, tokens)});
+        capacity = std::max(
+            {capacity, layout.peak_bytes(1), step_bytes(profile, tokens, envelope.coded_rows)});
     }
     return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0),
                      narrow_bound(head_dim, q_heads, kv_heads, envelope, 0),

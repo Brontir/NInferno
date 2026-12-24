@@ -74,7 +74,8 @@ struct Gemma4KvLayer {
  * p + 1 over every query position of every call made under it; max_tokens bounds T. It sizes
  * launch grids and workspace only. It is never a mask and never changes the admitted key set or
  * the numerical result; a captured call is valid for every device state inside the promise.
- * unit_values, a promise about the rows, is apart: it picks the arithmetic.
+ * unit_values, a promise about the rows, is apart: it picks the arithmetic. So is coded_rows, which
+ * a workspace query reads.
  */
 struct Gemma4AttentionEnvelope {
     std::uint32_t max_visible_keys = 0;
@@ -82,6 +83,9 @@ struct Gemma4AttentionEnvelope {
     // Every visible row of V has the root mean square 1 or is shorter, as Gemma 4's value norm
     // leaves it: what lets a call weigh the rows' codes by one-byte weights (Numeric).
     bool unit_values = false;
+    // Whether the rows may be one-byte codes. Over BF16 ones the kernels that multiply codes as
+    // they lie do not run, and a query of the workspace leaves out what those take.
+    bool coded_rows = true;
 };
 
 /**

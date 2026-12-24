@@ -123,7 +123,8 @@ ops::LinearPolicy policy_of(QType qtype) {
 std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
                                                 const std::optional<PlanDrafterGeometry>& d,
                                                 std::int32_t context, std::int32_t rows,
-                                                bool choices, std::string& why) {
+                                                bool choices, gemma4::CodedRows coded,
+                                                std::string& why) {
     if (!d || d->hidden == 0 || d->intermediate == 0 || d->head_rows == 0) {
         why = "the assistant's dimensions are not in the facts";
         return std::nullopt;
@@ -176,7 +177,8 @@ std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
         if (!head) { head = linear; }
         projections.push_back(linear);
     }
-    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices) +
+    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices,
+                                      coded) +
            1024;
 }
 
@@ -311,12 +313,13 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
             return {std::nullopt, why};
         }
     }
+    const gemma4::CodedRows coded = gemma4::coded_rows(options.kv_cache, options.sliding_kv_cache);
     const auto target = [&](std::int32_t columns, std::int32_t head_columns) -> std::uint64_t {
         std::string why;
         const std::size_t routed = c.experts > 0 ? generic_moe_bytes(m, c, columns, why).value_or(0) : 0;
         return gemma4::target_activation_bytes(c, columns, head_columns) +
                gemma4::target_op_bytes(c, linears, head, context, columns, head_columns, routed,
-                                       static_cast<std::int32_t>(m.state.ring_call)) +
+                                                   static_cast<std::int32_t>(m.state.ring_call), coded) +
                gemma4::kTargetWorkspaceReserve;
     };
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
@@ -366,9 +369,9 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // The prefill drafts one row; a round drafts its rows (program_family.cpp mtp_prefill,
         // mtp_round).
         std::string why;
-        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, why);
+        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, coded, why);
         const auto round =
-            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, why);
+            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, coded, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {
