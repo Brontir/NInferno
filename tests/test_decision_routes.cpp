@@ -187,15 +187,16 @@ int main() {
     std::filesystem::create_directories(dir);
     const auto path = dir / "moved.json";
     // The engine's analyzer answers ahead of a table (route_analyzer.h device_routes: T 1-8 of any
-    // shape, and T 9-16 on kVerifyChips): the table moves the first of the recorded widths 4 and
-    // 12 the analyzer leaves to it. On a verify chip the analyzer answers both (the lines record
-    // the speed bands through T 16), so the table moves no line there, as on Volta.
+    // shape, and T 9-16 on kVerifyChips), and so does the ring tile's rule: the table moves the
+    // first of the recorded widths 4 and 12 they leave to it. Where they answer both (the lines
+    // record the speed bands through T 16) the table moves no line, as on Volta.
     const generic::Problem q8_call{QType::Q8_G32_FP16, LinearPolicy::A16Only, 1024, 4096,
                                    generic::Epilogue::Store};
     std::int32_t width = 12;
     bool table_answers = false;
     for (const std::int32_t w : {4, 12}) {
-        if (ops::route_analyzer::device_routes(q8_call, w).empty()) {
+        if (ops::route_analyzer::device_routes(q8_call, w).empty() &&
+            !route_at(before.at(q8_key), w).starts_with("ring")) {
             width         = w;
             table_answers = true;
             break;

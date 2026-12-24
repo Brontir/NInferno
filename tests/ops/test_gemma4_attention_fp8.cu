@@ -30,12 +30,14 @@
 #include <cuda_fp8.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace ninferno;
@@ -113,6 +115,27 @@ double e4m3_value(std::uint8_t code) {
 }
 
 constexpr double kRowMax = ops::kGemma4RowCodeMax;
+
+// `body(i)` for i below `count`, on every core of the host: the formula over 4000 keys, 512 values
+// each, takes minutes on one.
+template <typename Body>
+void on_every_core(int count, const Body& body) {
+    std::atomic<int> next{0};
+    std::vector<std::thread> workers;
+    for (unsigned n = std::max(1U, std::thread::hardware_concurrency()); n > 0; --n) {
+        workers.emplace_back([&] {
+            for (int i = next++; i < count; i = next++) { body(i); }
+        });
+    }
+    for (std::thread& worker : workers) { worker.join(); }
+}
+
+// What the outputs of one token are off by.
+struct TokenCheck {
+    std::int64_t bad = 0, non_finite = 0;
+    long double err_sq = 0.0L, ideal_sq = 0.0L, coded_sq = 0.0L;
+    double worst = 0.0;
+};
 
 int run(const Geometry& g, const Call& call) {
     const int D = g.head_dim, Hq = g.q_heads, Hkv = g.kv_heads, W = g.window, T = call.tokens;
@@ -204,9 +227,8 @@ int run(const Geometry& g, const Call& call) {
     ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}), Tensor(dpos.p, DType::I32, {T}),
                           layer, 1.0F, envelope, workspace, out, nullptr, mask);
     cuda_synchronize();
-    const bool coded =
-        ops::detail::gemma4_prompt_takes(NINFERNO_BUILD_ARCH, D, Hq, Hkv, T, envelope.unit_values,
-                                         /*sinks=*/false);
+    const bool coded = ops::detail::gemma4_prompt_takes(NINFERNO_BUILD_ARCH, D, Hq, Hkv, W, T,
+                                                        envelope.unit_values, /*sinks=*/false);
     // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
     // appended rows are already in the planes; the attention alone runs again under each). Only
     // where this build runs the wide tile for the call (FP8 hardware, a tile that fits, group 8 or
@@ -315,13 +337,13 @@ int run(const Geometry& g, const Call& call) {
     const auto got   = from_device_bf16(dout, static_cast<std::size_t>(T) * Hq * D);
     double v_max     = 0.0;
     for (const double x : rv) { v_max = std::max(v_max, std::abs(x)); }
-    long double err_sq = 0.0L, ideal_sq = 0.0L, coded_err_sq = 0.0L, coded_sq = 0.0L;
-    double worst       = 0.0;
-    std::vector<double> distance(static_cast<std::size_t>(D));
-    std::int64_t bad = 0, non_finite = 0;
-    std::vector<double> weights, sum(static_cast<std::size_t>(D));
     // Of a long coded call every eighth token: its check goes over the keys twice.
-    for (int t = 0; t < T; t += coded && T > 300 ? 8 : 1) {
+    const int stride = coded && T > 300 ? 8 : 1;
+    std::vector<TokenCheck> checks(static_cast<std::size_t>((T + stride - 1) / stride));
+    on_every_core(static_cast<int>(checks.size()), [&](int n) {
+        TokenCheck& of = checks[static_cast<std::size_t>(n)];
+        std::vector<double> weights, sum(static_cast<std::size_t>(D)), distance(sum.size());
+        const int t    = n * stride;
         const int p    = p0 + t;
         const int j_lo = W > 0 ? std::max(0, p - W + 1) : 0;
         const int j_hi = call.block ? top - 1 : p;
@@ -359,7 +381,7 @@ int run(const Geometry& g, const Call& call) {
                     for (int d = 0; d < D; ++d) {
                         const double away = w * std::abs(vr[d] - sum[static_cast<std::size_t>(d)]);
                         distance[static_cast<std::size_t>(d)] += away;
-                        coded_sq += static_cast<long double>(away) * away;
+                        of.coded_sq += static_cast<long double>(away) * away;
                     }
                 }
             }
@@ -367,21 +389,33 @@ int run(const Geometry& g, const Call& call) {
                 const double ideal = sum[static_cast<std::size_t>(d)];
                 const double value = got[(static_cast<std::size_t>(t) * Hq + head) * D + d];
                 if (!std::isfinite(value)) {
-                    ++non_finite;
+                    ++of.non_finite;
                     continue;
                 }
                 const double error = std::abs(value - ideal);
                 double limit       = kSlack * kUnit * (v_max + std::abs(ideal));
                 if (coded) { limit += kCodeStep * distance[static_cast<std::size_t>(d)]; }
-                worst = std::max(worst, error / limit);
-                bad += error > limit ? 1 : 0;
-                err_sq += static_cast<long double>(error) * error;
-                ideal_sq += static_cast<long double>(ideal) * ideal;
+                of.worst = std::max(of.worst, error / limit);
+                of.bad += error > limit ? 1 : 0;
+                of.err_sq += static_cast<long double>(error) * error;
+                of.ideal_sq += static_cast<long double>(ideal) * ideal;
             }
         }
+    });
+    std::int64_t bad = 0, non_finite = 0;
+    long double err_sq = 0.0L, ideal_sq = 0.0L, coded_sq = 0.0L;
+    double worst = 0.0;
+    for (const TokenCheck& of : checks) {
+        bad += of.bad;
+        non_finite += of.non_finite;
+        err_sq += of.err_sq;
+        ideal_sq += of.ideal_sq;
+        coded_sq += of.coded_sq;
+        worst = std::max(worst, of.worst);
     }
     // The codes' part of the errors: without what BF16 outputs round.
-    coded_err_sq = std::max(0.0L, err_sq - ideal_sq * (0.25L * kUnit * kUnit / 3.0L));
+    const long double coded_err_sq =
+        std::max(0.0L, err_sq - ideal_sq * (0.25L * kUnit * kUnit / 3.0L));
     const double code_rms =
         coded ? std::sqrt(double(coded_err_sq)) / std::max(std::sqrt(double(coded_sq)), 1e-300)
               : 0.0;

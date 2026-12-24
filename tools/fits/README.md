@@ -9,7 +9,7 @@ Each constant the configuration choice could not derive from chip facts alone co
 | `speed_model/fit_decode.py` | decode rows per generation (`src/product/choice/choice_constants.h`) | `tests/fixtures/choice/decode_measured.json`, `decode_census.json` |
 | `speed_model/fit_moe_decode.py` | the routed-expert share of an MoE decode step (decision 65) | `tests/fixtures/choice/speed_measured.json` |
 | `prefill/fit_prefill.py` | prefill linears and attention per generation (needs NumPy) | `data/prefill/rows.json` |
-| `prefill/fit_gemma_prompt.py` | the calls of Gemma 4's prompt kernel, `kGemmaPromptCost` (decision 139) | `data/prefill/gemma_prompt.json` |
+| `prefill/fit_gemma_prompt.py` | the calls of Gemma 4's prompt kernel, `kGemmaPromptCost` (decision 155) | `data/prefill/gemma_prompt.json` |
 | `moe/expert_slots.py` | `kR8MeanSlots`, `kR8MeanSlotsCheap`, `kR8MeanSlotsDear`, up to how many slots an expert R8 decodes a routed gate/up (`src/ops/moe/moe_internal.h`, decision 136) | `data/moe/expert_slots.csv` |
 | `moe/down_steps.py` | `kDownWarpSteps`, the steps of the K loop a warp of the routed down stage makes (the same file and decision) | `data/moe/down_steps.csv` |
 | `prefill/fit_prompt_attention.py` | the prompt attention's schedule and its price: `kCausalPromptLaunchPercent`, `kCausalPromptParallelPercent` (`src/ops/softmax_attention/dense/causal_cache/prompt/schedule.h`), `kAttentionPromptCost` (decision 146) | `data/prefill/prompt_attention.json`, `src/core/data/gpu_facts.json` |

@@ -193,6 +193,15 @@ bool tiled_speed_pays(std::int32_t n, std::int32_t tokens);
 // largest whose grid still fills the SMs; nullopt where none does or none admits the weight.
 std::optional<Route> staged_speed_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens);
+// A BF16 weight's calls of the prefill band (few_rows_rule, staged_rule): of up to kFewRows rows,
+// two of the staged tile's, they split K among a CTA's warps; over a K under kStagedMinK, where the
+// split ends (invariant_rmma), they take the register MMA's tiles, not the staged ones.
+inline constexpr std::int32_t kFewRows    = 256;
+inline constexpr std::int32_t kStagedMinK = 512;
+// The register MMA with K split among a CTA's warps, for a BF16 weight of few rows in a prefill's
+// call; nullopt for any other weight.
+std::optional<Route> few_rows_route(const Problem& problem, const Weight& weight,
+                                    std::int32_t tokens);
 // The invariant profile's register MMA: the decode split of K for every T.
 int invariant_rmma(std::int32_t k, std::int32_t tokens);
 // The W4A4 tile: the widest under the prefill band, else the widest that still gives every SM a

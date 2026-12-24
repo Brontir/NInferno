@@ -94,7 +94,8 @@ void validate_replay_record(const Tensor& q, const Tensor& k, const Tensor& v, c
                             const Tensor& beta, float scale, const Tensor& states,
                             const Tensor& valid_columns, const Tensor& initial_slots,
                             const Tensor& key_record, const Tensor& value_record,
-                            const Tensor& gate_record, const Tensor& out) {
+                            const Tensor& gate_record, const Tensor& out,
+                            const GdnSideColumns* sides) {
     constexpr const char* kOp      = "gated_delta_net_replay_record";
     const std::int32_t qk_heads    = q.ne[1];
     const std::int32_t value_heads = v.ne[1];
@@ -122,6 +123,13 @@ void validate_replay_record(const Tensor& q, const Tensor& k, const Tensor& v, c
     if (valid_columns.data != nullptr) {
         require_tensor(valid_columns, DType::I32, {rows}, 4, kOp, "valid columns");
     }
+    if (sides != nullptr) {
+        if (valid_columns.data == nullptr) {
+            throw std::invalid_argument(std::string(kOp) + ": side columns need valid columns");
+        }
+        require_tensor(sides->places, DType::I32, {width, rows}, 4, kOp, "places");
+        require_tensor(sides->chain_columns, DType::I32, {rows}, 4, kOp, "chain columns");
+    }
     require_tensor(key_record, DType::BF16, {kStateDim, qk_heads, width, rows}, 8, kOp,
                    "key record");
     require_tensor(value_record, DType::BF16, {kStateDim, value_heads, width, rows}, 2, kOp,
@@ -146,6 +154,10 @@ void validate_replay_record(const Tensor& q, const Tensor& k, const Tensor& v, c
     ranges.reserve(tensors.size());
     for (const Tensor* tensor : tensors) {
         if (tensor->data != nullptr) { ranges.push_back(tensor_range(*tensor, kOp)); }
+    }
+    if (sides != nullptr) {
+        ranges.push_back(tensor_range(sides->places, kOp));
+        ranges.push_back(tensor_range(sides->chain_columns, kOp));
     }
     require_pairwise_disjoint(ranges, "gated_delta_net_replay_record: tensors must not overlap");
 }
@@ -279,6 +291,10 @@ validate_fold_rows(const GdnReplayRecords& records, LinearAttentionStateAllLayer
         if (rows[row].commit_columns < 0 || rows[row].commit_columns > records.spec.width) {
             throw std::invalid_argument("gdn_replay_fold: commit extent is out of range");
         }
+        if (rows[row].last_column < 0 || rows[row].last_column >= records.spec.width ||
+            (rows[row].last_column > 0 && rows[row].commit_columns < 2)) {
+            throw std::invalid_argument("gdn_replay_fold: last column is out of range");
+        }
         for (std::size_t previous = 0; previous < row; ++previous) {
             if (rows[previous].destination_state_slot == rows[row].destination_state_slot ||
                 rows[previous].destination_state_slot == rows[row].source_state_slot ||
@@ -288,7 +304,7 @@ validate_fold_rows(const GdnReplayRecords& records, LinearAttentionStateAllLayer
             }
         }
         packed.row[row] = {rows[row].source_state_slot, rows[row].destination_state_slot,
-                           rows[row].commit_columns, 0};
+                           rows[row].commit_columns, rows[row].last_column};
     }
     return packed;
 }
@@ -300,12 +316,12 @@ void gated_delta_net_replay_record(const Tensor& q, const Tensor& k, const Tenso
                                    const Tensor& ssm_states, const Tensor& valid_columns,
                                    const Tensor& initial_state_slots, Tensor& key_record,
                                    Tensor& value_record, Tensor& gate_record, Tensor& out,
-                                   cudaStream_t stream) {
+                                   cudaStream_t stream, const GdnSideColumns* sides) {
     validate_replay_record(q, k, v, g, beta, scale, ssm_states, valid_columns, initial_state_slots,
-                           key_record, value_record, gate_record, out);
+                           key_record, value_record, gate_record, out, sides);
     detail::gated_delta_net::launch_recurrent_record(q, k, v, g, beta, scale, ssm_states,
                                                      valid_columns, initial_state_slots, key_record,
-                                                     value_record, gate_record, out, stream);
+                                                     value_record, gate_record, out, stream, sides);
 }
 
 GdnReplayFoldPlan::GdnReplayFoldPlan(const GdnReplayRecords& records,

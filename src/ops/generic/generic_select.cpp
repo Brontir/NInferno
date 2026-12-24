@@ -361,8 +361,10 @@ std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
     // 3840x4096 matrices off the tile at five on an RTX 4090 (78.6 M weight-tokens, its SMs ask
     // 89.6 M) for a route 8 % behind the tile alone, and the plain round of five sequences took
     // 4.7 % longer: 0.39 ms beside the weight walk, 0.06 without it. The companion follows the
-    // tile's marks (DECISIONS 132), and another kernel's call leaves it none.
-    if (tokens > kRingContestedTokens &&
+    // tile's marks (DECISIONS 132), and another kernel's call leaves it none. The formats whose
+    // band came with the law (ring_verify_by_work) ask it at every width.
+    if ((tokens > kRingContestedTokens ||
+         format_rules::holds(format_rules::Rule::RingVerifyByWork, p.qtype)) &&
         !ring_verify_takes(schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
         return std::nullopt;
     }
@@ -2285,6 +2287,22 @@ std::optional<Route> staged_speed_route(const Problem& problem, const Weight& we
         }
     }
     return std::nullopt;
+}
+
+// The staged tiles hold 128 rows by as many tokens and walk K in one chain: with two of them a
+// token tile a chunk is a handful of CTAs, and the board waits for the chain whatever the chunk's
+// width (the 256 x 2560 gate of Gemma 4's per-layer input, 27 to 1,024 tokens: 80 us a call on the
+// RTX 4090, 115 on the 3060). The register MMA splits K among a CTA's warps, by K alone, so a
+// token's bytes are the same at every width here too. Eight tokens a CTA while the grid leaves SMs
+// idle, else 32.
+std::optional<Route> few_rows_route(const Problem& problem, const Weight& weight,
+                                    std::int32_t tokens) {
+    if (problem.qtype != QType::BF16 || problem.n > kFewRows || problem.k < kStagedMinK)
+        return std::nullopt;
+    const int narrow = speed_waves(problem.n, tokens, 16, 8) <= 1.0 ? 8 : tokens;
+    const Route r{Family::RegisterMma,
+                  static_cast<std::uint8_t>(invariant_rmma(problem.k, narrow))};
+    return route_admits(r, weight, problem.policy) ? std::optional(r) : std::nullopt;
 }
 
 namespace {

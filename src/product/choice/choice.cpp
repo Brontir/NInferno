@@ -10,6 +10,7 @@
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
+#include "ops/softmax_attention/gemma4/prompt_cut.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1409,6 +1410,69 @@ double deal(const std::vector<double>& ctas, int slots) {
     return *std::max_element(free.begin(), free.end());
 }
 
+// One layer's call of Gemma 4's prompt kernels, `n` tokens after `prefix`, as the launch deals its
+// CTAs (ops/softmax_attention/gemma4/prompt_cut.h).
+struct GemmaPromptLayer {
+    bool sliding;
+    int head_dim, window, group, kv_heads;
+};
+
+double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& card,
+                                 const GemmaPromptLayer& layer, int prefix, int n) {
+    using namespace ::ninferno::ops;
+    const int keys = prefix + n; // of the call's last row
+    const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
+    Gemma4PromptSchedule plan{};
+    if (layer.sliding) {
+        plan.rows  = kGemma4PromptItemRows;
+        plan.items = gemma4_prompt_row_blocks(n, layer.group) * layer.kv_heads;
+    } else {
+        plan = gemma4_prompt_schedule(n, layer.group, layer.kv_heads, keys, card.sms);
+    }
+    const double share   = plan.rows == kGemma4PromptItemRows ? 1.0 : cost.full_narrow;
+    const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);
+    const double key     = share * (layer.sliding ? cost.sliding_key : cost.full_key);
+    const int row_blocks = plan.items / layer.kv_heads;
+    const int tokens     = std::max(plan.rows / layer.group, 1);
+    // The keys of an item, whole tiles; a KV head's last rows first.
+    const auto keys_of = [&](int item) {
+        const int block = row_blocks - 1 - item % row_blocks;
+        const int last  = prefix + std::min((block + 1) * tokens, n);
+        const int first =
+            layer.window > 0 ? std::max(0, prefix + block * tokens - layer.window + 1) : 0;
+        return kGemma4PromptTileKeys *
+               (div_up(last, kGemma4PromptTileKeys) - first / kGemma4PromptTileKeys);
+    };
+    std::vector<double> ctas;
+    if (!cut) {
+        for (int item = 0; item < plan.items; ++item) {
+            ctas.push_back(start + key * keys_of(item));
+        }
+        // Two CTAs of heads of 256 share an SM; one alone takes `lone` times the share of two.
+        const double lone = layer.sliding ? cost.sliding_lone : 1.0;
+        return kGemmaPromptLaunchSeconds +
+               std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())) /
+                   card.clock_hz;
+    }
+    for (int item = 0; item < plan.sweeps; ++item) {
+        const int of = keys_of(item);
+        ctas.push_back(start + key * of + cost.full_turn * (gemma4_prompt_blocks(of) - 1));
+    }
+    const int tail = plan.items - plan.sweeps;
+    double clocks  = 0.0;
+    int part       = 0;
+    do {
+        for (int at = 0; at < plan.a_launch && part < plan.parts; ++at, ++part) {
+            const int of =
+                keys_of(plan.sweeps + part % tail) - part / tail * kGemma4PromptBlockKeys;
+            ctas.push_back(of > 0 ? start + key * std::min(of, kGemma4PromptBlockKeys) : 0.0);
+        }
+        clocks += deal(ctas, card.sms);
+        ctas.clear();
+    } while (part < plan.parts);
+    return kGemmaPromptLaunchSeconds + clocks / card.clock_hz;
+}
+
 // Gemma 4's attention by its CTAs: over FP8 rows the prompt kernel's where the generation has it
 // (kGemmaPromptCost), else kGemmaAttentionCost's; a layer type whose tile was not read keeps its
 // share, as attention_seconds prices it.
@@ -1418,7 +1482,7 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
     const std::string_view gen = generation_of(card);
     const GemmaPromptCost* prompt_cost = nullptr;
     if (kv_codec == KvCacheStorage::Fp8E4M3Row256) {
-        for (const GemmaPromptCost& row : kGemmaPromptCost) {
+        for (const auto& row : kGemmaPromptCost) {
             if (row.generation == gen) { prompt_cost = &row; }
         }
     }
@@ -1447,28 +1511,13 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
         const double heads = dim > 0 ? std::round(width / (layers * 2 * dim)) : 0;
         const double group = kv > 0 ? heads / kv : 0;
         if (prompt_cost != nullptr && dim == (sliding ? 256 : 512) && group >= 1 && group <= 32) {
-            const double start  = sliding ? prompt_cost->sliding_start : prompt_cost->full_start;
-            const double key    = sliding ? prompt_cost->sliding_key : prompt_cost->full_key;
-            const double lone   = sliding ? prompt_cost->sliding_lone : 1.0;
-            const double tokens = std::floor(kGemmaPromptRows / group);
-            std::vector<double> ctas;
+            const GemmaPromptLayer layer{sliding, static_cast<int>(dim),
+                                         sliding ? static_cast<int>(window) : 0,
+                                         static_cast<int>(group), static_cast<int>(kv)};
             for (double prefix = 0; prefix < prompt; prefix += chunk) {
-                const double n = std::min<double>(chunk, prompt - prefix);
-                ctas.clear();
-                for (double h = 0; h < kv; ++h) {
-                    for (double b = std::ceil(n / tokens) - 1; b >= 0; --b) {
-                        const double last  = prefix + std::min((b + 1) * tokens, n);
-                        const double first = sliding && window > 0
-                                                  ? std::max(0.0, prefix + b * tokens - window + 1)
-                                                  : 0.0;
-                        const double tiles = std::ceil(last / kGemmaPromptKeys) -
-                                             std::floor(first / kGemmaPromptKeys);
-                        ctas.push_back((start + tiles * kGemmaPromptKeys * key) / card.clock_hz);
-                    }
-                }
-                seconds += layers * (kGemmaPromptLaunchSeconds +
-                                     std::max(deal(ctas, card.sms),
-                                               lone * *std::max_element(ctas.begin(), ctas.end())));
+                seconds += layers * gemma_prompt_call_seconds(
+                                        *prompt_cost, card, layer, static_cast<int>(prefix),
+                                        static_cast<int>(std::min<double>(chunk, prompt - prefix)));
             }
             return;
         }

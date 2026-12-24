@@ -940,8 +940,10 @@ double cache_value(const HostCache& cache, bool key, int head, int position, int
            double(decode_e4m3fn(scales[row * kNvfp4QuantGroups + d / kNvfp4QuantGroup]));
 }
 
+// A token sees the keys to its position; with `places`, those before its place and its own.
 std::vector<double> ideal_attention(const std::vector<float>& q, const HostCache& cache,
-                                    const std::vector<std::int32_t>& positions) {
+                                    const std::vector<std::int32_t>& positions,
+                                    const std::vector<std::int32_t>& places = {}) {
     const Geometry& geometry = cache.geometry;
     const int tokens = positions.size(), visible = positions.back() + 1;
     const bool rotate_q = cache.storage != KvCacheStorage::BFloat16;
@@ -989,7 +991,10 @@ std::vector<double> ideal_attention(const std::vector<float>& q, const HostCache
         [&](int d, int head, int token) { return query[q_index(geometry, head, d, token)]; },
         [&](int d, int head, int pos) { return keys[index(d, head, pos)]; },
         [&](int d, int head, int pos) { return values[index(d, head, pos)]; },
-        [&](int token, int pos) { return pos <= positions[token]; },
+        [&](int token, int pos) {
+            return places.empty() ? pos <= positions[token]
+                                  : pos < places[token] || pos == positions[token];
+        },
         [&](int d, int head, int token, double value) {
             output[q_index(geometry, head, d, token)] = value;
         },
@@ -2110,6 +2115,9 @@ struct BatchAttentionCase {
     bool graph_replay = false;
     // Optional per-replay contexts exercise large live-length changes with stable device views.
     std::vector<std::vector<std::int32_t>> replay_contexts;
+    // Of a row's valid columns the last so many stand beside its chain (`places`); empty: no such
+    // rows, and the op gets no places.
+    std::vector<std::int32_t> sides;
 };
 
 std::vector<float> extract_request_columns(const std::vector<float>& source,
@@ -2190,7 +2198,7 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
     if (test_case.graph_replay)
         control.emplace(initial, test_case.mapping, envelope.max_visible_keys);
     GuardedDeviceBuffer dq(q.size() * 2), dk(k.size() * 2), dv(v.size() * 2), dp(columns * 4),
-        dvalid(batch * 4), dlanes(batch * 4), dout(q.size() * 2);
+        dvalid(batch * 4), dlanes(batch * 4), dout(q.size() * 2), dplaces(columns * 4);
     Tensor tq(dq.data(), DType::BF16, {kHeadDim, geometry.q_heads, width, batch});
     Tensor tk(dk.data(), DType::BF16, {kHeadDim, geometry.kv_heads, width, batch}),
         tv(dv.data(), DType::BF16, {kHeadDim, geometry.kv_heads, width, batch});
@@ -2201,13 +2209,15 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
         op_geometry(geometry), storage, envelope, batch, width, width, execution);
     GuardedDeviceBuffer scratch(std::max<std::size_t>(capacity, 256));
     WorkspaceArena workspace(DeviceSpan{scratch.data(), scratch.bytes()});
-    const bool masked = test_case.graph_replay ||
+    const Tensor tplaces(dplaces.data(), DType::I32, {width, batch});
+    const Tensor* const beside = test_case.sides.empty() ? nullptr : &tplaces;
+    const bool masked          = test_case.graph_replay || beside != nullptr ||
                         std::any_of(test_case.valid_columns.begin(), test_case.valid_columns.end(),
                                     [&](int count) { return count != width; });
     const auto launch = [&] {
         ops::causal_softmax_attention(tq, tk, tv, tp, masked ? tvalid : Tensor{}, tlanes,
                                       op_geometry(geometry), kAttentionScale, cache.view(),
-                                      envelope, workspace, tout, execution);
+                                      envelope, workspace, tout, execution, nullptr, beside);
     };
     DecodeGraphDefinition definition;
     DecodeGraphExecutable graph;
@@ -2232,11 +2242,21 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
             for (int j = 0; j < width; ++j)
                 positions[b * width + j] =
                     valid[b] == 0 ? 0 : contexts[b] + std::min(j, valid[b] - 1);
+        // A side column takes the place of a column of its chain past the first, or the first's.
+        std::vector<int> places = positions;
+        if (beside) {
+            for (int b = 0; b < batch; ++b) {
+                const int chain = std::max(1, valid[b] - test_case.sides[b]);
+                for (int j = chain; j < valid[b]; ++j)
+                    places[b * width + j] = contexts[b] + (7 * j + 3 * b + phase) % chain;
+            }
+        }
         const auto q_bits = to_bf16_bits(q), k_bits = to_bf16_bits(k), v_bits = to_bf16_bits(v);
         dq.copy_from_host(q_bits.data(), q_bits.size() * 2);
         dk.copy_from_host(k_bits.data(), k_bits.size() * 2);
         dv.copy_from_host(v_bits.data(), v_bits.size() * 2);
         dp.copy_from_host(positions.data(), positions.size() * 4);
+        dplaces.copy_from_host(places.data(), places.size() * 4);
         dvalid.copy_from_host(valid.data(), batch * 4);
         dlanes.copy_from_host(lanes.data(), batch * 4);
         dout.fill(0xff);
@@ -2253,8 +2273,11 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
                 auto row_k = extract_request_columns(k, kv_column_elements, width, b, valid[b]);
                 auto row_v = extract_request_columns(v, kv_column_elements, width, b, valid[b]);
                 append_cache(expected[lanes[b]], row_k, row_v, row_positions);
-                insert_request_columns(ideal_attention(row_q, expected[lanes[b]], row_positions),
-                                       q_column_elements, width, b, reference);
+                const std::vector<int> row_places(places.begin() + b * width,
+                                                  places.begin() + b * width + valid[b]);
+                insert_request_columns(
+                    ideal_attention(row_q, expected[lanes[b]], row_positions, row_places),
+                    q_column_elements, width, b, reference);
             }
         if (test_case.graph_replay && (phase == 0 || !graph_limits.empty())) {
             launch();
@@ -2274,9 +2297,10 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
         else
             launch();
         cuda_synchronize(execution.stream);
-        const std::string label = std::string("causal batch ") + geometry.name + " " +
-                                  cache_name(storage) + " W=" + std::to_string(width) +
-                                  " B=" + std::to_string(batch) + " phase=" + std::to_string(phase);
+        const std::string label = std::string(beside ? "side columns " : "causal batch ") +
+                                  geometry.name + " " + cache_name(storage) +
+                                  " W=" + std::to_string(width) + " B=" + std::to_string(batch) +
+                                  " phase=" + std::to_string(phase);
         const auto output = copy_from_guarded<std::uint16_t>(dout, q.size());
         failures += verify_attention(label, bf16_bits_to_double(output), reference,
                                      attention_criterion(storage));
@@ -2307,6 +2331,7 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
                     verify_input(label + " k unchanged", dk, k_bits) +
                     verify_input(label + " v unchanged", dv, v_bits);
         failures += verify_positions(label + " positions unchanged", dp, positions) +
+                    verify_positions(label + " places unchanged", dplaces, places) +
                     verify_positions(label + " counts unchanged", dvalid, valid) +
                     verify_positions(label + " lanes unchanged", dlanes, lanes);
         failures += dout.verify_guards(label) + scratch.verify_guards(label);
@@ -2335,7 +2360,8 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
             // what this check is about.
             ops::causal_softmax_attention(tq, tk, tv, tp, masked ? tvalid : Tensor{}, tlanes,
                                           op_geometry(geometry), kAttentionScale, cache.view(),
-                                          envelope, workspace, texpected, execution);
+                                          envelope, workspace, texpected, execution, nullptr,
+                                          beside);
             cuda_synchronize(execution.stream);
             failures +=
                 verify_exact((label + " ungated repeat").c_str(),
@@ -2343,7 +2369,7 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
             ops::sigmoid_mul(tgate, texpected, execution.stream);
             ops::causal_softmax_attention(tq, tk, tv, tp, masked ? tvalid : Tensor{}, tlanes,
                                           op_geometry(geometry), kAttentionScale, cache.view(),
-                                          envelope, workspace, tout, execution, &tgate);
+                                          envelope, workspace, tout, execution, &tgate, beside);
             cuda_synchronize(execution.stream);
             const auto gated_output = copy_from_guarded<std::uint16_t>(dout, q.size());
             failures += verify_exact((label + " fused gate").c_str(), gated_output,
@@ -2490,6 +2516,36 @@ int run_verify_width_cases(DeviceExecutionView execution, KvCacheStorage storage
                         MappingPattern::Fragmented);
     }
 
+    return failures;
+}
+
+// Side drafts of a verify: every width of a round, one row and several, a row without any, one
+// whose chain is a single column, one without a live column; windows shorter than a split and over
+// several.
+int run_side_cases(DeviceExecutionView execution, KvCacheStorage storage) {
+    int failures = 0;
+    for (int width = 2; width <= 16; ++width) {
+        const Geometry& geometry = kGeometries[width % std::size(kGeometries)];
+        BatchAttentionCase one{
+            width, {width % 2 == 0 ? 0 : 1023 + width}, {width},
+            {0},   MappingPattern::Fragmented,          static_cast<unsigned>(3000 + width)};
+        one.sides = {width / 2};
+        failures += run_batch_case(execution, geometry, storage, one);
+    }
+    for (const Geometry& geometry : kGeometries) {
+        BatchAttentionCase rows{16,
+                                {0, 61, 2041, 127, 63, 4095, 0, 511},
+                                {16, 9, 12, 0, 7, 16, 2, 1},
+                                {7, 0, 4, 2, 6, 1, 5, 3},
+                                MappingPattern::Fragmented,
+                                3100u,
+                                true};
+        rows.sides = {10, 0, 6, 0, 6, 11, 1, 0};
+        failures += run_batch_case(execution, geometry, storage, rows);
+        BatchAttentionCase deep{9, {40000}, {9}, {0}, MappingPattern::Fragmented, 3101u};
+        deep.sides = {3};
+        failures += run_batch_case(execution, geometry, storage, deep);
+    }
     return failures;
 }
 
@@ -3582,6 +3638,7 @@ int run_storage_cases(DeviceExecutionView execution, KvCacheStorage storage) {
         failures += verify_aligned_position_partition();
     }
     failures += run_verify_width_cases(execution, storage);
+    failures += run_side_cases(execution, storage);
     failures += run_numerical_profile_cases(execution, storage);
     // The INT8 prompt kernel runs its last wave as 64-row CTAs by SM count (an RTX 3090's 82 SMs
     // split four slots of a 1024-wide h24 call): these counts reach that layout on any card.

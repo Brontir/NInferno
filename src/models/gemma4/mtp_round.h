@@ -7,18 +7,11 @@
 #include "models/gemma4/model.h"
 #include "models/gemma4/target.h"
 #include "models/speculation/draft_round.h"
+#include "ninferno/ops/draft_choices.h"
 
 #include <cstdint>
 
 namespace ninferno::models::gemma4 {
-
-// What a step might have drafted instead (ops::draft_choices): I32 and FP32 [kDraftChoices, B], and
-// the Op's I32 [B] counters, zero between steps.
-struct DraftChoices {
-    Tensor tokens;
-    Tensor probabilities;
-    Tensor arrived;
-};
 
 // The drafter's step over caches it does not own: B rows at once, each attending the target's
 // last sliding and last full layer through its binding row (ops::Gemma4KvLayer). A step consumes
@@ -48,7 +41,7 @@ public:
               const Tensor& query_positions, const Tensor& key_positions,
               const ops::Gemma4KvLayer& sliding, const ops::Gemma4KvLayer& full,
               ops::Gemma4AttentionEnvelope envelope, Tensor& next, Tensor& carry_out,
-              DraftChoices* choices = nullptr, std::int32_t dump_step = -1) const;
+              ops::DraftChoices* choices = nullptr, std::int32_t dump_step = -1) const;
 
 private:
     const Drafter& drafter_;

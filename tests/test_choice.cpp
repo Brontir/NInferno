@@ -2521,7 +2521,7 @@ void prices_gemma_attention_tiles(const json& fixture) {
     check(b > 0 && std::abs(a / b - 35.0 / 20) < 1e-9, "a KV-shared Gemma 4: its attending layers' heads and count");
 }
 
-// Gemma 4's prompt kernel over FP8 rows by its CTAs (kGemmaPromptCost; DECISIONS 139): the calls
+// Gemma 4's prompt kernel over FP8 rows by its CTAs (kGemmaPromptCost; DECISIONS 155): the calls
 // tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on five boards.
 void prices_gemma_prompt_kernel() {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
@@ -2559,7 +2559,7 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 100 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
+    check(calls == 160 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
           "Gemma 4's prompt kernel by its CTAs: 5 % in the root mean square, no call off by 16 %");
 }
 

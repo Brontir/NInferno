@@ -765,8 +765,17 @@ struct FoldAccess {
         return rows.row[coord.batch].commit_columns;
     }
 
-    __device__ __forceinline__ std::int64_t record_outer(const RecurrentCoordinates& coord) const {
-        return static_cast<std::int64_t>(coord.layer) * record_capacity + coord.batch;
+    // Column 0 of the row's records.
+    __device__ __forceinline__ std::int64_t first_column(const RecurrentCoordinates& coord) const {
+        return (static_cast<std::int64_t>(coord.layer) * record_capacity + coord.batch) * width;
+    }
+
+    // The column that recorded transition `token` (GdnReplayFoldRow::last_column).
+    __device__ __forceinline__ std::int64_t column(const RecurrentCoordinates& coord,
+                                                   std::int32_t token) const {
+        const GdnReplayFoldKernelRow& row = rows.row[coord.batch];
+        const bool beside                 = row.last_column != 0 && token + 1 == row.commit_columns;
+        return first_column(coord) + (beside ? row.last_column : token);
     }
 
     __device__ __forceinline__ const StateT*
@@ -789,20 +798,18 @@ struct FoldAccess {
 
     __device__ __forceinline__ const __nv_bfloat16* key_ptr(const RecurrentCoordinates& coord,
                                                             std::int32_t token) const {
-        const std::int64_t column = record_outer(coord) * width + token;
-        return key_record + (column * qk_heads() + coord.qk_head) * kStateDim;
+        return key_record + (column(coord, token) * qk_heads() + coord.qk_head) * kStateDim;
     }
 
     __device__ __forceinline__ const __nv_bfloat16* value_ptr(const RecurrentCoordinates& coord,
                                                               std::int32_t token) const {
-        const std::int64_t column = record_outer(coord) * width + token;
-        return value_record + (column * value_heads() + coord.value_head) * kStateDim;
+        return value_record + (column(coord, token) * value_heads() + coord.value_head) * kStateDim;
     }
 
     __device__ __forceinline__ RawGatePair load_gate(const RecurrentCoordinates& coord,
                                                      std::int32_t token) const {
-        const std::int64_t column = record_outer(coord) * width + token;
-        return load_record_gate(gate_record, column * value_heads() + coord.value_head);
+        return load_record_gate(gate_record,
+                                column(coord, token) * value_heads() + coord.value_head);
     }
 
     __device__ __forceinline__ void
@@ -836,24 +843,20 @@ struct FoldAccess {
             static_cast<std::int64_t>(rows.row[coord.batch].destination_state_slot) *
                 (3LL * channels) +
             channel;
-        const __nv_bfloat16* record =
-            conv_record + record_outer(coord) * width * channels + channel;
+        const __nv_bfloat16* record = conv_record + first_column(coord) * channels + channel;
 
         __nv_bfloat16 h0;
         __nv_bfloat16 h1;
-        __nv_bfloat16 h2;
+        const __nv_bfloat16 h2 = conv_record[column(coord, commit - 1) * channels + channel];
         if (commit == 1) {
             h0 = source_history[channels];
             h1 = source_history[2LL * channels];
-            h2 = record[0];
         } else if (commit == 2) {
             h0 = source_history[2LL * channels];
             h1 = record[0];
-            h2 = record[channels];
         } else {
             h0 = record[static_cast<std::int64_t>(commit - 3) * channels];
             h1 = record[static_cast<std::int64_t>(commit - 2) * channels];
-            h2 = record[static_cast<std::int64_t>(commit - 1) * channels];
         }
         destination_history[0]                             = h0;
         destination_history[channels]       = h1;
@@ -903,6 +906,39 @@ run_recurrent_sequence(float (&state)[kDvPerWarp][kQkPerLane], const Access& acc
         }
 
         Effects::template publish_output<NormalizeInputs>(state, access, coord, token);
+    }
+}
+
+// The recurrence of a chain with columns beside it (GdnSideColumns), recorded: each column past the
+// chain's takes a copy of the state its parent leaves, in registers, and drops it after its output.
+// `parents` holds every column's parent, for those of the chain anything.
+template <class Access>
+__device__ __forceinline__ void
+run_recurrent_sides(float (&state)[kDvPerWarp][kQkPerLane], const Access& access,
+                    const RecurrentCoordinates& coord, std::int32_t chain, std::int32_t valid,
+                    const std::int32_t* parents) {
+    const auto step = [&](float (&from)[kDvPerWarp][kQkPerLane], std::int32_t token) {
+        const RawQkLane key = load_raw_qk_lane(access.key_ptr(coord, token), coord.dqk_base);
+        RecordEffects::observe_key(access, coord, token, key);
+        const RawGatePair gate = access.load_gate(coord, token);
+        const RawValueLane value =
+            load_value_lane(access.value_ptr(coord, token), coord.lane, coord.dv_base);
+        RecordEffects::observe_value_gate(access, coord, token, value, gate);
+        apply_gdn_transition<true>(from, key.value, value.value, gate.g, gate.beta);
+        RecordEffects::template publish_output<true>(from, access, coord, token);
+    };
+    for (std::int32_t token = 0; token < chain; ++token) {
+        step(state, token);
+        for (std::int32_t side = chain; side < valid; ++side) {
+            if (parents[side] != token) { continue; }
+            __align__(16) float own[kDvPerWarp][kQkPerLane];
+#pragma unroll
+            for (int r = 0; r < kDvPerWarp; ++r) {
+#pragma unroll
+                for (int c = 0; c < kQkPerLane; ++c) { own[r][c] = state[r][c]; }
+            }
+            step(own, side);
+        }
     }
 }
 
@@ -1015,6 +1051,29 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
     } else {
         run_recurrent_sequence<true, RecordEffects>(state, access, coord, valid);
     }
+    zero_output_suffix(access, coord, valid, access.width);
+}
+
+// The record of a window with side columns, which fits the stage (gated_delta_net_replay_record).
+template <class StateT = float>
+__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
+    recurrent_record_sides_kernel(RecordAccess<true, StateT> access, const std::int32_t* places,
+                                  const std::int32_t* chain_columns) {
+    const RecurrentCoordinates coord = access.coordinates();
+    __align__(16) float state[kDvPerWarp][kQkPerLane];
+    load_state_tile(state, access.state_read_base(coord), coord);
+    pdl::wait_for_dependencies(); // as recurrent_record_kernel
+    const std::int32_t valid = access.active_columns(coord);
+    __shared__ RecordStage stage;
+    __shared__ std::int32_t parents[kRecordStageTokens];
+    const int tid = coord.warp * kWarpSize + coord.lane;
+    if (tid < valid) {
+        const std::int64_t first = access.column(coord, 0);
+        parents[tid]             = places[first + tid] - places[first] - 1;
+    }
+    stage_record_window(stage, access, coord, valid);
+    const StagedRecordAccess<true, StateT> staged{access, &stage};
+    run_recurrent_sides(state, staged, coord, chain_columns[coord.batch], valid, parents);
     zero_output_suffix(access, coord, valid, access.width);
 }
 

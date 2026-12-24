@@ -5,6 +5,7 @@
 
 #include "core/arena.h"
 #include "core/weight.h"
+#include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 
 #include <cuda_runtime.h>
@@ -64,8 +65,7 @@ quantized_weight::PackedWeight make_hashed_nvfp4_weight(std::int32_t n, std::int
 //   * segment cases feed activations that are zero outside the first or the last K block, so the
 //     result is exactly that block's contribution; a kernel that skips or misreads the last block
 //     of a row (the ragged phase of K=2112 above all) returns zero or the wrong block and fails.
-//     A block is 64 values on the A16 path and 256 on the A4 path, whose activation rounding
-//     needs that many terms to stay inside its criterion;
+//     A block is 64 values on the A16 path and 256 on the A4 path;
 //   * controls corrupt the device copy of the weight while the oracle keeps the true one: the
 //     scale plane shifted by one stored unit, the scales of the last 64 values cleared, or the
 //     first two row tiles swapped. A check that passes one of them has not looked at what it
@@ -110,7 +110,7 @@ public:
         for (std::int32_t row : {1, 31, 127, 128, 129, 200, 255}) rows_.push_back(row);
         std::sort(rows_.begin(), rows_.end());
         rows_.erase(std::unique(rows_.begin(), rows_.end()), rows_.end());
-        oracle_weight_ = quantized_weight::materialize_rows_fp32(packed_, rows_);
+        oracle_weight_ = decoded_rows(packed_, rows_);
     }
 
     const Problem& problem() const { return problem_; }
@@ -205,10 +205,10 @@ struct CaseSpec {
     std::int32_t t;
     Segment segment;
     Corruption corruption;
-    // Judge the result by the A16 criterion whatever activation it was fed. A clean case then
-    // passes only under A16Only: an AllowA4 result is W4A4 and must be caught as wrong, the
-    // control that the A16 criterion tells BF16 activations from FP4-quantized ones.
-    bool judge_a16 = false;
+    // Compare an A4 path's result with the sums of the activation itself, not of what FP4 makes of
+    // it. A clean case then passes only under A16Only: an AllowA4 result is W4A4 and must be
+    // caught as wrong, the control that the criterion tells the two activations apart.
+    bool unquantized = false;
 };
 
 // Returns one failure when the outcome differs from the expectation: a clean case must pass the
@@ -263,6 +263,11 @@ int run_case(const std::string& label, const HostProblem& host, const CaseSpec& 
                 bf16_to_f32(activation[static_cast<std::size_t>(columns[c]) * k + column]);
         }
     }
+    const auto sizes = token_sizes(oracle_x, k);
+    const bool a4    = spec.compute == ActivationCompute::A4;
+    if (a4 && !spec.unquantized) {
+        oracle_x = nvfp4_a4_activation(oracle_x, weight.input_scale_divisor);
+    }
     std::vector<double> reference(rows.size() * columns.size());
     cpu_linear_gemm_fp64(host.oracle_weight().data(), oracle_x.data(), reference.data(),
                          static_cast<std::int32_t>(rows.size()), k,
@@ -277,18 +282,21 @@ int run_case(const std::string& label, const HostProblem& host, const CaseSpec& 
         for (const std::int32_t row : rows) actual.push_back(bf16_to_f32(column_bits[row]));
     }
 
+    // Each token in units of its activation (token_sizes).
+    divide_by_token(actual, sizes);
+    divide_by_token(reference, sizes);
     const ReductionCriterion criterion =
-        linear_criterion(spec.judge_a16 ? ActivationCompute::A16 : spec.compute);
+        linear_criterion(a4 ? ActivationCompute::A16 : spec.compute);
     const ReductionStats stats = compute_reduction_stats(actual.data(), reference.data(),
                                                          static_cast<std::int64_t>(actual.size()));
     const bool passes =
         reduction_passes(stats, static_cast<std::int64_t>(actual.size()), criterion);
     const bool expect_pass = spec.corruption == Corruption::None &&
-                             (!spec.judge_a16 || spec.policy == ops::LinearPolicy::A16Only);
+                             (!spec.unquantized || spec.policy == ops::LinearPolicy::A16Only);
     const double gross = gross_error_limit(stats, criterion);
     std::printf("GEMMA4_CASE %s%s corruption=%s expect=%s result=%s rel_l2=%.6g rel_l2_limit=%.6g "
                 "rel_l2_ratio=%.4g gross_ratio=%.4g non_finite=%d\n",
-                label.c_str(), spec.judge_a16 ? " judged=A16" : "",
+                label.c_str(), spec.unquantized ? " unquantized" : "",
                 corruption_name(spec.corruption), expect_pass ? "pass" : "fail",
                 passes ? "pass" : "fail", stats.relative_l2, criterion.relative_l2,
                 stats.relative_l2 / criterion.relative_l2,
@@ -385,7 +393,7 @@ int run_format() {
             run_isolation(kFormat, host, ActivationCompute::A4, ops::LinearPolicy::AllowA4, "A4",
                           256, {64, 300, 2048},
                           {Corruption::ScaleShift, Corruption::LastBlockZero, Corruption::RowSwap});
-        // One activation, both policies, the A16 criterion. T=64 is past every shape's A4
+        // One activation, both policies, against its own sums. T=64 is past every shape's A4
         // crossover, so AllowA4 serves it W4A4 and must fail where A16Only passes.
         const CaseSpec judged[]{
             {ActivationCompute::A4, ops::LinearPolicy::A16Only, 16, Segment{}, Corruption::None,

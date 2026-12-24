@@ -43,6 +43,22 @@ void grouped(const CausalAttentionOperands& p, Bf16KvCacheView<Writable> cache, 
         launch_bf16_kv_merge<G, Bf16KvMergeSchedule<256>, MultiBatch, Masked, Writable,
                              aligned_capable>(p, cache, plan.partition, partial, stream);
     };
+    if (p.places != nullptr) {
+        // Columns beside a chain: one instance, whatever the rows.
+        if constexpr (Writable && Instance != Bf16KvInstance::GroupedDecode) {
+            if (cache.valid_columns == nullptr)
+                throw std::invalid_argument("BF16 attention: places need the live columns");
+            launch_bf16_kv_grouped_mma<G, S, true, true, Writable, Input, false, false, true>(
+                p, cache, input, plan.partition, partial, stream);
+            const auto merge = [&]<bool MultiBatch>() {
+                launch_bf16_kv_merge<G, Bf16KvMergeSchedule<256>, MultiBatch, true, Writable,
+                                     aligned_capable>(p, cache, plan.partition, partial, stream);
+            };
+            return p.batch == 1 ? merge.template operator()<false>()
+                                : merge.template operator()<true>();
+        }
+        throw std::logic_error("BF16 attention: places need a call that appends two columns");
+    }
     if (p.batch == 1) {
         if (cache.valid_columns)
             invoke.template operator()<false, true>();
@@ -98,13 +114,15 @@ template <class Input>
 void execute_grouped(const Tensor& q, Input input, const Tensor& positions, float scale,
                      PagedKVBatchLayerView cache, const Tensor* valid, const Tensor* rows,
                      const Bf16KvCausalPlan& plan, WorkspaceArena& workspace, Tensor& out,
-                     cudaStream_t stream, const __nv_bfloat16* gate = nullptr) {
+                     cudaStream_t stream, const __nv_bfloat16* gate = nullptr,
+                     const std::int32_t* places = nullptr) {
     auto scope      = workspace.scope();
     auto storage    = allocate_causal_partials(workspace, plan.query_heads, plan.launch_columns,
                                                plan.partition.capacity, plan.batch);
     auto p          = make_causal_operands(q, positions, out, scale, plan.envelope.max_visible_keys,
                                            cache.num_kv_heads);
     p.gate          = gate;
+    p.places           = places;
     const auto view = bf16_kv_cache_view<Input::writes_cache>(cache, valid, rows);
     const auto partial = storage.view();
     // A chunked call reads its keys from the cache (bf16_kv_append_attention appends them first).
@@ -128,9 +146,11 @@ bool bf16_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               const Tensor& positions, const Tensor& valid_columns,
                               const Tensor& table_rows, float scale, PagedKVBatchLayerView cache,
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
-                              Tensor& out, DeviceExecutionView execution, const Tensor* gate) {
+                              Tensor& out, DeviceExecutionView execution, const Tensor* gate,
+                              const Tensor* places) {
     const cudaStream_t stream = execution.stream;
-    if (causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2], kBf16KvGroupedMaxWidth)) {
+    if (places == nullptr &&
+        causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2], kBf16KvGroupedMaxWidth)) {
         kv_cache_append_batch_launch(k, v, positions, valid_columns, table_rows, cache, stream);
         bf16_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                             cache.num_kv_heads),
@@ -158,7 +178,8 @@ bool bf16_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                     CausalAppendInput{static_cast<const __nv_bfloat16*>(k.data),
                                       static_cast<const __nv_bfloat16*>(v.data)},
                     positions, scale, cache, &valid_columns, &table_rows, plan, workspace, out,
-                    stream, gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr);
+                    stream, gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr,
+                    places ? static_cast<const std::int32_t*>(places->data) : nullptr);
     return true;
 }
 

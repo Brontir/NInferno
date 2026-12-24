@@ -548,16 +548,26 @@ std::optional<RouteAnswer> tiled_rule(const Ask& ask, const Problem& problem,
     return std::nullopt;
 }
 
+// A BF16 weight of few rows in a prefill's call (few_rows_route).
+std::optional<RouteAnswer> few_rows_rule(const Ask& ask, const Problem& problem,
+                                         const Weight& weight) {
+    if (!ask.prefill_band()) return std::nullopt;
+    const auto r = few_rows_route(problem, weight, ask.tokens);
+    return r ? std::optional(by_rule(*r, "few-rows-rule")) : std::nullopt;
+}
+
 // BF16 weights take the staged register MMA (same bytes, operands through shared memory): under
-// the prefill profile the first schedule that fits the build, and outside it once its 64x64 tiles
-// cover half the SMs, with the largest tile whose grid still fills them (staged_speed_route). Only
-// on the native BF16 MMA: where it is emulated its tiles lost to the register MMA, x2.5..4 on
-// Turing (RTX 2080 Ti, BF16 N 1536 K 2048, T 17..1024: 142..1005 us against 35..402) and x6..8 on
-// Volta's FP32 FMAs (V100, T 17..128: 942 us against 110).
+// the prefill profile the first schedule that fits the build, but the register MMA's own tiles over
+// a short K, most of which the pipeline spends on its start (rmma_rule: the same sums); outside it
+// once its 64x64 tiles cover half the SMs, with the largest tile whose grid still fills them
+// (staged_speed_route). Only on the native BF16 MMA: where it is emulated its tiles lost to the
+// register MMA, x2.5..4 on Turing (RTX 2080 Ti, BF16 N 1536 K 2048, T 17..1024: 142..1005 us
+// against 35..402) and x6..8 on Volta's FP32 FMAs (V100, T 17..128: 942 us against 110).
 std::optional<RouteAnswer> staged_rule(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     if (!bf16_mma_native()) return std::nullopt;
     if (ask.prefill_band()) {
+        if (problem.k < kStagedMinK) return std::nullopt;
         for (int i = 0; i < staged_schedule_count(); ++i) {
             const Route r{Family::StagedMma, static_cast<std::uint8_t>(i)};
             if (route_admits(r, weight, problem.policy)) return by_rule(r, "staged-rule");
@@ -619,6 +629,7 @@ constexpr NamedAuthority kRuleAuthorities[] = {
     {"w4a8-rule", w4a8_rule},
     {"mmq-verify-rule", mmq_verify},
     {"tiled-rule", tiled_rule},
+    {"few-rows-rule", few_rows_rule},
     {"staged-rule", staged_rule},
     {"rmma-rule", rmma_rule},
     {"rmma-narrow-fallback", rmma_narrow_fallback},
