@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 156;
+constexpr std::size_t kExpectedRecords = 159;
 
 int failures = 0;
 
@@ -414,6 +414,7 @@ const std::vector<Spec>& specs() {
          Mode::Definitions,
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
+        {fit::kWideShape, Mode::RecordedOnly, {}},
         {fit::kInt8PromptCost, Mode::RecordedOnly, {}},
         {fit::kRope, Mode::RecordedOnly, {}},
         {fit::kRmsNorm, Mode::RecordedOnly, {}},

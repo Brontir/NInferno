@@ -11,7 +11,8 @@
 //   largest        a bound of the superblock's weights over 64 (kWideWeightBound), one number for
 //                  the four lanes that share a row;
 //   Scales, scales the scales of the lane's blocks times `by`, a power of two, in FP16;
-//   Run, run       the bytes of a run's codes;
+//   Run, run       the bytes of a run's codes; `before` holds the run before an odd one, which a
+//                  codec takes what the two share from;
 //   weights        a step's four weights: the MMA's operand words of the row.
 // The lane is its column c, 0 .. 3.
 //
@@ -158,7 +159,8 @@ struct Q45K : NoTable {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         Run r;
         r.low = plane_load<uint2>(a.codes, block, kBytes, 16 + kHigh + 32 * c + 8 * u);
         if constexpr (Bits == 5) {
@@ -193,7 +195,7 @@ struct Q45K : NoTable {
 // Q6_K: 128 bytes of nibbles and 64 of high bit pairs a superblock (codes), 16 int8 scales (high),
 // an FP16 d (scales).
 struct Q6K : NoTable {
-    static constexpr WideOrder kOrder = WideOrder::Quarters;
+    static constexpr WideOrder kOrder = WideOrder::Eighths;
 
     struct Head {
         uint2 scale; // the half's eight
@@ -203,7 +205,7 @@ struct Q6K : NoTable {
         unsigned pair[2]; // of the four blocks
     };
     struct Run {
-        unsigned low[2], high;
+        uint2 low, high;
     };
 
     template <class Args>
@@ -227,23 +229,26 @@ struct Q6K : NoTable {
                 two_halves(of(h.scale.y, 0), of(h.scale.y, 16))};
     }
 
+    // Blocks u % 2 and + 2 of the half: the nibbles of the same bytes. All four have their high bits
+    // in the same bytes, block j at bit 2j.
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
-        const unsigned at = 16 * (c & 1) + 4 * u;
-        return {{plane_load<unsigned>(a.codes, block, 192, 64 * (c >> 1) + at),
-                 plane_load<unsigned>(a.codes, block, 192, 64 * (c >> 1) + 32 + at)},
-                plane_load<unsigned>(a.codes, block, 192, 128 + 32 * (c >> 1) + at)};
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        const unsigned at = 16 * (c & 1) + 8 * (u >> 1);
+        return {plane_load<uint2>(a.codes, block, 192, 64 * (c >> 1) + 32 * (u & 1) + at),
+                (u & 1) != 0 ? before.high
+                             : plane_load<uint2>(a.codes, block, 192, 128 + 32 * (c >> 1) + at)};
     }
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s,
-                                                   int /*u*/, int step, unsigned (&out)[2]) {
-        const unsigned low  = r.low[step & 1];
-        const unsigned high = step == 0   ? r.high << 4
-                              : step == 1 ? r.high << 2
-                              : step == 2 ? r.high
-                                          : r.high >> 2;
-        scaled<32>(((step < 2 ? low : low >> 4) & 0x0f0f0f0fU) | (high & 0x30303030U),
-                   both(s.pair[step >> 1], (step & 1) != 0), out);
+                                                   int u, int step, unsigned (&out)[2]) {
+        const unsigned low  = (step & 1) != 0 ? r.low.y : r.low.x;
+        const unsigned high = (step & 1) != 0 ? r.high.y : r.high.x;
+        const bool odd      = (u & 1) != 0;
+        const unsigned code =
+            step < 2 ? (low & 0x0f0f0f0fU) | ((odd ? high << 2 : high << 4) & 0x30303030U)
+                     : ((low >> 4) & 0x0f0f0f0fU) | ((odd ? high >> 2 : high) & 0x30303030U);
+        scaled<32>(code, both(s.pair[step >> 1], odd), out);
     }
 };
 
@@ -291,7 +296,8 @@ struct Q3K : NoTable {
 
     // The hmask bit of block j of the half to bit j of every byte.
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         const unsigned at = 16 * (c & 1) + 4 * u;
         return {plane_load<unsigned>(a.codes, block, 96, 32 + 32 * (c >> 1) + at),
                 plane_load<unsigned>(a.codes, block, 96, at) >> (4 * (c >> 1))};
@@ -343,7 +349,8 @@ struct Q2K : NoTable {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         return plane_load<unsigned>(a.codes, block, 64, 32 * (c >> 1) + 16 * (c & 1) + 4 * u);
     }
 
@@ -380,11 +387,9 @@ struct BlockScales {
 
 // Q8_0 (q8_g32): 256 int8 codes a superblock (codes), an FP16 d a block (scales).
 struct Q8 : NoTable, BlockScales {
-    static constexpr WideOrder kOrder = WideOrder::Halves;
+    static constexpr WideOrder kOrder = WideOrder::Straight;
 
-    struct Run {
-        uint2 block[2];
-    };
+    using Run = uint4;
 
     template <class Args>
     __device__ __forceinline__ static Head head(const Args& a, int c, unsigned block) {
@@ -398,15 +403,15 @@ struct Q8 : NoTable, BlockScales {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
-        return {{plane_load<uint2>(a.codes, block, 256, 64 * c + 8 * u),
-                 plane_load<uint2>(a.codes, block, 256, 64 * c + 32 + 8 * u)}};
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        return plane_load<uint4>(a.codes, block, 256, 64 * c + 16 * u);
     }
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s,
-                                                   int /*u*/, int step, unsigned (&out)[2]) {
-        const uint2 w = r.block[step >> 1];
-        scaled<128>(((step & 1) != 0 ? w.y : w.x) ^ 0x80808080U, both(s.pair, step >= 2), out);
+                                                   int u, int step, unsigned (&out)[2]) {
+        const unsigned w = step == 0 ? r.x : step == 1 ? r.y : step == 2 ? r.z : r.w;
+        scaled<128>(w ^ 0x80808080U, both(s.pair, u >= 2), out);
     }
 };
 
@@ -431,7 +436,8 @@ struct Q40 : NoTable, BlockScales {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         return plane_load<uint2>(a.codes, block, 128, 32 * c + 8 * u);
     }
 
@@ -495,7 +501,8 @@ struct Iq4Xs : NoTable {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         return plane_load<uint2>(a.codes, block, 128, 32 * c + 8 * u);
     }
 
@@ -580,12 +587,13 @@ struct Iq3Xxs : Grid<Iq3Xxs, 256> {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         return plane_load<unsigned>(a.codes, block, 64, 16 * c + 4 * u);
     }
 
-    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
-                                                   unsigned (&out)[2]) {
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s,
+                                                   int u, int step, unsigned (&out)[2]) {
         const unsigned at    = (step == 0 ? r << 2 : r >> (8 * step - 2)) & 0x3fcU;
         const unsigned signs = s.signs[u >> 1] >> (16 * (u & 1) + 4 * step);
         scaled<128>(with_signs(table_word(at), signs), both(s.pair, u >= 2), out);
@@ -628,13 +636,14 @@ struct Iq3S : Grid<Iq3S, 512> {
     }
 
     template <class Args>
-    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u) {
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
         return {plane_load<unsigned>(a.codes, block, 104, 16 * c + 4 * u),
                 plane_load<std::uint16_t>(a.codes, block, 104, 72 + 8 * c + 2 * u)};
     }
 
-    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
-                                                   unsigned (&out)[2]) {
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s,
+                                                   int u, int step, unsigned (&out)[2]) {
         const unsigned at = ((step == 0 ? r.low << 2 : r.low >> (8 * step - 2)) & 0x3fcU) |
                             (((s.ninth >> (4 * u + step)) & 1U) << 10);
         scaled<128>(odd_with_signs(table_word(at), r.signs >> (4 * step)), both(s.pair, u >= 2),

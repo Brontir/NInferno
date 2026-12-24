@@ -43,6 +43,7 @@ inline constexpr int kWideColumnStep  = 32; // that both are multiples of
 enum class WideOrder : std::uint8_t {
     Halves,   // blocks 2c and 2c + 1 of 32 values, eight of each in turn
     Quarters, // 16 values of each of the four blocks 4 (c / 2) .. + 3
+    Eighths,  // the same, eight of block j and of block j + 2 in turn
     Nibbles,  // block 2c, its values j and 16 + j together, then block 2c + 1
     Straight, // blocks 2c and 2c + 1, as their values follow one another
 };
@@ -53,6 +54,10 @@ enum class WideOrder : std::uint8_t {
     if (order == WideOrder::Halves) return 64 * c + 32 * second + 8 * run + 4 * odd;
     if (order == WideOrder::Quarters) {
         return 128 * (c >> 1) + 32 * (step & 3) + 16 * (c & 1) + 4 * run;
+    }
+    if (order == WideOrder::Eighths) {
+        return 128 * (c >> 1) + 32 * ((run & 1) + 2 * second) + 16 * (c & 1) + 8 * (run >> 1) +
+               4 * odd;
     }
     if (order == WideOrder::Straight) return 64 * c + 4 * step;
     return 64 * c + 32 * (run >> 1) + 16 * second + 8 * (run & 1) + 4 * odd;
@@ -73,7 +78,8 @@ enum class WideOrder : std::uint8_t {
 }
 
 static_assert(wide_order_is_whole(WideOrder::Halves) && wide_order_is_whole(WideOrder::Quarters) &&
-              wide_order_is_whole(WideOrder::Nibbles) && wide_order_is_whole(WideOrder::Straight));
+              wide_order_is_whole(WideOrder::Eighths) && wide_order_is_whole(WideOrder::Nibbles) &&
+              wide_order_is_whole(WideOrder::Straight));
 
 // The parts of K. An output adds the products of a part to an FP16, sixteen a time, and then the
 // parts, and of both sums the longer makes most of its error: 16 superblocks (K 4096) or fewer are a
@@ -157,9 +163,9 @@ struct WideGrid {
 
 // What the tile takes, in clocks of its SM: a superblock, whose products alone are 128 a token; a
 // CTA's start and its outputs; a part handed over, and one added by the CTA that waited for it; and
-// the bytes a clock an SM reads of the parts in wide_collect_kernel. Fitted to every way to share
-// the last wave of 275 calls (five shapes, 32 to 1,024 tokens, on an RTX 3060, 4070 Ti SUPER, 4090,
-// 5070 Ti and 5090): the plan it takes is 0.8 % slower than the best one on average, 14 % at most.
+// the bytes a clock an SM reads of the parts in wide_collect_kernel. Fitted to the plans of 275
+// calls on five boards (tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md): the one
+// it takes is 0.6 % slower than the best on average, 14 % at most.
 struct WideClocks {
     int superblock, start, handed, added;
 };

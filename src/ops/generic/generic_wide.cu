@@ -14,6 +14,7 @@ void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const 
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     const auto kernel = order == WideOrder::Halves     ? wide::wide_prepare_kernel<WideOrder::Halves>
                         : order == WideOrder::Quarters ? wide::wide_prepare_kernel<WideOrder::Quarters>
+                        : order == WideOrder::Eighths  ? wide::wide_prepare_kernel<WideOrder::Eighths>
                         : order == WideOrder::Nibbles  ? wide::wide_prepare_kernel<WideOrder::Nibbles>
                                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(a.tokens);

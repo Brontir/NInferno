@@ -292,12 +292,13 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
         // The lanes load a run of four K steps, or a step, while the MMAs before it run; the loads
         // lie between products, where a lane waits for the tensor unit anyway. Where they lie
         // decides the speed: a warp has six barriers for all it loads, so a wait is for the latest
-        // load on its barrier, and one asked for just before a wait costs a trip to the L2.
+        // load on its barrier, and one asked for just before a wait costs a trip to the L2. The
+        // loop holds two runs, so that a codec knows in each which half of a word is its own.
         //   32 and 64 tokens leave registers for the activation of eight steps: a run asks for all of
         //   the next one behind its first products, and none of it is younger than a third of a run.
         //   96 leave them for two: a step asks for the one after the next, the last step for none.
         constexpr bool kRunAhead = Columns <= 64;
-        constexpr int kRuns = kRunAhead ? 2 : 1, kHeld = kRunAhead ? 8 : 2;
+        constexpr int kHeld = kRunAhead ? 8 : 2;
 
         // The weights: of rows q and q + 8 of either sixteen, the codes of two runs.
         unsigned block[kSixteens][2]; // in the weight
@@ -312,7 +313,7 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
                                   static_cast<unsigned>(grid.superblocks) +
                               begin;
                 head[f][i]    = C::head(a, c, block[f][i]);
-                runs[0][f][i] = C::run(a, c, block[f][i], 0);
+                runs[0][f][i] = C::run(a, c, block[f][i], 0, {});
             }
         }
         // The activation, of kHeld steps.
@@ -328,7 +329,6 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
             values[step % kHeld][n]     = make_uint2(v.x, v.y);
             values[step % kHeld][n + 1] = make_uint2(v.z, v.w);
         };
-        pdl::wait_for_dependencies(); // the first time
 #pragma unroll
         for (int step = 0; step < (kRunAhead ? 4 : 1); ++step) {
 #pragma unroll
@@ -352,15 +352,15 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
             // Here once, or the compiler does it in every run.
             __syncwarp();
 #pragma unroll 1
-            for (int u0 = 0; u0 < 4; u0 += kRuns) {
+            for (int u0 = 0; u0 < 4; u0 += 2) {
 #pragma unroll
-                for (int r = 0; r < kRuns; ++r) {
-                    const int u = u0 + r;
+                for (int r = 0; r < 2; ++r) {
+                    const int u = u0 | r;
                     // What the run after this one multiplies.
                     const auto ask_codes = [&](int f, int i) {
-                        const bool last = r + 1 == kRuns && u == 3;
-                        runs[(r + 1) % 2][f][i] =
-                            C::run(a, c, block[f][i] + (last ? ahead : 0U), (u + 1) & 3);
+                        const unsigned of = block[f][i] + (r > 0 && u == 3 ? ahead : 0U);
+                        runs[1 - r][f][i] =
+                            C::run(a, c, of, r == 0 ? u0 | 1 : (u0 + 2) & 3, runs[r][f][i]);
                     };
                     const auto ask_heads = [&] {
                         if (r > 0 || u != 2) return;
@@ -371,7 +371,7 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
                     };
                     if constexpr (!kRunAhead) {
 #pragma unroll
-                        for (int n = 0; n < kEights; n += 2) ask(1, n);
+                        for (int n = 0; n < kEights; n += 2) ask(4 * r + 1, n);
 #pragma unroll
                         for (int i = 0; i < 4; ++i) ask_codes(i / 2, i % 2);
                         ask_heads();
@@ -408,17 +408,13 @@ wide_kernel(const Args a, const Activation x, const WideGrid grid) {
                                             of_values % (kEights / 2) * 2);
                                     }
                                 } else if (step < 3 && f + 1 == kSixteens && n % 2 == 1) {
-                                    ask(step + 2, n - 1);
+                                    ask(4 * r + step + 2, n - 1);
                                 }
                             }
                         }
                     }
                 }
-                from += 4 * kRuns * kStepBytes;
-                if constexpr (!kRunAhead) {
-#pragma unroll
-                    for (int i = 0; i < 4; ++i) runs[0][i / 2][i % 2] = runs[1][i / 2][i % 2];
-                }
+                from += 8 * kStepBytes;
             }
             const bool closes = --left == 0;
             if (closes) {

@@ -50,6 +50,7 @@ inline constexpr std::string_view kRoundCost     = "src/spec/round_cost.h";
 inline constexpr std::string_view kCostConstants = "src/core/cost_constants.h";
 inline constexpr std::string_view kMoeShare      = "src/spec/moe_routed_share.h";
 inline constexpr std::string_view kWave          = "src/ops/common/sm_wave_rules.h";
+inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide_shape.h";
 inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.h";
 // Kernels' and dispatch's own fitted launch constants (no tag in their files; the test checks each
 // key is a definition there, it does not audit the files' other definitions).
@@ -313,6 +314,15 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "whose "
          "census reads them (one for most): a one-card row prices only its boards' estimate",
          "DECISIONS 66")},
+    {kChoice, "kWideTileCost",
+     Holdout::none(
+         "the wide tile's harness: the law's plan of 250 calls of 64 to 1,024 tokens on the RTX "
+         "3060, 4070 Ti SUPER, 4090, 5070 Ti and 5090, against the law's clocks at the registry's "
+         "clock rate",
+         "one row a generation, the mean of its boards: RTX 4070 Ti SUPER 0.95 and 4090 0.98, RTX "
+         "5070 Ti 0.85 and 5090 0.87, RTX 3060 0.95; the calls of a board lie within 5 to 7 % of "
+         "it",
+         "choice_constants.h at kWideTileCost; docs/maintainer/route-rules.md")},
     {kChoice, "kMmqTileCost",
      Holdout::quoted(
          "Qwen3.5 9B's Q3_K_M, Q4_K_M (the MTP file), Q5_K_M and Q6_K 7K-token prompts (nsys, the "
@@ -1038,6 +1048,22 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the measured A16 / A8 speed frontier at K = 17408 (T = 20)",
                    "the comment names no board or margin: none left out",
                    "fp8_linear_add_plan.cpp at resolve_route")},
+
+    // The wide tile's plan of a prefill call: one law, fitted by one script.
+    {kWideShape, "wide_clocks_of",
+     Holdout::checked(
+         "every plan of 275 prefill calls on the RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti and 5090 "
+         "(tools/fits/data/wide_tile/plans.csv)",
+         "each board in turn, the constants fitted on the other four",
+         "how much slower the plan the law takes is than the call's best one, the mean of the calls",
+         "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "the stated constants are rounded from the fit of all five by their regret: 0.6 %")},
+    {kWideShape, "kWideCollectBytes",
+     Holdout::checked(
+         "the same plans: those whose parts a second kernel adds up",
+         "each board in turn, the constants fitted on the other four",
+         "how much slower the plan the law takes is than the call's best one, the mean of the calls",
+         "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
 
     {kSparseMoeSmallT, "kMtpPaths1MaxTokens",
      Holdout::none("the commit that tuned sparse MoE verification through T = 16 (the Q8 MTP "
