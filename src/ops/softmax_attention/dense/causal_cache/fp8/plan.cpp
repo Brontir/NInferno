@@ -3,14 +3,11 @@
 #include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/common/mxfp8_tiled_plan.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 #include <algorithm>
 #include <stdexcept>
 
 namespace ninferno::ops::detail {
-namespace {
-constexpr int kGroupedPrefillMaxWidth = 80;
-} // namespace
-
 Fp8KvCausalPlan make_fp8_kv_causal_plan(int heads, int kv_heads, int width, int batch,
                                         CausalAttentionExecutionEnvelope envelope,
                                         int multiprocessor_count) {
@@ -31,9 +28,9 @@ Fp8KvCausalPlan make_fp8_kv_causal_plan(int heads, int kv_heads, int width, int 
                 envelope,
                 CausalKvPartition::aligned_to_positions(envelope.max_visible_keys),
                 launch_columns};
-    const auto family = width <= grouped_limit             ? Fp8KvFamily::Grouped
-                        : width <= kGroupedPrefillMaxWidth ? Fp8KvFamily::ParallelGrouped
-                                                           : Fp8KvFamily::Tiled;
+    const auto family = width <= grouped_limit           ? Fp8KvFamily::Grouped
+                        : width <= kFp8KvGroupedMaxWidth ? Fp8KvFamily::ParallelGrouped
+                                                         : Fp8KvFamily::Tiled;
     if (family == Fp8KvFamily::Tiled)
         return {family,
                 heads,
@@ -57,10 +54,18 @@ Fp8KvCausalPlan make_fp8_kv_causal_plan(int heads, int kv_heads, int width, int 
 std::size_t fp8_kv_workspace_bytes(int heads, int kv_heads, int batch, int min_width, int max_width,
                                    CausalAttentionExecutionEnvelope envelope,
                                    int multiprocessor_count) {
-    std::size_t maximum  = 0;
+    std::size_t maximum = 0;
+    const auto prompt   = [&](int width) {
+        return causal_prompt_takes(KvCacheStorage::Fp8E4M3Row256, batch, width,
+                                     kFp8KvGroupedMaxWidth);
+    };
+    if (prompt(max_width))
+        maximum = causal_prompt_workspace_bytes(heads, kv_heads, max_width,
+                                                envelope.max_visible_keys, multiprocessor_count);
+    if (prompt(min_width)) return maximum;
     const bool invariant = invariant_routes_active();
     const auto widths =
-        causal_grouped_workspace_widths(min_width, max_width, kGroupedPrefillMaxWidth, invariant);
+        causal_grouped_workspace_widths(min_width, max_width, kFp8KvGroupedMaxWidth, invariant);
     for (int width = widths.first; width <= widths.last; ++width) {
         const auto plan = make_fp8_kv_causal_plan(heads, kv_heads, width, batch, envelope,
                                                   multiprocessor_count);
@@ -71,9 +76,9 @@ std::size_t fp8_kv_workspace_bytes(int heads, int kv_heads, int batch, int min_w
         if (widths.chunks) allocate_causal_chunk_metadata(layout);
         maximum = std::max(maximum, layout.peak_bytes(1));
     }
-    if (invariant) return maximum;
+    if (invariant || prompt(max_width)) return maximum;
     return std::max(maximum, mxfp8_tiled_workspace_bytes(
-                                 heads, std::max(min_width, kGroupedPrefillMaxWidth + 1), max_width,
+                                 heads, std::max(min_width, kFp8KvGroupedMaxWidth + 1), max_width,
                                  envelope.max_visible_keys, multiprocessor_count));
 }
 

@@ -23,7 +23,7 @@ License, Version 2.0:
   ggml_bridge_mmq.cuh, ggml_bridge_vec.cuh in ninfer-all);
 - src/ops/linear_attention/gated_delta_net/recurrent.cuh and recurrent.cu, in part: the FP16
   state, the staged record window and the compile-time fold geometry;
-- src/ops/softmax_attention/dense/causal_cache/int8/prompt_fast.cuh: after its int8 prompt
+- src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh: after its int8 prompt
   attention kernel (prompt_i8_fast.cuh, by Ian Ranson).
 
 Volta (sm_70) attention kernels come from ninfer-v100-sm70

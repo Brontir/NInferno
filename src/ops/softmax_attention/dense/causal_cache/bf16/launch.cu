@@ -4,6 +4,8 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/template_launch.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
 #include "ops/kv_cache/append/launch.h"
+#include "ops/softmax_attention/dense/causal_cache/bf16/prompt_launch.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 namespace ninferno::ops::detail {
 namespace {
@@ -70,8 +72,11 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvCacheView<Writable
     }
 }
 
+// The tiled plans, below sm_80 alone: from there on the prompt kernel takes their calls
+// (causal_prompt_takes).
 void tiled(const CausalAttentionOperands& p, Bf16KvReadView cache, const Bf16KvCausalPlan& plan,
            cudaStream_t stream) {
+#if NINFERNO_BUILD_ARCH < 80
     const auto invoke = [&]<class G>() {
         if (plan.instance == Bf16KvInstance::Tiled128)
             launch_bf16_kv_tiled_mma<
@@ -83,6 +88,10 @@ void tiled(const CausalAttentionOperands& p, Bf16KvReadView cache, const Bf16KvC
                                                                                      stream);
     };
     with_causal_geometry(p.query_heads, p.kv_heads, invoke);
+#else
+    (void)p, (void)cache, (void)plan, (void)stream;
+    throw std::logic_error("BF16 attention: a tiled plan where the prompt kernel serves");
+#endif
 }
 
 template <class Input>
@@ -121,6 +130,14 @@ bool bf16_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                               Tensor& out, DeviceExecutionView execution, const Tensor* gate) {
     const cudaStream_t stream = execution.stream;
+    if (causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2], kBf16KvGroupedMaxWidth)) {
+        kv_cache_append_batch_launch(k, v, positions, valid_columns, table_rows, cache, stream);
+        bf16_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                            cache.num_kv_heads),
+                       bf16_kv_cache_view<false>(cache, &valid_columns, &table_rows),
+                       execution.multiprocessor_count, workspace, stream);
+        return false;
+    }
     const auto plan = make_bf16_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3],
                                                envelope, execution.multiprocessor_count);
     if (!plan.grouped()) {
@@ -150,9 +167,16 @@ void bf16_kv_cached_attention(const Tensor& q, const Tensor& positions, float sc
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                               Tensor& out, DeviceExecutionView execution) {
     const cudaStream_t stream = execution.stream;
+    const auto view           = single_row_paged_kv_batch_view(cache);
+    if (causal_prompt_takes(KvCacheStorage::BFloat16, 1, q.ne[2], kBf16KvGroupedMaxWidth)) {
+        bf16_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                            cache.num_kv_heads),
+                       bf16_kv_cache_view<false>(view), execution.multiprocessor_count, workspace,
+                       stream);
+        return;
+    }
     const auto plan = make_bf16_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], 1, envelope,
                                                execution.multiprocessor_count);
-    const auto view = single_row_paged_kv_batch_view(cache);
     if (!plan.grouped()) {
         tiled(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                    cache.num_kv_heads),

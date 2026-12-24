@@ -5,6 +5,8 @@
 #include "ops/softmax_attention/dense/causal_cache/fp8/template_launch.cuh"
 #include "ops/softmax_attention/dense/causal_cache/fp8/tiled_launch.h"
 #include "ops/kv_cache/append/launch.h"
+#include "ops/softmax_attention/dense/causal_cache/fp8/prompt_launch.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 namespace ninferno::ops::detail {
 namespace {
@@ -120,6 +122,15 @@ bool fp8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                              Tensor& out, DeviceExecutionView execution, const Tensor* gate) {
     const cudaStream_t stream = execution.stream;
     const auto* gate_data     = gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr;
+    if (causal_prompt_takes(KvCacheStorage::Fp8E4M3Row256, q.ne[3], q.ne[2],
+                            kFp8KvGroupedMaxWidth)) {
+        kv_cache_append_batch_launch(k, v, positions, valid, rows, cache, stream);
+        fp8_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                           cache.num_kv_heads),
+                      make_quantized_causal_cache_view<Fp8KvCacheView<false>>(cache, &valid, &rows),
+                      execution.multiprocessor_count, workspace, stream);
+        return false;
+    }
     const auto plan = make_fp8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3],
                                               envelope, execution.multiprocessor_count);
     if (plan.family != Fp8KvFamily::Grouped) {
@@ -149,9 +160,16 @@ void fp8_kv_cached_attention(const Tensor& q, const Tensor& positions, float sca
                              CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                              Tensor& out, DeviceExecutionView execution) {
     const cudaStream_t stream = execution.stream;
+    const auto view           = single_row_paged_kv_batch_view(cache);
+    if (causal_prompt_takes(KvCacheStorage::Fp8E4M3Row256, 1, q.ne[2], kFp8KvGroupedMaxWidth)) {
+        fp8_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                           cache.num_kv_heads),
+                      make_quantized_causal_cache_view<Fp8KvCacheView<false>>(view),
+                      execution.multiprocessor_count, workspace, stream);
+        return;
+    }
     const auto plan = make_fp8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], 1, envelope,
                                               execution.multiprocessor_count);
-    const auto view = single_row_paged_kv_batch_view(cache);
     if (plan.family == Fp8KvFamily::Tiled)
         fp8_kv_tiled_attention(make_causal_operands(q, positions, out, scale,
                                                     envelope.max_visible_keys, cache.num_kv_heads),

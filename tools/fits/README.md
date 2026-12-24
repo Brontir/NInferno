@@ -12,7 +12,7 @@ Each constant the configuration choice could not derive from chip facts alone co
 | `prefill/fit_gemma_prompt.py` | the calls of Gemma 4's prompt kernel, `kGemmaPromptCost` (decision 139) | `data/prefill/gemma_prompt.json` |
 | `moe/expert_slots.py` | `kR8MeanSlots`, `kR8MeanSlotsCheap`, `kR8MeanSlotsDear`, up to how many slots an expert R8 decodes a routed gate/up (`src/ops/moe/moe_internal.h`, decision 136) | `data/moe/expert_slots.csv` |
 | `moe/down_steps.py` | `kDownWarpSteps`, the steps of the K loop a warp of the routed down stage makes (the same file and decision) | `data/moe/down_steps.csv` |
-| `prefill/fit_attention_tiles.py` | the prompt attention's costs a CTA: `kAttentionTileCost`, `kFp8AttentionTileCost`, `kBf16AttentionTileCost` (decision 140) | `data/prefill/attention_tiles.json`, `src/core/data/gpu_facts.json` |
+| `prefill/fit_prompt_attention.py` | the prompt attention's schedule and its price: `kCausalPromptLaunchPercent`, `kCausalPromptParallelPercent` (`src/ops/softmax_attention/dense/causal_cache/prompt/schedule.h`), `kAttentionPromptCost` (decision 146) | `data/prefill/prompt_attention.json`, `src/core/data/gpu_facts.json` |
 | `kv_read/fit_kv_read.py` | how fast one token's attention reads each KV codec: `kKvReadFactor`, `kKvSmRate`'s Qwen3.5 rows (decision 140) | `data/kv_read/rows.json`, `src/core/data/gpu_facts.json` |
 | `wide_tile/fit_plan.py` | the wide tile's law of a prefill call's plan (`wide_clocks_of`, `kWideCollectBytes`, `kWideSpillTenths`, `src/ops/generic/generic_wide_shape.h`) | `data/wide_tile/plans.csv` |
 

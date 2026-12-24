@@ -680,7 +680,8 @@ void test_attention_width() {
             const std::string name = std::string(kv_cache_storage_name(storage)) + " sm_" +
                                      std::to_string(arch) + ": the attention's width rule";
             check(family_attention_ignores_width(StateFamily::Qwen35, storage, arch) ==
-                      (storage == KvCacheStorage::Int8Group64 && arch >= 80),
+                      (arch >= 80 && storage != KvCacheStorage::Nvfp4Group16 &&
+                       storage != KvCacheStorage::Fp8KeyNvfp4Value),
                   name + " (Qwen 3.5)");
             check(family_attention_ignores_width(StateFamily::Gemma4, storage, arch) !=
                       (storage == KvCacheStorage::Fp8E4M3Row256 && arch >= 89),
