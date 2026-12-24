@@ -343,8 +343,8 @@ struct Registered {
 };
 
 constexpr Registered kRegistered[] = {
-    {QType::NVFP4, {14336, 5120}, Op::Store, true},
-    {QType::NVFP4, {16384, 5120}, Op::Store, true},
+    {QType::NVFP4, {14336, 5120}, Op::Store, false},
+    {QType::NVFP4, {16384, 5120}, Op::Store, false},
     {QType::NVFP4, {34816, 5120}, Op::SwiGlu, true},
     {QType::NVFP4, {5120, 6144}, Op::Add, true},
     {QType::NVFP4, {5120, 17408}, Op::Add, true},
