@@ -2167,6 +2167,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     2-bit formats -4.5 %.
   - At 5 to 8 tokens a small matrix loses: 1024×3840 on an RTX 5090 up to 57 % (IQ1_M). These formats ask
     the tile's work there too (`ring_verify_by_work`).
+  - IQ2_XXS's and IQ2_XS's codes come of one byte permute since: another 1 to 12 % off the tile's call of
+    eight tokens, 2 to 18 at 32 (3090, 4070 Ti SUPER, 5070 Ti; DECISIONS 153). The table above is from
+    before it.
 - **Measured, the quantizer.** The tile quantizes its own activation at 8 columns where the read hides it
   (`ring_hides_quantizer`), else a launch before it does. At 16 columns its own costs what the launch
   does. The projections of Gemma 4 12B at 12 and 16 tokens, own against launch: RTX 4090 -2.8 and
