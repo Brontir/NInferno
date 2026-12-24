@@ -153,16 +153,16 @@ void gdn_projection_record(const Tensor& hidden, const GdnParameters& parameters
                            const GdnConfig& config, const Tensor& conv_states,
                            const Tensor& valid_columns, const Tensor& initial_slots,
                            Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                           Tensor& z, WorkspaceArena& workspace, cudaStream_t stream) {
+                           Tensor& z, WorkspaceArena& workspace, cudaStream_t stream,
+                           const ops::GdnSideColumns* sides) {
     auto scope = workspace.scope();
     WorkspaceArena scratch(workspace.alloc_bytes(
         gdn_record_workspace_bytes(parameters, config, hidden.ne[2], hidden.ne[1], hidden.ne[1])));
     if (const auto* segmented =
             std::get_if<ops::SegmentedProjectionWeights>(&parameters.projection)) {
-        ops::segmented_gdn_input_proj_conv_record(hidden, *segmented, parameters.convolution,
-                                                  conv_states, valid_columns, initial_slots,
-                                                  conv_record, query, key, value, z, scratch,
-                                                  stream);
+        ops::segmented_gdn_input_proj_conv_record(
+            hidden, *segmented, parameters.convolution, conv_states, valid_columns, initial_slots,
+            conv_record, query, key, value, z, scratch, stream, sides);
         return;
     }
     if (const auto* pair = std::get_if<ops::PairedProjectionWeights>(&parameters.projection)) {
@@ -174,6 +174,10 @@ void gdn_projection_record(const Tensor& hidden, const GdnParameters& parameters
         ops::gdn_input_proj_conv_record(hidden, single.weight, parameters.convolution, conv_states,
                                         valid_columns, initial_slots, conv_record, query, key,
                                         value, z, single.policy, scratch, stream);
+    }
+    if (sides != nullptr) {
+        ops::gdn_side_columns_conv(conv_record, parameters.convolution, conv_states, valid_columns,
+                                   *sides, initial_slots, query, key, value, stream);
     }
 }
 

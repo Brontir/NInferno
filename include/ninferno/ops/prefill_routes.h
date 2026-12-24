@@ -13,7 +13,8 @@ namespace ninferno::ops {
  * a restore base), not by the model, so a token's prefill result should not depend on the size of
  * the call that carries it. Inside a ScopedPrefillRoutes the ops whose route tables change with T
  * take only routes that give a column the same bytes in every call (route_is_token_invariant), and
- * one of fewer than 17 tokens asks for its routes as one of 17 (prefill_route_tokens). The
+ * one of fewer than 17 tokens asks for its routes as one of 17 (prefill_route_tokens). A BF16
+ * weight of few rows splits K among the warps of a CTA there, by K alone (few_rows_route). The
  * GGUF block formats and Q8_0 are the exception under fast activations, where their kernels are
  * the fastest by the call's width:
  *   - On RTX 30, 40 and 50 the int8 ring tile (Family::RingMma) runs a call that one pass of it
@@ -25,10 +26,8 @@ namespace ninferno::ops {
  *     the last wave under 90 % full it splits K across SMs by the slice's tile count (stream-k).
  * A few keep the kernels of the call's own width, the faster ones, and there a token's last bits
  * follow the width: Qwen's attention where prefill_attention_ignores_width below is false; up to 16
- * tokens Gemma 4's attention over FP8 rows from sm_89 on (its kernel for more goes through all keys
- * in one block a row), the Gated DeltaNet's control (segmented_projection.h) and the router of the
- * fused NVFP4 MoE; and those 16-bit kernels of registered shapes that choose their split of K by
- * the width.
+ * tokens the router of the fused NVFP4 MoE; and those 16-bit kernels of registered shapes that
+ * choose their split of K by the width.
  * So a prefill resumed at another point of a prompt can give a token other bytes (#492). Byte
  * invariance at any cut is what the exact profile gives.
  * Outside it (decode, speculative verify, drafters, other models) they keep their speed-tuned

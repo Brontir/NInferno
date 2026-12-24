@@ -74,7 +74,10 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
                             dimension(parameters.model.resources().public_token_count)),
         options);
     validate_program_options(options, parameters.model.config().text.max_position_embeddings,
-                             kMaximumMtpDraftTokens, true);
+                             kMaximumMtpDraftTokens, true,
+                             family_side_drafts(parameters.model.config().text.qwen4
+                                                    ? models::StateFamily::Qwen4
+                                                    : models::StateFamily::Qwen35));
     if (!options.speculative.drafter.empty()) {
         throw std::invalid_argument("Qwen3.5 artifacts carry their own drafter");
     }
@@ -202,7 +205,7 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
          options.activations == ActivationMode::Exact)) {
         throw std::invalid_argument(
             "side drafts (--side-drafts) need MTP speculation on a model whose verify runs them "
-            "(Gemma 4), without --activations exact");
+            "(Qwen 3.5/3.6/3.8, Gemma 4), without --activations exact");
     }
     if (!speculation_load_valid(options.speculative)) {
         throw std::invalid_argument(

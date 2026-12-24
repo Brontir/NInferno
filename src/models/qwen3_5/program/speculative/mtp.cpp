@@ -96,8 +96,13 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
         qwen3_5::MtpDecodeState fb = frame.rows(batch_size);
 
         ops::speculative_prepare_verify_inputs(fb.anchors, fb.current_drafts, fb.base_frontiers,
-                                               fb.current_extents, fb.verify_ids,
+                                               fb.verify_extents, fb.verify_ids,
                                                fb.target_positions, state.execution.device.stream);
+        const ops::SpeculativeSideDrafts sides{.valid_columns = fb.target_valid_columns,
+                                               .places        = fb.target_places,
+                                               .last_columns  = fb.last_columns,
+                                               .moved_from    = fb.moved_from,
+                                               .moved_to      = fb.moved_to};
         {
             nvtx::ScopedRange target_range(nvtx::Name::DecodeMtpTarget, nvtx::Category::Mtp,
                                            static_cast<std::uint64_t>(width) * batch_size);
@@ -123,6 +128,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                      .selected_hidden         = fb.target_continuation_hidden,
                                      .replay_records          = state.execution.replay_records,
                                      .sampling                = frame.sampling,
+                                     .side_drafts   = state.side_drafts ? &sides : nullptr,
+                                     .chain_columns = fb.chain_columns,
                                  },
                                  envelopes.target_verify);
         }
@@ -149,9 +156,23 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     fb.ar_hidden, state.execution.device.stream);
 
-            Tensor proposal_logits = fb.proposal_logits;
-            Tensor draft0          = fb.next_drafts.slice(1, 0, 1).view({batch_size});
-            card.mtp_propose_batch(fb.ar_hidden, proposal_logits, draft0);
+            // Draft step `step`, with its best tokens where the engine verifies side drafts.
+            const auto propose = [&](const Tensor& hidden, std::uint32_t step) {
+                static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
+                const auto i  = static_cast<std::int32_t>(step);
+                Tensor logits = fb.proposal_logits;
+                Tensor drafts = fb.next_drafts.slice(1, i, 1).view({batch_size});
+                if (!state.side_drafts) {
+                    card.mtp_propose_batch(hidden, logits, drafts);
+                    return;
+                }
+                ops::DraftChoices choices{
+                    fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, batch_size}),
+                    fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, batch_size}),
+                    fb.choices_arrived};
+                card.mtp_propose_batch(hidden, logits, drafts, &choices);
+            };
+            propose(fb.ar_hidden, 0);
             // Each step reads one hidden buffer and writes the other, then they trade places;
             // the last step's hidden ends in fb.ar_hidden (copied once when it lands in the other).
             Tensor current = fb.ar_hidden;
@@ -159,8 +180,6 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
             for (std::uint32_t step = 0; step + 1 < depth; ++step) {
                 Tensor previous =
                     fb.next_drafts.slice(1, static_cast<std::int32_t>(step), 1).view({batch_size});
-                Tensor next = fb.next_drafts.slice(1, static_cast<std::int32_t>(step + 1), 1)
-                                  .view({batch_size});
                 Tensor position = fb.ar_positions.slice(1, static_cast<std::int32_t>(step), 1)
                                       .view({1, batch_size});
                 Tensor rope = fb.ar_rope_positions.slice(1, static_cast<std::int32_t>(step), 1)
@@ -174,7 +193,7 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                 card.mtp_forward_decode_batch(previous_batch, hidden_batch, position, rope, valid,
                                               fb.mtp_kv_table_rows, envelopes.ar[step],
                                               next_hidden_batch);
-                card.mtp_propose_batch(spare, proposal_logits, next);
+                propose(spare, step + 1);
                 std::swap(current, spare);
             }
             if (current.data != fb.ar_hidden.data) {
@@ -185,7 +204,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
         }
 
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                 qwen3_5::kMtpDecodeChainEgressBytes,
+                                 state.side_drafts ? sizeof(qwen3_5::MtpDecodeEgress)
+                                                   : qwen3_5::kMtpDecodeChainEgressBytes,
                                  state.execution.device.stream);
     };
 }

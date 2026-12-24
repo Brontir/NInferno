@@ -42,11 +42,12 @@ int bf16_kv_dynamic_shared() {
 // AlignedCapable: the instance the invariant route profile launches (Grouped32); only it builds
 // the aligned kernel and merge.
 template <class G, class S, bool MultiBatch, bool Masked, bool Writable, class Input,
-          bool AlignedCapable = false, bool KeyMask = false>
+          bool AlignedCapable = false, bool KeyMask = false, bool Sides = false>
 void launch_bf16_kv_grouped_mma(const CausalAttentionOperands& p, Bf16KvCacheView<Writable> cache,
                                 Input input, Bf16KvPartition partition, CausalPartialView partials,
                                 cudaStream_t stream, CausalKeyBlockMask key_mask = {}) {
     static_assert(!KeyMask || !AlignedCapable);
+    static_assert(!Sides || (MultiBatch && Masked && !AlignedCapable));
     static_assert(Writable == Input::writes_cache);
     validate_bf16_kv_operands<G>(p, cache);
     if ((S::kFixedWidth && p.width != S::kFixedWidth) || partition.capacity < 1 ||
@@ -55,8 +56,8 @@ void launch_bf16_kv_grouped_mma(const CausalAttentionOperands& p, Bf16KvCacheVie
         (partition.aligned ? Bf16KvPartition::aligned_live(p.visible_capacity)
                            : partition.live(p.visible_capacity))
                 .splits > partition.capacity ||
-        !partials.acc ||
-        !partials.maximum || !partials.sum || MultiBatch != (p.batch > 1) ||
+        !partials.acc || !partials.maximum || !partials.sum ||
+        (!Sides && MultiBatch != (p.batch > 1)) || Sides != (p.places != nullptr) ||
         Masked != (cache.valid_columns != nullptr))
         throw std::invalid_argument("BF16 grouped attention: invalid partition or metadata");
     if constexpr (Input::writes_cache) {
@@ -64,7 +65,7 @@ void launch_bf16_kv_grouped_mma(const CausalAttentionOperands& p, Bf16KvCacheVie
     }
     const auto launch = [&]<bool Aligned>() {
         static constexpr auto kernel =
-            bf16_kv_grouped_mma_kernel<G, S, MultiBatch, Masked, Input, Aligned, KeyMask>;
+            bf16_kv_grouped_mma_kernel<G, S, MultiBatch, Masked, Input, Aligned, KeyMask, Sides>;
         constexpr int bytes   = sizeof(Bf16KvGroupedStorage<G, S>);
         int dynamic           = 0;
         if constexpr (bytes > kStaticSharedBytesPerBlock)
@@ -73,7 +74,8 @@ void launch_bf16_kv_grouped_mma(const CausalAttentionOperands& p, Bf16KvCacheVie
                         partition.capacity, p.batch);
         kernel<<<grid, S::kThreads, dynamic, stream>>>(
             p.q, input, p.positions, cache.keys, cache.values, cache.tables, cache.valid_columns,
-            cache.table_rows, cache.table_stride, p.width, p.scale, partition, partials, key_mask);
+            cache.table_rows, cache.table_stride, p.width, p.scale, partition, partials, key_mask,
+            p.places);
         CUDA_CHECK(cudaGetLastError());
     };
     if constexpr (AlignedCapable) {

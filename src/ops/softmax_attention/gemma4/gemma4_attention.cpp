@@ -132,6 +132,13 @@ std::size_t narrow_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32
         std::min(envelope.max_tokens, detail::kGemma4DecodeMaxTokens));
 }
 
+// A prompt call's (prompt.h), which may be of any width up to the envelope's.
+std::size_t prompt_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
+                         Gemma4AttentionEnvelope envelope, std::int32_t window) {
+    return detail::gemma4_prompt_scratch(head_dim, q_heads, kv_heads, window, envelope.max_tokens,
+                                         static_cast<std::int32_t>(envelope.max_visible_keys));
+}
+
 } // namespace
 
 namespace detail {
@@ -316,7 +323,8 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
         capacity = std::max(capacity, layout.peak_bytes(1));
     }
     return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window),
-                     narrow_bound(head_dim, q_heads, kv_heads, envelope, window)});
+                     narrow_bound(head_dim, q_heads, kv_heads, envelope, window),
+                     prompt_bound(head_dim, q_heads, kv_heads, envelope, window)});
 }
 
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,
@@ -338,7 +346,8 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
         capacity = std::max(capacity, layout.peak_bytes(1));
     }
     return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0),
-                     narrow_bound(head_dim, q_heads, kv_heads, envelope, 0)});
+                     narrow_bound(head_dim, q_heads, kv_heads, envelope, 0),
+                     prompt_bound(head_dim, q_heads, kv_heads, envelope, 0)});
 }
 
 std::size_t gemma4_attention_signal_bytes(std::int32_t head_dim, std::int32_t q_heads,
@@ -459,9 +468,11 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                                                places,
                                                call_rows};
     if (detail::gemma4_prompt_takes(NINFERNO_BUILD_ARCH, profile->head_dim, profile->q_heads,
-                                    profile->kv_heads, tokens, binding.fp8 && envelope.unit_values,
-                                    sinks != nullptr)) {
-        detail::gemma4_prompt_launch(launch, binding.batch, stream);
+                                    profile->kv_heads, launch.window, tokens,
+                                    binding.fp8 && envelope.unit_values, sinks != nullptr)) {
+        detail::gemma4_prompt_launch(launch, binding.batch,
+                                     static_cast<std::int32_t>(envelope.max_visible_keys),
+                                     workspace, stream);
         return;
     }
     // The invariant route profile (prefill_routes.h): every call takes the prefill kernel, whose

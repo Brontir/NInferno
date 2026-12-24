@@ -18,7 +18,9 @@ attaches, deterministically and without any search:
   * --attach-drafters adds drafters to an existing artifact, from given drafter artifacts;
   * a drafter declaring "variants" is also converted in NInferno's own quantizations (--drafter-quant)
     from the same download, each attached as "<name>.<variant>"; --drafter-quant on a target is
-    refused.
+    refused;
+  * a new registry whose drafter cannot be had (offline, its checkpoint gone) leaves the drafter an
+    earlier run attached in place, and the next run that can have it converts it.
 
 Exits 77 (skipped) when the interpreter lacks torch (the synthetic checkpoints need it).
 """
@@ -28,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -308,7 +311,46 @@ def main() -> int:
              result.returncode != 0 and "--drafter-quant applies to drafters" in result.stderr
              and not (work / "refused.ninferno").exists(), result.stderr[-500:])
 
-        # 9. --drafter on a local target (no --with-drafters): the named drafter alone is checked,
+        # 9. A new registry, offline and without the drafter's checkpoint. One that changes nothing
+        #     of the drafter keeps it as it is; one that asks another format of it keeps the earlier
+        #     file until the hub answers again.
+        def update(name, change, env):
+            text = json.loads(json.dumps(registry))
+            change(text)
+            path = work / f"registry-{name}.json"
+            path.write_text(json.dumps(text), encoding="utf-8")
+            result = subprocess.run([str(native), "--drafter-registry", str(path), "--fetch", "org/gemma-tiny",
+                                     "--cache", str(work / "c1"), "--recipe", "gemma4_26b_a4b_nvfp4"],
+                                    cwd=repository, capture_output=True, text=True, env=env)
+            m = manifest_of("c1", "org/gemma-tiny") or {}
+            return result, {d["name"]: d for d in m.get("drafters", [])}.get("assistant", {})
+
+        def another_format(text):
+            text["models"][0]["drafters"][0].update(recipe="gemma4_assistant_published", quant="nvfp4")
+
+        shutil.rmtree(work / "c1" / "models--org--gemma-tiny-assistant" / "snapshots")
+        cached = {**environment, "HF_HUB_OFFLINE": "1"}
+        result, kept = update("same", lambda text: text.update(published="later"), cached)
+        case("a new registry keeps a drafter it does not change",
+             result.returncode == 0 and kept.get("status") == "cached"
+             and kept.get("artifact") == str(assistant_path) and "waiting" not in kept,
+             json.dumps(kept)[:600] + result.stdout[-600:])
+        result, kept = update("format", another_format, cached)
+        waiting = kept.get("waiting", {})
+        warned = [line for line in result.stdout.splitlines() if "The one attached before serves" in line]
+        case("a drafter that cannot be had leaves its place to the earlier one",
+             result.returncode == 1 and kept.get("status") == "cached"
+             and kept.get("artifact") == str(assistant_path) and assistant_path.exists()
+             and waiting.get("quant") == "nvfp4" and waiting.get("status", "").startswith("failed")
+             and len(warned) == 1 and "HF_HUB_OFFLINE" in warned[0],
+             json.dumps(kept)[:600] + result.stdout[-900:])
+        result, kept = update("format", another_format, environment)
+        case("the next run that can have it converts it",
+             result.returncode == 0 and kept.get("status") == "converted" and kept.get("quant") == "nvfp4"
+             and "waiting" not in kept and kept.get("artifact") != str(assistant_path)
+             and assistant_path.exists(), json.dumps(kept)[:600] + result.stdout[-600:])
+
+        # 10. --drafter on a local target (no --with-drafters): the named drafter alone is checked,
         #    converted under the cache (never into its own folder) and attached; one of another
         #    tokenizer is refused before the conversion.
         before = sorted(p.name for p in assistant.iterdir())

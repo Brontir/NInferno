@@ -37,21 +37,22 @@ std::size_t draft_choices_workspace_bytes(std::int32_t rows, std::int32_t batch)
            static_cast<std::size_t>(ops::div_up(rows, detail::kDraftChoiceTile));
 }
 
-void draft_choices(const Tensor& logits, const std::int32_t* id_map, Tensor& next, Tensor& tokens,
-                   Tensor& probabilities, Tensor& arrived, WorkspaceArena& workspace,
+void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                   Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
                    cudaStream_t stream) {
-    const std::int32_t rows = logits.ne[0], batch = logits.ne[1];
+    const std::int32_t batch = logits.ne[1];
     require_rows(rows);
-    require(logits, DType::BF16, rows, batch, "logits");
+    require(logits, DType::BF16, logits.ne[0], batch, "logits");
+    if (rows > logits.ne[0]) { fail("fewer logits than rows"); }
     require(next, DType::I32, batch, 1, "next");
-    require(tokens, DType::I32, kDraftChoices, batch, "tokens");
-    require(probabilities, DType::FP32, kDraftChoices, batch, "probabilities");
-    if (arrived.ne[0] < batch) { fail("arrived holds fewer counters than columns"); }
-    require(arrived, DType::I32, arrived.ne[0], 1, "arrived");
+    require(choices.tokens, DType::I32, kDraftChoices, batch, "tokens");
+    require(choices.probabilities, DType::FP32, kDraftChoices, batch, "probabilities");
+    const std::int32_t counters = choices.arrived.ne[0];
+    if (counters < batch) { fail("arrived holds fewer counters than columns"); }
+    require(choices.arrived, DType::I32, counters, 1, "arrived");
     auto scope    = workspace.scope();
     void* records = workspace.alloc_bytes(draft_choices_workspace_bytes(rows, batch)).data;
-    detail::draft_choices_launch(logits, id_map, next, tokens, probabilities, arrived, records,
-                                 stream);
+    detail::draft_choices_launch(logits, rows, id_map, next, choices, records, stream);
 }
 
 } // namespace ninferno::ops

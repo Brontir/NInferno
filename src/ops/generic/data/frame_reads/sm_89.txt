@@ -6,7 +6,7 @@
 ring | Iq1M 64x1 64 columns 16 bits launch plain | 2 | 255 registers: the codec's products beside the sums of 8 tiles of 8 columns
 ring | Iq1S 128x1 80 columns 16 bits launch gated | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
 ring | Iq1S 128x1 88 columns 16 bits launch plain | 24 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products
-ring | Iq2Xxs 128x1 96 columns 16 bits launch plain | 8 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
+ring | Iq2Xxs 128x1 96 columns 16 bits launch plain | 11 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
 ring | Iq3S 128x1 96 columns 16 bits launch gated | 18 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
 ring | Iq3S 128x1 96 columns 16 bits launch plain | 15 | 255 registers: a lane's sums of 12 tiles of 8 columns beside the codec's products
 ring | Iq3Xxs 128x1 88 columns 16 bits launch gated | 13 | 255 registers: a lane's sums of 11 tiles of 8 columns beside the codec's products

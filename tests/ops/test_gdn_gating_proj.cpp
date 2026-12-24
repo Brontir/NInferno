@@ -542,6 +542,67 @@ struct PublishedMatrix {
     std::vector<float> values;
 };
 
+// A segmented control and what a call of it reads beside x.
+struct ControlBank {
+    std::string label;
+    const Geometry& geometry;
+    const ops::SegmentedProjectionWeights& weights;
+    const Tensor &norm, &a_log, &dt_bias;
+};
+
+// A prefill's calls of a bank: a token has the same h, g and beta, to the byte, in a call of any
+// width, wherever it stands in it and whatever tokens stand beside it.
+int verify_prompt_widths(const ControlBank& bank, std::uint32_t seed, cudaStream_t stream) {
+    constexpr std::int32_t kWidest = 4096;
+    const std::int32_t hidden = bank.geometry.hidden, heads = bank.geometry.heads;
+    // Values over thirteen octaves: another order of the additions rounds a sum another way.
+    std::vector<float> x(std::size_t(hidden) * kWidest), octave(x.size());
+    fill_uniform(x, seed, -1.0F, 1.0F);
+    fill_uniform(octave, seed + 1u, -6.0F, 6.0F);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = std::ldexp(x[i], int(std::lround(octave[i])));
+    const DeviceBuffer device_x = to_device(bf16_bits(x));
+
+    struct Bytes {
+        std::vector<std::uint16_t> h;
+        std::vector<std::uint32_t> g, beta;
+    };
+
+    const ops::ScopedPrefillRoutes prefill(true);
+    const auto run = [&](std::int32_t first, std::int32_t tokens) {
+        const std::size_t wide = std::size_t(hidden) * tokens, narrow = std::size_t(heads) * tokens;
+        DeviceBuffer h(wide * 2), g(narrow * 4), beta(narrow * 4);
+        const Tensor tx(static_cast<std::uint16_t*>(device_x.p) + std::size_t(first) * hidden,
+                        DType::BF16, {hidden, tokens});
+        Tensor th(h.p, DType::BF16, {hidden, tokens}), tg(g.p, DType::FP32, {heads, tokens}),
+            tb(beta.p, DType::FP32, {heads, tokens});
+        DeviceArena workspace(std::max<std::size_t>(
+            256,
+            ops::segmented_gdn_norm_gating_workspace_capacity_bytes(bank.weights, tokens, tokens)));
+        ops::segmented_gdn_norm_gating_proj(tx, bank.norm, 1.0e-6F, bank.weights, bank.a_log,
+                                            bank.dt_bias, workspace, th, tg, tb, stream);
+        cuda_synchronize(stream);
+        return Bytes{from_device<std::uint16_t>(h, wide), from_device<std::uint32_t>(g, narrow),
+                     from_device<std::uint32_t>(beta, narrow)};
+    };
+    const Bytes whole = run(0, kWidest);
+    const auto part = [](const auto& all, const auto& some, std::int32_t rows, std::int32_t first) {
+        return std::equal(some.begin(), some.end(),
+                          all.begin() + static_cast<std::ptrdiff_t>(first) * rows);
+    };
+    int failures = 0;
+    for (const std::int32_t tokens : {1, 2, 7, 16, 17, 32, 33, 64, 65, 128, 1024, 1025})
+        for (const std::int32_t first : {0, 5, 1019, kWidest - tokens}) {
+            const Bytes got = run(first, tokens);
+            if (part(whole.h, got.h, hidden, first) && part(whole.g, got.g, heads, first) &&
+                part(whole.beta, got.beta, heads, first))
+                continue;
+            std::cerr << bank.label << ": " << tokens << " tokens of a prompt from " << first
+                      << " on differ from the same in a call of " << kWidest << '\n';
+            ++failures;
+        }
+    return failures;
+}
+
 // a/b kept as published (separate NVFP4 parents with calibrated activation divisors, or FP8
 // rows): prepare_gdn_gating_proj_weights must leave the fused BF16 kernel for the segmented
 // generic path at every geometry, and g/beta must match the decoded weights' oracle.
@@ -653,6 +714,8 @@ int run_published_control_case(const Geometry& geometry, PublishedFormat format,
             ++failures;
         }
     }
+    if (tokens == 1)
+        failures += verify_prompt_widths({label, geometry, *segmented, tn, ta, td}, seed, stream);
     // The error the A4/A8 activations leave against the decoded weights, for the record.
     const auto relative_l2 = [](const std::vector<double>& got, const std::vector<double>& ref) {
         double error = 0.0, norm = 0.0;
@@ -699,9 +762,10 @@ struct FusedForm {
 // BF16 or Q8_G32_FP16 (a GGUF model's Q8_0) a/b at an unregistered geometry (the Qwen3.5
 // 0.8B..9B sizes): the segmented generic path. At decode and verify widths (T <=
 // segmented_fused_control_max_tokens()) it runs the fused norm and control kernel in the form the
-// board gives the call (gdn_norm_gating_splits), wider calls the composed form; every form against
-// the FP64 oracle over the decoded weights. In each fused form a token's h, g and beta must not
-// depend on the other columns of its call. `one_parent` binds a and b as consecutive rows of one
+// board gives the call (gdn_norm_gating_splits), wider calls the composed form, and a prefill's of
+// any width the form split in K; every form against the FP64 oracle over the decoded weights. In
+// each fused form a token's h, g and beta must not depend on the other columns of its call.
+// `one_parent` binds a and b as consecutive rows of one
 // [2H, D] parent, otherwise as two parents. Q8 a/b take AllowA8 as a GGUF model's do: the fused
 // kernels read them at 16-bit activations, the composed form's routes may quantize h to int8.
 int run_segmented_control_case(const Geometry& geometry, QType format, bool one_parent,
@@ -811,14 +875,14 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
     const generic::GdnControlRows b_rows{b_codes, b_scales};
 
     // The fused forms' own arena, with its page: every call finds the ticket as the last left it.
-    DeviceArena paged(generic::gdn_norm_gating_split_k_workspace_bytes(
-        geometry.hidden, geometry.heads, ops::kSegmentedFusedControlMaxTokens));
+    DeviceArena paged(
+        generic::gdn_norm_gating_split_k_workspace_bytes(geometry.hidden, geometry.heads, kMaxT));
 
     int failures = 0;
     // One call of the Op, or with `form` one launch of that fused form; `crowded`: while other
     // kernels hold every SM but one, so the CTAs come a few at a time.
-    const auto run = [&](std::int32_t tokens, bool composed = false,
-                         const FusedForm* form = nullptr, bool crowded = false) {
+    const auto run = [&](std::int32_t tokens, const FusedForm* form = nullptr,
+                         bool crowded = false) {
         const std::string label =
             base_label + " T=" + std::to_string(tokens) +
             (form == nullptr ? ""
@@ -873,10 +937,10 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
                     from_device<float>(device_beta.data(), ctl_elements)};
         failures += verify_normwise(label + " h", from_device_bf16(device_h.data(), h_elements), rh,
                                     kGdnNormOutputBf16);
-        const ReductionCriterion& control =
-            !composed && tokens <= ops::kSegmentedFusedControlMaxTokens ? kGdnNormControlFp32
-            : q8                                                        ? kPublishedA8Control
-                                                                        : kSegmentedComposedControl;
+        const bool fused = form != nullptr || tokens <= ops::segmented_fused_control_max_tokens();
+        const ReductionCriterion& control = fused ? kGdnNormControlFp32
+                                            : q8  ? kPublishedA8Control
+                                                  : kSegmentedComposedControl;
         failures += verify_normwise(label + " g", {out.g.begin(), out.g.end()}, rg, control);
         failures +=
             verify_normwise(label + " beta", {out.beta.begin(), out.beta.end()}, rb, control);
@@ -895,17 +959,18 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
                prefix(narrow.beta, geometry.heads) == prefix(wide.beta, geometry.heads);
     };
     // Every fused form, whichever the board's calls take: against the oracle, and a token's bytes
-    // the same at every width of the call. The SIMT form's do not follow its token tile either.
+    // the same at every width of the call (the one split in K, a wide call's in tiles of tokens
+    // too). The SIMT form's do not follow its token tile either.
     std::map<std::string, Outputs> widest;
     for (const FusedForm& form :
          {FusedForm{false, 0}, FusedForm{false, 40}, FusedForm{false, 4}, FusedForm{true, 0}}) {
         const char* kind = form.split ? "split" : "simt";
         for (const std::int32_t tokens :
-             {ops::kSegmentedFusedControlMaxTokens, 24, 16, 13, 8, 5, 3, 2, 1}) {
-            if (form.split &&
-                !ops::detail::gdn_split::takes(geometry.hidden, geometry.heads, tokens))
+             {kMaxT, 33, ops::kSegmentedFusedControlMaxTokens, 24, 16, 13, 8, 5, 3, 2, 1}) {
+            if (form.split ? !ops::detail::gdn_split::reads(geometry.hidden, geometry.heads)
+                           : tokens > ops::kSegmentedFusedControlMaxTokens)
                 continue;
-            const Outputs got = run(tokens, false, &form);
+            const Outputs got = run(tokens, &form);
             const auto wide   = widest.try_emplace(kind, got).first;
             if (!same(got, wide->second, tokens)) {
                 std::cerr << base_label << ' ' << kind << " T=" << tokens
@@ -915,13 +980,14 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
         }
     }
     if (const auto split = widest.find("split"); split != widest.end()) {
-        if (split->second.h != widest.at("simt").h) {
+        const auto& simt = widest.at("simt").h;
+        if (!std::equal(simt.begin(), simt.end(), split->second.h.begin())) {
             std::cerr << base_label << ": the fused forms' h differ\n";
             ++failures;
         }
         const FusedForm form{true, 0};
-        for (const std::int32_t tokens : {ops::kSegmentedFusedControlMaxTokens, 8, 1}) {
-            if (!same(run(tokens, false, &form, true), split->second, tokens)) {
+        for (const std::int32_t tokens : {kMaxT, ops::kSegmentedFusedControlMaxTokens, 8, 1}) {
+            if (!same(run(tokens, &form, true), split->second, tokens)) {
                 std::cerr << base_label << " split T=" << tokens
                           << ": a token's bytes follow the room on the board\n";
                 ++failures;
@@ -944,26 +1010,23 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
     for (const std::int32_t tokens : {ops::kSegmentedFusedControlMaxTokens + 1, kMaxT})
         (void)run(tokens);
     {
-        // Under the prefill route profile the fused kernel ends at its narrower bound: every longer
-        // chunk runs the composed form, which rounds a and b to BF16 (other g bytes).
+        // A prefill's calls run split in K whatever the board and the width.
         const ops::ScopedPrefillRoutes prefill(true);
-        constexpr std::int32_t bound = ops::kSegmentedFusedControlPrefillMaxTokens;
-        const auto fused             = [&](std::int32_t tokens, bool composed) {
-            const Outputs got = run(tokens, composed);
-            return std::ranges::any_of(widest, [&](const auto& form) {
-                return std::equal(got.g.begin(), got.g.end(), form.second.g.begin());
-            });
-        };
-        if (!fused(bound, false) || fused(bound + 1, true)) {
-            std::cerr << base_label << ": the prefill profile's fused width is not " << bound
-                      << '\n';
-            ++failures;
+        for (const std::int32_t tokens : {1, 17, 33, kMaxT}) {
+            if (!same(run(tokens), widest.at("split"), tokens)) {
+                std::cerr << base_label << " T=" << tokens
+                          << ": a prefill's call did not run split in K\n";
+                ++failures;
+            }
         }
     }
+    if (!one_parent)
+        failures +=
+            verify_prompt_widths({base_label, geometry, *segmented, tn, ta, td}, seed + 6u, stream);
     {
         // The invariant route profile keeps the composed form at every width.
         const ops::ScopedInvariantRoutes invariant;
-        (void)run(8, true);
+        (void)run(8);
     }
     for (std::size_t i = 0; i < payloads.size(); ++i) {
         if (from_device<std::uint8_t>(device_payloads[i], payloads[i].size()) != payloads[i]) {

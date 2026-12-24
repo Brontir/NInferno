@@ -38,10 +38,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -159,6 +161,64 @@ std::int32_t awkward_k(const Format& f) {
                                                : 1040;
 }
 
+// Spreads a weight's scales as a tensor with a few large values leaves them. A superblock's (256
+// values of a row) are all times one power of two: one superblock of the row stays as it was, the
+// others go up to twelve binades below it, one in eight of them to zero, and one row in sixteen is
+// zeros. Where a quantizer gives a scale the sign of the block's largest value, half are negative.
+// The patterned scales are positive and within a few binades, whatever the superblock: a kernel
+// that takes another superblock's unit, or never raises a row's unit on the way along K, passes on
+// them. Formats without a binary16 scale a block (FP8, NVFP4, MXFP4) stay as they are.
+void spread_scales(quantized_weight::PackedWeight& packed, std::uint32_t seed) {
+    namespace bits  = quantized_weight::detail;
+    const Weight& w = packed.weight;
+    if (packed.payload.empty()) return;
+    // The blocks in the payload: where the first one's scales are, the bytes from block to block,
+    // the scales and the values of each.
+    std::uint64_t first = packed.scale_plane_offset, step = 2;
+    int scales = 1, values = static_cast<int>(w.group);
+    if (w.layout == QuantLayout::GgmlBlocks) {
+        first  = 0;
+        step   = w.qtype == QType::GGML_Q4_K ? 144 : 176;
+        scales = 2; // d and dmin
+    } else if (w.layout == QuantLayout::GgmlPlanes) {
+        step   = ggml_plane_bytes(w.qtype).scale;
+        scales = w.qtype == QType::GGML_IQ4_XS ? 1 : static_cast<int>(step / 2); // d, then scales_h
+    } else if (w.layout != QuantLayout::RowSplit && w.layout != QuantLayout::RowGroupZp) {
+        return;
+    }
+    const bool negative = w.qtype == QType::GGML_Q4_0 || w.qtype == QType::GGML_Q5_0 ||
+                          w.qtype == QType::GGML_Q3_K || w.qtype == QType::GGML_Q6_K ||
+                          w.qtype == QType::GGML_IQ4_NL || w.qtype == QType::GGML_IQ4_XS;
+    const std::int32_t blocks      = w.padded_shape[1] / values;
+    const std::int32_t superblocks = (w.padded_shape[1] + 255) / 256;
+    for (std::int32_t row = 0; row < w.n; ++row) {
+        const std::uint64_t of_row = bits::mix64((static_cast<std::uint64_t>(seed) << 32) ^
+                                                 static_cast<std::uint64_t>(row) ^ (1ULL << 56));
+        const bool zeros           = of_row % 16 == 5;
+        const auto largest =
+            static_cast<std::int32_t>((of_row >> 8) % static_cast<unsigned>(superblocks));
+        for (std::int32_t block = 0; block < blocks; ++block) {
+            const std::int32_t superblock = block * values / 256;
+            const std::uint64_t h = bits::mix64(of_row ^ static_cast<std::uint64_t>(superblock));
+            float times           = superblock == largest ? 1.0F
+                                    : h % 8 == 3          ? 0.0F
+                                                 : std::ldexp(1.0F, -static_cast<int>((h >> 8) % 13));
+            if (zeros) times = 0.0F;
+            if (negative &&
+                (bits::mix64(of_row ^ (1ULL << 40) ^ static_cast<std::uint64_t>(block)) & 1U) !=
+                    0) {
+                times = -times;
+            }
+            const std::uint64_t at =
+                first + (static_cast<std::uint64_t>(row) * blocks + block) * step;
+            for (int i = 0; i < scales; ++i) {
+                const float v = bits::f16_to_f32(bits::load_u16_le(packed.payload, at + 2 * i));
+                bits::store_u16_le(packed.payload, at + 2 * i, bits::f32_to_f16(v * times));
+            }
+        }
+    }
+}
+
 HostWeight make_weight(QType qtype, std::int32_t n, std::int32_t k, std::uint32_t seed) {
     HostWeight w{{}, {}, qtype, n, k};
     switch (qtype) {
@@ -224,11 +284,12 @@ HostWeight make_weight(QType qtype, std::int32_t n, std::int32_t k, std::uint32_
     default:
         throw std::invalid_argument("unsupported format");
     }
+    if (qtype != QType::BF16) spread_scales(w.packed, seed);
     return w;
 }
 
 std::vector<float> weight_rows(const HostWeight& w, const std::vector<std::int32_t>& rows) {
-    if (w.qtype != QType::BF16) return quantized_weight::materialize_rows_fp32(w.packed, rows);
+    if (w.qtype != QType::BF16) return decoded_rows(w.packed, rows);
     std::vector<float> out(rows.size() * static_cast<std::size_t>(w.k));
     for (std::size_t i = 0; i < rows.size(); ++i)
         for (std::int32_t c = 0; c < w.k; ++c)
@@ -285,8 +346,7 @@ std::vector<std::uint16_t> download_bf16(const void* p, std::size_t count) {
 // token and 32 values, s = amax/127 and q = rint(x * (127/amax)) clamped to [-127, 127]; x_q = q*s.
 // The I8 route's (generic_i8.cu) is the same per 64 values. The ring's (`fused`) rounds the exact
 // product once, to the nearest integer (generic_ring_quantize.cuh code_bits), not the FP32 product:
-// of these activations, multiples of 1/256, one code in 300 differs, and in the A16 sections' x, of
-// period 256 along K, the same one of every superblock, 0.5 % of an output of weights off zero.
+// of these activations, multiples of one power of two a superblock, one code in 300 differs.
 void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32, bool fused = false) {
     constexpr float kRound = 12582912.0F; // 1.5 x 2^23
     const auto g = static_cast<std::size_t>(group);
@@ -343,6 +403,16 @@ int verify_propagated(std::string_view label, const std::vector<double>& got,
     return 1;
 }
 
+// Which of a weight's sums of products with an activation: check_case compares its calls with them.
+struct DotsKey {
+    bool gated, ordered; // the op's rows and the weight's column order
+    std::int32_t t;
+    ActivationCompute compute; // what the activation was made for
+    int group;                 // its int8 quantization: values a scale (0: none) and `fused`
+    bool fused;
+    auto operator<=>(const DotsKey&) const = default;
+};
+
 // The last few weights check_case built, by (format, rows, K, seed): one shape's calls at every
 // T and op share its weight instead of quantizing, uploading and freeing it per call (host
 // quantization and cudaMalloc/cudaFree were most of the test's 126 s). A call copies the
@@ -354,6 +424,10 @@ struct CachedWeight {
     bool centred;
     std::shared_ptr<const HostWeight> host;
     std::shared_ptr<const DeviceWeight> device;
+    // What its calls are compared with: the rows picked of it, decoded, by the list of them, and
+    // their FP64 sums of products with an activation.
+    mutable std::map<std::vector<std::int32_t>, std::vector<float>> decoded;
+    mutable std::map<DotsKey, std::vector<double>> dots;
 };
 
 // `centred`: a K-quant's mins and codes as a quantizer leaves them for weights about zero
@@ -373,7 +447,35 @@ const CachedWeight& cached_weight(QType qtype, std::int32_t rows, std::int32_t k
     auto host   = std::make_shared<const HostWeight>(std::move(made));
     auto device = std::make_shared<const DeviceWeight>(upload_weight(*host));
     if (cache.size() == 4) cache.pop_front();
-    cache.push_back({qtype, rows, k, seed, centred, std::move(host), std::move(device)});
+    cache.push_back({qtype, rows, k, seed, centred, std::move(host), std::move(device), {}, {}});
+    return cache.back();
+}
+
+// check_case's last few activations, likewise: the ops and the routes of a shape share them.
+struct CachedActivation {
+    std::int32_t k, t;
+    std::uint32_t seed;
+    ActivationCompute compute;
+    std::vector<float> values; // [K, T], and the same in BF16 on the device
+    std::vector<double> sizes; // token_sizes
+    DeviceBuffer bits;
+};
+
+const CachedActivation& cached_activation(std::int32_t k, std::int32_t t, std::uint32_t seed,
+                                          ActivationCompute compute) {
+    static auto& cache = *new std::deque<CachedActivation>;
+    for (const auto& c : cache) {
+        if (c.k == k && c.t == t && c.seed == seed && c.compute == compute) return c;
+    }
+    const auto bits = make_linear_activation(k, t, seed, compute);
+    std::vector<float> values(bits.size());
+    std::transform(bits.begin(), bits.end(), values.begin(),
+                   [](std::uint16_t v) { return bf16_to_f32(v); });
+    std::vector<double> sizes = token_sizes(values, k);
+    DeviceBuffer device(bits.size() * 2);
+    device.copy_from_host(bits.data(), device.bytes);
+    if (cache.size() == 8) cache.pop_front();
+    cache.push_back({k, t, seed, compute, std::move(values), std::move(sizes), std::move(device)});
     return cache.back();
 }
 
@@ -390,6 +492,10 @@ const char* op_name(Op op) {
 // SwiGLU and GeGLU: a gate/up weight of twice the output rows, the SwiGlu epilogue.
 bool gated(Op op) { return op == Op::SwiGlu || op == Op::GeGlu; }
 
+// Whether a route's MMAs add into FP16, which rounds a sum thirty-two times a superblock (sixteen
+// on RTX 50). The other families' accumulators are FP32 or integers.
+bool sums_in_fp16(generic::Route route) { return route.family == generic::Family::WideMma; }
+
 // Runs one call (public entry point, or an explicit route when `route` is set) and compares the
 // selected output rows of every token with the FP64 oracle. `ordered`: the weight's K values are
 // stored in a random column order (RowGroupZpOrdered, act-order), so the op must gather its input
@@ -399,7 +505,6 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
                ActivationCompute compute, bool ordered = false, bool centred = false) {
     const std::int32_t weight_rows_n = gated(op) ? 2 * out_rows : out_rows;
     const CachedWeight& cached       = cached_weight(f.qtype, weight_rows_n, k, seed, centred);
-    const HostWeight& host           = *cached.host;
     Weight weight                    = cached.device->weight;
     std::vector<std::int32_t> order;
     DeviceBuffer order_buffer(ordered ? static_cast<std::size_t>(k) * 4 : 4);
@@ -419,15 +524,18 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         compute == ActivationCompute::A8 && generic::volta_generic_owns(weight, policy, t)) {
         compute = ActivationCompute::A16;
     }
-    // The A4 criterion is stated for the hashed activation pattern the A4 suites use.
-    const auto activation = make_linear_activation(k, t, seed + 7U, compute);
-    DeviceBuffer x(activation.size() * 2);
-    x.copy_from_host(activation.data(), x.bytes);
+    const CachedActivation& activation = cached_activation(k, t, seed + 7U, compute);
     std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * t);
     {
         std::mt19937 rng(seed + 11U);
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
-        for (auto& v : residual) v = f32_to_bf16(u(rng));
+        for (std::int32_t token = 0; token < t; ++token) {
+            const float scale = linear_token_scale(token, seed + 7U, compute);
+            for (std::int32_t row = 0; row < out_rows; ++row) {
+                residual[static_cast<std::size_t>(token) * out_rows + row] =
+                    f32_to_bf16(u(rng) * scale);
+            }
+        }
     }
     DeviceBuffer out(residual.size() * 2);
     if (op == Op::Add) {
@@ -435,7 +543,7 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     } else {
         cuda_check(cudaMemset(out.p, 0xff, out.bytes), "poison");
     }
-    Tensor tx(x.p, DType::BF16, {k, t});
+    Tensor tx(activation.bits.p, DType::BF16, {k, t});
     Tensor tout(out.p, DType::BF16, {out_rows, t});
 
     std::size_t capacity = 0;
@@ -529,17 +637,29 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     std::vector<std::int32_t> source_rows = rows;
     if (gated(op))
         for (auto r : rows) source_rows.push_back(r + out_rows);
-    const auto w = weight_rows(host, source_rows);
-    std::vector<float> xa(activation.size());
-    for (std::size_t i = 0; i < activation.size(); ++i) xa[i] = bf16_to_f32(activation[i]);
-    if (ordered) {
-        // Stored column j multiplies input column order[j].
-        const std::vector<float> natural = xa;
-        for (std::int32_t token = 0; token < t; ++token)
-            for (std::int32_t j = 0; j < k; ++j)
-                xa[static_cast<std::size_t>(token) * k + j] =
-                    natural[static_cast<std::size_t>(token) * k + order[static_cast<std::size_t>(j)]];
-    }
+    // The rows' sums of products [T, rows] with the activation, or with its int8 quantization per
+    // `group` values: computed once for the calls that share the weight and the activation.
+    const auto dots_of = [&](int group, bool fused = false) -> const std::vector<double>& {
+        std::vector<double>& dots =
+            cached.dots[{gated(op), ordered, t, activation.compute, group, fused}];
+        if (!dots.empty()) return dots;
+        std::vector<float> xa = activation.values;
+        if (ordered) {
+            // Stored column j multiplies input column order[j].
+            for (std::int32_t token = 0; token < t; ++token)
+                for (std::int32_t j = 0; j < k; ++j)
+                    xa[static_cast<std::size_t>(token) * k + j] =
+                        activation.values[static_cast<std::size_t>(token) * k +
+                                          order[static_cast<std::size_t>(j)]];
+        }
+        if (group != 0) quantize_a8(xa, k, group, fused);
+        std::vector<float>& w = cached.decoded[source_rows];
+        if (w.empty()) w = weight_rows(*cached.host, source_rows);
+        dots.resize(source_rows.size() * static_cast<std::size_t>(t));
+        cpu_linear_gemm_fp64(w.data(), xa.data(), dots.data(),
+                             static_cast<std::int32_t>(source_rows.size()), k, t);
+        return dots;
+    };
     // The W4A8 route computes sum(w * x_q) up to FP32 accumulation, x_q its int8 quantization per
     // 32 values: the oracle takes x_q, emulated bit for bit, and the route answers under the A16
     // criterion (the quantization error itself is not the kernel's to bound).
@@ -593,24 +713,11 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     // of the unquantized x, which the int8 oracle misses: those ops pass against either oracle.
     const bool product_on_q8 =
         compute == ActivationCompute::A8 && mmq_route && (gated(op) || op == Op::Relu2);
-    std::vector<float> xq;
-    if (product_on_q8) {
-        xq = xa;
-        quantize_a8(xq, k);
-    }
-    if (compute == ActivationCompute::A8 && !mmq_route) {
-        quantize_a8(xa, k, taken.family == generic::Family::I8Mma ? 64 : 32,
-                    taken.family == generic::Family::RingMma);
-    }
-    std::vector<double> dots(source_rows.size() * static_cast<std::size_t>(t));
-    cpu_linear_gemm_fp64(w.data(), xa.data(), dots.data(),
-                         static_cast<std::int32_t>(source_rows.size()), k, t);
-    std::vector<double> dots_q;
-    if (product_on_q8) {
-        dots_q.resize(dots.size());
-        cpu_linear_gemm_fp64(w.data(), xq.data(), dots_q.data(),
-                             static_cast<std::int32_t>(source_rows.size()), k, t);
-    }
+    const std::vector<double>& dots =
+        compute == ActivationCompute::A8 && !mmq_route
+            ? dots_of(taken.family == generic::Family::I8Mma ? 64 : 32,
+                      taken.family == generic::Family::RingMma)
+            : dots_of(0);
     const auto got_bits = download_bf16(out.p, residual.size());
     std::vector<double> got, ref, ref_q, scale;
     const auto epilogue = [&](const std::vector<double>& d, std::int32_t token, std::size_t i) {
@@ -629,6 +736,7 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         return value;
     };
     if (product_on_q8) {
+        const std::vector<double>& dots_q = dots_of(32);
         for (std::int32_t token = 0; token < t; ++token) {
             for (std::size_t i = 0; i < rows.size(); ++i)
                 ref_q.push_back(epilogue(dots_q, token, i));
@@ -681,28 +789,24 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     }
     ReductionCriterion criterion = linear_criterion(
         compute == ActivationCompute::A8 && !mmq_route ? ActivationCompute::A16 : compute);
-    if (gated(op) &&
-        (compute == ActivationCompute::A4 || (compute == ActivationCompute::A8 && mmq_route))) {
-        // Two quantized projections feed the product (A4, or ggml's q8_1 kernels at A8), so the
-        // gross tail is twice Linear's; the relative-L2 allowance is Linear's, as in the
-        // LinearSwiGLU suite.
+    // A projection with an error of its own beside its output's rounding: an activation quantized
+    // to four bits or to ggml's q8_1, or sums in FP16.
+    const bool own_error = compute == ActivationCompute::A4 ||
+                           (compute == ActivationCompute::A8 && mmq_route) || sums_in_fp16(taken);
+    if (gated(op) && own_error) {
+        // Two such projections feed the product, so the gross tail is twice Linear's; the
+        // relative-L2 allowance is Linear's, as in the LinearSwiGLU suite.
         criterion.gross_relative_to_max_reference *= 2.0;
     }
-    if (op == Op::Relu2 &&
-        (compute == ActivationCompute::A4 || (compute == ActivationCompute::A8 && mmq_route))) {
-        // relu(v)^2 doubles the relative error of v (d(v^2) = 2 v dv): the activation quantization
-        // error of the projection (A4, or ggml's q8_1 kernels at A8) is Linear's, squared through
-        // the epilogue.
+    if (op == Op::Relu2 && own_error) {
+        // relu(v)^2 doubles the relative error of v (d(v^2) = 2 v dv): the projection's own is
+        // Linear's, squared through the epilogue.
         criterion.relative_l2 *= 2.0;
         criterion.gross_relative_to_max_reference *= 2.0;
     }
     if (mmq_route && op == Op::Linear) {
         // Diagnostic: relative L2 to the oracle of the unquantized x and to that of W4A8's q8.
-        std::vector<float> xq = xa;
-        quantize_a8(xq, k);
-        std::vector<double> dq(dots.size());
-        cpu_linear_gemm_fp64(w.data(), xq.data(), dq.data(),
-                             static_cast<std::int32_t>(source_rows.size()), k, t);
+        const std::vector<double>& dq = dots_of(32);
         double ex = 0.0, eq = 0.0, rr = 0.0;
         for (std::int32_t token = 0; token < t; ++token) {
             for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -715,6 +819,10 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         }
         std::cout << label << " mmq rel_l2 to x " << std::sqrt(ex / rr) << ", to W4A8's q8 "
                   << std::sqrt(eq / rr) << "\n";
+    }
+    // Each token in units of its activation: the criterion weighs a small one as a large one.
+    for (auto* outputs : {&got, &ref, &ref_q, &scale}) {
+        divide_by_token(*outputs, activation.sizes, gated(op) || op == Op::Relu2);
     }
     if (product_on_q8) {
         const ReductionCriterion a8 = linear_criterion(ActivationCompute::A8);
@@ -973,9 +1081,9 @@ int check_plane_sums(const Format& f, Op op, std::int32_t out_rows, std::int32_t
     std::vector<double> dots(source_rows.size() * static_cast<std::size_t>(t));
     cpu_linear_gemm_fp64(w.data(), xa.data(), dots.data(),
                          static_cast<std::int32_t>(source_rows.size()), k, t);
-    double err_plane = 0.0, err_ones = 0.0, largest = 0.0;
     const std::size_t n_sel = source_rows.size();
     for (std::int32_t token = 0; token < t; ++token) {
+        double err_plane = 0.0, err_ones = 0.0, largest = 0.0;
         for (std::size_t i = 0; i < rows.size(); ++i) {
             double value = dots[static_cast<std::size_t>(token) * n_sel + i];
             if (op == Op::Add) {
@@ -995,14 +1103,15 @@ int check_plane_sums(const Format& f, Op op, std::int32_t out_rows, std::int32_t
             err_ones  = std::max(err_ones, std::fabs(bf16_to_f32(without[at]) - value));
             largest   = std::max(largest, std::fabs(value));
         }
-    }
-    // One BF16 unit in the last place at the largest output: 2^(e - 7) for 2^e <= |v| < 2^(e+1).
-    const double ulp = largest > 0.0 ? std::ldexp(1.0, std::ilogb(largest) - 7) : 0.0;
-    if (!(err_plane <= err_ones + ulp)) {
-        std::cerr << label << ": the plane's largest error " << err_plane
-                  << " exceeds the MMA with ones' " << err_ones << " by more than one BF16 ulp ("
-                  << ulp << ")\n";
-        return 1;
+        // One BF16 unit in the last place at the token's largest output: 2^(e - 7) for
+        // 2^e <= |v| < 2^(e+1).
+        const double ulp = largest > 0.0 ? std::ldexp(1.0, std::ilogb(largest) - 7) : 0.0;
+        if (!(err_plane <= err_ones + ulp)) {
+            std::cerr << label << ": token " << token << ": the plane's largest error " << err_plane
+                      << " exceeds the MMA with ones' " << err_ones
+                      << " by more than one BF16 ulp (" << ulp << ")\n";
+            return 1;
+        }
     }
     return 0;
 }
@@ -3227,8 +3336,9 @@ int main() {
 
     // 2g. The wide tile (Family::WideMma) for the formats it has a codec of, against the oracle in
     // A16: units of columns whole and short, a call of two passes; rows that fill no unit, K of one
-    // superblock and of an odd number. Every epilogue on one of the shapes, and a K-quant's weights
-    // about zero, whose min term is then larger than the output.
+    // superblock, of an odd number, and of parts of two (5120), where a row's unit has to grow with
+    // its second superblock's scales (spread_scales). Every epilogue on one of the shapes, and a
+    // K-quant's weights about zero, whose min term is then larger than the output.
     int wide_calls = 0;
     for (const Format& f : kFormats) {
         if (!on_build(f) || !generic::wide_supports(f.qtype)) continue;

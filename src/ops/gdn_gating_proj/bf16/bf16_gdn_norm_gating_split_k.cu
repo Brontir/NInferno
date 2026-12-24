@@ -6,6 +6,9 @@
 #include "ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cuh"
 #include "ops/generic/segmented_gating.h"
 
+#include <algorithm>
+#include <cstddef>
+
 namespace ninferno::ops::detail::generic {
 
 bool gdn_norm_gating_splits(std::int32_t d, std::int32_t heads, std::int32_t tokens) {
@@ -17,18 +20,51 @@ bool gdn_norm_gating_splits(std::int32_t d, std::int32_t heads, std::int32_t tok
 
 std::size_t gdn_norm_gating_split_k_workspace_bytes(std::int32_t d, std::int32_t heads,
                                                     std::int32_t tokens) {
+    // The widest pass, or the widest call of one tile of tokens, whose every split leaves its dots.
+    const std::size_t partial =
+        std::max(gdn_split::partial_bytes(d, heads, std::min(tokens, gdn_split::kPassTokens)),
+                 gdn_split::partial_bytes(d, heads, std::min(tokens, gdn_split::kMostTokens)));
     WorkspaceLayoutBuilder layout;
-    (void)layout.alloc_bytes(gdn_split::partial_bytes(d, heads, tokens));
+    (void)layout.alloc_bytes(partial);
     (void)layout.alloc_bytes(sizeof(int)); // the ticket of an arena without a page
     return layout.peak_bytes(1);
 }
+
+namespace {
+
+// A call of one tile of tokens, or a wide call's pass.
+void launch_pass(GdnSplitCall call, WorkspaceArena& workspace, cudaStream_t stream) {
+    auto scope   = workspace.scope();
+    call.grid    = gdn_split::grid_of(call.D, call.H, call.tokens);
+    call.partial = static_cast<float*>(
+        workspace.alloc_bytes(gdn_split::partial_bytes(call.D, call.H, call.tokens)).data);
+    int* ticket = workspace.ticket_page();
+    if (ticket != nullptr) {
+        ticket += arena_tickets::kGdnControl;
+    } else {
+        ticket = static_cast<int*>(workspace.alloc_bytes(sizeof(int)).data);
+        CUDA_CHECK(cudaMemsetAsync(ticket, 0, sizeof(int), stream));
+    }
+    call.ticket       = reinterpret_cast<unsigned*>(ticket);
+    const bool wide   = gdn_split::wide(call.tokens);
+    const auto kernel = call.a_scales != nullptr
+                            ? (wide ? gdn_norm_gating_split_k_kernel<true, true>
+                                    : gdn_norm_gating_split_k_kernel<true, false>)
+                            : (wide ? gdn_norm_gating_split_k_kernel<false, true>
+                                    : gdn_norm_gating_split_k_kernel<false, false>);
+    kernel<<<static_cast<unsigned>(call.grid.ctas()), gdn_split::kThreads,
+             static_cast<std::size_t>(gdn_split::shared_bytes(call.H, call.tokens)), stream>>>(
+        call);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace
 
 void launch_gdn_norm_gating_split_k(const Tensor& x, const Tensor& norm_weight, float eps,
                                     const GdnControlRows& a, const GdnControlRows& b,
                                     const Tensor& A_log, const Tensor& dt_bias,
                                     WorkspaceArena& workspace, Tensor& h, Tensor& g, Tensor& beta,
                                     cudaStream_t stream) {
-    auto scope = workspace.scope();
     GdnSplitCall call;
     call.x        = static_cast<const __nv_bfloat16*>(x.data);
     call.norm     = static_cast<const __nv_bfloat16*>(norm_weight.data);
@@ -43,25 +79,15 @@ void launch_gdn_norm_gating_split_k(const Tensor& x, const Tensor& norm_weight, 
     call.beta     = static_cast<float*>(beta.data);
     call.D        = x.ne[0];
     call.H        = g.ne[0];
-    call.tokens   = x.ne[1];
     call.eps      = eps;
-    call.grid     = gdn_split::grid_of(call.D, call.H, call.tokens);
-    call.partial  = static_cast<float*>(
-        workspace.alloc_bytes(gdn_split::partial_bytes(call.D, call.H, call.tokens)).data);
-    int* ticket = workspace.ticket_page();
-    if (ticket != nullptr) {
-        ticket += arena_tickets::kGdnControl;
-    } else {
-        ticket = static_cast<int*>(workspace.alloc_bytes(sizeof(int)).data);
-        CUDA_CHECK(cudaMemsetAsync(ticket, 0, sizeof(int), stream));
+    for (std::int32_t left = x.ne[1]; left > 0; left -= call.tokens) {
+        call.tokens = std::min(left, gdn_split::kPassTokens);
+        launch_pass(call, workspace, stream);
+        call.x += static_cast<std::ptrdiff_t>(call.tokens) * call.D;
+        call.h += static_cast<std::ptrdiff_t>(call.tokens) * call.D;
+        call.g += static_cast<std::ptrdiff_t>(call.tokens) * call.H;
+        call.beta += static_cast<std::ptrdiff_t>(call.tokens) * call.H;
     }
-    call.ticket       = reinterpret_cast<unsigned*>(ticket);
-    const auto kernel = a.scales != nullptr ? gdn_norm_gating_split_k_kernel<true>
-                                            : gdn_norm_gating_split_k_kernel<false>;
-    kernel<<<static_cast<unsigned>(call.grid.ctas()), gdn_split::kThreads,
-             static_cast<std::size_t>(gdn_split::shared_bytes(call.H, call.tokens)), stream>>>(
-        call);
-    CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace ninferno::ops::detail::generic

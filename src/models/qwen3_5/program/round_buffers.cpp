@@ -302,6 +302,9 @@ MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& l
         ingress_tensor(offsetof(MtpDecodeIngress, current_drafts), DType::I32, {drafts, batch});
     target_rope_positions = ingress_tensor(offsetof(MtpDecodeIngress, target_rope_positions),
                                            DType::I32, {width, batch});
+    target_places =
+        ingress_tensor(offsetof(MtpDecodeIngress, target_places), DType::I32, {width, batch});
+    chain_columns = ingress_tensor(offsetof(MtpDecodeIngress, chain_columns), DType::I32, {batch});
     text_kv_table_rows =
         ingress_tensor(offsetof(MtpDecodeIngress, text_kv_table_rows), DType::I32, {batch});
     mtp_kv_table_rows =
@@ -430,6 +433,7 @@ MtpDecodeState MtpDecodeState::narrowed(std::uint32_t draft_window) const {
     MtpDecodeState out    = *this;
     out.current_drafts        = prefix_view(current_drafts, {drafts, batch});
     out.target_rope_positions = prefix_view(target_rope_positions, {width, batch});
+    out.target_places         = prefix_view(target_places, {width, batch});
     out.licensed_tokens       = prefix_view(licensed_tokens, {width, batch});
     // Step-major [batch, drafts]: the narrower window keeps the first steps.
     out.next_drafts        = prefix_view(next_drafts, {batch, drafts});
@@ -459,6 +463,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.current_extents            = cut(current_extents, 0);
     out.verify_extents             = cut(verify_extents, 0);
     out.target_valid_columns       = cut(target_valid_columns, 0);
+    out.chain_columns              = cut(chain_columns, 0);
     out.text_kv_table_rows         = cut(text_kv_table_rows, 0);
     out.mtp_kv_table_rows          = cut(mtp_kv_table_rows, 0);
     out.state_source_slots         = cut(state_source_slots, 0);
@@ -479,6 +484,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.next_probabilities         = cut(next_probabilities, 1);
     out.current_drafts             = cut(current_drafts, 1);
     out.target_rope_positions      = cut(target_rope_positions, 1);
+    out.target_places              = cut(target_places, 1);
     out.verify_ids                 = cut(verify_ids, 1);
     out.target_positions           = cut(target_positions, 1);
     out.target_argmax              = cut(target_argmax, 1);

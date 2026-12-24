@@ -10,6 +10,7 @@
 #include "models/qwen3_5/program/program.h"
 #include "ninferno/ops/candidate_selector.h"
 #include "ninferno/ops/context_kv_materialize.h"
+#include "ninferno/ops/draft_choices.h"
 #include "ninferno/ops/dynamic_grouped_conv.h"
 #include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/linear_add.h"
@@ -555,11 +556,17 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                 }));
     };
     const auto proposal_scratch = [&](WorkspaceLayoutBuilder& layout, std::int32_t columns) {
+        std::int32_t rows = inputs.public_tokens;
         if (plan.proposal_head == ProposalHead::Optimized) {
-            matrix(layout, DType::BF16, dimension(inputs.proposal->rows), columns);
+            rows = dimension(inputs.proposal->rows);
+            matrix(layout, DType::BF16, rows, columns);
             linear_scratch(layout, inputs.proposal->head, columns, columns);
         } else {
             linear_scratch(layout, inputs.mtp->output_head, columns, columns);
+        }
+        // A round with side drafts reports each step's best tokens (TextContext::proposal_argmax).
+        if (plan.side_drafts) {
+            scratch(layout, ops::draft_choices_workspace_bytes(rows, columns));
         }
     };
     const auto mtp_stem = [&](WorkspaceLayoutBuilder& layout, std::int32_t tokens,

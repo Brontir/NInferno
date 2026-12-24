@@ -808,6 +808,20 @@ __global__ void speculative_select_accepted_hidden_kernel(const __nv_bfloat16* h
         hidden[(static_cast<std::int64_t>(batch) * cols + col) * rows + row];
 }
 
+__global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids,
+                                                     __nv_bfloat16* hidden,
+                                                     const std::int32_t* accepted,
+                                                     const std::int32_t* last_columns,
+                                                     std::int32_t rows, std::int32_t cols) {
+    const int batch = static_cast<int>(blockIdx.y);
+    const int row   = blockIdx.x * blockDim.x + threadIdx.x;
+    const int to = accepted[batch], from = last_columns[batch];
+    if (from == to || row >= rows || from < 0 || from >= cols || to < 0 || to >= cols) { return; }
+    if (row == 0) { verify_ids[batch * cols + to] = verify_ids[batch * cols + from]; }
+    const std::int64_t first          = static_cast<std::int64_t>(batch) * cols;
+    hidden[(first + to) * rows + row] = hidden[(first + from) * rows + row];
+}
+
 __global__ void proposal_remap_token_ids_kernel(std::int32_t* proposal_tokens,
                                                 std::int32_t proposal_count,
                                                 const std::int32_t* id_map, std::int32_t n) {

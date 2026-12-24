@@ -2,6 +2,7 @@
 
 #include "core/arena.h"
 #include "core/tensor.h"
+#include "ninferno/ops/draft_choices.h"
 
 #include <cuda_runtime.h>
 
@@ -16,8 +17,7 @@ inline constexpr std::int32_t kDraftChoiceMaxTiles = 256;
 // A tile's record: its eight best rows and its sum of exponentials.
 inline constexpr std::size_t kDraftChoiceRecordBytes = 48;
 
-void draft_choices_launch(const Tensor& logits, const std::int32_t* id_map, Tensor& next,
-                          Tensor& tokens, Tensor& probabilities, Tensor& arrived, void* records,
-                          cudaStream_t stream);
+void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                          Tensor& next, DraftChoices& choices, void* records, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

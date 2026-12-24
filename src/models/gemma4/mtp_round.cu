@@ -117,7 +117,7 @@ void MtpRound::draft(const std::int32_t* position, const std::int32_t* token,
 void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& hidden_in,
                        const Tensor& qpos, const Tensor& kpos, const ops::Gemma4KvLayer& sliding,
                        const ops::Gemma4KvLayer& full, ops::Gemma4AttentionEnvelope envelope,
-                       Tensor& next, Tensor& carry_out, DraftChoices* choices,
+                       Tensor& next, Tensor& carry_out, ops::DraftChoices* choices,
                        std::int32_t dump_step) const {
     const cudaStream_t s     = device_.stream;
     const auto& dc           = drafter_.config();
@@ -213,8 +213,7 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     }
     const auto* head_token_ids = static_cast<const std::int32_t*>(dw.head_token_ids.data);
     if (choices != nullptr) {
-        ops::draft_choices(logits, head_token_ids, next, choices->tokens, choices->probabilities,
-                           choices->arrived, work_, s);
+        ops::draft_choices(logits, logits.ne[0], head_token_ids, next, *choices, work_, s);
     } else {
         ops::argmax(logits, next, dw.head.weight.n, s);
         if (head_token_ids != nullptr) {

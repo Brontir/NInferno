@@ -816,7 +816,7 @@ inline constexpr long long kRingVerifyWork = 700000;
 // kind against the ranking's first other route on single matrices of 0.5 to 59 M weights, 20
 // shapes, 6 to 48 tokens, RTX 3090, RTX 4090 and RTX 5070 Ti, as the mean over the cells of what
 // the choice takes over the faster of the two, at 9 tokens and more (to 8 a duel decides,
-// kRingContestedTokens):
+// kRingContestedTokens, but for the formats that ask this at every width: ring_verify_by_work):
 // - 16-bit activations, where the CTAs of the call's first pass have kRingVerifyQuarters quarters
 //   of a unit each (seven formats, 980 cells a board): the tile everywhere 17.8, 20.2 and 5.5 %,
 //   by the shares 0.7, 2.3 and 1.3 %. The shares between 1.56 and 1.83 units are not on the

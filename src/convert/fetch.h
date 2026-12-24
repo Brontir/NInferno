@@ -90,6 +90,7 @@ struct FetchOptions {
     unsigned stall_seconds      = 20;          // ... over this many seconds
     unsigned retries            = 10;          // per chunk
     bool verify                 = true;        // digest check before publishing a file
+    bool cache_only             = false;       // the commit's cached snapshot, the hub not asked
     std::function<void(const std::string&)> log;
     // Called once the files are chosen, before any download; throwing stops the fetch (a caller
     // that knows the files cannot be used, or cannot be stored, says so before the transfer).
