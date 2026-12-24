@@ -633,9 +633,10 @@ int capped_distribution_contract() {
            verify_distribution("sample top-k public cap", result.tokens, oracle);
 }
 
-// More lanes than one multi-block launch takes (sixteen): sample() runs them in slices, so every
-// lane keeps the whole top-kMaximumTopK domain (the single-block fallback would keep 20).
-int sliced_lanes_distribution_contract() {
+// Many lanes: twenty are one multi-block launch, and more than a launch takes (sixty-four) run in
+// slices, so every lane keeps the whole top-kMaximumTopK domain (the single-block fallback would
+// keep 20).
+int many_lanes_distribution_contract() {
     constexpr int vocab   = 1024;
     constexpr int columns = kMaximumTopK + 8;
     std::vector<float> column(vocab, -30.0f);
@@ -650,15 +651,20 @@ int sliced_lanes_distribution_contract() {
 
     const Distribution oracle = distribution_oracle(column, vocab, config);
     if (oracle.tokens.size() != static_cast<std::size_t>(kMaximumTopK)) {
-        std::cerr << "sliced lanes oracle fixture has unexpected support\n";
+        std::cerr << "many lanes oracle fixture has unexpected support\n";
         return 1;
     }
-    constexpr int lanes   = 20;
-    constexpr int samples = 16380; // a multiple of the lanes
-    const RunResult result =
-        run_repeated(column, vocab, samples, lanes, config, 1300, ops::kSamplePurposeDecode);
-    return result.integrity_failures +
-           verify_distribution("sample twenty lanes keep the top-64 domain", result.tokens, oracle);
+    int failures = 0;
+    for (const int lanes : {20, 68}) {
+        const int samples = 16384 / lanes * lanes;
+        const RunResult result =
+            run_repeated(column, vocab, samples, lanes, config, 1300, ops::kSamplePurposeDecode);
+        const std::string name =
+            "sample " + std::to_string(lanes) + " lanes keep the top-64 domain";
+        failures +=
+            result.integrity_failures + verify_distribution(name.c_str(), result.tokens, oracle);
+    }
+    return failures;
 }
 
 int real_shape_distribution_contract() {
@@ -1341,10 +1347,11 @@ int main() {
     }
 
     int failures            = 0;
-    const std::size_t at_16 = ops::sampling_workspace_capacity_bytes(257, 16, 16);
-    if (ops::sampling_workspace_capacity_bytes(256, 1, 16) != 0 || at_16 == 0 ||
-        ops::sampling_workspace_capacity_bytes(257, 17, 17) != at_16 || // seventeen: two slices
-        ops::sampling_workspace_capacity_bytes(257, 1, 17) != at_16) {
+    const std::size_t at_64 = ops::sampling_workspace_capacity_bytes(257, 64, 64);
+    if (ops::sampling_workspace_capacity_bytes(256, 1, 64) != 0 || at_64 == 0 ||
+        ops::sampling_workspace_capacity_bytes(257, 16, 16) >= at_64 ||
+        ops::sampling_workspace_capacity_bytes(257, 65, 65) != at_64 || // sixty-five: two slices
+        ops::sampling_workspace_capacity_bytes(257, 1, 65) != at_64) {
         std::cerr << "sampling workspace route boundary contract failed\n";
         ++failures;
     }
@@ -1363,7 +1370,7 @@ int main() {
     failures += heterogeneous_batch_contract();
     failures += filtered_distribution_contract();
     failures += capped_distribution_contract();
-    failures += sliced_lanes_distribution_contract();
+    failures += many_lanes_distribution_contract();
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
     failures += workspace_route_boundary_contract();
