@@ -1086,6 +1086,8 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     // A CTA a (stream, column), four consecutive channels a thread a pass.
     __shared__ float part[kNormThreads / 32];
     __shared__ float rstd_s;
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int s = blockIdx.x, t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const long long base = static_cast<long long>(t) * S * p.hidden + s * p.hidden;
     float ss             = 0.0F;
@@ -1124,6 +1126,8 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
 // first `rank` rows are the low rank, the rest (if any) the inject rows.
 __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
                                  __nv_bfloat16* lo, float* inject) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (idx >= static_cast<long long>(n) * tokens) { return; }
     const int t = static_cast<int>(idx / n), r = static_cast<int>(idx % n);
@@ -1140,6 +1144,8 @@ __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int to
 __global__ void __launch_bounds__(kNormThreads)
     inject_rows_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject) {
     __shared__ float part[kNormThreads / 32];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int r = blockIdx.x, t = blockIdx.y, tid = threadIdx.x;
     const float* row       = w + static_cast<long long>(r) * K;
     const __nv_bfloat16* x = xn + static_cast<long long>(t) * K;
@@ -1158,6 +1164,8 @@ __global__ void __launch_bounds__(kNormThreads)
 // mixed[c, t] = 1/4 sum_s R'[sH + c, t] rstd[s, t] gamma[sH + c] sigmoid(gate[sH + c, t]).
 __global__ void gate_mix_kernel(const float* res, const float* rstd, const float* gamma,
                                 const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int c = 2 * (blockIdx.x * blockDim.x + threadIdx.x), t = blockIdx.y;
     if (c >= hidden) { return; }
     const long long base = static_cast<long long>(t) * S * hidden;
@@ -1659,27 +1667,27 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     e.gamma   = gamma;
     e.xn      = static_cast<__nv_bfloat16*>(xn.data);
     e.rstd    = rstd;
-    entry_norm_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(e);
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
+                                     entry_norm_kernel, e));
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
-    lo_inject_kernel<<<static_cast<unsigned>((ny + 255) / 256), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(y.data), weights.down.n, rank, tokens,
-        static_cast<__nv_bfloat16*>(lo.data),
-        inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr);
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(
+        pdl::launch_dependent({dim3(static_cast<unsigned>((ny + 255) / 256)), dim3(256), 0, stream},
+                              lo_inject_kernel, static_cast<const __nv_bfloat16*>(y.data),
+                              weights.down.n, rank, tokens, static_cast<__nv_bfloat16*>(lo.data),
+                              inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
     if (weights.inject.data != nullptr) {
-        inject_rows_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(
+        CUDA_CHECK(pdl::launch_dependent(
+            {dim3(S, tokens), dim3(kNormThreads), 0, stream}, inject_rows_kernel,
             static_cast<const float*>(weights.inject.data),
-            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data));
-        CUDA_CHECK(cudaGetLastError());
+            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data)));
     }
     linear(lo, weights.up, gate, policy, workspace, stream);
-    gate_mix_kernel<<<dim3((hidden + 255) / 256, tokens), 128, 0, stream>>>(
-        static_cast<const float*>(out.residual.data), rstd, gamma,
-        static_cast<const __nv_bfloat16*>(gate.data), hidden,
-        static_cast<__nv_bfloat16*>(out.mixed.data));
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(pdl::launch_dependent({dim3((hidden + 255) / 256, tokens), dim3(128), 0, stream},
+                                     gate_mix_kernel, static_cast<const float*>(out.residual.data),
+                                     static_cast<const float*>(rstd), gamma,
+                                     static_cast<const __nv_bfloat16*>(gate.data), hidden,
+                                     static_cast<__nv_bfloat16*>(out.mixed.data)));
 }
 
 } // namespace detail
@@ -1771,8 +1779,8 @@ void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float 
     e.res_in = static_cast<const float*>(residual.data);
     e.gamma  = static_cast<const float*>(weight.data);
     e.xn     = static_cast<__nv_bfloat16*>(out.data);
-    entry_norm_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(e);
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
+                                     entry_norm_kernel, e));
 }
 
 } // namespace ninferno::ops
