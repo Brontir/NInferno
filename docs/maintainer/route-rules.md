@@ -415,7 +415,7 @@ constants fitted again without the row's board:
   therefore takes its share of the law's clocks from whole prompts (`kWideTileCost`): 0.94 and 0.98 on an RTX
   3060 and 3090, 0.96 to 1.10 on RTX 40, 0.93 and 1.12 on an RTX 5070 Ti and 5090, and 1.06 times that in a
   format whose codes are not nibbles. With one number a generation it is 5.3 % off in the root mean square
-  over 172 prompts of ten boards.
+  over 114 prompts of the eight boards that run the tile, 14.9 % at worst.
 
 ### Asking ahead (`wide_asks_ahead`)
 

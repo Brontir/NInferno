@@ -2001,7 +2001,7 @@ not take at startup.
   Q2_0 keep BF16 activations. The answer can depend on the load, and on where a prompt was cut.
   - On RTX 30, 40 and 50 a prefill call of up to 64 tokens waits for its weights, and a longer one
     for its products. The short one runs the int8 kernel that reads weights at the memory's rate
-    (every GGUF block format but Q4_1, Q5_0 and Q5_1, and Q8_0). The long one keeps 16-bit
+    (Q8_0 and the block formats but Q4_1, Q5_0, Q5_1 and those four). The long one keeps 16-bit
     activations for Q4_0, Q8_0, the K-quants, IQ4_NL/IQ4_XS, IQ3_XXS and IQ3_S, for the kernel that
     multiplies them is the faster one there (DECISIONS 135).
   - The long calls of the other GGUF block formats, and every one on RTX 20, run ggml's int8 matrix
