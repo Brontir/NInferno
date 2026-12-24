@@ -234,18 +234,18 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and the boards of HBM go by kRingVerifyUnits",
      ""},
     {"kRingVerifyUnits", Basis::Fitted, "generic_ring_shape.h",
-     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{18.0, 1.75, 1.5}, {18.0, 0.75, "
-     "1.5}};",
-     0, "ga106:28sm, ga102:82sm, ad104:60sm, ad102:128sm",
-     "RTX 3060, RTX 3090, RTX 4070 Ti, RTX 4090",
-     "ring_verify_pays's comment: the 16-bit tile against what the board runs without it, twelve "
-     "formats and more on eight shapes a board of 0.8 to 4.6 units (128 rows by 256 values) an "
-     "SM, 6 to 48 tokens, 2737 calls, 2026-12-24. The mean of what the choice takes over the "
-     "faster of the two, in the boards' order: the tile everywhere 13.9, 13.8, 15.5 and 12.7 %, by "
-     "seven quarters of a unit a CTA, the rule before it, 5.3, 4.3, 7.1 and 6.8, by this law 1.3, "
-     "1.0, 1.7 and 1.3. On the two of Ada the numbers are checked, not asked "
-     "(kRingVerifyQuarters). 16 to 20 for the 18 and a quarter either way for the 1.75 leave the "
-     "mean of the boards within 0.2 of a percent",
+     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24}, {32.0, "
+     "0.0, 1.5, 0.0, 24}, {100.0, 0.0, 1.0, 0.125, 48}};",
+     0, "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090",
+     "ring_verify_pays's comment: the 16-bit tile against what the board runs without it, on one "
+     "build's kernels, 2026-12-24. Fourteen formats on eight shapes and more a board of 0.8 to 4.6 "
+     "units (128 rows by 256 values) an SM, 6 to 48 tokens, 1480 calls, the mean of what the "
+     "choice takes over the faster of the two: the tile everywhere 13.9 and 13.8 %, by seven "
+     "quarters of a unit a CTA, the rule before it, 5.3 and 4.3, by this law 0.6 and 0.6. 18 to 22 "
+     "for the 22 leave the same within a tenth, 24 twice that; 30 to 34 for the 32 0.7 to 1.0. The "
+     "third row: Q8_0 on sixteen shapes a board of 0.6 to 31 units an SM, 5 to 48 tokens, three "
+     "epilogues, 960 calls: 0.7 and 1.1 % by it, 2.4 and 3.4 by the first row; 95 to 105 for the "
+     "100 leave 0.8 to 1.0 in the mean of the two",
      ""},
     {"kRingVerifyWork", Basis::Fitted, "generic_ring_shape.h",
      "inline constexpr long long kRingVerifyWork = 700000;", 700000,

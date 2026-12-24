@@ -1029,17 +1029,27 @@ inline constexpr double kRingCutSaves = 0.97;
 inline constexpr int kRingVerifyQuarters = 7;
 
 // The units of 128 rows by 256 values an SM of Ampere's boards and of HBM's (ring_rich_boards) has
-// at least where the 16-bit tile takes a verify whole (ring_verify_pays): `once` over the tokens
-// and `more` whatever the tokens, for what the call has that a matrix kernel's does not, a launch
-// and its CTAs' first and last units, over what a unit's columns save, which grows with the tokens.
-// `end` units of a row of tiles go to the sums and the answers it ends with. The second row is for
-// a codec of a table: the matrix kernel reads it through the caches, the tile keeps it beside its
-// weight.
+// at least where the 16-bit tile takes a verify whole (ring_verify_pays): `once` over the tokens,
+// counted in whole tiles of eight as a matrix kernel takes them and to `most` of them, and `more`
+// whatever the tokens, for what the call has that a matrix kernel's does not, a launch and its
+// CTAs' first and last units, over what a unit's columns save, which grows with the tokens. `end`
+// units of a row of tiles go to the sums and the answers it ends with. The second row is for a
+// codec of a table: the matrix kernel reads it through the caches, the tile keeps it beside its
+// weight. The third is for one of a byte a value and more: a matrix kernel has nothing to decode
+// there, and to few tokens both only wait for the weight. `idle` of a row of tiles an SM counts for
+// the tile there besides: a matrix kernel takes a row's K whole, and of few rows it leaves SMs
+// without work.
 struct RingVerifyUnits {
-    double once, more, end;
+    double once, more, end, idle;
+    int most;
 };
 
-inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{18.0, 1.75, 1.5}, {18.0, 0.75, 1.5}};
+inline constexpr RingVerifyUnits kRingVerifyUnits[] = {
+    {22.0, 1.5, 1.5, 0.0, 24}, {32.0, 0.0, 1.5, 0.0, 24}, {100.0, 0.0, 1.0, 0.125, 48}};
+
+[[nodiscard]] constexpr const RingVerifyUnits& ring_verify_units(const RingCodec& codec) noexcept {
+    return kRingVerifyUnits[codec.table_bytes > 0 ? 1 : codec.row_bytes > kRingStageK ? 2 : 0];
+}
 
 // The weight-tokens of a verify (rows x K x tokens) an SM has at least where an int8 tile takes it
 // whole (ring_verify_pays).
@@ -1057,10 +1067,17 @@ inline constexpr long long kRingVerifyWork = 700000;
 //   SM, fourteen formats, 722 and 758 calls, percent (2026-12-24):
 //   tokens            the tile everywhere     by a CTA's quarters     by the units
 //                     RTX 3060   RTX 3090     3060    3090            3060    3090
-//   6 and 8             27.3       28.8        9.2     3.6             0.4     0.1
-//   9 to 16              9.5       11.0        3.0     1.7             1.0     1.2
-//   18 to 48            11.8        9.9        5.2     5.5             1.7     1.2
-//   the worst call      71         81         52      45              32      33
+//   6 and 8             27.3       28.8        9.2     3.6             0.1     0.1
+//   9 to 16              9.5       11.0        3.0     1.7             1.0     1.1
+//   18 to 48            11.8        9.9        5.2     5.5             0.5     0.6
+//   the worst call      71         81         52      45              22      21
+//   With the tokens as they are, neither in tiles of eight nor to a bound, the best numbers leave
+//   1.1 and 0.9 where these leave 0.6 and 0.6: from 9 to 16 tokens neither kernel's time moves.
+//   Six matrices near the border and out of the fit, seven formats, 216 calls a board: 2.2 and
+//   1.0, by the quarters 11.8 and 9.8. Q8_0, matrices of 0.6 to 31 units an SM, 960 calls: by its
+//   own row 0.7 and 1.1, by the first 2.4 and 3.4. IQ4_NL, 180 calls timed after the fit: 3.4 and
+//   2.0, of which the ranking has a half (at 9 to 16 tokens another schedule of the register MMA is
+//   up to 17 % faster than its pick).
 // - 16-bit activations on Ada and Blackwell, whose tiles leave the weight walk its marks
 //   (ring_marks): where the CTAs of the call's first pass have kRingVerifyQuarters quarters of a
 //   unit each. Seven formats, 20 matrices of 0.5 to 59 M weights, 980 cells a board: the tile
@@ -1081,9 +1098,10 @@ inline constexpr long long kRingVerifyWork = 700000;
         return static_cast<long long>(rows) * k * tokens >= kRingVerifyWork * board.sms;
     }
     if (ring_rich_boards(board.arch)) {
-        const RingVerifyUnits& law = kRingVerifyUnits[codec.table_bytes > 0];
-        return (rows + 127) / 128 * (k / 256.0 - law.end) >=
-               board.sms * (law.once / tokens + law.more);
+        const RingVerifyUnits& law = ring_verify_units(codec);
+        const int whole            = (tokens + 7) / 8 * 8;
+        return ((rows + 127) / 128 + law.idle * board.sms) * (k / 256.0 - law.end) >=
+               board.sms * (law.once / (whole < law.most ? whole : law.most) + law.more);
     }
     return ring_shares_of(
         codec, work,
