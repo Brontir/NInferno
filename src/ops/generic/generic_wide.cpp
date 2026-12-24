@@ -99,9 +99,7 @@ std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int
                            ? wide_refusal(0, *weight) == ScheduleRefusal::None
                            : wide_supports(p.qtype) && wide_extent(p.n, p.k) && wide_on_device();
     if (!takes) return 0;
-    if (min_tokens == max_tokens) {
-        return wide_workspace_bytes(p.k, p.n, p.epilogue, max_tokens);
-    }
+    if (min_tokens == max_tokens) { return wide_workspace_bytes(p.k, p.n, p.epilogue, max_tokens); }
     // By steps of the units' columns: what the CTAs leave one another need not grow with the call.
     // What a call of more than a pass leaves for its last one can be of any width.
     std::int32_t t   = max_tokens > kWidePassTokens ? 1 : min_tokens;

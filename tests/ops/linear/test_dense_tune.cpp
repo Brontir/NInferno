@@ -463,8 +463,9 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     // problem is a BF16 weight, which that tile does not read.
     const auto q8         = QType::Q8_G32_FP16;
     const auto a16        = ops::LinearPolicy::A16Only;
-    const bool wide_reads = generic::wide_capacity_bytes(
-                                {q8, a16, 2560, 3072, generic::Epilogue::Store}, nullptr, 64, 64) > 0;
+    const bool wide_reads =
+        generic::wide_capacity_bytes({q8, a16, 2560, 3072, generic::Epilogue::Store}, nullptr, 64,
+                                     64) > 0;
     const Case dec{"q8 lent decode", q8, a16, 2560, 2048};
     const Case pre{"lent prefill", wide_reads ? QType::BF16 : q8, a16, 2560, 3072};
     const auto dir = scratch / "tables";
