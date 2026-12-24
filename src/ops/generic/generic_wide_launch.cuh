@@ -40,6 +40,11 @@ struct AskedSplit {
     AskedSplit() = default;
 
     AskedSplit(const AskedSplit& other) noexcept : percent(other.percent.load()) {}
+
+    AskedSplit& operator=(const AskedSplit& other) noexcept {
+        percent.store(other.percent.load());
+        return *this;
+    }
 };
 
 // What a kernel of the wide tile asks of a device: once, dynamic shared memory up to `most` bytes
