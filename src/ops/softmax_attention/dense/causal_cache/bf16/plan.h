@@ -6,6 +6,10 @@
 
 namespace ninferno::ops::detail {
 
+// The widest call of the grouped tiles.
+inline constexpr int kBf16KvGroupedMaxWidth = 256;
+
+// The plan of a call that the prompt kernel does not take (prompt/schedule.h causal_prompt_takes).
 struct Bf16KvCausalPlan {
     Bf16KvInstance instance;
     Bf16KvPartition partition;
@@ -27,7 +31,12 @@ struct Bf16KvCausalPlan {
 Bf16KvCausalPlan make_bf16_kv_causal_plan(int query_heads, int kv_heads, int width, int batch,
                                           CausalAttentionExecutionEnvelope envelope,
                                           int multiprocessor_count);
+// The workspace of those plans, and of every call of the Op: the prompt kernel's too.
+std::size_t bf16_kv_plan_workspace_bytes(int query_heads, int kv_heads, int batch, int min_width,
+                                         int max_width, CausalAttentionExecutionEnvelope envelope,
+                                         int multiprocessor_count);
 std::size_t bf16_kv_workspace_bytes(int query_heads, int kv_heads, int batch, int min_width,
-                                    int max_width, CausalAttentionExecutionEnvelope envelope, int multiprocessor_count);
+                                    int max_width, CausalAttentionExecutionEnvelope envelope,
+                                    int multiprocessor_count);
 
 } // namespace ninferno::ops::detail

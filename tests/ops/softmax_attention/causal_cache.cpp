@@ -7,7 +7,7 @@
 #include "ops/op_tester.h"
 #include "ops/softmax_attention/common/causal_partition.h"
 #include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
-#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_layout.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/volta_splitd.h"
 #include "ops/softmax_attention/oracle.h"
 #include "ops/workspace_query.h"
@@ -25,12 +25,14 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include "core/decode_graph.h"
 #include "core/device.h"
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -3152,6 +3154,8 @@ struct ShapedCall {
     int row_keys = 0;
     // The workspace's bytes; 0: what the Op's capacity query names.
     std::size_t scratch = 0;
+    // The SMs that the Op is told of; 0: the card's.
+    int multiprocessors = 0;
 };
 
 // The host caches of one context's shape calls: row b is make_cache(geometry, storage,
@@ -3187,6 +3191,8 @@ std::vector<std::uint16_t> shaped_request_output(const Geometry& geometry, KvCac
     const std::size_t q_column = std::size_t(kHeadDim) * geometry.q_heads;
     BatchDeviceCache cache(caches.rows(shape.batch), MappingPattern::Identity, table_keys);
     DeviceContext device;
+    auto execution = device.execution_view();
+    if (shape.multiprocessors > 0) execution.multiprocessor_count = shape.multiprocessors;
     const auto call = [&](int first, int width, int batch, int valid) {
         const std::size_t columns = std::size_t(width) * batch;
         const auto host           = shaped_columns(geometry, first, width, batch);
@@ -3215,13 +3221,13 @@ std::vector<std::uint16_t> shaped_request_output(const Geometry& geometry, KvCac
             tvalid(dvalid.data(), DType::I32, {batch}), tlanes(dlanes.data(), DType::I32, {batch});
         Tensor tout(dout.data(), DType::BF16, {kHeadDim, geometry.q_heads, width, batch});
         const auto capacity = ops::causal_softmax_attention_workspace_capacity_bytes(
-            op_geometry(geometry), storage, envelope, batch, width, width, DeviceContext().execution_view());
+            op_geometry(geometry), storage, envelope, batch, width, width, execution);
         GuardedDeviceBuffer scratch(
             std::max<std::size_t>(shape.scratch > 0 ? shape.scratch : capacity, 256));
         WorkspaceArena workspace(DeviceSpan{scratch.data(), scratch.bytes()});
         ops::causal_softmax_attention(tq, tk, tv, tp, tvalid, tlanes, op_geometry(geometry),
                                       kAttentionScale, cache.view(), envelope, workspace, tout,
-                                      device.execution_view());
+                                      execution);
         cuda_synchronize(device.stream);
         const auto output = copy_from_guarded<std::uint16_t>(dout, q_bits.size());
         return std::vector<std::uint16_t>(
@@ -3387,54 +3393,203 @@ int run_prefill_shape_cases(KvCacheStorage storage) {
     return failures;
 }
 
-// The INT8 prompt kernel takes a call's key blocks in turn, all side by side, or a few at a time,
-// by the time of each and by the workspace (int8/prompt_fast_layout.h int8_prompt_parallel_blocks):
-// one set of bytes. The workspaces of a turn's state, of a third and of all of the blocks' partials
-// take a narrow call through each of them.
-int run_prompt_schedule_cases(DeviceExecutionView execution) {
-    if (!ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH))
-        return 0;
-    namespace impl = ops::detail;
+// `tokens` tokens of a prompt from its `start` on, read one call after another: each appends its
+// keys to the cache that the next one reads.
+class PromptCalls {
+public:
+    // Column `loud`, where there is one, has the values 3000 times as large.
+    PromptCalls(const Geometry& geometry, KvCacheStorage storage, int start, int tokens,
+                int loud = -1)
+        : geometry_(geometry), storage_(storage), tokens_(tokens),
+          keys_(shaped_cache_keys(start + tokens)), caches_(geometry, storage, start + tokens) {
+        auto host = shaped_columns(geometry, 0, tokens, 1);
+        if (loud >= 0)
+            for (std::size_t i = 0; i < kv_column(); ++i) host.v[loud * kv_column() + i] *= 3000.f;
+        const auto upload = [](GuardedDeviceBuffer& to, const auto& values) {
+            to.copy_from_host(values.data(), values.size() * sizeof(values[0]));
+        };
+        std::vector<std::int32_t> positions(tokens);
+        std::iota(positions.begin(), positions.end(), start);
+        upload(q_, to_bf16_bits(host.q));
+        upload(k_, to_bf16_bits(host.k));
+        upload(v_, to_bf16_bits(host.v));
+        upload(positions_, positions);
+        upload(lane_, std::vector<std::int32_t>{0});
+    }
+
+    // The outputs' BF16 bits where the first call has `first` tokens and the others `width`.
+    std::vector<std::uint16_t> read(int first, int width) {
+        const ops::CausalAttentionExecutionEnvelope envelope{1U, std::uint32_t(keys_)};
+        const auto execution = device_.execution_view();
+        GuardedDeviceBuffer out(q_column() * tokens_ * 2),
+            scratch(std::max<std::size_t>(ops::causal_softmax_attention_workspace_capacity_bytes(
+                                              op_geometry(geometry_), storage_, envelope, 1, 1,
+                                              std::max(first, width), execution),
+                                          256));
+        BatchDeviceCache cache(caches_.rows(1), MappingPattern::Identity, keys_);
+        for (int at = 0, count = first; at < tokens_; at += count) {
+            if (at > 0) count = std::min(width, tokens_ - at);
+            const std::int32_t valid = count;
+            valid_.copy_from_host(&valid, 4);
+            const auto columns = [&](GuardedDeviceBuffer& of, std::size_t elements, int heads) {
+                return Tensor(static_cast<std::uint16_t*>(of.data()) + elements * at, DType::BF16,
+                              {kHeadDim, heads, count, 1});
+            };
+            Tensor tq = columns(q_, q_column(), geometry_.q_heads),
+                   tk = columns(k_, kv_column(), geometry_.kv_heads),
+                   tv = columns(v_, kv_column(), geometry_.kv_heads),
+                   to = columns(out, q_column(), geometry_.q_heads);
+            Tensor tp(static_cast<std::int32_t*>(positions_.data()) + at, DType::I32, {count, 1}),
+                tvalid(valid_.data(), DType::I32, {1}), tlane(lane_.data(), DType::I32, {1});
+            WorkspaceArena workspace(DeviceSpan{scratch.data(), scratch.bytes()});
+            ops::causal_softmax_attention(tq, tk, tv, tp, tvalid, tlane, op_geometry(geometry_),
+                                          kAttentionScale, cache.view(), envelope, workspace, to,
+                                          execution);
+            cuda_synchronize(device_.stream);
+        }
+        return copy_from_guarded<std::uint16_t>(out, q_column() * tokens_);
+    }
+
+    [[nodiscard]] std::size_t q_column() const { return std::size_t(kHeadDim) * geometry_.q_heads; }
+
+private:
+    [[nodiscard]] std::size_t kv_column() const {
+        return std::size_t(kHeadDim) * geometry_.kv_heads;
+    }
+
+    const Geometry& geometry_;
+    KvCacheStorage storage_;
+    int tokens_, keys_;
+    ShapedCaches caches_;
+    DeviceContext device_;
+    GuardedDeviceBuffer q_{q_column() * tokens_ * 2}, k_{kv_column() * tokens_ * 2},
+        v_{kv_column() * tokens_ * 2}, positions_{std::size_t(tokens_) * 4}, valid_{4}, lane_{4};
+};
+
+// An INT8 tile of 64 keys sums in FP16, and where a value is past 1016 it divides all its scales
+// first (settle_scales). The key behind a cut can be such a one: then the tokens before it in its
+// tile are not divided in a call that ends at the cut, and the smallest of their sums round
+// otherwise. No other token's bytes differ, and theirs by the last place.
+int run_prompt_loud_value_case() {
+    constexpr int kCut = 1000, kTile = kCut / 64 * 64;
+    PromptCalls calls(kGeometries[3], KvCacheStorage::Int8Group64, 0, 1536, kCut);
+    const auto whole = calls.read(1024, 1024), cut = calls.read(kCut, 1024);
+    int failures = 0;
+    for (std::size_t i = 0; i < whole.size(); ++i) {
+        const int token = static_cast<int>(i / calls.q_column());
+        const float a = bf16_to_f32(whole[i]), b = bf16_to_f32(cut[i]);
+        const bool near = token >= kTile && token < kCut &&
+                          std::abs(a - b) <= std::max(std::abs(a), std::abs(b)) / 100 + 1e-4f;
+        if (whole[i] == cut[i] || near) continue;
+        if (++failures == 1)
+            std::cout << "prompt calls INT8, a value of 3000 behind the cut: token " << token
+                      << " has " << b << ", not " << a << "\n";
+    }
+    return failures > 0 ? 1 : 0;
+}
+
+// A prompt read by calls of one width, and by calls of 1024 after a first one that a cut leaves
+// short, is the same bytes: 4096 tokens from its start, and 2048 past the key where the blocks
+// become twice as long.
+int run_prompt_call_cases(KvCacheStorage storage) {
+    if (!ops::prefill_attention_ignores_width(storage, NINFERNO_BUILD_ARCH)) return 0;
     const ops::ScopedPrefillRoutes prefill;
-    constexpr auto storage = KvCacheStorage::Int8Group64;
-    int failures           = 0;
+    const Geometry& geometry = kGeometries[3];
+    int failures             = 0;
+    for (const auto& [start, tokens] : {std::pair{0, 4096}, {7000, 2048}}) {
+        PromptCalls calls(geometry, storage, start, tokens);
+        const auto whole = calls.read(1024, 1024);
+        for (const auto& [first, width] : {std::pair{1, 1},
+                                           {17, 17},
+                                           {64, 64},
+                                           {1000, 1000},
+                                           {1, 1024},
+                                           {7, 1024},
+                                           {50, 1024},
+                                           {1000, 1024}}) {
+            const std::string label = std::string("prompt calls ") + cache_name(storage) + " " +
+                                      geometry.name + " from " + std::to_string(start) + ": " +
+                                      std::to_string(first) + ", then " + std::to_string(width) +
+                                      " a call vs 1024";
+            failures += verify_exact(label.c_str(), calls.read(first, width), whole);
+        }
+    }
+    return failures + (storage == KvCacheStorage::Int8Group64 ? run_prompt_loud_value_case() : 0);
+}
+
+// The prompt kernel takes a call's first tokens over their key blocks in turn and the others with
+// theirs side by side, all at once or a few at a time, by the time of each and by the workspace
+// (prompt/schedule.h causal_prompt_schedule): one set of bytes. Of each kind of schedule run the
+// narrowest and the widest call that takes it, with room for a turn's state, a third or all of the
+// blocks' partials. The Op is told of 30 SMs on every card, so that they are the same calls.
+int run_prompt_schedule_cases(KvCacheStorage storage) {
+    if (!ops::prefill_attention_ignores_width(storage, NINFERNO_BUILD_ARCH)) return 0;
+    constexpr int kMultiprocessors = 30;
+    const ops::ScopedPrefillRoutes prefill;
+    const auto ctas = ops::causal_prompt_ctas(storage);
+
+    struct Call {
+        int width           = 0;
+        std::size_t scratch = 0;
+        ops::CausalPromptSchedule schedule{};
+    };
+
+    const std::array<const char*, 5> kinds{"in turn", "at once", "in parts", "both ways",
+                                           "in turn, half CTAs"};
+    int failures = 0;
     for (const auto& geometry : kGeometries) {
-        bool in_turn = false, at_once = false, in_parts = false;
         for (const int context : {2900, 12000, 40000}) {
-            const std::string name = std::string("prompt schedule ") + geometry.name +
-                                     " ctx=" + std::to_string(context) + " ";
+            const std::string name = std::string("prompt schedule ") + cache_name(storage) + " " +
+                                     geometry.name + " ctx=" + std::to_string(context) + ": ";
             const int keys   = shaped_cache_keys(context);
-            const int blocks = impl::kInt8PromptCuts.count(keys, geometry.kv_heads);
+            const int blocks = ops::kCausalPromptCuts.count(keys, geometry.kv_heads);
+            std::array<Call, kinds.size()> narrowest, widest;
+            for (int width = 1; width <= 1000; ++width) {
+                const auto partials = [&](int count) {
+                    return ops::causal_prompt_partial_bytes(geometry.q_heads, width, count);
+                };
+                for (const std::size_t scratch :
+                     {ops::causal_prompt_state_bytes(geometry.q_heads, width),
+                      partials(blocks / 3 + 1), partials(blocks)}) {
+                    const auto run =
+                        ops::causal_prompt_schedule(ctas, geometry.q_heads, geometry.kv_heads,
+                                                    width, keys, kMultiprocessors, scratch);
+                    if (run.swept == 0 && run.at_once == 0) continue; // no room
+                    const std::array<bool, kinds.size()> of_kind{
+                        run.swept == width, run.swept == 0 && run.at_once == blocks,
+                        run.at_once > 0 && run.at_once < blocks, run.swept > 0 && run.swept < width,
+                        run.half_slots > 1};
+                    for (std::size_t kind = 0; kind < kinds.size(); ++kind) {
+                        if (!of_kind[kind]) continue;
+                        widest[kind] = {width, scratch, run};
+                        if (narrowest[kind].width == 0) narrowest[kind] = widest[kind];
+                    }
+                }
+            }
             ShapedCaches caches(geometry, storage, context);
             const auto wide = shaped_request_output(geometry, storage, context,
                                                     {.width = 1024, .valid = 1024}, caches);
-            for (const int width : {1, 16, 100}) {
-                const std::size_t state = impl::int8_prompt_state_bytes(geometry.q_heads, width);
-                const auto partials     = [&](int count) {
-                    return impl::int8_prompt_partial_bytes(geometry.q_heads, width, count);
-                };
-                for (const std::size_t scratch :
-                     {state, partials(blocks / 3 + 1), partials(blocks)}) {
-                    const int taken = impl::int8_prompt_parallel_blocks(
-                        geometry.q_heads, geometry.kv_heads, width, keys,
-                        execution.multiprocessor_count, scratch);
-                    if (taken == 0 && scratch < state) continue; // the workspace of neither
-                    in_turn |= taken == 0;
-                    at_once |= taken == blocks;
-                    in_parts |= taken > 0 && taken < blocks;
+            for (std::size_t kind = 0; kind < kinds.size(); ++kind) {
+                // Half-height CTAs only end a wave that full ones would leave idle.
+                if (widest[kind].width == 0 && kind != 4) {
+                    std::cerr << name << "no call runs " << kinds[kind] << "\n";
+                    ++failures;
+                }
+                for (const Call& call : {narrowest[kind], widest[kind]}) {
+                    if (call.width == 0) continue;
                     failures += verify_shape_prefix(
-                        name + "W=" + std::to_string(width) + " blocks " + std::to_string(taken) +
-                            " of " + std::to_string(blocks),
+                        name + kinds[kind] + ", W=" + std::to_string(call.width) + ", swept " +
+                            std::to_string(call.schedule.swept) + ", blocks " +
+                            std::to_string(call.schedule.at_once) + " of " + std::to_string(blocks),
                         shaped_request_output(geometry, storage, context,
-                                              {.width = width, .valid = width, .scratch = scratch},
+                                              {.width           = call.width,
+                                               .valid           = call.width,
+                                               .scratch         = call.scratch,
+                                               .multiprocessors = kMultiprocessors},
                                               caches),
                         wide);
                 }
             }
-        }
-        if (!in_turn || !at_once || !in_parts) {
-            std::cerr << "prompt schedule " << geometry.name << ": a schedule did not run\n";
-            ++failures;
         }
     }
     return failures;
@@ -3493,7 +3648,8 @@ int run_storage_cases(DeviceExecutionView execution, KvCacheStorage storage) {
     failures += run_small_prefill_cases(execution, storage);
     failures += run_shape_invariance_cases(storage);
     failures += run_prefill_shape_cases(storage);
-    if (storage == KvCacheStorage::Int8Group64) failures += run_prompt_schedule_cases(execution);
+    failures += run_prompt_call_cases(storage);
+    failures += run_prompt_schedule_cases(storage);
     return failures;
 }
 
@@ -3628,16 +3784,15 @@ int run_unwritten_poison_case(const Geometry& geometry, KvCacheStorage storage,
     return failures;
 }
 
-// A V value past 127 x 65504 makes its INT8 group's FP16 scale infinite. The fast INT8 prompt
+// A V value past 127 x 65504 makes its INT8 group's FP16 scale infinite. The INT8 prompt
 // kernel's partial rescale searched for a shift that brings the scale under its limit and never
 // found one: the call never returned and the GPU stayed busy (iamwavecut/ninfer-all#137, fixed in
-// prompt_fast.cuh by kInt8PromptFastF16PartialMaxShift). The call must return, and the columns
+// int8/prompt_codec.cuh by kPartialMaxShift). The call must return, and the columns
 // before the 64-key tile holding the outsized value must stay finite and match the same call
 // without it. Columns from that tile's first key on share its FP16 partial shift, which follows
 // the largest V scale of the whole tile (keys masked for the column included), so their values
-// move by the shift's rounding. The case reaches the fast INT8 prompt kernel where the INT8 prompt route
-// takes it (a 1024-token prompt on the lab boards); on a board that routes the prompt elsewhere it
-// only checks that path.
+// move by the shift's rounding. The case reaches the INT8 prompt kernel on builds of sm_80 and
+// later; elsewhere it only checks the path of theirs.
 int run_infinite_v_scale_case(const Geometry& geometry) {
     constexpr KvCacheStorage storage = KvCacheStorage::Int8Group64;
     constexpr int width = 1024, outsized = 300;
@@ -3757,8 +3912,8 @@ int run_softmax_attention_causal_cache_tests(std::optional<KvCacheStorage> selec
         const auto started = std::chrono::steady_clock::now();
         int current        = prefill_shapes_only ? run_prefill_shape_cases(storage)
                                                  : run_storage_cases(execution, storage);
-        if (prefill_shapes_only && storage == KvCacheStorage::Int8Group64)
-            current += run_prompt_schedule_cases(execution);
+        if (prefill_shapes_only)
+            current += run_prompt_call_cases(storage) + run_prompt_schedule_cases(storage);
         const double seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         std::cout << (current ? "FAIL" : "PASS") << " causal_softmax_attention "
