@@ -5165,6 +5165,7 @@ RTX 4070 Ti SUPER at 12,000 tokens): the attention can read two places as easily
 
 **What would reverse it.** Rings as long as a chunk for another reason.
 
+<<<<<<< HEAD
 ## 139. Under `fast` a Gemma 4 prompt's attention multiplies the KV cache's own codes, a warp sixteen rows over all keys (24.12, byte tests on five architectures, KL divergence on four boards, prompts on three)
 
 **Question.** The prompt kernel stages 32 keys at a time as BF16 tiles, decoded from their one-byte codes, and scores 32 rows on
@@ -5256,6 +5257,8 @@ and 129.8 on Blackwell.
 
 **What would reverse it.** A model whose fast profile loses more than 5 % of its KL divergence to this kernel, on two texts.
 
+=======
+>>>>>>> origin/a5/gemma4-chunk-launch
 ## 140. The attention, the recurrent state and the small kernels compile whole-program on every tree (24.12, compiled code of three architectures, the ops' times on seven boards)
 
 **Question.** The builds below 120a compile the kernels as relocatable device code (RDC), the 120a build each file whole. Which kernels

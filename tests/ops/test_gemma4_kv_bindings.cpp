@@ -774,7 +774,7 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
     const std::size_t rows  = static_cast<std::size_t>(capacity) * g.Hkv;
     const std::string label = std::string("cuts ") + g.name + (codes ? " codes" : " BF16") +
                               " after " + std::to_string(context) + ": ";
-    int failures = 0;
+    int failures   = 0;
     const auto run = [&](const std::vector<int>& cut, const Tensor& queries, const Tensor& places,
                          int real) {
         GuardedDeviceBuffer k(rows * g.D * (codes ? 1 : 2)), v(k.bytes()), ks(rows * 4),
