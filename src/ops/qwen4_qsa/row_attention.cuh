@@ -23,7 +23,7 @@
 #include "ops/qwen4_qsa/row_attention.h"
 #include "ops/qwen4_qsa/sparse_codec.cuh"
 #include "ops/softmax_attention/common/causal_tile_io.cuh"
-#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast.cuh"
+#include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -82,8 +82,8 @@ struct RowFold {
         const float top    = fmaxf(maximum, next_maximum);
         const float scaled = __fmul_rn(top, scale_l2);
         const Weights w{maximum == -CUDART_INF_F ? 0.0F
-                                                 : int8_prompt_rescale(maximum, scaled, scale_l2),
-                        int8_prompt_rescale(next_maximum, scaled, scale_l2)};
+                                                 : causal_prompt_rescale(maximum, scaled, scale_l2),
+                        causal_prompt_rescale(next_maximum, scaled, scale_l2)};
         sum     = w(sum, next_sum);
         maximum = top;
         return w;
@@ -397,7 +397,7 @@ __global__ void __launch_bounds__(Warps * 32, 4)
                 const float scaled = __fmul_rn(x, scale_l2);
                 alpha[i]           = top[h][i] == -CUDART_INF_F
                                          ? 0.0F
-                                         : int8_prompt_rescale(top[h][i], scaled, scale_l2);
+                                         : causal_prompt_rescale(top[h][i], scaled, scale_l2);
                 top[h][i]          = x;
                 float add          = 0.0F;
 #pragma unroll

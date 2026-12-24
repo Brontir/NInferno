@@ -4,12 +4,12 @@
 // (prompt.cu), the kernel and the configuration choice's estimate (product/choice/choice.cpp) read
 // the same definitions.
 //
-// An item is 64 rows of a KV head, or 16 where a full layer's call has a few tokens. The keys of a
-// full layer are cut into blocks by their place in the text. A row's sums of every block start from
-// zero and join in the order of the text, so who sums which block, and when, is not in the bytes. A
-// sweep is a CTA over all blocks of an item, one after the other. A part is one over a single
-// block; gemma4_prompt_merge_kernel joins an item's. A call sweeps as many items as fill whole
-// waves of the board, and the blocks of those left over, its tail, are parts.
+// An item is 64 rows of a KV head, or 16 where a call has a few tokens. The keys of a full layer
+// are cut into blocks by their place in the text. A row's sums of every block start from zero and
+// join in the order of the text, so who sums which block, and when, is not in the bytes. A sweep is
+// a CTA over all blocks of an item, one after the other. A part is one over a single block;
+// gemma4_prompt_merge_kernel joins an item's. A call sweeps as many items as fill whole waves of
+// the board, and the blocks of those left over, its tail, are parts.
 
 #include "ops/common/math.h"
 
@@ -43,22 +43,26 @@ inline constexpr int kGemma4PromptCutHeadDim = 512; // of the full layers
 struct Gemma4PromptSchedule {
     int rows;     // of an item: 64, or 16
     int items;    // of the call
-    int sweeps;   // the first of them; an uncut call sweeps none
+    int sweeps;   // the first of them; a call that is not cut sweeps none
     int parts;    // of the items after them, block by block
     int a_launch; // and how many of the parts go at a time: their sums wait for the merge
 };
 
-// A full layer's call of `tokens` with `group` rows a KV head each, over at most `keys` keys,
-// `slots` CTAs running at a time.
+// A call of `tokens` with `group` rows a KV head each, over at most `keys` keys, on `slots` SMs.
+// Heads of 256 are a sliding layer's: its window is a single block.
 [[nodiscard]] constexpr Gemma4PromptSchedule
-gemma4_prompt_schedule(int tokens, int group, int kv_heads, int keys, int slots) {
-    const int blocks = gemma4_prompt_blocks(keys);
+gemma4_prompt_schedule(int head_dim, int tokens, int group, int kv_heads, int keys, int slots) {
+    const bool full  = head_dim == kGemma4PromptCutHeadDim;
+    const int blocks = full ? gemma4_prompt_blocks(keys) : 1;
     const int wide   = gemma4_prompt_row_blocks(tokens, group) * kv_heads;
     const int narrow = gemma4_prompt_row_blocks(tokens, group, kGemma4PromptNarrowRows) * kv_heads;
-    // A call has four times as many items of 16 rows, and each takes a little over half the time:
-    // they are for a few tokens, whose parts leave much of the board idle.
-    if (div_up(narrow * blocks, slots) < 2 * div_up(wide * blocks, slots)) {
-        const int parts = narrow * blocks;
+    // A wave of items of 16 rows takes two fifths of the time of one of 64, but there are four for
+    // one, and an SM runs two of 64 side by side where the heads are of 256. So those of 16 are for
+    // a call that leaves much of the board idle. The last block counts if it is more than half of
+    // one.
+    const int whole = blocks > 1 ? (keys + kGemma4PromptBlockKeys / 2) / kGemma4PromptBlockKeys : 1;
+    if (2 * div_up(narrow * whole, slots) < 5 * div_up(wide * whole, full ? slots : 2 * slots)) {
+        const int parts = blocks > 1 ? narrow * blocks : 0;
         return {kGemma4PromptNarrowRows, narrow, 0, parts, std::min(parts, 3 * slots)};
     }
     // Parts take more than a sweep over the same keys, a twentieth of a block each for their start,
