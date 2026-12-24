@@ -774,7 +774,8 @@ int run_move(std::uint32_t seed) {
 // the ring holds. The outputs must be the same bytes, and so must the lane's planes afterwards; the
 // images of the other lanes and the bytes around the planes stay as they were. `block`: an image's
 // soft tokens, one call that sees all of itself, against the same call over a ring with room for it
-// (the outputs alone: the two rings differ in size).
+// (the outputs alone: the two rings differ in size). The calls of heads of 256 over FP8 rows go
+// both ways, as on a board of one SM, in items of 64 rows, and as on one of 4,096, in items of 16.
 int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool block,
                   std::uint32_t seed) {
     constexpr int kImages = 3, kImage = 1, kStep = 256;
@@ -861,16 +862,33 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
         }
         return failures;
     };
-    std::vector<std::vector<std::uint8_t>> planes[2];
-    std::vector<std::uint16_t> outputs[2];
-    int failures            = run(false, planes[0], outputs[0]) + run(true, planes[1], outputs[1]);
     const std::string label = std::string("call rows ") + g.name + (codes ? " codes" : " BF16") +
                               (block ? " block" : "") + " T=" + std::to_string(tokens) + " after " +
                               std::to_string(context);
-    failures += compare(label, outputs[1], outputs[0]);
-    if (!block && planes[0] != planes[1]) {
-        std::cerr << label << ": the lane's planes differ\n";
-        ++failures;
+    const bool both = codes && g.D == 256 && !ops::invariant_routes_active();
+    std::vector<std::vector<std::uint8_t>> first_planes;
+    std::vector<std::uint16_t> first;
+    int failures = 0;
+    for (const int slots : both ? std::vector<int>{1, 4096} : std::vector<int>{0}) {
+        ops::detail::gemma4_prompt_set_slots(slots);
+        for (const bool apart : {false, true}) {
+            std::vector<std::vector<std::uint8_t>> planes;
+            std::vector<std::uint16_t> output;
+            failures += run(apart, planes, output);
+            if (first.empty()) {
+                first        = std::move(output);
+                first_planes = std::move(planes);
+                continue;
+            }
+            const std::string which = label + (apart ? ", its rows apart" : "") +
+                                      (both ? ", on " + std::to_string(slots) + " SMs" : "");
+            failures += compare(which, output, first);
+            if (!block && planes != first_planes) {
+                std::cerr << which << ": the lane's planes differ\n";
+                ++failures;
+            }
+        }
+        ops::detail::gemma4_prompt_set_slots(0);
     }
     return failures;
 }
