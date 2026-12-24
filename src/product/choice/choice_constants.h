@@ -494,7 +494,7 @@ struct PrefillPredictionError {
 };
 
 inline constexpr PrefillPredictionError kPrefillPredictionError[] = {
-    {"ada", 0.0476, 0.1519, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
+    {"ada", 0.0489, 0.1559, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
 };
 // The shortest and the longest prompt of the fixture's rows the error is over (its 41K and 82K
 // rows have their own guard).
@@ -750,39 +750,38 @@ inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill 
 // (int8_prompt_fast_layout): its first rows as 64-row CTAs issued last, or 64-row CTAs throughout,
 // each at kAttentionHalfCta of a full one (the kernel's own figure). A CTA takes `cta` SM-clocks,
 // `in_chunk` a key of its own chunk (the causal diagonal) and `prefix` a key before the chunk.
-// Read on the census of a 21K-token prompt in 21 1024-token chunks (nsys; Blackwell on a lab build
-// without PDL), each generation's cards together: RTX 5090 and 5070 Ti 195 / 152 and 20800 a CTA
-// (-1 .. +2 %; the 5070 Ti's first chunk, 128 CTAs over 70 SMs, shows the CTA's own cost), RTX
-// 4060 Ti and 4070 Ti (two 64-row slots) 328 / 188 (-8 .. +9 %: the 4060 Ti's first chunk +9 %,
-// the 4070 Ti's -8 %, no CTA cost both agree on), RTX 3060 378 / 190 (-0.4 .. +0.8 %).
+// The three codecs' costs are fitted on the op's calls of 1024 tokens after 0 to 20K, each
+// generation's boards together (tools/fits/prefill/fit_attention_tiles.py prints them, and their
+// errors a board; DECISIONS 140). The nsys census of a 22K-token prompt on the RTX 4070 Ti has the
+// same calls within 2 %, but the first, 6 .. 12 % shorter there.
 struct AttentionTileCost {
     std::string_view generation;
     double in_chunk, prefix; // SM-clocks a key of a CTA
     int cards;
     double cta = 0;          // SM-clocks a CTA besides its keys
 };
+
 inline constexpr AttentionTileCost kAttentionTileCost[] = {
-    {"ada", 328, 188, 2}, {"ga10x", 378, 190, 1}, {"gb20x", 195, 152, 2, 20800}};
+    {"ada", 257, 156, 3, 20700}, {"ga10x", 252, 149, 2, 32200}, {"gb20x", 207, 144, 2, 32500}};
 // A 64-row CTA against a 128-row one: the kernel's own figure, from its one definition
 // (int8/prompt_fast_cost.h, which int8_prompt_fast_layout reads too).
 inline constexpr double kAttentionHalfCta = ::ninferno::ops::kInt8PromptHalfCtaPercent / 100.0;
+
 // The FP8-KV prompt kernel (ops/softmax_attention common/mxfp8_tiled_mma.cuh, `--kv-dtype fp8`, a
 // call wider than kFp8AttentionTiledMinWidth): a CTA of 128 query rows of one head and one split of
 // the call's keys (99 KiB, one a SM), the grid row tiles x heads x splits in launch order. The
-// splits: mxfp8_tiled_partition's target (1 .. 8, the fewest waves a split) capped at one a 512 keys
-// the call's last row sees; split s owns the 64-key tiles [s T / a, (s + 1) T / a) of those keys, a
-// CTA the ones up to its last row. A CTA takes `cta` SM-clocks (its query rows' load and rotation,
-// paid by a CTA with no keys too) and `key` a key. Read on the census of 7K and 21K prompts (1024-
-// token chunks; Blackwell on a lab build without PDL), each generation's cards together: RTX 4060
-// Ti and 4070 Ti 182 / 35000 (-3 .. +3 %), RTX 5090 and 5070 Ti 138 / 30000 (-6 .. +6 %: the 5090
-// slower, the 5070 Ti faster than one pair gives), RTX 3060 284 / 75000 (-2 .. +3 %).
+// splits: mxfp8_tiled_partition's target (1 .. 8, the fewest waves a split) capped at one a 512
+// keys the call's last row sees; split s owns the 64-key tiles [s T / a, (s + 1) T / a) of those
+// keys, a CTA the ones up to its last row. A CTA takes `cta` SM-clocks (its query rows' load and
+// rotation, paid by a CTA with no keys too) and `key` a key (fit_attention_tiles.py).
 struct Fp8AttentionTileCost {
     std::string_view generation;
     double key, cta; // SM-clocks
     int cards;
 };
+
 inline constexpr Fp8AttentionTileCost kFp8AttentionTileCost[] = {
-    {"ada", 182, 35000, 2}, {"ga10x", 284, 75000, 1}, {"gb20x", 138, 30000, 2}};
+    {"ada", 165, 37300, 3}, {"ga10x", 242, 74900, 2}, {"gb20x", 131, 35500, 2}};
 inline constexpr double kFp8AttentionTiledMinWidth = 80; // fp8/plan.cpp kGroupedPrefillMaxWidth
 inline constexpr int kFp8AttentionMaxSplits        = 8;  // kMxfp8TiledMaxSplits
 inline constexpr double kFp8AttentionSplitKeys     = 512; // the keys a split at the least
@@ -795,13 +794,11 @@ inline constexpr double kFp8AttentionKeyTile       = 64;
 // the table (gpu_facts.json l2_mib) takes the DRAM rate.
 inline constexpr double kAttentionMergeDramShare = 0.9;
 inline constexpr double kAttentionMergeL2Share   = 3.0;
-// The BF16-KV prompt kernel (ops/softmax_attention bf16/tiled_mma.cuh: `--kv-dtype bf16`): a CTA of 64
-// query rows of one head (98 KiB, one a SM), issued in plain launch order (a head's row blocks
-// first to last, then the next head). Read on the census of a 7K-token prompt (1024-token chunks):
-// RTX 5090 144 / 120 (-1 .. +2 %), RTX 4060 Ti 168 / 144 (-2 .. +1 %), RTX 3060 168 / 142 (0 %);
-// checked on the RTX 5070 Ti: 0 .. +1 %.
+// The BF16-KV prompt kernel (ops/softmax_attention bf16/tiled_mma.cuh: `--kv-dtype bf16`): a CTA of
+// 64 query rows of one head (98 KiB, one a SM), issued in plain launch order (a head's row blocks
+// first to last, then the next head; fit_attention_tiles.py).
 inline constexpr AttentionTileCost kBf16AttentionTileCost[] = {
-    {"ada", 168, 144, 1}, {"ga10x", 168, 142, 1}, {"gb20x", 144, 120, 2}};
+    {"ada", 163, 129, 3}, {"ga10x", 153, 123, 2}, {"gb20x", 152, 116, 2}};
 inline constexpr double kBf16AttentionQueryRows = 64;
 inline constexpr double kAttentionQueryRows = 128; // a CTA's query rows (8 warps x 16)
 inline constexpr double kAttentionTileHeadDim = 256;
@@ -895,23 +892,15 @@ inline constexpr RouteEta kExactComputeEta[] = {{"turing", 0.0165}, {"ada", 0.02
 // INT8's on the same card (the reference codec, priced at kDramEta), the codec's bytes those of
 // plan_kv_bytes_per_token. `cards`: the lab cards the row rests on; a codec the worth decides on a
 // generation rests on two (kv_decides; a row of one only prices the estimate).
-// Ada and Blackwell gb20x: the nsys census of the decode attention kernel (#618 step 1, mcb.sh,
-// 2026-11-13: Qwen3.5-9B Q4_K_M, one stream, 128 steps at 7.8K and 21.9K tokens; a step's kernel
-// time between the sampling kernels; BF16 and FP8 at 21.9K after INT8's fixed part). Both codecs
-// read at 92 .. 96 % of the DRAM rate on every one of the four cards, the factors the mean of two:
-//   BF16  RTX 4070 Ti 1.011, RTX 4090 1.018 (0.7 % apart); RTX 5070 Ti 0.990, 5090 0.976 (1.4 %)
-//   FP8   RTX 4070 Ti 1.010, RTX 4090 0.987 (2.3 %);      RTX 5070 Ti 0.965, 5090 0.956 (0.9 %)
-//   K8V4  RTX 5070 Ti 1.053, RTX 5090 1.041 (1.2 %; 88 / 87 % of the DRAM rate)
-// Ada's K8V4 and NVFP4 rows are the end-to-end ones (run_sw.sh, 9B at a 22K prompt, the decode
-// rate against INT8's at the old 0.90 DRAM share: K8V4 1.01 / 1.04, NVFP4 1.25 / 1.22 on the RTX
-// 4070 Ti / 4090): the census has K8V4 on the 4070 Ti only (0.988), and NVFP4 is bound by the SMs,
-// not the DRAM (kKvSmRate), so its row here prices only the geometries the SM rate was not read on,
-// and decides at none of them (kv_decides, #863). kv_decides reads any kKvSmRate row of the
-// generation and codec as "SM-bound there": a family whose read of the codec is DRAM-bound on the
-// generation needs a row of its own before its factor can decide.
-// gb20x has no NVFP4 row: its SM rate (below, one card's: it never decides) prices Qwen3.5's
-// geometry, another one carries Ada's factor (transferred) and never decides.
-// Turing (run_sw.sh, one card: the RTX 2080 Ti) reads BF16 and FP8 without native support.
+// The rows are fitted on one token's call of Qwen3.5's geometry (16 heads over 4) over 8K to 64K
+// tokens: what a further token takes (tools/fits/kv_read/fit_kv_read.py prints them a board;
+// DECISIONS 140). Every codec reads at 89 .. 96 % of the DRAM's rate on every Ampere, Ada and
+// Blackwell board, but Ampere's FP8 and K8V4, which the SMs bound, as Turing's bind every codec: a
+// codec with a row in kKvSmRate is priced by its row here at the geometries that have none there.
+// Two boards more than 6 % apart (the two-card tolerance) count as one.
+// kv_decides reads any kKvSmRate row of the generation and codec as "SM-bound there": a family
+// whose read of the codec is DRAM-bound on the generation needs a row of its own before its factor
+// can decide.
 struct KvReadFactor {
     std::string_view generation;
     KvCacheStorage kv;
@@ -920,17 +909,23 @@ struct KvReadFactor {
 };
 
 inline constexpr KvReadFactor kKvReadFactor[] = {
-    {"turing", KvCacheStorage::BFloat16, 3.38, 1},
-    {"turing", KvCacheStorage::Fp8E4M3Row256, 2.26, 1},
-    {"turing", KvCacheStorage::Fp8KeyNvfp4Value, 3.12, 1},
-    {"turing", KvCacheStorage::Nvfp4Group16, 3.75, 1},
-    {"ada", KvCacheStorage::BFloat16, 1.0145, 2},
-    {"ada", KvCacheStorage::Fp8E4M3Row256, 0.9985, 2},
-    {"ada", KvCacheStorage::Fp8KeyNvfp4Value, 1.025, 2},
-    {"ada", KvCacheStorage::Nvfp4Group16, 1.235, 2},
-    {"gb20x", KvCacheStorage::BFloat16, 0.983, 2},
-    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 0.9605, 2},
-    {"gb20x", KvCacheStorage::Fp8KeyNvfp4Value, 1.047, 2},
+    {"volta", KvCacheStorage::BFloat16, 1.065, 1},
+    {"turing", KvCacheStorage::BFloat16, 1.34, 1},
+    {"turing", KvCacheStorage::Fp8E4M3Row256, 2.37, 1},
+    {"turing", KvCacheStorage::Fp8KeyNvfp4Value, 3.03, 1},
+    {"turing", KvCacheStorage::Nvfp4Group16, 4.06, 1},
+    {"ga10x", KvCacheStorage::BFloat16, 0.991, 2},
+    {"ga10x", KvCacheStorage::Fp8E4M3Row256, 1.29, 2},
+    {"ga10x", KvCacheStorage::Fp8KeyNvfp4Value, 1.69, 1},
+    {"ga10x", KvCacheStorage::Nvfp4Group16, 1.003, 2},
+    {"ada", KvCacheStorage::BFloat16, 0.995, 3},
+    {"ada", KvCacheStorage::Fp8E4M3Row256, 0.998, 3},
+    {"ada", KvCacheStorage::Fp8KeyNvfp4Value, 0.999, 3},
+    {"ada", KvCacheStorage::Nvfp4Group16, 0.999, 3},
+    {"gb20x", KvCacheStorage::BFloat16, 0.958, 2},
+    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 1.000, 2},
+    {"gb20x", KvCacheStorage::Fp8KeyNvfp4Value, 1.005, 2},
+    {"gb20x", KvCacheStorage::Nvfp4Group16, 0.965, 1}, // its two boards 6.4 % apart
 };
 
 // A decode attention kernel whose KV read the SMs bound below the DRAM rate: the bytes it reads a
@@ -943,26 +938,17 @@ inline constexpr KvReadFactor kKvReadFactor[] = {
 // and KV heads: the grouped kernels' rows and tiles follow the group); another geometry keeps the
 // codec's factor.
 //
-// Turing, from the nsys census of one stream's decode at 7K and 82K (mdcen.sh, 2026-10-31, the RTX
-// 2080 Ti: 68 SMs, 1545 MHz reference, 1770 held): the kernel's time per call over the KV bytes the
-// 75K tokens between add, Qwen3.5 9B's int8 grouped kernel (int8_kv_grouped_mma) 423 us for 159 MB,
-// Gemma 4 12B's BF16 full layer (gemma4_attention_kernel, 512-wide heads) 545 us for 153 MB: 376
-// and 281 GB/s, 61 and 46 % of the card's 616. The same kernels on the RTX 3060 (360 GB/s, 28 SMs)
-// and the RTX 4070 Ti reach 92 .. 94 % of their DRAM rate on INT8.
+// Qwen3.5's geometry: one token's call over 8K to 64K tokens, what a further token takes
+// (tools/fits/kv_read/fit_kv_read.py; DECISIONS 140). Ampere's K8V4 row counts as one card's: its
+// two boards read 7 % apart. NVFP4 reads at the DRAM's rate there, and has rows for the geometry's
+// sake: at 16 heads over 2 (Qwen3.5's MoE) the RTX 3090 and 4090 read it at 70 and 83 % of the
+// DRAM's rate, so its factor decides at no other. No board showed the bound of its SMs: the rate is
+// the fastest seen, the RTX 3060's.
 //
-// Ampere ga10x, Ada and Blackwell gb20x, from the census of #618 step 1 (mcb.sh, as
-// kKvReadFactor's: Qwen3.5-9B, the slope between 7.8K and 21.9K tokens, BF16 and FP8 at 21.9K after
-// INT8's fixed part), the rate over SMs x the board's reference clock (the SM clock sampled during
-// the decode: the RTX 3090 1.04-1.09 of its 1695 MHz, the 3060 1.04-1.06 of 1777, the 4070
-// Ti 1.04-1.05 of 2610, the 5090 1.08 of 2407, the 5070 Ti 1.10 of 2452):
-//   ga10x  BF16  RTX 3090 3.58, RTX 3060 3.59 (0.4 % apart; 53 / 50 % of the DRAM rate)
-//          FP8   4.45, 4.57 (2.7 %); NVFP4 2.50, 2.45 (1.9 %); K8V4 3.46, 3.44 (0.7 %)
-//   ada    NVFP4 RTX 4070 Ti 2.58, RTX 4090 2.54 (1.6 %; 80 / 81 % of the DRAM rate)
-//   gb20x  NVFP4 RTX 5090 2.82, RTX 5070 Ti 3.00 (64 / 57 % of the DRAM rate): 5.4 % apart per
-//          held SM-clock (2.60 at 2610 MHz, 2.74 at 2685), 6.4 % per reference SM-clock, the
-//          clock the row prices at (the two hold 1.08 and 1.10 of it): past the two-card tolerance
-//          of 6 %, so the row is one card's (it prices the estimate, never a decision) until a
-//          re-census or a third card brings the two inside it
+// Gemma 4 12B on Turing, from the nsys census of one stream's decode at 7K and 82K (mdcen.sh,
+// 2026-10-31, the RTX 2080 Ti: 68 SMs, 1545 MHz reference, 1770 held): its BF16 full layer
+// (gemma4_attention_kernel, 512-wide heads) 545 us a call for the 153 MB the 75K tokens between
+// add: 281 GB/s, 46 % of the card's 616.
 // Gemma 4 12B's 8-bit rows on sm_75..88 (the int8 row kernel, #619 steps 9-10; g4cen.sh, the nsys
 // census of one stream's decode at 8K and 32K, the full layer's per-call time between them over the
 // 24576 tokens' rows, 2 x (512 + 2) = 1028 B a token (the planner's vector bytes, as the row is
@@ -976,9 +962,6 @@ inline constexpr KvReadFactor kKvReadFactor[] = {
 //           The row stays one card's on purpose: two cards would let the choice decide the KV
 //           codec on ga10x (kv_decides), and the choice has no term for the rows' prefill cost
 //           (+14 % a full-layer call, #989), so it would flip the default by decode alone
-// On Ampere every codec but INT8 (91-92 % of the DRAM rate) is SM-bound. Its BF16 row is today's
-// kernel (bf16_kv_grouped_mma_kernel, which reads at 92 % of the DRAM rate on the RTX 4090): a
-// kernel finding is open (#856), and the row is measured again when that kernel changes.
 struct KvSmRate {
     std::string_view generation;
     std::string_view family;
@@ -989,7 +972,15 @@ struct KvSmRate {
 };
 
 inline constexpr KvSmRate kKvSmRate[] = {
-    {"turing", "qwen3_5_text", KvCacheStorage::Int8Group64, 256, 16, 4, 3.58, 1},  // Qwen3.5 9B
+    // Volta decodes these to FP16 in software, at a tenth to a twenty-fifth of INT8's rate.
+    {"volta", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 0.540, 1},
+    {"volta", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 0.425, 1},
+    {"volta", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 0.247, 1},
+    {"turing", "qwen3_5_text", KvCacheStorage::Int8Group64, 256, 16, 4, 3.98, 1},
+    {"turing", "qwen3_5_text", KvCacheStorage::BFloat16, 256, 16, 4, 4.14, 1},
+    {"turing", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 2.34, 1},
+    {"turing", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 1.83, 1},
+    {"turing", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 1.365, 1},
     {"turing", "gemma4_text", KvCacheStorage::BFloat16, 512, 16, 1, 2.67, 1},      // Gemma 4 12B
     {"turing", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 0.94, 1}, // its int8 rows
     // The dense family's D128 full layer (16 heads, 4 KV heads; SmolLM3-3B), RTX 2080 Ti (#991
@@ -1005,14 +996,12 @@ inline constexpr KvSmRate kKvSmRate[] = {
     // 12B's BF16 full layer 707 us a call for 153 MB, 216 GB/s, 25 % of its 870 (Qwen3.5's int8
     // kernel, int8_kv_key_major_kt, reaches 643 GB/s, 97 % of the 660 its HBM2 holds: no row).
     {"volta", "gemma4_text", KvCacheStorage::BFloat16, 512, 16, 1, 1.66, 1},
-    // Qwen3.5 9B, the census of #618 step 1 (above).
-    {"ga10x", "qwen3_5_text", KvCacheStorage::BFloat16, 256, 16, 4, 3.585, 2},
-    {"ga10x", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 4.51, 2},
-    {"ga10x", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 3.45, 2},
-    {"ga10x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 2.48, 2},
+    {"ga10x", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 5.12, 2},
+    {"ga10x", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 3.93, 1},
+    {"ga10x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 2},
+    {"ada", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 3},
+    {"gb20x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 1},
     {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 4.43, 1}, // the 3090's
-    {"ada", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 2.56, 2},
-    {"gb20x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 2.91, 1}, // 6.4 % apart
 };
 
 // The prefill chunk. An MoE's prefill grows with the tokens each expert takes from a chunk (chunk x
@@ -1476,15 +1465,13 @@ struct ReferenceCard {
 
 inline constexpr ReferenceCard kReferenceCards[] = {
     // RTX 4070 Ti (60 SMs, 2610 MHz, 504 GB/s: 3.22 B a SM-clock) and RTX 4090 (128, 2520,
-    // 1008: 3.13); the KV and exact factors measured on both (2026-10-23; the KV factors read again
-    // by the census of #618 step 1, 2026-11-13).
+    // 1008: 3.13); the KV and exact factors measured on both (2026-10-23; the KV factors again on
+    // 2026-12-24, DECISIONS 140).
     {"ada", 94, 2.565e9, 3.17 * 94 * 2.565e9, true, true, "RTX 4070 Ti, RTX 4090", 9},
     // RTX 5070 Ti (70 SMs, 2452 MHz, 896 GB/s: 5.22 B a SM-clock) and RTX 5090 (170, 2407, 1792:
-    // 4.38); the KV factors from the census of #618 step 1 on both (NVFP4's SM rate not: 6.4 %
-    // apart, kKvSmRate). The exact
-    // route's extra is about 1.3 ms a step on both cards while their int8 tensor peaks differ 2.4x
-    // (#851): not the flops law kExactComputeEta prices, so no row, and the activations keep the
-    // default.
+    // 4.38); the KV factors measured on both (NVFP4's not: 6.4 % apart). The exact route's extra is
+    // about 1.3 ms a step on both cards while their int8 tensor peaks differ 2.4x (#851): not the
+    // flops law kExactComputeEta prices, so no row, and the activations keep the default.
     {"gb20x", 120, 2.4295e9, 4.80 * 120 * 2.4295e9, true, false, "RTX 5070 Ti, RTX 5090", 0},
 };
 

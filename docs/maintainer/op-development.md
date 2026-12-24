@@ -368,8 +368,9 @@ Enforce the boundary in code and build ownership:
 The owning family registers its implementation in `src/ops/<family>/sources.cmake`; Linear
 delegates to one explicit manifest per numeric format. A family manifest includes its wrappers
 even when they live in the horizontal `wrapper/` directory. Ordinary sources contribute to
-`ninferno_ops`; the three NVFP4 sources requiring non-RDC compilation contribute to
-`ninferno_nvfp4_non_rdc` from their owning manifests. Shape files retain their `.cpp` or `.cu`
+`ninferno_ops`; the device code that compiles whole-program on every tree (the attention, the
+recurrent state, the small kernels, the warp-specialized NVFP4 sources) contributes to
+`ninferno_ops_non_rdc` from the owning manifests. Shape files retain their `.cpp` or `.cu`
 language and separate translation units. See [Build system](build-system.md) for the target policy.
 
 ## 6. Qualification

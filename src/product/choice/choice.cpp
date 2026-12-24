@@ -2366,11 +2366,11 @@ ChunkBasis chunk_basis_of(const ModelFacts& model, const CardFacts& card, const 
 bool kv_decides(const ModelFacts& model, std::string_view generation, KvCacheStorage kv) noexcept {
     if (kv == KvCacheStorage::Int8Group64) { return true; } // the reference codec
     if (const KvSmRate* r = kv_sm_rate(model, generation, kv)) { return r->cards >= 2; }
-    // A codec whose read the SMs bound on this generation (it has a kKvSmRate row there) is
-    // priced at another geometry by its factor row, which was read on one geometry end to end:
-    // an estimate there, never a decision (#863 item 2: Ada's NVFP4 1.235, Qwen3.5-9B's). Any
-    // family's row marks the codec SM-bound on the generation: a later DRAM-bound family of the
-    // same codec there would need a row of its own (choice_constants.h kKvReadFactor's note).
+    // A codec whose read follows the geometry on this generation (it has a kKvSmRate row there) is
+    // priced at another geometry by its factor row, which was read on one: an estimate there,
+    // never a decision (#863 item 2: Ada's NVFP4, read on Qwen3.5-9B's). Any family's row marks
+    // the codec so on the generation: a later DRAM-bound family of the same codec there would need
+    // a row of its own (choice_constants.h kKvReadFactor's note).
     for (const KvSmRate& r : kKvSmRate) {
         if (r.generation == generation && r.kv == kv) { return false; }
     }

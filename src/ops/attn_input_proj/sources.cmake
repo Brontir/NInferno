@@ -28,6 +28,6 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/../wrapper/attn_input_proj.cpp"
 )
 
-ninferno_target_sources(ninferno_nvfp4_non_rdc PRIVATE
+ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/nvfp4/nvfp4_attn_input_a4_tma.cu"
 )
