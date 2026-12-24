@@ -603,7 +603,7 @@ int main() {
             std::cout << "the board has no ring tile: only the rule was checked\n";
             return failures == 0 ? 0 : 1;
         }
-        if (!generic::ring_marks()) {
+        if (!generic::kRingMarks) {
             std::cout << "the build's ring tiles leave no marks: only the rule was checked\n";
             return failures == 0 ? 0 : 1;
         }

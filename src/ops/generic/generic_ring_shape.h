@@ -370,15 +370,11 @@ inline constexpr int kRingCompanionRegisters = 4 * 3072;
 // The shared memory of an SM that padded CTAs leave the same kernel (ring_padded_bytes): a word of
 // its own, for which the driver takes 256 bytes and 1 KiB.
 inline constexpr int kRingCompanionBytes = 2048;
-// The first architecture whose boards the weight walk gives a companion (core/weight_walk.cu
-// weight_walk_rule). The tiles of a build for an earlier one tell nobody how far they are
-// (RingGrid::marks): the marks took registers of a unit there, and calls of 32 tokens of 16 bits up
-// to 3 % longer (RTX 3090). On a later board such a build's graphs run without a companion.
-inline constexpr int kRingMarksArch = 89;
-
-[[nodiscard]] constexpr bool ring_marks(int arch = kRingBuildArch) noexcept {
-    return arch >= kRingMarksArch;
-}
+// Whether the tiles tell the companion how far they are (RingGrid::marks): from the first
+// architecture whose boards have one (core/weight_walk.cu weight_walk_rule). In an earlier build
+// the marks took registers of a unit, and 16-bit calls of 32 tokens up to 3 % longer (RTX 3090). On
+// a later board such a build's graphs run without a companion.
+inline constexpr bool kRingMarks = kRingBuildArch >= 89;
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
 
