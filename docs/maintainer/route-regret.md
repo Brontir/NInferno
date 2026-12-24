@@ -218,10 +218,11 @@ The duels are held before the served graphs are captured:
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
-  matrix kernel here too. The ring tile has no inputs in the ranking. At five to eight tokens
+  matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
   it is timed all the same: first in the menu where its rule (`ring_verify`) gives it the call,
-  last in a format the rule does not name. There the duel stands over the rule. The wider calls
-  of the rule's formats have none.
+  last in a format or at a width the rule does not name. There the duel stands over the rule. The
+  wider calls of the rule's formats have none, and beside a companion [the rounds
+  decide](#the-companions-tile-is-for-whole-rounds).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
@@ -241,20 +242,44 @@ The duels are held before the served graphs are captured:
   it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
   5 % of the best and the route the call takes without a duel, each turn with another route
   first.
-- *Who wins.* The route of the fastest row, if it gains at least 1 % on the one the call takes
-  without a duel. The call then answers with the authority `duel`.
-- *Beside a companion.* On boards whose rounds run beside the kernel that reads weights ahead
-  ([DECISIONS 132](decisions.md)) the rows of a call that the ring tile may take run beside it
-  too. It holds registers and shared memory of half of the SMs, and other kernels start some of
-  their CTAs late there: a gate and up of 66 MB (Gemma 4 12B Q4_K_M, six tokens) took ggml's
-  vector kernel 94 us on an RTX 4090, not 75, and 120 us on an RTX 5070 Ti, not 88. The tile
-  took as long as alone. What the companion gives the tile no row shows: it reads in a round's
-  pauses, and a row has none. So 5 us count for the tile, a tenth of the time of a call under
-  50 us, its 16-bit form excepted. That is what the companion took off that gate and up in the
-  rounds: 4.9, 4.7 and 5.3 us of 41, 76 and 86 on an RTX 5090, 4090 and 5070 Ti. Without them
-  the RTX 5070 Ti gave the call to a kernel 4 us faster in its duel, the companion had nothing
-  to follow there, and the round grew by 5 %. The winners with and without a companion are kept
-  apart.
+- *Who wins.* The route with the least time, if it gains at least 1 % on the one the call takes
+  without a duel. A route's time is the mean of its rows within 2 us of the fastest: the events
+  of the device tick every 1.024 us, and a row of four launches is a few dozen ticks. The call then
+  answers with the authority `duel`.
+
+#### The companion's tile is for whole rounds
+
+The kernel that reads weights ahead of the ring tile ([DECISIONS 132](decisions.md)) pays where it
+follows all the large calls of a round. Where it follows a few it costs more than it brings, for the
+others wait for its places on the SMs ([DECISIONS 137](decisions.md)). The row of one call shows
+neither. So on a board that has it no duel sets the tile against another kernel. Where the tile's
+rule gives it a call it keeps the call, and for the other calls of up to eight tokens the rounds
+decide before the duels are held:
+
+1. The recorded graphs say which kinds of round have such calls, by the sequences and the tokens of
+   each. The rounds with the most to save come first: a tenth of the time of those calls, by how
+   often a model runs the round (one of a single sequence and a full one count twice, a plain one of
+   a model that speculates a tenth). Those that would save less than 0.25 % of all rounds together
+   are not timed.
+2. A Program like the one that warmed the kernels up captures a round twice, with the kernels its
+   calls have and with the tile for all of them, and replays each graph: once to load its kernels,
+   then until the quickest two of four agree within 0.25 %.
+3. Where the round is at least 0.5 % quicker with the tile all those calls keep it. Otherwise none
+   does, and the duels choose among the other kernels.
+4. A second is the bound, and what it leaves out the next start times. A call that no timed round has
+   takes the word on its matrix at the nearest width.
+
+The verdicts are kept with the winners, and `--plan` prints them:
+
+```
+route duel: a round of 1 x 1 takes 2436 us with the companion's tile for 11 calls, 2813 without
+```
+
+A call on the tile needs no duel. A first start of Gemma 4 E4B, whose rounds have eleven such
+matrices, spends 0.1 s on four rounds and 0.3 s on duels on an RTX 5090, where the duels of all its
+calls took 1.0 s.
+
+#### What a start keeps
 
 The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
 display driver and the build's projection kernels, for every model the board runs. A later
@@ -262,7 +287,8 @@ start takes them from there and times only what is still worth it: nothing, unle
 seconds ended before the list did. `--start-timing retune` times all of them again. The decision
 fingerprint names the winners of the model's calls (`sources.route_duel`).
 
-The start's log has a line on it: `route duel: 90 calls timed in 1.7 s, 13 took another route`.
+The start's log has a line on it: `route duel: 4 rounds timed in 0.1 s gave 44 calls the tile a
+companion reads ahead for; 7 calls timed in 0.3 s, 5 took another route`.
 What can go wrong leaves the calls with the routes they had, and never stops a start:
 
 - *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows
@@ -306,8 +332,9 @@ therefore time a launch behind
 
 1. a read of as many other bytes as the L2 holds, and four kernels of 33 KB of code nobody
    else runs;
-2. the kernel that writes its activations in a round. That is the layer's norm before a
-   Store or SwiGLU projection, and a long projection before a residual one.
+2. what runs before it in the round: a projection of as many bytes as the round's own one
+   there, which reads the memory to its last moment, and before a Store or SwiGLU projection
+   the layer's norm, which lets the launch start under it.
 
 The row is timed once more without the launch, in the same turn, and the difference is the
 launch's time: what the launch hides under the kernel before it is not counted, what it
@@ -316,6 +343,13 @@ waits for is. The second point matters where a launch may start under the one be
 an RTX 5090 put another route first than a round of their neighbours in seven cases, and
 that route lost 1.0 % of their time. Behind the norm or the long projection it was three
 cases and 0.14 %. On an RTX 4070 Ti either writer agreed with the round to 0.01 %.
+
+That norm held the launch back, and the projection was a short one, until a round showed what
+it cost (24.12). ggml's vector kernel led the rows of the gate and up of Gemma 4 E4B on an
+RTX 5090 by 0.3 us and lost 1.9 to 2.8 us a launch in the rounds, which grew by 3.3 %. R8
+begins to read its weight under the norm, and the vector kernel cannot: its weight waits for
+its own quantizer. A round whose norms held the next kernel back put the two in the order of
+the old rows. With the neighbours above four runs of the row say 0.5 to 2.0 us against it.
 
 ### Using a measured shortlist in the engine
 

@@ -62,14 +62,17 @@ struct Group {
     }
 };
 
-// How often a round launches the call, as far as a start can know: a round of one sequence and a
-// full one count twice, and where the model speculates its plain rounds, a token a sequence, are
-// rare. Measured on the recorded rounds of four models this order of the budget loses 0.02 % of a
-// round to the order their true frequencies give.
+// How often a model runs a round, as far as a start can know: one of a single sequence and a full
+// one count twice, and where the model speculates its plain rounds, a token a sequence, are rare.
+// Measured on the recorded rounds of four models this order of the budget loses 0.02 % of a round
+// to the order their true frequencies give.
+double round_weight(int lanes, int full, bool rare) {
+    return (rare ? 0.1 : 1.0) * (lanes == 1 || lanes == full ? 2.0 : 1.0);
+}
+
 double weighted_launches(const RecordedCall& c, bool speculates, int full) {
     const bool plain = speculates && c.tokens == c.lanes && c.tokens > 1;
-    const bool usual = c.lanes == 1 || c.lanes == full;
-    return c.launches * (plain ? 0.1 : 1.0) * (usual ? 2.0 : 1.0);
+    return c.launches * round_weight(c.lanes, full, plain);
 }
 
 std::vector<Group> groups_of(std::span<const RecordedCall> calls) {
@@ -146,7 +149,8 @@ struct Held {
     [[nodiscard]] int lengthened() const { return duel.sound() ? duel.lengthened() : duel.rows(); }
 
     [[nodiscard]] DuelResult result() const {
-        DuelResult result{routes[duel.winner()], {}};
+        const auto known = duel_result(group->key());
+        DuelResult result{routes[duel.winner()], {}, known ? known->round : std::nullopt};
         for (std::size_t r = 0; duel.rows() > 0 && r < routes.size(); ++r) {
             result.times_us.emplace_back(routes[r] ? route_name(*routes[r])
                                                    : std::string(kOwnKernel),
@@ -160,11 +164,7 @@ struct Held {
 // then leaves the ranking (select_launch_answer), and so its duel.
 std::optional<Held> hold(const Group& g, RoundTimer& timer) {
     const int launches = duel_launches(*g.call);
-    // The companion follows the ring tile's int8 calls. One that has none of them in its menu, a
-    // model's head or a step of a single token, has no companion beside it in a round either.
-    const bool beside =
-        duels_for_companion() && std::ranges::any_of(g.menu.routes, helped_by_companion);
-    RoundRace race(timer, timed_call(g), launches, beside);
+    RoundRace race(timer, timed_call(g), launches);
     std::vector<std::optional<Route>> routes;
     if (g.own()) {
         race.add_own();
@@ -178,9 +178,6 @@ std::optional<Held> hold(const Group& g, RoundTimer& timer) {
         }
     }
     Duel duel(routes.size());
-    for (std::size_t r = 0; beside && r < routes.size(); ++r) {
-        if (routes[r] && helped_by_companion(*routes[r])) duel.beside_companion(r, launches);
-    }
     if (routes.size() > 1) { // else the layout takes no other
         for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn())
             duel.add(turn, race.time(turn));
@@ -200,11 +197,19 @@ DenseCallRecorder::~DenseCallRecorder() { recorder = nullptr; }
 void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
                  cudaStream_t stream) {
     if (recorder == nullptr || prefill_routes_active()) return;
-    auto capture = cudaStreamCaptureStatusNone;
-    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-    if (capture != cudaStreamCaptureStatusActive) return; // no round replays it
+    auto status                = cudaStreamCaptureStatusNone;
+    unsigned long long capture = 0;
+    CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, &capture));
+    if (status != cudaStreamCaptureStatusActive) return; // no round replays it
+    const int lanes = std::max(1, round_lanes());
+    auto& graphs    = recorder->graphs_;
+    if (graphs.empty() || graphs.back().capture != capture) {
+        graphs.push_back(
+            {.capture = capture, .lanes = lanes, .tokens = std::max(1, round_tokens())});
+        recorder->last_bytes_ = 0;
+    }
+    const std::size_t before  = std::exchange(recorder->last_bytes_, call.weight->payload_bytes);
     const std::int32_t tokens = call.x->ne[1];
-    const int lanes           = std::max(1, round_lanes());
     auto& calls               = recorder->calls_;
     auto it                   = std::ranges::find_if(calls, [&](const RecordedCall& c) {
         return c.lanes == lanes && key_of(c.problem, c.tokens, c.own != nullptr) ==
@@ -222,6 +227,8 @@ void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
         it = calls.insert(calls.end(), std::move(c));
     }
     ++it->launches;
+    ++graphs.back().launches[static_cast<std::size_t>(it - calls.begin())];
+    it->before_bytes = before; // the last layer's: a graph's first call has none before it
     const bool seen = std::ranges::any_of(
         it->weights, [&](const Weight& w) { return w.qdata == call.weight->qdata; });
     if (!seen && it->weights.size() < kLayers) it->weights.push_back(*call.weight);
@@ -237,11 +244,84 @@ void record_own_call(const Call& call, LinearPolicy policy, const OwnLaunch& own
                 stream);
 }
 
+std::vector<TileRound> tile_rounds(const DenseCallRecorder& recorder) {
+    // What the tile beside a companion took off the rounds of one to four sequences of Gemma 4 E4B:
+    // 6 to 15 % on an RTX 5090, 7 to 8 % on an RTX 4070 Ti.
+    constexpr double kSaves = 0.1;
+    // Rounds that would save less than this share of them all together are not asked.
+    constexpr double kWorth = 0.0025;
+    if (!duels_for_companion()) return {};
+    // A Program's graphs of one round for contexts of several lengths launch the same calls.
+    std::map<std::pair<int, int>, const DenseCallRecorder::Graph*> kinds;
+    int full = 1;
+    for (const auto& g : recorder.graphs()) {
+        kinds.try_emplace({g.lanes, g.tokens}, &g);
+        full = std::max(full, g.lanes);
+    }
+    const bool speculates =
+        std::ranges::any_of(kinds, [](const auto& kind) { return kind.first.second > 1; });
+    std::vector<TileRound> rounds;
+    double all_us = 0;
+    for (const auto& [kind, graph] : kinds) {
+        TileRound round{.lanes = kind.first, .tokens = kind.second};
+        const ScopedRoundLanes lanes(round.lanes);
+        double tiles_us = 0;
+        for (const auto& [at, launches] : graph->launches) {
+            const RecordedCall& c = recorder.calls()[at];
+            const double us       = launches * call_us(c.problem, device_class());
+            round.reads_us += us;
+            const auto tile =
+                rounds_tile(resolve_ask(c.tokens, false), c.problem, c.weights.front());
+            if (!tile) continue;
+            round.calls.push_back({{c.problem, duel_width(c.tokens), c.own != nullptr}, *tile});
+            tiles_us += us;
+        }
+        const double weight = round_weight(round.lanes, full, speculates && round.tokens == 1);
+        all_us += weight * round.reads_us;
+        round.worth_us = weight * kSaves * tiles_us;
+        if (!round.calls.empty()) rounds.push_back(std::move(round));
+    }
+    std::ranges::stable_sort(rounds, std::greater{}, &TileRound::worth_us);
+    double left = 0;
+    for (auto r = rounds.rbegin(); r != rounds.rend(); ++r) {
+        left += r->worth_us;
+        r->asks = left >= kWorth * all_us;
+    }
+    return rounds;
+}
+
+void time_tiles(TileReport& report, std::span<const TileRound> rounds, std::string_view model,
+                const std::function<double(int lanes, int tokens)>& us, double seconds) {
+    using Clock        = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    const auto elapsed = [&] {
+        return std::chrono::duration<double>(Clock::now() - started).count();
+    };
+    // Three replays with each kernel, of a round that takes longer than its weights' reads.
+    constexpr double kReplays = 6 * 1.3;
+    double longest = 0, begun = 0;
+    const auto time_for = [&](const TileRound& r) {
+        const double now = elapsed();
+        if (report.rounds > 0) longest = std::max(longest, now - begun);
+        begun = now;
+        return now + std::max(longest, kReplays * r.reads_us * 1e-6) <= seconds;
+    };
+    give_tiles(
+        report, rounds, model, [&](const TileRound& r) { return us(r.lanes, r.tokens); }, time_for);
+}
+
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
-                      cudaStream_t stream) {
+                      cudaStream_t stream, TileReport tiles) {
     using Clock        = std::chrono::steady_clock;
     const auto started = Clock::now();
     DuelReport report;
+    report.tiles     = std::move(tiles);
+    const auto write = [&] {
+        if (report.busy || report.held + report.tiles.rounds == 0) return;
+        try {
+            save_duel_results();
+        } catch (const std::exception& error) { report.unwritten = error.what(); }
+    };
     const auto seconds = [&] {
         return std::chrono::duration<double>(Clock::now() - started).count();
     };
@@ -252,7 +332,10 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         rounds_us += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        if (const auto known = answering_duel(g.key())) {
+        const auto known = answering_duel(g.key());
+        if (known && known->round && known->round->tile) {
+            ++report.on_tile;
+        } else if (known && !known->undueled()) {
             ++report.known;
             report.known_changed += g.moved_by(*known);
         } else if (g.menu.routes.size() > (g.own() ? 0U : 1U)) {
@@ -262,7 +345,10 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     }
     const auto order = duel_order(bids, rounds_us);
     report.left      = static_cast<int>(groups.size() - order.size());
-    if (order.empty()) return report;
+    if (order.empty()) {
+        write();
+        return report;
+    }
 
     RoundTimer timer(stream, linear_signal_bytes());
     std::vector<Held> duels;
@@ -316,38 +402,52 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.duel.sound(); }));
     report.held = static_cast<int>(duels.size());
     for (const Held& h : duels) report.changed += h.group->moved_by(h.result());
-    if (!report.busy && !duels.empty()) {
-        for (const Held& h : duels) keep_duel_result(h.group->key(), h.result());
-        try {
-            save_duel_results();
-        } catch (const std::exception& error) { report.unwritten = error.what(); }
+    for (const Held& h : duels) {
+        if (!report.busy) keep_duel_result(h.group->key(), h.result());
     }
+    write();
     report.seconds = seconds();
     return report;
 }
 
 std::string DuelReport::text() const {
-    const auto calls = [](int n) { return std::to_string(n) + (n == 1 ? " call" : " calls"); };
-    char took[32];
-    std::snprintf(took, sizeof(took), "%.1f s", seconds);
-    std::string line = "route duel: ";
+    const auto count = [](int n, std::string what) {
+        return std::to_string(n) + ' ' + what + (n == 1 ? "" : "s");
+    };
+    const auto took = [](double s) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.1f s", s);
+        return std::string(text);
+    };
+    std::string line;
+    const auto say = [&](const std::string& part) {
+        line += (line.empty() ? "route duel: " : "; ") + part;
+    };
+    if (tiles.rounds > 0) {
+        say(count(tiles.rounds, "round") + " timed in " + took(tiles.seconds) +
+            (tiles.given > 0 ? " gave " + count(tiles.given, "call") : " gave no call") +
+            " the tile a companion reads ahead for");
+    }
+    if (!tiles.error.empty()) say("the rounds' timing ended early (" + tiles.error + ")");
     if (busy) {
-        line += "the GPU was busy with other work, and " + std::string(took) +
-                " of timing decided nothing; every route stays, and the next start times again";
+        say("the GPU was busy with other work, and " + took(seconds) +
+            " of timing decided nothing; every route stays, and the next start times again");
         return line;
     }
     if (held > 0) {
-        line += calls(held) + " timed in " + took + ", " + std::to_string(changed) +
-                " took another route";
+        say(count(held, "call") + " timed in " + took(seconds) + ", " + std::to_string(changed) +
+            " took another route");
     }
     if (known > 0) {
-        line += (held > 0 ? "; " : "") + calls(known) + " timed by an earlier start, " +
-                std::to_string(known_changed) + " on another route";
+        say(count(known, "call") + " timed by an earlier start, " + std::to_string(known_changed) +
+            " on another route");
     }
-    if (held + known == 0) line += "no call timed";
-    if (no_room > 0) line += "; no free memory to time " + calls(no_room);
-    if (failed > 0) line += "; " + calls(failed) + " failed (" + error + ")";
-    if (!unwritten.empty()) line += "; not kept for the next start: " + unwritten;
+    if (on_tile > tiles.given)
+        say(std::to_string(on_tile - tiles.given) + " on the tile its rounds chose");
+    if (line.empty()) say("no call timed");
+    if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
+    if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");
+    if (!unwritten.empty()) say("not kept for the next start: " + unwritten);
     return line;
 }
 
