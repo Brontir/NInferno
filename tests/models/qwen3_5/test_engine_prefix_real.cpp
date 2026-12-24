@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -2979,19 +2980,19 @@ std::string random_words(std::uint64_t seed, std::uint32_t count) {
     return text;
 }
 
+void print_tokens(const ninferno::GenerationResult& left, const ninferno::GenerationResult& right) {
+    std::cerr << "  tokens differ:";
+    for (const ninferno::TokenId token : left.generated_token_ids) { std::cerr << ' ' << token; }
+    std::cerr << " |";
+    for (const ninferno::TokenId token : right.generated_token_ids) { std::cerr << ' ' << token; }
+    std::cerr << '\n';
+}
+
 bool same_generation(const ninferno::GenerationResult& left,
                      const ninferno::GenerationResult& right) {
     if (left.generated_token_ids != right.generated_token_ids ||
         left.logprobs.size() != right.logprobs.size()) {
-        std::cerr << "  tokens differ:";
-        for (const ninferno::TokenId token : left.generated_token_ids) {
-            std::cerr << ' ' << token;
-        }
-        std::cerr << " |";
-        for (const ninferno::TokenId token : right.generated_token_ids) {
-            std::cerr << ' ' << token;
-        }
-        std::cerr << '\n';
+        print_tokens(left, right);
         return false;
     }
     for (std::size_t index = 0; index < left.logprobs.size(); ++index) {
@@ -3012,29 +3013,40 @@ bool same_generation(const ninferno::GenerationResult& left,
     return true;
 }
 
+// How far one answer's step is from the other's: of the token both chose, or of the two they chose
+// apart, each against its own place in the other's list. Infinite for one the other does not list.
+float step_distance(const ninferno::GeneratedLogprob& left,
+                    const ninferno::GeneratedLogprob& right) {
+    const auto listed = [](const ninferno::GeneratedLogprob& in, ninferno::TokenId token) {
+        if (in.token == token) { return in.logprob; }
+        for (const ninferno::TokenLogprob& other : in.top) {
+            if (other.token == token) { return other.logprob; }
+        }
+        return -std::numeric_limits<float>::infinity();
+    };
+    return std::max(std::abs(left.logprob - listed(right, left.token)),
+                    std::abs(right.logprob - listed(left, right.token)));
+}
+
 // Under the default (Fast) activations a request's bytes depend on how its prompt was cut
-// (ActivationMode): the logprobs of eight greedy tokens of random words move by about 0.1 between
-// a reuse and a cold prefill, the tokens do not. Fast is held to the tokens and to 0.25; Exact
-// is held to the same bytes.
+// (ActivationMode): the logprobs of greedy tokens of random words move by about 0.1 between a reuse
+// and a cold prefill. Two words nearer than that change places now and then, and the answers go on
+// apart from there. Fast is held to 0.25 a step, to the first the answers take apart; Exact is held
+// to the same bytes.
 bool close_generation(const ninferno::GenerationResult& left,
                       const ninferno::GenerationResult& right, float tolerance) {
-    if (left.generated_token_ids != right.generated_token_ids ||
-        left.logprobs.size() != right.logprobs.size()) {
-        std::cerr << "  tokens differ:";
-        for (const ninferno::TokenId token : left.generated_token_ids) {
-            std::cerr << ' ' << token;
-        }
-        std::cerr << " |";
-        for (const ninferno::TokenId token : right.generated_token_ids) {
-            std::cerr << ' ' << token;
-        }
-        std::cerr << '\n';
+    const std::size_t steps = left.logprobs.size();
+    if (steps == 0 || steps != right.logprobs.size()) {
+        print_tokens(left, right);
         return false;
     }
     float worst = 0.0F;
-    for (std::size_t index = 0; index < left.logprobs.size(); ++index) {
-        const float delta = left.logprobs[index].logprob - right.logprobs[index].logprob;
-        worst             = std::max(worst, delta < 0 ? -delta : delta);
+    for (std::size_t index = 0; index < steps; ++index) {
+        worst = std::max(worst, step_distance(left.logprobs[index], right.logprobs[index]));
+        if (left.logprobs[index].token != right.logprobs[index].token) {
+            std::cerr << "  apart from token " << index << '\n';
+            break;
+        }
     }
     std::cerr << "  largest logprob difference " << worst << '\n';
     return worst <= tolerance;

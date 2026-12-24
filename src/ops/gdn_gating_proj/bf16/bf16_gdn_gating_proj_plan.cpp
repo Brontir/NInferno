@@ -16,15 +16,16 @@
 namespace ninferno::ops::detail {
 namespace {
 
-// Widest call the fused 27B norm + gating SIMT kernel serves: the decode/verify widths under the
-// prefill route profile, 42 columns otherwise (its measured speed frontier).
-inline constexpr std::int32_t kFusedSimt27MaxCols      = 16;
+// Widest call the fused 27B norm + gating SIMT kernel serves (its measured speed frontier).
 inline constexpr std::int32_t kFusedSimt27SpeedMaxCols = 42;
 
-// The invariant route profile never takes the fused form (bf16_gdn_norm_gating_resolve_plan).
+// The two profiles in which a token's g and beta follow neither the width of its call nor its batch
+// neighbours (kCanonicalRoutes).
+bool canonical_routes() noexcept { return invariant_routes_active() || prefill_routes_active(); }
+
+// Those profiles never take the fused form: it sums K its own way.
 std::int32_t fused_simt27_max_cols() noexcept {
-    if (invariant_routes_active()) return 0;
-    return prefill_routes_active() ? kFusedSimt27MaxCols : kFusedSimt27SpeedMaxCols;
+    return canonical_routes() ? 0 : kFusedSimt27SpeedMaxCols;
 }
 
 using RouteSpec = ColumnRoute<Bf16GdnGatingScheduleId>;
@@ -44,19 +45,8 @@ constexpr std::array<RouteSpec, 6> k27Routes{{
     {4097, kAnyColumns, Bf16GdnGatingScheduleId::MmaUnsplit},
 }};
 
-// Split 16 is wider than the canonical segments, so it sums K its own way. Under the prefill
-// route profile it is kept to the decode/verify widths (T <= 16) and every prefill-sized call
-// takes a canonical route; otherwise it serves through T=127 (k35SpeedRoutes).
-constexpr std::array<RouteSpec, 5> k35Routes{{
-    // The same token-count edges (fitted on the RTX 5090, where they hold the grid near 256 CTAs);
-    // the launcher enforces the device's residency.
-    {1, 16, Bf16GdnGatingScheduleId::MmaCooperativeSplit16},
-    {17, 1024, Bf16GdnGatingScheduleId::MmaCooperativeSplit8},
-    {1025, 2048, Bf16GdnGatingScheduleId::MmaCooperativeSplit4},
-    {2049, 4096, Bf16GdnGatingScheduleId::MmaCooperativeSplit2},
-    {4097, kAnyColumns, Bf16GdnGatingScheduleId::MmaUnsplit},
-}};
-
+// Split 16 is wider than the canonical segments, so it sums K its own way: the speed profile's,
+// through T=127.
 constexpr std::array<RouteSpec, 5> k35SpeedRoutes{{
     {1, 127, Bf16GdnGatingScheduleId::MmaCooperativeSplit16},
     {128, 1024, Bf16GdnGatingScheduleId::MmaCooperativeSplit8},
@@ -65,12 +55,14 @@ constexpr std::array<RouteSpec, 5> k35SpeedRoutes{{
     {4097, kAnyColumns, Bf16GdnGatingScheduleId::MmaUnsplit},
 }};
 
-// The invariant route profile (--activations exact): the MMA routes alone at every width, both
-// problems. They sum K as the canonical segments whatever the split, where the decode and verify
-// forms (the GEMV, split 10, split 16 and the fused SIMT) sum it their own way: a batched verify of
-// more than 16 columns took split 8 and the same row alone split 16, so a token's g and beta, and
-// with them the answer, followed its batch neighbours (Qwen3.6-35B + DFlash under exact).
-constexpr std::array<RouteSpec, 4> kInvariantRoutes{{
+// The prefill profile and the invariant one (--activations exact): the MMA routes alone at every
+// width, both problems. They sum K as the canonical segments whatever the split, where the decode
+// and verify forms (the GEMV, split 10, split 16 and the fused SIMT) sum it their own way: a
+// batched verify of more than 16 columns took split 8 and the same row alone split 16, so a
+// token's g and beta, and with them the answer, followed its batch neighbours (Qwen3.6-35B +
+// DFlash under exact). The edges are token counts (fitted on the RTX 5090, where they hold the
+// grid near 256 CTAs); the launcher enforces the device's residency.
+constexpr std::array<RouteSpec, 4> kCanonicalRoutes{{
     {1, 1024, Bf16GdnGatingScheduleId::MmaCooperativeSplit8},
     {1025, 2048, Bf16GdnGatingScheduleId::MmaCooperativeSplit4},
     {2049, 4096, Bf16GdnGatingScheduleId::MmaCooperativeSplit2},
@@ -78,8 +70,7 @@ constexpr std::array<RouteSpec, 4> kInvariantRoutes{{
 }};
 
 static_assert(column_routes_closed(k27Routes));
-static_assert(column_routes_closed(kInvariantRoutes));
-static_assert(column_routes_closed(k35Routes));
+static_assert(column_routes_closed(kCanonicalRoutes));
 static_assert(column_routes_closed(k35SpeedRoutes));
 
 bool is_27(const Bf16GdnGatingProblem& problem) noexcept {
@@ -99,7 +90,7 @@ bool simt_35_decode(const Bf16GdnGatingProblem& problem) noexcept {
     try {
         emulated_mma = emulated.get([](int) { return !device_class().features.mma_tensor; });
     } catch (const std::exception&) { return false; }
-    return emulated_mma && is_35(problem) && problem.cols <= 16 && !invariant_routes_active();
+    return emulated_mma && is_35(problem) && problem.cols <= 16 && !canonical_routes();
 }
 
 bool schedule_uses_mma(Bf16GdnGatingScheduleId schedule) noexcept {
@@ -363,8 +354,8 @@ Bf16GdnGatingPlan bf16_gdn_gating_resolve_plan(const Bf16GdnGatingProblem& probl
         throw std::invalid_argument(
             "BF16 GDN gating: exact problem or column count is not admitted");
     }
-    if (invariant_routes_active()) {
-        for (const RouteSpec& route : kInvariantRoutes) {
+    if (canonical_routes()) {
+        for (const RouteSpec& route : kCanonicalRoutes) {
             if (route.contains(problem.cols)) {
                 return bf16_gdn_gating_resolve_candidate(route.schedule, problem);
             }
@@ -378,7 +369,7 @@ Bf16GdnGatingPlan bf16_gdn_gating_resolve_plan(const Bf16GdnGatingProblem& probl
     } else if (simt_35_decode(problem)) {
         return bf16_gdn_gating_resolve_candidate(Bf16GdnGatingScheduleId::SimtWarpRowC8, problem);
     } else {
-        for (const RouteSpec& route : prefill_routes_active() ? k35Routes : k35SpeedRoutes) {
+        for (const RouteSpec& route : k35SpeedRoutes) {
             if (route.contains(problem.cols)) {
                 return bf16_gdn_gating_resolve_candidate(route.schedule, problem);
             }
@@ -396,11 +387,8 @@ std::size_t bf16_gdn_gating_capacity_workspace_bytes(std::int32_t heads, std::in
     (void)bf16_gdn_gating_resolve_plan({heads, input_rows, min_cols});
     (void)bf16_gdn_gating_resolve_plan({heads, input_rows, max_cols});
     // For the active route profile: a caller that runs this op under both plans for both.
-    if (invariant_routes_active()) {
-        return route_capacity(kInvariantRoutes, base, min_cols, max_cols);
-    }
+    if (canonical_routes()) { return route_capacity(kCanonicalRoutes, base, min_cols, max_cols); }
     if (is_27(base)) { return route_capacity(k27Routes, base, min_cols, max_cols); }
-    const auto& routes = prefill_routes_active() ? k35Routes : k35SpeedRoutes;
     // Without tensor-core MMA the widths up to 16 leave the route table for the SIMT kernel.
     if (simt_35_decode({heads, input_rows, min_cols})) {
         std::size_t bytes = 0;
@@ -411,9 +399,9 @@ std::size_t bf16_gdn_gating_capacity_workspace_bytes(std::int32_t heads, std::in
                                         .workspace_bytes);
         }
         return max_cols <= 16 ? bytes
-                              : std::max(bytes, route_capacity(routes, base, 17, max_cols));
+                              : std::max(bytes, route_capacity(k35SpeedRoutes, base, 17, max_cols));
     }
-    return route_capacity(routes, base, min_cols, max_cols);
+    return route_capacity(k35SpeedRoutes, base, min_cols, max_cols);
 }
 
 // FUSION-SITE: bf16_gdn_control
@@ -421,13 +409,9 @@ Bf16GdnNormGatingPlan bf16_gdn_norm_gating_resolve_plan(const Bf16GdnGatingProbl
     Bf16GdnGatingPlan control            = bf16_gdn_gating_resolve_plan(problem);
     Bf16GdnNormGatingScheduleId schedule = Bf16GdnNormGatingScheduleId::Composed;
     std::int32_t norm_splits             = 0;
-    // The fused SIMT form sums in another order than the split-8 MMA; under the prefill route
-    // profile it is kept to the decode/verify widths so that every prefill-sized call computes a
-    // token's g and beta alike.
     if (is_27(problem) && problem.cols <= fused_simt27_max_cols())
         return {Bf16GdnNormGatingScheduleId::FusedSimt27, control, 0};
-    if (is_35(problem) && problem.cols <= 16 && !invariant_routes_active() &&
-        !simt_35_decode(problem)) {
+    if (is_35(problem) && problem.cols <= 16 && !canonical_routes() && !simt_35_decode(problem)) {
         control  = bf16_gdn_gating_resolve_candidate(Bf16GdnGatingScheduleId::MmaCooperativeSplit32,
                                                      problem);
         schedule = Bf16GdnNormGatingScheduleId::MmaCooperativeSplit32;
@@ -444,7 +428,7 @@ std::size_t bf16_gdn_norm_gating_capacity_workspace_bytes(std::int32_t heads,
                                                           std::int32_t max_cols) {
     std::size_t maximum =
         bf16_gdn_gating_capacity_workspace_bytes(heads, input_rows, min_cols, max_cols);
-    if (invariant_routes_active()) return maximum; // composed at every width
+    if (canonical_routes()) return maximum; // composed at every width
     if (heads == 48 && input_rows == 5120) {
         const std::int32_t fused_last = fused_simt27_max_cols();
         if (max_cols <= fused_last) return 0;

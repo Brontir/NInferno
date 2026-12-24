@@ -72,6 +72,9 @@ public:
     [[nodiscard]] Tensor recurrent_slot(std::uint32_t layer, std::int32_t slot) const;
 
     void copy_slot(std::int32_t src, std::int32_t dst, cudaStream_t stream);
+    // Slot `src` of another pool of the same geometry into slot `dst` of this one.
+    void copy_slot_from(const LinearAttentionStatePool& source, std::int32_t src, std::int32_t dst,
+                        cudaStream_t stream);
     void zero_slot(std::int32_t slot, cudaStream_t stream);
     // Sets every byte of one slot (all layers) to value.
     void fill_slot(std::int32_t slot, unsigned char value, cudaStream_t stream);

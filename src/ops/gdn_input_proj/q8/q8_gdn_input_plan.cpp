@@ -49,7 +49,7 @@ Q8GdnInputPlan q8_gdn_input_resolve_plan(const Q8GdnInputProblem& problem) {
         throw std::invalid_argument("Q8 GDN input: exact problem or column count is not admitted");
     }
     const auto resolve_from = [&](const auto& routes) -> Q8GdnInputPlan {
-        return {column_route(routes, problem.cols,
+        return {column_route(routes, prefill_route_tokens(problem.cols),
                              "Q8 GDN input: admitted problem has no covering route")};
     };
     return prefill_routes_active() ? resolve_from(kPrefillRoutes) : resolve_from(kRoutes);
@@ -63,8 +63,9 @@ Q8GdnInputConvPlan q8_gdn_input_conv_resolve_plan(const Q8GdnInputProblem& probl
             "Q8 GDN input conv: exact problem or column count is not admitted");
     }
     if (batch_size > 1) { return {Q8GdnInputConvScheduleId::Materialized}; }
-    if (problem.cols == 1) { return {Q8GdnInputConvScheduleId::DecodeFused}; }
-    if (problem.cols <= 16) { return {Q8GdnInputConvScheduleId::SplitKMmaFused}; }
+    const std::int32_t cols = prefill_route_tokens(problem.cols);
+    if (cols == 1) { return {Q8GdnInputConvScheduleId::DecodeFused}; }
+    if (cols <= 16) { return {Q8GdnInputConvScheduleId::SplitKMmaFused}; }
     return {Q8GdnInputConvScheduleId::Materialized};
 }
 

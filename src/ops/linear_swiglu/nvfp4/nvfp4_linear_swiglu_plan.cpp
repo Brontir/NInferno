@@ -3,6 +3,7 @@
 
 #include "core/layout.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/silu_mul.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_gemm.h"
@@ -47,6 +48,7 @@ constexpr std::int32_t kNvfp4SwiGluFusedA16MaxTokens = 4;
 // FUSION-SITE: nvfp4_linear_swiglu
 Nvfp4LinearSwiGluRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("nvfp4 linear_swiglu: T must be positive"); }
+    tokens = prefill_route_tokens(tokens);
     if (!valid_linear_policy(policy)) {
         throw std::invalid_argument("nvfp4 linear_swiglu: invalid compute policy");
     }

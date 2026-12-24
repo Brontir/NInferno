@@ -552,7 +552,7 @@ ahead of the best W4A8 tile on the RTX 5090 and the RTX 4090 for every 9B shape 
    GDN recurrence alike. Each costs one decode step's weight read; on a short prompt two of them are
    a large share of the time to the first token. A pass that reads the weights once for the tail's
    few tokens whatever its boundaries, or the boundary states taken from the chunk that crosses them,
-   would keep the restore exact without the extra reads.
+   would keep the restore exact without the extra reads. **Done (24.12): DECISIONS 129.**
 3. Gemma's ring checkpoint stalls the stream for the whole copy. The capture takes
    `CaptureStatePlacement::HostSnapshot` (qwen3_5/program/transactions/capture.cpp,
    `capture_prefers_device`) because no Device state image is free: a run of distinct requests
@@ -4857,6 +4857,48 @@ until a column's experts have a price.
 
 **What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol. The remedy
 is the round's price, not a count in a table.
+
+## 129. One prefill call runs over the execution boundaries and over two captures of a turn (23.12, byte tests of three families, first tokens on two cards, load on one)
+
+**Question.** A prefill call ended at every execution boundary of the chat template and at every point the context cache captures. Each such end was a whole read of the weights for a few tokens (DECISIONS 62, "Open" 2). A lone request of 21 tokens read a Gemma 4 12B three times, a turn of a conversation four to five times, a cold conversation of 24 messages about fifty times. What does the engine need so that one call reads them once, and a restored state still continues to the same bytes?
+
+**Rule.**
+
+- A call runs over all execution boundaries of a prompt. The recurrence of a Gated DeltaNet starts its scan anew at each of them (`cut_prefill_parts`), as the calls that ended there did, so a state restored at a boundary meets the same scan.
+- It also runs over up to `kPassedCaptures` = 2 captures of a turn when no more than `kPassedColumns` = 255 columns lie past the first. The widest chunk still bounds it.
+- The sequence then stands at each stop in turn while the cache captures it. What was computed past the stop waits beside it (`PrefillAhead`): the hidden row, the recurrent and convolution states of each stop, a DFlash drafter's features. The KV pages past the frontier stay the writer's: a snapshot shares the pages before it and leaves the later ones alone.
+- One lane at a time is ahead. Another lane that reaches a capture meanwhile ends its call there, as before.
+- The same in every activation mode. Under `exact` a restored state continues to the bytes of a cold prefill. Under `fast` a token's bytes may depend on the size of the call that carries it, and a prompt read in one call and one resumed from the cache are now more often calls of different sizes: the answer may differ in its last bits, as the reference has always said of this mode.
+- A family states whether its calls join (`models::family_joins_prefill`): Qwen 3.5 and later, the dense decoders and Gemma 4. Qwen4 does not (its n-gram and indexer states would have to be left twice), nor do Nemotron-H and Inkling 2, whose recurrent states run in one piece a call. Only these have tail calls in a plan (`prompt_tail_calls`).
+
+**What it costs.** Two spare recurrent slots a program: 157 MB on Qwen3.8 27B, 48 MB on Qwen3.5 9B, none on Gemma and the dense decoders. The 27B's UD-IQ3_XXS on 16 GB plans 142,912 tokens of context instead of 149,248 at one stream.
+
+**Measured, one request at a time.** Milliseconds to the first token, `--activations exact`; the answers of both engines were the same bytes, 37 of 37:
+
+| | the engine before | one capture passed | two passed |
+|---|---:|---:|---:|
+| RTX 4060 Ti, Gemma 4 12B Q4_K_M: a prompt of 21 tokens | 117.6 | 40.5 | 40.3 |
+| the next turn of a conversation | 168.7 | 99.1 | 80.4 |
+| a cold conversation of 24 messages | 794 | 393 | 380 |
+| eight requests at once | 159 | 85.7 | 84.1 |
+| a prompt of some thousand tokens | 443 | 378 | 373 |
+
+RTX 4070 Ti, one capture passed: Gemma 73.6 to 27.4, 105.0 to 61.3 and 486 to 236 in the first three rows, Qwen3.5 9B Q4_K_M 44.2 to 24.1, 67.1 to 47.7 and 338 to 175.
+
+**Measured, under load.** RTX 4070 Ti, Gemma 4 12B Q4_K_M, the paired protocol of DECISIONS 122, tok/s before and after:
+
+| streams | `--activations fast` | `--activations exact` |
+|---|---:|---:|
+| 1 | 141.6 to 147.0, +3.8 % | 138.8 to 143.6, +3.5 % |
+| 2 | 225.8 to 245.6, +8.8 % | 224.7 to 240.5, +7.0 % |
+| 4 | 387.2 to 436.5, +12.7 % | 355.3 to 398.8, +12.2 % |
+| 8 | 581.9 to 733.7, +26.1 % | 512.1 to 623.0, +21.7 % |
+
+The gain grows with the streams because a prefill call stops every stream that decodes.
+
+**Not taken.** Anchoring the reuse point at the first capture instead of keeping two: a restored state has to stand at a boundary the template's rewrite can reach, and the first capture of a turn need not be one.
+
+**What would reverse it.** A prompt whose restored continuation differs from its cold prefill under `--activations exact`, or a served cell that loses 1 % or more, twice.
 
 ## 130. The exact profile's decode attention of Gemma 4 shares a head's keys and keeps the order of its additions (24.12, byte tests on five architectures, layers, steps and served rounds on four boards)
 

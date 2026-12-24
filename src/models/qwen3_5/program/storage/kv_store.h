@@ -1272,8 +1272,11 @@ public:
         const KVActiveSnapshotShape shape     = active_snapshot_shape(source_handle, frontier);
         const std::uint32_t required_pages    = paged_kv_pages(frontier);
         const std::uint32_t entitlement_pages = entitlement(source);
-        if (source.page_count != required_pages) {
-            throw std::logic_error("active KV snapshot source has untrimmed suffix pages");
+        for (std::uint32_t page = required_pages; page < source.page_count; ++page) {
+            const LogicalKVPageHandle past = membership(source, page);
+            if (pages_->writer_references(past) != 1 || pages_->address_references(past) != 1) {
+                throw std::logic_error("active KV snapshot page past the frontier is shared");
+            }
         }
 
         DeviceKVPageReservation tail_reservation = pages_->physical_pool().make_empty_reservation();
@@ -1325,13 +1328,11 @@ public:
         Address& destination = require(snapshot.destination_);
         const KVActiveSnapshotShape shape =
             active_snapshot_shape(snapshot.source_, snapshot.frontier_);
-        const std::uint32_t required_pages  = paged_kv_pages(snapshot.frontier_);
-        const std::uint32_t expected_growth = snapshot.entitlement_ - required_pages;
+        const std::uint32_t required_pages = paged_kv_pages(snapshot.frontier_);
         if (shape != snapshot.shape_ || !source.row || !source.reservation.valid() ||
-            source.page_count != required_pages ||
             source.committed_frontier != snapshot.frontier_ ||
-            source.reservation.pages() != expected_growth || destination.active ||
-            destination.row || destination.reservation.valid() || destination.page_count != 0 ||
+            entitlement(source) != snapshot.entitlement_ || destination.active || destination.row ||
+            destination.reservation.valid() || destination.page_count != 0 ||
             destination.committed_frontier != 0 || snapshot.tail_reservation_.pages() != 0) {
             throw std::logic_error("active KV snapshot changed before publication");
         }
@@ -1370,7 +1371,12 @@ public:
             membership(destination, snapshot.shape_.full_pages) = *snapshot.tail_destination_;
             snapshot.tail_destination_.reset();
         }
-        destination.page_count         = required_pages;
+        // The writer goes on with its pages past the frontier: their rows, if a call has filled
+        // them, are its own.
+        for (std::uint32_t page = required_pages; page < source.page_count; ++page) {
+            membership(destination, page) = std::exchange(membership(source, page), {});
+        }
+        destination.page_count         = std::exchange(source.page_count, required_pages);
         destination.committed_frontier = snapshot.frontier_;
         destination.reservation        = std::move(source.reservation);
         destination.row                = std::move(source.row);

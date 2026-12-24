@@ -71,13 +71,10 @@ std::int32_t sparse_moe_prefill_min_tokens(QType routed_gate_up, QType routed_do
     if (routed_gate_up == QType::NVFP4 && routed_down == QType::NVFP4) {
         minimum = kSparseMoePrefillNvfp4Min;
     }
-    if (minimum != 0 && prefill_profile) {
-        minimum = std::min(minimum, kSparseMoePrefillProfileMin);
-    }
-    // The invariant route profile (--activations exact): every width takes the prefill kernels,
-    // which compute a token alike at every call size; the decode and small-T kernels sum the
-    // experts and K their own way, so a verify row's bytes followed its batch.
-    if (minimum != 0 && invariant_routes_active()) { minimum = 1; }
+    // The prefill profile, and the invariant one (--activations exact): every width takes the
+    // prefill kernels, which compute a token alike at every call size; the decode and small-T
+    // kernels sum the experts and K their own way, so a verify row's bytes followed its batch.
+    if (minimum != 0 && (prefill_profile || invariant_routes_active())) { minimum = 1; }
     return minimum;
 }
 

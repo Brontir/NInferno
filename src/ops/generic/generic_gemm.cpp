@@ -329,6 +329,7 @@ bool r8_takes_block(const Weight& weight) {
 }
 
 bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
+    tokens = prefill_route_tokens(tokens);
     const Problem whole{weight.qtype, policy, weight.n, weight.k, Epilogue::Store};
     const bool r8 = tokens <= kR8DecodeTokens && supports(weight) && r8_call(whole, weight, tokens);
     // --decode-route: R8 keeps the rule (a registered shape hands R8 only the decode calls its
@@ -350,9 +351,9 @@ bool owned_prefill_w4a8(const Weight& weight, LinearPolicy policy, std::int32_t 
     // Without tensor mma.sync Volta's generic path owns such a call, as in select_route: the
     // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns); below 17
     // tokens the W4A8 rule does not act.
-    const bool volta = !current_features().mma_tensor && volta_generic_owns(weight, policy, tokens);
-    const bool w4a8  = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
-                      weight.qtype == QType::NVFP4 && supports(weight) &&
+    const bool volta = !current_features().mma_tensor &&
+                       volta_generic_owns(weight, policy, prefill_route_tokens(tokens));
+    const bool w4a8 = prefill_routes_active() && weight.qtype == QType::NVFP4 && supports(weight) &&
                       allows_w4a8(weight, policy) && !volta;
     // --prefill-route a16: the shape's own plan keeps the call on its A16 route.
     if (w4a8 && route_pins().prefill == PrefillRoute::A16) {
@@ -414,13 +415,14 @@ std::size_t prefill_a8_workspace_bytes(const Problem& problem, std::int32_t min_
     // NVFP4 under a policy with A8 and without W4A4 (owned_prefill_w4a8): the W4A8 planes of its
     // calls of 17 tokens or more, which the shape's own plan does not run.
     if (nvfp4_prefill_a8_policy(problem.qtype, problem.policy)) {
-        if (max_tokens < kPrefillBandMinTokens) return 0;
-        return workspace_capacity_bytes(problem, nullptr,
-                                        std::max(min_tokens, kPrefillBandMinTokens), max_tokens);
+        if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
+        return workspace_capacity_bytes(
+            problem, nullptr, std::min(std::max(min_tokens, kPrefillBandMinTokens), max_tokens),
+            max_tokens);
     }
     const LinearPolicy a8_policy = prefill_a8_policy(problem.qtype, problem.policy);
     if (!prefill_a8_format(problem.qtype) || !allows_a8(a8_policy) ||
-        max_tokens < kQ8PrefillA8Tokens) {
+        prefill_route_tokens(max_tokens) < kQ8PrefillA8Tokens) {
         return 0;
     }
     Problem a8 = problem;
@@ -444,7 +446,7 @@ bool prefill_a8_format(QType qtype) {
 }
 
 bool q8_prefill_a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    const bool band = tokens >= kQ8PrefillA8Tokens && prefill_routes_active();
+    const bool band = prefill_routes_active();
     bool tier = band && prefill_a8_format(weight.qtype) && allows_a8(policy) && supports(weight);
     // --prefill-route w4a8 / i8: the int8 tier of that family only, where it reads the weight;
     // a16 has no tier (prefill_a8_format). A call kept on its shape table runs A16 there.
@@ -712,7 +714,7 @@ R8Coverage r8_coverage(const Problem& problem, const Weight& w, std::int32_t tok
 
 std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const Weight& w,
                                                    std::int32_t tokens, bool prefill) {
-    const bool band = prefill && tokens >= kPrefillBandMinTokens;
+    const bool band = prefill;
     // The calls heuristic_route prices (cost_route): 17 tokens or more outside the prefill profile,
     // NVFP4 apart. The times are cost_route's own, so a priced alternative compares as it would.
     std::vector<std::pair<Route, double>> priced;

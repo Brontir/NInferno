@@ -2482,7 +2482,7 @@ constexpr double kVoltaCopyMinDramGbps = 870.0 / 1.13;
 
 bool volta_cutlass_takes(std::int32_t tokens) {
     static PerDevice<bool> enabled;
-    return tokens >= kVoltaCutlassMinTokens && enabled.get([](int) {
+    return prefill_route_tokens(tokens) >= kVoltaCutlassMinTokens && enabled.get([](int) {
         if (!volta_cutlass_compiled()) return false;
         try {
             return !device_class().features.mma_tensor;

@@ -68,6 +68,11 @@ ninferno_add_op_test(ninferno_qwen_prefill_token_invariance_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_qwen_prefill_token_invariance.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+# A prefill call of 1 to 16 tokens gives each the bytes of the wide call that holds it.
+ninferno_add_op_test(ninferno_prefill_narrow_calls_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prefill_narrow_calls.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 # Route tables of the generic projection path: lookup, prefill route, refusals.
 ninferno_add_op_test(ninferno_route_table_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_route_table.cpp"

@@ -647,16 +647,21 @@ bool profile_admits_as(Route route, const Ask& ask, Route reference) {
     return !ask.prefill() || same_summation(route, reference);
 }
 
+// The prefill profile's calls below its band ask for the band's first width (prefill_route_tokens).
+static std::int32_t asked_tokens(Profile profile, std::int32_t tokens) {
+    return profile == Profile::Prefill ? std::max(tokens, kPrefillBandMinTokens) : tokens;
+}
+
 Ask resolve_ask(std::int32_t tokens, bool prefill) {
-    return Ask{invariant_routes_active() ? Profile::Invariant
-               : prefill                 ? Profile::Prefill
-                                         : Profile::Speed,
-               tokens, ops::round_lanes(), ops::route_policy()};
+    const Profile profile = invariant_routes_active() ? Profile::Invariant
+                            : prefill                 ? Profile::Prefill
+                                                      : Profile::Speed;
+    return Ask{profile, asked_tokens(profile, tokens), ops::round_lanes(), ops::route_policy()};
 }
 
 Ask ask_below_profiles(std::int32_t tokens, bool prefill) {
-    return Ask{prefill ? Profile::Prefill : Profile::Speed, tokens, ops::round_lanes(),
-               ops::route_policy()};
+    const Profile profile = prefill ? Profile::Prefill : Profile::Speed;
+    return Ask{profile, asked_tokens(profile, tokens), ops::round_lanes(), ops::route_policy()};
 }
 
 std::span<const NamedAuthority> select_authorities() noexcept { return kSelectAuthorities; }

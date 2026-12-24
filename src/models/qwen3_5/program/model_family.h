@@ -42,6 +42,12 @@ struct ModelTraits {
     // Its MTP round runs side drafts (SpeculativeOptions::side_draft_tokens): its verify attends
     // columns beside a chain and moves an accepted one's keys and values to their place.
     bool side_drafts = false;
+    // A prefill call past a frontier leaves what a checkpoint there holds. So a call runs over the
+    // prompt's execution frontiers, which others end on, each a read of every weight, and over
+    // captures' (PrefillContext::passed_frontiers). Under exact activations a token's keys, values
+    // and hidden are the same bytes in every call that carries it; under the others as far as any
+    // cut of the prompt leaves them (ops/prefill_routes.h).
+    bool joined_prefill = false;
 };
 
 // The model under the Program: its planning facts and every call the Program's orchestration makes
@@ -111,9 +117,18 @@ public:
     // Absolute end of the next prefill call over [cursor, end) when at most `chunk` fit in one
     // call. The family's rule keeps every call on the routes whose per-token result does not
     // depend on how a prompt is cut into calls.
-    [[nodiscard]] virtual std::uint32_t prefill_call_tokens(std::uint32_t chunk,
-                                                            std::uint32_t cursor,
-                                                            std::uint32_t end) const = 0;
+    [[nodiscard]] virtual std::uint32_t
+    prefill_call_tokens(std::uint32_t chunk, std::uint32_t cursor, std::uint32_t end) const = 0;
+
+    // The same for a joined call (ModelTraits::joined_prefill), which may run over the prompt's
+    // execution `frontiers` (ascending). A recurrence that counts blocks of tokens starts anew at
+    // each of them, and a call that stops between two does so on the grid of the last.
+    [[nodiscard]] virtual std::uint32_t
+    joined_call_tokens(std::uint32_t chunk, std::uint32_t cursor, std::uint32_t end,
+                       std::span<const std::uint32_t> frontiers) const {
+        (void)frontiers;
+        return prefill_call_tokens(chunk, cursor, end);
+    }
 
     [[nodiscard]] virtual execution::PrefillChunkResult
     prefill_text_chunk(execution::PrefillContext& state, std::span<const TokenId> ids,
@@ -183,6 +198,12 @@ public:
                                   std::uint32_t k, execution::MtpCausalAttentionEnvelopes envelopes,
                                   DecodeGraphExecutable* executable) const;
 
+    // The context rows of prefilled columns in a DFlash drafter's KV: `features` as the model's
+    // prefill keeps them (DFlashPersistentState::prefill_features) [rows, T], `positions` I32 [T].
+    // A prefill call appends its own up to the first frontier it passes
+    // (PrefillContext::passed_frontiers), the Program the rest after the captures.
+    virtual void append_prefill_context(execution::PrefillContext& state, const Tensor& features,
+                                        const Tensor& positions) const;
     virtual void dflash_append_context(execution::DFlashAppendContext& state,
                                        const Tensor& features, const Tensor& positions,
                                        const Tensor& commit_counts, const Tensor& lanes,
