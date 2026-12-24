@@ -62,6 +62,12 @@ using ReusePath = ninferno::PrefixReusePath;
     return path == ReusePath::PrivateTurnClosure || path == ReusePath::PrivateResponseReplay;
 }
 
+// A restore from a checkpoint below the endpoint: what the sequence holds past it goes when the
+// request takes the sequence over.
+[[nodiscard]] constexpr bool is_inner_checkpoint_restore(ReusePath path) noexcept {
+    return is_rewrite_checkpoint_restore(path) || path == ReusePath::PrivateLongAnchor;
+}
+
 [[nodiscard]] constexpr ReusePath restore_path(RewriteCheckpointKind kind) noexcept {
     return kind == RewriteCheckpointKind::TurnClosure ? ReusePath::PrivateTurnClosure
                                                       : ReusePath::PrivateResponseReplay;
@@ -196,6 +202,8 @@ struct PressureCheckpointRecoveryProjection {
 // The checkpoints a capture replaces: the session's previous one, an anchor, a shared prefix.
 struct CaptureReplacements {
     std::array<std::optional<StateImageHandle>, 3> states;
+    // The one of the sequence's own whose image it goes on in after the capture.
+    std::optional<StateImageHandle> recycled;
 
     [[nodiscard]] std::uint32_t references(StateImageHandle state) const noexcept {
         return static_cast<std::uint32_t>(std::count(states.begin(), states.end(), state));
@@ -718,6 +726,7 @@ public:
                              runtime::CheckpointRef checkpoint) const;
     [[nodiscard]] bool shared_capture_matches(const CaptureOffer& offer,
                                               const SharedPrefixHandle& shared) const;
+    void release_sources(const CaptureOffer& offer);
     void skip_capture(CaptureOffer&& offer);
     [[nodiscard]] runtime::ContextTransactionReserveStatus
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
@@ -1191,7 +1200,6 @@ private:
         std::vector<MaterializationTransaction::PressureWork> shared_pressure;
         std::vector<MaterializationSharedVictimResult> shared_pressure_results;
         PressureTransition pressure_transition;
-        bool recycles_private_state        = false;
         bool replacement_removed           = false;
         bool prepared                      = false;
         std::uint64_t recycled_state_epoch = 0;

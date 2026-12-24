@@ -125,7 +125,13 @@ public:
 
     struct PrefixDemandRecord {
         ReuseDomainId domain;
+        bool session              = false; // the domain is a session's
+        RetentionClass retention  = RetentionClass::RecentPrivate;
         std::uint64_t publication = 0; // the continuation id it was admitted under
+        ConversationPace pace;         // of its conversation, this turn the latest
+        bool begins = true;            // a conversation, rather than go on with one
+        std::optional<PrefixShortlistKey> question_end; // RequestBasePlan::question_end
+        std::optional<PrefixShortlistKey> answer_end;   // once it is finished
         std::vector<PrefixShortlistKey> candidate_keys;
         std::vector<PrefixShortlistKey> exact_resident_keys;
         std::optional<PrefixShortlistKey> selected_source_key;
@@ -143,6 +149,15 @@ public:
         Catalogued,
         Claimed,
         ReservedCapture,
+    };
+
+    // The conversation that a request is the next turn of.
+    struct EarlierTurns {
+        ConversationPace pace;                  // up to its last turn
+        bool asked = false;                     // the request begins with a question of it
+        std::optional<CatalogCapability> entry; // the idle entry that holds what is left of it
+        std::optional<bool> edit;               // tell_where_it_begins
+        std::optional<bool> answered;           // the same
     };
 
     class Choice {
@@ -180,6 +195,7 @@ public:
         PrivateSourceMode source_mode_ = PrivateSourceMode::ConsumeToActive;
         std::optional<CatalogCapability> private_source_;
         std::optional<CatalogCapability> shared_source_;
+        std::optional<EarlierTurns> earlier_;
         std::uint32_t publication_slot_ = kInvalidCatalogSlot;
         std::vector<OwnerClaim> private_claims_;
         std::vector<OwnerClaim> shared_claims_;
@@ -308,6 +324,9 @@ public:
         PrefixDemandRecord provisional_demand;
         provisional_demand.domain =
             reuse_domain(base.context_cache().session_key, publication_order);
+        provisional_demand.session      = base.context_cache().session_key.has_value();
+        provisional_demand.retention    = base.context_cache().retention;
+        provisional_demand.question_end = base.prefix_shortlist_key(base.question_end());
         provisional_demand.candidate_keys.reserve(base.context_cache().opportunities.size());
         provisional_demand.exact_resident_keys.reserve(prefix_index_.size());
         if (cache_enabled_) {
@@ -379,35 +398,49 @@ public:
                         entry.session && (!base.context_cache().session_key ||
                                           *entry.session != *base.context_cache().session_key ||
                                           !base.context_cache().update_session_index);
-                    std::optional<AdmissionCandidate> plan =
-                        program.inspect_admission(prompt, base, *destination, &*entry.handle,
-                                                  nullptr, index.checkpoint, retain);
-                    if (!plan) { continue; }
-                    if (plan->summary().reusable_prompt_tokens == 0 ||
-                        (retain &&
-                         plan->identity_assessment().source_mode != PrivateSourceMode::Retain)) {
-                        throw std::logic_error("Program returned an invalid private candidate");
-                    }
                     const bool current_session_binding =
                         current_session_cell &&
                         session_index_[*current_session_cell].slot == index.slot &&
                         session_index_[*current_session_cell].owner_id == entry.id &&
                         session_index_[*current_session_cell].revision == entry.revision;
-                    append_unique(provisional_demand.exact_resident_keys, index.key);
-                    candidates.push_back(Candidate{
-                        .plan                    = std::move(*plan),
-                        .current_session_binding = current_session_binding,
-                        .private_source          = private_capability(index.slot),
-                        .selected_observation =
-                            PolicyObservationKey{
-                                .shared     = false,
-                                .slot       = index.slot,
-                                .owner_id   = entry.id,
-                                .revision   = entry.revision,
-                                .checkpoint = index.checkpoint,
-                            },
-                        .source_key = index.key,
-                    });
+                    const auto add_candidate = [&](bool keeps_source) {
+                        std::optional<AdmissionCandidate> plan =
+                            program.inspect_admission(prompt, base, *destination, &*entry.handle,
+                                                      nullptr, index.checkpoint, keeps_source);
+                        if (!plan) { return true; }
+                        const auto& identity = plan->identity_assessment();
+                        if (plan->summary().reusable_prompt_tokens == 0 ||
+                            (keeps_source && identity.source_mode != PrivateSourceMode::Retain)) {
+                            throw std::logic_error("Program returned an invalid private candidate");
+                        }
+                        const bool fits =
+                            identity.physical_status == MaterializationPhysicalStatus::Feasible &&
+                            has_vacant_entry();
+                        append_unique(provisional_demand.exact_resident_keys, index.key);
+                        candidates.push_back(Candidate{
+                            .plan                    = std::move(*plan),
+                            .current_session_binding = current_session_binding,
+                            .private_source          = private_capability(index.slot),
+                            .selected_observation =
+                                PolicyObservationKey{
+                                    .shared     = false,
+                                    .slot       = index.slot,
+                                    .owner_id   = entry.id,
+                                    .revision   = entry.revision,
+                                    .checkpoint = index.checkpoint,
+                                },
+                            .source_key = index.key,
+                            .next_turn  = !retain,
+                        });
+                        return fits;
+                    };
+                    // What a conversation holds past the anchor it goes on from is the branch it
+                    // leaves. It stays while there is room for both; else the request takes the
+                    // conversation over, and that branch is the first to go. Without this the
+                    // request found no room beside its own source and began at the root.
+                    const bool leaves_branch = index.checkpoint.kind == CheckpointKind::LongAnchor;
+                    const bool fits          = add_candidate(retain || leaves_branch);
+                    if (!fits && !retain && leaves_branch) { (void)add_candidate(false); }
                     continue;
                 }
 
@@ -643,19 +676,23 @@ public:
             program.skip_capture(std::move(offer));
             return ActiveCaptureReserveResult::Skipped;
         }
+        // No Fork is open, so the request runs on a state of its own, and what it went on from may
+        // go: held to the end of the turn, a system prompt kept its image from the state that the
+        // conversation's next turn needs, and that turn began at the system prompt again. Only a
+        // conversation's first turn holds its beginning: another one has just asked for it.
+        if (catalog_[active_[lane.value].publication_slot].pace.returns != 0) {
+            release_active_references(lane);
+            program.release_sources(offer);
+        }
         rebuild_prefix_index();
 
         CaptureAssessment private_baseline = program.inspect_capture(
             offer, nullptr, nullptr, std::nullopt, false, waiting_admissions);
+        // Of the anchors of one conversation the oldest is worth the least: it serves an edit
+        // further back than the others do. It gives its place to a new one past their limit.
         std::optional<CheckpointRef> private_replacement;
-        if (!private_baseline.private_replacement_candidates.empty()) {
-            private_replacement =
-                *std::min_element(private_baseline.private_replacement_candidates.begin(),
-                                  private_baseline.private_replacement_candidates.end(),
-                                  [](CheckpointRef lhs, CheckpointRef rhs) {
-                                      return std::tuple{lhs.kind, lhs.frontier, lhs.ordinal} <
-                                             std::tuple{rhs.kind, rhs.frontier, rhs.ordinal};
-                                  });
+        if (private_baseline.private_replacement_required) {
+            private_replacement = private_baseline.own_anchors.front().ref;
             private_baseline = program.inspect_capture(offer, nullptr, nullptr, private_replacement,
                                                        false, waiting_admissions);
         }
@@ -713,6 +750,7 @@ public:
         std::vector<PlanningOwnerRecord> capture_owner_records;
         std::vector<typename CapturePlanner::OwnerPolicy> owner_policies;
         std::vector<typename CapturePlanner::CheckpointPolicy> checkpoint_policies;
+        const Demands demands = demands_of_window();
         // The inactive portfolio every capture scenario is priced against: each catalogued owner
         // not held by an active edge, with its checkpoints' rebuild and recovery costs.
         const auto build_portfolio = [&] {
@@ -722,11 +760,13 @@ public:
             const auto append_private_checkpoint = [&](PlanningOwnerId owner, std::uint32_t slot,
                                                        const auto& checkpoint) {
                 const CatalogEntry& entry = catalog_[slot];
+                const PortfolioDemandMask own = own_demand(demands, entry);
                 checkpoint_policies.push_back(typename CapturePlanner::CheckpointPolicy{
                     .owner                = owner,
                     .checkpoint           = checkpoint.ref,
-                    .demand_mask          = committed_demand_mask_for(checkpoint.shortlist_key),
-                    .own_demand           = own_demand_of(entry, 0),
+                    .demand_mask          = demand_mask(demands, checkpoint.shortlist_key) | own,
+                    .own_demand           = own,
+                    .use_share            = use_share_of(entry.summary, checkpoint.ref),
                     .rebuild_ns           = cost_model_.prefill_ns(checkpoint.rebuild_work),
                     .baseline_recovery_ns = price_checkpoint_recovery_work(
                         cost_model_,
@@ -791,11 +831,10 @@ public:
                     .explicit_shared_credit = entry.explicit_credit,
                 });
                 checkpoint_policies.push_back(typename CapturePlanner::CheckpointPolicy{
-                    .owner      = owner,
-                    .checkpoint = entry.summary.checkpoint.ref,
-                    .demand_mask =
-                        committed_demand_mask_for(entry.summary.checkpoint.shortlist_key),
-                    .rebuild_ns = cost_model_.prefill_ns(entry.summary.checkpoint.rebuild_work),
+                    .owner       = owner,
+                    .checkpoint  = entry.summary.checkpoint.ref,
+                    .demand_mask = demand_mask(demands, entry.summary.checkpoint.shortlist_key),
+                    .rebuild_ns  = cost_model_.prefill_ns(entry.summary.checkpoint.rebuild_work),
                     .baseline_recovery_ns = price_checkpoint_recovery_work(
                         cost_model_, program.checkpoint_recovery_work(
                                          *entry.handle, entry.summary.checkpoint.ref)),
@@ -866,14 +905,16 @@ public:
                         ? std::nullopt
                         : std::optional<PlanningOwnerId>(owner_id_for(
                               LogicalOwnerKind::SharedPrefix, scenario.publication_slot)),
-                .candidate_demand_mask =
-                    committed_demand_mask_for(scenario.assessment.shortlist_key),
-                .candidate_own_demand =
-                    scenario.assessment.publishes_shared
-                        ? 0U
-                        : own_demand_of(catalog_[active_[lane.value].publication_slot], 0),
-                .candidate_rebuild_ns          = rebuild_ns,
-                .candidate_expected_uses       = candidate_uses,
+                .demand_uses           = demands.uses,
+                .candidate_demand_mask = demand_mask(demands, scenario.assessment.shortlist_key),
+                .candidate_request     = request_demand(
+                    demands, catalog_[active_[lane.value].publication_slot].pace.latest),
+                .candidate_rebuild_ns    = rebuild_ns,
+                .candidate_expected_uses = candidate_uses,
+                .candidate_recompute_ns  = recompute_ns(
+                    scenario.assessment, catalog_[active_[lane.value].publication_slot],
+                    private_replacement),
+                .candidate_use_share           = capture_use_share(scenario.assessment),
                 .private_baseline_immediate_ns = baseline_immediate_ns,
                 .blocked_runnable_requests     = blocked_runnable_requests,
                 .stable_scenario_ordinal       = scenario.stable_ordinal,
@@ -889,13 +930,13 @@ public:
         // The private part of a capture is the baseline every scenario is compared with: when it
         // fits as it is, a shared scenario is valued on top of it (its immediate cost is the
         // baseline's and the private checkpoint is no gain); when it does not fit, the baseline is
-        // Skip and the private checkpoint is a gain, counted by the uses expected of the active
+        // Skip and the private checkpoint is a gain, counted by the turns expected of the active
         // continuation it joins.
         const bool private_baseline_fits =
             private_baseline.publishes_private && private_baseline.physically_feasible;
         const std::uint32_t private_candidate_uses =
             private_baseline.publishes_private && !private_baseline.physically_feasible
-                ? expected_uses_of(catalog_[active_[lane.value].publication_slot])
+                ? expected_turns_of(catalog_[active_[lane.value].publication_slot])
                 : 0U;
         const std::uint64_t private_baseline_immediate_ns =
             private_baseline_fits
@@ -1018,8 +1059,31 @@ public:
             }
         }
 
+        // An anchor of the conversation's own may give up its place as well, by the same prices:
+        // any that frees an image, which one that is also a shared prefix does not.
+        bool private_fits = private_baseline_fits;
+        if (private_fallback && (!selected || !selected->scenario.assessment.publishes_shared)) {
+            for (const OwnReplacement& own :
+                 own_replacements(private_baseline, catalog_[active_[lane.value].publication_slot],
+                                  private_candidate_uses,
+                                  price_checkpoint_recovery_work(
+                                      cost_model_, private_baseline.projected_recovery_work))) {
+                if (own.net_gain <= (selected ? selected->plan.net_gain : 0U)) { break; }
+                if (!program
+                         .inspect_capture(offer, nullptr, nullptr, own.anchor, false,
+                                          waiting_admissions)
+                         .physically_feasible) {
+                    continue;
+                }
+                selected.reset();
+                private_replacement = own.anchor;
+                private_fits        = true;
+                break;
+            }
+        }
+
         if (!selected) {
-            if (!private_baseline_fits) {
+            if (!private_fits) {
                 program.skip_capture(std::move(offer));
                 return ActiveCaptureReserveResult::Skipped;
             }
@@ -1327,6 +1391,11 @@ public:
                            publication.session && active.update_session_index;
         migrate_observations(publication, result.summary, active.retention, &active.inherited);
         advance_revision(publication.revision);
+        for (PrefixDemandRecord& demand : demand_window_) {
+            if (demand.publication == publication.id && publication.summary.endpoint) {
+                demand.answer_end = publication.summary.endpoint->shortlist_key;
+            }
+        }
         if (publication.session && active.update_session_index) {
             if (!publish_session(*publication.session, active.publication_slot, publication.id,
                                  publication.revision, active.publication_order)) {
@@ -1478,6 +1547,19 @@ public:
         return slot < catalog_count_ ? expected_uses_of(catalog_[slot]) : 0U;
     }
 
+    // Where the turns of this server's conversations have begun.
+    [[nodiscard]] const TurnPoints& turn_points() const noexcept { return turn_points_; }
+
+    // The requests to come that a prefix is expected to serve, in 1/kPaceUnit.
+    [[nodiscard]] std::uint64_t prefix_expected_uses(const PrefixShortlistKey& key) const {
+        const Demands demands = demands_of_window();
+        std::uint64_t uses    = 0;
+        for (PortfolioDemandMask mask = demand_mask(demands, key); mask != 0; mask &= mask - 1U) {
+            uses += demands.uses.of[static_cast<std::size_t>(std::countr_zero(mask))];
+        }
+        return uses;
+    }
+
     [[nodiscard]] bool catalog_kept(std::uint32_t slot) const noexcept {
         return slot < catalog_count_ && catalog_[slot].kept;
     }
@@ -1513,6 +1595,7 @@ private:
         std::optional<CatalogCapability> shared_source;
         std::optional<PolicyObservationKey> selected_observation;
         std::optional<PrefixShortlistKey> source_key;
+        bool next_turn = false; // of the private source's conversation
     };
 
     struct CatalogEntry {
@@ -1599,11 +1682,8 @@ private:
         LaneId destination;
         std::optional<CatalogCapability> private_source;
         PrivateSourceMode source_mode = PrivateSourceMode::ConsumeToActive;
-        // The selected path is a truncated endpoint: a retained source was forked below its
-        // endpoint by a request which only shares a prefix with it, not the branch a conversation
-        // left.
-        bool truncated_reuse = false;
         std::optional<CatalogCapability> shared_source;
+        std::optional<EarlierTurns> earlier;
         std::uint32_t publication_slot = kInvalidCatalogSlot;
         std::vector<OwnerClaim> private_claims;
         std::vector<OwnerClaim> shared_claims;
@@ -1726,6 +1806,11 @@ private:
         return static_cast<std::size_t>(private_capacity) * width + shared_capacity;
     }
 
+    [[nodiscard]] bool has_vacant_entry() const noexcept {
+        return std::any_of(catalog_.begin(), catalog_.begin() + catalog_count_,
+                           [](const auto& entry) { return entry.state == CatalogState::Vacant; });
+    }
+
     static void advance_revision(std::uint64_t& revision) noexcept {
         if (++revision == 0) { ++revision; }
     }
@@ -1750,6 +1835,17 @@ private:
                (demand.selected_source_key && *demand.selected_source_key == key);
     }
 
+    // Whether another request like it would ask for `key`: for what it found, and for the
+    // beginnings it marked (the end of a system prompt). Behind its own question only its own
+    // conversation goes on.
+    [[nodiscard]] static bool asks_for(const PrefixDemandRecord& demand,
+                                       const PrefixShortlistKey& key) noexcept {
+        return demand_matches(demand, key) &&
+               (!demand.question_end || key.frontier < demand.question_end->frontier ||
+                std::find(demand.exact_resident_keys.begin(), demand.exact_resident_keys.end(),
+                          key) != demand.exact_resident_keys.end());
+    }
+
     [[nodiscard]] static ReuseDomainId reuse_domain(const std::optional<CacheSessionKey>& session,
                                                     std::uint64_t publication_order) noexcept {
         if (!session) {
@@ -1769,41 +1865,89 @@ private:
         return ReuseDomainId{.low = low, .high = high};
     }
 
-    // The first record of the window that counts beside the request being planned.
-    [[nodiscard]] std::size_t demand_mask_begin() const noexcept {
-        return demand_window_.size() == kDemandWindowCapacity ? 1U : 0U;
-    }
+    // The requests to come, told by those of the window. For each conversation that began in it,
+    // another that begins the same way: bit i for record i. For each idle one that it tells of,
+    // its next turns: bit 32 + i for the record of the last one, as often as they are expected.
+    // They go on from the conversation's own checkpoints or, with none left, from the deepest
+    // prefix of others that the last one asked for.
+    struct Demands {
+        std::vector<const PrefixDemandRecord*> records; // the latest one last
+        const PrefixDemandRecord* planned = nullptr;    // of them, the request being planned
+        PortfolioDemandMask counted       = 0;
+        PortfolioDemandUses uses;
+    };
 
-    [[nodiscard]] std::uint32_t
-    demand_mask_for(const PrefixShortlistKey& key,
-                    const PrefixDemandRecord& provisional) const noexcept {
-        std::uint32_t mask = 0;
-        std::uint32_t bit  = 0;
-        for (std::size_t index = demand_mask_begin(); index < demand_window_.size();
-             ++index, ++bit) {
-            if (demand_matches(demand_window_[index], key)) { mask |= 1U << bit; }
+    [[nodiscard]] Demands demands_of_window(const PrefixDemandRecord* planned = nullptr) const {
+        Demands out;
+        out.planned = planned;
+        out.records.reserve(kDemandWindowCapacity);
+        const bool full = demand_window_.size() == kDemandWindowCapacity;
+        for (std::size_t index = planned != nullptr && full ? 1U : 0U;
+             index < demand_window_.size(); ++index) {
+            out.records.push_back(&demand_window_[index]);
         }
-        if (bit < kDemandWindowCapacity && demand_matches(provisional, key)) { mask |= 1U << bit; }
-        return mask;
-    }
-
-    [[nodiscard]] std::uint32_t
-    committed_demand_mask_for(const PrefixShortlistKey& key) const noexcept {
-        std::uint32_t mask = 0;
-        for (std::uint32_t bit = 0; bit < demand_window_.size(); ++bit) {
-            if (demand_matches(demand_window_[bit], key)) { mask |= 1U << bit; }
+        if (planned != nullptr) { out.records.push_back(planned); }
+        for (std::size_t index = 0; index < out.records.size(); ++index) {
+            const PrefixDemandRecord& demand = *out.records[index];
+            if (demand.begins || &demand == planned) { out.counted |= begin_bit(index); }
+            const bool goes_on =
+                &demand == planned || is_running(demand.publication) ||
+                std::any_of(out.records.begin() + static_cast<std::ptrdiff_t>(index + 1U),
+                            out.records.end(), [&](const PrefixDemandRecord* later) {
+                                return later->pace.first == demand.pace.first;
+                            });
+            if (goes_on) { continue; }
+            out.counted |= next_turns_bit(index);
+            out.uses.of[kDemandWindowCapacity + index] =
+                expected_uses(demand.retention, demand.pace, next_continuation_id_, usual_pace_);
         }
-        return mask;
+        return out;
     }
 
-    // The last turn of the entry's conversation in a demand mask that begins with the window's
-    // record `begin`; none once it has left the window.
-    [[nodiscard]] std::uint32_t own_demand_of(const CatalogEntry& entry,
-                                              std::size_t begin) const noexcept {
-        for (std::size_t index = begin; index < demand_window_.size(); ++index) {
-            if (demand_window_[index].publication == entry.pace.latest) {
-                return 1U << (index - begin);
+    [[nodiscard]] static PortfolioDemandMask begin_bit(std::size_t record) noexcept {
+        return PortfolioDemandMask{1} << record;
+    }
+
+    [[nodiscard]] static PortfolioDemandMask next_turns_bit(std::size_t record) noexcept {
+        return PortfolioDemandMask{1} << (kDemandWindowCapacity + record);
+    }
+
+    [[nodiscard]] bool is_running(std::uint64_t publication) const noexcept {
+        return std::any_of(active_.begin(), active_.begin() + lane_count_,
+                           [&](const ActiveEntry& active) {
+                               return active.occupied && active.continuation_id == publication;
+                           });
+    }
+
+    // Those that `key` serves.
+    [[nodiscard]] static PortfolioDemandMask demand_mask(const Demands& demands,
+                                                         const PrefixShortlistKey& key) noexcept {
+        PortfolioDemandMask mask = 0;
+        for (std::size_t index = 0; index < demands.records.size(); ++index) {
+            const PrefixDemandRecord& demand = *demands.records[index];
+            if (&demand == demands.planned ? demand_matches(demand, key) : asks_for(demand, key)) {
+                mask |= begin_bit(index) | next_turns_bit(index);
             }
+        }
+        return mask & demands.counted;
+    }
+
+    // Those that the entry's own checkpoints serve: the next turns of its conversation.
+    [[nodiscard]] static PortfolioDemandMask own_demand(const Demands& demands,
+                                                        const CatalogEntry& entry) noexcept {
+        for (std::size_t index = 0; index < demands.records.size(); ++index) {
+            if (demands.records[index]->publication == entry.pace.latest) {
+                return next_turns_bit(index) & demands.counted;
+            }
+        }
+        return 0;
+    }
+
+    // The request of that publication itself.
+    [[nodiscard]] static PortfolioDemandMask request_demand(const Demands& demands,
+                                                            std::uint64_t publication) noexcept {
+        for (std::size_t index = 0; index < demands.records.size(); ++index) {
+            if (demands.records[index]->publication == publication) { return begin_bit(index); }
         }
         return 0;
     }
@@ -1846,8 +1990,204 @@ private:
     // At the next admission. A session a router keeps is not late, however long it is silent: the
     // router's clock says when it is (release_kept_session).
     [[nodiscard]] std::uint32_t expected_uses_of(const CatalogEntry& entry) const noexcept {
-        const std::uint64_t next = entry.kept ? entry.pace.latest + 1U : next_continuation_id_;
-        return expected_uses(entry.retention, entry.pace, next, usual_pause_);
+        return expected_uses(entry.retention, entry.pace, next_request(entry), usual_pace_);
+    }
+
+    [[nodiscard]] std::uint32_t expected_turns_of(const CatalogEntry& entry) const noexcept {
+        return expected_turns(entry.retention, entry.pace, next_request(entry), usual_pace_);
+    }
+
+    [[nodiscard]] std::uint64_t next_request(const CatalogEntry& entry) const noexcept {
+        return entry.kept ? entry.pace.latest + 1U : next_continuation_id_;
+    }
+
+    // Of the branch a conversation leaves: the turns to come are the new branch's, and a return to
+    // this one would be its first.
+    [[nodiscard]] static ConversationPace left_branch_pace(const ConversationPace& pace) noexcept {
+        return {.first = pace.latest, .latest = pace.latest};
+    }
+
+    [[nodiscard]] static RetentionClass left_retention(const CatalogEntry& entry) noexcept {
+        return entry.session ? RetentionClass::RecentPrivate : RetentionClass::Disposable;
+    }
+
+    // The conversation whose next turn the request is, whatever state it goes on from and even if
+    // none is left: its session's, or the one with a question that the prompt begins with: its last
+    // one, or an earlier one when the prompt asks a later one in other words.
+    [[nodiscard]] std::optional<EarlierTurns>
+    earlier_turns_of(const RequestBasePlan& base, const PrefixDemandRecord& request) const {
+        const auto& cache = base.context_cache();
+        if (cache.session_key && !cache.update_session_index) { return std::nullopt; }
+        const PrefixDemandRecord* asked = nullptr; // its last question that the window tells of
+        for (const PrefixDemandRecord& demand : demand_window_) {
+            if (demand.session == request.session &&
+                (!request.session || demand.domain == request.domain) &&
+                begins_with(base, demand.question_end) &&
+                (asked == nullptr ||
+                 demand.question_end->frontier >= asked->question_end->frontier)) {
+                asked = &demand;
+            }
+        }
+        const CatalogEntry* found = nullptr;
+        EarlierTurns out;
+        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+            const CatalogEntry& entry = catalog_[slot];
+            if (entry.state != CatalogState::Catalogued || !entry.handle ||
+                entry.session != cache.session_key ||
+                (!entry.session && (asked == nullptr || entry.pace.first != asked->pace.first)) ||
+                (found != nullptr && entry.pace.latest < found->pace.latest)) {
+                continue;
+            }
+            found     = &entry;
+            out.pace  = entry.pace;
+            out.entry = private_capability(slot);
+        }
+        if (found == nullptr) {
+            if (asked == nullptr) { return std::nullopt; }
+            out.pace = asked->pace;
+        }
+        out.asked = asked != nullptr && asked->pace.first == out.pace.first;
+        for (const PrefixDemandRecord& demand : demand_window_) {
+            if (demand.pace.first == out.pace.first && demand.pace.latest > out.pace.latest) {
+                out.pace = demand.pace;
+            }
+        }
+        tell_where_it_begins(out, base);
+        return out;
+    }
+
+    [[nodiscard]] static bool begins_with(const RequestBasePlan& base,
+                                          const std::optional<PrefixShortlistKey>& key) {
+        return key && base.prefix_shortlist_key(key->frontier) == key;
+    }
+
+    // Whether the request asks a question of the conversation in other words: it begins with an
+    // earlier one, but not with the last. And if not, whether it begins with the last answer as it
+    // was generated. None when the window does not tell.
+    void tell_where_it_begins(EarlierTurns& conversation, const RequestBasePlan& base) const {
+        const PrefixDemandRecord* last = nullptr;
+        bool earlier                   = false;
+        for (const PrefixDemandRecord& demand : demand_window_) {
+            if (demand.pace.first != conversation.pace.first) { continue; }
+            if (demand.publication == conversation.pace.latest) {
+                last = &demand;
+            } else {
+                earlier = earlier || begins_with(base, demand.question_end);
+            }
+        }
+        if (last == nullptr || !last->question_end) { return; }
+        if (begins_with(base, last->question_end)) {
+            conversation.edit = false;
+            if (last->answer_end) { conversation.answered = begins_with(base, last->answer_end); }
+        } else if (earlier) {
+            conversation.edit = true;
+        }
+    }
+
+    // Of the uses expected of a conversation, those that go on from `checkpoint`: with all its
+    // points there, the next turn goes on from the last question's end or the last answer's, and
+    // an edited question from the anchor before it.
+    [[nodiscard]] std::uint32_t use_share_of(const ContinuationSummary& summary,
+                                             CheckpointRef checkpoint) const noexcept {
+        if (checkpoint.kind == CheckpointKind::SessionEndpoint) {
+            return turn_points_.answer_end.value();
+        }
+        return turn_points_.edits(later_points(summary, checkpoint));
+    }
+
+    // Its points after `checkpoint`, the answer's end aside.
+    [[nodiscard]] static std::uint32_t later_points(const ContinuationSummary& summary,
+                                                    CheckpointRef checkpoint) noexcept {
+        const auto later = [&](const auto& other) {
+            return other.ref.frontier > checkpoint.frontier ? 1U : 0U;
+        };
+        std::uint32_t count = summary.rewrite ? later(*summary.rewrite) : 0U;
+        for (const auto& anchor : summary.long_anchors) { count += later(anchor); }
+        return count;
+    }
+
+    // What a turn tells about the turns to come, whatever state it goes on from.
+    void observe_turn(const EarlierTurns& earlier) noexcept {
+        if (earlier.edit) { turn_points_.edit.observe(*earlier.edit); }
+        if (earlier.answered) { turn_points_.answer_end.observe(*earlier.answered); }
+    }
+
+    [[nodiscard]] std::uint32_t capture_use_share(const CaptureAssessment& capture) const noexcept {
+        return turn_points_.edits(capture.last_of_prompt ? 0U : 1U);
+    }
+
+    // Of a prefill of the entry's prompt, what the resident shared prefixes at its marked
+    // beginnings save, whatever becomes of its own checkpoints.
+    [[nodiscard]] std::uint64_t shared_beginning_ns(const CatalogEntry& entry) const {
+        std::uint64_t saved = 0;
+        for (const PrefixDemandRecord& demand : demand_window_) {
+            if (demand.publication != entry.pace.latest || !demand.question_end) { continue; }
+            for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
+                const SharedCatalogEntry& shared = shared_catalog_[slot];
+                if (shared.state != SharedCatalogState::Catalogued || !shared.handle) { continue; }
+                const auto& checkpoint = shared.summary.checkpoint;
+                if (checkpoint.ref.frontier < demand.question_end->frontier &&
+                    std::find(demand.candidate_keys.begin(), demand.candidate_keys.end(),
+                              checkpoint.shortlist_key) != demand.candidate_keys.end()) {
+                    saved = std::max(saved, cost_model_.prefill_ns(checkpoint.rebuild_work));
+                }
+            }
+        }
+        return saved;
+    }
+
+    // What a turn that goes on from the capture's place computes up to there without it: from the
+    // last of the conversation's anchors below it, or from a shared beginning.
+    [[nodiscard]] std::uint64_t recompute_ns(const CaptureAssessment& capture,
+                                             const CatalogEntry& conversation,
+                                             const std::optional<CheckpointRef>& replaced) const {
+        const std::uint64_t rebuild = cost_model_.prefill_ns(capture.protected_rebuild_work);
+        std::uint64_t kept          = shared_beginning_ns(conversation);
+        for (const auto& anchor : capture.own_anchors) {
+            if (anchor.ref != replaced) {
+                kept = std::max(kept, cost_model_.prefill_ns(anchor.rebuild_work));
+            }
+        }
+        return rebuild - std::min(rebuild, kept);
+    }
+
+    struct OwnReplacement {
+        CheckpointRef anchor;
+        std::uint64_t net_gain = 0;
+    };
+
+    // The trades of a private capture for one of the conversation's own anchors, the best first:
+    // what the turns expected save by the capture (`captured_ns`: what going on from it costs) less
+    // what the edits expected lose by the anchor, which then begin at the anchor before it.
+    [[nodiscard]] std::vector<OwnReplacement> own_replacements(const CaptureAssessment& capture,
+                                                               const CatalogEntry& conversation,
+                                                               std::uint32_t uses,
+                                                               std::uint64_t captured_ns) const {
+        const auto expected = [&](std::uint64_t saving, std::uint32_t share) {
+            std::uint64_t value = 0;
+            bool saturated      = false;
+            portfolio_add_uses(value, portfolio_share(saving, share), uses, saturated);
+            return value;
+        };
+        const std::uint64_t gain = expected(
+            portfolio_saving(recompute_ns(capture, conversation, std::nullopt), captured_ns),
+            capture_use_share(capture));
+        std::vector<OwnReplacement> trades;
+        std::uint64_t before = shared_beginning_ns(conversation);
+        auto later           = static_cast<std::uint32_t>(capture.own_anchors.size()) +
+                     (capture.last_of_prompt ? 0U : 1U);
+        for (const auto& anchor : capture.own_anchors) {
+            const std::uint64_t rebuild = cost_model_.prefill_ns(anchor.rebuild_work);
+            const std::uint64_t loss =
+                expected(portfolio_saving(rebuild, before), turn_points_.edits(later--));
+            before = std::max(before, rebuild);
+            if (gain > loss) { trades.push_back({.anchor = anchor.ref, .net_gain = gain - loss}); }
+        }
+        std::stable_sort(trades.begin(), trades.end(),
+                         [](const OwnReplacement& lhs, const OwnReplacement& rhs) {
+                             return lhs.net_gain > rhs.net_gain;
+                         });
+        return trades;
     }
 
     void require_lane(LaneId lane, LogicalLaneState expected) const {
@@ -2069,11 +2409,12 @@ private:
             PrefixShortlistKey key;
             SharedCandidateEvidence evidence = SharedCandidateEvidence::None;
             std::uint32_t frontier           = 0;
-            std::uint32_t demand_mask        = 0;
+            PortfolioDemandMask demand_mask  = 0;
             std::uint64_t rebuild_ns         = 0;
             bool pressure_capable            = false;
         };
 
+        const Demands demands = demands_of_window(&provisional_demand);
         std::vector<ProjectedSharedCandidate> shared_candidates;
         shared_candidates.reserve(base.context_cache().opportunities.size());
         const std::uint32_t vacant_shared_slots = static_cast<std::uint32_t>(
@@ -2130,7 +2471,7 @@ private:
                 .key              = *key,
                 .evidence         = opportunity.evidence,
                 .frontier         = opportunity.frontier,
-                .demand_mask      = demand_mask_for(*key, provisional_demand),
+                .demand_mask      = demand_mask(demands, *key),
                 .rebuild_ns       = cost_model_.prefill_ns(*rebuild),
                 .pressure_capable = declared || repeated,
             });
@@ -2142,15 +2483,17 @@ private:
         projected_owners.reserve(catalog_count_ + shared_catalog_count_ + shared_candidates.size());
         projected_checkpoints.reserve(prefix_index_.size() + shared_candidates.size());
         const auto append_existing = [&](PlanningOwnerId owner, const auto& handle,
-                                         const auto& checkpoint, std::uint32_t own_demand = 0) {
+                                         const auto& checkpoint, PortfolioDemandMask own = 0,
+                                         std::uint32_t use_share = kPaceUnit) {
             const std::uint64_t rebuild  = cost_model_.prefill_ns(checkpoint.rebuild_work);
             const std::uint64_t recovery = price_checkpoint_recovery_work(
                 cost_model_, program.checkpoint_recovery_work(handle, checkpoint.ref));
             projected_checkpoints.push_back(ContextPortfolioCheckpointValue{
-                .owner       = owner,
-                .demand_mask = demand_mask_for(checkpoint.shortlist_key, provisional_demand),
-                .own_demand  = own_demand,
-                .rebuild_ns  = rebuild,
+                .owner                = owner,
+                .demand_mask          = demand_mask(demands, checkpoint.shortlist_key) | own,
+                .own_demand           = own,
+                .use_share            = use_share,
+                .rebuild_ns           = rebuild,
                 .baseline_recovery_ns = recovery,
                 .target_recovery_ns   = recovery,
             });
@@ -2168,16 +2511,13 @@ private:
                 .owner         = owner,
                 .expected_uses = expected_uses_of(entry),
             });
-            const std::uint32_t own_demand = own_demand_of(entry, demand_mask_begin());
-            if (entry.summary.endpoint) {
-                append_existing(owner, *entry.handle, *entry.summary.endpoint, own_demand);
-            }
-            if (entry.summary.rewrite) {
-                append_existing(owner, *entry.handle, *entry.summary.rewrite, own_demand);
-            }
-            for (const auto& checkpoint : entry.summary.long_anchors) {
-                append_existing(owner, *entry.handle, checkpoint, own_demand);
-            }
+            const auto append_own = [&](const auto& checkpoint) {
+                append_existing(owner, *entry.handle, checkpoint, own_demand(demands, entry),
+                                use_share_of(entry.summary, checkpoint.ref));
+            };
+            if (entry.summary.endpoint) { append_own(*entry.summary.endpoint); }
+            if (entry.summary.rewrite) { append_own(*entry.summary.rewrite); }
+            for (const auto& checkpoint : entry.summary.long_anchors) { append_own(checkpoint); }
         }
         // The unproven entries a surplus candidate beyond the vacant slots displaces, cheapest
         // rebuild first: their checkpoints, priced lost in such a subset as capture prices its
@@ -2198,14 +2538,15 @@ private:
         // by: its recovery, demand and overlap with the other checkpoints), not its rebuild alone.
         ContextPortfolioValue victim_value;
         const std::uint64_t kept_value =
-            victim_value.fold(projected_owners, projected_checkpoints).target_public_value;
+            victim_value.fold(projected_owners, projected_checkpoints, demands.uses)
+                .target_public_value;
         std::vector<std::pair<std::uint64_t, std::size_t>> victim_losses;
         victim_losses.reserve(unproven_victims.size());
         for (const std::size_t victim : unproven_victims) {
             std::vector<ContextPortfolioCheckpointValue> lost = projected_checkpoints;
             lost[victim].target_recovery_ns = lost[victim].rebuild_ns;
             const std::uint64_t value =
-                victim_value.fold(projected_owners, lost).target_public_value;
+                victim_value.fold(projected_owners, lost, demands.uses).target_public_value;
             victim_losses.emplace_back(kept_value > value ? kept_value - value : 0U, victim);
         }
         std::sort(victim_losses.begin(), victim_losses.end());
@@ -2291,7 +2632,8 @@ private:
                 });
             }
             std::sort(frontiers.begin(), frontiers.end());
-            const ContextPortfolioValueResult value = projected_value.fold(owners, checkpoints);
+            const ContextPortfolioValueResult value =
+                projected_value.fold(owners, checkpoints, demands.uses);
             const std::uint64_t schedule_cost       = split_cost(frontiers);
             if (value.saturated ||
                 value.private_transition_loss >
@@ -2325,6 +2667,9 @@ private:
                          std::vector<Candidate>& candidates, std::uint64_t publication_order,
                          BasicPlanningStopwatch<PlanningClock>& stopwatch,
                          PrefixDemandRecord& provisional_demand, PlanningAllowance allowance) {
+        std::optional<EarlierTurns> earlier =
+            cache_enabled_ ? earlier_turns_of(base, provisional_demand) : std::nullopt;
+        if (earlier) { provisional_demand.pace.first = earlier->pace.first; }
         std::vector<typename Planner::CandidateInput> candidate_inputs;
         std::vector<const ContinuationHandle*> private_owners;
         std::vector<PlanningOwnerId> private_owner_ids;
@@ -2349,6 +2694,7 @@ private:
 
         bool pressure_inputs_built       = false;
         const auto build_pressure_inputs = [&]() -> typename Planner::PressureInputs {
+            const Demands demands = demands_of_window(&provisional_demand);
             if (pressure_inputs_built) {
                 throw std::logic_error("materialization pressure inputs requested twice");
             }
@@ -2384,7 +2730,7 @@ private:
                             .generation = entry.revision,
                         },
                 });
-                const std::uint32_t own_demand = own_demand_of(entry, demand_mask_begin());
+                const PortfolioDemandMask own = own_demand(demands, entry);
 
                 std::uint64_t selected_hits  = 0;
                 const auto append_checkpoint = [&](const auto& checkpoint) {
@@ -2400,10 +2746,10 @@ private:
                         .retention_class    = observation->retention_class,
                         .selected_hit_count = observation->selected_hit_count,
                         .last_hit_epoch     = observation->last_hit_epoch,
-                        .demand_mask =
-                            demand_mask_for(checkpoint.shortlist_key, provisional_demand),
-                        .own_demand           = own_demand,
-                        .rebuild_ns           = cost_model_.prefill_ns(checkpoint.rebuild_work),
+                        .demand_mask        = demand_mask(demands, checkpoint.shortlist_key) | own,
+                        .own_demand         = own,
+                        .use_share          = use_share_of(entry.summary, checkpoint.ref),
+                        .rebuild_ns         = cost_model_.prefill_ns(checkpoint.rebuild_work),
                         .baseline_recovery_ns = price_checkpoint_recovery_work(
                             cost_model_,
                             program.checkpoint_recovery_work(*entry.handle, checkpoint.ref)),
@@ -2414,12 +2760,18 @@ private:
                 for (const auto& checkpoint : entry.summary.long_anchors) {
                     append_checkpoint(checkpoint);
                 }
+                // Of the request's own conversation it is the branch that this turn leaves, unless
+                // the turn goes on from it, and then it is no victim.
+                const bool left = earlier && earlier->entry && earlier->entry->slot == slot;
                 owner_policies.push_back(MaterializationOwnerPolicy{
                     .owner              = owner,
-                    .retention_class    = entry.retention,
+                    .retention_class    = left ? left_retention(entry) : entry.retention,
                     .selected_hit_count = selected_hits,
                     .last_hit_epoch     = newest_hit_epoch(entry),
-                    .expected_uses      = expected_uses_of(entry),
+                    .expected_uses =
+                        left ? expected_uses(left_retention(entry), left_branch_pace(entry.pace),
+                                             next_continuation_id_, usual_pace_)
+                             : expected_uses_of(entry),
                 });
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
@@ -2458,9 +2810,8 @@ private:
                     .retention_class    = RetentionClass::SharedStable,
                     .selected_hit_count = entry.observation.selected_hit_count,
                     .last_hit_epoch     = entry.observation.last_hit_epoch,
-                    .demand_mask =
-                        demand_mask_for(entry.summary.checkpoint.shortlist_key, provisional_demand),
-                    .rebuild_ns = cost_model_.prefill_ns(entry.summary.checkpoint.rebuild_work),
+                    .demand_mask = demand_mask(demands, entry.summary.checkpoint.shortlist_key),
+                    .rebuild_ns  = cost_model_.prefill_ns(entry.summary.checkpoint.rebuild_work),
                     .baseline_recovery_ns = price_checkpoint_recovery_work(
                         cost_model_, program.checkpoint_recovery_work(
                                          *entry.handle, entry.summary.checkpoint.ref)),
@@ -2474,6 +2825,7 @@ private:
                 .shared_owner_ids  = shared_owner_ids,
                 .owner_policy      = owner_policies,
                 .checkpoint_policy = checkpoint_policies,
+                .demand_uses       = demands.uses,
             };
         };
 
@@ -2605,6 +2957,14 @@ private:
                       base.context_cache().update_session_index, publication_order);
         choice.kept_                           = base.context_cache().kept;
         choice.private_source_                 = candidate.private_source;
+        if (candidate.next_turn && !(earlier && earlier->entry == candidate.private_source)) {
+            earlier = EarlierTurns{.pace  = catalog_[candidate.private_source->slot].pace,
+                                   .entry = candidate.private_source};
+            tell_where_it_begins(*earlier, base);
+        }
+        provisional_demand.begins =
+            !earlier || (!earlier->asked && earlier->entry != candidate.private_source);
+        choice.earlier_                        = std::move(earlier);
         choice.source_mode_                    = planned->source_mode;
         choice.shared_source_                  = candidate.shared_source;
         choice.publication_slot_               = planned->publication_slot;
@@ -2734,12 +3094,11 @@ private:
 
     [[nodiscard]] MaterializationRecord take_materialization_record(Choice& choice) {
         return MaterializationRecord{
-            .destination     = choice.destination_,
-            .private_source  = choice.private_source_,
-            .source_mode     = choice.source_mode_,
-            .truncated_reuse = choice.plan_ && choice.plan_->summary().prefix_reuse_path ==
-                                                   PrefixReusePath::PrivateTruncatedEndpoint,
+            .destination          = choice.destination_,
+            .private_source       = choice.private_source_,
+            .source_mode          = choice.source_mode_,
             .shared_source        = choice.shared_source_,
+            .earlier              = choice.earlier_,
             .publication_slot     = choice.publication_slot_,
             .private_claims       = std::move(choice.private_claims_),
             .shared_claims        = std::move(choice.shared_claims_),
@@ -3342,11 +3701,7 @@ private:
                 inherited.last_hit_epoch     = selected->last_hit_epoch;
             }
         }
-        // The conversation it is the next turn of: not one it only shares a prefix with.
-        std::optional<ConversationPace> earlier;
-        if (published && record->private_source && !record->truncated_reuse) {
-            earlier = catalog_[record->private_source->slot].pace;
-        }
+        if (published && record->earlier) { observe_turn(*record->earlier); }
         for (const OwnerClaim& claim : record->private_claims) {
             apply_private_action(claim, private_result_for(claim));
         }
@@ -3367,18 +3722,7 @@ private:
                                                    source.revision);
                 }
                 source.state            = CatalogState::Catalogued;
-                retained_private_source = result.status == ContextTransactionStatus::Published;
-                // A source retained below its endpoint is the branch the conversation left (an
-                // edit, or a turn whose replayed reply re-tokenized): what it still holds past
-                // the reuse point serves only a return to it, so it yields first under pressure.
-                // A named session's index entry moves through demote_replaced_session instead.
-                // A truncated fork leaves the source as it was: its owner returns to it.
-                if (retained_private_source && !source.session && !record->truncated_reuse) {
-                    source.retention = RetentionClass::Disposable;
-                    for (CheckpointObservation& observation : source.observations) {
-                        observation.observation = {.retention_class = RetentionClass::Disposable};
-                    }
-                }
+                retained_private_source = published;
             } else if (result.source->mode == PrivateSourceMode::ConsumeToActive) {
                 erase_session_if_owner(source.id);
                 source.handle.reset();
@@ -3387,6 +3731,20 @@ private:
                 source.summary.long_anchors.clear();
                 source.observations.clear();
                 source.session.reset();
+            }
+        }
+
+        // What the conversation still holds is the branch it left (an edit, or a turn whose
+        // replayed reply re-tokenized): it serves only a return to it, so it yields first under
+        // pressure. A named session's index entry moves through demote_replaced_session instead.
+        if (published && record->earlier && record->earlier->entry) {
+            CatalogEntry& branch = catalog_[record->earlier->entry->slot];
+            if (branch.state == CatalogState::Catalogued && !branch.session &&
+                branch.id == record->earlier->entry->owner.id) {
+                branch.retention = RetentionClass::Disposable;
+                for (CheckpointObservation& observation : branch.observations) {
+                    observation.observation = {.retention_class = RetentionClass::Disposable};
+                }
             }
         }
 
@@ -3423,10 +3781,10 @@ private:
         if (publication.id == 0) { publication.id = next_continuation_id_++; }
         record->demand.publication = publication.id;
         publication.pace           = {.first = publication.id, .latest = publication.id};
-        if (earlier) {
-            usual_pause_.observe(publication.id - earlier->latest);
-            publication.pace.first   = earlier->first;
-            publication.pace.returns = earlier->returns + 1U;
+        if (record->earlier) {
+            const ConversationPace& earlier = record->earlier->pace;
+            usual_pace_.observe(publication.id - earlier.latest);
+            publication.pace = next_turn(earlier, publication.id);
         }
 
         ActiveEntry& active         = active_[record->destination.value];
@@ -3449,6 +3807,7 @@ private:
         }
         StartResult start = std::move(*result.published);
         result.published.reset();
+        record->demand.pace = publication.pace;
         commit_demand(std::move(record->demand));
         return MaterializationOutcome{
             .status      = ContextTransactionStatus::Published,
@@ -3800,8 +4159,7 @@ private:
         }
         prior.session.reset();
         demote_to_private(prior);
-        // The turns to come are the replacement's: a return to this branch would be its first.
-        prior.pace = {.first = prior.pace.latest, .latest = prior.pace.latest};
+        prior.pace = left_branch_pace(prior.pace);
     }
 
     // A private entry's retention falls to RecentPrivate (a replaced session, a released or
@@ -3957,7 +4315,8 @@ private:
     std::uint32_t last_capture_targets_ = 0;
     RuntimeStats context_stats_;
     std::uint64_t next_continuation_id_ = 1; // counts the requests admitted
-    UsualPause usual_pause_;
+    UsualPace usual_pace_;
+    TurnPoints turn_points_;
     std::uint64_t next_shared_prefix_id_ = 1;
     std::uint64_t retention_epoch_       = 0;
     std::uint64_t demand_epoch_          = 0;

@@ -379,8 +379,8 @@ ProgramImpl::materialization_source_protection(const ResourceCandidateState& adm
             // exclusive ones as the sequence's): one a shared prefix also references becomes the
             // sequence's when this admission's pressure releases that prefix, a transfer the
             // projection prices (#315). A consumed endpoint keeps every anchor.
-            const bool endpoint_consumed = is_endpoint_reuse(admission.reuse);
-            if (is_rewrite_checkpoint_restore(admission.reuse) || endpoint_consumed) {
+            if (is_inner_checkpoint_restore(admission.reuse) ||
+                is_endpoint_reuse(admission.reuse)) {
                 const auto append_optional_state = [&](StateImageHandle state) {
                     if (!state_store->valid(state) || state_exclusive_to_sequence(source, state) ||
                         std::any_of(
@@ -1524,6 +1524,60 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             }
             return true;
         };
+        const SequenceState& source = continuation_states[*protection->private_source_index];
+        const auto append_source_state_release = [&](StateImageHandle state) {
+            const std::uint32_t references = state_store->checkpoint_references(state);
+            const std::uint32_t owned      = owned_checkpoint_references(source, state);
+            if (state == *protection->state || references == owned ||
+                references - removed_state_references(state) != owned ||
+                std::any_of(protection->state_ownership_candidates.begin(),
+                            protection->state_ownership_candidates.end(),
+                            [&](const auto& kept) { return kept.state == state; })) {
+                return;
+            }
+            const auto [device_resident, host_resident] = final_state_placement(state);
+            projection.source_release_added.device.state_slots += device_resident ? 1U : 0U;
+            projection.source_release_added.host.state_slots += host_resident ? 1U : 0U;
+        };
+        if (source.rewrite_state) { append_source_state_release(*source.rewrite_state); }
+        for (auto anchor = source.long_anchors.begin(); anchor != source.long_anchors.end();
+             ++anchor) {
+            const auto same = [&](const LongAnchorCheckpoint& other) {
+                return other.state == anchor->state;
+            };
+            if (source.rewrite_state != anchor->state &&
+                std::none_of(source.long_anchors.begin(), anchor, same)) {
+                append_source_state_release(anchor->state);
+            }
+        }
+        const auto append_source_page_releases = [&](const KVAddressSpaceStore& addresses,
+                                                     LogicalKVPageStore& pages,
+                                                     KVAddressSpaceHandle address,
+                                                     std::uint32_t protected_pages,
+                                                     std::uint32_t& device_pages) {
+            const std::size_t stride =
+                plan_host_kv_page_layout(pages.physical_pool().geometry()).page_stride;
+            for (std::uint32_t offset = protected_pages; offset < addresses.mapped_pages(address);
+                 ++offset) {
+                const LogicalKVPageHandle page = addresses.logical_page(address, offset);
+                const std::uint32_t removed    = removed_page_references(pages, page);
+                if (removed == 0 || pages.address_references(page) - removed != 1) { continue; }
+                const PressurePageScratchSlot* selected = find_pressure_page_scratch(pages, page);
+                const bool projected = selected != nullptr && selected->projected;
+                if (projected ? selected->device : pages.device_resident(page)) { ++device_pages; }
+                if (projected ? selected->host : pages.host_resident(page)) {
+                    projection.source_release_added.host.kv_bytes += stride;
+                }
+            }
+        };
+        append_source_page_releases(*text_kv_addresses, *text_kv_pages, *protection->text,
+                                    protection->text_pages,
+                                    projection.source_release_added.device.main_kv_pages);
+        if (source.kv && source.kv->backend && backend_kv_addresses && backend_kv_pages) {
+            append_source_page_releases(*backend_kv_addresses, *backend_kv_pages,
+                                        *source.kv->backend, protection->backend_pages,
+                                        projection.source_release_added.device.backend_kv_pages);
+        }
         if (!append_kv_ownership_transfers(*text_kv_addresses, *text_kv_pages, *protection->text,
                                            protection->text_pages, protection->text_transfer_pages,
                                            runtime::ContextResourceClass::MainKV)) {
@@ -2076,7 +2130,8 @@ bool ProgramImpl::compose_pressure_candidate(
                           projection->unique_object_delta);
     details.demand.final_removed =
         checked_resource_sum(checked_resource_sum(details.demand.final_removed, removed),
-                             projection->ownership_transfer_delta.removed);
+                             checked_resource_sum(projection->ownership_transfer_delta.removed,
+                                                  projection->source_release_added));
     details.demand.final_added =
         checked_resource_sum(checked_resource_sum(details.demand.final_added, added),
                              projection->ownership_transfer_delta.added);
