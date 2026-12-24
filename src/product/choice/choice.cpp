@@ -1712,8 +1712,11 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     double kv_factor        = 0;
     const KvSmRate* sm_rate = kv_sm_rate(model, gen, candidate.kv);
     if (sm_rate != nullptr && card.sms > 0 && card.clock_hz > 0) {
-        kv_factor = std::max(1.0, dram_eta(gen) * card.dram_bytes_per_s /
-                                      (card.sms * card.clock_hz * sm_rate->bytes_per_sm_clock));
+        const double rate = candidate.activations == ActivationMode::Exact && sm_rate->exact > 0
+                                ? sm_rate->exact
+                                : sm_rate->bytes_per_sm_clock;
+        kv_factor         = std::max(1.0, dram_eta(gen) * card.dram_bytes_per_s /
+                                              (card.sms * card.clock_hz * rate));
         if (sm_rate->cards < 2) { transferred = true; }
     } else {
         kv_factor = kv_read_factor(gen, candidate.kv, transferred);

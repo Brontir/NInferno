@@ -948,7 +948,9 @@ inline constexpr KvReadFactor kKvReadFactor[] = {
 // 837 to 876 (89 to 94 % of 936). As with NVFP4 above, no board showed the bound of its SMs and the
 // rate is the fastest seen, the RTX 3060's. The rows count as one card's on purpose: two would let
 // the choice decide the KV codec on ga10x (kv_decides) before Gemma 4 has accuracy terms (#1700).
-// What the rows cost a prompt is in kGemmaPromptCost.
+// What the rows cost a prompt is in kGemmaPromptCost. Under --activations exact the rows are read
+// by the kernel that widens every code first (`exact`): the RTX 3090 (the census above at 8K and
+// 32K) 615 GB/s, 4.43 a reference SM-clock; the RTX 3060 4.33.
 struct KvSmRate {
     std::string_view generation;
     std::string_view family;
@@ -956,6 +958,7 @@ struct KvSmRate {
     double head_dim, heads, kv_heads; // a full layer's
     double bytes_per_sm_clock;
     int cards;
+    double exact = 0; // under --activations exact, where another kernel reads the rows; 0: the same
 };
 
 inline constexpr KvSmRate kKvSmRate[] = {
@@ -988,9 +991,11 @@ inline constexpr KvSmRate kKvSmRate[] = {
     {"ga10x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 2},
     {"ada", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 3},
     {"gb20x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 1},
-    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 6.81, 1}, // Gemma 4 12B
-    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 2, 6.80, 1}, // the 26B-A4B
-    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 32, 4, 6.84, 1}, // the 31B
+    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 6.81, 1,
+     4.43}, // Gemma 4 12B
+    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 2, 6.80, 1,
+     4.43}, // the 26B-A4B
+    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 32, 4, 6.84, 1, 4.43}, // the 31B
 };
 
 // The prefill chunk. An MoE's prefill grows with the tokens each expert takes from a chunk (chunk x
