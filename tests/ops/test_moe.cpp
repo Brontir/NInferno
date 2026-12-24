@@ -4,7 +4,7 @@
 // shared expert with and without its gate, both epilogues, decode, streaming and prefill widths.
 // Then the route contract: under the prefill profile a token's bytes do not depend on its call,
 // on the default routes and on the plans a route table gives (narrower jobs included), but for a
-// shared expert whose short calls have a kernel of their own (ring_prefill_tokens).
+// shared expert whose short calls have a kernel of their own (prefill_widths.h).
 //
 // The oracle evaluates the formula in FP64 from the exact stored-weight decode and rounds where
 // the Op's contract rounds (the activation product and each expert's output to BF16; the shared
@@ -24,7 +24,7 @@
 #include "ninferno/ops/weight_input.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
-#include "ops/generic/generic_ring_shape.h"
+#include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/quantized_weight.h"
@@ -628,25 +628,14 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
     return failures;
 }
 
-// The widest call of a prompt that runs the shared expert on another kernel than a longer one: a
-// pass of the ring tile, where that takes its int8 calls (generic_select_internal.h
-// ring_prefill_route); 0 elsewhere.
-std::int32_t ring_prefill_tokens(const Case& c, const Layer& l) {
-    namespace generic = ops::detail::generic;
-    if (!l.has_shared) return 0;
-    const Weight& down = l.weights.shared_down;
-    const generic::Route route = generic::select_route(
-        {down.qtype, c.shared_policy, down.n, down.k, generic::Epilogue::Store}, down, 17, true);
-    return route.family == generic::Family::RingMma ? generic::ring_pass_tokens(route.schedule) : 0;
-}
-
 // Under the prefill profile every call gives a token the same bytes, the narrow ones a prompt's
 // last tokens may leave included; where the shared expert runs those on a kernel of their own, every
 // longer one.
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
-    const std::int32_t apart = ring_prefill_tokens(c, l);
+    const std::int32_t apart =
+        l.has_shared ? test::ring_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
     const std::int32_t wide = 300;
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);

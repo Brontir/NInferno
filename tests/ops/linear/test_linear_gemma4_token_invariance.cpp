@@ -3,14 +3,16 @@
 // T-token call has to equal, byte for byte, the same column of a longer call over the same leading
 // tokens. Every registered 26B-A4B / 31B shape is run once at the widest T and again at every T
 // where a route or tile switches, and the leading columns are compared bitwise; windows further
-// into the widest call check that a column does not depend on its place in the call either. The
-// A16 rows are the planes the --a16 and --a16-full profiles run.
+// into the widest call check that a column does not depend on its place in the call either. A call
+// short enough for the ring tile, whose sums go by its width, is left out (prefill_widths.h). The A16
+// rows are the planes the --a16 and --a16-full profiles run.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
 #include "core/weight.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
+#include "ops/prefill_widths.h"
 
 #include <cuda_runtime.h>
 
@@ -102,9 +104,11 @@ int check_shape(const ShapeUnderTest& shape) {
     DeviceBuffer x_all(activation.size() * sizeof(std::uint16_t));
     x_all.copy_from_host(activation.data(), x_all.bytes);
 
-    const auto reference = run(shape, weight, x_all, kWidest);
+    const auto reference     = run(shape, weight, x_all, kWidest);
+    const std::int32_t apart = ring_prefill_tokens(weight, shape.policy);
     int failures = 0;
     for (const std::int32_t t : kTokens) {
+        if (t <= apart) { continue; }
         const auto got = run(shape, weight, x_all, t);
         std::int64_t differing = 0;
         std::int32_t first     = -1;
@@ -123,6 +127,7 @@ int check_shape(const ShapeUnderTest& shape) {
         }
     }
     for (const Window& window : kWindows) {
+        if (window.tokens <= apart) { continue; }
         const auto got         = run(shape, weight, x_all, window.tokens, window.offset);
         std::int64_t differing = 0;
         std::int32_t first     = -1;

@@ -159,10 +159,23 @@ __global__ void __launch_bounds__(kPrepareThreads)
                 const int token = first + 8 * e;
                 four[e]         = make_uint2(0U, 0U);
                 if (token < tokens) {
-                    const uint2 v =
-                        keeps ? *reinterpret_cast<const uint2*>(kept + 2 * (e * k + value))
-                              : *reinterpret_cast<const uint2*>(
-                                    x + static_cast<std::int64_t>(token) * ldx + value);
+                    const __nv_bfloat16* const row = x + static_cast<std::int64_t>(token) * ldx;
+                    uint2 v;
+                    if constexpr (Order == WideOrder::Pairs) {
+                        unsigned two[2]; // values 0 and 2 of the four, then 1 and 3
+#pragma unroll
+                        for (int i = 0; i < 2; ++i) {
+                            const int at = value + wide_value_apart(Order, i);
+                            two[i] = keeps ? *reinterpret_cast<const unsigned*>(
+                                                 kept + 2 * (e * k + at))
+                                           : *reinterpret_cast<const unsigned*>(row + at);
+                        }
+                        v = make_uint2(__byte_perm(two[0], two[1], 0x5410U),
+                                       __byte_perm(two[0], two[1], 0x7632U));
+                    } else {
+                        v = keeps ? *reinterpret_cast<const uint2*>(kept + 2 * (e * k + value))
+                                  : *reinterpret_cast<const uint2*>(row + value);
+                    }
                     four[e] =
                         make_uint2(two_halves(first_value(v.x) * by[e], second_value(v.x) * by[e]),
                                    two_halves(first_value(v.y) * by[e], second_value(v.y) * by[e]));

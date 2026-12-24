@@ -45,11 +45,13 @@ enum class WideOrder : std::uint8_t {
     Quarters, // 16 values of each of the four blocks 4 (c / 2) .. + 3
     Eighths,  // the same, eight of block j and of block j + 2 in turn
     Nibbles,  // block 2c, its values j and 16 + j together, then block 2c + 1
+    Pairs,    // the same blocks, a byte's two nibbles, values j and 16 + j, side by side
     Straight, // blocks 2c and 2c + 1, as their values follow one another
 };
-inline constexpr int kWideOrders = 5;
+inline constexpr int kWideOrders = 6;
 
-// The first of the four values lane column c multiplies at step 0 .. 15 of a superblock.
+// The first of the four values lane column c multiplies at step 0 .. 15 of a superblock. The others
+// follow it; of Pairs they are the 16th past it and the two after these.
 [[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_value(WideOrder order, int c, int step) noexcept {
     const int run = step >> 2, odd = step & 1, second = (step >> 1) & 1;
     if (order == WideOrder::Halves) return 64 * c + 32 * second + 8 * run + 4 * odd;
@@ -61,7 +63,12 @@ inline constexpr int kWideOrders = 5;
                4 * odd;
     }
     if (order == WideOrder::Straight) return 64 * c + 4 * step;
+    if (order == WideOrder::Pairs) return 64 * c + 32 * (run >> 1) + 8 * (run & 1) + 2 * (step & 3);
     return 64 * c + 32 * (run >> 1) + 16 * second + 8 * (run & 1) + 4 * odd;
+}
+
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_value_apart(WideOrder order, int i) noexcept {
+    return order == WideOrder::Pairs ? (i >> 1) + 16 * (i & 1) : i;
 }
 
 // Every order has every value once.
@@ -71,7 +78,9 @@ static_assert([] {
         for (int c = 0; c < 4; ++c) {
             for (int step = 0; step < 16; ++step) {
                 const int first = wide_value(static_cast<WideOrder>(order), c, step);
-                for (int i = 0; i < 4; ++i) taken[first + i] = true;
+                for (int i = 0; i < 4; ++i) {
+                    taken[first + wide_value_apart(static_cast<WideOrder>(order), i)] = true;
+                }
             }
         }
         for (const bool t : taken) {

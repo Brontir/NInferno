@@ -473,30 +473,43 @@ struct Q40 : NoTable, BlockScales {
     }
 };
 
-// ggml's kvalues_iq4nl of four nibbles held in bytes, plus 128: a byte permute picks among the
-// eight values of each half of the table, a second the half by the nibble's top bit.
+// PRMT whole: a selector's top bit copies the byte's sign over the byte. __byte_perm masks it off.
+__device__ __forceinline__ unsigned byte_or_sign(unsigned a, unsigned b, unsigned selectors) {
+    unsigned picked;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(picked) : "r"(a), "r"(b), "r"(selectors));
+    return picked;
+}
+
+// ggml's kvalues_iq4nl of the four nibbles of a halfword, plus 128. The table's first eight values
+// are below zero and the rest above, so two permutes pick the size of either half, and the one the
+// nibble's top bit is not of gives the sign of a size, zero.
 __device__ __forceinline__ unsigned iq4nl_codes(unsigned nibbles) {
-    const unsigned t = nibbles | (nibbles >> 4), c = __byte_perm(t, 0U, 0x4420U);
-    const unsigned pick = c & 0x7777U, half = ((c & 0x8888U) >> 1) | 0x3210U;
-    return __byte_perm(__byte_perm(0x3f2d1801U, 0x766a5d4fU, pick),
-                       __byte_perm(0xa6998d81U, 0xf1d9c5b5U, pick), half);
+    const unsigned below = byte_or_sign(0x4153687fU, 0x0a162331U, nibbles);
+    const unsigned above = byte_or_sign(0x26190d01U, 0x71594535U, nibbles ^ 0x88888888U);
+    return 0x80808080U + above - below;
+}
+
+__device__ __forceinline__ unsigned halfword(const uint2& run, int step) {
+    const unsigned w = step < 2 ? run.x : run.y;
+    return (step & 1) != 0 ? w >> 16 : w;
 }
 
 // IQ4_NL: Q4_0's blocks, a nibble the index of its value.
 struct Iq4Nl : Q40 {
+    static constexpr WideOrder kOrder = WideOrder::Pairs;
+
     __device__ __forceinline__ static float largest(const Head& h) { return 2.0F * largest_d(h); }
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned w = (step & 1) != 0 ? r.y : r.x;
-        scaled<128>(iq4nl_codes((step < 2 ? w : w >> 4) & 0x0f0f0f0fU), both(s.pair, u >= 2), out);
+        scaled<128>(iq4nl_codes(halfword(r, step)), both(s.pair, u >= 2), out);
     }
 };
 
 // IQ4_XS: IQ4_NL's codes, the low four bits of a superblock's eight scales (high), its FP16 d under
 // the scales' two high bits (scales).
 struct Iq4Xs : NoTable {
-    static constexpr WideOrder kOrder = WideOrder::Nibbles;
+    static constexpr WideOrder kOrder = WideOrder::Pairs;
     static constexpr PlaneBytes kPlanes{128, 4, 4};
 
     struct Head {
@@ -535,8 +548,7 @@ struct Iq4Xs : NoTable {
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned w = (step & 1) != 0 ? r.y : r.x;
-        scaled<128>(iq4nl_codes((step < 2 ? w : w >> 4) & 0x0f0f0f0fU), both(s.pair, u >= 2), out);
+        scaled<128>(iq4nl_codes(halfword(r, step)), both(s.pair, u >= 2), out);
     }
 };
 
