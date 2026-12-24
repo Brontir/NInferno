@@ -358,6 +358,16 @@ void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& 
 // prefill-profile stage takes (moe_plan.cpp).
 [[nodiscard]] int streaming_schedule(std::int32_t k);
 inline constexpr int kPrefillSchedule = 5; // 4 x 1 warps, 64 rows x 64 columns
+// The down stage's outside the prefill and invariant profiles, by the steps of the K loop over one
+// row (K / generic::rmma_step_values): the fewest warps on a row that leave each at most
+// kDownWarpSteps of them, so 4 x 1, 2 x 2, 1 x 4 or 1 x 8 warps of 16 rows. A step is a round trip
+// to the memory and the instructions of its decode; where those are many, moe.cpp counts it twice
+// (long_step_without_bf16). Over 41 formats and K on eight boards a call of up to eight tokens
+// loses 0.7 % on average to the best split by this limit, 1.0 % at eight steps, 2.1 % at twelve and
+// 3.3 % by K alone (DECISIONS 136, tools/fits/moe/down_steps.py). Volta, whose register MMA is
+// emulated, splits by K.
+inline constexpr std::int64_t kDownWarpSteps = 6;
+[[nodiscard]] int down_streaming_schedule(std::int64_t steps);
 
 // The job width of a plan of register-MMA and R8 stages: kR8JobColumns where a grouped stage runs
 // R8, else the wider register-MMA schedule's columns, at least eight. (The W4A8 tier's and Volta's

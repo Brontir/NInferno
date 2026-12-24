@@ -825,6 +825,14 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
          "tools/fits/moe/expert_slots.py, DECISIONS 136",
          "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
+    {kMoeInternal, "kDownWarpSteps",
+     Holdout::checked(
+         "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "
+         "(512 to 2880) at T = 1..32 on eight boards",
+         "each board in turn: the limit of least mean loss on the other seven (6 for each)",
+         "a call's time over the best of the four schedules", "a board left out loses 0.2 to 1.3 %",
+         "tools/fits/moe/down_steps.py, DECISIONS 136",
+         "steps of the float formats count twice below sm_80 (long_step_without_bf16, moe.cpp)")},
     {kQ4LinearSwiglu, "kNarrowTailCols",
      Holdout::none("a remainder of at most 40 columns measured cheaper on the narrow routes than "
                    "a second, almost empty 128-wide tile",

@@ -381,7 +381,46 @@ MoePlan invariant_plan(const Geometry& g, std::int32_t tokens) {
     return p;
 }
 
-MoePlan plan_for(const Geometry& g, std::int32_t tokens, bool prefill) {
+// Whether a step of the register MMA's K loop takes twice the instructions or more on a build
+// without BF16 MMAs (below sm_80) that it takes on one with them: the formats whose weights become
+// floats by an exponent, a zero point or a table of levels, and the one-bit ones (the kernel facts
+// of sm_75 and sm_86, instructions per 128 values: FP8 1631 and 280, BF16 708 and 200, MXFP4 982
+// and 484, IQ4_XS 956 and 425; every other format 1.3 to 1.7 times).
+bool long_step_without_bf16(QType format) {
+    switch (format) {
+    case QType::BF16:
+    case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
+    case QType::FP8_E4M3FN_B128_F32:
+    case QType::NVFP4:
+    case QType::MXFP4:
+    case QType::U4_G128_ZP_FP16:
+    case QType::U4_G64_ZP_FP16:
+    case QType::U4_G32_ZP_FP16:
+    case QType::GGML_IQ4_NL:
+    case QType::GGML_IQ4_XS:
+    case QType::GGML_Q1_0:
+    case QType::GGML_TQ2_0:
+    case QType::GGML_IQ1_S:
+    case QType::GGML_IQ1_M:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The down stage's streaming schedule outside the invariant profile: by the steps of the K loop, a
+// long one counted twice. Volta's register MMA runs on FP32 FMAs, a step there is arithmetic before
+// it is a round trip, and the split stays by K (GV100: 1 x 8 leads by 8 % at FP8 and K = 1024).
+int down_schedule_of(const MoeWeights& w, const Geometry& g) {
+    if (!build_features().mma_tensor) { return streaming_schedule(g.inter); }
+    const std::int64_t step  = generic::rmma_step_values(w.down.qtype, g.inter);
+    const std::int64_t steps = (g.inter + step - 1) / step;
+    const bool twice = !build_features().mma_bf16_native && long_step_without_bf16(w.down.qtype);
+    return down_streaming_schedule(twice ? 2 * steps : steps);
+}
+
+MoePlan plan_for(const MoeWeights& w, const Geometry& g, std::int32_t tokens, bool prefill) {
     MoePlan p;
     const bool wide = (prefill && tokens >= kMoeBandEdgeTokens) || tokens >= 64;
     if (wide) {
@@ -390,7 +429,7 @@ MoePlan plan_for(const Geometry& g, std::int32_t tokens, bool prefill) {
     } else {
         p.router_schedule  = streaming_schedule(g.hidden);
         p.gate_up_schedule = streaming_schedule(g.input);
-        p.down_schedule    = streaming_schedule(g.inter);
+        p.down_schedule    = down_schedule_of(w, g);
         p.job_columns      = 8; // every streaming schedule covers eight columns
     }
     return p;
@@ -879,9 +918,9 @@ MoePlan with_decode_r8(const MoeWeights& w, const MoeConfig& c, MoePlan p, std::
 }
 
 // The plan without its R8 stages: each on the streaming register MMA.
-MoePlan without_r8(MoePlan p, const Geometry& g) {
+MoePlan without_r8(MoePlan p, const MoeWeights& w, const Geometry& g) {
     if (p.gate_up_r8 >= 0) { p.gate_up_schedule = streaming_schedule(g.input); }
-    if (p.down_r8 >= 0) { p.down_schedule = streaming_schedule(g.inter); }
+    if (p.down_r8 >= 0) { p.down_schedule = down_schedule_of(w, g); }
     return with_r8(p, -1, -1);
 }
 
@@ -1107,7 +1146,7 @@ std::optional<MoeAnswer> table_authority(const MoeCall& c) {
     // otherwise). A band of register-MMA stages takes an R8 gate/up on top unless it is marked A16;
     // its schedules stay as measured.
     if (!r8_stages_admitted(c.weights, *tuned, c.tokens)) {
-        return answer(without_r8(*tuned, c.g), MoeAuthority::TableR8Refused);
+        return answer(without_r8(*tuned, c.weights, c.g), MoeAuthority::TableR8Refused);
     }
     if (tuned->gate_up_r8 < 0 && tuned->down_r8 < 0 && !tuned->a16) {
         // Not admitted (an A16 policy, no R8 at this width): the band stands as measured.
@@ -1122,7 +1161,7 @@ std::optional<MoeAnswer> table_authority(const MoeCall& c) {
 // register MMA run emulated there).
 std::optional<MoeAnswer> volta_authority(const MoeCall& c) {
     if (!volta_hmma_admitted_at(c.weights, c.g, c.tokens)) { return std::nullopt; }
-    MoePlan v    = plan_for(c.g, c.tokens, true);
+    MoePlan v    = plan_for(c.weights, c.g, c.tokens, true);
     v.volta_hmma = true;
     return MoeAnswer{v, MoeAuthority::VoltaHmma, by_rule("volta-hmma")};
 }
@@ -1175,7 +1214,7 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
                   bool prefill, bool with_tuner, bool want_evidence) {
     const Geometry g = validate(weights, config);
     const MoeCall call{
-        weights, config, tokens, prefill, g, plan_for(g, tokens, prefill), want_evidence};
+        weights, config, tokens, prefill, g, plan_for(weights, g, tokens, prefill), want_evidence};
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }
         if (auto answer = a.answer(call)) {

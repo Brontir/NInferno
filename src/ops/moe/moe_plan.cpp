@@ -91,6 +91,13 @@ int streaming_schedule(std::int32_t k) {
     return 3;                    // 4 x 1
 }
 
+int down_streaming_schedule(std::int64_t steps) {
+    if (steps <= kDownWarpSteps) { return 3; }     // 4 x 1
+    if (steps <= 2 * kDownWarpSteps) { return 2; } // 2 x 2
+    if (steps <= 4 * kDownWarpSteps) { return 1; } // 1 x 4
+    return 0;                                      // 1 x 8
+}
+
 int plan_job_columns(const MoePlan& plan) {
     if (plan.gate_up_r8 >= 0 || plan.down_r8 >= 0) { return kR8JobColumns; }
     return std::max({8, schedule_info(plan.gate_up_schedule).tokens_per_cta(),
