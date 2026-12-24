@@ -315,8 +315,11 @@ int run_q8() {
     constexpr std::int32_t kHidden    = 2048;
     constexpr std::int32_t kValueRows = 4096;
     constexpr std::int32_t kZRows     = 4096;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 1501U));
+    quantized_weight::PackedWeight packed =
+        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, 12288, kHidden, 1501U);
+    // What the ring tile's sums of 16-bit activations hold: past it both forms would answer NaN.
+    quantized_weight::scale_values(packed, 0.25F);
+    DevicePackedWeight parent(std::move(packed));
 
     int failures   = 0;
     const auto run = [&](std::int32_t width, std::int32_t batch, std::vector<std::int32_t> valid,
