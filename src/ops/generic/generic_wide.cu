@@ -10,7 +10,7 @@
 namespace ninferno::ops::detail::generic {
 
 void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const wide::Activation& x,
-                         int flags, cudaStream_t stream) {
+                         int flags, bool under, cudaStream_t stream) {
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     const auto kernel =
         order == WideOrder::Halves     ? wide::wide_prepare_kernel<WideOrder::Halves>
@@ -21,8 +21,8 @@ void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const 
                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(a.tokens);
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
-    static ::ninferno::PerDevice<bool> asked[kWideOrders];
-    wide::ask_device(asked[static_cast<int>(order)], kernel, wide::kPrepareMost);
+    static ::ninferno::PerDevice<wide::AskedSplit> asked[kWideOrders];
+    wide::ask_device(asked[static_cast<int>(order)], kernel, wide::kPrepareMost, under);
     CUDA_CHECK(pdl::launch_dependent(
         {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream}, kernel,
         static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, columns, x, flags, ctas));
@@ -41,8 +41,8 @@ void launch_wide_collect(const wide::CallArgs<Gated>& a, const WideGrid& work,
                      : wide::wide_collect_kernel<kWideColumns[2], wide::CallArgs<Gated>>;
     const int warps = wide_collect_warps(work, device_class().sms);
     const int ctas  = (work.collectors() + warps - 1) / warps;
-    static ::ninferno::PerDevice<bool> asked[std::size(kWideColumns)];
-    wide::ask_device(asked[width], kernel, 0);
+    static ::ninferno::PerDevice<wide::AskedSplit> asked[std::size(kWideColumns)];
+    wide::ask_device(asked[width], kernel, 0, work.under);
     CUDA_CHECK(
         pdl::launch_dependent({dim3(static_cast<unsigned>(ctas)),
                                dim3(static_cast<unsigned>(32 * warps)), kWideOutputBytes, stream},

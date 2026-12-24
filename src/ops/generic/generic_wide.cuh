@@ -59,18 +59,28 @@ inline constexpr int kPrepareMost  = 99 * 1024;
     return kept <= kPrepareMost ? kept : kPrepareFound;
 }
 
-// Where a kernel may begin while the one before it still runs (pdl::supported), the three kernels
-// of a call run under one another: the tile under the preparation, the second kernel under the
-// tile. A kernel that begins on an SM before the one ahead has left it keeps that one's split of
-// the SM's memory between shared memory and the L1. Left to the driver, the preparation's split is
-// all shared, and the tile under it has no L1 for the activation that its eight warps read
-// together: an RTX 5090 took 163 us for 93 (3840x3840, 1024 tokens). So the three ask for one
-// split, kCarveout per cent of it shared (a hint: the preparation of a long K gets what it needs),
-// and the tile asks for its first kAskedUnder superblocks of weights while it waits. RTX 5090, a
-// cold call, us, behind the preparation and under it: 4096x3840 at 84 tokens 27.1 and 25.7, at 128
-// tokens 26.6 and 24.7; 3840x15360 at 84 60.2 and 57.6; 4096x12288 at 84 50.5 and 48.3; 15360x3840
-// at 84 51.5 and 51.5. A fifth of the memory shared loses it again on the calls of many rows
-// (15360x3840: 53.0), a half everywhere.
+// Where a kernel may begin while the one before it still runs (pdl::supported), the tile of a
+// short pass begins under its preparation (wide_begins_under), and the second kernel under the
+// tile as everywhere. A kernel that begins on an SM before the one ahead has left it keeps that
+// one's split of the SM's memory between shared memory and the L1. Left to the driver, the
+// preparation's split is all shared, and the tile under it has no L1 for the activation that its
+// eight warps read together: an RTX 5090 took 163 us for 93 (3840x3840, 1024 tokens). So the three
+// kernels of such a pass ask for one split, kCarveout per cent of it shared (a hint: the
+// preparation of a long K gets what it needs), and the tile asks for its first kAskedUnder
+// superblocks of weights while it waits. A cold call behind the preparation and under it, us:
+//
+//                         RTX 5090        RTX 5070 Ti
+//   2048x3840,  84 tokens  17.0  16.3      26.7  23.1
+//   4096x3840,  84 tokens  27.1  25.7      35.6  34.4
+//   4096x3840, 128 tokens  26.6  24.7      39.7  39.8
+//   3840x15360, 84 tokens  60.2  57.6     100.6  99.6
+//   4096x12288, 84 tokens  50.5  48.3      82.0  79.1
+//   15360x3840, 84 tokens  51.5  51.5      83.3  79.5
+//
+// A fifth of the memory shared loses it again on the calls of many rows (15360x3840 on the RTX
+// 5090: 53.0), a half everywhere. Every other pass launches as it does where no kernel begins
+// under another, with the driver's split: the hint alone, behind a preparation without it, cost
+// 2048x3840 at 84 tokens 5 % on the RTX 5070 Ti.
 inline constexpr int kCarveout   = 12;
 inline constexpr int kAskedUnder = 2;
 
@@ -342,7 +352,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
     // The CTA is on its SM while the activation is still being prepared (launch_pass). The weights
     // wait for no one: it asks the L2 for the first superblocks it will read, a row a thread, and
     // only then waits for the preparation.
-    {
+    if (grid.under) {
         const unsigned first = static_cast<unsigned>(a.row(grid.row_of(piece.unit) + thread)) *
                                    static_cast<unsigned>(grid.superblocks) +
                                static_cast<unsigned>(piece.first * grid.part);

@@ -138,7 +138,7 @@ void ring_ctas_leave_the_companion_room() {
 // that wait for others start last, and after its whole waves a launch is one wave more at most. The
 // parts are the same for every board and width, which is what makes a token's bytes so.
 void wide_grids() {
-    int launches = 0, waits = 0, collected = 0, uncut = 0;
+    int launches = 0, waits = 0, collected = 0, uncut = 0, under = 0;
     std::set<int> widths;
     // An RTX 3060 and a 3090 with their L2 and memory, the other counts of SMs without.
     constexpr gen::WideBoard kBoards[] = {{1},  {3},  {7},   {24},  {28, 3 << 20, 202}, {34}, {66},
@@ -155,6 +155,14 @@ void wide_grids() {
                                              std::to_string(sms) + " SMs";
                     ++launches;
                     widths.insert(g.columns);
+                    // One CTA an SM of each kernel, at most, where the tile begins under the
+                    // preparation: a pass of more tokens than two an SM never does.
+                    const bool begins = gen::wide_begins_under(g, tokens, sms);
+                    under += begins;
+                    check(!begins || (g.ctas() <= sms && tokens <= 2 * sms),
+                          what + ": under the preparation with a CTA an SM of each");
+                    check(begins || g.ctas() > sms || tokens > 2 * sms - 8,
+                          what + ": behind it only with more CTAs than SMs");
                     check(g.part == gen::wide_part(superblocks) && g.parts <= gen::kWideMostParts &&
                               (g.parts - 1) * g.part < superblocks &&
                               g.parts * g.part >= superblocks,
@@ -210,10 +218,12 @@ void wide_grids() {
             }
         }
     }
-    check(waits > 100 && collected > 100 && uncut > 100 && widths.size() == 3,
+    check(waits > 100 && collected > 100 && uncut > 100 && widths.size() == 3 && under > 100 &&
+              launches - under > 100,
           "wide grids of every kind: " + std::to_string(waits) + " whose CTAs wait, " +
               std::to_string(collected) + " collected after, " + std::to_string(uncut) +
-              " uncut of " + std::to_string(launches));
+              " uncut, " + std::to_string(under) + " under the preparation of " +
+              std::to_string(launches));
 }
 
 } // namespace

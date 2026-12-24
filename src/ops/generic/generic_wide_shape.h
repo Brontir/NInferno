@@ -121,6 +121,7 @@ struct WideGrid {
                          // no CTA of the tile stores it, wide_collect_kernel does
     int helpers = 0;     // the CTAs that share the rest
     bool ahead  = false; // wide_asks_ahead, of the launch
+    bool under  = false; // wide_begins_under, of the launch
 
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int units() const noexcept {
         return row_units * column_units;
@@ -304,6 +305,20 @@ inline constexpr int kWideOutputBytes = kWideWarps * kWideWarpWords * 4;
 [[nodiscard]] constexpr int wide_prepare_ctas(int tokens) noexcept {
     const int rest = tokens % 16;
     return tokens / 16 * 8 + (rest < 8 ? rest : 8);
+}
+
+// Whether the tile of a pass begins while its preparation still runs, on a device that lets one
+// kernel begin under another (generic_wide.cuh, kCarveout): where each of the two has a CTA an SM
+// at most. Both then take their SMs at once, as either does alone, and the tile has asked for its
+// first weights when the activation is ready. With more CTAs than SMs the two are in each other's
+// way. The split of an SM's memory that the tile needs holds one CTA of the preparation or two,
+// where the preparation alone runs six: 1 024 tokens of K 3840 were prepared in 18.4 us for 12.0
+// on an RTX 5070 Ti and in 9.9 for 8.3 on an RTX 5090, and nothing changed at K 15360, whose CTAs
+// are one an SM either way. And an SM that still holds a CTA of the preparation takes fewer of the
+// tile's, which then crowd on the others: 15360x3840 at 128 tokens, two CTAs an SM, took 1.5 %
+// longer on the RTX 5070 Ti.
+[[nodiscard]] constexpr bool wide_begins_under(const WideGrid& g, int tokens, int sms) noexcept {
+    return wide_prepare_ctas(tokens) <= sms && g.ctas() <= sms;
 }
 
 // A K step of a unit's activation, in bytes. The tile loads up to four steps past the last one.
