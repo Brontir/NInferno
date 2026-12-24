@@ -13,6 +13,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -306,6 +308,127 @@ int run_attention(const Geometry& g, int tokens, const std::vector<int>& context
                             download<std::uint16_t>(out, out_count * batch), reference);
         failures += out.verify_guards("paged out") + k.verify_guards("paged k");
     }
+    return failures;
+}
+
+// Calls of 17 to 40 tokens a lane (wide verify rounds) over one-byte rows of a full layer whose
+// keys go over several blocks, lanes of different lengths: over images and over a page pool in any
+// order, under an envelope far past the keys that are there, against each lane alone under its own.
+int run_code_lanes(const Geometry& g, int tokens, const std::vector<int>& contexts, int bound,
+                   std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    const int batch = static_cast<int>(contexts.size()), chunk = 256, capacity = bound;
+    const std::size_t head_rows = static_cast<std::size_t>(g.Hkv) * g.D,
+                      out_count = static_cast<std::size_t>(tokens) * g.Hq * g.D;
+    const DType dtype           = ops::kGemma4RowDtype;
+    std::vector<Row> rows(batch);
+    for (int b = 0; b < batch; ++b) {
+        rows[b].context = contexts[b];
+        rows[b].k       = random_bits((contexts[b] + tokens) * head_rows, rng);
+        rows[b].v       = random_bits((contexts[b] + tokens) * head_rows, rng);
+        // Weights spread over many keys of every block: the queries are short.
+        rows[b].q = random_bits(out_count, rng);
+        for (auto& x : rows[b].q) { x = f32_to_bf16(bf16_to_f32(x) * 0.08F); }
+    }
+    std::vector<std::uint16_t> reference, q_all;
+    std::vector<int> positions_all;
+    for (int b = 0; b < batch; ++b) {
+        const int mine = contexts[b] + tokens;
+        GuardedDeviceBuffer k(mine * head_rows), v(mine * head_rows),
+            ks(static_cast<std::size_t>(mine) * g.Hkv * 4),
+            vs(static_cast<std::size_t>(mine) * g.Hkv * 4);
+        const ops::Gemma4KvLayer layer{.k       = Tensor(k.data(), dtype, {g.D, mine, g.Hkv}),
+                                       .v       = Tensor(v.data(), dtype, {g.D, mine, g.Hkv}),
+                                       .window  = 0,
+                                       .k_scale = Tensor(ks.data(), DType::FP32, {mine, g.Hkv}),
+                                       .v_scale = Tensor(vs.data(), DType::FP32, {mine, g.Hkv})};
+        fill(g, rows[b], 0, mine, chunk, layer);
+        std::vector<int> positions(tokens);
+        std::iota(positions.begin(), positions.end(), contexts[b]);
+        const ops::Gemma4AttentionEnvelope own{static_cast<std::uint32_t>(mine), tokens, true};
+        WorkspaceArena workspace(std::max<std::size_t>(
+            1, ops::gemma4_attention_workspace_bytes(g.D, g.Hq, g.Hkv, own, 0)));
+        auto dq = upload(rows[b].q), dp = upload(positions);
+        GuardedDeviceBuffer out(out_count * 2);
+        Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens});
+        ops::gemma4_attention(Tensor(dq.data(), DType::BF16, {g.D, g.Hq, tokens}),
+                              Tensor(dp.data(), DType::I32, {tokens}), layer, 1.0F, own, workspace,
+                              o, nullptr);
+        const auto got = download<std::uint16_t>(out, out_count);
+        reference.insert(reference.end(), got.begin(), got.end());
+        q_all.insert(q_all.end(), rows[b].q.begin(), rows[b].q.end());
+        positions_all.insert(positions_all.end(), positions.begin(), positions.end());
+    }
+    const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(bound), tokens, true};
+    WorkspaceArena workspace(ops::gemma4_attention_workspace_bytes(g.D, g.Hq, g.Hkv, envelope, 0));
+    auto dq = upload(q_all), dp = upload(positions_all);
+    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, tokens, batch}),
+        positions(dp.data(), DType::I32, {tokens, batch});
+    const std::string label = std::string("coded lanes ") + g.name +
+                              " T=" + std::to_string(tokens) + " bound " + std::to_string(bound);
+    int failures      = 0;
+    const auto attend = [&](const ops::Gemma4KvLayer& layer, const char* what) {
+        GuardedDeviceBuffer out(out_count * batch * 2);
+        Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens, batch});
+        ops::gemma4_attention(q, positions, layer, 1.0F, envelope, workspace, o, nullptr);
+        failures +=
+            compare(label + what, download<std::uint16_t>(out, out_count * batch), reference) +
+            out.verify_guards("lanes out");
+    };
+    {
+        const int images      = batch + 1;
+        const std::size_t all = static_cast<std::size_t>(capacity) * g.Hkv * images;
+        std::vector<int> bindings(batch);
+        for (int b = 0; b < batch; ++b) { bindings[b] = (b + 2) % images; }
+        GuardedDeviceBuffer k(all * g.D), v(all * g.D), ks(all * 4), vs(all * 4);
+        for (GuardedDeviceBuffer* x : {&k, &v, &ks, &vs}) { x->fill(0xff); }
+        ops::Gemma4KvLayer layer{
+            .k       = Tensor(k.data(), dtype, {g.D, capacity, g.Hkv, images}),
+            .v       = Tensor(v.data(), dtype, {g.D, capacity, g.Hkv, images}),
+            .window  = 0,
+            .k_scale = Tensor(ks.data(), DType::FP32, {capacity, g.Hkv, images}),
+            .v_scale = Tensor(vs.data(), DType::FP32, {capacity, g.Hkv, images})};
+        for (int b = 0; b < batch; ++b) {
+            auto one   = upload(std::vector<int>{bindings[b]});
+            layer.rows = Tensor(one.data(), DType::I32, {1});
+            fill(g, rows[b], 0, contexts[b] + tokens, chunk, layer);
+        }
+        auto drows = upload(bindings);
+        layer.rows = Tensor(drows.data(), DType::I32, {batch});
+        attend(layer, " images");
+    }
+    {
+        const int pages_per_row = (bound + kPage - 1) / kPage, table_rows = batch + 1,
+                  pages = pages_per_row * table_rows + 3;
+        std::vector<int> physical(pages);
+        std::iota(physical.begin(), physical.end(), 0);
+        std::shuffle(physical.begin(), physical.end(), rng);
+        std::vector<int> tables(physical.begin(),
+                                physical.begin() +
+                                    static_cast<std::ptrdiff_t>(pages_per_row) * table_rows),
+            bindings(batch);
+        for (int b = 0; b < batch; ++b) { bindings[b] = table_rows - 1 - b; }
+        const std::size_t all = static_cast<std::size_t>(pages) * kPage * g.Hkv;
+        GuardedDeviceBuffer k(all * g.D), v(all * g.D), ks(all * 4), vs(all * 4);
+        for (GuardedDeviceBuffer* x : {&k, &v, &ks, &vs}) { x->fill(0xff); }
+        auto dtables = upload(tables);
+        ops::Gemma4KvLayer layer{
+            .k            = Tensor(k.data(), dtype, {g.D, kPage, pages, g.Hkv}),
+            .v            = Tensor(v.data(), dtype, {g.D, kPage, pages, g.Hkv}),
+            .window       = 0,
+            .block_tables = Tensor(dtables.data(), DType::I32, {pages_per_row, table_rows}),
+            .k_scale      = Tensor(ks.data(), DType::FP32, {kPage, pages, g.Hkv}),
+            .v_scale      = Tensor(vs.data(), DType::FP32, {kPage, pages, g.Hkv})};
+        for (int b = 0; b < batch; ++b) {
+            auto one   = upload(std::vector<int>{bindings[b]});
+            layer.rows = Tensor(one.data(), DType::I32, {1});
+            fill(g, rows[b], 0, contexts[b] + tokens, chunk, layer);
+        }
+        auto drows = upload(bindings);
+        layer.rows = Tensor(drows.data(), DType::I32, {batch});
+        attend(layer, " paged");
+    }
+    if (failures == 0) { std::cout << label << ": same bytes\n"; }
     return failures;
 }
 
@@ -756,20 +879,24 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
 // tokens of a decode call: its outputs are one call's, bit for bit. A call's later rows are not
 // there yet. Then a verify of 20 of its tokens in a call of 32, whose other columns repeat the last
 // one: the 20 keep their bits, and the others are numbers.
-int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
-    constexpr int kTokens = 1024;
+//
+// In the prefill profile the calls of heads of 256 and 512 over FP8 rows may be of any width, 1
+// included, and however many CTAs of the board share them (`any_width`: CTAs at a time, 0 for the
+// board's, and calls): a full layer's 4,096 tokens go over several blocks of keys.
+int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed, int total = 1024,
+             const std::vector<std::pair<int, std::vector<int>>>& any_width = {}) {
     std::mt19937 rng(seed);
     const std::size_t column_kv = static_cast<std::size_t>(g.Hkv) * g.D;
     const std::size_t column_q  = static_cast<std::size_t>(g.Hq) * g.D;
-    const Row row{context, random_bits((context + kTokens) * column_kv, rng),
-                  random_bits((context + kTokens) * column_kv, rng),
-                  random_bits(kTokens * column_q, rng)};
-    const int capacity = std::max(context, g.window) + kTokens;
-    std::vector<int> positions(kTokens);
+    const Row row{context, random_bits((context + total) * column_kv, rng),
+                  random_bits((context + total) * column_kv, rng),
+                  random_bits(total * column_q, rng)};
+    const int capacity = std::max(context, g.window) + total;
+    std::vector<int> positions(total);
     std::iota(positions.begin(), positions.end(), context);
     auto dq = upload(row.q), dp = upload(positions);
-    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, kTokens});
-    const Tensor p(dp.data(), DType::I32, {kTokens});
+    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, total});
+    const Tensor p(dp.data(), DType::I32, {total});
     const DType dtype       = codes ? ops::kGemma4RowDtype : DType::BF16;
     const std::size_t rows  = static_cast<std::size_t>(capacity) * g.Hkv;
     const std::string label = std::string("cuts ") + g.name + (codes ? " codes" : " BF16") +
@@ -789,10 +916,14 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
                                        .k_scale = scale(ks),
                                        .v_scale = scale(vs)};
         const int all = queries.ne[2];
-        const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(context + kTokens),
-                                                    kTokens, /*unit_values=*/true};
-        WorkspaceArena workspace(std::max<std::size_t>(
-            1, ops::gemma4_attention_workspace_bytes(g.D, g.Hq, g.Hkv, envelope, g.window)));
+        // Of a call as a prompt's program gives it: the keys it reaches.
+        const auto reach = [&](int end, int tokens) {
+            return ops::Gemma4AttentionEnvelope{static_cast<std::uint32_t>(context + end), tokens,
+                                                /*unit_values=*/true};
+        };
+        WorkspaceArena workspace(
+            std::max<std::size_t>(1, ops::gemma4_attention_workspace_bytes(
+                                         g.D, g.Hq, g.Hkv, reach(total, total), g.window)));
         GuardedDeviceBuffer out(all * column_q * 2);
         const Tensor o(out.data(), DType::BF16, {g.D, g.Hq, all});
         fill(g, row, 0, context, 256, layer);
@@ -801,13 +932,23 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
             fill(g, row, context + at, context + std::min(at + n, real), n, layer);
             Tensor part = o.slice(2, at, n);
             ops::gemma4_attention(queries.slice(2, at, n), places.slice(0, at, n), layer, 1.0F,
-                                  envelope, workspace, part, nullptr);
+                                  reach(at + n, n), workspace, part, nullptr);
             at += n;
         }
         CUDA_CHECK(cudaDeviceSynchronize());
         return download<std::uint16_t>(out, all * column_q);
     };
-    const std::vector<std::uint16_t> whole = run({kTokens}, q, p, kTokens);
+    const std::vector<std::uint16_t> whole = run({total}, q, p, total);
+    for (const auto& [slots, cut] : any_width) {
+        const ops::ScopedPrefillRoutes prefill(true);
+        ops::detail::gemma4_prompt_set_slots(slots);
+        failures += compare(label + std::to_string(cut.size()) + " calls, the first of " +
+                                std::to_string(cut.front()) + ", on " + std::to_string(slots) +
+                                " CTAs at a time",
+                            run(cut, q, p, total), whole);
+        ops::detail::gemma4_prompt_set_slots(0);
+    }
+    if (!any_width.empty()) { return failures; }
     for (const std::vector<int>& cut : std::vector<std::vector<int>>{{17, 1007},
                                                                      {1007, 17},
                                                                      {500, 524},
@@ -816,7 +957,7 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed) {
                                                                      std::vector<int>(32, 32)}) {
         failures += compare(label + std::to_string(cut.size()) + " calls, the first of " +
                                 std::to_string(cut.front()),
-                            run(cut, q, p, kTokens), whole);
+                            run(cut, q, p, total), whole);
     }
     constexpr int kWide = 32, kReal = 20;
     std::vector<std::uint16_t> wide_q(row.q.begin(), row.q.begin() + kWide * column_q);
@@ -1012,6 +1153,39 @@ int main() {
                 failures += run_cuts(g, 0, true, seed++);
                 failures += run_cuts(g, 2017, true, seed++);
                 failures += run_cuts(g, 700, false, seed++);
+            }
+        }
+        if (NINFERNO_BUILD_ARCH >= 89) {
+            for (const Geometry& g : kGeometries) {
+                if (g.D != 512) { continue; }
+                for (const int tokens : {17, 24, 40}) {
+                    failures +=
+                        run_code_lanes(g, tokens, {5000, 64, 2048 - tokens, 2047}, 8192, seed++);
+                    failures += run_code_lanes(g, tokens, {300, 1000}, 16384, seed++);
+                }
+            }
+            std::vector<int> narrow(240, 17), single(40, 1);
+            narrow.push_back(16);
+            single.push_back(4056);
+            for (const Geometry& g : kGeometries) {
+                if (g.D == 256) {
+                    failures += run_cuts(g, 2017, true, seed++, 1024,
+                                         {{0, {1, 2, 5, 16, 1000}},
+                                          {0, std::vector<int>(128, 8)},
+                                          {0, {1008, 16}},
+                                          {0, {1023, 1}}});
+                }
+                if (g.D != 512) { continue; }
+                failures += run_cuts(g, 4903, true, seed++, 4096,
+                                     {{0, {1024, 1024, 1024, 1024}},
+                                      {0, std::vector<int>(64, 64)},
+                                      {0, narrow},
+                                      {0, single},
+                                      {1, {4096}},
+                                      {7, {4096}},
+                                      {7, std::vector<int>(64, 64)},
+                                      {50, {1000, 3096}},
+                                      {1000, {4096}}});
             }
         }
         failures += run_batch_workspace();

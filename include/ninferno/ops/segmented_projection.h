@@ -114,10 +114,10 @@ void segmented_gdn_input_proj_conv_record(
 // last bits, and never the other columns of the call; its h is the same in both.
 //
 // The widest such call: every verify of eight rows and three drafts (32 columns). Under the prefill
-// route profile 16, so that every longer chunk computes a token's g and beta alike, and none (0)
-// under the invariant profile, as for the 27B (fused_simt27_max_cols).
-inline constexpr std::int32_t kSegmentedFusedControlMaxTokens        = 32;
-inline constexpr std::int32_t kSegmentedFusedControlPrefillMaxTokens = 16;
+// route profile any, and always the one split in K: a prompt's token has the same bytes in a call
+// of any width there. So it has with a and b of the other formats, whose composed form then takes
+// the routes of the invariant profile. None (0) under that profile itself.
+inline constexpr std::int32_t kSegmentedFusedControlMaxTokens = 32;
 [[nodiscard]] std::int32_t segmented_fused_control_max_tokens() noexcept;
 [[nodiscard]] std::size_t segmented_gdn_norm_gating_workspace_capacity_bytes(
     const SegmentedProjectionWeights& weights, std::int32_t min_tokens, std::int32_t max_tokens);

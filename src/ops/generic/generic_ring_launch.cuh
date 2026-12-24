@@ -155,6 +155,18 @@ inline bool ring_leaves_companion(const cudaFuncAttributes& kernel, const RingLa
                board.smem_per_sm;
 }
 
+// ring_smem begins where a tile's own shared memory ends, and its tables need a multiple of 1024
+// there (entry_address): a tile keeps none.
+template <class Kernel>
+bool tables_aligned(Kernel kernel) {
+    cudaFuncAttributes attributes{};
+    CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
+    if (attributes.sharedSizeBytes % 1024 != 0) {
+        throw std::logic_error("generic ring: a tile with shared memory of its own");
+    }
+    return true;
+}
+
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, bool Gated>
 void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
@@ -174,7 +186,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
     }
     // To a block's most, not to this launch's bytes: those are the board's (ring_block_bytes), and
     // a selector's substitute of the device asks for other ones of the same kernel.
-    static ::ninferno::PerDevice<bool> raised;
+    static ::ninferno::PerDevice<bool> aligned, raised;
+    (void)aligned.get([&](int) { return tables_aligned(kernel); });
     ::ninferno::allow_dynamic_smem(raised, kernel, kRingBlockBytes);
     bool room = true;
     if (WeightWalk::follows(stream)) {

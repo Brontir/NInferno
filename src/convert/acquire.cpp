@@ -332,27 +332,16 @@ struct FetchAdvice {
     std::string gguf;
 };
 
-// The model is served without drafters it attached nothing of. Under Attach (the automatic
-// choice drafts, the user gave no flag) this is a warning that says what it costs, and, when
-// `advice` is given (the drafter's fetch failed, so a download or a network cures it), how to get
-// the drafter, or, when `converting` names the file a conversion failed to write for a file in
-// its way or a full disk, how to have it converted anew; otherwise a plain line, as a
-// checkpoint's drafters always were.
-void not_attached(const AcquireOptions& options, const std::string& what, std::string why,
-                  bool plural, const FetchAdvice* advice = nullptr,
-                  const std::string& converting = std::string()) {
-    while (!why.empty() && (why.back() == '.' || why.back() == ' ')) { why.pop_back(); }
-    if (options.drafters != Drafters::Attach) {
-        say(options, what + ": " + why);
-        return;
-    }
-    std::string line = "warning: " + what + ": " + why + ". The model is served without " +
-                       (plural ? "them" : "it") +
-                       ", with speculative decoding off: replies are slower.";
+// What cures a drafter that could not be had: when `advice` is given (its fetch failed, so a
+// download or a network cures it), how to get it, or, when `converting` names the file a
+// conversion failed to write for a file in its way or a full disk, how to have it converted anew.
+std::string cure(const std::string& why, const FetchAdvice* advice, const std::string& converting) {
+    std::string line;
     if (advice != nullptr && !advice->repo.empty()) {
         const bool offline = why.find("HF_HUB_OFFLINE") != std::string::npos;
-        line += std::string(offline ? " Unset HF_HUB_OFFLINE and start again"
-                                    : " Go online and start again") +
+        line += std::string(why == kSkippedDownload ? " Start without --drafter-download off"
+                            : offline               ? " Unset HF_HUB_OFFLINE and start again"
+                                                    : " Go online and start again") +
                 ", or fetch the drafter ahead of time: hf download " + advice->repo;
         if (!advice->revision.empty()) { line += " --revision " + advice->revision; }
         if (!advice->gguf.empty()) { line += " --include \"" + advice->gguf + "*\""; }
@@ -367,7 +356,39 @@ void not_attached(const AcquireOptions& options, const std::string& what, std::s
         line += " Free disk space where " + converting +
                 " is written, then start again to convert it anew.";
     }
-    say(options, line);
+    return line;
+}
+
+// The model is served without drafters it attached nothing of. Under Attach (the automatic
+// choice drafts, the user gave no flag) this is a warning that says what it costs and what cures
+// it; otherwise a plain line, as a checkpoint's drafters always were.
+void not_attached(const AcquireOptions& options, const std::string& what, std::string why,
+                  bool plural, const FetchAdvice* advice = nullptr,
+                  const std::string& converting = std::string()) {
+    while (!why.empty() && (why.back() == '.' || why.back() == ' ')) { why.pop_back(); }
+    if (options.drafters != Drafters::Attach) {
+        say(options, what + ": " + why);
+        return;
+    }
+    say(options, "warning: " + what + ": " + why + ". The model is served without " +
+                     (plural ? "them" : "it") +
+                     ", with speculative decoding off: replies are slower." +
+                     cure(why, advice, converting));
+}
+
+// The drafter an earlier start attached serves in place of the one planned
+// (PlannedDrafter::waiting): which, why and what cures it.
+void earlier_serves(const AcquireOptions& options, const PlannedDrafter& d) {
+    const auto& planned = *d.waiting;
+    std::string why     = d.waiting_status;
+    while (!why.empty() && (why.back() == '.' || why.back() == ' ')) { why.pop_back(); }
+    const FetchAdvice advice{planned.repo, planned.revision, planned.gguf};
+    const bool by_fetch = d.fetch_failed || why == kSkippedDownload;
+    say(options, "warning: drafter " + planned.name + ": " + planned.repo +
+                     (planned.quant.empty() ? "" : " in " + planned.quant) + " " + why +
+                     ". The one attached before serves in its place: " +
+                     fs::path(d.artifact).filename().string() + "." +
+                     cure(why, by_fetch ? &advice : nullptr, d.conversion_output));
 }
 
 // Why a Require start fails without its drafter. --with-drafters says so and that the flag can be
@@ -392,6 +413,9 @@ bool named_failure(const std::exception& error) {
 // does not fit the target. Under --with-drafters (Require) that is an error. Under Attach (the
 // automatic choice drafts) it is a warning, and the model is served without the drafter.
 void require_drafters(const DrafterPlan& plan, const AcquireOptions& options) {
+    for (const auto& d : plan.drafters) {
+        if (d.waiting) { earlier_serves(options, d); }
+    }
     if (!wants_drafters(options.drafters)) { return; }
     for (const auto& d : plan.drafters) {
         if (!(d.status.starts_with("failed") || d.status.starts_with("incompatible") ||
