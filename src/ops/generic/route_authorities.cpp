@@ -128,8 +128,16 @@ std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, con
     return std::nullopt;
 }
 
-// The wide tile for every call of the prefill band it reads the weight of (generic_wide.h): 16-bit
-// activations whatever the policy allows, and the same bytes at every width.
+// The ring tile for a call of the prefill band that one pass of it holds (ring_prefill_route).
+std::optional<RouteAnswer> ring_prefill(const Ask& ask, const Problem& problem,
+                                        const Weight& weight) {
+    if (!ask.prefill_band()) return std::nullopt;
+    const auto ring = ring_prefill_route(problem, weight, ask.tokens);
+    return ring ? std::optional(by_rule(*ring, "ring-prefill-rule")) : std::nullopt;
+}
+
+// The wide tile for every other call of the prefill band it reads the weight of (generic_wide.h):
+// 16-bit activations whatever the policy allows, and the same bytes at every width.
 std::optional<RouteAnswer> wide_prefill(const Ask& ask, const Problem& problem,
                                         const Weight& weight) {
     if (!ask.prefill_band()) return std::nullopt;
@@ -202,6 +210,7 @@ constexpr NamedAuthority kSelectAuthorities[] = {
     {"route-probe", route_probe},
     {"volta-tiled", volta_tiled},
     {"route-pin", route_pin},
+    {"ring-prefill-rule", ring_prefill},
     {"wide-prefill-rule", wide_prefill},
     {"volta-hmma", volta_hmma},
     {"ring-verify-rule", ring_verify},
@@ -738,10 +747,10 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
                            bool prefill, Route ranked) {
     const Ask asked = nvfp4_promoted(
         without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
-    // The wide tile's rule, the ring's and the analyzer's list answer in the select list, ahead of
-    // the tuner's entry: their widths are not timed.
-    if (wide_prefill(asked, problem, weight) || ring_verify(asked, problem, weight) ||
-        analyzer_entry(asked, problem, weight)) {
+    // The rules of the ring tile and the wide one and the analyzer's list answer in the select list,
+    // ahead of the tuner's entry: their widths are not timed.
+    if (ring_prefill(asked, problem, weight) || wide_prefill(asked, problem, weight) ||
+        ring_verify(asked, problem, weight) || analyzer_entry(asked, problem, weight)) {
         return true;
     }
     // auto_answer's order: the half-L2 rule, then the table, then the tuner's entry.

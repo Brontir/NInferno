@@ -464,8 +464,9 @@ int main() {
     }
     rt::register_plan_prefill_route_query();
     // The selector's own answers at a 1024-token chunk (the probe of the issue): on the RTX 4090
-    // the wide tile, and MMQ for a format the tile does not read; on the RTX 2080 Ti Q8_0 on the
-    // W4A8 tiles, Q4_K on MMQ. A gated pair is asked as SwiGLU on its half.
+    // the wide tile, the ring tile for a call one pass of it holds, and MMQ for a format neither
+    // reads; on the RTX 2080 Ti Q8_0 on the W4A8 tiles, Q4_K on MMQ. A gated pair is asked as
+    // SwiGLU on its half.
     {
         const auto& query                 = rt::plan_prefill_route_query();
         const rt::PlanDeviceFacts rtx4090 = device_of(ninferno::board_registry::row(0x2684));
@@ -475,10 +476,12 @@ int main() {
                       rt::PlanPrefillKernel::Wide &&
                   query(rtx4090, "q8_g32_fp16", 24576, 4096, true, 1024, fast) ==
                       rt::PlanPrefillKernel::Wide &&
-                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 17, fast) ==
+                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 65, fast) ==
                       rt::PlanPrefillKernel::Wide &&
-                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 16, fast) !=
-                      rt::PlanPrefillKernel::Wide &&
+                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 64, fast) ==
+                      rt::PlanPrefillKernel::OtherA8 &&
+                  query(rtx4090, "ggml_q4_k", 4096, 4096, false, 1, fast) ==
+                      rt::PlanPrefillKernel::OtherA8 &&
                   query(rtx4090, "ggml_q5_0", 4096, 4096, false, 1024, fast) ==
                       rt::PlanPrefillKernel::Mmq,
               "the selector's prefill routes on the RTX 4090");

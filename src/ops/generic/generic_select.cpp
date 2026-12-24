@@ -364,9 +364,27 @@ std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::i
     return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
 }
 
+namespace {
+
+// The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
+std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
+    if (!allows_a8(p.policy)) return std::nullopt;
+    const int schedule = heuristic_ring(p, prefill_route_tokens(tokens));
+    return tokens <= ring_pass_tokens(schedule) ? std::optional(schedule) : std::nullopt;
+}
+
+} // namespace
+
+std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    const auto schedule = ring_prefill_schedule(p, tokens);
+    if (!schedule) return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
+    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+}
+
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (invariant_routes_active()) return schedule == kRingExact;
-    if (prefill_routes_active()) return false;
+    if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
     return tokens >= kRingMinTokens && tokens <= kRingContestedTokens &&
            schedule == ring_call_schedule(p, tokens);
