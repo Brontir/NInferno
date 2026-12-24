@@ -1490,10 +1490,11 @@ int main() {
     // block was not priced there and held the 9B's profile at plain from 2: 2:0, now 2:3,9:0, the
     // test's own run of the price). Both tables below are that computed result (the test's own
     // run), not a measurement: at each count the depth whose C x (k + 1) rows fill their 8-row
-    // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,7:2,9:0: depth 3 verifies 8 rows at 2 streams and 16
-    // at 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5 and 21 (24) at 7, depth 3 24 at 6;
-    // 9 streams are past the priced counts (plain). The registry's kernel counts change none of
-    // it: a joint verify launches what a wide one does at every depth (wide_launches). The 9B's
+    // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,9:0: depth 3 verifies 8 rows at 2 streams and 16 at
+    // 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5, depth 3 24 at 6; at 7 depth 2's 21
+    // rows (24) lead by less than kDepthTie, so depth 3 stays (DECISIONS 188); 9 streams are past
+    // the priced counts (plain). The registry's kernel counts change none of it: a joint verify
+    // launches what a wide one does at every depth (wide_launches). The 9B's
     // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
     // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
     // price's error showing, which the greedy order hid (DECISIONS 117).
@@ -1513,7 +1514,7 @@ int main() {
         };
 
         for (const auto& [target, expected] : {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0"},
-                                               Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0"}}) {
+                                               Expected{gemma, "2:3,3:4,4:3,5:2,6:3,9:0"}}) {
             // With the registry's kernel counts (the launch term in both rounds); without them the
             // scale below is the round cost's own ratio.
             const auto counted = pair_of(target, "ad104:60sm");

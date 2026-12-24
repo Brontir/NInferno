@@ -331,10 +331,6 @@ constexpr Known kKnown[] = {
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/gemma-4-12b-it-GGUF Q4_K_M C2 *",
      "a regression of the merged law (#1526): it runs depth 5 at two streams on the RTX 4070 "
      "Ti, where master ran 3 and mtp:3 is the fastest; measured -6.2 % (A/B i4070, 225.9 "
