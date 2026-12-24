@@ -871,8 +871,8 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     {kMoeInternal, "kMoeWideReadBytes",
      Holdout::checked(
          "moe_bench, a call on the streaming tiles against the ones of 64 slots at T = 64..512, "
-         "2221 cells of 39 layers in 15 formats, E 32 to 256: RTX 3060, 3090, 4060 Ti, 4090, "
-         "5070 Ti, 5090; 1339 of the rows were predicted first",
+         "2310 cells of 39 layers in 15 formats, E 32 to 256: RTX 3060, 3090, 4060 Ti, 4090, "
+         "5070 Ti, 5090; 1428 of them were predicted first",
          "each board in turn: the pair of least mean loss on the other five that leaves no call "
          "there behind the wide tiles",
          "a call kept on the streaming tiles over the wide ones, at most",
