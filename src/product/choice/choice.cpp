@@ -993,7 +993,7 @@ double wide_seconds(const LinearShape& l, const QuantOption& quant, const CardFa
     const auto clocks =
         whole / kWidePassTokens * pass(kWidePassTokens) + pass(whole % kWidePassTokens);
     const std::optional<QType> format = linear_format(l, quant);
-    const bool nibbles = format == QType::GGML_Q4_K || format == QType::GGML_Q4_0;
+    const bool nibbles                = format == QType::GGML_Q4_K || format == QType::GGML_Q4_0;
     return l.per_token * ((nibbles ? 1 : kWideOtherFormat) * cost->clocks *
                               static_cast<double>(clocks) / card.clock_hz +
                           2 * 2 * l.k * tokens / (cost->copy * card.dram_bytes_per_s));
