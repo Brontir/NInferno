@@ -1,0 +1,111 @@
+// The launch of a verify call's convolution, recurrence and gated norm in one kernel (mixer.cuh).
+#include "ops/linear_attention/gated_delta_net/mixer.cuh"
+
+#include "ops/linear_attention/gated_delta_net/launch.h"
+
+#include "core/arena.h"
+#include "core/device.h"
+#include "core/device_class.h"
+#include "core/pdl.cuh"
+
+#include <cuda_bf16.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+
+namespace ninferno::ops::detail::gated_delta_net {
+namespace {
+
+// The call's counters, zero between grids: one for the grid and one for each value head of each
+// row. On an arena with a page of tickets they are the words of the generic MoE's fused combine:
+// the grids of one stream, each done with them before the next looks. Else they are zeroed behind
+// the inverse norms, whose tensor holds 16 times what the norms take.
+constexpr int kCounters = arena_tickets::kMoeCombine;
+static_assert(kCounters + 1 + mixer::kMostHeads * 8 <= static_cast<int>(kArenaTicketInts));
+
+unsigned* counters(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t stream) {
+    if (int* page = workspace.ticket_page(); page != nullptr) {
+        return reinterpret_cast<unsigned*>(page + kCounters);
+    }
+    const std::int64_t norms = 2LL * r.query.ne[1] * r.query.ne[2] * r.query.ne[3];
+    auto* words              = static_cast<unsigned*>(r.value.data) + norms;
+    const std::size_t bytes  = sizeof(unsigned) * (1 + std::size_t(r.out.ne[1]) * r.out.ne[3]);
+    CUDA_CHECK(cudaMemsetAsync(words, 0, bytes, stream));
+    return words;
+}
+
+template <RmsEpilogue Gate, class StateT>
+void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t stream) {
+    const auto of = [](const Tensor& t, auto* type) { return static_cast<decltype(type)>(t.data); };
+    const auto* const none = static_cast<const std::int32_t*>(nullptr);
+    __nv_bfloat16* bf16    = nullptr;
+    __nv_bfloat162* pairs  = nullptr;
+    unsigned* words        = counters(r, workspace, stream);
+    MixCall<StateT> c{
+        of(r.projected, bf16),
+        of(r.conv_weight, bf16),
+        of(r.conv_states, bf16),
+        of(r.g, static_cast<float*>(nullptr)),
+        of(r.beta, static_cast<float*>(nullptr)),
+        of(r.ssm_states, static_cast<StateT*>(nullptr)),
+        of(r.valid_columns, none),
+        of(r.initial_state_slots, none),
+        r.sides != nullptr ? of(r.sides->places, none) : none,
+        r.sides != nullptr ? of(r.sides->chain_columns, none) : none,
+        of(r.key_record, bf16),
+        of(r.value_record, bf16),
+        of(r.gate_record, static_cast<uint2*>(nullptr)),
+        of(r.norm, pairs),
+        of(r.gate, pairs),
+        {of(r.query, bf16), of(r.key, bf16)},
+        of(r.value, static_cast<float*>(nullptr)),
+        of(r.recurrent, bf16),
+        of(r.out, pairs),
+        words,
+        words + 1,
+        head_map::of(r.query.ne[1], r.out.ne[1]),
+        r.out.ne[2],
+        r.out.ne[3],
+        r.groups,
+        r.scale,
+        r.eps,
+    };
+    const int ctas = mixer::convolvers(c.heads.H_qk, c.width, c.batches) +
+                     mixer::kTiles * c.heads.H_v * c.batches;
+    const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
+                                   static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
+    // Where the device has PDL the state loads go out under the projection's tail.
+    const bool early = device_class().features.pdl;
+    CUDA_CHECK(pdl::launch(config, early, false,
+                           r.sides != nullptr ? gdn_mix_record_kernel<Gate, true, StateT>
+                                              : gdn_mix_record_kernel<Gate, false, StateT>,
+                           c));
+}
+
+template <RmsEpilogue Gate>
+void launch_state(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t stream) {
+    switch (r.ssm_states.dtype) {
+    case DType::FP32:
+        return launch<Gate, float>(r, workspace, stream);
+    case DType::FP16:
+        return launch<Gate, __half>(r, workspace, stream);
+    case DType::BF16:
+        return launch<Gate, __nv_bfloat16>(r, workspace, stream);
+    default:
+        throw std::invalid_argument("gated_delta_net_mix_record: the state must be FP32, FP16 or "
+                                    "BF16");
+    }
+}
+
+} // namespace
+
+void launch_mix_record(const GdnMixRecord& record, WorkspaceArena& workspace, cudaStream_t stream) {
+    if (record.activation == GateActivation::Sigmoid) {
+        launch_state<RmsEpilogue::GatedSigmoid>(record, workspace, stream);
+    } else {
+        launch_state<RmsEpilogue::Gated>(record, workspace, stream);
+    }
+}
+
+} // namespace ninferno::ops::detail::gated_delta_net
