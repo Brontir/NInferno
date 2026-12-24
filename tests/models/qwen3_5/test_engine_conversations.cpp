@@ -259,6 +259,38 @@ void test_two_lanes(bool keyed) {
     }
 }
 
+// A text fills the KV memory, and nearly all of it is a shared prefix too. The next text leaves it
+// early and has room only without that prefix. The pages of both are free when both have let go, no
+// sooner: the plan has to count them, or the engine stops at what it did not expect.
+void test_both_let_go(bool keyed) {
+    ninferno::EngineOptions options = small_server(1, 4);
+    options.max_context             = 2048;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2048);
+    Served engine(options);
+    const auto text = [&](std::uint32_t seed, std::uint32_t tokens) {
+        qwen::PreparedPromptData out = prompt(seed, tokens, {384});
+        if (keyed) { out.context_cache.session_key.emplace().size = 1; }
+        out.context_cache.update_session_index = keyed;
+        return out;
+    };
+    auto first = text(7000, 1940), second = text(7001, 500);
+    first.context_cache.opportunities.push_back(
+        {.kind        = PromptCacheMarkerKind::SharedStablePrefix,
+         .evidence    = SharedCandidateEvidence::ExplicitBoundary,
+         .frontier    = 1930,
+         .input_order = 1});
+    first.identity.rewrite_execution_frontiers = {1930};
+    std::copy_n(first.token_ids.begin(), 394, second.token_ids.begin());
+    (void)engine.run(first, 8);
+    const std::uint32_t reused = engine.run(second, 8).reused_prompt_tokens;
+    if (reused != 384) {
+        throw std::runtime_error(with("both let go", keyed) + ": the text went on from " +
+                                 std::to_string(reused) + ", not 384");
+    }
+    const std::vector<std::string> faults = engine.model().texts.take_faults();
+    if (!faults.empty()) { throw std::runtime_error("both let go: " + faults.front()); }
+}
+
 } // namespace
 
 int main() {
@@ -283,6 +315,7 @@ int main() {
     test(test_new_chat);
     test(test_shared_prompt);
     test(test_two_lanes);
+    test(test_both_let_go);
     if (failed == 0) { std::cout << "OK conversations\n"; }
     return failed == 0 ? 0 : 1;
 }

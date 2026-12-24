@@ -1835,15 +1835,14 @@ private:
                (demand.selected_source_key && *demand.selected_source_key == key);
     }
 
-    // Whether another request like it would ask for `key`: for what it found, and for the
-    // beginnings it marked (the end of a system prompt). Behind its own question only its own
-    // conversation goes on.
+    // Whether another request like it would ask for `key`, which it matches: for what it found, and
+    // for the beginnings it marked (the end of a system prompt). Behind its own question only its
+    // own conversation goes on.
     [[nodiscard]] static bool asks_for(const PrefixDemandRecord& demand,
                                        const PrefixShortlistKey& key) noexcept {
-        return demand_matches(demand, key) &&
-               (!demand.question_end || key.frontier < demand.question_end->frontier ||
-                std::find(demand.exact_resident_keys.begin(), demand.exact_resident_keys.end(),
-                          key) != demand.exact_resident_keys.end());
+        return !demand.question_end || key.frontier < demand.question_end->frontier ||
+               std::find(demand.exact_resident_keys.begin(), demand.exact_resident_keys.end(),
+                         key) != demand.exact_resident_keys.end();
     }
 
     [[nodiscard]] static ReuseDomainId reuse_domain(const std::optional<CacheSessionKey>& session,
@@ -1919,17 +1918,24 @@ private:
                            });
     }
 
-    // Those that `key` serves.
+    // Those that `key` serves. What two conversations have asked for word for word is a shared
+    // beginning, behind their question too.
     [[nodiscard]] static PortfolioDemandMask demand_mask(const Demands& demands,
                                                          const PrefixShortlistKey& key) noexcept {
-        PortfolioDemandMask mask = 0;
+        PortfolioDemandMask matched = 0, asked = 0;
+        const PrefixDemandRecord* last = nullptr;
+        bool asked_by_two              = false;
         for (std::size_t index = 0; index < demands.records.size(); ++index) {
             const PrefixDemandRecord& demand = *demands.records[index];
-            if (&demand == demands.planned ? demand_matches(demand, key) : asks_for(demand, key)) {
-                mask |= begin_bit(index) | next_turns_bit(index);
-            }
+            if (!demand_matches(demand, key)) { continue; }
+            const PortfolioDemandMask bits = begin_bit(index) | next_turns_bit(index);
+            matched |= bits;
+            if (&demand == demands.planned || asks_for(demand, key)) { asked |= bits; }
+            asked_by_two =
+                asked_by_two || (last != nullptr && last->pace.first != demand.pace.first);
+            last = &demand;
         }
-        return mask & demands.counted;
+        return (asked_by_two ? matched : asked) & demands.counted;
     }
 
     // Those that the entry's own checkpoints serve: the next turns of its conversation.

@@ -3789,6 +3789,13 @@ void test_a_beginning_counts_by_the_conversations_behind_it() {
                 3 * kPaceUnit + next_turns(RetentionClass::RecentPrivate, {4}),
             "a request that runs counted as one to come");
     (void)finish_active(manager, program, running, 40);
+    // Another session asks word for word what the first one did: now that is a beginning too.
+    const FakeShortlistKey question{.digest = 5, .frontier = 30};
+    require(manager.prefix_expected_uses(question) == 0,
+            "a question is what another one begins with");
+    turn(5, base(5, 2, 30, {}));
+    require(manager.prefix_expected_uses(question) >= kPaceUnit,
+            "a question that two conversations asked is no beginning");
 }
 
 // A capture that finds no room takes the place of an anchor of its own conversation, where the

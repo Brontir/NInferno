@@ -795,8 +795,14 @@ conversations take turns and all but one fit, the one silent for longest is the 
 | bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −21.6 % |
 | forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.4 % |
 
-A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at −0.01, +0.38
-(±0.15, one standard error), −16.2 and 0.00 %, over its first 64 at −0.19, −0.18 (±0.13), −28.5 and −0.84 %.
+A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at 0.00, +0.24
+(±0.15, one standard error), −14.0 and 0.00 %, over its first 64 at −0.13, −0.05 (±0.13), −28.6 and −0.04 %.
+
+Those streams have one state a conversation. What several states of one are worth beside each other shows in simulated people: one, two and three of
+them on one lane with two cached images and no Host tier, with session keys and without, with edited questions, behind a system prompt of 4,000 tokens or
+none, 20 mixes in all. They compute 1,260,172 prompt tokens, 2,549,907 when only the states of other conversations gave way, and 410,632 if every state
+were kept. `ninferno_qwen3_5_engine_conversations_test` holds the engine to the cases with one right answer: a person alone, two in turns, a new chat, and
+three behind one system prompt never read a prompt again that a state could have saved.
 
 Of a shared owner no uses are expected beyond those counted. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
 it is consumed on the first later exact match, or expires after 32 successful materializations.

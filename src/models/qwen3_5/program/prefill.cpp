@@ -626,10 +626,10 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                   state_store->role(sequence.state.read) != StateImageRole::CheckpointImmutable))) {
                 throw std::logic_error("resident checkpoint StateImage is not movable");
             }
-            if (sequence.endpoint_valid && sequence.state.read == checkpoint) {
-                throw std::logic_error("resident endpoint aliases its checkpoint StateImage");
-            }
-            if (sequence.endpoint_valid && !state_store->release(sequence.state.read)) {
+            // The endpoint of a request that ended right behind a capture lies in the anchor's own
+            // image: there is none to give back.
+            if (sequence.endpoint_valid && sequence.state.read != checkpoint &&
+                !state_store->release(sequence.state.read)) {
                 throw std::logic_error("superseded endpoint StateImage could not be released");
             }
             // An anchor stays with the sequence (activate_consumed_state forks it), so the next
