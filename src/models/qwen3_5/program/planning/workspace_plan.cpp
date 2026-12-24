@@ -185,6 +185,44 @@ void qwen4_mtp_call(WorkspaceLayoutBuilder& layout, const TextConfig& config, st
     (void)layout.alloc_bytes(std::size_t(16) << 20); // mix and linear scratch margin
 }
 
+// The columns of a prompt that leave Qwen4's MTP block their keys alone
+// (TextContext::qwen4_mtp_append): the block's stem into its attention's input, the keys and
+// values, the indexer's keys. `mix` adds the first mix's scratch, `keys` the projection's, by the
+// weights as above.
+template <class Mix, class Keys>
+void qwen4_mtp_append_call(WorkspaceLayoutBuilder& layout, const TextConfig& config,
+                           std::int32_t tokens, const Mix& mix, const Keys& keys) {
+    const auto h       = dimension(config.hidden_size);
+    const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
+    const auto streams = dimension(config.qwen4->hc.count);
+    const auto kv      = dimension(config.attention->key_width());
+    auto call          = layout.scope();
+    alloc_matrix(layout, DType::I32, 1, 2);      // committed rows, the state's slot
+    alloc_matrix(layout, DType::I32, 3, tokens); // the columns' rope positions
+    alloc_matrix(layout, DType::BF16, h, tokens);
+    {
+        auto stem = layout.scope();
+        alloc_matrix(layout, DType::FP32, hc, tokens);
+        alloc_matrix(layout, DType::FP32, streams, tokens);
+        alloc_matrix(layout, DType::BF16, h, tokens);
+        alloc_matrix(layout, DType::BF16, h, streams * tokens);
+        {
+            auto pack = layout.scope();
+            alloc_matrix(layout, DType::BF16, 2 * h, streams * tokens);
+            (void)layout.alloc_bytes(std::size_t(8) << 20);
+        }
+        mix(layout);
+        (void)layout.alloc_bytes(std::size_t(8) << 20);
+    }
+    {
+        auto append = layout.scope();
+        for (int i = 0; i < 3; ++i) { alloc_matrix(layout, DType::BF16, kv, tokens); }
+        keys(layout);
+    }
+    alloc_matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim, tokens);
+    (void)layout.alloc_bytes(std::size_t(8) << 20);
+}
+
 } // namespace
 
 std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const SequencePlanImpl& plan) {
@@ -239,7 +277,8 @@ std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const Sequen
             WorkspaceLayoutBuilder mtp_prefill;
             trunk(mtp_prefill, chunk, true, 1, chunk);
             alloc_matrix(mtp_prefill, DType::I32, 1, chunk);
-            mtp_call(mtp_prefill, chunk, 1, chunk);
+            qwen4_mtp_append_call(mtp_prefill, config, chunk, nothing, nothing);
+            mtp_call(mtp_prefill, 1, 1, 1);
             out = std::max(out, finish(mtp_prefill));
         }
         for (std::int32_t batch = 1;
@@ -736,7 +775,21 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         target_body(mtp_prefill, 1, chunk, qwen3_5::TextPhase::Prefill, GdnWorkspacePath::Prefill,
                     1, 1, chunk, text_envelope);
         matrix(mtp_prefill, DType::I32, 1, chunk);
-        mtp_call(mtp_prefill, chunk, 1, chunk);
+        qwen4_mtp_append_call(
+            mtp_prefill, config, chunk,
+            [&](WorkspaceLayoutBuilder& at) {
+                // The block's own mixes are the head's shape, in formats the unfused form takes.
+                const auto& head = inputs.qwen4->head;
+                scratch(at, ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size),
+                                                              head.weights, head.policy, chunk));
+            },
+            [&](WorkspaceLayoutBuilder& at) {
+                if (attention_block == nullptr) { return; }
+                scratch(at, execution::attention_kv_projection_workspace_bytes(
+                                std::get<execution::AttentionParameters>(attention_block->mixer),
+                                *config.attention, chunk));
+            });
+        mtp_call(mtp_prefill, 1, 1, 1);
         out.mtp_prefill = finish(mtp_prefill);
         out.mtp_round   = 0;
         for (std::int32_t batch = 1;
