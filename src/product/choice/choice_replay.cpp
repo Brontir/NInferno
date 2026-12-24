@@ -535,7 +535,8 @@ json task_json(const Task& t) {
                 {"concurrency", t.concurrency},
                 {"prompt", t.prompt},
                 {"answer", t.answer},
-                {"accuracy_weight", t.accuracy_weight}};
+                {"accuracy_weight", t.accuracy_weight},
+                {"first_step", t.first_step}};
 }
 
 Task task_of(const json& j) {
@@ -546,6 +547,7 @@ Task task_of(const json& j) {
     t.prompt          = unsigned_of<std::uint32_t>(j.at("prompt"));
     t.answer          = unsigned_of<std::uint32_t>(j.at("answer"));
     read(t.accuracy_weight, j.at("accuracy_weight"));
+    t.first_step = j.at("first_step").get<bool>();
     return t;
 }
 
@@ -573,11 +575,12 @@ ChoiceRecord record_choice(const ModelFacts& model, const CardFacts& card, const
     const OwnContextFn recording = [&](const Candidate& c) {
         const OwnContext held = own_context ? own_context(c) : OwnContext{};
         own[candidate_key(c)] = held.tokens;
-        if (held.pool_contexts > 0 || held.chunk > 0 || held.survival > 0) {
+        if (held.pool_contexts > 0 || held.chunk > 0 || held.survival > 0 || held.longest > 0) {
             json kept = {{"contexts", held.pool_contexts}, {"context", held.pool_context}};
             if (held.chunk > 0) { kept["chunk"] = held.chunk; } // the admitting plan's (#1389)
             // The survival rung's context the fallback reads (#1599).
             if (held.survival > 0) { kept["survival"] = held.survival; }
+            if (held.longest > 0) { kept["longest"] = held.longest; } // DECISIONS 188
             pool[candidate_key(c)] = std::move(kept);
         }
         return held;
@@ -644,6 +647,9 @@ Choice replay_choice(const json& inputs) {
             if (v.contains("survival")) {
                 kept.survival = unsigned_of<std::uint32_t>(v.at("survival"));
             }
+            if (v.contains("longest")) {
+                kept.longest = unsigned_of<std::uint32_t>(v.at("longest"));
+            }
             (*pool)[k] = kept;
         }
         const OwnContextFn own_context = [own, pool](const Candidate& c) -> OwnContext {
@@ -658,6 +664,7 @@ Choice replay_choice(const json& inputs) {
                 held.pool_context  = kept->second.pool_context;
                 held.chunk         = kept->second.chunk;
                 held.survival      = kept->second.survival;
+                held.longest       = kept->second.longest;
             }
             return held;
         };

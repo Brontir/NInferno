@@ -30,7 +30,9 @@ namespace ninferno::product::choice {
 // schema are refused (replay_choice), not read with defaults.
 // /5 (#1349): pool, the pool the rule keeps for a drafter of no own context, by candidate key
 // ({"contexts", "context"}; an empty object where it keeps none).
-inline constexpr std::string_view kChoiceReplaySchema = "ninferno-choice-replay/5";
+// /6 (DECISIONS 188): task.first_step, and in `pool` the longest request a candidate's start takes
+// ("longest").
+inline constexpr std::string_view kChoiceReplaySchema = "ninferno-choice-replay/6";
 
 struct ReplayIncomplete : std::runtime_error {
     using std::runtime_error::runtime_error;
