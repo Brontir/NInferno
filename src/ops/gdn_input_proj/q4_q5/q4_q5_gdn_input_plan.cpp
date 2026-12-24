@@ -137,7 +137,7 @@ Q4Q5GdnInputPlan q4_q5_gdn_input_resolve_plan(const Q4Q5GdnInputProblem& problem
     if (small_t_mma_projection(problem.cols)) { return {Q4Q5GdnInputScheduleId::SmallTMma}; }
     if (small_t_taken(problem.cols)) { return {Q4Q5GdnInputScheduleId::SlicedKSmallT}; }
     for (const RouteSpec& route : kRoutes) {
-        if (!route.contains(problem.cols)) { continue; }
+        if (!route.contains(prefill_route_tokens(problem.cols))) { continue; }
         return {route.schedule};
     }
     throw std::logic_error("Q4/Q5 GDN input: admitted problem has no covering route");
@@ -155,7 +155,7 @@ Q4Q5GdnInputConvPlan q4_q5_gdn_input_conv_resolve_plan(const Q4Q5GdnInputProblem
         invariant_routes_active()) {
         return {Q4Q5GdnInputConvScheduleId::Materialized};
     }
-    switch (problem.cols) {
+    switch (prefill_route_tokens(problem.cols)) {
     case 1:
     case 2:
     case 3:

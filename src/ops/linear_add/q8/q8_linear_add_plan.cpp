@@ -243,7 +243,7 @@ Q8LinearAddPlan q8_linear_add_resolve_plan(const Q8LinearAddProblem& problem) {
         throw std::invalid_argument("q8 linear_add: exact problem or column count is not admitted");
     }
     const auto resolve_from = [&](const auto& routes) -> Q8LinearAddPlan {
-        return {column_route(routes, problem.cols,
+        return {column_route(routes, prefill_route_tokens(problem.cols),
                              "q8 linear_add: admitted problem has no covering route")};
     };
     if (problem.rows == 5120) { return resolve_from(kN5120Routes); }

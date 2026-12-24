@@ -216,13 +216,14 @@ public:
                     std::int32_t public_tokens, ActivationMode activations, EnginePurpose purpose)
         : model_(model), c_(model.config()), pass_(model, device), drafter_(drafter),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
-          traits_{.hidden        = c_.hidden_size,
-                  .output_rows   = c_.vocab_size,
-                  .public_tokens = public_tokens,
-                  .weight_bytes  = model.device_bytes(),
-                  .max_positions = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds   = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
-                  .side_drafts   = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4)} {
+          traits_{.hidden         = c_.hidden_size,
+                  .output_rows    = c_.vocab_size,
+                  .public_tokens  = public_tokens,
+                  .weight_bytes   = model.device_bytes(),
+                  .max_positions  = static_cast<std::uint64_t>(c_.max_positions),
+                  .copy_rounds    = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
+                  .side_drafts    = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
+                  .joined_prefill = family_joins_prefill(StateFamily::Gemma4)} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
             throw std::invalid_argument("Gemma 4 public token domain exceeds the embedding rows");
         }
@@ -854,10 +855,9 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
                                    cudaMemcpyDeviceToDevice, s));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
-    program::finish_prefill_text(state, call, split_frontier, last, traits_.public_tokens,
-                                 [this](auto& work, const Tensor& x, Tensor& logits) {
-                                     pass_.head(work, x, logits);
-                                 });
+    program::finish_prefill_text(
+        state, call, split_frontier, last, traits_.public_tokens,
+        [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
     if (is_last && state.mtp_proposal_extent != 0) {
         propose_one(core, layers, core.io.token, last, static_cast<std::int32_t>(base + len),
                     state.mtp_proposal_extent);

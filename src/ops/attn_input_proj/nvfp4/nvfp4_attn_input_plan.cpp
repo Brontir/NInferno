@@ -1,6 +1,7 @@
 #include "ops/attn_input_proj/nvfp4/nvfp4_attn_input_plan.h"
 #include "core/weight.h"
 
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
@@ -33,6 +34,7 @@ constexpr std::int32_t kNvfp4AttnInputFirstA4Tokens = 4;
 
 Nvfp4AttnInputRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("nvfp4 attn_input_proj: T must be positive"); }
+    tokens = prefill_route_tokens(tokens);
     if (policy == LinearPolicy::A16Only) { return Nvfp4AttnInputRoute::A16Exact; }
     if (policy == LinearPolicy::AllowA8) {
         return tokens >= 17 ? Nvfp4AttnInputRoute::W4A8 : Nvfp4AttnInputRoute::A16;

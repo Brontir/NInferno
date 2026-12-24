@@ -13,7 +13,8 @@
 // both masks), and the useful FLOPs of the visible scores beside it: at head_dim 128 with
 // T=16 the drafter's full layer carries 4 * 128 * Hq * T FLOPs per 4 KiB key, which puts the
 // 31B drafter (Hq=64) at the tensor-core ridge rather than purely on the bandwidth roof. Prefill
-// rows report useful FLOPs (only visible scores: 4 * D * Hq * sum of visible keys) per second.
+// rows run in the prefill route profile, at any width, and report useful FLOPs (only visible
+// scores: 4 * D * Hq * sum of visible keys) per second.
 //
 // The *-draft-* geometries are the DFlash drafters' layers. They take scale 1/sqrt(128) and, on
 // the full layer, `--mask block` (or both) times the bidirectional Block mask.
@@ -162,7 +163,7 @@ Options parse(int argc, char** argv) {
         } else if (arg == "--contexts") {
             options.contexts = parse_list(next(), 1, 1 << 20);
         } else if (arg == "--prefill-tokens") {
-            options.prefill_tokens = parse_list(next(), 17, 1 << 16);
+            options.prefill_tokens = parse_list(next(), 1, 1 << 16);
         } else if (arg == "--bases") {
             options.bases = parse_list(next(), 0, 1 << 20);
         } else if (arg == "--slices") {
@@ -434,7 +435,8 @@ void run_decode(const Options& options, cudaStream_t stream) {
 }
 
 void run_prefill(const Options& options, cudaStream_t stream) {
-    std::printf("prefill (T > 16); TFLOP/s of useful work (visible scores only)\n");
+    const ops::ScopedPrefillRoutes prefill;
+    std::printf("prefill; TFLOP/s of useful work (visible scores only)\n");
     for (const Geometry& g : kGeometries) {
         if (!selected(options, g)) { continue; }
         for (const int tokens : options.prefill_tokens) {

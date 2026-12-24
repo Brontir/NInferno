@@ -6,6 +6,7 @@
 // generic_select_internal.h.
 #include "core/format_facts.h"
 #include "core/layout.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/generic_fp8_block.h"
@@ -143,7 +144,8 @@ bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
 
 std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows, std::int32_t k,
                                           std::int32_t max_tokens, bool swiglu) {
-    if (max_tokens < kPrefillBandMinTokens || volta_hmma_interval(qtype, k, max_tokens) ||
+    if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens ||
+        volta_hmma_interval(qtype, k, max_tokens) ||
         !volta_cutlass_runs(volta_cutlass_only_qtype(qtype), max_tokens) ||
         !volta_cutlass_qtype(qtype))
         return 0;
@@ -196,10 +198,11 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     // The W4A4 plane grows with T; any W4A4 route in the interval is bounded by the largest T.
     // A build without the W4A4 kernels (sm_89, sm_86) runs those calls on W4A8 (below).
     const std::int8_t forced = route_probe_state.quantized_act;
+    const bool band          = prefill_route_tokens(max_tokens) >= kPrefillBandMinTokens;
     const bool a4            = problem.qtype == QType::NVFP4 && w4a4_schedule_count() > 0 &&
                     allows_a4(problem.policy) &&
                     (weight == nullptr || allows_w4a4(*weight, problem.policy)) && forced != 0 &&
-                    (max_tokens >= kPrefillBandMinTokens || forced == 1);
+                    (band || forced == 1);
     if (a4) {
         return with_gather(route_workspace_bytes(Route{Family::W4a4Mma, 0}, problem.k, max_tokens));
     }
@@ -210,7 +213,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     const bool a8          = w4a8_supports(problem.qtype) && allows_a8(problem.policy) &&
                     w4a8_k_admits(problem.qtype, problem.k) &&
                     (weight == nullptr || allows_w4a8(*weight, problem.policy)) && forced != 0 &&
-                    ((max_tokens >= kPrefillBandMinTokens && !volta_tiled) || forced == 1);
+                    ((band && !volta_tiled) || forced == 1);
     // R8 at verify widths reads the same planes (the activation quantized once per call). Every
     // format with the pre-quantized form: the dense tuner may give it R8 at verify widths.
     const bool r8_verify = r8_verify_compiled(problem.qtype) && allows_a8(problem.policy) &&
@@ -227,7 +230,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
         const std::int32_t hi = prefill ? max_tokens : std::min(max_tokens, kMmqMaxTokens);
         const std::int32_t t  = std::min(max_tokens, prefill ? kMmqPrefillSlice : kMmqMaxTokens);
         if (ggml_mmq_format(problem.qtype) && allows_a8(problem.policy) && forced != 0 &&
-            hi >= std::max(min_tokens, kMmqMinTokens) &&
+            prefill_route_tokens(hi) >= std::max(min_tokens, kMmqMinTokens) &&
             (problem.n % ggml_mmq::kRowMultiple) == 0 && (problem.k % ggml_mmq::kKMultiple) == 0 &&
             ggml_mmq::device_supported()) {
             const std::int32_t plane_rows =

@@ -625,7 +625,8 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
     return failures;
 }
 
-// Under the prefill profile every call of 17 tokens or more gives a token the same bytes.
+// Under the prefill profile every call gives a token the same bytes, the narrow ones a prompt's
+// last tokens may leave included.
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
@@ -636,6 +637,7 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     const Run reference = run_op(c, l, x, 0, wide, residual);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
+        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
         {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}};
     for (const auto [offset, t] : windows) {
         const Run run = run_op(c, l, x, offset, t, residual);
@@ -645,7 +647,10 @@ int check_invariance(const Case& c, std::uint32_t seed) {
             ++failures;
         }
     }
-    if (failures == 0) std::cout << c.label << ": 8 windows byte-identical to the wide call\n";
+    if (failures == 0) {
+        std::cout << c.label << ": " << std::size(windows)
+                  << " windows byte-identical to the wide call\n";
+    }
     return failures;
 }
 

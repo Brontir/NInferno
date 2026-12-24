@@ -430,7 +430,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     // position) into splits and folds tiles from each row block's first window start: a verify
     // column differed from a decode step once the keys passed one split, or on a sliding layer
     // (gpt-oss, 64q/8kv W128, T=8: 2478 of 32768 values).
-    if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active()) {
+    if (prefill_route_tokens(tokens) > detail::kGemma4DecodeMaxTokens ||
+        invariant_routes_active()) {
         // A few tokens of a causal layer: two kernels with the same bytes, over more of the board.
         if (detail::gemma4_narrow_takes(profile->head_dim, profile->q_heads, profile->kv_heads,
                                         tokens, launch.block, sinks != nullptr) &&

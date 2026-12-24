@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace ninferno::ops {
 
 /**
@@ -23,6 +25,14 @@ namespace ninferno::ops {
  * to eager launches and to captures alike. Workspace capacity queries cover both profiles.
  */
 [[nodiscard]] bool prefill_routes_active() noexcept;
+
+/**
+ * The width a call of `tokens` tokens takes its routes at: its own, but inside the prefill profile
+ * (and outside the invariant one, which has one way for every width) at least 17. What is left of a
+ * prompt for a last call can be of any width, and a narrow one computes its tokens as the wide one
+ * would have that held them too. The kernels run at the call's own width.
+ */
+[[nodiscard]] std::int32_t prefill_route_tokens(std::int32_t tokens) noexcept;
 
 class ScopedPrefillRoutes {
 public:

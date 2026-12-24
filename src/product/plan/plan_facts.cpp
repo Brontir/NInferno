@@ -1701,7 +1701,11 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     if (!whole && !has_output) { out.model.params = 0; }
     // The prefill's tail calls from the GGUF's own frontend, as plan_facts_of_artifact reads its
     // conversion's (a part without the vocabulary: none counted).
-    if (const auto calls = prompt_tail_calls_of_gguf(head)) { out.shape.prompt_tail_calls = *calls; }
+    if (!models::family_joins_prefill(out.model.state.family)) {
+        if (const auto calls = prompt_tail_calls_of_gguf(head)) {
+            out.shape.prompt_tail_calls = *calls;
+        }
+    }
     return out;
 }
 
@@ -1996,7 +2000,7 @@ KeptArtifact kept_artifact(const std::filesystem::path& artifact, const artifact
 PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact) {
     const artifact::Reader reader(artifact);
     auto out = directory_facts(reader.directory(), artifact.string());
-    if (prompt_tail_calls_source()) {
+    if (prompt_tail_calls_source() && !models::family_joins_prefill(out.model.state.family)) {
         if (const auto calls = prompt_tail_calls_of(artifact)) {
             out.shape.prompt_tail_calls = *calls;
         }

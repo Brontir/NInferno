@@ -25,6 +25,16 @@ enum class StateFamily : std::uint8_t {
                   // PLE convolution history and the hyper-connection residual
 };
 
+// Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
+// execution boundaries and the captures of a turn. Elsewhere each of them ends a call, the
+// boundaries behind the last message too (a plan's tail calls). Not Qwen4, whose n-gram and indexer
+// states a call past a capture would have to leave twice, nor the families whose recurrent or
+// convolution states run in one piece a call (Nemotron-H, Inkling 2).
+[[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
+    return family == StateFamily::Qwen35 || family == StateFamily::DenseDecoder ||
+           family == StateFamily::Gemma4;
+}
+
 // A DFlash drafter's own state: its full layers' paged KV and, per StateImage slot, its sliding
 // layers' ring; the target features it reads (taps x hidden rows a column).
 struct DrafterStateShape {

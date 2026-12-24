@@ -921,7 +921,8 @@ std::size_t gdn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::int
             {input_rows, 8192, 4096, parent_rows, input_rows, min_tokens});
         (void)detail::q8_gdn_input_resolve_plan(
             {input_rows, 8192, 4096, parent_rows, input_rows, max_tokens});
-        if (allows_a8(policy) && max_tokens >= detail::generic::kQ8PrefillA8Tokens) {
+        if (allows_a8(policy) &&
+            prefill_route_tokens(max_tokens) >= detail::generic::kQ8PrefillA8Tokens) {
             return detail::generic::workspace_capacity_bytes(
                 {parent_qtype, policy, parent_rows, input_rows, detail::generic::Epilogue::Store},
                 nullptr, min_tokens, max_tokens);

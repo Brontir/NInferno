@@ -90,7 +90,7 @@ Q8AttnInputPlan q8_attn_input_resolve_plan(const Q8AttnInputProblem& problem) {
             "Q8 attention input: exact problem or column count is not admitted");
     }
     const auto resolve_from = [&](const auto& routes) -> Q8AttnInputPlan {
-        return {column_route(routes, problem.cols,
+        return {column_route(routes, prefill_route_tokens(problem.cols),
                              "Q8 attention input: admitted problem has no covering route")};
     };
     if (is_dflash2_shape(problem)) { return resolve_from(kDFlash2Routes); }

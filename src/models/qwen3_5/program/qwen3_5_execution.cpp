@@ -89,6 +89,11 @@ void ModelExecution::mtp_decode_batch(execution::MtpBatchContext&, std::int32_t,
     no_backend("MTP");
 }
 
+void ModelExecution::append_prefill_context(execution::PrefillContext&, const Tensor&,
+                                            const Tensor&) const {
+    no_backend("DFlash");
+}
+
 void ModelExecution::dflash_append_context(execution::DFlashAppendContext&, const Tensor&,
                                            const Tensor&, const Tensor&, const Tensor&,
                                            const Tensor&,
@@ -129,7 +134,10 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
                   ? std::min<std::uint64_t>(parameters.model.config().text.max_position_embeddings,
                                             parameters.model.config().draft->position_capacity())
                   : parameters.model.config().text.max_position_embeddings,
-          .copy_rounds = family_copy_rounds(models::StateFamily::Qwen35),
+          .copy_rounds    = family_copy_rounds(models::StateFamily::Qwen35),
+          .joined_prefill = family_joins_prefill(parameters.model.config().text.qwen4
+                                                     ? models::StateFamily::Qwen4
+                                                     : models::StateFamily::Qwen35),
       },
       invariant_(parameters.model.options().activations == ActivationMode::Exact) {}
 
@@ -183,6 +191,14 @@ Qwen35Execution::begin_vision_prefill(DeviceContext& device, DeviceSpan workspac
                                       std::size_t& handoff_peak_bytes) const {
     return std::make_unique<execution::VisionPrefillSession>(
         device, parameters_, workspace, workspace_plan, prompt, plan, handoff_peak_bytes);
+}
+
+std::uint32_t Qwen35Execution::joined_call_tokens(std::uint32_t chunk, std::uint32_t cursor,
+                                                  std::uint32_t end,
+                                                  std::span<const std::uint32_t> frontiers) const {
+    // Exact activations run the recurrence token by token: it may stop anywhere.
+    if (invariant_) { return prefill_call_tokens(chunk, cursor, end); }
+    return execution::joined_call_end(chunk, cursor, end, frontiers) - cursor;
 }
 
 std::uint32_t Qwen35Execution::prefill_call_tokens(std::uint32_t chunk, std::uint32_t cursor,
@@ -285,6 +301,13 @@ void Qwen35Execution::mtp_decode_batch(execution::MtpBatchContext& state, std::i
     const ops::ScopedInvariantRoutes routes(invariant_);
     const ops::ScopedRoundLanes lanes(batch_size); // the drafter's calls too
     execution::mtp_decode_batch(state, batch_size, k, envelopes, executable);
+}
+
+void Qwen35Execution::append_prefill_context(execution::PrefillContext& state,
+                                             const Tensor& features,
+                                             const Tensor& positions) const {
+    const ops::ScopedInvariantRoutes routes(invariant_);
+    execution::append_prefill_context(state, features, positions);
 }
 
 void Qwen35Execution::dflash_append_context(

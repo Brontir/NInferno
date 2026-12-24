@@ -1,6 +1,7 @@
 #include "ops/linear_swiglu/q8/q8_linear_swiglu_plan.h"
 #include "core/weight.h"
 
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/common/column_routes.h"
 #include "ops/linear_swiglu/q8/q8_linear_swiglu_kernels.h"
 
@@ -79,8 +80,8 @@ Q8LinearSwiGluPlan q8_linear_swiglu_resolve_plan(const Q8LinearSwiGluProblem& pr
             "Q8 LinearSwiGLU: exact problem or column count is not admitted");
     }
     const auto resolve_from = [&](const auto& routes) -> Q8LinearSwiGluPlan {
-        return {
-            column_route(routes, problem.cols, "Q8 LinearSwiGLU: admitted problem has no route")};
+        return {column_route(routes, prefill_route_tokens(problem.cols),
+                             "Q8 LinearSwiGLU: admitted problem has no route")};
     };
     if (is_dflash2_shape(problem)) { return resolve_from(kDFlash2Routes); }
     return resolve_from(kCompanionRoutes);

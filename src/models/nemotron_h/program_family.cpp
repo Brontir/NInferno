@@ -572,10 +572,9 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
                                    cudaMemcpyDeviceToDevice, s));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
-    program::finish_prefill_text(state, call, split_frontier, last, traits_.public_tokens,
-                                 [this](auto& work, const Tensor& x, Tensor& logits) {
-                                     pass_.head(work, x, logits);
-                                 });
+    program::finish_prefill_text(
+        state, call, split_frontier, last, traits_.public_tokens,
+        [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
     if (mtp_pass_ && state.mtp_kv.valid()) {
         // The head's keys and values over the chunk: position p pairs the target hidden at p with
         // the prompt's token at p + 1, the drawn token past the prompt's end.

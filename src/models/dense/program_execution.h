@@ -87,6 +87,8 @@ public:
                                DecodeGraphExecutable* executable) const override;
 
     // The DFlash hooks (dflash.cpp).
+    void append_prefill_context(program::PrefillContext& state, const Tensor& features,
+                                const Tensor& positions) const override;
     void dflash_append_context(program::DFlashAppendContext& state, const Tensor& features,
                                const Tensor& positions, const Tensor& commit_counts,
                                const Tensor& lanes, const Tensor& table_rows,
