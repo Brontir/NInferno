@@ -2079,6 +2079,7 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
     const auto repo_dir   = hub->cache_dir(root, repo);
     Listing listing;
     try {
+        if (options.cache_only) { throw std::runtime_error("downloads are off"); }
         if (hub_offline()) { throw std::runtime_error("HF_HUB_OFFLINE is set"); }
         listing = hub->list(repo, revision);
     } catch (const std::exception& error) {
@@ -2215,6 +2216,7 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
     };
     Listing listing;
     try {
+        if (options.cache_only) { throw std::runtime_error("downloads are off"); }
         if (hub_offline()) { throw std::runtime_error("HF_HUB_OFFLINE is set"); }
         listing = hub->list(repo, revision);
     } catch (const std::exception& error) {
