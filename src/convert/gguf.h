@@ -56,8 +56,15 @@ struct GgufFile {
     nlohmann::json metadata = nlohmann::json::object();
     // Value type of each key (for an ARRAY, the element type) and whether it is an array.
     std::map<std::string, std::pair<GgufValueType, bool>> types;
-    // The arrays `metadata` leaves out (GgufArrays::Short) and their lengths.
-    std::map<std::string, std::uint64_t> left_out;
+
+    // The arrays `metadata` leaves out (GgufArrays): their lengths, and under InPlace their items.
+    struct LeftOut {
+        std::uint64_t count    = 0;
+        const std::byte* items = nullptr;
+        const std::byte* end   = nullptr;
+    };
+
+    std::map<std::string, LeftOut> left_out;
     std::vector<GgufTensor> tensors;
 
     [[nodiscard]] bool has(const std::string& key) const { return metadata.contains(key); }
@@ -66,17 +73,28 @@ struct GgufFile {
         const auto it = metadata.find(key);
         return it == metadata.end() ? nullptr : &*it;
     }
+
+    // The length of the array `key`, in `metadata` or left out of it; nullopt: there is none.
+    [[nodiscard]] std::optional<std::uint64_t> array_length(const std::string& key) const;
+    // Whether array() reads it: in `metadata`, or in place.
+    [[nodiscard]] bool holds_array(const std::string& key) const;
+    // Its items, T std::string, int or float; empty where there is no such array. Throws where they
+    // are of another type, and for one that was left out and is not in place.
+    template <class T>
+    [[nodiscard]] std::vector<T> array(const std::string& key) const;
 };
 
-// Whether a parse keeps every array of the metadata, or passes over the long ones: the tokenizer's
-// three lists have some 700,000 items, and most readers of a header want its other keys and its
-// tensors.
-enum class GgufArrays : std::uint8_t { All, Short };
+// Which arrays of the metadata a parse keeps. The tokenizer's three lists have some 700,000 items,
+// most of the time a parse takes, and most readers of a header want its other keys and its tensors:
+// Short passes over the arrays of more than kShortArray items. InPlace does too and keeps where
+// they lie in the parsed bytes, which have to outlive the GgufFile and its copies.
+enum class GgufArrays : std::uint8_t { All, InPlace, Short };
 inline constexpr std::uint64_t kShortArray = 4096; // items, at most
 
 // Parse a whole GGUF file held in memory. `label` names it in errors. Checks every tensor's type,
 // byte size, alignment and extent against the file.
-[[nodiscard]] GgufFile parse_gguf(const std::byte* data, std::size_t size, const std::string& label);
+[[nodiscard]] GgufFile parse_gguf(const std::byte* data, std::size_t size, const std::string& label,
+                                  GgufArrays arrays = GgufArrays::All);
 
 // The same from the first `size` bytes of a file of `file_size` (its metadata before its tensors
 // are downloaded): tensor extents are checked against `file_size`. Throws GgufTruncated when the
@@ -100,8 +118,10 @@ struct GgufMetadataPrefix {
     std::vector<std::string> keys; // in the file's order
     bool complete           = false;
 };
+
 [[nodiscard]] GgufMetadataPrefix parse_gguf_metadata_prefix(const std::byte* data, std::size_t size,
-                                                            const std::string& label);
+                                                            const std::string& label,
+                                                            GgufArrays arrays = GgufArrays::All);
 
 // Whether a GGUF model carries MTP (NextN) layers by its metadata (<arch>.nextn_predict_layers,
 // as plan_facts and gguf_model.cpp read it): false when all the metadata was read without it, or

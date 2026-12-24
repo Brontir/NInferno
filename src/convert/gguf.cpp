@@ -12,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 namespace ninferno::convert {
 namespace {
@@ -46,6 +47,8 @@ public:
     }
 
     [[nodiscard]] std::size_t position() const noexcept { return at_; }
+
+    [[nodiscard]] const std::byte* here() const noexcept { return data_ + at_; }
     [[nodiscard]] std::size_t remaining() const noexcept { return size_ - at_; }
 
     // Refuses `count` items of at least `bytes` each that the bytes held cannot contain: a
@@ -200,13 +203,19 @@ std::string read_pair(Reader& in, std::uint64_t file_size, GgufFile& out,
         if (count > file_size) { in.fail(key + ": implausible array length"); }
         in.need_items(count, min_bytes(static_cast<GgufValueType>(element)));
         out.types[key] = {static_cast<GgufValueType>(element), true};
-        if (arrays == GgufArrays::Short && count > kShortArray) {
+        if (arrays != GgufArrays::All && count > kShortArray) {
+            GgufFile::LeftOut left{.count = count};
+            const std::byte* const items = in.here();
             if (static_cast<GgufValueType>(element) == GgufValueType::STRING) {
                 for (std::uint64_t j = 0; j < count; ++j) { in.skip(in.read<std::uint64_t>()); }
             } else {
                 in.skip(count * min_bytes(static_cast<GgufValueType>(element)));
             }
-            out.left_out[key] = count;
+            if (arrays == GgufArrays::InPlace) {
+                left.items = items;
+                left.end   = in.here();
+            }
+            out.left_out[key] = left;
             return key;
         }
         auto values = nlohmann::json::array();
@@ -337,8 +346,51 @@ std::optional<std::string> gguf_metadata_base_repository(const nlohmann::json& m
     return std::nullopt;
 }
 
-GgufFile parse_gguf(const std::byte* data, std::size_t size, const std::string& label) {
-    return parse(data, size, size, label, GgufArrays::All);
+std::optional<std::uint64_t> GgufFile::array_length(const std::string& key) const {
+    if (const auto* kept = find(key); kept && kept->is_array()) { return kept->size(); }
+    const auto left = left_out.find(key);
+    return left != left_out.end() ? std::optional(left->second.count) : std::nullopt;
+}
+
+bool GgufFile::holds_array(const std::string& key) const {
+    if (const auto* kept = find(key)) { return kept->is_array(); }
+    const auto left = left_out.find(key);
+    return left != left_out.end() && left->second.items != nullptr;
+}
+
+template <class T>
+std::vector<T> GgufFile::array(const std::string& key) const {
+    std::vector<T> out;
+    if (const auto* kept = find(key); kept && kept->is_array()) {
+        out.reserve(kept->size());
+        for (const auto& item : *kept) { out.push_back(item.template get<T>()); }
+        return out;
+    }
+    const auto left = left_out.find(key);
+    if (left == left_out.end()) { return out; }
+    const auto& [count, items, end] = left->second;
+    if (items == nullptr) { throw std::logic_error(key + ": left out of the parsed metadata"); }
+    const GgufValueType type = types.at(key).first;
+    Reader in(items, static_cast<std::size_t>(end - items), key);
+    out.reserve(count);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        if constexpr (std::is_same_v<T, std::string>) {
+            if (type != GgufValueType::STRING) { in.fail("not an array of strings"); }
+            out.push_back(in.string());
+        } else {
+            out.push_back(scalar(in, type).template get<T>());
+        }
+    }
+    return out;
+}
+
+template std::vector<std::string> GgufFile::array<std::string>(const std::string& key) const;
+template std::vector<int> GgufFile::array<int>(const std::string& key) const;
+template std::vector<float> GgufFile::array<float>(const std::string& key) const;
+
+GgufFile parse_gguf(const std::byte* data, std::size_t size, const std::string& label,
+                    GgufArrays arrays) {
+    return parse(data, size, size, label, arrays);
 }
 
 GgufFile parse_gguf_head(const std::byte* data, std::size_t size, std::uint64_t file_size,
@@ -348,7 +400,7 @@ GgufFile parse_gguf_head(const std::byte* data, std::size_t size, std::uint64_t 
 }
 
 GgufMetadataPrefix parse_gguf_metadata_prefix(const std::byte* data, std::size_t size,
-                                              const std::string& label) {
+                                              const std::string& label, GgufArrays arrays) {
     Reader in(data, size, label);
     // The file's size is not known here: the counts and the array lengths are bounded by the
     // largest file a 64-bit offset names.
@@ -358,7 +410,7 @@ GgufMetadataPrefix parse_gguf_metadata_prefix(const std::byte* data, std::size_t
     GgufMetadataPrefix out;
     try {
         for (std::uint64_t i = 0; i < header.kv_count; ++i) {
-            out.keys.push_back(read_pair(in, kAnySize, file));
+            out.keys.push_back(read_pair(in, kAnySize, file, arrays));
         }
         out.complete = true;
     } catch (const GgufTruncated&) {} // the pairs read whole before the bytes ended

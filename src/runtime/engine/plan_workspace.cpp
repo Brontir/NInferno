@@ -972,6 +972,35 @@ PlanWorkspaceAnswer family_workspace(const PlanModelFacts& model, const PlanRung
 
 } // namespace
 
+namespace {
+
+// The family of an artifact's text component; nullopt without one.
+std::optional<std::string> text_family(const artifact::Reader& reader) {
+    const auto& directory = reader.directory();
+    const auto text       = directory.components.find("text");
+    if (text == directory.components.end()) { return std::nullopt; }
+    return text->second.config.value("model_type", std::string());
+}
+
+// The families beside Gemma 4 whose start reads its tokenizer through the HF text frontend
+// (hf_text_frontend.h): the dense decoder's, NemotronH's and Inkling 2's.
+bool hf_tokenizer_family(std::string_view type) {
+    return hf_decoder_family(type) || type == "inkling2_text";
+}
+
+} // namespace
+
+void build_start_tokenizer(const std::filesystem::path& artifact) {
+    const artifact::Reader reader(artifact);
+    const std::optional<std::string> type = text_family(reader);
+    if (!type) { return; }
+    if (hf_tokenizer_family(*type) || *type == "gemma4_text") {
+        build_hf_tokenizer(reader);
+    } else {
+        models::qwen3_5::build_tokenizer(reader);
+    }
+}
+
 void register_plan_workspace_queries() {
     set_plan_workspace_query(
         [](const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
@@ -986,15 +1015,10 @@ void register_plan_workspace_queries() {
     // against), and the HF text frontend's of the dense decoder and NemotronH (hf_text_frontend.h).
     set_plan_tokenizer_query([](const artifact::Reader& reader) -> std::optional<std::uint32_t> {
         try {
-            const auto& directory = reader.directory();
-            const auto text       = directory.components.find("text");
-            if (text == directory.components.end()) { return std::nullopt; }
-            const std::string type = text->second.config.value("model_type", std::string());
-            // Inkling 2's start reads the HF text frontend too (inkling2_family.cpp).
-            if (hf_decoder_family(type) || type == "inkling2_text") {
-                return hf_public_token_count(reader);
-            }
-            return models::qwen3_5::public_token_count(reader);
+            const std::optional<std::string> type = text_family(reader);
+            if (!type) { return std::nullopt; }
+            return hf_tokenizer_family(*type) ? hf_public_token_count(reader)
+                                              : models::qwen3_5::public_token_count(reader);
         } catch (const std::exception&) { return std::nullopt; }
     });
 }

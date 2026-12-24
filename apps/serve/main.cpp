@@ -48,8 +48,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <future>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -404,6 +406,23 @@ int main(int argc, char** argv) {
             std::cout.flush();
             return plan.fits ? 0 : 2;
         }
+        // The driver takes a fifth of a second to open the card: beside the reading that comes
+        // before the first question about it.
+        const auto beside = [](auto work) {
+            return std::async(std::launch::async, [work = std::move(work)] {
+                try {
+                    work();
+                } catch (const std::exception&) {} // whoever asks next says why
+            });
+        };
+        std::future<void> card, tokenizer;
+        // Every step up to the engine reads the artifact's directory: parsed once.
+        std::optional<ninferno::artifact::ScopedDirectories> directories(std::in_place);
+        if (!options.prepare_only) { // (which may need none)
+            card = beside([device = options.device] {
+                (void)ninferno::product::plan_device_of_cuda(device, true);
+            });
+        }
         // The model named on the command line, as an artifact: fetched and converted first when
         // it is a hub id or a checkpoint (serve/model_source.h).
         const ninferno::serve::ModelSource source =
@@ -430,6 +449,10 @@ int main(int argc, char** argv) {
         if (options.prepare_only) {
             logger->info("model | prepared {}", options.artifact_path);
             return 0;
+        }
+        if (!options.plan_only) { // the load's, built beside the choice
+            tokenizer = beside(
+                [path = options.artifact_path] { ninferno::runtime::build_start_tokenizer(path); });
         }
         // --activations given that the model's family does not run: refused before any weight
         // loads, with the plan's words (product::activation_refusal), not run at another mode.
@@ -494,6 +517,7 @@ int main(int argc, char** argv) {
         }
 
         ninferno::serve::GenerationService service(options, startup_log.observer());
+        directories.reset();
         startup_log.engine_ready(service.load_summary());
         operational_log.engine_capacity(service);
 

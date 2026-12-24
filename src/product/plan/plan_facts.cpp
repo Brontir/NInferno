@@ -1557,7 +1557,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     const auto left = head.left_out.find("tokenizer.ggml.tokens");
     Geometry g      = geometry_of_gguf(
         head.metadata, [&names](const std::string& n) { return names.count(n) > 0; },
-        left != head.left_out.end() ? left->second : 0);
+        left != head.left_out.end() ? left->second.count : 0);
     bool has_output = false;
     std::set<std::string> formats, layer_formats, rest_formats;
     std::uint64_t tensor_bytes = 0;

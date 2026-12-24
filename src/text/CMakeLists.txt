@@ -1,6 +1,7 @@
 add_library(ninferno_text STATIC
   pattern.cpp
   hf_token_codec.cpp
+  tokenizer_ids.cpp
   tokenizer.cpp
   onig_unicode.cpp
   unicode.cpp

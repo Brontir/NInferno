@@ -1,9 +1,10 @@
 // Reading GGUF headers (convert/gguf_headers.h): the walk that finds a header's end at any cut of
 // the bytes, a header read by its two ends beside another, what is kept on disk, and a parse that
-// leaves the long arrays out.
+// leaves the long arrays out, with the tokenizer files' roles told from what it keeps.
 
 #include "convert/gguf.h"
 #include "convert/gguf_headers.h"
+#include "convert/gguf_resources.h"
 #include "gguf_writer.h"
 #include "support/temp_dir.h"
 
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -283,13 +285,15 @@ void test_short_arrays() {
     const auto header  = file.bytes.substr(0, file.header);
     GgufFile all       = parsed(header, file.bytes.size());
     const GgufFile few = parsed(header, file.bytes.size(), GgufArrays::Short);
-    check(few.left_out == std::map<std::string, std::uint64_t>{{"tokenizer.ggml.merges", 30000},
-                                                               {"tokenizer.ggml.token_type", 60000},
-                                                               {"tokenizer.ggml.tokens", 60000}},
+    std::map<std::string, std::uint64_t> left;
+    for (const auto& [key, array] : few.left_out) { left[key] = array.count; }
+    check(left == std::map<std::string, std::uint64_t>{{"tokenizer.ggml.merges", 30000},
+                                                       {"tokenizer.ggml.token_type", 60000},
+                                                       {"tokenizer.ggml.tokens", 60000}},
           "the arrays left out and their lengths");
     check(all.left_out.empty(), "a whole parse leaves none out");
     check(!same_header(all, few), "they are not in the metadata");
-    for (const auto& [key, count] : few.left_out) { all.metadata.erase(key); }
+    for (const auto& [key, array] : few.left_out) { all.metadata.erase(key); }
     check(same_header(all, few), "the rest is the same");
 
     GgufWriter twice;
@@ -321,6 +325,74 @@ void test_local_file(const fs::path& dir) {
     check(refused, "a file of another format is refused");
 }
 
+// The tokenizer files rebuilt from a header whose long arrays are read in place are those rebuilt
+// from it parsed whole, and their roles are told without writing them.
+void test_frontend_roles() {
+    struct Case {
+        std::string name, kind, pre = "qwen2";
+        bool stop = true, chat = true, add_bos = false, bos = false;
+    };
+
+    for (const Case& c : std::vector<Case>{
+             {"gpt2", "gpt2"},
+             {"no token that ends a text", "gpt2", "qwen2", false},
+             {"no template", "gpt2", "qwen2", true, false},
+             {"a BOS token to add and none named", "gpt2", "qwen2", true, true, true},
+             {"a BOS token to add", "gpt2", "qwen2", true, true, true, true},
+             {"another pre-tokenizer", "gpt2", "nobody's"},
+             {"Gemma 4", "gemma4"},
+             {"a kind that is not rebuilt", "bert"},
+             {"SentencePiece", "llama", ""},
+             {"SentencePiece without scores", "llama", "none"},
+         }) {
+        GgufWriter w;
+        w.kv_str("general.architecture", "qwen35");
+        w.kv_str("tokenizer.ggml.model", c.kind);
+        w.kv_str("tokenizer.ggml.pre", c.pre);
+        std::vector<std::string> tokens, merges;
+        std::vector<std::int32_t> kinds;
+        std::vector<float> scores;
+        for (int i = 0; i < 6000; ++i) {
+            tokens.push_back("tok" + std::to_string(i));
+            merges.push_back("to k" + std::to_string(i));
+            kinds.push_back(i < 5990 ? 1 : 3);
+            scores.push_back(static_cast<float>(-i));
+        }
+        if (c.kind == "llama" && c.pre.empty()) { w.kv_arr_f32("tokenizer.ggml.scores", scores); }
+        w.kv_arr_str("tokenizer.ggml.tokens", tokens);
+        w.kv_arr_i32("tokenizer.ggml.token_type", kinds);
+        w.kv_arr_str("tokenizer.ggml.merges", merges);
+        if (c.stop) { w.kv_u32("tokenizer.ggml.eos_token_id", 5995); }
+        if (c.bos) { w.kv_u32("tokenizer.ggml.bos_token_id", 5994); }
+        if (c.add_bos) { w.kv_bool("tokenizer.ggml.add_bos_token", true); }
+        if (c.chat) { w.kv_str("tokenizer.chat_template", "{{ messages }}"); }
+        w.tensor("token_embd.weight", {8, 8}, 0, std::vector<std::uint8_t>(256, 7));
+        const auto written = w.finish();
+        const std::string bytes(written.begin(), written.end());
+        const GgufFile whole = parsed(bytes, bytes.size());
+        const GgufFile place = parsed(bytes, bytes.size(), GgufArrays::InPlace);
+        for (const char* key : {"tokenizer.ggml.tokens", "tokenizer.ggml.merges"}) {
+            check(!place.has(key) && place.holds_array(key) && place.array_length(key) == 6000 &&
+                      place.array<std::string>(key) == whole.array<std::string>(key),
+                  c.name + ": " + key + " is read in place");
+        }
+        check(place.array<int>("tokenizer.ggml.token_type") == kinds &&
+                  whole.array<int>("tokenizer.ggml.token_type") == kinds,
+              c.name + ": the types too");
+        check(!place.holds_array("tokenizer.ggml.nothing") &&
+                  place.array<int>("tokenizer.ggml.nothing").empty() &&
+                  !place.array_length("tokenizer.ggml.model"),
+              c.name + ": there is no other array");
+        const RebuiltResources files = gguf_frontend_resources(whole);
+        const RebuiltResources again = gguf_frontend_resources(place);
+        check(again.files == files.files && again.notes == files.notes,
+              c.name + ": the same files either way");
+        std::set<std::string> roles;
+        for (const auto& [role, text] : files.files) { roles.insert(role); }
+        check(gguf_frontend_roles(place) == roles, c.name + ": the roles are the files'");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -330,6 +402,7 @@ int main() {
     test_store(dir.path());
     test_short_arrays();
     test_local_file(dir.path());
+    test_frontend_roles();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
