@@ -1525,6 +1525,17 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     (nsys, C 1): 13.8 us a mix against 14.7 before. The 16-column fused kernels lose there, so
     without early start the fused form stops at T 8 (T 4 on the 3060 class); the 4090's T 16 (fused
     21.4 against 13.8 for the linears alone) agrees.
+- **Round 4 (24.12, one arithmetic at every width; [decision 142](decisions.md)).** The exact mode
+  needs a column's bytes from its values alone. `down_wide_kernel`: 17 warps of 16 rows by 32
+  columns of one 512-value slice, so a slice's activation is staged once; the quarters' and slices'
+  sums keep `down_mma_kernel`'s order. `down_reduce_kernel` adds the slices up and `up_mma_kernel`
+  takes 16 warps by 32 columns. Us a mix, Q8_0, at 32 / 64 / 256 / 1024 columns: RTX 5090 39.7 /
+  43.3 / 63.5 / 208, RTX 4090 47.8 / 53.5 / 81.5 / 293; the chain through linear() 17.3 / 21.4 /
+  50.5 / 147 and 19.4 / 26.0 / 62.3 / 231 in the default mode, 281 and 406 at 1024 in the exact one.
+  ncu of the down tile (RTX 4090, 1024 columns): 0.89 instructions a clock of 4, 4.2 warps a
+  scheduler, a third of the stalls on L1/L2 loads, a quarter on a busy math pipe, tensor pipe 17 %.
+  Tried first: the narrow tiles in passes of 16 columns side by side, 514 and 503 us at 1024; one
+  CTA over all sixteen slices, 268 and 350, but 87 and 131 at 32.
 
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts

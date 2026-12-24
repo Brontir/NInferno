@@ -132,7 +132,7 @@ void qwen4_qsa_call(WorkspaceLayoutBuilder& layout, std::int32_t tokens, std::in
     (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, rows) + 4096);
     if (width <= ops::kQwen4QsaMaxSparseRows) {
         alloc_scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
-                                  keys, width, rows, heads, device_execution));
+                                  storage, keys, width, rows, heads, device_execution));
     }
     alloc_scratch(layout, ops::qwen4_qsa_masked_attention_workspace_bytes(
                               storage, envelope, width, rows, heads, device_execution));
