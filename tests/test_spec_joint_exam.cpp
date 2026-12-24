@@ -503,6 +503,7 @@ int judge_start_rounds(const sp::Registry& registry) {
                       " within 3 % of the fastest " + r->best);
             ++cells;
         }
+        expect(timed > 0, name + ": the profile prices the configurations timed");
         if (timed > 0) {
             std::printf("%s: the price of %d rounds %.1f %% off on the mean\n", name.c_str(), timed,
                         100 * error / timed);
