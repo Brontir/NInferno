@@ -24,6 +24,7 @@
 #include "core/machine_facts.h"
 #include "core/ascii.h"
 #include "core/format_facts.h"
+#include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_analyzer.h"
 #include "spec/analyzer_price.h"
 #include "spec/pairs.h"
@@ -92,15 +93,31 @@ constexpr const char* kQ8Curve =
     "price (format_of_facts), and the depth it picks is 3 to 6 % slower than the sweep's fastest: "
     "#1537's per-chip step at 9-32 verify rows";
 
-constexpr const char* kExactNorms =
-    "BF16 activations add 1.4 ms to the RTX 5090's round of 18 rows of Qwen3.8 27B, the price 0.2: "
-    "by nsys half of it is the tile's, half the recurrent layers' norms, whose two 48-row "
-    "projections run apart from them (96 calls of 8.8 us)";
-
 constexpr const char* kExactRounds =
     "the tile's law of 16-bit activations is up to 15 % off at 48 columns (a round's matrices of "
     "Gemma 4 12B at 24 tokens: RTX 5070 Ti +15 %, RTX 5090 +7, RTX 4090 -8), and the two depths "
     "lie 4 % apart";
+
+// The ring tile's price against the tuner past 32 columns (#1668: a round's matrices of Gemma 4
+// 12B, the tuner's medians over the price), by the term that moves the cell.
+constexpr const char* kTile256 =
+    "#1668, item 3: on Ada the 16-bit tile of 256 threads is priced further under its time than "
+    "the tile of 56 to 64 columns (RTX 4090: 11 % under at 20 tokens and 5 % at 30; RTX 4070 Ti "
+    "SUPER: 7 % at 24 and 2 % at 36), so the price puts mtp:3 first where mtp:5 leads by 3.3 % "
+    "(RTX 4090, five streams) and by 4.2 % (RTX 4070 Ti SUPER, six)";
+constexpr const char* kAda48Columns =
+    "#1668, item 1: an Ada int8 tile of 48 columns takes 2 to 3 us a call more than its price "
+    "(41 to 48 tokens: 1.1 ms a round, priced 0.5), so the table keeps mtp:5 at seven and eight "
+    "streams of Qwen3.8 27B on the RTX 4090 where its rounds' own runs mtp:3: 6.1 and 6.4 %";
+constexpr const char* kBlackwellColumns =
+    "#1668, item 2: a Blackwell int8 tile's price grows with the columns faster than its calls "
+    "(RTX 5070 Ti: 9 % over at 36 to 40 tokens, 13 % at 42 to 48), so the price keeps mtp:3 at "
+    "six and seven streams where mtp:5 and mtp:4 lead by 3.2 and 3.0 %";
+constexpr const char* kLeastGain3060 =
+    "the least gains of depths 3 and 4 lie 2.3 % apart by the price (a round of 28 tokens is "
+    "priced 16.6 % over its time, one of 35 tokens 14.0 %) and the table takes the least gain's "
+    "depth: mtp:4 at seven and eight streams of the RTX 3060 where its rounds' own runs mtp:3, "
+    "8.5 and 7.9 % (#1668)";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
@@ -329,11 +346,19 @@ constexpr Known kKnown[] = {
     {"l2080 unsloth/Qwen3.5-9B-GGUF Q4_K_M C8 *", kQ8Curve},
     {"l4070s unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *", kQ8Curve},
     {"l4070s unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C5 *", kQ8Curve},
-    {"l4090 Q4_K_M exact start rounds C3", kExactRounds},
-    {"l4090 Q4_K_M exact start rounds C4", kExactRounds},
     {"l5070 Q4_K_M exact start rounds C4", kExactRounds},
     {"l5090 Q4_K_M exact start rounds C4", kExactRounds},
-    {"l5090 UD-Q4_K_S exact start rounds C3", kExactNorms},
+    // The rounds timed anew with the 16-bit tile of 96 columns (DECISIONS 134).
+    {"l4090 Q4_K_M exact start rounds C5", kTile256},
+    {"l4070s Q4_K_M exact start rounds C6", kTile256},
+    {"l4090 UD-Q4_K_S fast start rounds C7 table", kAda48Columns},
+    {"l4090 UD-Q4_K_S fast start rounds C8 table", kAda48Columns},
+    {"l5070 Q4_K_M fast start rounds C6", kBlackwellColumns},
+    {"l5070 Q4_K_M fast start rounds C6 table", kBlackwellColumns},
+    {"l5070 Q4_K_M fast start rounds C7", kBlackwellColumns},
+    {"l5070 Q4_K_M fast start rounds C7 table", kBlackwellColumns},
+    {"l3060 Q4_K_M fast start rounds C7 table", kLeastGain3060},
+    {"l3060 Q4_K_M fast start rounds C8 table", kLeastGain3060},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
@@ -442,6 +467,13 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
 // model and activations: at each count of streams the depth the price ranks first and the one the
 // load table runs against the fastest by those times, all at the profile's tokens a round, and the
 // price of the round itself.
+// A row is judged by the build of its card's own architecture. Past eight rows the price asks the
+// dispatch which kernel a call gets (analyzer_price.cpp), and a build's dispatch answers for the
+// kernels it compiles: of a card that runs another build's it names what this one would run
+// there. Over the rows' 68,564 priced calls the builds for sm_75, sm_86 and sm_89 agreed on every
+// one and the build for sm_120a named another route for 482, the small matrices the tile leaves
+// to the ranking from nine tokens on (an RTX 4070 Ti SUPER's 512x3840 at 10 to 16 tokens: 4.8 us
+// in its own build, 27.9 us there).
 int judge_start_rounds(const sp::Registry& registry) {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tests/fixtures/spec_load/start_rounds.json");
@@ -459,6 +491,12 @@ int judge_start_rounds(const sp::Registry& registry) {
         gpu.activations = activations == "exact" ? ninferno::ActivationMode::Exact
                                                  : ninferno::ActivationMode::Fast;
         const auto card = sp::card_rates(gpu);
+        namespace kf    = ninferno::ops::detail::generic::kernel_facts;
+        if (kf::release_arch(card.compute_capability / 10, card.compute_capability % 10) !=
+            kf::build_arch()) {
+            std::printf("%s: not judged, its card runs another build's kernels\n", name.c_str());
+            continue;
+        }
         // The proposal head of the artifact timed, where it had one: its drafts read those rows.
         sp::SelectOptions options;
         if (row.contains("proposal_rows")) {
@@ -874,7 +912,15 @@ int main() {
     }
     expect(load_cells >= 10, "the automatic choice's cells judged: " + std::to_string(load_cells));
     const int start_cells = judge_start_rounds(registry);
-    expect(start_cells >= 90, "the start's own rounds judged: " + std::to_string(start_cells));
+    // Seven counts of streams a row of the build's own cards: six rows on sm_120a, nine on sm_89,
+    // five on sm_86, two on sm_75.
+    const std::string_view arch = ninferno::ops::detail::generic::kernel_facts::build_arch();
+    const int own_rows =
+        arch == "120a" ? 6 : arch == "89" ? 9 : arch == "86" ? 5 : arch == "75" ? 2 : 0;
+    std::printf("the start's own rounds judged: %d cells, %d rows of sm_%s cards\n", start_cells,
+                own_rows, std::string(arch).c_str());
+    expect(start_cells >= 7 * own_rows,
+           "the start's own rounds judged: " + std::to_string(start_cells));
     expect(r1_cells >= 20 && joint_cells >= 10 && pick_cells >= 14 && table_cells >= 30,
            "the exam covers the stands' cells (" + std::to_string(r1_cells) + " R_1, " +
                std::to_string(joint_cells) + " R_1 / R_C, " + std::to_string(pick_cells) +
