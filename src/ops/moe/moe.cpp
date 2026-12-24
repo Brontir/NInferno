@@ -909,8 +909,11 @@ bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t token
 
 double expert_bytes_per_weight(const MoeWeights& w) {
     const auto values = [](const Weight& bank) { return static_cast<double>(bank.n) * bank.k; };
-    return static_cast<double>(w.gate_up.payload_bytes + w.down.payload_bytes) /
-           (values(w.gate_up) + values(w.down));
+    // A bank of some rows of a larger weight has the whole weight's payload (Weight::priced_bytes).
+    const auto bytes = [](const Weight& bank) {
+        return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
+    };
+    return (bytes(w.gate_up) + bytes(w.down)) / (values(w.gate_up) + values(w.down));
 }
 
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
