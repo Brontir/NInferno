@@ -67,15 +67,14 @@ struct Config {
         return kv_source[static_cast<std::size_t>(layer)] == layer;
     }
 
-    // Whether no layer reads another's keys and values: then a prefill call whose sliding ring
-    // is too short for it (TargetPass::layers, ring_short: a vision plan's chunk-wide rings are
-    // not) runs each sliding layer's cache writes and attention in calls of at most
-    // kRingCallTokens columns, and a lane's ring needs window + kRingCallTokens - 1 rows rather
-    // than window + the prefill chunk - 1 (the session Target allocates one more, window + the call
-    // width, as for an unsplit chunk). A layer that read a source's ring after the source had
-    // stepped through the whole chunk would find its early rows overwritten, so a model with KV
-    // sharing keeps the chunk-wide ring.
-    [[nodiscard]] bool splits_ring_calls() const noexcept {
+    // Whether no layer reads another's keys and values: then a lane's sliding rings need window +
+    // kRingCallTokens - 1 rows rather than window + the prefill chunk - 1 (the session Target
+    // allocates one more, window + the call width, as for a chunk-wide ring). A prefill call wider
+    // than that keeps its rows in the workspace until the layer has attended (TargetPass::layers)
+    // and leaves the last ones in the ring. A layer that read a source's ring after the source had
+    // written the whole chunk would miss its early rows, so a model with KV sharing keeps the
+    // chunk-wide ring.
+    [[nodiscard]] bool short_rings() const noexcept {
         for (std::size_t i = 0; i < kv_source.size(); ++i) {
             if (kv_source[i] != static_cast<std::int32_t>(i)) return false;
         }
@@ -83,12 +82,11 @@ struct Config {
     }
 };
 
-// The widest sliding-layer call of a split prefill (Config::splits_ring_calls). Each lane keeps a
-// ring of window + the widest call - 1 rows, so with a 2048-token chunk Gemma 4 31B's 50 sliding
-// layers (16 KV heads x 256, BF16) took 3071 rows = 2.34 GiB a lane, 18.7 of the 19.9 GiB its
-// C = 8, 2,048-token plan needed (#1252); at 256 columns a lane's ring is 1279 rows (0.98 GiB).
-// A 256-query call still gives the sliding attention 32 heads x 4 query tiles of 64; the extra
-// launches (two a sliding layer per 256 columns) are a few ms against a chunk's seconds.
+// The widest call a lane's short sliding rings hold (Config::short_rings): window + it - 1 rows.
+// With chunk-wide rings and a 2048-token chunk Gemma 4 31B's 50 sliding layers (16 KV heads x 256,
+// BF16) took 3071 rows = 2.34 GiB a lane, 18.7 of the 19.9 GiB its C = 8, 2,048-token plan needed
+// (#1252); at 256 columns a lane's ring is 1279 rows (0.98 GiB). A wider call's rows wait in the
+// workspace, one place for all lanes and layers: 32 MiB for that model and chunk.
 inline constexpr std::uint32_t kRingCallTokens = 256;
 
 [[nodiscard]] Config parse_config(const artifact::Json& text_config);

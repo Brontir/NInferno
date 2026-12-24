@@ -17,6 +17,8 @@ inline std::int32_t gemma4_kv_heads(const Gemma4AttentionLaunch& launch) {
 }
 
 inline Gemma4AttentionArgs gemma4_attention_args(const Gemma4AttentionLaunch& launch) {
+    const Gemma4KvLayer* const own = launch.call_rows;
+    const bool own_codes           = own != nullptr && own->k_scale.data != nullptr;
     return {
         .q       = static_cast<const __nv_bfloat16*>(launch.q.data),
         .cache_k = launch.cache_k.data,
@@ -48,6 +50,11 @@ inline Gemma4AttentionArgs gemma4_attention_args(const Gemma4AttentionLaunch& la
         .chain_spans  = 0,
         .places = launch.places != nullptr ? static_cast<const std::int32_t*>(launch.places->data)
                                            : nullptr,
+        .call_k = own != nullptr ? own->k.data : nullptr,
+        .call_v = own != nullptr ? own->v.data : nullptr,
+        .call_k_scale  = own_codes ? static_cast<const float*>(own->k_scale.data) : nullptr,
+        .call_v_scale  = own_codes ? static_cast<const float*>(own->v_scale.data) : nullptr,
+        .call_capacity = own != nullptr ? own->k.ne[1] : 0,
     };
 }
 
