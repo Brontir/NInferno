@@ -1032,6 +1032,67 @@ void test_drafter_kind_over_loads() {
     }
 }
 
+// A target not converted yet is priced at the draft head rows its conversion will keep
+// (spec::ResolvedSpeculation::planned_rows), as the converted file then is. unsloth's
+// Qwen3.5-9B-MTP UD-Q5_K_XL on an RTX 4070 Ti: the lab's artifact drafts with the whole head, and
+// at its price the first start of four and eight streams took DFlash, fetched it, converted again
+// and served MTP.
+void test_planned_draft_head() {
+    pr::PlanSourceFacts facts;
+    facts.model.model_type        = "qwen3_5_text";
+    facts.model.architecture      = "qwen35";
+    facts.model.hidden            = 4096;
+    facts.model.weight_bytes      = 6863376384; // the file's tensor table
+    facts.model.embedding_bytes   = 699269120;
+    facts.model.head_bytes        = 834355200;
+    facts.model.mtp_bytes         = 180471808;
+    facts.shape.hidden_size       = 4096;
+    facts.shape.num_hidden_layers = 32;
+    facts.shape.vocab_size        = 248320;
+    facts.shape.builtin_mtp       = true;
+    facts.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    std::string error;
+    const auto device = pr::plan_device_of_board("4070 Ti,linux,headless", &error);
+    check(device.has_value(), "4070 Ti: " + error);
+    const auto subject_of = [&](const pr::PlanSourceFacts& f) {
+        return pr::planned_subject(
+            pr::PlannedTarget{.repo          = "unsloth/Qwen3.5-9B-MTP-GGUF",
+                              .facts         = f,
+                              .gguf          = true,
+                              .with_drafters = true,
+                              .quant         = "UD-Q5_K_XL",
+                              .commit        = "9716a636ee4bddc3fed678220b7a33dd2a4160ae"},
+            device ? pr::gpu_key_of(*device) : spec::GpuKey{});
+    };
+    const auto default_of = [](const pr::SpeculationSubject& subject, std::uint32_t streams) {
+        pr::SpeculationAsk ask;
+        ask.per_request_from_profile = true;
+        const pr::DrafterAxis axis   = pr::drafter_axis(subject, ask, streams);
+        return axis.default_drafter == 0 ? std::string("plain")
+                                         : axis.options.at(axis.default_drafter - 1).label;
+    };
+    // Its size unread (no vocabulary): the lab artifact's rows.
+    const pr::SpeculationSubject unread = subject_of(facts);
+    check(unread.resolved && !unread.resolved->planned_rows, "no vocabulary: no rows planned");
+    facts.model.vocab                    = 248320;
+    const pr::SpeculationSubject subject = subject_of(facts);
+    check(subject.resolved && subject.resolved->planned_rows.has_value(), "the rows are planned");
+    if (!subject.resolved || !subject.resolved->planned_rows) { return; }
+    // What the converter keeps: 65,536 rows for MTP, 147,456 for DFlash by its bytes, which this
+    // plan does not know yet (a step of 8,192 less).
+    const spec::ProposalRows& rows = *subject.resolved->planned_rows;
+    check(rows.of("mtp") == 65536, "MTP's rows: " + std::to_string(rows.of("mtp")));
+    check(rows.of("dflash") == 139264, "DFlash's rows: " + std::to_string(rows.of("dflash")));
+    for (const std::uint32_t streams : {1U, 4U, 8U}) {
+        const std::string label = default_of(subject, streams);
+        std::cout << "planned draft head, " << streams
+                  << " streams: " << default_of(unread, streams) << " at the lab's rows, " << label
+                  << " at its own\n";
+        check(label.rfind(streams == 1 ? "dflash:" : "mtp:", 0) == 0,
+              std::to_string(streams) + " streams plan " + label);
+    }
+}
+
 namespace {
 
 // #1331: Volta's tables measured on the lab's Quadro GV100 (spec-tune --load 2,4,8, context 8192).
@@ -1253,6 +1314,7 @@ int main() {
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
     test_drafter_kind_over_loads();
+    test_planned_draft_head();
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
     test_measured_class_profile_over_sibling();
