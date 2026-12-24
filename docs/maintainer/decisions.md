@@ -6395,8 +6395,8 @@ rounds until all answers are written, no side drafts / 2 / 10:
 | RTX 3090, UD-Q4_K_S | 255 / 226 / 212 | - / 45 / 78 |
 | RTX 4070 Ti SUPER, UD-IQ3_XXS | 261 / 245 / 234 | - / 48 / 120 |
 
-**Measured, served.** Qwen3.5 9B Q4_K_M, default starts with `--side-drafts auto` against `off`, 20 chats of 256 tokens a stream, the arms in the
-order off, auto, auto, off: tokens a second and ms a round.
+**Measured, served.** `unsloth/Qwen3.5-9B-MTP-GGUF` Q4_K_M, whose default start drafts with its MTP layer, `--side-drafts auto` against `off`, 20
+chats of 256 tokens a stream, the arms in the order off, auto, auto, off: tokens a second and ms a round.
 
 | Board | requests | off | auto | |
 |---|---:|---:|---:|---:|
@@ -6415,6 +6415,8 @@ order off, auto, auto, off: tokens a second and ms a round.
 
 **Not covered.**
 
+- *The choice of a drafter* rests on pairs measured without side drafts. The plain `unsloth/Qwen3.5-9B-GGUF` starts with DFlash, which has none:
+  234 and 651 tokens a second at one and four requests on an RTX 4070 Ti SUPER, less than MTP gives there now.
 - *Qwen4.* Its PLE history and its QSA tails advance along a chain. Three drafts with five side drafts would give 14 % more tokens a round,
   and a column of a mixture of experts costs more than that yet (127).
 - *Mixtures of experts* of this family take none by default, for the same reason. `--side-drafts N` gives them.
