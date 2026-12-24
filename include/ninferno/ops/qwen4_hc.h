@@ -26,7 +26,8 @@ namespace ninferno::ops {
 /// The residual's streams (hyper_connection.count) and the mix's low rank (low_rank).
 inline constexpr std::int32_t kQwen4HcStreams = 4;
 inline constexpr std::int32_t kQwen4HcRank    = 256;
-/// The widest call the fused decode / verify kernels take; wider calls run the prefill form.
+/// The columns a pass of the fused decode / verify kernels takes; wider calls have tiles of their
+/// own.
 inline constexpr std::int32_t kQwen4HcFusedMaxTokens = 16;
 
 /**
@@ -90,19 +91,19 @@ struct Qwen4HcMixOutputs {
  * and out.residual = R' (the residual the block's combine then adds to, and for the head mix
  * after the last layer the MTP head's h). H = mixed.ne[0] (a multiple of 512), T = mixed.ne[1].
  *
- * Decode and verify (T <= kQwen4HcFusedMaxTokens) run two kernels: the entry update, the grouped
- * norm and the down projection with its SiLU (each CTA recomputes its slice of the norm, the four
- * 1/rms factors multiply the per-stream partial sums, a last-CTA ticket sums the slices); then the
- * up projection with the gate, the norm and the stream mean in its epilogue. Every weight byte is
- * read once for all T columns; everything else is FP32 up to the BF16 mixed. Wider calls, and
- * every call of the invariant route profile (ops/prefill_routes.h), run the prefill form: the
- * entry update and norm (xn rounded to BF16), linear() for down and up (BF16 outputs), and the
- * elementwise SiLU and gate-mix kernels.
+ * Two forms, by the width and the board. The fused one: the entry update, the grouped norm and the
+ * down projection with its SiLU (each CTA recomputes its slice of the norm, the four 1/rms factors
+ * multiply the per-stream partial sums, the slices are summed in a fixed order), then the up
+ * projection with the gate, the norm and the stream mean in its epilogue. Everything is FP32 up to
+ * the BF16 mixed, and a column's bytes do not depend on the width. Decode and verify calls take it,
+ * and every call of the invariant route profile (ops/prefill_routes.h). The unfused one, a wide
+ * call's of the other profiles: the entry update and norm (xn rounded to BF16), linear() for down
+ * and up (BF16 outputs), and the elementwise SiLU and gate-mix kernels.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
  * R'). out.inject is disjoint from entry.inject. out.mixed may alias entry.block_out. `policy` is
- * the projections' (prefill form only). `workspace` provides qwen4_hc_mix_workspace_bytes of
+ * the projections' (unfused form only). `workspace` provides qwen4_hc_mix_workspace_bytes of
  * call-scoped storage; the decode form takes its ticket from the arena's ticket page
  * (arena_tickets::kQwen4Hc) or zeroes one in its workspace.
  */

@@ -1,6 +1,6 @@
 // ninferno::ops - the Qwen4 hyper-connection Ops (contracts in ninferno/ops/qwen4_hc.h).
 //
-// Decode and verify (T <= 16): two kernels a mix.
+// Two forms (qwen4_hc_form). The fused one, for rank 256 with the inject rows merged into down:
 //   down_kernel  a CTA = 20 rows of the down weight x one 512-value slice of K (one stream's
 //                quarter at H 2048): 13 x 16 = 208 CTAs. It issues its weight loads first, then
 //                applies the entry update to its slice of R (row group 0 writes R'), sums the
@@ -10,10 +10,12 @@
 //                stream's 1/rms: y = 1/4 sum_s rstd_s sum_{k in s} down[n,k] gamma[k] R'[k].
 //   up_kernel    a CTA = 8 channels, a warp = one channel's 4 rows (s*H + c): 256 CTAs. The gate
 //                rows' dots, then mixed[c] = 1/4 sum_s R'[sH+c] rstd_s gamma[sH+c] sigmoid(gate).
-// Each weight byte is read once for all T columns; weights are decoded 8 values a lane-step.
+// Each weight byte is read once for up to 16 columns; weights are decoded 8 values a lane-step. A
+// wider call runs passes of 16 side by side, on tensor cores tiles cut for it (down_wide_kernel):
+// the sums keep their order and their FP32, so a column has the same bytes at every width.
 //
-// Prefill (T > 16), and every call of the invariant route profile: entry_norm_kernel (R', 1/rms,
-// BF16 xn), linear(down), lo_inject_kernel, linear(up), gate_mix_kernel.
+// The unfused one: entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
+// linear(up), gate_mix_kernel.
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/qwen4_hc/qwen4_hc_forms.h"
@@ -237,8 +239,7 @@ struct DownParams {
     float* inject              = nullptr; // [T][4]
     float* rstd                = nullptr; // [T][4]
 
-    // The columns of the CTA's pass: a call past 16 runs its passes side by side (grid z), each
-    // with its own partials and tickets.
+    // The columns of the CTA's pass (grid z), with partials and tickets of its own.
     template <int TB>
     __device__ __forceinline__ void take_pass(int rows) {
         if constexpr (TB >= kQwen4HcFusedMaxTokens) {
@@ -843,7 +844,6 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
     const int k_base = split * kMSlice;
     const int row0   = rg * kMRows;
     const int K      = S * p.hidden;
-    p.take_pass<TB>(kMRows);
     const int mt = warp & 1, kq = warp >> 1;
     const int ra = min(row0 + mt * 16 + g, p.n - 1), rb = min(row0 + mt * 16 + g + 8, p.n - 1);
 
@@ -1667,7 +1667,8 @@ DownFn down_kernel_for(Fmt f, int tb) {
 }
 
 template <Fmt F>
-void launch_down_wide(const DownParams& p, dim3 grid, int warps, cudaStream_t stream) {
+void launch_down_wide(const DownParams& p, dim3 grid, cudaStream_t stream) {
+    const int warps = (p.n + 15) / 16;
     need(warps <= kWideWarps, "qwen4_hc_mix", "the down projection has more rows than a CTA");
     static PerDevice<bool> raised;
     allow_dynamic_smem(raised, down_wide_kernel<F>, sizeof(WideStage<F>));
@@ -1675,18 +1676,18 @@ void launch_down_wide(const DownParams& p, dim3 grid, int warps, cudaStream_t st
                                      down_wide_kernel<F>, p));
 }
 
-void launch_down_wide(Fmt f, const DownParams& p, dim3 grid, int warps, cudaStream_t stream) {
+void launch_down_wide(Fmt f, const DownParams& p, dim3 grid, cudaStream_t stream) {
     switch (f) {
     case Fmt::Q8:
-        return launch_down_wide<Fmt::Q8>(p, grid, warps, stream);
+        return launch_down_wide<Fmt::Q8>(p, grid, stream);
     case Fmt::Bf16:
-        return launch_down_wide<Fmt::Bf16>(p, grid, warps, stream);
+        return launch_down_wide<Fmt::Bf16>(p, grid, stream);
     case Fmt::Q4K:
-        return launch_down_wide<Fmt::Q4K>(p, grid, warps, stream);
+        return launch_down_wide<Fmt::Q4K>(p, grid, stream);
     case Fmt::Q5K:
-        return launch_down_wide<Fmt::Q5K>(p, grid, warps, stream);
+        return launch_down_wide<Fmt::Q5K>(p, grid, stream);
     case Fmt::Q6K:
-        return launch_down_wide<Fmt::Q6K>(p, grid, warps, stream);
+        return launch_down_wide<Fmt::Q6K>(p, grid, stream);
     }
 }
 
@@ -1711,31 +1712,23 @@ struct DecodeSizes {
     std::size_t part, ss, lo, rstd, tickets;
 };
 
-int fused_passes(int tokens) {
-    return (tokens + kQwen4HcFusedMaxTokens - 1) / kQwen4HcFusedMaxTokens;
-}
-
 DecodeSizes decode_sizes(int hidden, int n, int tokens) {
-    const int splits     = S * hidden / kDownSlice;
-    const std::size_t tb = static_cast<std::size_t>(token_bucket(tokens)) * fused_passes(tokens);
+    const int splits = S * hidden / kDownSlice, bucket = token_bucket(tokens);
+    const std::size_t passes = (tokens + bucket - 1) / bucket, tb = passes * bucket;
     // the partials of either geometry: 20-row groups (FMA form) or 32-row groups (MMA form)
     const int rows =
         std::max((n + kDownRows - 1) / kDownRows * kDownRows, (n + kMRows - 1) / kMRows * kMRows);
     return {round256(sizeof(float) * rows * splits * tb),
             round256(sizeof(float) * ((n + kDownRows - 1) / kDownRows) * splits * tb),
             round256(sizeof(float) * L * tokens), round256(sizeof(float) * S * tokens),
-            round256(sizeof(int) * kMaxRowGroups * fused_passes(tokens))};
+            round256(sizeof(int) * kMaxRowGroups * passes)};
 }
 
-struct WideSizes {
-    std::size_t part, ss, lo, rstd;
-};
-
-WideSizes wide_sizes(int hidden, int n, int tokens) {
+DecodeSizes wide_sizes(int hidden, int n, int tokens) {
     const std::size_t columns = tokens, splits = S * hidden / kMSlice;
     return {round256(sizeof(float) * n * splits * columns),
             round256(sizeof(float) * splits * columns), round256(sizeof(float) * L * columns),
-            round256(sizeof(float) * S * columns)};
+            round256(sizeof(float) * S * columns), 0};
 }
 
 struct PrefillSizes {
@@ -1818,11 +1811,12 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     need(hidden > 0 && hidden % kDownSlice == 0 && max_tokens > 0, "qwen4_hc_mix_workspace_bytes",
          "H must be a positive multiple of 512 and max_tokens positive");
     const int n = down.n;
-    // Every decode carve grows with T, so the widest call bounds them.
-    const DecodeSizes d = decode_sizes(hidden, n, max_tokens);
-    const WideSizes w   = wide_sizes(hidden, n, max_tokens);
-    std::size_t bytes =
-        std::max(d.part + d.ss + d.lo + d.rstd + d.tickets, w.part + w.ss + w.lo + w.rstd) + kSlack;
+    // Every carve grows with T, so the widest call bounds them.
+    std::size_t bytes = 0;
+    for (const DecodeSizes& z :
+         {decode_sizes(hidden, n, max_tokens), wide_sizes(hidden, n, max_tokens)}) {
+        bytes = std::max(bytes, z.part + z.ss + z.lo + z.rstd + z.tickets + kSlack);
+    }
     {
         // the unfused form at any width (detail::qwen4_hc_form decides it per width)
         const PrefillSizes p  = prefill_sizes(hidden, n, up.k, max_tokens);
@@ -1854,62 +1848,18 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 
     need(form == Qwen4HcForm::Unfused || qwen4_hc_fusable(weights), "qwen4_hc_mix",
          "the fused form takes rank 256 with the inject rows merged into down");
-    const bool mma = device_class().features.mma_bf16_native;
-    EntryNormParams e;
-    e.entry   = static_cast<int>(entry.kind);
-    e.hidden  = hidden;
-    e.eps     = eps;
-    e.res_in  = res_in;
-    e.block   = block;
-    e.inj_in  = inj_in;
-    e.res_out = res_out;
-    e.gamma   = gamma;
-    if (form == Qwen4HcForm::Fused && mma && tokens > kQwen4HcFusedMaxTokens) {
-        const WideSizes z = wide_sizes(hidden, weights.down.n, tokens);
-        const int groups  = (tokens + kWideColumns - 1) / kWideColumns;
-        const int warps   = (weights.down.n + 15) / 16;
-        DownParams d;
-        d.w       = weight_ref(weights.down, fd);
-        d.n       = weights.down.n;
-        d.hidden  = hidden;
-        d.tokens  = tokens;
-        d.eps     = eps;
-        d.entry   = static_cast<int>(entry.kind);
-        d.res_in  = res_in;
-        d.block   = block;
-        d.inj_in  = inj_in;
-        d.res_out = res_out;
-        d.gamma   = gamma;
-        d.part    = static_cast<float*>(workspace.alloc_bytes(z.part).data);
-        d.ss_part = static_cast<float*>(workspace.alloc_bytes(z.ss).data);
-        d.lo      = static_cast<float*>(workspace.alloc_bytes(z.lo).data);
-        d.rstd    = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
-        d.inject  = inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr;
-        launch_down_wide(fd, d, dim3(K / kMSlice, groups), warps, stream);
-        CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kThreads), 0, stream},
-                                         down_reduce_kernel, d));
-        UpParams u;
-        u.w      = weight_ref(weights.up, fu);
-        u.hidden = hidden;
-        u.tokens = tokens;
-        u.lo     = d.lo;
-        u.rstd   = d.rstd;
-        u.res    = static_cast<const float*>(out.residual.data);
-        u.gamma  = gamma;
-        u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
-        launch_decode(up_mma_for(fu, kWideColumns), dim3(hidden / (4 * kWideUpWarps), 1, groups),
-                      dim3(32 * kWideUpWarps), 0, stream, u);
-        return;
-    }
     if (form == Qwen4HcForm::Fused) {
-        const DecodeSizes z = decode_sizes(hidden, weights.down.n, tokens);
-        const int tb        = token_bucket(tokens);
-        const int rgs       = (weights.down.n + kDownRows - 1) / kDownRows;
+        const bool mma  = device_class().features.mma_bf16_native;
+        const bool wide = mma && tokens > kQwen4HcFusedMaxTokens; // tiles of its own
+        const int n     = weights.down.n;
+        const DecodeSizes z =
+            wide ? wide_sizes(hidden, n, tokens) : decode_sizes(hidden, n, tokens);
+        const int tb        = wide ? kWideColumns : token_bucket(tokens);
         const int splits    = K / kDownSlice;
-        const int passes    = fused_passes(tokens);
+        const int passes    = (tokens + tb - 1) / tb;
         DownParams d;
         d.w       = weight_ref(weights.down, fd);
-        d.n       = weights.down.n;
+        d.n       = n;
         d.hidden  = hidden;
         d.tokens  = tokens;
         d.eps     = eps;
@@ -1924,23 +1874,30 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         d.lo      = static_cast<float*>(workspace.alloc_bytes(z.lo).data);
         d.rstd    = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
         d.inject  = inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr;
-        if (int* page = workspace.ticket_page(); page != nullptr && passes == 1) {
-            d.tickets = page + arena_tickets::kQwen4Hc;
+        if (wide) {
+            launch_down_wide(fd, d, dim3(splits, passes), stream);
+            CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kThreads), 0, stream},
+                                             down_reduce_kernel, d));
         } else {
-            d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
-            CUDA_CHECK(cudaMemsetAsync(d.tickets, 0, z.tickets, stream));
-        }
-        if (mma) {
-            const int mrgs = (weights.down.n + kMRows - 1) / kMRows;
-            DownFn fn      = down_mma_for<true>(fd, tb);
-            const bool cl =
-                device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
-            if (!cl) { fn = down_mma_for<false>(fd, tb); }
-            launch_decode(fn, dim3(mrgs, splits, passes), dim3(kThreads), cl ? kMCluster : 0,
-                          stream, d);
-        } else {
-            launch_decode(down_kernel_for(fd, tb), dim3(rgs, splits, passes), dim3(kThreads), 0,
-                          stream, d);
+            if (int* page = workspace.ticket_page(); page != nullptr && passes == 1) {
+                d.tickets = page + arena_tickets::kQwen4Hc;
+            } else {
+                d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
+                CUDA_CHECK(cudaMemsetAsync(d.tickets, 0, z.tickets, stream));
+            }
+            if (mma) {
+                const int mrgs = (n + kMRows - 1) / kMRows;
+                DownFn fn      = down_mma_for<true>(fd, tb);
+                const bool cl  = device_class().features.clusters && splits == kMCluster &&
+                                clusters_fit(fn, mrgs);
+                if (!cl) { fn = down_mma_for<false>(fd, tb); }
+                launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream,
+                              d);
+            } else {
+                launch_decode(down_kernel_for(fd, tb),
+                              dim3((n + kDownRows - 1) / kDownRows, splits, passes), dim3(kThreads),
+                              0, stream, d);
+            }
         }
         UpParams u;
         u.w      = weight_ref(weights.up, fu);
@@ -1951,13 +1908,11 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         u.res    = static_cast<const float*>(out.residual.data);
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
-        if (mma) {
-            launch_decode(up_mma_for(fu, tb), dim3(hidden / (4 * kUpWarps), 1, passes),
-                          dim3(32 * kUpWarps), 0, stream, u);
-        } else {
-            launch_decode(up_kernel_for(fu, tb), dim3(hidden / kUpChannels, 1, passes),
-                          dim3(kThreads), 0, stream, u);
-        }
+        const int warps = wide ? kWideUpWarps : mma ? kUpWarps : kThreads / 32;
+        const int chans = mma ? 4 * warps : kUpChannels;
+        launch_decode(mma ? up_mma_for(fu, tb) : up_kernel_for(fu, tb),
+                      dim3((hidden + chans - 1) / chans, 1, passes), dim3(32 * warps), 0, stream,
+                      u);
         return;
     }
 
@@ -1967,8 +1922,17 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     Tensor lo            = workspace.alloc(DType::BF16, {rank, tokens});
     Tensor gate          = workspace.alloc(DType::BF16, {K, tokens});
     auto* rstd           = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
-    e.xn                 = static_cast<__nv_bfloat16*>(xn.data);
-    e.rstd               = rstd;
+    EntryNormParams e;
+    e.entry   = static_cast<int>(entry.kind);
+    e.hidden  = hidden;
+    e.eps     = eps;
+    e.res_in  = res_in;
+    e.block   = block;
+    e.inj_in  = inj_in;
+    e.res_out = res_out;
+    e.gamma   = gamma;
+    e.xn      = static_cast<__nv_bfloat16*>(xn.data);
+    e.rstd    = rstd;
     CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
                                      entry_norm_kernel, e));
     linear(xn, weights.down, y, policy, workspace, stream);
@@ -2010,7 +1974,10 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // 3060's row.
 //
 // The forms round differently (the unfused one passes BF16 between its steps), so the invariant
-// profile runs the one that takes every width: a token's bytes then follow no other token's call.
+// profile runs one at every width: a token's bytes then follow no other token's call. The fused
+// one: at 1024 columns it takes 208 us a mix against the unfused form's 281 of that profile on the
+// RTX 5090, 293 against 406 on the RTX 4090, and a decode step keeps its time (the unfused form
+// took 15 and 4 % off the two boards' decode).
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
     if (invariant_routes_active()) { return Qwen4HcForm::Fused; }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
