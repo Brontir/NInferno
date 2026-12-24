@@ -4,12 +4,12 @@
 // of one KV head, D values) is one byte a value times one FP32 scale. Every writer of a Gemma 4 /
 // dense KV row (gemma4_kv_append, gemma4_qkv_prepare, dense_qkv_prepare) and the attention
 // kernels' widening go through these helpers, so the stored and the read values agree.
-//   - FP8 (sm_89 and newer): E4M3FN codes, scale = absmax(row) / 448 (1 / 448 for a zero row), code
-//   =
-//     E4M3(x / scale), saturating; the conversion is in hardware.
+//   - FP8 (sm_89 and newer): E4M3FN codes, scale = absmax(row) / 448, code = E4M3(x / scale),
+//     saturating; the conversion is in hardware.
 //   - INT8 (sm_75 to sm_88, kGemma4RowInt8, #619 steps 9-10): cuda_fp8.h widens E4M3 in software
 //     there, so the same layout holds int8 codes instead: scale = absmax(row) / 127, code =
 //     round(x / scale) (|code| <= 127), read back as code x scale (one I2F and one FMUL a value).
+//   - A row of zeros has the scale of a largest value of 1, 1 / 448 or 1 / 127, and codes of zero.
 // One tree builds one architecture (NINFERNO_BUILD_ARCH), so the writer and the reader of a build
 // use one codec, and the host allocates its planes in the codec's dtype (kGemma4RowDtype).
 
