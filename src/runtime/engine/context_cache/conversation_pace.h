@@ -47,8 +47,8 @@ private:
 // 1/65536, at the admission of request `next`: the window over its pause. Its pause is the mean of
 // its own, begun with one the server is used to (four times that without a session key); once it
 // has been silent for longer, its silence. So a conversation counts in full until it is late,
-// however long its pauses are. A disposable one is not expected back, whatever it did before:
-// sixteen times what the server is used to.
+// however long its pauses are. A disposable one is not expected back: it counts only against
+// another of its kind.
 [[nodiscard]] inline std::uint32_t expected_uses(RetentionClass retention,
                                                  const ConversationPace& pace, std::uint64_t next,
                                                  const UsualPause& usual) noexcept {
@@ -64,8 +64,7 @@ private:
         pause = from(4U * usual.value());
         break;
     case RetentionClass::Disposable:
-        pause = 16U * usual.value();
-        break;
+        return 1;
     case RetentionClass::SharedStable:
         return 0; // its uses are counted, not expected
     }

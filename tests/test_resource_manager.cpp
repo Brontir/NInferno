@@ -3095,7 +3095,7 @@ void test_expected_uses_follow_the_pace() {
     const ConversationPace fresh{.first = 5, .latest = 5};
     require(uses(RetentionClass::LiveSession, fresh, 6) == 4.0 &&
                 uses(RetentionClass::RecentPrivate, fresh, 6) == 1.0 &&
-                uses(RetentionClass::Disposable, fresh, 6) == 0.25 &&
+                expected_uses(RetentionClass::Disposable, fresh, 6, {}) == 1 &&
                 uses(RetentionClass::SharedStable, fresh, 6) == 0.0,
             "a conversation of one turn does not begin with the usual pause of its class");
     require(uses(RetentionClass::LiveSession, fresh, 13) == 4.0 &&
@@ -3108,7 +3108,7 @@ void test_expected_uses_follow_the_pace() {
                 std::abs(uses(RetentionClass::LiveSession, paced, 32) - 32.0 / 6.0) < 1e-4 &&
                 uses(RetentionClass::LiveSession, paced, 42) == 2.0,
             "a conversation is not late by its own pause");
-    require(uses(RetentionClass::Disposable, paced, 27) == 0.25,
+    require(expected_uses(RetentionClass::Disposable, paced, 27, {}) == 1,
             "a disposable conversation is expected back because it came back before");
     // Six conversations in a circle are never late, whichever of them spoke last.
     for (std::uint64_t turn = 0; turn < 6; ++turn) {

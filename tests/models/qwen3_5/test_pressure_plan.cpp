@@ -996,7 +996,7 @@ Planner::Result plan(const Memory& memory) {
 Owner conversation(Memory& memory, std::uint32_t uses,
                    std::initializer_list<std::pair<rt::CheckpointKind, std::uint32_t>> checkpoints,
                    const Owner* prefix = nullptr) {
-    Owner owner{.uses = uses * static_cast<std::uint32_t>(rt::kPaceUnit)};
+    Owner owner{.uses = std::max(uses * rt::kPaceUnit, 1U)};
     if (prefix != nullptr) {
         // The last page of the prefix is written on: the conversation has its own copy of it.
         const std::uint32_t whole = prefix->checkpoints[0].ref.frontier / kPageTokens;
@@ -1183,8 +1183,8 @@ void test_drop_beside_moves() {
 
 // Random small caches: two or three idle conversations with one to three checkpoints each, which
 // may begin with a system prompt that is a shared prefix, and a request that lacks images, pages or
-// both.
-Memory random_memory(std::mt19937& random, bool prefix) {
+// both. `once`: some of them are one-time requests, which nothing is expected of.
+Memory random_memory(std::mt19937& random, bool prefix, bool once) {
     // The same numbers from every standard library.
     const auto draw = [&](std::uint32_t low, std::uint32_t high) {
         return low + static_cast<std::uint32_t>(random() % (high - low + 1U));
@@ -1205,7 +1205,7 @@ Memory random_memory(std::mt19937& random, bool prefix) {
         // An answer of a few tokens or a few hundred behind the turn closure.
         const std::uint32_t closure  = start + draw(20, prefix ? 260 : 420);
         const std::uint32_t endpoint = closure + (draw(0, 1) != 0 ? draw(1, 40) : draw(41, 220));
-        const std::uint32_t uses     = expected[draw(0, 2)];
+        const std::uint32_t uses     = once && draw(0, 2) == 0 ? 0U : expected[draw(0, 2)];
         const Owner* head            = begins ? &system : nullptr;
         switch (draw(0, 3)) {
         case 0:
@@ -1238,13 +1238,13 @@ Memory random_memory(std::mt19937& random, bool prefix) {
 // one kept, moves trimmed to what a drop leaves, a page changed once a target, joint releases, and
 // targets short of room completed before they are assessed. With none of them the plans were 23 %
 // over the best on average where a system prompt is shared, and 21 times its price at worst.
-void test_random(std::uint32_t problems, bool prefix) {
+void test_random(std::uint32_t problems, bool prefix, bool once) {
     std::mt19937 random(20261224U);
     std::vector<double> regret;
     std::uint64_t assessments = 0, most = 0, exact = 0;
     std::array<std::uint32_t, 16> stops{};
     while (regret.size() < problems) {
-        const Memory memory       = random_memory(random, prefix);
+        const Memory memory       = random_memory(random, prefix, once);
         const Evaluation identity = evaluate(memory, std::vector<Outcome>(memory.owners.size()));
         const std::uint64_t best  = best_price(memory);
         if (identity.residual == PhysicalResources{} ||
@@ -1267,12 +1267,12 @@ void test_random(std::uint32_t problems, bool prefix) {
     const auto quantile = [&](double at) {
         return regret[static_cast<std::size_t>(at * static_cast<double>(regret.size() - 1))];
     };
-    std::printf("%s: %u problems, best plan in %.1f %%, over the best by mean %.2f %%, 95 %% "
-                "under %.1f %%, 99 %% under %.1f %%, worst %.0f %%; assessments mean %.1f, most "
-                "%llu\n",
-                prefix ? "random with a shared prefix" : "random", problems,
-                100.0 * static_cast<double>(exact) / problems, 100.0 * mean, 100.0 * quantile(0.95),
-                100.0 * quantile(0.99), 100.0 * regret.back(),
+    std::printf("random%s%s: %u problems, best plan in %.1f %%, over the best by mean %.2f %%, "
+                "95 %% under %.1f %%, 99 %% under %.1f %%, worst %.0f %%; assessments mean %.1f, "
+                "most %llu\n",
+                prefix ? " with a shared prefix" : "", once ? " and one-time requests" : "",
+                problems, 100.0 * static_cast<double>(exact) / problems, 100.0 * mean,
+                100.0 * quantile(0.95), 100.0 * quantile(0.99), 100.0 * regret.back(),
                 static_cast<double>(assessments) / problems, static_cast<unsigned long long>(most));
     for (std::size_t reason = 0; reason < stops.size(); ++reason) {
         if (stops[reason] == 0) { continue; }
@@ -1596,8 +1596,9 @@ int main(int argc, char** argv) {
         test_drop_beside_moves();
         test_scenario();
         test_shared_checkpoint();
-        test_random(problems, false);
-        test_random(problems, true);
+        test_random(problems, false, false);
+        test_random(problems, true, false);
+        test_random(problems, true, true);
         test_streams(argument(2, 2), argument(3, 200));
     } catch (const std::exception& error) {
         std::cerr << "pressure plan: " << error.what() << '\n';
