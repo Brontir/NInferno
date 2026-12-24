@@ -6542,7 +6542,7 @@ RTX 3060; Gemma 4 E4B 11.2 / 10.7 and 10.4 / 9.8, 11.8 / 11.2 and 10.9 / 10.3, 2
 
 ## 153. The ring tile takes the verify calls of the 1- and 2-bit formats, Q4_0 and Q8_0 by the work an SM gets, and IQ2_XXS and IQ2_XS decode by one byte permute (24.12, races on eight boards, servers on five boards)
 
-**Question.** The ring tile reads the weight of a verify call once, by every SM, to the end ([126](#126-the-ring-tile-takes-the-verify-calls-from-five-tokens-and-a-round-is-priced-at-the-kernels-its-dispatch-takes-2312-races-on-eight-boards-round)).
+**Question.** The ring tile reads the weight of a verify call once, by every SM, to the end ([126](#126-the-ring-tile-takes-the-verify-calls-from-five-tokens-and-a-round-is-priced-at-the-kernels-its-dispatch-takes-2312-races-on-eight-boards-rounds-of-eight-cards)).
 Its band had the K-quants from Q3_K on and the codebook formats from IQ3_XXS on. It reads Q2_K, IQ2, IQ1, Q4_0 and Q8_0 too, and there the
 ranking and the start's duel decided call by call. What do these formats run past eight tokens, where no duel is held?
 
@@ -6556,7 +6556,7 @@ eight tokens did where a duel chose the tile. `fast` allows that; `--activations
 
 **Decision.** These formats join `ring_verify` from five tokens, and ask the work at every width of the band (`ring_verify_by_work`):
 
-- Past eight tokens the law of [134](#134-a-16-bit-ring-tile-takes-a-call-of-up-to-48-tokens-in-one-pass-past-eight-tokens-the-rule-gives-the-tile-a-call-by-the-work-its-sms-get-and-a-ker)
+- Past eight tokens the law of [134](#134-a-16-bit-ring-tile-takes-a-call-of-up-to-48-tokens-in-one-pass-past-eight-tokens-the-rule-gives-the-tile-a-call-by-the-work-its-sms-get-and-a-kernels-reads-of-its-frame-are-listed-2412-races-on-four-boards-rounds-on-eight)
   (`ring_verify_pays`) stands as it is.
 - At five to eight tokens the formats already in the band leave a small matrix to the duel. These do not: 1024×3840 at eight tokens takes the
   tile 53 to 57 % longer than the register MMA on an RTX 5090 (IQ2_S, IQ1_S, IQ1_M), and a start that holds no duel would run it. Over the
