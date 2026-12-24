@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ninferno/types.h"
+#include "ninferno/option_enums.h"
 
 #include <cstdint>
 
