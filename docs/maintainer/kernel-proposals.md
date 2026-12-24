@@ -2201,3 +2201,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Open.** Between 65 and about 110 tokens a call still waits for its weights on boards of a narrow bus:
   Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
   them.
+
+### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
+- **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, `qwen4_hc_mix` of rank 256, down in Q8_0 and
+  up in an integer format, boards whose tensor cores take int8 (RTX 20 to 50).
+- **Weight.** 83 mixes a call: 90 of the 292 ms of a chunk of 4 096 tokens on an RTX 4090.
+- **Law.** Past the L2 the chain of five kernels lasts as long as its bytes take the memory: 790 MB at
+  4 096 tokens. The residual is read twice and written once, its normalized copy and the gate are written
+  and read.
+- **Variant.** `int8_mix.cu`: the norm and the down projection in one tile, a small reduction, the up
+  projection with the gate, the residual's update and the mean in the other. No normalized copy, no gate
+  in memory: 490 MB. The same tiles, narrower, at every width, so that a token's bytes do not follow its
+  call.
+- **Prediction** (24.12, before the first run, 4 096 tokens, bytes over the measured read rate): 304 us on
+  an RTX 5090, 524 on a 4090, 609 on a 5070 Ti, 761 on a 4070 Ti SUPER, 1 824 on a 4060 Ti.
+- **Acceptance.** `ninferno_qwen4_hc_test` (an oracle that rounds as the tiles do, a call against its
+  cuts); KL divergence from `exact` no worse than the chain's; no width slower on any board.
+- **Measured.** At 4 096 tokens 389, 580, 770, 897 and 1 946 us: 78 to 93 % of the forecast gain. What is
+  left over the bytes' time has no name yet. Narrow calls gain too, 1.1 to 6 times from 4 tokens on.
+  DECISIONS 162 has nine boards.
+- **Decision.** Kept for every prompt call under `fast`. Volta keeps the choice by width: without tensor
+  cores the tiles take twice the chain's time.
