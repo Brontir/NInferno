@@ -287,11 +287,12 @@ void write_model(const fs::path& path) {
     if (!out) { throw std::runtime_error("cannot write " + path.string()); }
 }
 
-ninferno::EngineOptions exact(const fs::path& artifact, std::uint32_t streams) {
+ninferno::EngineOptions exact(const fs::path& artifact, std::uint32_t streams,
+                              ninferno::KvCacheStorage keys) {
     ninferno::EngineOptions options = ninferno::test::engine_options();
     options.artifact_path           = artifact.string();
     options.activations             = ninferno::ActivationMode::Exact;
-    options.kv_cache                = ninferno::KvCacheStorage::Int8Group64;
+    options.kv_cache                = keys;
     options.max_context             = 4096;
     options.kv_capacity          = ninferno::KvCapacityPolicy::explicit_capacity(4096ULL * streams);
     options.max_concurrency      = streams;
@@ -307,13 +308,13 @@ std::vector<TokenId> random_tokens(Model& m, int count) {
     return tokens;
 }
 
-void scores(const fs::path& artifact) {
+void scores(const fs::path& artifact, ninferno::KvCacheStorage keys, const std::string& name) {
     Model random;
     const auto tokens             = random_tokens(random, 2600);
     constexpr std::uint32_t first = 2200; // past the 513 blocks of four keys a row selects
     std::vector<float> reference;
     for (const std::uint32_t chunk : {1024U, 128U}) {
-        auto options          = exact(artifact, 1);
+        auto options          = exact(artifact, 1, keys);
         options.purpose       = ninferno::EnginePurpose::CausalScoring;
         options.prefill_chunk = chunk;
         ninferno::Engine engine(options);
@@ -329,7 +330,7 @@ void scores(const fs::path& artifact) {
                         std::bit_cast<std::uint32_t>(reference[i]);
             }
             check(got.size() == tokens.size() - first && same == got.size(),
-                  "scored in chunks of " + std::to_string(chunk) + ", " +
+                  name + " keys, scored in chunks of " + std::to_string(chunk) + ", " +
                       (step == 0 ? "the targets too"
                                  : "the targets " + std::to_string(step) + " a call") +
                       ": " + std::to_string(same) + " of " + std::to_string(got.size()) +
@@ -379,7 +380,7 @@ void conversations(const fs::path& artifact) {
     for (int i = 0; i < 8; ++i) { prompts.push_back(random_tokens(random, 2100 + 61 * i)); }
     std::vector<Answer> reference;
     for (const std::uint32_t draft : {0U, 3U}) {
-        auto options = exact(artifact, 8);
+        auto options = exact(artifact, 8, ninferno::KvCacheStorage::Int8Group64);
         if (draft > 0) {
             options.speculative.backend       = ninferno::SpeculativeBackend::Mtp;
             options.speculative.draft_tokens  = draft;
@@ -419,7 +420,9 @@ int main() {
         options.out        = root / "small.ninferno";
         options.threads    = 4;
         (void)ninferno::convert::convert(options);
-        scores(options.out);
+        scores(options.out, ninferno::KvCacheStorage::Int8Group64, "INT8");
+        scores(options.out, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
+        scores(options.out, ninferno::KvCacheStorage::BFloat16, "BF16");
         conversations(options.out);
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }

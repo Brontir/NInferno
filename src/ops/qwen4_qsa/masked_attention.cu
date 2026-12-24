@@ -209,7 +209,9 @@ std::size_t qwen4_qsa_masked_attention_workspace_bytes(KvCacheStorage storage,
     const std::size_t sparse = detail::qsa::sparse_attention_cached_bytes(
         storage, static_cast<std::int32_t>(envelope.max_visible_keys), width, batch, heads,
         execution);
-    if (heads != 16) return sparse; // the sparse kernel at every storage and width
+    // Such heads, and the invariant route profile, take the sparse kernel at every storage and
+    // width.
+    if (heads != 16 || invariant_routes_active()) return sparse;
     if (storage == KvCacheStorage::Int8Group64) return sparse; // the dense path takes none
     if (storage == KvCacheStorage::Fp8E4M3Row256)
         return std::max(sparse,
@@ -232,13 +234,11 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     using namespace detail::qsa;
     constexpr const char* op = "qwen4_qsa_masked_attention";
     const int width = q.ne[2], batch = q.ne[3];
-    if (cache.storage != KvCacheStorage::BFloat16 || q.ne[1] != 16) {
+    if (cache.storage != KvCacheStorage::BFloat16 || q.ne[1] != 16 || invariant_routes_active()) {
         sparse_or_quantized_masked_attention(q, k, v, rows, selection, cache, workspace, envelope,
                                              out, execution, gate);
         return;
     }
-    if (invariant_routes_active())
-        throw std::invalid_argument(std::string(op) + ": not under the invariant route profile");
     (void)rows_view(rows, width, batch, op);
     const auto s = selection_view(selection, width, batch, op);
     if (static_cast<std::int64_t>(envelope.max_visible_keys) > selection.max_keys)
