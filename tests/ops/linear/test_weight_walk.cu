@@ -414,8 +414,8 @@ void check_crowded(const DeviceContext& device) {
     expect(first.kernel_nodes() == 1, "a graph without a companion gets no end node");
 }
 
-// The weight of a call without marks counts as still to come until the next followed call begins:
-// where it is more than the window the companion reads nothing past it. Neither call ever begins
+// What another kernel reads counts as still to come until the next followed call begins: where it
+// comes to more than two windows the companion reads nothing past it. Neither call ever begins
 // here, so what is read is what the window holds from the graph's start.
 void check_passed(const DeviceContext& device) {
     constexpr std::int64_t kWindow = 1 << 20;
@@ -441,9 +441,9 @@ void check_passed(const DeviceContext& device) {
         return walk.totals().pieces - before;
     };
     const auto both = read(0, 0);
-    expect(both > 0 && read(0, kWindow / 2) == both, "both calls lie in the window");
-    expect(2 * read(0, 2 * kWindow) == both, "the second lies past another kernel's call");
-    expect(read(2 * kWindow, 0) == 0, "and both past one before them");
+    expect(both > 0 && read(0, 3 * kWindow / 2) == both, "both calls lie in the window");
+    expect(2 * read(0, 3 * kWindow) == both, "the second lies past another kernel's call");
+    expect(read(3 * kWindow, 0) == 0, "and both past one before them");
     WeightWalk::passes(device.stream, kWindow); // outside a capture: nothing
 }
 

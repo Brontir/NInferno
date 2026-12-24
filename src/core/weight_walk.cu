@@ -37,9 +37,10 @@ constexpr std::size_t kMostCalls = 0x7ffe; // a mark holds the call's number in 
 // A call as the companion reads it from the device.
 struct Followed {
     WalkCall call;
-    float before = 0; // the bytes the graph has read when the call begins
+    float before = 0; // the bytes the followed calls have read when it begins
     float after  = 0; // and when it ends
     float unit   = 0; // and what one more unit of every share adds
+    float others = 0; // the bytes other kernels have read when it begins (WeightWalk::passes)
 
     friend constexpr bool operator==(const Followed&, const Followed&) = default;
 };
@@ -126,12 +127,14 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
                 const int call = mark >> 16, unit = mark & 0xffff;
                 bool early = false;
                 if (mark < 0 || call < i) {
-                    float at = 0;
+                    float at = 0, others = 0;
                     if (mark >= 0) {
                         const auto& on = calls[call];
                         at             = unit == kShareDone ? on.after : on.before + unit * on.unit;
+                        others         = on.others;
                     }
-                    early = next.before + d * next.unit - at > ahead;
+                    const float between = next.before + d * next.unit - at;
+                    early = between > ahead || between + (next.others - others) > 2 * ahead;
                 }
                 begun = __any_sync(0xffffffffU, mark >= 0 && call >= i);
                 if (begun || !__any_sync(0xffffffffU, early)) break;
@@ -251,7 +254,9 @@ std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexce
     // Four warps, one for each register file of an SM. The best counts of blocks were 0.50 of the
     // SMs (RTX 5090, 5070 Ti), 0.57 (4070 Ti) and 0.62 (4090, 4070 Ti SUPER), and 9/16 costs at
     // most 0.3 % of a round against each: more of them leave the light kernels that fill an SM too
-    // few free ones, fewer read less. Half or twice the window changes a round by 1 % at most.
+    // few free ones, fewer read less. Half or twice the window changes a round by 1 % at most. The
+    // L2 keeps what was read until about its own size has come after it (a probe: a knee there), so
+    // two windows are what it holds for sure.
     return WeightWalkShape{.blocks = std::max(board.sms * 9 / 16, 1),
                            .warps  = 4,
                            .ahead_bytes =
@@ -273,7 +278,7 @@ struct WeightWalk::Impl {
     bool ended            = false;    // the companion, at this point of the capture
     std::vector<Followed> calls;      // of the capture
     std::vector<std::int32_t> tokens; // of each of them
-    float bytes = 0;                  // they read
+    float bytes = 0, others = 0;      // they read so far, and the kernels between them
     std::vector<std::weak_ptr<const Plan>> plans;
 
     // The companion's end in the capture, once: none without a call it follows.
@@ -444,9 +449,9 @@ void WeightWalk::begin(cudaStream_t stream) {
     impl_->captured = stream;
     impl_->calls.clear();
     impl_->tokens.clear();
-    impl_->bytes    = 0;
-    impl_->ended    = false;
-    Impl::following = impl_.get();
+    impl_->bytes = impl_->others = 0;
+    impl_->ended                 = false;
+    Impl::following              = impl_.get();
 }
 
 void WeightWalk::close() {
@@ -500,13 +505,13 @@ WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room
         walk->calls.size() >= kMostCalls) {
         return {};
     }
-    walk->calls.push_back({call, before, walk->bytes, unit_bytes * call.shares});
+    walk->calls.push_back({call, before, walk->bytes, unit_bytes * call.shares, walk->others});
     walk->tokens.push_back(tokens);
     return {walk->words, static_cast<std::int32_t>(walk->calls.size()) - 1};
 }
 
 void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
-    if (follows(stream)) { Impl::following->bytes += static_cast<float>(bytes); }
+    if (follows(stream)) { Impl::following->others += static_cast<float>(bytes); }
 }
 
 void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {

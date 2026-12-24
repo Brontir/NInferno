@@ -900,17 +900,20 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         const int next_tile = tile_ends ? tile + 1 : tile, next_step = tile_ends ? 0 : step + 1;
         copies.wait();
         __syncthreads(); // both halves of a pair: a row's 512 values leave DRAM together
+        if (unit + 1 < end) {
+            load_weight(next_tile, next_step, slot ^ 1);
+            load_activation(next_step, slot ^ 1);
+        }
+        copies.commit();
+        // Behind the loads: before them a tile of 64 columns was out of registers, and kept eight
+        // addresses of its loads in local memory (sm_89, Q4_K 262144x3840 at 32 tokens on an RTX
+        // 4070 Ti SUPER: 1363 us for 1143).
         if (grid.marks != nullptr && thread == 0) {
             const int begun =
                 unit < end ? unit - first : 0xffff; // past the last: the share is read
             asm volatile("st.relaxed.gpu.global.u32 [%0], %1;\n" ::"l"(grid.marks + mine),
                          "r"(grid.call << 16 | begun));
         }
-        if (unit + 1 < end) {
-            load_weight(next_tile, next_step, slot ^ 1);
-            load_activation(next_step, slot ^ 1);
-        }
-        copies.commit();
         // Not after the wait above, where the other dense kernels let the next one start: Gemma 4
         // 12B Q4_K_M on an RTX 5090, ms a round of 1 / 2 / 4 / 8 sequences: here 7.18 / 7.60 / 9.50
         // / 12.94, there 7.39 / 7.86 / 10.40 / 12.94.

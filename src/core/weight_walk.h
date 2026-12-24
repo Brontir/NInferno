@@ -38,9 +38,11 @@ struct DeviceClass;
 
 // How much of a device the companion takes, by the device's facts (weight_walk_rule).
 struct WeightWalkShape {
-    std::int32_t blocks      = 0; // CTAs, one an SM
-    std::int32_t warps       = 0; // of a CTA
-    std::int64_t ahead_bytes = 0; // the weight it may be ahead of the graph's own reads
+    std::int32_t blocks = 0; // CTAs, one an SM
+    std::int32_t warps  = 0; // of a CTA
+    // The window: the weight it may be ahead of the graph's own reads. With what other kernels read
+    // in between, twice as much.
+    std::int64_t ahead_bytes = 0;
     // The replays of a graph's trial, after which it stays or goes; none: it always runs.
     std::int32_t trial = 0;
 
@@ -129,10 +131,11 @@ public:
     [[nodiscard]] static WalkMarks marks(cudaStream_t stream, const WalkCall& call,
                                          bool room = true, std::int32_t tokens = 0);
     // Another call launched on `stream` that brings `bytes` through the L2: a dense one that leaves
-    // no marks, its weight; attention, its keys and values. A call past more of them than the
-    // window waits until that one has ended. Read before it, its weight would be gone again:
-    // Qwen3.8-27B at 28 thousand tokens on an RTX 4090, 117 MB of keys and values a layer and 72 of
-    // L2, spent as much on such reads as the companion saves.
+    // no marks, its weight; attention, its keys and values. A weight read past them stays only
+    // while they fit the L2 with all that was read between, so the companion waits for the next
+    // followed call to begin where they come to more than two windows. Qwen3.8-27B at 28 thousand
+    // tokens on an RTX 4090, 115 MB of keys and values a layer and 72 of L2, spent as much on
+    // weights read twice as the companion saves.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
 
     // The warps of a companion, over all its CTAs.
