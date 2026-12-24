@@ -5630,10 +5630,12 @@ mode keeps its form by width. One mix of the exact mode, us, before -> now:
 | RTX 5070 Ti, UD-IQ2_XXS | default | 7196 -> 7681 (+6.7 %) | 6891 -> 7553 (+9.6 %) | 222.7 -> 225.8 |
 | RTX 4060 Ti, UD-IQ2_XXS | default | +6.2 % | +8.3 % | +1.7 % |
 
-Several conversations in the exact mode with MTP, 512 tokens each: the RTX 5090 goes from 715 to 723 tokens a second at four and from 857 to
-898 at eight, a round from 17.5 to 16.8 ms and from 27.5 to 26.4; the RTX 4090's rounds from 22.3 to 21.8 and from 34.6 to 34.0. From the
-server's launch to its first answer nothing moves: 35.6 s and 35.9 on the RTX 5090 at an install's first two starts, 20.0 and 19.9 from the
-third; 134 and 133 on the RTX 4060 Ti, 75 and 72.
+Those prompts went in chunks of 1024 tokens. In the 4096 that a server's start chooses: RTX 5090 17185 -> 18369 (+6.9 %) and in the exact
+mode 7202 -> 8018 (+11.3 %), RTX 4090 13058 -> 13781 (+5.5 %) and 5425 -> 6132 (+13 %). Several conversations in the exact mode with MTP,
+512 tokens each: the RTX 5090 goes from 715 to 723 tokens a second at four and from 857 to 898 at eight, a round from 17.5 to 16.8 ms and
+from 27.5 to 26.4; the RTX 4090's rounds from 22.3 to 21.8 and from 34.6 to 34.0. From the server's launch to its first answer nothing
+moves: 35.6 s and 35.9 on the RTX 5090 at an install's first two starts, 20.0 and 19.9 from the third; 134 and 133 on the RTX 4060 Ti, 75
+and 72.
 
 **What got slower.** A prompt's last piece of 17 to about 150 tokens in the exact mode, by its mixes; a prompt has one such call or none.
 After 2048 tokens, ms, before -> now:
