@@ -12,8 +12,8 @@
 #include "ops/softmax_attention/common/causal_geometry.h"
 #include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/plan.h"
-#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_layout.h"
 #include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -93,20 +93,20 @@ void check_int8_decode_wave() {
     }
 }
 
-// int8_prompt_fast_makespan moves the SMs that free together at once; the CTAs one by one, each to
-// the SM that frees first, end at the same time.
-void check_int8_prompt_makespan() {
+// causal_prompt_makespan moves the SMs that free together at once; the CTAs one by one, each to the
+// SM that frees first, end at the same time.
+void check_prompt_makespan() {
+    constexpr int kHalf = ninferno::ops::kInt8PromptCtas.half;
     for (const int sms : {1, 7, 28, 60, 70, 128, 170}) {
         for (int wide = 0; wide <= 3 * sms; wide += 1 + sms / 9) {
             for (int narrow = 0; narrow <= 5 * sms; narrow += 1 + sms / 7) {
                 std::vector<long long> free_at(sms, 0);
                 for (int i = 0; i < wide + narrow; ++i) {
-                    *std::min_element(free_at.begin(), free_at.end()) +=
-                        i < wide ? 100 : ninferno::ops::kInt8PromptHalfCtaPercent;
+                    *std::min_element(free_at.begin(), free_at.end()) += i < wide ? 100 : kHalf;
                 }
-                expect(detail::int8_prompt_fast_makespan(wide, narrow, sms) ==
+                expect(ninferno::ops::causal_prompt_makespan(wide, narrow, kHalf, sms) ==
                            *std::max_element(free_at.begin(), free_at.end()),
-                       "INT8 prompt makespan: " + std::to_string(wide) + " CTAs and " +
+                       "a sweep's makespan: " + std::to_string(wide) + " CTAs and " +
                            std::to_string(narrow) + " half ones on " + std::to_string(sms) +
                            " SMs");
             }
@@ -158,7 +158,7 @@ void check_narrow_split(const char* dtype,
 
 int main() {
     check_int8_decode_wave();
-    check_int8_prompt_makespan();
+    check_prompt_makespan();
     check_narrow_split("INT8", detail::make_int8_kv_causal_plan);
     check_narrow_split("BF16", detail::make_bf16_kv_causal_plan);
     const CausalAttentionExecutionEnvelope ok{1, 4096};

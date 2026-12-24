@@ -210,12 +210,12 @@ follows neither the context nor the overlap.
   kernel (`sparse_attention.cu`; for W > 16 in one launch over groups of 8 rows, each group reading
   the union of its rows' blocks once). `qwen4_qsa_masked_attention` may run the dense kernels with
   the bitmap as a key mask instead: BFloat16 always, FP8 (the MXFP8 tiled kernel and its merge) and
-  INT8 (`int8/prompt_fast.cuh`) by the rule below.
+  INT8 (`causal_cache/prompt/kernel.cuh`) by the rule below.
 - The FP8 / INT8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
   `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
   profile. With N the envelope's max visible keys, INT8 takes the dense kernel while
   2.8 x S x (N - W / 2) < W / SMs x min(N, 2052), S the makespan of its launch in sweeps of a full
-  CTA (`int8_prompt_fast_layout`): a prompt's wide chunks up to about 6K keys
+  CTA (`masked_sweeps`): a prompt's wide chunks up to about 6K keys
   ([decision 142](decisions.md)). FP8 takes it for W >= 64 unless
   2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the union-sparse kernel's cost for rows
   choosing independently against the dense kernel's; from N of about 30K on with W = 2048). Rows
