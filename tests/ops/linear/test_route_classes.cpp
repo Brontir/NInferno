@@ -457,7 +457,8 @@ generic::ScheduleRefusal family_refusal(generic::Route r, const Weight& w, Linea
         return generic::fp8_block_refusal(r.schedule, w, policy);
     case Family::RingMma:
         return generic::ring_refusal(r.schedule, w, policy);
-    case Family::WideMma: return generic::wide_refusal(r.schedule, w);
+    case Family::WideMma:
+        return generic::wide_refusal(r.schedule, w);
     case Family::Scalar: break;
     }
     return generic::ScheduleRefusal::None;
@@ -1167,9 +1168,8 @@ int run_resources(bool detail) {
         const auto host = quantized_weight::make_patterned_weight(qtype, 4096, 5120, 7U, {});
         const Weight w  = host.device_weight(payload);
         if (!generic::supports(w)) continue;
-        for (const auto family :
-             {generic::Family::GgmlMmq, generic::Family::GgmlVec, generic::Family::RingMma,
-              generic::Family::WideMma}) {
+        for (const auto family : {generic::Family::GgmlMmq, generic::Family::GgmlVec,
+                                  generic::Family::RingMma, generic::Family::WideMma}) {
             const generic::Route route{family, 0};
             if (!generic::route_admits(route, w, LinearPolicy::AllowA8)) continue;
             for (const auto epilogue : {generic::Epilogue::Store, generic::Epilogue::SwiGlu}) {

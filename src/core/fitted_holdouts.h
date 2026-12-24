@@ -1055,15 +1055,16 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "every plan of 275 prefill calls on the RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti and 5090 "
          "(tools/fits/data/wide_tile/plans.csv)",
          "each board in turn, the constants fitted on the other four",
-         "how much slower the plan the law takes is than the call's best one, the mean of the calls",
+         "how much slower the plan the law takes is than the call's best one, the mean of the "
+         "calls",
          "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
          "the stated constants are rounded from the fit of all five by their regret: 0.6 %")},
     {kWideShape, "kWideCollectBytes",
-     Holdout::checked(
-         "the same plans: those whose parts a second kernel adds up",
-         "each board in turn, the constants fitted on the other four",
-         "how much slower the plan the law takes is than the call's best one, the mean of the calls",
-         "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
+     Holdout::checked("the same plans: those whose parts a second kernel adds up",
+                      "each board in turn, the constants fitted on the other four",
+                      "how much slower the plan the law takes is than the call's best one, the "
+                      "mean of the calls",
+                      "1.1 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
 
     {kSparseMoeSmallT, "kMtpPaths1MaxTokens",
      Holdout::none("the commit that tuned sparse MoE verification through T = 16 (the Q8 MTP "

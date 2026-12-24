@@ -27,22 +27,22 @@ struct CallArgs : GemmArgs {
         }
     }
 
-    // The outputs of a warp. A lane has the sums of rows q and q + 8 of either sixteen for tokens 2c
-    // and 2c + 1 of each eight; through shared memory it gets those of eight rows that follow one
-    // another, for the same two tokens (Gated: for one of them, both factors), and writes them.
+    // The outputs of a warp. A lane has the sums of rows q and q + 8 of either sixteen for tokens
+    // 2c and 2c + 1 of each eight; through shared memory it gets those of eight rows that follow
+    // one another, for the same two tokens (Gated: for one of them, both factors), and writes them.
     template <int Eights>
     __device__ __forceinline__ void store(int grid_row, int token0, const Sums<Eights>& sums,
                                           const float* scales, int warp, int lane) const {
         // Run (eight rows r, tokens 2c and 2c + 1 of eight e) is lane 8r + 2c + e's.
-        const auto run_of = [](int r, int c, int e) { return 8 * r + 2 * c + e; };
-        constexpr int kWritten = Gated ? 1 : 2; // tokens of a run a lane writes
-        const int eight = Gated ? lane >> 4 : lane >> 3;                   // of the output's rows
-        const int e = Gated ? (lane >> 3) & 1 : lane & 1;
-        const int c = Gated ? (lane >> 1) & 3 : (lane >> 1) & 3;
-        const int odd   = Gated ? lane & 1 : 0;
-        const int first = (Gated ? grid_row / 2 : grid_row) + 8 * eight;
-        const Place place = place_of(first);
-        const int column  = 8 * e + 2 * c + odd; // of sixteen tokens
+        const auto run_of      = [](int r, int c, int e) { return 8 * r + 2 * c + e; };
+        constexpr int kWritten = Gated ? 1 : 2;                 // tokens of a run a lane writes
+        const int eight        = Gated ? lane >> 4 : lane >> 3; // of the output's rows
+        const int e            = Gated ? (lane >> 3) & 1 : lane & 1;
+        const int c            = Gated ? (lane >> 1) & 3 : (lane >> 1) & 3;
+        const int odd          = Gated ? lane & 1 : 0;
+        const int first        = (Gated ? grid_row / 2 : grid_row) + 8 * eight;
+        const Place place      = place_of(first);
+        const int column       = 8 * e + 2 * c + odd; // of sixteen tokens
         // The runs that are not eight values together, on sixteen bytes, for the end: in memory.
         const bool apart = first + 8 > rows || place_of(first + 7).segment != place.segment ||
                            !aligned(place.at) || place.ld % 8 != 0;
@@ -126,7 +126,7 @@ struct CallArgs : GemmArgs {
             for (int r = 0; r < 8 && first + r < rows && token < tokens; ++r) {
                 const Place one         = place_of(first + r);
                 __nv_bfloat16* const at = one.at + token * one.ld;
-                *at = __float2bfloat16_rn(finished(later[8 * n + r], *at));
+                *at                     = __float2bfloat16_rn(finished(later[8 * n + r], *at));
             }
         }
     }

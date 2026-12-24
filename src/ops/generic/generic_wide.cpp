@@ -76,8 +76,11 @@ ScheduleRefusal wide_refusal(int index, const Weight& w) {
 
 WideGrid wide_launch_grid(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                           std::int32_t tokens) {
+    const DeviceClass& d = device_class();
     return wide_grid(epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k / kWideStageK,
-                     tokens, device_class().sms);
+                     tokens,
+                     wide_board(d.sms, static_cast<double>(class_l2_bytes(d)),
+                                d.facts.dram_bytes_per_s(), d.facts.reference_clock_hz()));
 }
 
 std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue,
@@ -90,9 +93,9 @@ std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epi
 
 std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t max_tokens) {
     if (max_tokens < kPrefillBandMinTokens) return 0;
-    const bool takes = weight != nullptr ? wide_refusal(0, *weight) == ScheduleRefusal::None
-                                         : wide_supports(p.qtype) && wide_extent(p.n, p.k) &&
-                                               wide_on_device();
+    const bool takes = weight != nullptr
+                           ? wide_refusal(0, *weight) == ScheduleRefusal::None
+                           : wide_supports(p.qtype) && wide_extent(p.n, p.k) && wide_on_device();
     if (!takes) return 0;
     // By steps of the units' columns: what the CTAs leave one another need not grow with the call.
     std::size_t most = 0;

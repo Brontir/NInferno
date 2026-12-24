@@ -12,19 +12,19 @@ namespace ninferno::ops::detail::generic {
 void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const wide::Activation& x,
                          int flags, cudaStream_t stream) {
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
-    const auto kernel = order == WideOrder::Halves     ? wide::wide_prepare_kernel<WideOrder::Halves>
-                        : order == WideOrder::Quarters ? wide::wide_prepare_kernel<WideOrder::Quarters>
-                        : order == WideOrder::Eighths  ? wide::wide_prepare_kernel<WideOrder::Eighths>
-                        : order == WideOrder::Nibbles  ? wide::wide_prepare_kernel<WideOrder::Nibbles>
-                                                       : wide::wide_prepare_kernel<WideOrder::Straight>;
+    const auto kernel =
+        order == WideOrder::Halves     ? wide::wide_prepare_kernel<WideOrder::Halves>
+        : order == WideOrder::Quarters ? wide::wide_prepare_kernel<WideOrder::Quarters>
+        : order == WideOrder::Eighths  ? wide::wide_prepare_kernel<WideOrder::Eighths>
+        : order == WideOrder::Nibbles  ? wide::wide_prepare_kernel<WideOrder::Nibbles>
+                                       : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(a.tokens);
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
     static ::ninferno::PerDevice<bool> raised[kWideOrders];
     ::ninferno::allow_dynamic_smem(raised[static_cast<int>(order)], kernel, wide::kPrepareMost);
     CUDA_CHECK(pdl::launch_dependent(
-        {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream},
-        kernel, static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, columns, x, flags,
-        ctas));
+        {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream}, kernel,
+        static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, columns, x, flags, ctas));
 #endif
 }
 
@@ -40,12 +40,13 @@ void launch_wide_collect(const wide::CallArgs<Gated>& a, const WideGrid& work,
                             : wide::wide_collect_kernel<kWideColumns[2], wide::CallArgs<Gated>>;
     const int warps   = wide_collect_warps(work, device_class().sms);
     const int ctas    = (work.collectors() + warps - 1) / warps;
-    CUDA_CHECK(pdl::launch_dependent({dim3(static_cast<unsigned>(ctas)),
-                                      dim3(static_cast<unsigned>(32 * warps)), kWideOutputBytes,
-                                      stream},
-                                     kernel, a, x, work));
+    CUDA_CHECK(
+        pdl::launch_dependent({dim3(static_cast<unsigned>(ctas)),
+                               dim3(static_cast<unsigned>(32 * warps)), kWideOutputBytes, stream},
+                              kernel, a, x, work));
 #endif
 }
+
 template void launch_wide_collect(const wide::CallArgs<false>&, const WideGrid&,
                                   const wide::Activation&, cudaStream_t);
 template void launch_wide_collect(const wide::CallArgs<true>&, const WideGrid&,

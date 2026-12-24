@@ -4,11 +4,11 @@
 // what they leave one another, and which values of the activation a lane multiplies. The host and
 // the kernels read it.
 //
-// A unit is 256 rows of the grid by 32, 64 or 96 tokens by the whole K. Its K is cut into parts, each
-// summed from zero, and the unit's sums add the parts in their order. Where the units of the last
-// wave are too few for the SMs, one CTA of each sums its first parts, and other CTAs share the rest
-// evenly, whichever unit it is of; or all of them share all the parts, and a second kernel adds
-// those up. The parts follow from K alone, so neither the call's width nor the board nor the
+// A unit is 256 rows of the grid by 32, 64 or 96 tokens by the whole K. Its K is cut into parts,
+// each summed from zero, and the unit's sums add the parts in their order. Where the units of the
+// last wave are too few for the SMs, one CTA of each sums its first parts, and other CTAs share the
+// rest evenly, whichever unit it is of; or all of them share all the parts, and a second kernel
+// adds those up. The parts follow from K alone, so neither the call's width nor the board nor the
 // sharing changes a byte.
 
 #include <cstddef>
@@ -82,8 +82,8 @@ static_assert([] {
 }());
 
 // The parts of K. An output adds the products of a part to an FP16, sixteen a time, and then the
-// parts, and of both sums the longer makes most of its error: 16 superblocks (K 4096) or fewer are a
-// part each.
+// parts, and of both sums the longer makes most of its error: 16 superblocks (K 4096) or fewer are
+// a part each.
 inline constexpr int kWideMostParts = 16;
 
 [[nodiscard]] constexpr int wide_part(int superblocks) noexcept {
@@ -106,21 +106,29 @@ struct WideGrid {
     int whole       = 0; // the first units, a CTA each
     int own         = 0; // the parts of any other unit that the CTA that stores it sums itself; 0:
                          // no CTA of the tile stores it, wide_collect_kernel does
-    int helpers     = 0; // the CTAs that share the rest
-    bool ahead      = false; // wide_asks_ahead, of the launch
+    int helpers = 0;     // the CTAs that share the rest
+    bool ahead  = false; // wide_asks_ahead, of the launch
 
-    [[nodiscard]] NINFERNO_WIDE_HD constexpr int units() const noexcept { return row_units * column_units; }
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int units() const noexcept {
+        return row_units * column_units;
+    }
+
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int shared() const noexcept { return units() - whole; }
+
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int ctas() const noexcept {
         return whole + helpers + (own > 0 ? shared() : 0);
     }
+
     // The warps of wide_collect_kernel: each has a warp's rows of a unit.
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int collectors() const noexcept {
         return own > 0 ? 0 : shared() * kWideWarps;
     }
 
     // The parts the helpers sum and hand over, and the place of one among them.
-    [[nodiscard]] NINFERNO_WIDE_HD constexpr int handed() const noexcept { return shared() * (parts - own); }
+    [[nodiscard]] NINFERNO_WIDE_HD constexpr int handed() const noexcept {
+        return shared() * (parts - own);
+    }
+
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int handed_at(int unit, int p) const noexcept {
         return (unit - whole) * (parts - own) + p - own;
     }
@@ -145,17 +153,19 @@ struct WideGrid {
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int row_of(int unit) const noexcept {
         return unit / column_units * kWideRows;
     }
+
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int token_of(int unit) const noexcept {
         return unit % column_units * columns;
     }
 };
 
 // A CTA asks the L2 for the next superblock of its weights while it multiplies one, where the DRAM
-// takes longer to bring a superblock to every SM than the products take: then both run side by side.
-// 32 tokens by 3840x15360 of Q4_K take 77 us for 108 on an RTX 4070 Ti SUPER, 93 for 142 on a 4070 Ti,
-// 158 for 227 on a 4060 Ti and 63 for 71 on a 5070 Ti. It costs where it brings nothing, 2 to 9 %:
-// where several units of the same rows find them in the L2 anyway, and where a matrix leaves an SM few
-// superblocks. An RTX 3060's L2, 3 MiB, has lost a superblock by its turn (13 % slower).
+// takes longer to bring a superblock to every SM than the products take: then both run side by
+// side. 32 tokens by 3840x15360 of Q4_K take 77 us for 108 on an RTX 4070 Ti SUPER, 93 for 142 on a
+// 4070 Ti, 158 for 227 on a 4060 Ti and 63 for 71 on a 5070 Ti. It costs where it brings nothing, 2
+// to 9 %: where several units of the same rows find them in the L2 anyway, and where a matrix
+// leaves an SM few superblocks. An RTX 3060's L2, 3 MiB, has lost a superblock by its turn (13 %
+// slower).
 struct WideAhead {
     int units;       // of the same rows, at most; 0: never
     int superblocks; // of one column of units, at least, for each SM
@@ -178,46 +188,71 @@ struct WideAhead {
     return warps < 1 ? 1 : warps < kWideWarps ? warps : kWideWarps;
 }
 
+// A CTA's sums of a part, in bytes.
+[[nodiscard]] constexpr std::int64_t wide_part_bytes(int columns) noexcept {
+    return std::int64_t{wide_sum_chunks(columns)} * 16 * kWideThreads;
+}
+
+// What a plan is priced by: the SMs, and the sums CTAs leave one another that the L2 cannot hold go
+// through the DRAM. Where neither is known (0) none do.
+struct WideBoard {
+    int sms         = 1;
+    std::int64_t l2 = 0; // bytes
+    int dram        = 0; // bytes a clock, of all SMs together
+};
+
+[[nodiscard]] constexpr WideBoard wide_board(int sms, double l2_bytes, double dram_bytes_per_s,
+                                             double clock_hz) noexcept {
+    return {sms, static_cast<std::int64_t>(l2_bytes),
+            clock_hz > 0 ? static_cast<int>(dram_bytes_per_s / clock_hz) : 0};
+}
+
 // What the tile takes, in clocks of its SM: a superblock, whose products alone are 128 a token; a
-// CTA's start and its outputs; a part handed over, and one added by the CTA that waited for it; and
-// the bytes a clock an SM reads of the parts in wide_collect_kernel. Fitted to the plans of 275
-// calls on five boards (tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md): the one
-// it takes is 0.6 % slower than the best on average, 14 % at most.
+// CTA's start and its outputs; a part handed over, and one added by the CTA that waited for it.
 struct WideClocks {
     int superblock, start, handed, added;
 };
 
+// Fitted to the plans of 330 calls on six boards (tools/fits/wide_tile/fit_plan.py;
+// docs/maintainer/route-rules.md): the one the clocks take is 0.4 % slower than the best on average,
+// 9 % at most.
 [[nodiscard]] constexpr WideClocks wide_clocks_of(int columns) noexcept {
     return {columns == 96   ? 13600
-            : columns == 64 ? 9500
-                            : 6400,
-            6500 + 100 * columns, 2700, 800 + 27 * columns};
+            : columns == 64 ? 9630
+                            : 6420,
+            3500 + 190 * columns, 2200, 710 + 23 * columns};
 }
 
-inline constexpr int kWideCollectBytes = 11;
+// The bytes a clock an SM reads of the parts in wide_collect_kernel, and the share of the L2 that
+// holds sums on their way: what does not fit takes the DRAM a tenth longer than one trip.
+inline constexpr int kWideCollectBytes = 13;
+inline constexpr int kWideSumsOfL2     = 4;
+inline constexpr int kWideSpillTenths  = 11;
 
 // The clocks of a launch: whole waves, then what is left. There a CTA that stores a unit sums its
 // own parts and adds up the others' when the slowest helper has ended.
-[[nodiscard]] constexpr std::int64_t wide_clocks(const WideGrid& g, int sms) noexcept {
+[[nodiscard]] constexpr std::int64_t wide_clocks(const WideGrid& g, const WideBoard& b) noexcept {
     const WideClocks c      = wide_clocks_of(g.columns);
     const std::int64_t unit = c.start + std::int64_t{g.superblocks} * c.superblock;
-    if (g.shared() == 0) return (g.units() + sms - 1) / sms * unit;
+    if (g.shared() == 0) return (g.units() + b.sms - 1) / b.sms * unit;
     const std::int64_t part   = std::int64_t{g.part} * c.superblock;
     const std::int64_t helper = (g.handed() + g.helpers - 1) / g.helpers * (part + c.handed);
-    const std::int64_t waves  = g.whole / sms * unit + c.start;
+    std::int64_t clocks       = g.whole / b.sms * unit + c.start;
+    const std::int64_t spilled = g.handed() * wide_part_bytes(g.columns) - b.l2 / kWideSumsOfL2;
+    if (b.dram > 0 && spilled > 0) clocks += spilled * kWideSpillTenths / (10 * b.dram);
     if (g.own == 0) {
-        const std::int64_t bytes =
-            std::int64_t{g.parts} * wide_sum_chunks(g.columns) * 512 * wide_collect_warps(g, sms);
-        return waves + helper + bytes / kWideCollectBytes;
+        const std::int64_t of_sm = g.parts * wide_part_bytes(g.columns) / kWideWarps *
+                                   wide_collect_warps(g, b.sms);
+        return clocks + helper + of_sm / kWideCollectBytes;
     }
     const std::int64_t own = g.own * part;
-    return waves + (own > helper ? own : helper) + std::int64_t{g.parts - g.own} * c.added;
+    return clocks + (own > helper ? own : helper) + std::int64_t{g.parts - g.own} * c.added;
 }
 
 // The launch of `tokens` tokens into `rows` rows of the grid by units of `columns` tokens: of the
 // ways to share the last wave the one of the fewest clocks.
-[[nodiscard]] constexpr WideGrid wide_grid(int rows, int superblocks, int tokens, int sms,
-                                           int columns) noexcept {
+[[nodiscard]] constexpr WideGrid wide_grid(int rows, int superblocks, int tokens,
+                                           const WideBoard& b, int columns) noexcept {
     WideGrid g;
     g.row_units    = (rows + kWideRows - 1) / kWideRows;
     g.column_units = (tokens + columns - 1) / columns;
@@ -228,23 +263,23 @@ inline constexpr int kWideCollectBytes = 11;
     g.whole        = g.units();
     g.own          = g.parts;
     WideGrid best  = g;
-    const int over = g.units() % sms;
+    const int over = g.units() % b.sms;
     g.whole -= over;
     for (g.own = g.parts - 1; over > 0 && g.own >= 0; --g.own) {
-        const int free = g.own > 0 ? sms - over : sms;
+        const int free = g.own > 0 ? b.sms - over : b.sms;
         g.helpers      = g.handed() < free ? g.handed() : free;
-        if (wide_clocks(g, sms) < wide_clocks(best, sms)) best = g;
+        if (wide_clocks(g, b) < wide_clocks(best, b)) best = g;
     }
     return best;
 }
 
 // The best of the widths.
 [[nodiscard]] constexpr WideGrid wide_grid(int rows, int superblocks, int tokens,
-                                           int sms) noexcept {
-    WideGrid best = wide_grid(rows, superblocks, tokens, sms, kWideColumns[0]);
+                                           const WideBoard& b) noexcept {
+    WideGrid best = wide_grid(rows, superblocks, tokens, b, kWideColumns[0]);
     for (const int columns : kWideColumns) {
-        const WideGrid g = wide_grid(rows, superblocks, tokens, sms, columns);
-        if (wide_clocks(g, sms) < wide_clocks(best, sms)) best = g;
+        const WideGrid g = wide_grid(rows, superblocks, tokens, b, columns);
+        if (wide_clocks(g, b) < wide_clocks(best, b)) best = g;
     }
     return best;
 }
@@ -279,8 +314,8 @@ struct WidePlanes {
     const auto step   = static_cast<std::size_t>(wide_step_bytes(g.columns));
     return {.values = (units * static_cast<std::size_t>(g.superblocks) * 16 + 4) * step,
             .scales = units * static_cast<std::size_t>(g.columns) * 4,
-            .sums   = handed * static_cast<std::size_t>(wide_sum_chunks(g.columns)) * 16 * kWideThreads,
-            .flags  = g.own > 0 ? handed * kWideWarps * 4 : 0};
+            .sums   = handed * static_cast<std::size_t>(wide_part_bytes(g.columns)),
+            .flags = g.own > 0 ? handed * kWideWarps * 4 : 0};
 }
 
 // A part's sums of a row are in a power of two that keeps a weight below 64, and below 4 times that

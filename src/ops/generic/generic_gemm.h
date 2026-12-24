@@ -188,7 +188,8 @@ enum class Family : std::uint8_t {
     // registers.
     RingMma,
     // generic_wide.cuh: block-quantized weights times FP16 activations, both straight from global
-    // memory, the products added in FP16: the calls of a prefill, 256 rows by 32 to 96 tokens a CTA.
+    // memory, the products added in FP16: the calls of a prefill, 256 rows by 32 to 96 tokens a
+    // CTA.
     WideMma,
 };
 
@@ -686,8 +687,8 @@ struct R8Coverage {
 [[nodiscard]] int ring_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal ring_refusal(int index, const Weight& weight, LinearPolicy policy);
 // The wide tile (WideMma, one schedule): a format with a wide codec (NINFERNO_WIDE_CODECS), the
-// FP16 MMA of sm_80 and newer, its planes on 16 bytes, K whole 256-value superblocks and a weight of
-// fewer than 2^32 values. Any policy: its activations have 16 bits.
+// FP16 MMA of sm_80 and newer, its planes on 16 bytes, K whole 256-value superblocks and a weight
+// of fewer than 2^32 values. Any policy: its activations have 16 bits.
 [[nodiscard]] int wide_schedule_count() noexcept;
 [[nodiscard]] ScheduleRefusal wide_refusal(int index, const Weight& weight);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal

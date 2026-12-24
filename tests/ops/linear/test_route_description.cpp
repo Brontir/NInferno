@@ -155,7 +155,8 @@ int main() {
                               at + ": workspace is ring_workspace_bytes'");
                     } else if (ran.family == generic::Family::WideMma) {
                         const ScopedDeviceClass board(device);
-                        check(d->workspace_bytes == generic::wide_workspace_bytes(k, n, epilogue, t),
+                        check(d->workspace_bytes ==
+                                  generic::wide_workspace_bytes(k, n, epilogue, t),
                               at + ": workspace is wide_workspace_bytes'");
                     } else if (ran.family != generic::Family::GgmlMmq &&
                                ran.family != generic::Family::GgmlVec &&

@@ -1,8 +1,8 @@
 #pragma once
 
 // The launch of the wide tile (generic_wide.cuh) on a codec's weights. A translation unit a family
-// of codecs (generic_wide_kquant.cu, _ggml32.cu, _codebook.cu) instantiates launch_wide_codec, which
-// generic_wide.cu calls.
+// of codecs (generic_wide_kquant.cu, _ggml32.cu, _codebook.cu) instantiates launch_wide_codec,
+// which generic_wide.cu calls.
 
 #include "core/device.h"
 #include "core/kernel_occupancy.h"
@@ -72,10 +72,10 @@ void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, Workspace
     ::ninferno::allow_dynamic_smem(raised, kernel, kShared);
     // Behind the preparation, not beside it. A kernel that starts on an SM before the one ahead has
     // left it keeps that one's split of the SM's memory, and the preparation's, all shared, leaves
-    // no L1 for the activation that this kernel's eight warps read together: an RTX 5090 took 163 us
-    // for 93 (3840x3840, 1024 tokens).
-    CUDA_CHECK(pdl::launch({grid, dim3(kWideThreads), kShared, stream}, false, false, kernel, a, x,
-                           work));
+    // no L1 for the activation that this kernel's eight warps read together: an RTX 5090 took 163
+    // us for 93 (3840x3840, 1024 tokens).
+    CUDA_CHECK(
+        pdl::launch({grid, dim3(kWideThreads), kShared, stream}, false, false, kernel, a, x, work));
     if (work.collectors() > 0) launch_wide_collect(a, work, x, stream);
 }
 

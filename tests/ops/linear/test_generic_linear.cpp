@@ -459,11 +459,10 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
                                                                                out_rows, epilogue, t));
     }
     if (route != nullptr && route->family == generic::Family::WideMma) {
-        capacity = std::max(capacity, generic::wide_workspace_bytes(
-                                          k, out_rows,
-                                          gated(op) ? generic::Epilogue::SwiGlu
-                                                    : generic::Epilogue::Store,
-                                          t));
+        capacity = std::max(
+            capacity,
+            generic::wide_workspace_bytes(
+                k, out_rows, gated(op) ? generic::Epilogue::SwiGlu : generic::Epilogue::Store, t));
     }
     DeviceArena workspace(std::max<std::size_t>(capacity, 256));
 
@@ -1489,11 +1488,11 @@ int check_vec_schedules_agree(const Format& f, Op op, std::int32_t out_rows, std
     return failures;
 }
 
-// The wide tile (Family::WideMma) at other widths and places and on other boards. The parts of K are
-// the weight's alone, so a token has the same bytes in a call of any width, at any place in it, by
-// units of 64 or of 96 tokens and however the SMs share the last units; and in two output segments,
-// off 16 bytes. With other kernels on every SM but one the CTAs run one after another and the grid
-// still ends: a CTA waits for ones that started before it alone.
+// The wide tile (Family::WideMma) at other widths and places and on other boards. The parts of K
+// are the weight's alone, so a token has the same bytes in a call of any width, at any place in it,
+// by units of 64 or of 96 tokens and however the SMs share the last units; and in two output
+// segments, off 16 bytes. With other kernels on every SM but one the CTAs run one after another and
+// the grid still ends: a CTA waits for ones that started before it alone.
 int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
                       std::uint32_t seed) {
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
@@ -1560,7 +1559,8 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
         for (std::int32_t token = 0; token < count; ++token) {
             const auto at = bits.begin() + static_cast<std::ptrdiff_t>(token) * ld;
             rows.insert(rows.end(), at, at + out_rows);
-            if (!std::all_of(at + out_rows, at + ld, [](std::uint16_t v) { return v == 0x7fc0U; })) {
+            if (!std::all_of(at + out_rows, at + ld,
+                             [](std::uint16_t v) { return v == 0x7fc0U; })) {
                 throw std::runtime_error("wide wrote past its rows");
             }
         }
@@ -1568,7 +1568,7 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
     };
 
     int failures = 0;
-    std::vector<std::uint16_t> whole; // this board's
+    std::vector<std::uint16_t> whole;                 // this board's
     for (const int sms : {0, 1, 3, 7, 24, 70, 170}) { // 0: this board
         DeviceClass board = current_device_class();
         if (sms != 0) board.sms = sms;

@@ -574,6 +574,7 @@ struct WideTileCost {
     double clocks, copy;
     int cards;
 };
+
 inline constexpr WideTileCost kWideTileCost[] = {
     {"ga10x", 0.95, 0.75, 1}, {"ada", 0.97, 0.9, 2}, {"gb20x", 0.87, 1.0, 2}};
 

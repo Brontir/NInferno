@@ -87,7 +87,8 @@ inline constexpr FamilyFacts kRingMmaFacts{
     .step_k = 512, .stage_k = 256, .stages = 2, .column_step = 8};
 
 // WideMma (generic_wide.cuh): no stages, both operands straight from global memory. A K step is one
-// m16n8k16 MMA of 16 values; a superblock of 256 has a scale of its own. A unit has 32, 64 or 96 tokens.
+// m16n8k16 MMA of 16 values; a superblock of 256 has a scale of its own. A unit has 32, 64 or 96
+// tokens.
 inline constexpr FamilyFacts kWideMmaFacts{
     .mma_k = 16, .step_k = 16, .stage_k = 256, .tile_rows = 256, .column_step = 32};
 

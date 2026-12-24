@@ -140,15 +140,19 @@ void ring_ctas_leave_the_companion_room() {
 void wide_grids() {
     int launches = 0, waits = 0, collected = 0, uncut = 0;
     std::set<int> widths;
-    for (const int sms : {1, 3, 7, 24, 28, 34, 66, 70, 82, 128, 170}) {
+    // An RTX 3060 and a 3090 with their L2 and memory, the other counts of SMs without.
+    constexpr gen::WideBoard kBoards[] = {{1},  {3},  {7},   {24},  {28, 3 << 20, 202}, {34}, {66},
+                                          {70}, {82}, {128}, {170}, {82, 6 << 20, 552}};
+    for (const gen::WideBoard& board : kBoards) {
+        const int sms = board.sms;
         for (const int rows : {256, 520, 2048, 3840, 15360}) {
             for (const int superblocks : {1, 2, 11, 15, 19, 60}) {
                 for (const int tokens : {1, 17, 32, 33, 97, 230, 641, 1024}) {
-                    const gen::WideGrid g = gen::wide_grid(rows, superblocks, tokens, sms);
-                    const std::string what =
-                        "wide grid of " + std::to_string(rows) + " rows, " +
-                        std::to_string(superblocks) + " superblocks, " + std::to_string(tokens) +
-                        " tokens on " + std::to_string(sms) + " SMs";
+                    const gen::WideGrid g  = gen::wide_grid(rows, superblocks, tokens, board);
+                    const std::string what = "wide grid of " + std::to_string(rows) + " rows, " +
+                                             std::to_string(superblocks) + " superblocks, " +
+                                             std::to_string(tokens) + " tokens on " +
+                                             std::to_string(sms) + " SMs";
                     ++launches;
                     widths.insert(g.columns);
                     check(g.part == gen::wide_part(superblocks) && g.parts <= gen::kWideMostParts &&
@@ -169,7 +173,7 @@ void wide_grids() {
                                 ++summed[static_cast<std::size_t>(piece.unit * g.parts + part)];
                                 if (piece.next == 0) continue;
                                 const int at = g.handed_at(piece.unit, part);
-                                own_place = own_place && at == first + part - piece.first &&
+                                own_place    = own_place && at == first + part - piece.first &&
                                             at < g.handed();
                                 if (at < g.handed()) ++handed[static_cast<std::size_t>(at)];
                             }
