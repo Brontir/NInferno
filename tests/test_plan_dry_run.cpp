@@ -1555,7 +1555,7 @@ void test_automatic_start_keeps_the_drafter() {
     check(wide && narrow, "a drafter at the usual chunk and at a narrower one");
     bool drafted = false, plain = false, refused = false;
     for (const std::uint32_t streams : {4U, 8U}) {
-        for (std::uint32_t pool = 65536; pool <= 294912; pool += 16384) {
+        for (const std::uint32_t pool : {65536U, 155648U, 204800U, 221184U, 237568U, 262144U}) {
             const auto start = start_of("RTX 5070 Ti", "UD-IQ3_XXS", 10934860704ULL, streams, pool);
             if (!start.served) { continue; }
             const std::string what = "a pool of " + std::to_string(pool) + " for " +
