@@ -714,68 +714,104 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
 }
 
 double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
-    constexpr std::int32_t kDepth = 5;
-    constexpr double kShare[]     = {0.0,   0.198, 0.328, 0.400, 0.466, 0.524,
-                                     0.555, 0.570, 0.593, 0.614, 0.630};
-    constexpr std::size_t kLast   = std::size(kShare) - 1;
-    if (sides <= 0 || depth <= 0) { return 0.0; }
-    const double at   = double(kDepth) * double(sides) / double(depth);
-    const auto below  = std::min(static_cast<std::size_t>(at), kLast);
-    const auto above  = std::min(below + 1, kLast);
-    const double part = std::min(at, double(kLast)) - double(below);
-    return kShare[below] + part * (kShare[above] - kShare[below]);
+    if (sides < 0 || depth <= 0) { return 0.0; }
+    const double k      = depth;
+    const double places = 1.0 + 0.047 * std::pow(k - 1.0, 1.5) + (0.11 + 0.89 / k) * double(sides);
+    return 1.0 - std::pow(places, -0.69);
 }
 
-std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
-                                std::int32_t streams) {
-    const auto priced = profile.side_price.find(config.label());
-    if (priced == profile.side_price.end()) { return 0; }
-    const auto prices = priced->second.find(streams);
-    if (prices == priced->second.end()) { return 0; }
-    // The measured depth nearest to this one, the shallower of two as near.
+namespace {
+
+// What a round of a chain yields on a group of sections: `chain` tokens, and `breaks`, its chance
+// to break.
+struct ChainRounds {
+    double weight, chain, breaks;
+};
+
+// A chain of `config` from the rounds of one of its mode at a measured depth, the drafts accepted
+// as a geometric run.
+ChainRounds chain_rounds(double tokens, std::int32_t measured_depth, const SpecConfig& config,
+                         double weight) {
+    const double rate = geometric_rate(tokens, measured_depth);
+    return {.weight = weight,
+            .chain  = geometric_tokens(rate, config.k),
+            .breaks = 1.0 - std::pow(rate, double(config.k))};
+}
+
+// The sections of a chain of `config`: as the profile measured its mode and head at the depth
+// nearest to this one (the shallower of two as near), else from the choices the Engine runs, whose
+// tokens a round a published profile keeps without the sections. Empty where neither has them.
+std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& config) {
+    const auto nearer = [&](const SpecConfig& c, const SpecConfig& best) {
+        SpecConfig same = c;
+        same.k          = config.k;
+        if (!c.enabled() || !(same == config)) { return false; }
+        const std::int32_t off = std::abs(c.k - config.k);
+        const std::int32_t was = std::abs(best.k - config.k);
+        return !best.enabled() || off < was || (off == was && c.k < best.k);
+    };
+    std::vector<ChainRounds> out;
     SpecConfig nearest;
     for (const Measurement& m : profile.measurements) {
-        SpecConfig same = m.config;
-        same.k          = config.k;
-        if (!m.config.enabled() || !(same == config) || m.rounds <= 0) { continue; }
-        const std::int32_t off  = std::abs(m.config.k - config.k);
-        const std::int32_t best = std::abs(nearest.k - config.k);
-        if (!nearest.enabled() || off < best || (off == best && m.config.k < nearest.k)) {
-            nearest = m.config;
-        }
+        if (m.rounds > 0 && nearer(m.config, nearest)) { nearest = m.config; }
     }
-    if (!nearest.enabled()) { return 0; }
-
-    struct Section {
-        double weight, chain, breaks;
+    if (nearest.enabled()) {
+        for (const auto& [key, m] : aggregate(profile.measurements)) {
+            const double weight = section_weight(key.second);
+            if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
+            const double tokens =
+                m.drafted > 0 ? 1.0 + double(nearest.k) * m.acceptance() : m.tokens_per_round();
+            out.push_back(chain_rounds(tokens, nearest.k, config, weight));
+        }
+        return out;
+    }
+    const ServedChoices runs =
+        profile.served ? *profile.served
+                       : ServedChoices{profile.overall, profile.thinking, profile.non_thinking};
+    const auto add = [&](const Choice& c, double weight) {
+        if (c.tokens_per_round > 1.0 && nearer(c.config, SpecConfig{})) {
+            out.push_back(chain_rounds(c.tokens_per_round, c.config.k, config, weight));
+        }
     };
+    add(runs.thinking, section_weight("thinking"));
+    add(runs.non_thinking,
+        section_weight("math") + section_weight("code") + section_weight("prose"));
+    if (out.empty()) { add(runs.overall, 1.0); }
+    return out;
+}
 
-    std::vector<Section> mix;
-    for (const auto& [key, m] : aggregate(profile.measurements)) {
-        const double weight = section_weight(key.second);
-        if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
-        const double tokens =
-            m.drafted > 0 ? 1.0 + double(nearest.k) * m.acceptance() : m.tokens_per_round();
-        const double rate = geometric_rate(tokens, nearest.k);
-        mix.push_back({.weight = weight,
-                       .chain  = geometric_tokens(rate, config.k),
-                       .breaks = 1.0 - std::pow(rate, double(config.k))});
+} // namespace
+
+std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& asked,
+                                std::int32_t streams) {
+    // An artifact without a proposal head drafts with the full one at the depths its profile
+    // measured and priced with it, or the other way round: a column more costs the target the same.
+    SpecConfig config = asked;
+    auto priced       = profile.side_price.find(config.label());
+    if (priced == profile.side_price.end()) {
+        config.proposal_head = !asked.proposal_head;
+        priced               = profile.side_price.find(config.label());
+        if (priced == profile.side_price.end()) { return 0; }
     }
-    // The rounds of the mix's tokens, each at `price` of the chain's alone.
-    const auto time = [&](std::int32_t sides, double price) {
-        double rounds = 0;
-        for (const Section& s : mix) {
-            rounds += s.weight / (s.chain + s.breaks * mended_share(sides, config.k));
-        }
-        return rounds * price;
+    const auto prices = priced->second.find(streams);
+    if (prices == priced->second.end()) { return 0; }
+    const std::vector<ChainRounds> mix = sections_of(profile, config);
+    if (mix.empty()) { return 0; }
+    // The rounds of the mix's tokens with `sides` more columns than the chain's.
+    const auto rounds = [&](std::int32_t sides) {
+        const double share = mended_share(sides, config.k);
+        double sum         = 0;
+        for (const ChainRounds& s : mix) { sum += s.weight / (s.chain + s.breaks * share); }
+        return sum;
     };
     std::int32_t best = 0;
-    double least      = time(0, 1.0);
+    double least      = rounds(0);
     for (std::size_t i = 0; i < prices->second.size(); ++i) {
         const auto sides  = static_cast<std::int32_t>(i) + 1;
-        const double with = time(sides, prices->second[i]);
-        if (prices->second[i] > 0 && with < least) {
-            least = with;
+        const double over = prices->second[i];
+        const double time = rounds(sides) * over;
+        if (over > 0 && time < least) {
+            least = time;
             best  = sides;
         }
     }

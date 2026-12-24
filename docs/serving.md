@@ -771,11 +771,12 @@ x-ninferno-cache-hint: session=<hex>; retain=drop; ttl-ms=120000; next=0.93; tur
 
 `retain=drop` makes the request's cached state the first to go; `retain=normal` changes nothing.
 `retain=keep` with a `session` and a `ttl-ms`, under `--cache-keep-tokens N`, gives the thread's
-cached state the live-session weight: the kept threads together hold at most N context tokens (at
-their last turn's end), and past that the oldest kept falls to the private weight first. A kept
-thread that sends no new turn within its `ttl-ms` (at most an hour) of its last turn's end falls
-to the private weight too, its session still found by a later turn; while a turn of the thread is
-prepared, queued or running, its deadline does not pass. The server keeps that
+cached state the live-session weight, however long the thread is silent (any other loses weight once
+it has been silent for longer than its usual pause): the kept threads together hold at most N
+context tokens (at their last turn's end), and past that the oldest kept falls to the private weight
+first. A kept thread that sends no new turn within its `ttl-ms` (at most an hour) of its last turn's
+end falls to the private weight too, its session still found by a later turn; while a turn of the
+thread is prepared, queued or running, its deadline does not pass. The server keeps that
 clock; the cache's own decisions read none. Without the budget, a session or a ttl, `keep` is
 granted as `normal`, and so on a request with a session of its own (a stored Response already
 has the live-session weight) or one that does not advance its thread (`store: false`). The other fields are read and

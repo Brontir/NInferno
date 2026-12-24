@@ -23,7 +23,7 @@ struct DeviceArgs {
     generic::GemmArgs predecessor_args, successor_args;
     generic::WeightCodec predecessor_codec, successor_codec;
     const std::int32_t* positions;
-    const SamplingConfig* configs;
+    const SamplingConfig* configs; // null: every row greedy
     std::int32_t* drafts;
     float* q;
     int steps;
@@ -40,7 +40,12 @@ template <bool Generic> struct alignas(16) SelectorShared {
     unsigned long long seed;
 };
 
-// The probabilities written here are the same FP32 values consumed by the draw.
+__device__ __forceinline__ SamplingConfig row_config(const DeviceArgs& a, int row) {
+    return a.configs != nullptr ? a.configs[row] : SamplingConfig{};
+}
+
+// The probabilities written here are the same FP32 values consumed by the draw; a greedy row,
+// which draws nothing, reports those of temperature 1.
 __device__ int draw_rank(float edge, float temperature, unsigned long long seed, int position,
                          float* q) {
     const int lane      = threadIdx.x & 31;
@@ -48,9 +53,10 @@ __device__ int draw_rank(float edge, float temperature, unsigned long long seed,
     if (temperature <= 0.0F) {
         const unsigned winners =
             __ballot_sync(kFullWarpMask, lane < kCandidates && edge == maximum);
-        const int selected = winners == 0 ? 0 : __ffs(winners) - 1;
-        if (lane < kCandidates) q[lane] = lane == selected ? 1.0F : 0.0F;
-        return selected;
+        const float weight = lane < kCandidates ? __expf(edge - maximum) : 0.0F;
+        const float sum    = warp_sum(weight);
+        if (lane < kCandidates) q[lane] = weight / sum;
+        return winners == 0 ? 0 : __ffs(winners) - 1;
     }
     const float weight      = lane < kCandidates ? __expf((edge - maximum) / temperature) : 0.0F;
     const float probability = weight / warp_sum(weight);
@@ -125,8 +131,8 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
     if (tid == 0) {
         shared.predecessor   = a.anchors[batch];
         shared.base_position = a.positions[batch];
-        shared.temperature   = a.configs[batch].temperature;
-        shared.seed          = a.configs[batch].seed;
+        shared.temperature   = row_config(a, batch).temperature;
+        shared.seed          = row_config(a, batch).seed;
     }
 #pragma unroll 1
     for (int step = 0; step < a.steps; ++step) {
@@ -161,8 +167,8 @@ __global__ __launch_bounds__(512, 2) void selector_lattice_kernel(DeviceArgs a, 
 __global__ __launch_bounds__(32) void selector_lattice_walk_kernel(DeviceArgs a,
                                                                    const float* edges) {
     const int lane = threadIdx.x, batch = blockIdx.x;
-    const auto seed         = a.configs[batch].seed;
-    const float temperature = a.configs[batch].temperature;
+    const auto seed         = row_config(a, batch).seed;
+    const float temperature = row_config(a, batch).temperature;
     const int position      = a.positions[batch];
     int predecessor_rank    = 0;
 #pragma unroll 1

@@ -187,6 +187,54 @@ void speculative_place_side_drafts_launch(Tensor& verify_ids, Tensor& hidden,
     CUDA_CHECK(cudaGetLastError());
 }
 
+void speculative_draft_columns_launch(const Tensor& choices, const Tensor& probabilities,
+                                      const Tensor& anchors, const Tensor& drafts,
+                                      const Tensor& base_positions, const Tensor& current_extents,
+                                      const Tensor& room, const Tensor& whole_chains,
+                                      SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
+                                      cudaStream_t stream) {
+    const auto ints = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    const auto made = [](Tensor& t) { return static_cast<std::int32_t*>(t.data); };
+    const SpeculativeDraftColumnsArgs args{.choices = ints(choices),
+                                           .probabilities =
+                                               static_cast<const float*>(probabilities.data),
+                                           .anchors        = ints(anchors),
+                                           .drafts         = ints(drafts),
+                                           .base_positions = ints(base_positions),
+                                           .extents        = ints(current_extents),
+                                           .room           = ints(room),
+                                           .whole_chains   = ints(whole_chains),
+                                           .verify_ids     = made(out.verify_ids),
+                                           .verify_drafts  = made(out.verify_drafts),
+                                           .positions      = made(out.positions),
+                                           .places         = made(out.places),
+                                           .rope_positions = made(out.rope_positions),
+                                           .valid_columns  = made(out.valid_columns),
+                                           .chain_extents  = made(out.chain_extents),
+                                           .chain_columns  = made(out.chain_columns),
+                                           .sharpness      = law.sharpness,
+                                           .cover          = law.cover,
+                                           .ranks          = choices.ne[0],
+                                           .k              = drafts.ne[0],
+                                           .cols           = out.verify_ids.ne[0]};
+    speculative_draft_columns_kernel<<<drafts.ne[1], 32, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void speculative_place_side_columns_launch(Tensor& columns, const Tensor& lanes,
+                                           const Tensor& accepted_drafts,
+                                           const Tensor& last_columns, cudaStream_t stream) {
+    constexpr int kBlock = 256;
+    const dim3 grid(static_cast<unsigned int>(div_up(columns.ne[0], kBlock)),
+                    static_cast<unsigned int>(lanes.ne[0]));
+    speculative_place_side_columns_kernel<<<grid, kBlock, 0, stream>>>(
+        static_cast<__nv_bfloat16*>(columns.data), static_cast<const std::int32_t*>(lanes.data),
+        static_cast<const std::int32_t*>(accepted_drafts.data),
+        static_cast<const std::int32_t*>(last_columns.data), columns.ne[0],
+        static_cast<std::int64_t>(columns.nb[2] / sizeof(__nv_bfloat16)));
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t* id_map,
                                      std::int32_t n, cudaStream_t stream) {
     constexpr int kBlock = 256;
