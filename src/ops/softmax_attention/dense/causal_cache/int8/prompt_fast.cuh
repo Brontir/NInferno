@@ -160,6 +160,7 @@ struct Int8PromptMetadata {
     __device__ __forceinline__ std::int32_t valid_tokens(std::int32_t width) const {
         return valid_columns ? max(0, min(valid_columns[0], width)) : width;
     }
+
     __device__ __forceinline__ const std::int32_t* block_table() const {
         return tables + (table_rows ? static_cast<std::int64_t>(table_rows[0]) * table_stride : 0);
     }
@@ -189,15 +190,19 @@ struct Int8PromptRows {
 // further; a warp skips a tile none of its rows admits. Its keys run as one block.
 template <typename Geometry, typename Metadata, int Warps, bool KeyMask = false,
           bool Parallel = false>
-__global__
-__launch_bounds__(Int8PromptFastShape<Warps, Parallel>::kThreads,
-                  Parallel ? 2 : 1) void int8_kv_prompt_fast_kernel(
-    const __nv_bfloat16* __restrict__ q, const std::int8_t* __restrict__ cache_k,
-    const std::int8_t* __restrict__ cache_v, const __half* __restrict__ cache_k_scale,
-    const __half* __restrict__ cache_v_scale, Metadata metadata,
-    const std::int32_t* __restrict__ positions, float scale, __nv_bfloat16* __restrict__ out,
-    std::int32_t width, std::int32_t narrow_slots, Int8PromptBlocks blocks,
-    CausalKeyBlockMask key_mask = {}) {
+__global__ __launch_bounds__(
+    Int8PromptFastShape<Warps, Parallel>::kThreads,
+    Parallel ? 2 : 1) void int8_kv_prompt_fast_kernel(const __nv_bfloat16* __restrict__ q,
+                                                      const std::int8_t* __restrict__ cache_k,
+                                                      const std::int8_t* __restrict__ cache_v,
+                                                      const __half* __restrict__ cache_k_scale,
+                                                      const __half* __restrict__ cache_v_scale,
+                                                      Metadata metadata,
+                                                      const std::int32_t* __restrict__ positions,
+                                                      float scale, __nv_bfloat16* __restrict__ out,
+                                                      std::int32_t width, std::int32_t narrow_slots,
+                                                      Int8PromptBlocks blocks,
+                                                      CausalKeyBlockMask key_mask = {}) {
     constexpr int D             = kInt8PromptFastD;
     constexpr int DB16          = D / 2;
     using Shape                 = Int8PromptFastShape<Warps, Parallel>;
@@ -322,7 +327,7 @@ __launch_bounds__(Int8PromptFastShape<Warps, Parallel>::kThreads,
     // their scales, each contiguous in the cache. Keys past the CTA's last visible key are
     // zero-filled so masked columns stay finite.
     const auto issue = [&]<bool Keys, bool Values>(int kb) {
-        unsigned char* base = stage_base(kb);
+        unsigned char* base          = stage_base(kb);
         std::int8_t* k_s    = reinterpret_cast<std::int8_t*>(base);
         std::int8_t* v_s    = k_s + kInt8PromptFastTileBytes;
         __half* ks_s        = reinterpret_cast<__half*>(base + KScaleOffset);
@@ -338,26 +343,22 @@ __launch_bounds__(Int8PromptFastShape<Warps, Parallel>::kThreads,
             const int dst          = key * D + ((c ^ (key & 7)) << 4);
             const int bytes        = key < valid ? 16 : 0;
             const std::int64_t src = code_base + key * D + c * 16;
-            if constexpr (Keys)
-                cp_async_zfill<16, Cache::cg>(k_s + dst, cache_k + src, bytes);
-            if constexpr (Values)
-                cp_async_zfill<16, Cache::cg>(v_s + dst, cache_v + src, bytes);
+            if constexpr (Keys) cp_async_zfill<16, Cache::cg>(k_s + dst, cache_k + src, bytes);
+            if constexpr (Values) cp_async_zfill<16, Cache::cg>(v_s + dst, cache_v + src, bytes);
         }
         if (tid < Bc) {
             if constexpr (Keys)
-                cp_async_zfill<8>(
-                    ks_s + tid * Groups,
-                    cache_k_scale +
-                        kv_cache_int8_quant_scale_index<Geometry>(page, kv_head, 0, tid),
-                    tid < valid ? 8 : 0);
+                cp_async_zfill<8>(ks_s + tid * Groups,
+                                  cache_k_scale + kv_cache_int8_quant_scale_index<Geometry>(
+                                                      page, kv_head, 0, tid),
+                                  tid < valid ? 8 : 0);
         } else if (tid < 2 * Bc) {
             const int key = tid - Bc;
             if constexpr (Values)
-                cp_async_zfill<8>(
-                    vs_s + key * Groups,
-                    cache_v_scale +
-                        kv_cache_int8_quant_scale_index<Geometry>(page, kv_head, 0, key),
-                    key < valid ? 8 : 0);
+                cp_async_zfill<8>(vs_s + key * Groups,
+                                  cache_v_scale + kv_cache_int8_quant_scale_index<Geometry>(
+                                                      page, kv_head, 0, key),
+                                  key < valid ? 8 : 0);
         }
     };
 

@@ -51,9 +51,8 @@ void launch_int8_kv_prompt_fast(const CausalAttentionOperands& p, Int8KvReadView
                                                      p.visible_capacity, multiprocessors),
                          workspace->capacity() - workspace->used()));
         }
-        const int at_once =
-            int8_prompt_parallel_blocks(G::QHeads, G::KVHeads, p.width, p.visible_capacity,
-                                        multiprocessors, scratch.bytes);
+        const int at_once = int8_prompt_parallel_blocks(
+            G::QHeads, G::KVHeads, p.width, p.visible_capacity, multiprocessors, scratch.bytes);
         if (at_once > 0) {
             // The rows' state between two launches is a partial after theirs.
             if (count > 1) {
@@ -92,7 +91,7 @@ void launch_int8_kv_prompt_fast(const CausalAttentionOperands& p, Int8KvReadView
         const int slots =
             narrow_slots + div_up(std::max(p.width - narrow_slots * kRows / 2, 0), kRows);
         invoke.template operator()<Warps, false>(metadata, dim3(slots, G::QHeads), narrow_slots,
-                                                 blocks);
+                                                  blocks);
     };
     const auto shaped = [&](auto metadata) {
         if (layout.narrow)

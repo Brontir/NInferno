@@ -34,6 +34,7 @@ struct Int8PromptCuts {
     __host__ __device__ constexpr int begin(int block, int kv_head) const {
         return block * tiles - (block > 1 ? (kv_head & 3) * phase : 0);
     }
+
     // The blocks of the KV head that has the most in `keys` keys.
     [[nodiscard]] constexpr int count(int keys, int kv_heads) const {
         const int key_tiles = div_up(std::max(keys, 1), kInt8PromptTileKeys);
@@ -53,6 +54,7 @@ inline constexpr Int8PromptCuts kInt8PromptCuts;
 // A sweep's state between two blocks, vectors of 16 bytes a lane: one a 16-dimension block and one
 // of its two rows' maxima and sums.
 inline constexpr int kInt8PromptStateVectors = 17;
+
 [[nodiscard]] inline std::size_t int8_prompt_state_bytes(int query_heads, int width) {
     return std::size_t(query_heads) * div_up(width, kInt8PromptWarpRows) * kInt8PromptStateVectors *
            32 * 16;
@@ -116,6 +118,7 @@ inline Int8PromptFastLayout int8_prompt_fast_layout(int width, int query_heads,
 // A parallel launch: a CTA of four warps takes 64 of the (token, query head) rows of a KV head over
 // one block, two CTAs an SM.
 inline constexpr int kInt8PromptParallelRows = 64;
+
 [[nodiscard]] inline int int8_prompt_parallel_ctas(int query_heads, int kv_heads, int width) {
     return div_up(query_heads / kv_heads * width, kInt8PromptParallelRows);
 }

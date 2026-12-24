@@ -752,8 +752,8 @@ inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill 
 // `in_chunk` a key of its own chunk (the causal diagonal) and `prefix` a key before the chunk.
 // The three codecs' costs are fitted on the op's calls of 1024 tokens after 0 to 20K, each
 // generation's boards together (tools/fits/prefill/fit_attention_tiles.py prints them, and their
-// errors a board; DECISIONS 140, INT8's 141). The nsys census of a 22K-token prompt on the RTX 4070 Ti has the
-// same calls within 2 %, but the first, 6 .. 12 % shorter there.
+// errors a board; DECISIONS 140, INT8's 141). The nsys census of a 22K-token prompt on the RTX 4070
+// Ti has the same calls within 2 %, but the first, 6 .. 12 % shorter there.
 struct AttentionTileCost {
     std::string_view generation;
     double in_chunk, prefix; // SM-clocks a key of a CTA
