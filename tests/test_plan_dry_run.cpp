@@ -2103,14 +2103,27 @@ void test_speculation_order() {
               "a Qwen DFlash companion at Q8: " + std::to_string(stored));
         check(ninferno::convert::companion_drafter_bytes("gemma4_text", "dflash", "", published) == published,
               "another family's drafter as published");
-        // A declared quantization (the 27B's DFlash2 declares q8) replaces every projection,
-        // the kernel projections and selector too.
+        // A declared quantization (the 27B's DFlash2 declares q4) replaces every projection, the
+        // kernel projections and the selector's too, and leaves its codebooks BF16: as converted,
+        // its Q8 and Q4 files are 954,654,720 bytes apart.
         const std::uint64_t dflash2 = 3848744960ULL; // z-lab/Qwen3.8-27B-DFlash2, 3.584 GiB
         check(ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "q8", dflash2) ==
                       static_cast<std::uint64_t>(static_cast<double>(dflash2) * 8.5 / 16.0) &&
                   ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "", dflash2) >
                       ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "q8", dflash2),
               "a declared q8 quantizes the whole drafter; the recipe keeps DFlash2's kernels BF16");
+        const auto config = nlohmann::json::parse(
+            R"({"vocab_size": 248320, "dflash_config": {"selector_rank": 256}})");
+        const std::uint64_t tables = ninferno::convert::dflash2_codebook_bytes(config);
+        const auto at              = [&](const char* quant) {
+            return ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", quant,
+                                                                           dflash2, tables);
+        };
+        const std::uint64_t apart = at("q8") - at("q4");
+        check(tables == 254279680ULL && apart > 954'000'000 && apart < 955'000'000,
+              "the codebooks stay as published: " + std::to_string(apart));
+        check(ninferno::convert::dflash2_codebook_bytes(nlohmann::json::object()) == 0,
+              "a config without them has none");
     }
 }
 

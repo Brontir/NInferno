@@ -1078,11 +1078,12 @@ void test_planned_draft_head() {
     const pr::SpeculationSubject subject = subject_of(facts);
     check(subject.resolved && subject.resolved->planned_rows.has_value(), "the rows are planned");
     if (!subject.resolved || !subject.resolved->planned_rows) { return; }
-    // What the converter keeps: 65,536 rows for MTP, 147,456 for DFlash by its bytes, which this
+    // What the converter keeps: 81,920 rows for MTP, 163,840 for DFlash by its bytes, which this
     // plan does not know yet (a step of 8,192 less).
     const spec::ProposalRows& rows = *subject.resolved->planned_rows;
-    check(rows.of("mtp") == 65536, "MTP's rows: " + std::to_string(rows.of("mtp")));
-    check(rows.of("dflash") == 139264, "DFlash's rows: " + std::to_string(rows.of("dflash")));
+    check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
+    check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
+    check(rows.q4, "of a Q6_K head, in Q4");
     for (const std::uint32_t streams : {1U, 4U, 8U}) {
         const std::string label = default_of(subject, streams);
         std::cout << "planned draft head, " << streams
