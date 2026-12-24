@@ -154,8 +154,8 @@ Result check(const Pair& p, std::int32_t rows, std::int32_t k, std::int32_t t, b
 
     std::vector<std::int32_t> all(static_cast<std::size_t>(rows));
     std::iota(all.begin(), all.end(), 0);
-    const auto wg = quantized_weight::materialize_rows_fp32(gate_host, all);
-    const auto wu = quantized_weight::materialize_rows_fp32(up_host, all);
+    const auto wg = decoded_rows(gate_host, all);
+    const auto wu = decoded_rows(up_host, all);
     std::vector<float> xa(activation.size());
     for (std::size_t i = 0; i < activation.size(); ++i) xa[i] = bf16_to_f32(activation[i]);
     std::vector<double> g(static_cast<std::size_t>(rows) * t), u(g.size());
@@ -175,6 +175,10 @@ Result check(const Pair& p, std::int32_t rows, std::int32_t k, std::int32_t t, b
         }
         got[i] = bf16_to_f32(r.bits[i]);
     }
+    // Each token in units of its activation (token_sizes), the outputs being products of two.
+    const auto sizes = token_sizes(xa, k);
+    divide_by_token(got, sizes, true);
+    divide_by_token(ref, sizes, true);
     r.failures += verify_reduction(label + (r.paired ? " pair" : " separate"), got, ref,
                                    linear_criterion(ActivationCompute::A8));
     return r;
