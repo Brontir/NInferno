@@ -101,18 +101,19 @@ constexpr const char* kExactRounds =
 // The ring tile's price against the tuner past 32 columns (#1668: a round's matrices of Gemma 4
 // 12B, the tuner's medians over the price), by the term that moves the cell.
 constexpr const char* kTile256 =
-    "#1668, item 3: on Ada the 16-bit tile of 256 threads is priced further under its time than "
-    "the tile of 56 to 64 columns (RTX 4090: 11 % under at 20 tokens and 5 % at 30; RTX 4070 Ti "
-    "SUPER: 7 % at 24 and 2 % at 36), so the price puts mtp:3 first where mtp:5 leads by 3.3 % "
-    "(RTX 4090, five streams) and by 4.2 % (RTX 4070 Ti SUPER, six)";
+    "#1668, item 3: on Ada the 16-bit tile of 256 threads takes more over its price than the tile "
+    "of 56 to 64 columns does (RTX 4090: 11 % more at 20 tokens, 5 % at 30; RTX 4070 Ti SUPER: "
+    "7 % at 24, 2 % at 36), so the price puts mtp:3 first where mtp:5 leads by 3.3 % (RTX 4090, "
+    "five streams) and by 4.2 % (RTX 4070 Ti SUPER, six)";
 constexpr const char* kAda48Columns =
     "#1668, item 1: an Ada int8 tile of 48 columns takes 2 to 3 us a call more than its price "
     "(41 to 48 tokens: 1.1 ms a round, priced 0.5), so the table keeps mtp:5 at seven and eight "
     "streams of Qwen3.8 27B on the RTX 4090 where its rounds' own runs mtp:3: 6.1 and 6.4 %";
 constexpr const char* kBlackwellColumns =
     "#1668, item 2: a Blackwell int8 tile's price grows with the columns faster than its calls "
-    "(RTX 5070 Ti: 9 % over at 36 to 40 tokens, 13 % at 42 to 48), so the price keeps mtp:3 at "
-    "six and seven streams where mtp:5 and mtp:4 lead by 3.2 and 3.0 %";
+    "(RTX 5070 Ti: a round's linears take 9 % less than their price at 36 to 40 tokens, 13 % "
+    "less at 42 to 48), so the price keeps mtp:3 at six and seven streams where mtp:5 and mtp:4 "
+    "lead by 3.2 and 3.0 %";
 constexpr const char* kLeastGain3060 =
     "the least gains of depths 3 and 4 lie 2.3 % apart by the price (a round of 28 tokens is "
     "priced 16.6 % over its time, one of 35 tokens 14.0 %) and the table takes the least gain's "
