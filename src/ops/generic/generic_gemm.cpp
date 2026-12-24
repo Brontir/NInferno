@@ -483,9 +483,9 @@ std::size_t fixed_parents_prefill_a8_workspace_bytes(std::initializer_list<Fixed
             return 0;
         }
         const std::int32_t first = std::min(std::max(min_tokens, kQ8PrefillA8Tokens), max_tokens);
-        bytes = std::max(bytes, workspace_capacity_bytes(
-                                    {parent.qtype, policy, parent.rows, k, Epilogue::Store},
-                                    nullptr, first, max_tokens));
+        bytes                    = std::max(
+            bytes, workspace_capacity_bytes({parent.qtype, policy, parent.rows, k, Epilogue::Store},
+                                                               nullptr, first, max_tokens));
     }
     return bytes;
 }

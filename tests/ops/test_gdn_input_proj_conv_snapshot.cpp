@@ -931,9 +931,10 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
                 kHidden);
         });
     const std::vector<std::uint16_t> state_after = state.bits();
-    const bool a8 = policy == ops::LinearPolicy::AllowA8 &&
-                    (tokens >= 17 || (!ops::invariant_routes_active() &&
-                                      ops::detail::generic::owned_bf16_emulated(QType::Q8_G32_FP16)));
+    const bool a8 =
+        policy == ops::LinearPolicy::AllowA8 &&
+        (tokens >= 17 || (!ops::invariant_routes_active() &&
+                          ops::detail::generic::owned_bf16_emulated(QType::Q8_G32_FP16)));
     const ReductionCriterion& criterion =
         a8 ? kGdnInputProjConvSnapshotA8Tolerance : kGdnInputProjConvSnapshotA16Tolerance;
     const char* const profile = ops::invariant_routes_active() ? " Q8 exact T="

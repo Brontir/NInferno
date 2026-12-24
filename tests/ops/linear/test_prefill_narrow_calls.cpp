@@ -261,7 +261,8 @@ int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = t
         };
         switch (op) {
         case Op::Store: {
-            DeviceArena ws = arena([](auto... a) { return ops::linear_workspace_capacity_bytes(a...); });
+            DeviceArena ws =
+                arena([](auto... a) { return ops::linear_workspace_capacity_bytes(a...); });
             ops::linear(tx, weight, tout, policy.value, ws, nullptr);
             break;
         }
@@ -287,12 +288,12 @@ int check_linear(const Weight& weight, Op op, Policy policy, bool same_bytes = t
         cuda_check(cudaDeviceSynchronize(), "run");
         return {from_device<std::uint16_t>(out, out.bytes / 2)};
     };
-    return check({.label      = generic::format_label(weight.qtype) + ' ' + policy.name + ' ' +
-                                kOpNames[static_cast<int>(op)] + " [" + std::to_string(weight.n) +
-                                ',' + std::to_string(weight.k) + ']',
-                  .outputs    = {rows},
-                  .run        = run,
-                  .reference  = [&](std::int32_t t) { return reference_tokens(problem, weight, t); },
+    return check({.label = generic::format_label(weight.qtype) + ' ' + policy.name + ' ' +
+                           kOpNames[static_cast<int>(op)] + " [" + std::to_string(weight.n) + ',' +
+                           std::to_string(weight.k) + ']',
+                  .outputs   = {rows},
+                  .run       = run,
+                  .reference = [&](std::int32_t t) { return reference_tokens(problem, weight, t); },
                   .same_bytes = same_bytes});
 }
 
@@ -370,16 +371,16 @@ int check_projections(int& cases) {
     for (const QType qtype :
          {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::Q8_G32_FP16, QType::BF16}) {
         if (!qtype_runs(qtype, "the input projections")) continue;
-        const bool q8             = qtype == QType::Q8_G32_FP16; // the 35B's, of 2048 values
-        const std::int32_t hidden = q8 ? 2048 : 5120;
-        const std::int32_t wide   = q8 ? 4096 : 6144;
-        const std::int32_t narrow = q8 ? 512 : 1024;
+        const bool q8                = qtype == QType::Q8_G32_FP16; // the 35B's, of 2048 values
+        const std::int32_t hidden    = q8 ? 2048 : 5120;
+        const std::int32_t wide      = q8 ? 4096 : 6144;
+        const std::int32_t narrow    = q8 ? 512 : 1024;
         const DeviceWeight attention = weight_of(qtype, 2 * (wide + narrow), hidden);
         // No Gated DeltaNet parent is BF16.
         const DeviceWeight gdn = weight_of(qtype, q8 ? 12288 : 16384, hidden);
         for (const Policy policy : policies(qtype)) {
-            const bool same = quantizes(qtype, policy.value) || q8 || qtype == QType::NVFP4;
-            const auto label = generic::format_label(qtype) + ' ' + policy.name;
+            const bool same      = quantizes(qtype, policy.value) || q8 || qtype == QType::NVFP4;
+            const auto label     = generic::format_label(qtype) + ' ' + policy.name;
             const auto reference = [policy](const Weight& w) {
                 return [&w, policy](std::int32_t t) {
                     return reference_tokens(
@@ -402,8 +403,8 @@ int check_projections(int& cases) {
             failures += check_projection(
                 label + " GDN input", hidden, {gdn.weight.n - wide, wide},
                 [&](std::int32_t t) {
-                    return ops::gdn_input_proj_workspace_capacity_bytes(
-                        qtype, gdn.weight.n, hidden, policy.value, t, t);
+                    return ops::gdn_input_proj_workspace_capacity_bytes(qtype, gdn.weight.n, hidden,
+                                                                        policy.value, t, t);
                 },
                 [&](const Tensor& in, std::vector<Tensor>& out, WorkspaceArena& ws) {
                     ops::gdn_input_proj(in, gdn.weight, out[0], out[1], policy.value, ws, nullptr);
