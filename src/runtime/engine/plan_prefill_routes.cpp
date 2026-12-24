@@ -78,9 +78,9 @@ void register_plan_prefill_route_query() {
             rows != std::floor(rows) || k != std::floor(k) || rows > INT32_MAX || k > INT32_MAX) {
             return PlanPrefillKernel::Unknown;
         }
-        const bool exact               = activations == ActivationMode::Exact;
-        const ops::LinearPolicy policy = exact ? ops::LinearPolicy::A16Only
-                                               : ops::LinearPolicy::AllowA8;
+        const bool exact = activations == ActivationMode::Exact;
+        const ops::LinearPolicy policy =
+            exact ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
         const ops::ScopedInvariantRoutes profile(exact);
         try {
             // The kernel the call runs, not the one it asks (codex on #1276): the selector's route

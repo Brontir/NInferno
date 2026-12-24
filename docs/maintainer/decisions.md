@@ -5312,15 +5312,15 @@ A default start's load table (DECISIONS 133; `requests:drafts`, each from that c
 - Sixteen bits need not cost twice as much as eight. The half rate of a 16-bit MMA is that of its FP32 sum. One that adds to an FP16 runs at the full rate of 16-bit products: 128 clocks a token for a superblock of 256 rows.
 
 **Decision.** Under `fast` and `int8` on RTX 30, 40 and 50:
-- A call that one pass of the int8 ring tile holds, 64 tokens, runs on it (`ring-prefill-rule`), in every GGUF block format but Q4_1, Q5_0 and Q5_1, which have none. One of fewer than 17 tokens takes the schedule of 17.
+- A call that one pass of the int8 ring tile holds, 64 tokens, runs on it (`ring-prefill-rule`), in every GGUF block format but Q4_1, Q5_0, Q5_1 and the ternary and two-bit TQ1_0, TQ2_0, Q1_0 and Q2_0, which have none. One of fewer than 17 tokens takes the schedule of 17.
 - A longer one runs on a new family, the wide tile (`Family::WideMma`, `generic_wide.cuh`), in Q4_0, Q8_0, Q2_K to Q6_K, IQ4_NL, IQ4_XS, IQ3_XXS and IQ3_S (`wide-prefill-rule`). So does a call of any length whose weight may not take int8 activations.
 - The other formats' longer calls, and every one on RTX 20, keep ggml's matrix kernel.
 
 An answer under `fast` or `int8` still depends in its last bits on where its prompt was cut, as the reference says: on which side of 64 tokens a call lies now, on the matrix kernel's slices before. `exact` is as it was.
 
 **The wide tile.**
-- *The arithmetic.* Weights and activations are FP16, each in a power of two of its row or its token that keeps every sum inside FP16. An output adds sixteen products of an MMA, sixteen MMAs a superblock, the superblocks of a part, and the parts. The error is 2.0e-3 of a sum's size, for the 1.6 to 1.7e-3 its rounding to BF16 costs anyway.
-- *The cut.* K is cut into at most sixteen parts by K alone. A token's bytes are those of its row, its activation and the parts, whatever the call's length, the unit's width, the board or how SMs share the work. The tests compare them over widths, passes, boards of 1 to 170 SMs and calls beside other kernels.
+- *The arithmetic.* Weights and activations are FP16, each in a power of two of its row or its token that keeps every sum inside FP16. An output adds sixteen products of an MMA, sixteen MMAs a superblock, the superblocks of a part, and the parts. The error is 2.0e-3 of a sum's size, for the 1.6 to 1.7e-3 its rounding to BF16 costs anyway. A token one of whose values is 3 000 times the others loses more: 2.2e-3 at a K of 2 816, 6.7e-3 at 15 360, and up to 4 % of single outputs. The int8 kernels lose more there.
+- *The cut.* K is cut into at most sixteen parts by K alone. A token's bytes are those of its row, its activation and the parts, whatever the call's length, the unit's width, the number of SMs or how they share the work. Between generations they are not: the FP16 MMA of RTX 30 and 40 rounds after eight of its products and after the other eight, that of RTX 50 once, and on the same inputs an RTX 4070 Ti SUPER and a 5070 Ti differ in 29 % of the outputs. The tests compare them over widths, passes, boards of 1 to 170 SMs and calls beside other kernels.
 - *The memory.* A warp keeps 32 rows by 32, 64 or 96 tokens in registers. Codes and activations come straight from global memory, a step ahead, between the products, and the eight warps of a CTA meet in L1. There is no stage of shared memory and no barrier.
 - *The last wave.* Its units are shared by all SMs: each sums parts of K and hands them over, and the unit's own CTA, or a second kernel, adds them in their order. A law of ten constants picks the width and the shares ([route rules](route-rules.md)): 0.4 % slower than the best plan on the mean of eight boards, 8.8 at worst.
 - *Asking ahead.* On RTX 40 a CTA of a call of up to 128 tokens asks the L2 for its next weights while it multiplies, in the formats that gain by it: Q6_K 16 %, Q5_K 8, Q4_K 4.
@@ -5361,17 +5361,16 @@ Both decisions against the engine before them, one prompt of so many tokens, Gem
 | 3 024 | 2391 to 1906, -20 % | 1514 to 1142, -25 % | 831 to 631, -24 % | 780 to 597, -24 % | 431 to 337, -22 % | 680 to 531, -22 % | 346 to 271, -22 % |
 | 8 024 | 6570 to 5380, -18 % | 4048 to 3189, -21 % | 2232 to 1770, -21 % | 2095 to 1661, -21 % | 1146 to 934, -18 % | 1837 to 1479, -19 % | 933 to 754, -19 % |
 
-**Measured, the answers.** KL divergence from `exact` over a text of 261 to 273 thousand positions, the int8 kernels and now, and the tokens scored a second:
+**Measured, the answers.** KL divergence from `exact`, the int8 kernels and now, and the tokens scored a second; the Qwen models over a text of 261 to 273 thousand positions, Gemma 4 over 33 thousand of its own answers:
 
 | | mean | median | 99th percentile | the same first token | tok/s |
 |---|---:|---:|---:|---:|---:|
-| Gemma 4 12B Q4_K_M, RTX 3090 | 0.2659 to 0.1643 | 0.0201 to 0.0077 | 5.02 to 3.47 | 84.8 to 89.0 % | 1 560 to 1 883 |
-| the same, RTX 4070 Ti | 0.2619 to 0.1909 | 0.0195 to 0.0092 | 5.05 to 3.94 | 85.0 to 88.0 % | 1 782 to 2 122 |
+| Gemma 4 12B Q4_K_M, 48 answers of its own, RTX 3090 | 0.00275 to 0.00076 | 0.00001 to 0.00000 | 0.0382 to 0.0101 | 98.6 to 99.3 % | 2 828 to 3 423 |
 | Qwen3.5 9B Q4_K_M, RTX 4070 Ti SUPER | 0.00582 to 0.00261 | 0.00063 to 0.00029 | 0.0137 to 0.0069 | 98.2 to 98.7 % | 2 992 to 3 527 |
 | Qwen3.5 4B Q8_0, the same | 0.00591 to 0.00265 | 0.00069 to 0.00036 | 0.0150 to 0.0077 | 98.1 to 98.5 % | 4 536 to 4 910 |
 | Qwen3.8 27B UD-IQ3_XXS, the same | 0.00184 to 0.00123 | 0.00047 to 0.00029 | 0.0141 to 0.0088 | 98.4 to 98.7 % | 975 to 1 011 |
 
-What an int8 activation costs an answer is most of what `fast` loses to `exact`, and a long call no longer has one.
+What an int8 activation costs an answer is most of what `fast` loses to `exact`, and a long call no longer has one. (Gemma 4 is tuned to talk, and plain text says nothing of its answers: on that same text its perplexity is 250, 390 to 1 940 by llama.cpp in three of its four parts, and `exact` with FP8 keys is 0.20 from `exact` with BF16 ones where its own answers move by 0.002.)
 
 **What it loses.** A Q8_0 matrix has a byte a weight: its products by int8 are few enough that the matrix kernel's stages do not hold them up. Prompts of 65 to 112 tokens start up to 14 % later on an RTX 4060 Ti (65 tokens +14, 79 +12, 95 +7, 127 +1, 159 -7, 191 -8 %) and within 3 % on an RTX 3090; on an RTX 5090 they start 15 to 32 % sooner. The int8 ring tile of 72 to 128 columns is to take them.
 
