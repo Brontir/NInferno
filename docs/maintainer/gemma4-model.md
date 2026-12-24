@@ -98,9 +98,13 @@ callers that only take an argmax (verify, greedy acceptance) use the uncapped he
 
 The target keeps BF16 `[D, capacity, kv_heads]` K and V planes per layer, in two pools:
 
-- a sliding layer keeps a ring of `min(window + prefill_chunk, max_context)` slots: the first query
-  of a chunk reaches `window - 1` keys back, so window plus chunk slots hold every key any query of
-  that chunk can see;
+- a sliding layer keeps a ring of `window + 256` slots: the first query of a call reaches
+  `window - 1` keys back, so the ring holds every key any query of a call of up to 256 columns can
+  see. A wider prefill call writes its keys and values into the workspace, one place for all lanes
+  and layers; the attention reads them there and the window before them in the ring, and
+  `gemma4_kv_copy` then takes the call's last rows into the ring. A model
+  whose layers read another layer's keys (E2B, E4B) keeps `window + prefill_chunk` slots instead,
+  for a reader would miss the rows of the call its source no longer holds;
 - a full layer keeps a plane of `max_context` slots.
 
 Under `k_eq_v` the full layers still store both planes: V is the unweighted, unrotated norm of the
