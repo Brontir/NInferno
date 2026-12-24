@@ -33,6 +33,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -116,10 +117,8 @@ const Layer kLayers[] = {
      true, true, 128},
     {"nemotron-3.5-30b-a3b", 128, 6, 2688, 2048, QType::GGML_IQ3_XXS, QType::GGML_IQ3_XXS, true,
      false, false, 128},
-    // The layers routes/moe_pick holds (#987: the RTX 4060 Ti's OLMoE, the RTX 3090's Granite 3.0
-    // MoE), in a format both banks keep in the published layout at Auto: moe-pick answers their
-    // decode widths on those boards, its R8 plans abstain under A16Only, every other board keeps
-    // its own authority.
+    // Two mixtures of few experts (OLMoE, Granite 3.0 MoE), in a format both banks keep in the
+    // published layout at Auto.
     {"olmoe-1b-7b", 64, 8, 2048, 1024, QType::GGML_Q5_K, QType::GGML_Q5_K},
     {"granite-3.0-3b-a800m", 40, 8, 1536, 512, QType::GGML_Q5_K, QType::GGML_Q5_K},
     // The same banks in fragment order (frag at Auto): the R8 fragment rules, the codec refusals,
@@ -150,7 +149,7 @@ std::string g_board; // the board being dumped
 
 // Provenance pinned as literals, one per kind: some answer on this board under this authority
 // carries exactly this evidence, so a wrong donor, kind or distance out of table_origin, fill_from
-// or a8_route_answer shows as a pin never met. Read off the base build's dump (the routes/ tables
+// shows as a pin never met. Read off the base build's dump (the routes/ tables
 // of the repository at the time of writing); a changed table moves a pin together with the
 // route it means to move. Distances to 1e-4.
 struct ProvenancePin {
@@ -159,55 +158,23 @@ struct ProvenancePin {
     moe::Evidence::Kind kind;
     const char* donor;
     double distance;
-    // The A8 route's provenance a table band carries (TableClassA8), else none.
-    bool has_overlay;
-    moe::Evidence::Kind overlay_kind;
-    const char* overlay_donor;
-    double overlay_distance;
     bool seen;
 };
 
 ProvenancePin g_pins[] = {
-    // The RTX 5090's gb202 table lacks this layer: the gb206 table lent it.
-    {"rtx5090", "table", moe::Evidence::Kind::Borrowed, "gb206", 5.03195, false, {}, "", 0, false},
-    {"rtx5080", "table", moe::Evidence::Kind::Borrowed, "gb206", 2.82193, false, {}, "", 0, false},
-    // The RTX 4070 reads the ad104:60sm table (not its own board): lent from ad106 all the same.
-    {"rtx4070", "table", moe::Evidence::Kind::Borrowed, "ad106", 1.32842, false, {}, "", 0, false},
+    // The RTX 5090's gb202 table lacks this layer: the gb203 table lent it.
+    {"rtx5090", "table", moe::Evidence::Kind::Borrowed, "gb203", 2.21002, false},
     // Its own table's entry: measured.
-    {"rtx5060ti", "table", moe::Evidence::Kind::Measured, "", 0, false, {}, "", 0, false},
-    // An sm_120 board of no table of its own reads gb206's, a board 1.01 away: carried.
-    {"unknown-sm120-48sm",
-     "table",
-     moe::Evidence::Kind::Carried,
-     "gb206",
-     1.01108,
-     false,
-     {},
-     "",
-     0,
-     false},
-    // The class's A8 route over a lent band: the RTX 5070 Ti takes the RTX 5080's route (0.57
-    // away).
-    {"rtx5070ti", "table+class-a8", moe::Evidence::Kind::Borrowed, "gb206", 2.25184, true,
-     moe::Evidence::Kind::Carried, "rtx5080", 0.570089, false},
-    {"rtx5090", "table+class-a8", moe::Evidence::Kind::Measured, "", 0, true,
-     moe::Evidence::Kind::Measured, "", 0, false},
-    {"rtx5070ti",
-     "decode-r8",
-     moe::Evidence::Kind::Carried,
-     "rtx5080",
-     0.570089,
-     false,
-     {},
-     "",
-     0,
-     false},
+    {"rtx5080", "table", moe::Evidence::Kind::Measured, "", 0, false},
+    // Its own table holds no layer: the one of 70 SMs lent it.
+    {"rtx5060ti", "table", moe::Evidence::Kind::Borrowed, "gb203:70sm", 2.25184, false},
+    // An sm_120 board of no table of its own, lent from the nearest that has the layer.
+    {"unknown-sm120-48sm", "table", moe::Evidence::Kind::Borrowed, "gb203:70sm", 1.24076, false},
 };
 
 // The pure query (moe_route_query, #616 step 7: what the configuration choice asks) against the
 // cascade on this test's own weights: the same plan, authority, stage kernels and evidence kind at
-// every board, layer, policy, profile and width, on the call moe() runs (a Volta build splits a
-// call wider than its R8 limit: moe_split_tokens), and no answer exactly where the cascade throws.
+// every board, layer, policy, profile and width, and no answer exactly where the cascade throws.
 // The query builds its own descriptor banks from the shape; the expected side runs the cascade on
 // this test's weights (qw's packed descriptors), so a match also binds the query's descriptors to
 // the weights the goldens are dumped from.
@@ -219,21 +186,15 @@ void check_query(const DeviceClass& device, const moe::MoeLayerShape& shape,
     const auto q = moe::moe_route_query(device, shape, t, prefill, invariant);
     std::string want, got;
     try {
-        // moe()'s split reads the thread's profiles: the prefill one as the query sets it (the
-        // invariant one the caller's loop holds).
-        const ops::ScopedPrefillRoutes routes(prefill);
-        const std::int32_t split    = moe::moe_split_tokens(weights, config, t);
-        const std::int32_t call     = split > 0 ? split : t;
-        const moe::MoePlanQuery p   = moe::moe_plan_query(weights, config, call, prefill);
+        const moe::MoePlanQuery p   = moe::moe_plan_query(weights, config, t, prefill);
         const moe::MoeStageRoutes s = moe::stage_routes(weights, p.plan);
         want = moe::plan_name(p.plan) + " " + moe::authority_name(p.authority) + " " +
-               s.gate_up.name + "," + s.down.name + " " + moe::evidence_kind_name(p.evidence.kind) +
-               " T=" + std::to_string(call);
+               s.gate_up.name + "," + s.down.name + " " + moe::evidence_kind_name(p.evidence.kind);
     } catch (const std::exception&) { want = "refused"; }
     if (q) {
         got = moe::plan_name(q->plan) + " " + moe::authority_name(q->authority) + " " +
               q->stages.gate_up.name + "," + q->stages.down.name + " " +
-              moe::evidence_kind_name(q->evidence.kind) + " T=" + std::to_string(q->call_tokens);
+              moe::evidence_kind_name(q->evidence.kind);
     } else {
         got = "refused";
     }
@@ -247,19 +208,20 @@ void check_query(const DeviceClass& device, const moe::MoeLayerShape& shape,
     }
 }
 
+// The evidence of every table answer of the board, as a pin names it (printed where one is missed).
+std::map<std::string, std::set<std::string>> g_table_evidence;
+
 void note_pins(const moe::MoePlanQuery& q) {
     const auto& e = q.evidence;
+    if (moe::authority_name(q.authority) == std::string_view("table")) {
+        g_table_evidence[g_board].insert(std::string(moe::evidence_kind_name(e.kind)) + " '" +
+                                         e.donor + "' " + std::to_string(e.distance));
+    }
     for (ProvenancePin& pin : g_pins) {
         if (g_board != pin.board ||
             moe::authority_name(q.authority) != std::string_view(pin.authority) ||
             e.kind != pin.kind || e.donor != pin.donor ||
-            std::abs(e.distance - pin.distance) > 1e-4 ||
-            e.overlay.has_value() != pin.has_overlay) {
-            continue;
-        }
-        if (pin.has_overlay &&
-            (e.overlay->kind != pin.overlay_kind || e.overlay->donor != pin.overlay_donor ||
-             std::abs(e.overlay->distance - pin.overlay_distance) > 1e-4)) {
+            std::abs(e.distance - pin.distance) > 1e-4) {
             continue;
         }
         pin.seen = true;
@@ -276,11 +238,9 @@ std::string_view source_of(moe::MoeAuthority a) {
         return "invariant-profile";
     case A::TableAsMeasured:
     case A::TableW4a8:
-    case A::TableClassA8:
+    case A::TableR8:
     case A::TableR8Refused:
         return "route-table";
-    case A::MoePick:
-        return "moe-pick";
     case A::VoltaHmma:
         return "volta-hmma";
     case A::PrefillW4a8:
@@ -301,14 +261,7 @@ std::string_view source_of(moe::MoeAuthority a) {
 // (not the shape alone): the source names the authority; a table answer's kind, donor and distance
 // are what the table entry's origin says (table_origin: Borrowed from the lender that lent it,
 // else Measured only on the board the table was measured on, else Carried from the table's class
-// at its distance); a table band the class's A8 route changed also carries that route's provenance
-// (overlay), equal to class_a8_route_evidence(); the decode R8 route's evidence is that same one;
-// the tuner's is measured; every other rule is a ranker's, no donor.
-bool same_provenance(moe::Evidence::Kind kind, const std::string& donor, double distance,
-                     const moe::Evidence& want) {
-    return kind == want.kind && donor == want.donor && distance == want.distance;
-}
-
+// at its distance); the tuner's is measured; every other rule is a ranker's, no donor.
 bool table_evidence_fits(const moe::MoePlanQuery& q, const ops::MoeWeights& weights,
                          const ops::MoeConfig& config) {
     using K           = moe::Evidence::Kind;
@@ -329,28 +282,16 @@ bool evidence_fits(const moe::MoePlanQuery& q, const ops::MoeWeights& weights,
     using K       = moe::Evidence::Kind;
     const auto& e = q.evidence;
     if (e.source != source_of(q.authority)) return false;
-    const bool overlaid = q.authority == moe::MoeAuthority::TableClassA8;
-    if (e.overlay.has_value() != overlaid) return false;
-    // The evidence contract: a Measured answer, and a Measured overlay, name no donor.
+    // The evidence contract: a Measured answer names no donor.
     if (e.kind == K::Measured && !e.donor.empty()) return false;
-    if (e.overlay && e.overlay->kind == K::Measured && !e.overlay->donor.empty()) return false;
-    const moe::Evidence a8 = moe::class_a8_route_evidence();
     switch (q.authority) {
     case moe::MoeAuthority::Tuner:
         return e.kind == K::Measured && e.donor.empty();
-    case moe::MoeAuthority::TableClassA8:
-        if (!same_provenance(e.overlay->kind, e.overlay->donor, e.overlay->distance, a8)) {
-            return false;
-        }
-        return table_evidence_fits(q, weights, config);
+    case moe::MoeAuthority::TableR8:
     case moe::MoeAuthority::TableAsMeasured:
     case moe::MoeAuthority::TableW4a8:
     case moe::MoeAuthority::TableR8Refused:
         return table_evidence_fits(q, weights, config);
-    case moe::MoeAuthority::DecodeR8:
-        return same_provenance(e.kind, e.donor, e.distance, a8);
-    case moe::MoeAuthority::MoePick:
-        return e.kind == K::Predicted && e.donor.empty();
     default:
         return e.kind == K::Ranker && e.donor.empty();
     }
@@ -518,7 +459,7 @@ int main(int argc, char** argv) {
         for (const Layer& l : kLayers) dump_layer(l, dumps);
         int failed                                         = 0;
         const std::vector<std::string_view> expected_order = {
-            "tuner",        "invariant-profile", "route-table", "moe-pick", "volta-hmma",
+            "tuner",        "invariant-profile", "route-table", "volta-hmma",
             "prefill-w4a8", "prefill-schedule",  "speed-w4a8",  "decode"};
         if (moe::authority_order() != expected_order) {
             std::cerr << "moe plan golden: the authority order moved\n";
@@ -529,7 +470,11 @@ int main(int argc, char** argv) {
                 if (!pin.seen) {
                     std::cerr << "moe plan golden: no answer of " << pin.board << " under "
                               << pin.authority << " carries the pinned evidence (donor '"
-                              << pin.donor << "')" << std::endl;
+                              << pin.donor << "'); its table answers:";
+                    for (const std::string& seen : g_table_evidence[pin.board]) {
+                        std::cerr << ' ' << seen << ';';
+                    }
+                    std::cerr << std::endl;
                     ++failed;
                 }
             }

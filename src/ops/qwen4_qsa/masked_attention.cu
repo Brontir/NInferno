@@ -17,7 +17,7 @@
 #include "ops/softmax_attention/dense/causal_cache/fp8/operands.h"
 #include "ops/softmax_attention/dense/causal_cache/fp8/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/operands.h"
-#include "ops/softmax_attention/dense/causal_cache/int8/template_launch.cuh"
+#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_launch.cuh"
 
 #include <algorithm>
 #include <cmath>
@@ -121,7 +121,7 @@ void quantized_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const Sel
         if (cache.storage == KvCacheStorage::Int8Group64) {
             const auto view = offset(
                 make_quantized_causal_cache_view<Int8KvReadView>(cache, valid, &rows.table_rows));
-            launch_int8_kv_prompt_fast<G, true>(p, view, execution.multiprocessor_count,
+            launch_int8_kv_prompt_fast<G, true>(p, view, execution.multiprocessor_count, nullptr,
                                                 execution.stream, mask);
         } else {
             const auto view = offset(

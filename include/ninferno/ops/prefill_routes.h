@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ninferno/types.h"
+
 #include <cstdint>
 
 namespace ninferno::ops {
@@ -54,6 +56,21 @@ public:
 private:
     bool previous_;
 };
+
+/**
+ * Whether causal_softmax_attention in the prefill profile gives a token the same bytes in a one-row
+ * call of any width (one token on) over a KV row of any capacity, by the KV storage and the
+ * architecture the tree is built for (NINFERNO_BUILD_ARCH). INT8 does from sm_80 on: its prompt
+ * kernel folds blocks of keys cut by their position (int8/prompt_fast_layout.h), which a wide call
+ * runs in turn and a narrow one side by side. The others, and INT8 below sm_80, split the keys of
+ * a call of up to 256 tokens by its width: without the splits a narrow call takes several times as
+ * long (BF16, 32K keys, 1 to 32 tokens: six times on the RTX 4070 Ti). In the invariant profile
+ * below every storage does.
+ */
+[[nodiscard]] constexpr bool prefill_attention_ignores_width(KvCacheStorage storage,
+                                                             int build_arch) noexcept {
+    return storage == KvCacheStorage::Int8Group64 && build_arch >= 80;
+}
 
 /**
  * A scope in which a prefill pass resolves the speed profile's routes: ScopedPrefillRoutes(true)

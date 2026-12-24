@@ -1554,10 +1554,8 @@ bool r8_stage_grid() {
     } catch (const std::exception&) { return false; }
 }
 
-bool r8_fits(QType qtype, std::int32_t k, std::int32_t tokens) {
-    if (tokens <= 0 || tokens > kR8MaxTokens || k <= 0) return false;
-    std::int64_t slots = 1;
-    while (slots < tokens) slots *= 2;
+bool r8_activation_fits(QType qtype, std::int32_t k, std::int32_t slots) {
+    if (slots <= 0 || k <= 0) return false;
     // The codec's constants as the kernel is compiled with them (codec_traits.h): a codec with a
     // min also holds each block's sum (r8_smem_bytes), and a codebook codec's grid follows the
     // activation where r8_kernel stages it (r8_stage_grid), 8-byte aligned (r8_grid_pad).
@@ -1565,8 +1563,15 @@ bool r8_fits(QType qtype, std::int32_t k, std::int32_t tokens) {
     std::int64_t grid =
         r8_stage_grid() ? static_cast<std::int64_t>(sizeof(std::uint32_t)) * codec.grid_words : 0;
     if (grid > 0) grid += static_cast<std::int64_t>(r8_grid_pad);
-    return slots * (static_cast<std::int64_t>(k) / 32) * (codec.min ? 40 : 36) + grid <=
+    return static_cast<std::int64_t>(slots) * (k / 32) * (codec.min ? 40 : 36) + grid <=
            kStaticSharedBytesPerBlock;
+}
+
+bool r8_fits(QType qtype, std::int32_t k, std::int32_t tokens) {
+    if (tokens <= 0 || tokens > kR8MaxTokens) return false;
+    std::int32_t slots = 1;
+    while (slots < tokens) slots *= 2;
+    return r8_activation_fits(qtype, k, slots);
 }
 
 // Q4_0 at the verify widths (T = 2..4): R8 pays on a large matrix and loses on a small one

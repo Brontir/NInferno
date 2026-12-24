@@ -594,14 +594,14 @@
                     "function": "router_quantizes_x"
                 },
                 "rule_today":
-                    "The router CTAs quantize x for the R8 gate/up when gate_up_r8 >= 0, not W4A8, the bank input is the hidden state as is, and tokens <= kR8Tokens.",
+                    "The router CTAs quantize x for every R8 gate/up (gate_up_r8 >= 0).",
                 "alternatives": [
                     "router CTAs quantize x",
                     "separate quantize"
                 ],
                 "priced": {
                     "status": "fact",
-                    "by": "predicate (R8 gate/up, tokens <= kR8Tokens)",
+                    "by": "predicate (R8 gate/up)",
                     "unpriced": "the saved launch"
                 },
                 "byte_promise": "Equal",

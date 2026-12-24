@@ -344,12 +344,6 @@ add_test(NAME ninferno_route_table_classes_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/route_table_classes.py --check)
 ninferno_label_tests(ninferno_route_table_classes_test LABELS host)
 
-# The expert-call law's MoE plans (routes/moe_pick, tools/bench/moe_expert_law.py pick, #987) are what
-# the law, the kernel facts, the boards' warp_inflight probes and gpu_facts.json give now.
-add_test(NAME ninferno_moe_pick_fresh_test
-  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/moe_expert_law.py pick --check)
-ninferno_label_tests(ninferno_moe_pick_fresh_test LABELS host)
-
 # The shared test tree's link modes on the built binaries (NINFERNO_SHARED_OP_TESTS, a Linux-only
 # option): every test, app and bench as the configure decided, no second copy of a member archive
 # or of the CUDA runtime beside the shared library. No GPU.

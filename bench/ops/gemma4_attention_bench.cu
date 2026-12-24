@@ -24,6 +24,7 @@
 
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "ninferno_bench_common.h"
 
 #include <cuda_bf16.h>
@@ -285,7 +286,7 @@ public:
           // Small layers (the drafter at short context) need more than 64 to exceed L2.
           count_(static_cast<int>(
               std::clamp<std::size_t>((kColdBytes + 4 * plane_ - 1) / (4 * plane_), 2, 256))),
-          envelope_{max_visible, tokens},
+          envelope_{max_visible, tokens, /*unit_values=*/true},
           q_(random_bf16(static_cast<std::size_t>(g.head_dim) * g.q_heads * tokens * g_lanes, 11,
                          6.0F / std::sqrt(static_cast<float>(g.head_dim)))),
           k_(g_fp8 ? random_fp8(plane_ * count_, 12) : random_bf16(plane_ * count_, 12, 1.0F)),
@@ -314,7 +315,7 @@ public:
         const Tensor q(q_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
         const Tensor positions(positions_.p, DType::I32, {tokens_, g_lanes});
         Tensor out(out_.p, DType::BF16, {g_.head_dim, g_.q_heads, tokens_, g_lanes});
-        const DType stored = g_fp8 ? DType::FP8_E4M3FN : DType::BF16;
+        const DType stored = g_fp8 ? ninferno::ops::kGemma4RowDtype : DType::BF16;
         for (int layer = 0; layer < count_; ++layer) {
             const std::size_t at = plane_ * layer * (g_fp8 ? 1 : 2);
             const auto plane     = [&](const DeviceBuffer& b) {

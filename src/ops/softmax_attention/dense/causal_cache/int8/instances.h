@@ -11,16 +11,22 @@ struct Int8KvGroupedInstance {
     // 64-key tiles take a 64 KiB arena: under the limit of every build but Turing's.
     static constexpr bool kWideKeys = G::GroupSize == 8 && kRowTiles >= 3 &&
                                       4 * 64 * 256 < kMaxSharedBytesPerBlock;
-    using Schedule                  = Int8KvGroupedMmaSchedule<Tokens,
+    // Of the invariant route profile and of prompts; of a decode graph whose one CTA an SM would
+    // not fill the card (Int8KvCausalPlan::one_cta_per_sm).
+    using Schedule = Int8KvGroupedMmaSchedule<Tokens,
                                               kWideKeys        ? 4 * kRowTiles
-                                                               : kRowTiles <= 2 ? 8
-                                                                                : 2 * kRowTiles,
+                                              : kRowTiles <= 2 ? 8
+                                                               : 2 * kRowTiles,
                                               kWideKeys ? 64 : 32, kWideKeys ? 1 : 2>;
-    using Merge                     = Int8KvMergeSchedule<G::KVHeads == 4 ? 256 : 64>;
-    // Three 32-key row tiles in twelve warps, one CTA per SM: two QK producers per row tile and six
-    // V loaders (ninfer-all's 12x1x32q). A100 T = 6 at a short window: 475 against 707 us a round.
-    static constexpr bool kHasWide  = !kWideKeys && kRowTiles == 3;
-    using WideSchedule              = Int8KvGroupedMmaSchedule<Tokens, 4 * kRowTiles, 32, 1>;
+    // Of a decode graph: one CTA an SM, of as many warps as share a row tile's output columns
+    // evenly (eight are enough for one row tile). What a CTA does before its first key it does for
+    // the whole window's share of an SM; two CTAs an SM, or two waves of one, do it twice.
+    using DecodeSchedule = Int8KvGroupedMmaSchedule<Tokens,
+                                                    kRowTiles == 1   ? 8
+                                                    : kRowTiles == 3 ? 12
+                                                                     : 16,
+                                                    kWideKeys ? 64 : 32, 1, true>;
+    using Merge          = Int8KvMergeSchedule<G::KVHeads == 4 ? 256 : 64>;
 };
 
 // 90 KiB tuned; Turing's 64 KiB takes 32-key tiles (54 KiB).

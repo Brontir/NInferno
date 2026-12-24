@@ -101,16 +101,6 @@ set_tests_properties(ninferno_route_table_shipped_boards_test PROPERTIES LABELS 
 add_test(NAME ninferno_route_table_analyzer_scope_test
   COMMAND ninferno_route_table_test --analyzer-scope)
 set_tests_properties(ninferno_route_table_analyzer_scope_test PROPERTIES LABELS host)
-# Every shipped routes/moe_pick/<class>.json (#987) read on its board's substitute, no GPU.
-add_test(NAME ninferno_route_table_shipped_moe_picks_test
-  COMMAND ninferno_route_table_test --shipped-moe-picks)
-set_tests_properties(ninferno_route_table_shipped_moe_picks_test PROPERTIES LABELS host)
-# The pick's precedence (#1115): an own table band stands above it, a lent one yields; no GPU.
-add_test(NAME ninferno_route_table_moe_pick_precedence_test
-  COMMAND ninferno_route_table_test --moe-pick-precedence)
-set_tests_properties(ninferno_route_table_moe_pick_precedence_test PROPERTIES LABELS host
-  SKIP_RETURN_CODE 77)
-
 # The generic projection path: random and awkward shapes in every format, every op and route,
 # against an FP64 reference GEMM, plus the token invariance of the prefill-admissible routes.
 ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow

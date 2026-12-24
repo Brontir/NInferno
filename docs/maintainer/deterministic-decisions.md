@@ -107,8 +107,7 @@ This page states the rule and its target. The engine does not meet all of it yet
   five boards, and neither fixed tile is conservative (always 128 costs the A100 up to a third,
   always 256 at those widths the 4090 up to 30 %);
 - choices measured on one board still carry to others by board distance (`core/measured_boards.h`:
-  `measured_gate`, the small-T bands, the R8 decode tables, the MoE A8 routes, the MMQ prefill
-  and spread gates, the context-cost machine of a class no compiled machine names): the nearest
+  `measured_gate`, the small-T bands, the R8 decode tables, the MMQ prefill and spread gates, the context-cost machine of a class no compiled machine names): the nearest
   measured board, not a rule over facts. The context-cost machine is found by the device's class
   chain (`gb202:170sm`, never the driver's name), carried as measured within the carry distance
   (no SM-count ratio rescales it) and otherwise the declared generic defaults; the fingerprint
@@ -116,9 +115,6 @@ This page states the rule and its target. The engine does not meet all of it yet
   logs add a carried machine's distance) and where each component came from
   (`sources.context_cost.transfer`, `.prefill`), and a carried machine that still prices one of
   them is the taint `carried_context_cost`;
-- the MoE R8 token limit is a table of declared rules, not a law (`src/ops/moe/moe_regime_rules.h`,
-  DECISIONS 84): Ada, consumer Blackwell and Ampere rest on two lab cards each, Turing on one, and
-  Volta, the A100, Hopper and datacenter Blackwell take the conservative four, unmeasured;
 - the Turing verify-width rules (`format_requires::kR8VerifyTuring`: the K-quants keep the register
   MMA, vec stops at two tokens, four codebook formats take two R8 rows a warp; DECISIONS 97) rest on
   one lab card, the RTX 2080 Ti (tu102). The R8 rules compare the same compiled code on every

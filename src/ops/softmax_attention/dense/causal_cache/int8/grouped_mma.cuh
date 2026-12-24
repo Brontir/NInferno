@@ -8,11 +8,29 @@
 
 namespace ninferno::ops::detail {
 
+// The maxima of several values, each over the warp: step by step over all of them, so that a warp
+// issues the shuffles of the others while it waits for those of one.
+template <int Values>
+__device__ __forceinline__ void warp_max_each(float (&x)[Values]) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+#pragma unroll
+        for (float& value : x) {
+            value = fmaxf(value, __shfl_xor_sync(0xffffffffu, value, offset));
+        }
+    }
+}
+
 // Native INT8 QK accumulates each G64 group in INT32, then applies Q/K scales in FP32.
 // PV dequantizes represented V to FP16 and accumulates in FP32.
+//
+// What a CTA does before its first key (Q into the cache's codes, the new keys and values into the
+// cache) every CTA of the call does: at short windows it is most of the kernel. A warp of a decode
+// graph's tile (Schedule::kDecode) reads all its rows and has the first key tile come in before it
+// waits for any of them; row by row, as the other tiles do it, it would wait for the L2 each time.
 template <class Geometry, class Schedule, bool MultiBatch, bool Masked, class CacheInput,
           bool ParallelQueries = false, bool Aligned = false>
-__launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
+__launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
     void int8_kv_grouped_mma_kernel(
         const __nv_bfloat16* q, CacheInput input, const std::int32_t* pos,
         typename Int8KvCacheView<CacheInput::writes_cache>::Code* cache_k_i8,
@@ -27,6 +45,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     constexpr int WarpsPerCta          = Schedule::kWarps;
     constexpr int KeyBlock             = Schedule::kKeyRows;
     constexpr bool DynamicArena        = Schedule::kDynamicArena;
+    constexpr bool Decode              = Schedule::kDecode;
     constexpr int Wc                   = WarpsPerCta;
     constexpr int RowCount             = TokenTile * Geometry::GroupSize;
     constexpr int RowTiles             = (RowCount + 15) / 16;
@@ -45,9 +64,9 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     constexpr int PVNtPerWarp          = D / (ConsumerWarpsPerTile * 8);
     constexpr int PVKs                 = Bc / 16;
     // Two producer warps per row tile split the key tile's QK columns when that still leaves half
-    // of the CTA streaming V (two row tiles in eight warps, three in twelve); they meet on the row
-    // max and sum.
-    constexpr int QkSplit              = ((RowTiles == 2 || RowTiles == 3) && Wc >= 4 * RowTiles) ? 2 : 1;
+    // of the CTA streaming V; they meet on the row max and sum. Prompts and the invariant route
+    // profile keep one of four row tiles: the sum's order is in their bytes.
+    constexpr int QkSplit              = Wc >= 4 * RowTiles && (RowTiles <= 3 || Decode) ? 2 : 1;
     constexpr int QkWarps              = RowTiles * QkSplit;
     constexpr int QkNtPerWarp          = QKNt / QkSplit;
     constexpr int ProducerThreads      = QkWarps * 32;
@@ -86,6 +105,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     __shared__ float qk_red_s[QkSplit > 1 ? 2 * QkSplit * Br : 1];
     __shared__ __align__(16) __half k_scale_s[Bc * Groups];
     __shared__ __align__(16) __half v_scale_s[Bc * Groups];
+    __shared__ float q_scale_s[Decode ? Br * Groups : 1];
 
     static_assert(!ParallelQueries || !CacheInput::writes_cache);
     const int kv_head      = ParallelQueries ? blockIdx.x % Geometry::KVHeads : blockIdx.x;
@@ -108,6 +128,25 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     std::int64_t column_base = column_begin;
     if constexpr (MultiBatch) { column_base += static_cast<std::int64_t>(batch) * full_width; }
     q += static_cast<std::int64_t>(256) * Geometry::QHeads * column_base;
+    constexpr int kRowsOfWarp = Decode ? (RowCount + Wc - 1) / Wc : 1;
+    float q_rows[8 * kRowsOfWarp];
+    if constexpr (Decode) {
+        // Before anything waits: they come while the positions, the pages and the key tile do.
+#pragma unroll
+        for (int i = 0; i < kRowsOfWarp; ++i) {
+            const int row = warp + i * Wc;
+            int q_head    = 0;
+            int token     = 0;
+            causal_row_to_qt<Geometry>(row, kv_head, q_head, token);
+            const bool live = row < RowCount && token < valid_tokens;
+#pragma unroll
+            for (int r = 0; r < 8; ++r) {
+                const int d = lane + 32 * r;
+                q_rows[8 * i + r] =
+                    live ? __bfloat162float(q[causal_q_index<Geometry>(q_head, d, token)]) : 0.0f;
+            }
+        }
+    }
     const int last_pos = pos[(MultiBatch ? batch * full_width : 0) + full_width - 1];
     const int live_last_pos =
         Masked ? pos[(MultiBatch ? batch * full_width : 0) + max(valid_columns[batch], 1) - 1]
@@ -155,115 +194,187 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     if constexpr (Masked) { key_end = min(split_end, live_last_pos + 1); }
     const int key_blocks = key_end > first_tile ? div_up(key_end - first_tile, Bc) : 0;
 
+    auto issue_kv_tile = [&](int tile_k0, int physical_page) {
+        for (int key_l = tid; key_l < Bc; key_l += Threads) {
+            const int key = tile_k0 + key_l;
+            if (key >= split_start && key < key_end) {
+                const std::int64_t off = kv_cache_int8_quant_scale_index<Geometry>(
+                    physical_page, kv_head, 0, key & kPagedKVPageMask);
+                ninferno::ops::cp_async<8>(&k_scale_s[key_l * Groups], &cache_k_scale[off]);
+                ninferno::ops::cp_async<8>(&v_scale_s[key_l * Groups], &cache_v_scale[off]);
+            } else {
+                store_vec(&k_scale_s[key_l * Groups], make_int2(0, 0));
+                store_vec(&v_scale_s[key_l * Groups], make_int2(0, 0));
+            }
+        }
+#pragma unroll 1
+        for (int chunk = tid; chunk < Bc * (D / 16); chunk += Threads) {
+            const int key_l = chunk / (D / 16);
+            const int dc    = chunk - key_l * (D / 16);
+            const int d     = dc * 16;
+            const int key   = tile_k0 + key_l;
+            if (key >= split_start && key < key_end) {
+                const std::int64_t off = kv_cache_int8_quant_code_index<Geometry>(
+                    physical_page, kv_head, d, key & kPagedKVPageMask);
+                std::int8_t* dst = &k_i8[key_l * D + causal_swizzle(key_l, dc * 8) * 2];
+                ninferno::ops::cp_async<16>(dst, &cache_k_i8[off]);
+                ninferno::ops::cp_async<16>(&v_i8[key_l * D + d], &cache_v_i8[off]);
+            } else {
+                std::int8_t* dst = &k_i8[key_l * D + causal_swizzle(key_l, dc * 8) * 2];
+                store_vec(dst, make_int4(0, 0, 0, 0));
+                store_vec(&v_i8[key_l * D + d], make_int4(0, 0, 0, 0));
+            }
+        }
+        ninferno::ops::cp_commit();
+    };
+
+    int physical_page = 0;
+    bool first_issued = false;
+    if constexpr (Decode) {
+        // Not where this call writes a key of the tile.
+        first_issued = !CacheInput::writes_cache || first_tile + Bc <= pos[0];
+        if (first_issued) {
+            physical_page = block_table[first_tile >> kPagedKVPageShift];
+            issue_kv_tile(first_tile, physical_page);
+        }
+    }
+
     if constexpr (CacheInput::writes_cache) {
-        // Decompose H256 as H4 over four independently transformed H64 groups. The existing
-        // (token, group) warp schedule computes all H64 fragments in parallel; the FP32 main arena
-        // is the exchange point for the final H4 stage. This retains the complete transform's
-        // butterfly/rounding order while shortening the fused append critical path. V stays in
-        // the original coordinates and retains the existing G64 codec.
-        float* k_h64_s = reinterpret_cast<float*>(r_s);
-        for (int pair = warp; pair < valid_tokens * Groups; pair += Wc) {
-            const int token    = pair / Groups;
-            const int grp      = pair - token * Groups;
-            const int position = pos[token];
-            if (position < split_start || position >= split_end) { continue; }
-            const int d0            = grp * kKVCacheInt8Group + lane;
-            const int d1            = d0 + 32;
-            const std::int64_t src0 = causal_new_index<Geometry>(kv_head, d0, token);
-            const std::int64_t src1 = causal_new_index<Geometry>(kv_head, d1, token);
-            float k_h64[2] = {__bfloat162float(input.k[src0]), __bfloat162float(input.k[src1])};
-            hadamard_d64_fragment_inplace(k_h64, lane);
-            k_h64_s[token * D + d0] = k_h64[0];
-            k_h64_s[token * D + d1] = k_h64[1];
+        // H256 as H4 over four H64 of a group each, which the warps transform one a pair of a token
+        // and a group; the last stage reads the other groups' from shared memory. The butterflies
+        // and their rounding are the whole transform's. V keeps its coordinates. A warp has all its
+        // pairs on their way at once.
+        constexpr int kPairs = (TokenTile * Groups + Wc - 1) / Wc;
+        // V FP16's half of the arena: the key tile on its way lies in the other.
+        float* k_h64_s = reinterpret_cast<float*>(v_f16);
+        static_assert(TokenTile * D * sizeof(float) <= 2 * Bc * D);
+        const auto token_of    = [&](int i) { return (warp + i * Wc) / Groups; };
+        const auto group_of    = [&](int i) { return (warp + i * Wc) % Groups; };
+        float new_k[kPairs][2] = {}, new_v[kPairs][2] = {};
+        int new_page[kPairs] = {}, new_at[kPairs]; // the token's position, not of this split: -1
+#pragma unroll
+        for (int i = 0; i < kPairs; ++i) {
+            const int at = token_of(i) < valid_tokens ? pos[token_of(i)] : -1;
+            new_at[i]    = at >= split_start && at < split_end ? at : -1;
+        }
+#pragma unroll
+        for (int i = 0; i < kPairs; ++i) {
+            if (new_at[i] < 0) continue;
+            new_page[i] = block_table[new_at[i] >> kPagedKVPageShift];
+#pragma unroll
+            for (int half = 0; half < 2; ++half) {
+                const std::int64_t src = causal_new_index<Geometry>(
+                    kv_head, group_of(i) * kKVCacheInt8Group + 32 * half + lane, token_of(i));
+                new_k[i][half] = __bfloat162float(input.k[src]);
+                new_v[i][half] = __bfloat162float(input.v[src]);
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < kPairs; ++i) {
+            if (new_at[i] < 0) continue;
+            float* to = &k_h64_s[token_of(i) * D + group_of(i) * kKVCacheInt8Group + lane];
+            hadamard_d64_fragment_inplace(new_k[i], lane);
+            to[0]  = new_k[i][0];
+            to[32] = new_k[i][1];
         }
         __syncthreads();
 
-        for (int pair = warp; pair < valid_tokens * Groups; pair += Wc) {
-            const int token    = pair / Groups;
-            const int grp      = pair - token * Groups;
-            const int position = pos[token];
-            if (position < split_start || position >= split_end) { continue; }
-            const int physical_page = block_table[position >> kPagedKVPageShift];
-            const int page_offset   = position & kPagedKVPageMask;
-            const int d0            = grp * kKVCacheInt8Group + lane;
-            const int d1            = d0 + 32;
-            const std::int64_t src0 = causal_new_index<Geometry>(kv_head, d0, token);
-            const std::int64_t src1 = causal_new_index<Geometry>(kv_head, d1, token);
-
-            float k_out[2];
+        float new_absmax[2 * kPairs]; // of the pairs' keys, then of their values
+#pragma unroll
+        for (int i = 0; i < kPairs; ++i) {
+#pragma unroll
+            for (int half = 0; half < 2 && new_at[i] >= 0; ++half) {
+                const float* from = &k_h64_s[token_of(i) * D + 32 * half + lane];
+                new_k[i][half]    = normalized_hadamard_d256_group_value_from_h64(
+                    from[0], from[kKVCacheInt8Group], from[2 * kKVCacheInt8Group],
+                    from[3 * kKVCacheInt8Group], group_of(i));
+            }
+            new_absmax[i]          = fmaxf(fabsf(new_k[i][0]), fabsf(new_k[i][1]));
+            new_absmax[kPairs + i] = fmaxf(fabsf(new_v[i][0]), fabsf(new_v[i][1]));
+        }
+        warp_max_each(new_absmax);
+#pragma unroll
+        for (int i = 0; i < kPairs; ++i) {
+            if (new_at[i] < 0) continue;
+            const int page_offset = new_at[i] & kPagedKVPageMask;
+            const auto k_quant    = kv_cache_int8_quant_params(new_absmax[i]);
+            const auto v_quant    = kv_cache_int8_quant_params(new_absmax[kPairs + i]);
 #pragma unroll
             for (int half = 0; half < 2; ++half) {
-                const int dh   = lane + half * 32;
-                const float x0 = k_h64_s[token * D + dh];
-                const float x1 = k_h64_s[token * D + kKVCacheInt8Group + dh];
-                const float x2 = k_h64_s[token * D + 2 * kKVCacheInt8Group + dh];
-                const float x3 = k_h64_s[token * D + 3 * kKVCacheInt8Group + dh];
-                k_out[half]    = normalized_hadamard_d256_group_value_from_h64(x0, x1, x2, x3, grp);
+                const std::int64_t at = kv_cache_int8_quant_code_index<Geometry>(
+                    new_page[i], kv_head, group_of(i) * kKVCacheInt8Group + 32 * half + lane,
+                    page_offset);
+                cache_k_i8[at] = kv_cache_int8_quant_code(new_k[i][half], k_quant.inverse_scale);
+                cache_v_i8[at] = kv_cache_int8_quant_code(new_v[i][half], v_quant.inverse_scale);
             }
-
-            const float kv0    = k_out[0];
-            const float kv1    = k_out[1];
-            const float vv0    = __bfloat162float(input.v[src0]);
-            const float vv1    = __bfloat162float(input.v[src1]);
-            float kamax        = fmaxf(fabsf(kv0), fabsf(kv1));
-            float vamax        = fmaxf(fabsf(vv0), fabsf(vv1));
-            kamax              = warp_max(kamax, FullMask);
-            vamax              = warp_max(vamax, FullMask);
-            const auto k_quant = kv_cache_int8_quant_params(kamax);
-            const auto v_quant = kv_cache_int8_quant_params(vamax);
-            cache_k_i8[kv_cache_int8_quant_code_index<Geometry>(physical_page, kv_head, d0,
-                                                                page_offset)] =
-                kv_cache_int8_quant_code(kv0, k_quant.inverse_scale);
-            cache_k_i8[kv_cache_int8_quant_code_index<Geometry>(physical_page, kv_head, d1,
-                                                                page_offset)] =
-                kv_cache_int8_quant_code(kv1, k_quant.inverse_scale);
-            cache_v_i8[kv_cache_int8_quant_code_index<Geometry>(physical_page, kv_head, d0,
-                                                                page_offset)] =
-                kv_cache_int8_quant_code(vv0, v_quant.inverse_scale);
-            cache_v_i8[kv_cache_int8_quant_code_index<Geometry>(physical_page, kv_head, d1,
-                                                                page_offset)] =
-                kv_cache_int8_quant_code(vv1, v_quant.inverse_scale);
             if (lane == 0) {
-                const std::int64_t so = kv_cache_int8_quant_scale_index<Geometry>(
-                    physical_page, kv_head, grp, page_offset);
-                cache_k_scale[so] = k_quant.scale;
-                cache_v_scale[so] = v_quant.scale;
+                const std::int64_t at = kv_cache_int8_quant_scale_index<Geometry>(
+                    new_page[i], kv_head, group_of(i), page_offset);
+                cache_k_scale[at] = k_quant.scale;
+                cache_v_scale[at] = v_quant.scale;
             }
         }
         __syncthreads();
     }
 
-    for (int i = tid; i < Br * D; i += Threads) { q_i8[i] = 0; }
-    for (int i = tid; i < RowCount * Groups; i += Threads) { q_scale_tmp[i] = 0.0f; }
-    __syncthreads();
-
-    for (int row = warp; row < RowCount; row += Wc) {
-        int q_head = 0;
-        int token  = 0;
-        causal_row_to_qt<Geometry>(row, kv_head, q_head, token);
-        float q_values[8];
-#pragma unroll
-        for (int r = 0; r < 8; ++r) {
-            const int d = lane + 32 * r;
-            q_values[r] = token < valid_tokens
-                              ? __bfloat162float(q[causal_q_index<Geometry>(q_head, d, token)])
-                              : 0.0f;
+    if constexpr (Decode) {
+        // The rows past the call's own, up to a whole row tile; the warps write all others.
+        for (int i = RowCount * D + tid; i < Br * D; i += Threads) { q_i8[i] = 0; }
+        for (int i = RowCount * Groups + tid; i < Br * Groups; i += Threads) {
+            q_scale_s[i] = 0.0f;
         }
-        normalized_hadamard_d256_inplace(q_values, lane);
+        normalized_hadamard_d256_rows_inplace(q_rows, lane);
+        float q_absmax[Groups * kRowsOfWarp];
+#pragma unroll
+        for (int i = 0; i < Groups * kRowsOfWarp; ++i) {
+            q_absmax[i] = fmaxf(fabsf(q_rows[2 * i]), fabsf(q_rows[2 * i + 1]));
+        }
+        warp_max_each(q_absmax);
+#pragma unroll
+        for (int i = 0; i < Groups * kRowsOfWarp; ++i) {
+            const int row = warp + (i / Groups) * Wc, grp = i % Groups;
+            if (row >= RowCount) break;
+            const float qs  = q_absmax[i] > 0.0f ? q_absmax[i] / 127.0f : 0.0f;
+            const float inv = qs > 0.0f ? 1.0f / qs : 0.0f;
+            const int d0    = grp * kKVCacheInt8Group + lane;
+            causal_store_query_code(q_i8, row, d0, kv_cache_int8_quant_code(q_rows[2 * i], inv));
+            causal_store_query_code(q_i8, row, d0 + 32,
+                                    kv_cache_int8_quant_code(q_rows[2 * i + 1], inv));
+            if (lane == 0) { q_scale_s[row * Groups + grp] = qs; }
+        }
+    } else {
+        for (int i = tid; i < Br * D; i += Threads) { q_i8[i] = 0; }
+        for (int i = tid; i < RowCount * Groups; i += Threads) { q_scale_tmp[i] = 0.0f; }
+        __syncthreads();
+
+        for (int row = warp; row < RowCount; row += Wc) {
+            int q_head = 0;
+            int token  = 0;
+            causal_row_to_qt<Geometry>(row, kv_head, q_head, token);
+            float q_values[8];
+#pragma unroll
+            for (int r = 0; r < 8; ++r) {
+                const int d = lane + 32 * r;
+                q_values[r] = token < valid_tokens
+                                  ? __bfloat162float(q[causal_q_index<Geometry>(q_head, d, token)])
+                                  : 0.0f;
+            }
+            normalized_hadamard_d256_inplace(q_values, lane);
 
 #pragma unroll
-        for (int grp = 0; grp < Groups; ++grp) {
-            const int d0    = grp * kKVCacheInt8Group + lane;
-            const int d1    = d0 + 32;
-            const float x0  = q_values[2 * grp];
-            const float x1  = q_values[2 * grp + 1];
-            float amax      = fmaxf(fabsf(x0), fabsf(x1));
-            amax            = warp_max(amax, FullMask);
-            const float qs  = amax > 0.0f ? amax / 127.0f : 0.0f;
-            const float inv = qs > 0.0f ? 1.0f / qs : 0.0f;
-            causal_store_query_code(q_i8, row, d0, kv_cache_int8_quant_code(x0, inv));
-            causal_store_query_code(q_i8, row, d1, kv_cache_int8_quant_code(x1, inv));
-            if (lane == 0) { q_scale_tmp[row * Groups + grp] = qs; }
+            for (int grp = 0; grp < Groups; ++grp) {
+                const int d0    = grp * kKVCacheInt8Group + lane;
+                const int d1    = d0 + 32;
+                const float x0  = q_values[2 * grp];
+                const float x1  = q_values[2 * grp + 1];
+                float amax      = fmaxf(fabsf(x0), fabsf(x1));
+                amax            = warp_max(amax, FullMask);
+                const float qs  = amax > 0.0f ? amax / 127.0f : 0.0f;
+                const float inv = qs > 0.0f ? 1.0f / qs : 0.0f;
+                causal_store_query_code(q_i8, row, d0, kv_cache_int8_quant_code(x0, inv));
+                causal_store_query_code(q_i8, row, d1, kv_cache_int8_quant_code(x1, inv));
+                if (lane == 0) { q_scale_tmp[row * Groups + grp] = qs; }
+            }
         }
     }
     __syncthreads();
@@ -278,9 +389,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     const int b_rin    = lane & 7;
     const int b_koff   = ((lane >> 3) & 1) << 3;
 
-    float q_scale_r0[Groups];
-    float q_scale_r1[Groups];
-    if (warp < QkWarps) {
+    // Q's scales. A decode tile, short of registers, reads them from shared memory (q_scale_s).
+    float q_scale_r0[Groups] = {};
+    float q_scale_r1[Groups] = {};
+    if (!Decode && warp < QkWarps) {
         const int producer_row0 = (warp % RowTiles) * 16 + gid;
 #pragma unroll
         for (int g = 0; g < Groups; ++g) {
@@ -294,7 +406,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
             q_scale_r1[g] = __shfl_sync(FullMask, qs1, gid * 4);
         }
     }
-    __syncthreads();
+    if constexpr (!Decode) __syncthreads();
 
     float acc[PVNtPerWarp][4];
 #pragma unroll
@@ -364,42 +476,43 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
         }
     };
 
-    auto issue_kv_tile = [&](int tile_k0, int physical_page) {
-        for (int key_l = tid; key_l < Bc; key_l += Threads) {
-            const int key = tile_k0 + key_l;
-            if (key >= split_start && key < key_end) {
-                const std::int64_t off = kv_cache_int8_quant_scale_index<Geometry>(
-                    physical_page, kv_head, 0, key & kPagedKVPageMask);
-                ninferno::ops::cp_async<8>(&k_scale_s[key_l * Groups], &cache_k_scale[off]);
-                ninferno::ops::cp_async<8>(&v_scale_s[key_l * Groups], &cache_v_scale[off]);
-            } else {
-                store_vec(&k_scale_s[key_l * Groups], make_int2(0, 0));
-                store_vec(&v_scale_s[key_l * Groups], make_int2(0, 0));
-            }
-        }
+    // The tile behind the one on its way comes to the L2 meanwhile: a CTA alone on its SM has one
+    // on its way at a time, and under load the DRAM answers later than a tile is computed. One of
+    // 64 keys is enough for GDDR6: with the next one a call at 28 thousand keys takes 3 % longer on
+    // an RTX 4060 Ti and 4 % less on an RTX 5070 Ti.
+    constexpr bool NextToL2     = Decode && (Bc == 32 || NINFERNO_BUILD_ARCH >= 90);
+    const auto prefetch_kv_tile = [&](int kb) {
+        if (kb >= key_blocks) return;
+        constexpr int kLine      = 128;
+        constexpr int kCodeLines = Bc * D / kLine, kScaleLines = Bc * Groups * 2 / kLine;
+        const int key    = first_tile + kb * Bc;
+        const int offset = key & kPagedKVPageMask;
+        const int page   = block_table[key >> kPagedKVPageShift];
 #pragma unroll 1
-        for (int chunk = tid; chunk < Bc * (D / 16); chunk += Threads) {
-            const int key_l = chunk / (D / 16);
-            const int dc    = chunk - key_l * (D / 16);
-            const int d     = dc * 16;
-            const int key   = tile_k0 + key_l;
-            if (key >= split_start && key < key_end) {
-                const std::int64_t off = kv_cache_int8_quant_code_index<Geometry>(
-                    physical_page, kv_head, d, key & kPagedKVPageMask);
-                std::int8_t* dst = &k_i8[key_l * D + causal_swizzle(key_l, dc * 8) * 2];
-                ninferno::ops::cp_async<16>(dst, &cache_k_i8[off]);
-                ninferno::ops::cp_async<16>(&v_i8[key_l * D + d], &cache_v_i8[off]);
+        for (int line = tid; line < 2 * (kCodeLines + kScaleLines); line += Threads) {
+            const int half        = line >> 1;
+            const std::int8_t* at = nullptr;
+            if (half < kCodeLines) {
+                const std::int64_t off =
+                    kv_cache_int8_quant_code_index<Geometry>(page, kv_head, 0, offset);
+                at = reinterpret_cast<const std::int8_t*>((line & 1) != 0 ? cache_v_i8 + off
+                                                                          : cache_k_i8 + off) +
+                     half * kLine;
             } else {
-                std::int8_t* dst = &k_i8[key_l * D + causal_swizzle(key_l, dc * 8) * 2];
-                store_vec(dst, make_int4(0, 0, 0, 0));
-                store_vec(&v_i8[key_l * D + d], make_int4(0, 0, 0, 0));
+                const std::int64_t off =
+                    kv_cache_int8_quant_scale_index<Geometry>(page, kv_head, 0, offset);
+                at = (line & 1) != 0 ? reinterpret_cast<const std::int8_t*>(cache_v_scale + off)
+                                     : reinterpret_cast<const std::int8_t*>(cache_k_scale + off);
+                at += (half - kCodeLines) * kLine;
             }
+            asm volatile("prefetch.global.L2 [%0];" ::"l"(at));
         }
-        ninferno::ops::cp_commit();
     };
-
-    int physical_page = block_table[first_tile >> kPagedKVPageShift];
-    issue_kv_tile(first_tile, physical_page);
+    if constexpr (NextToL2) prefetch_kv_tile(1);
+    if (!first_issued) {
+        physical_page = block_table[first_tile >> kPagedKVPageShift];
+        issue_kv_tile(first_tile, physical_page);
+    }
     ninferno::ops::cp_wait<0>();
     __syncthreads();
 
@@ -446,6 +559,12 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
 
 #pragma unroll
             for (int g = 0; g < Groups; ++g) {
+                float qs0 = q_scale_r0[g], qs1 = q_scale_r1[g];
+                if constexpr (Decode) {
+                    const int at = (producer_row_base + gid) * Groups + g;
+                    qs0          = q_scale_s[at];
+                    qs1          = q_scale_s[at + 8 * Groups];
+                }
                 unsigned af[GroupKc][4];
 #pragma unroll
                 for (int kk = 0; kk < GroupKc; ++kk) {
@@ -478,10 +597,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                     // Same smem word for every gid: a broadcast read, no shuffles.
                     const float ka  = __half2float(k_scale_s[keya * Groups + g]);
                     const float kb2 = __half2float(k_scale_s[keyb * Groups + g]);
-                    score[j][0] += q_scale_r0[g] * ka * int_accumulator_to_float(c0);
-                    score[j][1] += q_scale_r0[g] * kb2 * int_accumulator_to_float(c1);
-                    score[j][2] += q_scale_r1[g] * ka * int_accumulator_to_float(c2);
-                    score[j][3] += q_scale_r1[g] * kb2 * int_accumulator_to_float(c3);
+                    score[j][0] += qs0 * ka * int_accumulator_to_float(c0);
+                    score[j][1] += qs0 * kb2 * int_accumulator_to_float(c1);
+                    score[j][2] += qs1 * ka * int_accumulator_to_float(c2);
+                    score[j][3] += qs1 * kb2 * int_accumulator_to_float(c3);
                 }
             }
 
@@ -621,6 +740,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                 physical_page = block_table[next_k0 >> kPagedKVPageShift];
             }
             issue_kv_tile(next_k0, physical_page);
+            if constexpr (NextToL2) prefetch_kv_tile(kb + 2);
         }
 
         const int consumer_tile     = warp % RowTiles;
