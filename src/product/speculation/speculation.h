@@ -533,7 +533,7 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
                                          std::uint32_t max_concurrency);
 // The side drafts of a speculation as an automatic count takes them (SpeculativeOptions::
 // side_drafts): at every depth up to its window and every number of rows, what the round's price
-// pays for on `priced`'s measurements (spec::priced_columns). Empty for a backend without them
+// pays for on `priced`'s measurements (spec::priced_side_drafts). Empty for a backend without them
 // (drafts_beside_chains), or where `priced` does not price its rounds.
 [[nodiscard]] std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                                          const spec::Profile& priced);

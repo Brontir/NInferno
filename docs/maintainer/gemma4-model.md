@@ -226,8 +226,8 @@ on from it and yields the token after it too: it is mended.
   (`choose_draft_columns`, `models/qwen3_5/program/planning/side_drafts.h`).
 - **How many.** For every depth and number of rows the count whose rounds take the least time over
   the sections the pair was measured on: the tokens it adds to a section's round against the price
-  of a round with that many more columns (`spec::priced_columns`, DECISIONS 127 and 156). The depth
-  under load is chosen with the count that pays beside it (`spec::facts_load`). Each count has
+  of a round with that many more columns (`spec::priced_side_drafts`, DECISIONS 127 and 156). The
+  depth under load stays the one the whole chain's price chooses (`spec::facts_load`). Each count has
   a launch window of its own, so a batch's graph has exactly the columns it runs. None on the
   26B-A4B, which chooses among as many places as its chain has drafts: a further column decodes
   experts of its own, which the price does not know.

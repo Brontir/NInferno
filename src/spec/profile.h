@@ -243,10 +243,6 @@ struct Profile {
     // joint_scale, on the same rates. Not written to a profile file; empty where nobody priced it
     // (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
-    // The Engine that runs the profile gives a row's verify columns to the likeliest places of its
-    // chain and beside it (EngineSupport::chooses_columns): its rounds bring and cost what
-    // priced_columns says of them. Set by the product with the family; not written to a file.
-    bool chooses_columns = false;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
     // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
@@ -383,15 +379,9 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // others by 0.8; the easy and the hard half of the chats lie within 0.04 of one curve.
 [[nodiscard]] double mended_share(std::int32_t sides, std::int32_t depth) noexcept;
 
-// The verify columns a row takes beyond the length of a chain of `config` in a launch of `streams`
-// rows, and what they do to the time of a token.
-struct PricedColumns {
-    std::int32_t sides = 0;   // side drafts: columns past the chain's length
-    double time        = 1.0; // a token's time over the round's whose columns are the chain's alone
-};
-
-// The count m of them, from 0, whose rounds take the least time over the mix of the measured
-// sections (section_weight w, as measured_choice weighs them),
+// The side drafts of a row beside a chain of `config` in a launch of `streams` rows, its verify
+// columns past the chain's length: the count m, from 0, whose rounds take the least time over the
+// mix of the measured sections (section_weight w, as measured_choice weighs them),
 //
 //     sum of w / (E + B x mended_share(m, k)) x (1, or Profile::side_price's of m),
 //
@@ -401,16 +391,10 @@ struct PricedColumns {
 // the tokens a round of the choices the Engine runs. By section, for most of the time and of the
 // breaks are the hard one's: Gemma 4 12B at mtp:5, prose 2.4 tokens a round and 0.92 breaks, code
 // 5.1 and 0.29; two side drafts save the mix 8.3 % where the four sections' pooled round says 5.3,
-// and chats took 8.6 to 9.3.
-//
-// No side drafts where they are not priced; and `time` 1 where nothing is known of the chain's
-// rounds, the drafter's rounds verify whole chains (drafts_beside_chains) or the Engine does not
-// choose the columns (Profile::chooses_columns). A configuration not priced with its proposal head
-// is read as with the other. `time` is over the sections
-// `thinking` names (measured_gain's), `sides` over them all: a launch gives its rows one count.
-[[nodiscard]] PricedColumns priced_columns(const Profile& profile, const SpecConfig& config,
-                                           std::int32_t streams,
-                                           std::optional<bool> thinking = std::nullopt);
+// and chats took 8.6 to 9.3. 0 where they are not priced, or nothing is known of the chain's
+// rounds. A configuration not priced with its proposal head is read as with the other.
+[[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
+                                              std::int32_t streams);
 
 // ---------------------------------------------------------------------------------------------
 // Published profiles: the "profiles" list of a registry model entry or a bundle declaration, one

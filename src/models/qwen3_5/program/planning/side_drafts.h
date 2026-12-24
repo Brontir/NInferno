@@ -2,8 +2,8 @@
 
 // The columns of a speculative verify on the host: which places of a row's draft tree they hold
 // (SpeculativeOptions::side_draft_tokens). Free of device types, so CPU tests check it directly;
-// a round that chooses on the device (ops::speculative_prepare_side_draft_inputs, DFlash2) takes
-// its law from here.
+// a round that chooses on the device (ops::speculative_prepare_draft_columns, DFlash2) takes its
+// law from here.
 
 #include "ninferno/types.h"
 

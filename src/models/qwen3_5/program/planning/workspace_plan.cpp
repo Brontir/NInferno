@@ -1032,7 +1032,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                         : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                               inputs.public_tokens, drafts, drafts, batch, batch);
                 const std::size_t proposal = dflash_proposal_capacity(batch);
-                const std::size_t append   = dflash_context_capacity(chain + 1, batch, true);
+                // The append after a round reads every column it verified, side drafts included.
+                const std::size_t append   = dflash_context_capacity(verify, batch, true);
                 out.dflash_round_append    = std::max(out.dflash_round_append, append);
                 out.dflash_round =
                     std::max({out.dflash_round, finish(target), accept, append, proposal});

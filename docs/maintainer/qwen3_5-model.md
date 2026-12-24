@@ -299,8 +299,9 @@ state is this family's:
   side draft's column takes the place it stands for in every tapped layer
   (`ops::speculative_place_side_columns`).
 
-Qwen4 verifies none: its PLE history and QSA tails advance along a chain. A mixture of experts takes
-none by default, as Gemma 4's does.
+Qwen4 verifies none: its PLE history and QSA tails advance along a chain. A mixture of experts, as
+Gemma 4's, takes no more columns by default than its chain is long, and gives those to the
+likeliest places.
 
 ## Vision and multimodal positions
 
