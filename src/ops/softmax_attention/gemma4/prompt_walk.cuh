@@ -311,29 +311,23 @@ struct Gemma4PromptWalk {
 // The sums so far of the lane's rows, gid and gid + 8 of the warp's: of V by P (acc[2c + i]: dim
 // 16c + 2 gid + i of the warp's, two rows by two columns) and of P. They are in units of
 // 2^unit(exponent) of the weights. A new unit multiplies all of them, for every row of the warp
-// that needs one, so it changes seldom.
+// that needs one.
 struct Gemma4PromptSums {
     static constexpr int Quads = 32;
-    // From sm_120 on the MMA adds codes of the weights in the sums' unit. The unit leaves a factor
-    // of four above the largest weight so far for one to come: 2 of the 18 bits between the
-    // largest code and the least.
+    // From sm_120 on the MMA adds codes of the weights in the sums' unit. That is the largest
+    // weight so far itself, no matter how often it grows: whatever weighs the most is a code.
     static constexpr bool Coded = kGemma4BuildArch >= 120;
-    static constexpr float Room = 2.0f;
     // Before, the codes are in a unit of their tile's, and the sums' only keeps them in FP32's
-    // range: a power of 2^32.
+    // range: a power of 2^32, which seldom changes.
     static constexpr float Step = 32.0f;
 
     float acc[Quads][4];
     float sum[2];
-    float exponent[2]; // of the unit; before sm_120 of the largest weight, rounded up
+    float exponent[2]; // of the largest weight; before sm_120 rounded up
 
     // The exponent with a tile whose largest weight is 2^most.
     static __device__ __forceinline__ float grown(float exponent, float most) {
-        if constexpr (Coded) {
-            return most > exponent ? most + Room : exponent;
-        } else {
-            return fmaxf(exponent, ceilf(most));
-        }
+        return fmaxf(exponent, Coded ? most : ceilf(most));
     }
 
     static __device__ __forceinline__ float unit(float exponent) {
