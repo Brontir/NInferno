@@ -56,10 +56,9 @@ struct Int8KvTiledMmaSchedule {
         static_cast<std::size_t>(kSharedBytes) <= kMaxSharedBytesPerBlock;
 };
 
-template <int DChunk>
+// The most columns a CTA merges: causal_merge_shape.h narrows them by the call and the board.
 struct Int8KvMergeSchedule {
-    static_assert(DChunk > 0 && DChunk <= 256);
-    static constexpr int kDChunk  = DChunk;
+    static constexpr int kDChunk  = 256;
     static constexpr int kThreads = 256;
 };
 
