@@ -5784,6 +5784,150 @@ tokens of 16 heads.
 
 **What would reverse it.** A wide call 2 % slower than one sweep, twice, on two boards.
 
+## 142. Qwen4 in the exact mode: every row of the sparse attention reads its own blocks, and the hyper-connections have one arithmetic at every width (24.12, eight boards, a real Qwen4 on four)
+
+**Question.** With `--activations exact` a token's bytes must not depend on the call that carries it. Qwen4's did (#1652), in two places. A
+row of its sparse attention sees at most 513 blocks of four keys, its own choice, and the kernel read the union of its neighbours' choices.
+And its hyper-connection mixers (`qwen4_hc_mix`) ran two fused kernels in FP32 at decode widths, a chain through `linear()` with BF16
+between the steps at a prompt's. What gives the same bytes at every width, and what does it cost?
+
+**The attention.** Over INT8 keys, from sm_80 on, one kernel at every width and in both activation modes (`row_attention.cuh`): a CTA reads
+the blocks of one row for the query heads of one KV head. The kernel that read the union of 8 or 16 rows' blocks no longer runs there; it
+stays for BF16 and FP8 keys and for Volta and Turing, which lack the integer MMA. In the default mode a prompt's wide calls over short
+contexts keep the dense prompt kernel with the selection as a mask.
+
+**How.** The keys are the MMA's 16 rows and the query heads its 8 columns, so eight heads fill it. The query is encoded as the cache's rows
+are, and scores are integer products; a value enters as its code, exactly, and its scale goes with the probabilities. A row's blocks run in
+tiles of 32 keys, four tiles a split, and the splits fold in order. A call of a few rows gives each split a CTA, a wide call folds a row's
+splits in one: the same sums, the same bytes. Four CTAs share an SM and wait for the memory by turns. The union kernel spent its time on
+what a row does not see, in BF16 products: the union of six rows holds 2.3 to 2.8 times the blocks of one.
+
+**Exam, exact mode.** One call with the append, cold L2, us, a row a group in the old kernel (the first repair of #1652) -> now:
+
+| Board | Tokens | 2K keys | 14K | 40K |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 1 | 24.6 -> 18.3 | 22.6 -> 18.2 | 24.5 -> 18.4 |
+| | 6 | 40.9 -> 20.6 | 26.8 -> 20.5 | 27.8 -> 21.9 |
+| | 64 | 201 -> 54 | 169 -> 54 | 178 -> 57 |
+| | 1024 | 2457 -> 304 | 2586 -> 415 | 2717 -> 423 |
+| RTX 4070 Ti SUPER | 1 | 25.7 -> 19.0 | 23.8 -> 19.2 | 24.8 -> 19.3 |
+| | 6 | 57.8 -> 24.0 | 57.2 -> 27.5 | 58.8 -> 30.0 |
+| | 64 | 472 -> 85 | 415 -> 88 | 457 -> 90 |
+| | 1024 | 6208 -> 642 | 6517 -> 884 | 6791 -> 903 |
+| RTX 3090 | 1 | 34.6 -> 20.8 | 31.9 -> 21.1 | 33.5 -> 21.3 |
+| | 6 | 78.8 -> 28.1 | 75.0 -> 28.0 | 78.0 -> 29.8 |
+| | 64 | 580 -> 116 | 516 -> 117 | 538 -> 118 |
+| | 1024 | 7091 -> 734 | 7624 -> 1154 | 7963 -> 1179 |
+
+`ninferno_qwen4_qsa_test` holds the bytes: 1200 rows in one call, in calls of 1, 6, 64, 1024, 3 and 17, by the decode Op, and cut in two,
+for 16 and 24 heads after 2040, 8000 and 33000 keys, INT8 and FP8.
+
+**Exam, default mode.** Before (the union, or the dense kernel with the mask) -> now, us:
+
+| Board | Tokens | 14K keys | 40K |
+|---|---:|---:|---:|
+| RTX 5090 | 1 | 18.4 -> 18.2 | 18.8 -> 18.4 |
+| | 8 | 32.8 -> 21.2 | 34.8 -> 22.6 |
+| | 64 | 706 -> 54 | 119 -> 57 |
+| | 1024 | 974 -> 415 | 1328 -> 423 |
+| RTX 4090 | 1 | 20.4 -> 17.1 | 21.1 -> 17.1 |
+| | 8 | 34.6 -> 25.5 | 35.9 -> 27.2 |
+| | 64 | 731 -> 65 | 164 -> 69 |
+| | 1024 | 1050 -> 535 | 1615 -> 551 |
+| RTX 4070 Ti SUPER | 1 | 25.7 -> 19.2 | 27.2 -> 19.3 |
+| | 8 | 57.4 -> 28.9 | 62.4 -> 31.4 |
+| | 64 | 707 -> 88 | 262 -> 90 |
+| | 1024 | 1897 -> 884 | 3203 -> 903 |
+| RTX 3090 | 1 | 30.1 -> 21.1 | 31.2 -> 21.3 |
+| | 8 | 51.9 -> 31.0 | 86.2 -> 32.2 |
+| | 64 | 994 -> 117 | 312 -> 118 |
+| | 1024 | 2781 -> 1154 | 3864 -> 1179 |
+
+With 24 heads (Qwen3.8-Flash-Next) 1024 tokens over 14K keys take 1223 us for 3751 on the RTX 4070 Ti SUPER, one token 23.0 for 25.4. Of
+the measured cells one is slower, 8 tokens over 2K keys on an RTX 4060 Ti, 58.5 us for 48.8. How much the rows' choices overlap moves the
+new time by up to a third at 128K keys, the old one's threefold; the new one is shorter at each overlap measured.
+
+**The hyper-connections.** The exact mode runs the fused kernels at every width, but on Turing. Two things had made their sums follow the
+call: the other form, and the order in which a warp's lanes were added, which went by the number of columns. The order is one now. From 17
+columns on tensor cores have tiles of their own, with the same sums in the same order: a CTA takes every row of the down weight by 32
+columns of one 512-value slice (`down_wide_kernel`), `down_reduce_kernel` adds the slices up, and the up projection takes 64 channels by 32
+columns a CTA. A call of a few dozen columns would leave most SMs of a large board idle so. There the rows go in four bands, a CTA each, and
+four warps take the quarters of a slice at the same time where one took them in turn: at 32 columns 23 us for 40 on the RTX 5090. Volta runs
+passes of 16 columns side by side: 4499 us a mix of 1024 for the chain's 2277, but 17.7 for 93.7 at one column. Turing keeps the chain at
+every width, its `linear()` has tensor cores and the fused kernels have not: 678 us for 6566 at 1024 columns, 35 for 19 at one. The default
+mode keeps its form by width. One mix of the exact mode, us, before -> now:
+
+| Board | 1 column | 8 | 32 | 64 | 128 | 1024 |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 6.9 -> 6.9 | 9.7 -> 9.7 | 16 -> 23 | 24 -> 29 | 41 -> 47 | 279 -> 209 |
+| RTX 4090 | 10.9 -> 10.9 | 13.5 -> 13.5 | 20 -> 27 | 29 -> 34 | 50 -> 56 | 408 -> 291 |
+
+**A real Qwen4.** Qwen4-35B-A3B over INT8 keys, before -> now, tokens a second, two starts each way about:
+
+| Board, weights | Mode | Prompt of 24 576 | 40 960 | Decode |
+|---|---|---:|---:|---:|
+| RTX 5090, UD-IQ3_XXS | exact | 6749 -> 7314 (+8.4 %) | | 275.6 -> 275.5 |
+| | default | 14164 -> 15081 (+6.5 %) | | 312.9 -> 312.8 |
+| RTX 4090, UD-IQ3_XXS | exact | 5141 -> 5679 (+10.5 %) | | 193.0 -> 195.2 |
+| | default | 11223 -> 11774 (+4.9 %) | 10920 -> 11706 (+7.2 %) | 212.0 -> 215.2 |
+| RTX 5070 Ti, UD-IQ2_XXS | default | 7196 -> 7681 (+6.7 %) | 6891 -> 7553 (+9.6 %) | 222.7 -> 225.8 |
+| RTX 4060 Ti, UD-IQ2_XXS | default | +6.2 % | +8.3 % | +1.7 % |
+
+Those prompts went in chunks of 1024 tokens. In the 4096 that a server's start chooses: RTX 5090 17185 -> 18369 (+6.9 %) and in the exact
+mode 7202 -> 8018 (+11.3 %), RTX 4090 13058 -> 13781 (+5.5 %) and 5425 -> 6132 (+13 %). Several conversations in the exact mode with MTP,
+512 tokens each: the RTX 5090 goes from 715 to 723 tokens a second at four and from 857 to 898 at eight, a round from 17.5 to 16.8 ms and
+from 27.5 to 26.4; the RTX 4090's rounds from 22.3 to 21.8 and from 34.6 to 34.0. From the server's launch to its first answer nothing
+moves: 35.6 s and 35.9 on the RTX 5090 at an install's first two starts, 20.0 and 19.9 from the third; 134 and 133 on the RTX 4060 Ti, 75
+and 72.
+
+**What got slower.** A prompt's last piece of 17 to about 150 tokens in the exact mode, by its mixes; a prompt has one such call or none.
+After 2048 tokens, ms, before -> now:
+
+| Board | 24 tokens | 32 | 64 | 96 | 128 | 256 | A whole chunk of 1024 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 13.3 -> 13.6 | 15.0 -> 15.8 | 20.6 -> 20.9 | 26.6 -> 27.4 | 31.4 -> 31.4 | 50.1 -> 47.9 | 152 -> 140 |
+| RTX 4090 | 15.8 -> 16.5 | 17.6 -> 18.5 | 25.0 -> 25.5 | 32.3 -> 33.3 | 38.4 -> 38.5 | 62.3 -> 60.9 | 199 -> 180 |
+
+The bytes, on the RTX 5070 Ti in the exact mode: 64 tokens after 2100, scored 1, 6, 17, 64, 128 to a call and in a prompt's chunk, have the
+same 545 intermediates of every layer; two to eight conversations at once, greedy and sampled, with MTP, 70 answers of up to 96 tokens, are
+those each gives alone. KLD against the exact mode over FP8 keys, 261 161 tokens: the default mode over INT8 keys 0.0061 before and after,
+the exact one 0.0041 before and 0.0040 after. `ninferno_qwen4_exact_calls_test` holds the promise on a small Qwen4 of random weights that it
+makes and converts: the same log-probabilities at six widths over INT8 and FP8 keys, and the same answers alone, four and eight at once,
+plain and with MTP. The exact mode refuses BF16 keys, as before.
+
+**The forecast and the model.** The attention call of a layer in the default mode, us, before -> now: the median over the ten sparse layers
+of a real Qwen4 (nsys, a prompt of 22 528 tokens in chunks of 1024, then 48 steps). The last column is the time the whole prompt lost: as
+the kernel's bench (`ninferno_qwen4_qsa_test --bench`) foretold it, as the calls sum up, as the clock shows it.
+
+| Board | A chunk at 8K keys | at 22K | A step after 7K | after 22K | Prompt, ms: bench, calls, clock |
+|---|---:|---:|---:|---:|---:|
+| RTX 5090 | 584 -> 448 | 1441 -> 459 | 14.9 -> 14.9 | 15.5 -> 15.7 | 95, 86, 84 |
+| RTX 4090 | 590 -> 515 | 1528 -> 531 | 19.6 -> 14.4 | 20.1 -> 15.0 | 87, 81, 83 |
+| RTX 4060 Ti | 2163 -> 1664 | 5675 -> 1683 | 32.8 -> 18.8 | 33.6 -> 19.4 | 358, 348, 334 |
+
+**Where the dense kernel stays** (`dense_masked_takes`). Its launch is a makespan of sweeps, S, that its own layout gives
+(`int8_prompt_fast_layout`: CTAs of 128 rows, one an SM), each over the N visible keys, N - W / 2 on average in a chunk of W rows. The row
+kernel's time follows the rows an SM and a row's own keys, 2052 at most. So the dense kernel runs while 2.65 x S x (N - W / 2) < W / SMs x
+min(N, 2052), up to about 6K keys; both times follow the SM's clock, and the board enters by its SMs alone. The bench of seven boards gives
+2.8 for the one number: over its 237 cells of 64 to 2048 tokens and 3K to 14K keys the rule then loses 0.16 % to the better kernel by the
+mean and 9 % at worst; the law before it, of two numbers, a key's cost and a wave's keys, lost 0.21 % and 24 %, the row kernel alone 15 %.
+In the model's calls the rows are 3 to 8 % dearer against a sweep than in the bench (the table's three boards), and at 2.8 the RTX 5090 left
+the dense kernel a chunk too soon, 437 us for 378 at 5K keys. With the cells corrected so, 2.65 loses 0.26 % and 17 %, 2.8 loses 0.31 % and
+17 %.
+
+**What was tried and lost.** Tiles of 64 keys at fixed places, the dense kernel's, for all rows, those no row admits skipped: byte-equal
+too, but on an RTX 4070 Ti 49 to 123 us for one token and 4559 us for 1024 over 14K keys. A split's four tiles loaded at once: one token +7
+%, 16 tokens twice as long, for one CTA an SM. The query heads as the MMA's rows: 8 heads fill half of it, 1024 tokens +18 %. For the
+hyper-connections, the chain at every width: the exact mode's decode fell from 278 to 237 tokens a second on the RTX 5090 (to 256 with its
+small kernels launched early), from 193 to 185 on the RTX 4090. The narrow tiles in passes side by side: 514 us a mix of 1024 columns on the
+RTX 5090, 503 on the RTX 4090.
+
+**What is open.** The wide tiles are not the default mode's: its chain takes 145 us a mix of 1024 columns on the RTX 5090 and 235 on the RTX
+4090, a fifth of a prompt's time. On the RTX 4090 the tiles issue 0.9 of 4 instructions a clock; the pipes they need are busy a sixth of the
+time.
+
+**What would reverse it.** A row whose bytes follow the call, or a call at a measured width 2 % slower than the union kernel's, twice.
+
 ## 143. A decode graph's INT8 attention has one CTA an SM, which reads its rows at once (24.12, the call's time and bytes on ten boards, rounds of two models on three)
 
 **Question.** At 512 keys a decode call of eight tokens over an INT8 cache took 26 us on an RTX 5090, one of 8000 keys 39. The keys are a
