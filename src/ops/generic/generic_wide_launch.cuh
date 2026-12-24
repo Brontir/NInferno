@@ -12,9 +12,9 @@
 #include "ops/generic/generic_wide.h"
 #include "ops/generic/generic_wide_call.cuh"
 
-#include <atomic>
 #include <cstddef>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::generic {
@@ -33,16 +33,19 @@ NINFERNO_WIDE_CODECS(NINFERNO_WIDE_CODEC_OF)
 #undef NINFERNO_WIDE_CODEC_OF
 
 // The split of an SM's memory that a kernel of the wide tile asked for last on a device: the
-// driver's, as every kernel has it at first, or kCarveout per cent shared.
+// driver's, as every kernel has it at first, or kCarveout per cent shared. Asked and noted under
+// its lock, so that the note is what the kernel has.
 struct AskedSplit {
-    mutable std::atomic<int> percent{cudaSharedmemCarveoutDefault};
+    mutable std::mutex lock;
+    mutable int percent = cudaSharedmemCarveoutDefault;
 
     AskedSplit() = default;
 
-    AskedSplit(const AskedSplit& other) noexcept : percent(other.percent.load()) {}
+    // A per-device value is copied before any thread asks through it.
+    AskedSplit(const AskedSplit& other) noexcept : percent(other.percent) {}
 
     AskedSplit& operator=(const AskedSplit& other) noexcept {
-        percent.store(other.percent.load());
+        percent = other.percent;
         return *this;
     }
 };
@@ -52,7 +55,8 @@ struct AskedSplit {
 // memory, kCarveout where the pass's kernels run `under` one another (wide_begins_under) and the
 // driver's elsewhere, asked for anew when the last pass had the other. The caller owns the slot,
 // as that of allow_dynamic_smem. Two threads that launch passes of both kinds on one device at
-// once may each get the other's split: such a pass is slower and no different.
+// once may each launch with the other's split: that pass is slower and no different, and the
+// next one asks again.
 template <class Kernel>
 void ask_device(::ninferno::PerDevice<AskedSplit>& slot, Kernel kernel, std::size_t most,
                 bool under) {
@@ -64,9 +68,11 @@ void ask_device(::ninferno::PerDevice<AskedSplit>& slot, Kernel kernel, std::siz
         return AskedSplit{};
     });
     const int split         = under ? kCarveout : static_cast<int>(cudaSharedmemCarveoutDefault);
-    if (asked.percent.exchange(split, std::memory_order_relaxed) != split) {
+    const std::lock_guard guard(asked.lock);
+    if (asked.percent != split) {
         CUDA_CHECK(
             cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, split));
+        asked.percent = split;
     }
 }
 
