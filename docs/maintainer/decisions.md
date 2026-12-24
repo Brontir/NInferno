@@ -5005,6 +5005,123 @@ Eight boards, RTX 3060 to RTX 5090. Two an SM lose 7.8 % at 30 to 64 tokens, fou
 
 **What would reverse it.** A round 0.5 % slower or more than before on a measured board, twice, with the tile or the preparation as its cause.
 
+## 132. A companion kernel reads the next weights into the L2 while a round's light kernels run (24.12, A/B on eight boards)
+
+**Question.** At one sequence the DRAM is busy for about 60 % of a round (Gemma 4 12B Q4_K_M: 4.0 of 7.1 ms on an RTX 5090, 6.8 of
+11.4 on an RTX 4090), and the int8 ring tile already reads as fast as the DRAM goes. What can the DRAM do in the rest?
+
+**Decision.** Beside each replay of a decode graph runs a companion (`core/weight_walk.h`), a kernel on a stream of its own. The
+ring's CTAs leave a mark for every unit of work they begin, and the companion reads the units they will come to, of each CTA in
+turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
+- **Boards:** an L2 of 32 MiB or more on compute capability 8.9 and up. On an RTX 3090 (6 MiB) one call's weight does not fit, and
+  the lab's round grew. The tiles of a build for an earlier architecture leave no marks: there they took registers of a unit.
+- **Shape:** one CTA an SM on 9/16 of the SMs, four warps each, one per register partition.
+- **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it. Graphs
+  of 28 and 32 tokens make the same calls among as many kernels, and have a trial each.
+  Tiles heavy in instructions wait for their SMs more than for the DRAM: Qwen3.8-27B UD-IQ3_XXS on an RTX 4070 Ti SUPER, one
+  sequence, took 26.90 ms a round without it, 27.39 with it, and 26.87 with the trial.
+- **What other kernels read in between**, a dense call of another kernel or attention its keys and values, counts as still to come
+  until the next followed call begins. The L2 keeps what was read until about its own size has come after it, so a weight is read
+  ahead only where it fits 80 % of the L2 with all that comes before its use. Qwen3.8-27B at 28 000 tokens on an RTX 4090 reads
+  115 MB of keys and values a layer through 72 MB of L2: weights read past them were gone and read twice, attention took 660 us a
+  round longer, and of 24.57 ms a round the companion saved 0.14, not 0.86.
+- **A call that leaves it no place** on its SMs, by the call's registers and shared memory, ends it. That is most often the head,
+  a graph's last call: on an RTX 4070 Ti SUPER its 16-bit tiles of 40 and 48 columns.
+- **The last call of a graph** has nothing behind it to read. The companion leaves when its window is full or when the call begins:
+  beside it a head of 56 columns took 57 us longer on an RTX 4070 Ti SUPER.
+- **The duel of a start** ([the duel](route-regret.md#the-duel)) times its rows beside the companion, and counts what it gives the
+  tile, which no row shows.
+- `--weight-walk on` skips the trial, `off` runs none.
+
+**What it needs, each found by a run that failed without it.**
+- Few registers. At 151 a thread only two of the ring's three CTAs fitted beside it on an SM, and an RTX 4070 Ti SUPER gained 0.3 %
+  of a round; at 128 or fewer it gains 5 %.
+- One CTA an SM, by its own count (`take_place`). The hardware put several on one SM beside a fold kernel, and Qwen3.8-27B took 28 %
+  longer a round on an RTX 4090.
+- To begin with its graph, by an event. Launched behind the graph it found the SMs taken.
+- The whole of an SM's split as shared memory. A kernel starts on an SM another one holds only if its CTAs there fit the split
+  already set. With the driver's own split no kernel with shared memory started beside the companion.
+- Idle SMs to come to. Beside a kernel under a smaller split it keeps that split as long as it stays. A duel's rows first let it
+  come beside a small waiting kernel: two of the 66 SMs of an RTX 4070 Ti SUPER were closed to the ring tile so, and an IQ3_S
+  17408x5120 call of eight tokens took 94 us instead of 69.
+- Real loads. An SM drops up to a third of `prefetch.global.L2` instructions that follow one another closely.
+- Marks that take no registers where the ring's tile has none left. Written ahead of a unit's loads they left the 16-bit tile of 64
+  columns none for the loads' addresses, and eight of them came from local memory a unit (sm_89, Q4_K): calls of 30 and 32 tokens
+  took 5 to 27 % longer on an RTX 4090, 4070 Ti and 4070 Ti SUPER, beside a companion or not. The 16-bit tiles write them behind the
+  loads, those that quantize at a unit's end, and the 8-bit ones, which have registers to spare, ahead of the loads.
+
+**Exam.** Gemma 4 12B Q4_K_M with its drafter, a server of eight lanes, milliseconds a round without the companion / with the trial
+at 1, 2, 4 and 8 sequences. Servers in the order off, auto, auto, off, 20 requests of 128 tokens a sequence; zero is 0.5 % or less:
+
+| Board | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 6.77 / 6.50 (-4.0 %) | 7.72 / 7.57 (-2.0 %) | 8.37 / 8.19 (-2.1 %) | 11.35 / 11.18 (-1.5 %) |
+| RTX 5070 Ti | 11.72 / 11.55 (-1.5 %) | 13.38 / 13.05 (-2.5 %) | 15.62 / 15.44 (-1.1 %) | 18.97 / 18.95 (zero) |
+| RTX 4090 | 10.99 / 10.32 (-6.1 %) | 12.28 / 11.53 (-6.1 %) | 14.38 / 13.71 (-4.6 %) | 17.21 / 16.62 (-3.4 %) |
+| RTX 4070 Ti SUPER | 15.66 / 14.97 (-4.4 %) | 17.45 / 16.86 (-3.4 %) | 20.65 / 20.25 (-2.0 %) | 24.65 / 24.48 (-0.7 %) |
+| RTX 4070 Ti | 20.16 / 19.46 (-3.5 %) | 22.31 / 21.42 (-4.0 %) | 25.89 / 25.28 (-2.3 %) | 30.83 / 30.26 (-1.9 %) |
+| RTX 4060 Ti | 33.53 / 32.60 (-2.8 %) | 36.81 / 35.89 (-2.5 %) | 42.47 / 41.86 (-1.5 %) | 50.10 / 49.40 (-1.4 %) |
+| RTX 3090 | 12.99 / 12.99 (zero) | 13.36 / 13.36 (zero) | 16.08 / 16.15 (zero) | 22.16 / 22.14 (zero) |
+| RTX 3060 | 28.71 / 28.70 (zero) | 33.07 / 32.99 (zero) | 40.78 / 40.90 (zero) | 51.22 / 51.24 (zero) |
+
+A long conversation, one sequence, its prompts after short ones on which the trial had fallen:
+- Gemma 4 12B at 12 000 to 14 000 tokens keeps most of its gain: 7.23 / 7.02 ms on an RTX 5090, 11.57 / 10.98 on an RTX 4090,
+  12.44 / 12.32 on an RTX 5070 Ti, 16.55 / 15.88 on an RTX 4070 Ti SUPER.
+- Qwen3.8-27B UD-Q4_K_S on an RTX 4090: 23.49 / 22.96 at 12 000 tokens, 24.65 / 24.03 at 28 000, and 22.20 / 21.51 on the short
+  prompts.
+- **Open:** the same model on an RTX 5090 keeps little of it, 13.97 / 13.46 on the short prompts, 14.54 / 14.46 at 14 000 tokens, and
+  takes 0.7 % longer at 29 000, 14.87 / 14.98, until the graph's next trial sends the companion away. Its keys and values are int8
+  there, and two CTAs of their attention, 192 threads of 168 registers each, fill an SM's register file. Beside the companion the
+  second one waits for the first to end: at 29 000 tokens a round's 16 calls take 1.46 ms, not 0.80, and the matrix calls give back
+  0.50. At 136 registers a thread both would fit beside it.
+
+**What it costs.** An RTX 5090 is at its 575 W limit with it at one sequence and runs 4 % lower clocks; the gain above is after that.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--weight-walk off`, twice.
+
+## 133. A round's linears are priced at the route the dispatch gives, and on Turing a tile of ggml's matrix kernel in two parts (24.12, rounds of an RTX 2080 Ti, the joint exam on four builds)
+
+**Question.** Gemma 4 12B Q4_K_M on an RTX 2080 Ti served four requests 7.3 % slower after the ring tile's change (DECISIONS 126). The machine code there is the same. What changed is the load table a first start makes: five drafts at two to four requests, where the rounds put three first.
+
+**Cause.** The price of a verify past eight tokens. The time of a model's linears, raced as a round runs them, against the price, in milliseconds:
+
+| | 8 tokens | 10 | 16 | 20 | step 8 to 10 | step 16 to 20 |
+|---|---:|---:|---:|---:|---:|---:|
+| Gemma 4 12B, raced | 16.18 | 24.94 | 25.33 | 32.02 | 8.76 | 6.69 |
+| priced before | 14.25 | 18.09 | 18.16 | 22.10 | 3.84 | 3.94 |
+| priced now | 14.25 | 23.25 | 22.51 | 29.26 | 9.00 | 6.76 |
+| Qwen3.5 9B, raced | 11.24 | 16.94 | 17.29 | 22.77 | 5.71 | 5.48 |
+| priced before | 10.51 | 13.43 | 13.47 | 16.03 | 2.92 | 2.56 |
+| priced now | 11.19 | 16.52 | 16.39 | 21.91 | 5.33 | 5.51 |
+
+A second tile of eight columns was half price, so a deeper draft looked free. Two things were wrong:
+
+- *The route.* The price took the cheapest of the analyzer's routes, not the one the call gets. The dispatch is asked now (`dispatched_route`): the ring tile's rule, the exact profile's schedule, else the selector.
+- *ggml's matrix kernel, which runs these calls on Turing.* A tile's loads and its multiplications were priced as overlapping in part (their hypotenuse). On Turing they follow one another: the sum. The ranker's own input keeps the hypotenuse, on which its trees were grown (`Settings::mmq_apart`).
+
+**Measured, served.** RTX 2080 Ti, Gemma 4 12B Q4_K_M, the same engine with the former price and with this one, servers in the order former, new, new, former, tok/s:
+
+| Requests | former | this price | |
+|---|---:|---:|---:|
+| 1 | 137.9 | 137.7 | -0.1 % |
+| 2 | 178.9 | 205.8 | +15.0 % |
+| 4 | 252.4 | 270.0 | +7.0 % |
+
+Qwen3.5 9B Q4_K_M keeps its table there, and its speed.
+
+**Measured, the exam.** The rounds of both models on the RTX 2080 Ti at 1 to 8 requests and depths 2 to 5 joined `tests/fixtures/spec_load/start_rounds.json`. The exam also judges what a start serves now, the depth of its load table, against the table the same rule makes of the rounds timed (100 cells of nine boards):
+
+| | mean loss | worst | cells over 3 % | price against the rounds, RTX 2080 Ti |
+|---|---:|---:|---:|---:|
+| the former price | -0.26 % | 19.4 % | 2 | 28.7 and 25.0 % off |
+| this one | -0.46 % | 4.8 % | 1 | 19.5 and 17.2 % off |
+
+A negative loss is a table faster than the rounds' own: the rule spreads its choice over the counts of requests. The first depth by price loses 0.23 % on the mean over 154 cells, as before. The cell left is Gemma 4 12B on the RTX 5090 at four requests, where depths 3 and 5 are 0.35 % apart by the price.
+
+The selector takes a millisecond a question, and a start asks for up to 64 widths of every linear, so each question is asked once. A plan of Gemma 4 12B on the RTX 2080 Ti takes 4.9 s, as before.
+
+**What would reverse it.** A board whose rounds put the former price's depth first by 3 % or more, or a Turing board where the matrix kernel's loads and multiplications overlap.
+
 ## 140. The attention, the recurrent state and the small kernels compile whole-program on every tree (24.12, compiled code of three architectures, the ops' times on seven boards)
 
 **Question.** The builds below 120a compile the kernels as relocatable device code (RDC), the 120a build each file whole. Which kernels
@@ -5060,12 +5177,14 @@ BF16, FP8 and K8V4 prompts within 1 % by the median. Whole models over INT8 keys
 UD-Q4_K_S 3611 -> 3662 on an RTX 4090 (+1.4 %) and 1670 -> 1692 on an RTX 3090 (+1.3 %), Qwen3.5-9B Q4_K_M 5617 -> 5691 on an RTX 4070 Ti
 (+1.3 %). A decode step of one token takes the same time there: the DRAM bounds its attention.
 
-**The choice's numbers** read from the old code are read again, by scripts now, from rows in the repository. The prompt attention's
-costs (`fit_attention_tiles.py`) and how fast a token's call reads each KV codec (`fit_kv_read.py`), the op's bench on seven and nine
-boards; a census of a whole prompt on an RTX 4070 Ti has the same calls within 2 %, but the first of a prompt. The reading rates had
-aged by more than this change: they were read a day before the BF16 kernel's repair on Ampere (#856) and NVFP4's new kernel (#849). The
-choice held that an RTX 3090 reads the two at 53 and 36 % of the DRAM's rate; it reads them at 95 and 92 %, and every board from Ampere
-on does so. No recorded choice moves.
+**The choice's numbers** read from the old code are read again, by scripts now, from rows in the repository. The prompt attention's costs
+(`fit_attention_tiles.py`) and how fast a token's call reads each KV codec (`fit_kv_read.py`), the op's bench on seven and nine boards; a
+census of a whole prompt on an RTX 4070 Ti has the same calls within 2 %, but the first of a prompt. The reading rates had aged by more
+than this change: they were read a day before the BF16 kernel's repair on Ampere (#856) and NVFP4's new kernel (#849). The choice held that
+an RTX 3090 reads the two at 53 and 36 % of the DRAM's rate; it reads them at 95 and 92 %, and every board from Ampere on does so. Over the
+start choices of every board in `gpu_facts.json`, fifteen quantizations of five models, 8K, 32K and 128K of context and 1, 4 and 8 streams
+(22 545 cells) one configuration moves: Qwen3.5-9B Q4_K_S at 8K and one stream takes BF16 keys and an FP32 state on Blackwell, as Q4_K_M
+does there, for INT8 and FP16: 1.6 % less decode by the estimate, inside the choice's band of 1.7 %, and the more accurate of the two.
 
 **What it costs.** The compile time is the same within 1 % (seven files, 1009 CPU-seconds against 1002). An executable grows by 11 %, 40
 MB: whole code is stored uncompressed.

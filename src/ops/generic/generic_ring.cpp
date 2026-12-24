@@ -59,6 +59,19 @@ double sm_dram_bytes(const DeviceClass& board) {
     return board.facts.dram_bytes_per_s() / (board.facts.reference_clock_hz() * board.sms);
 }
 
+// The bytes of 256 values of a row in each plane of the codec's format.
+std::array<std::int32_t, 3> plane_bytes_of(WeightCodec codec) {
+    for (const FormatFacts& f : kFormatFacts) {
+        if (f.codec != codec) continue;
+        if (f.whole_block_bytes != 0) return {f.whole_block_bytes, 0, 0};
+        if (f.planes.code == 0) break;
+        const std::int32_t blocks = kRingStageK / f.block_values;
+        return {f.planes.code * blocks, f.planes.high * blocks, f.planes.scale * blocks};
+    }
+    if (codec == WeightCodec::Q8) return {kRingStageK, 0, kRingStageK / 32 * 2}; // q8_g32_fp16
+    throw std::invalid_argument("generic ring: a format of unknown planes");
+}
+
 } // namespace
 
 RingCodec ring_codec(WeightCodec codec) {
@@ -113,7 +126,7 @@ RingBoard ring_board(const DeviceClass& board) {
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                        Epilogue epilogue, std::int32_t tokens) {
     const RingBoard board = ring_board(device_class());
-    RingLaunch out{.codec = ring_codec(codec)};
+    RingLaunch out{.codec = ring_codec(codec), .plane_bytes = plane_bytes_of(codec)};
     out.tile        = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
     out.grid        = ring_grid(out.codec, ring_work(codec), out.tile,
                          epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, board);

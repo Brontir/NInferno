@@ -2,6 +2,7 @@
 
 #include "core/device_class.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
@@ -94,6 +95,8 @@ RegisteredDecision registered_decision(const Weight& weight, LinearPolicy policy
 void run_own(const Call& call, LinearPolicy policy, const OwnLaunch& own, cudaStream_t stream) {
     record_own_call(call, policy, own, stream);
     own(call, stream);
+    passes_companion({call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue},
+                     stream);
 }
 
 void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* workspace,

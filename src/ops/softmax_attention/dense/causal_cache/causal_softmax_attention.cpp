@@ -4,6 +4,7 @@
 
 #include "core/layout.h"
 #include "core/paged_kv_storage.h"
+#include "core/weight_walk.h"
 #include "ops/common/tensor_checks.h"
 #include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/bf16/launch.h"
@@ -260,6 +261,19 @@ void validate_batched_attention_tensors(const Tensor& q, const Tensor& positions
     }
 }
 
+// The keys and values a call reads, for the companion of the graph it is captured in
+// (core/weight_walk.h): of a length in the middle of the graph's.
+void tell_companion(KvCacheStorage storage, std::int32_t kv_heads, std::int32_t batch,
+                    CausalAttentionExecutionEnvelope envelope, cudaStream_t stream) {
+    if (!WeightWalk::follows(stream)) return;
+    const PagedKVStorageLayout layout = paged_kv_storage_layout(storage, kHeadDim);
+    const std::uint64_t keys =
+        (std::uint64_t{envelope.min_visible_keys} + envelope.max_visible_keys) / 2;
+    WeightWalk::passes(stream, keys * static_cast<std::uint64_t>(kv_heads) *
+                                   static_cast<std::uint64_t>(batch) *
+                                   (layout.key.physical_bytes() + layout.value.physical_bytes()));
+}
+
 } // namespace
 
 bool causal_softmax_attention_supports(AttentionHeadGeometry geometry) noexcept {
@@ -340,6 +354,7 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
         require_contiguous_nonnull(*gate, op, "gate");
     }
 
+    tell_companion(cache.storage, kv_heads, batch, envelope, execution.stream);
     bool gated = false;
     if (cache.storage == KvCacheStorage::BFloat16) {
         gated = detail::bf16_kv_append_attention(q, k, v, positions, valid_columns, kv_table_rows,
@@ -375,6 +390,7 @@ void causal_softmax_attention_cached(const Tensor& q, const Tensor& positions,
     }
     validate_attention_tensors(q, positions, out, geometry, cache, envelope, scale, op);
 
+    tell_companion(cache.storage, geometry.kv_heads, 1, envelope, execution.stream);
     if (cache.storage == KvCacheStorage::BFloat16) {
         detail::bf16_kv_cached_attention(q, positions, scale, cache, envelope, workspace, out,
                                          execution);
