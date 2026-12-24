@@ -17,8 +17,8 @@
 // per-row card counts stay in the tables (`cards`).
 //
 // Checked only where a script and data in the repository reproduce the held-out score of the
-// shipped value (none today: a held-out score quoted from a fit whose data is not in the
-// repository is a None record that quotes it). The test runs that script (`python3 SCRIPT
+// shipped value (a held-out score quoted from a fit whose data is not in the repository is a None
+// record that quotes it). The test runs that script (`python3 SCRIPT
 // --holdout` from the repository root) and compares its last `holdout: ` line with the record's
 // error (#715).
 //
@@ -238,6 +238,11 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
     {kRouteCost, "kMmqSliceSeconds", h_a8_refit},
 };
 
+// The prompt attention's tile costs, three tables of one script: its --holdout line.
+inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 15.3 %, fp8 5.9 %, bf16 4.7 %";
+inline constexpr std::string_view kAttentionTilesFit =
+    "tools/fits/prefill/fit_attention_tiles.py (DECISIONS 140)";
+
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kDramEta", h_decode_model},
     {kChoice, "kDramEtaOf",
@@ -366,26 +371,25 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "the tile without a measurement of its own",
          "generic_gemm.cpp at kVoltaCopyMinDramGbps (the same bound, the device side)")},
     {kChoice, "kAttentionTileCost",
-     Holdout::none(
-         "the census of a 21K-token prompt in 21 1024-token chunks (nsys), each generation's cards "
-         "together: RTX 5090 and 5070 Ti, RTX 4060 Ti and 4070 Ti, RTX 3060",
-         "none left out: the fit's own residuals (gb20x -1 .. +2 %, Ada -8 .. +9 %, Ampere -0.4 .. "
-         "+0.8 %); the 5070 Ti's first chunk shows the CTA's own cost",
-         "DECISIONS 68")},
+     Holdout::checked(
+         "the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
+         "generation's boards together",
+         "each board by the fit of its generation's others",
+         "the error of a call's time, the three codecs' costs by one script",
+         kAttentionTilesHeldOut, kAttentionTilesFit,
+         "three costs a generation: two boards do not tell a CTA's own from its keys'")},
     {kChoice, "kFp8AttentionTileCost",
-     Holdout::none(
-         "the census of 7K and 21K prompts (1024-token chunks), each generation's cards together: "
-         "RTX 4060 Ti and 4070 Ti, RTX 5090 and 5070 Ti, RTX 3060",
-         "none left out: the fit's residuals (Ada -3 .. +3 %, Blackwell -6 .. +6 %, Ampere -2 .. "
-         "+3 %)",
-         "DECISIONS 68")},
+     Holdout::checked("the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
+                      "generation's boards together",
+                      "each board by the fit of its generation's others",
+                      "the error of a call's time, the three codecs' costs by one script",
+                      kAttentionTilesHeldOut, kAttentionTilesFit)},
     {kChoice, "kBf16AttentionTileCost",
-     Holdout::quoted(
-         "the census of a 7K-token prompt (1024-token chunks): RTX 5090, RTX 4060 Ti, RTX 3060",
-         "a held-out score quoted from the census, whose attention times are not in the "
-         "repository: the RTX 5070 Ti (not read for the row), predicted against measured attention "
-         "time 0 .. +1 % (in sample: RTX 5090 -1 .. +2 %, 4060 Ti -2 .. +1 %, 3060 0 %)",
-         "DECISIONS 68; choice_constants.h at kBf16AttentionTileCost")},
+     Holdout::checked("the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
+                      "generation's boards together",
+                      "each board by the fit of its generation's others",
+                      "the error of a call's time, the three codecs' costs by one script",
+                      kAttentionTilesHeldOut, kAttentionTilesFit)},
     {kChoice, "kAttentionMergeDramShare",
      Holdout::none("the 21K census's merge kernels where their bytes outgrow the L2: 0.85 .. 1.04 "
                    "of the DRAM "
@@ -421,27 +425,21 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "4070 Ti's 0.0272 and the 4090's 0.0214",
          "two Ada cards averaged, Turing one: none left out", "choice_constants.h at RouteEta")},
     {kChoice, "kKvReadFactor",
-     Holdout::none(
-         "Ada and Blackwell BF16 and FP8, Blackwell K8V4: the nsys census of the decode attention "
-         "kernel (#618 step 1, Qwen3.5-9B at 7.8K and 21.9K tokens, against INT8 on the same "
-         "card), the mean of two cards each (RTX 4070 Ti / 4090, RTX 5070 Ti / 5090: within 2.3 "
-         "%); Ada's K8V4 and NVFP4 "
-         "run_sw.sh at a 22K prompt (1.01 / 1.04, 1.25 / 1.22); Turing run_sw.sh on one card",
-         "none left out", "choice_constants.h at KvReadFactor")},
+     Holdout::none("one token's call of Qwen3.5's attention over 8K to 64K tokens on nine boards "
+                   "(tools/fits/kv_read/fit_kv_read.py)",
+                   "a row is the mean of its boards, each within 7 % of the others; Turing and "
+                   "Volta one board each: none left out",
+                   "DECISIONS 140; choice_constants.h at KvReadFactor")},
     {kChoice, "kKvSmRate",
      Holdout::none(
-         "Turing: Qwen3.5 9B's int8 kernel and Gemma 4 12B's BF16 one on the RTX 2080 Ti; Gemma "
-         "4 12B's int8 rows on the RTX 2080 Ti and 3090 (g4cen.sh at 8K and 32K, one card each; "
-         "the dense D128 layer's BF16 and int8 rows on the RTX 2080 Ti, dncen.sh at 8K and 32K, "
-         "two censuses 1 % apart; "
-         "the RTX 3060 confirms the ga10x row within 2.3 %); "
-         "Volta: "
-         "the Quadro GV100's census at 7K and 82K (Gemma 4 12B's BF16 full layer 707 us a call for "
-         "153 MB); Ampere, Ada and Blackwell: the census of #618 step 1 (Qwen3.5-9B, the RTX 3090 "
-         "and 3060, 4070 Ti and 4090, 5070 Ti and 5090: the mean of two cards, within 2.7 %; "
-         "Blackwell's NVFP4 6.4 % apart, so a row of one card's standing)",
-         "one card a Turing, Volta or Blackwell row, two an Ampere or Ada one: nothing left out",
-         "choice_constants.h at KvSmRate")},
+         "Qwen3.5's geometry: one token's call over 8K to 64K tokens on nine boards "
+         "(tools/fits/kv_read/fit_kv_read.py); Gemma 4 12B's BF16 full layer on the RTX 2080 "
+         "Ti, its int8 rows there and on the 3090 (g4cen.sh at 8K and 32K; the RTX 3060 confirms "
+         "the ga10x row within 2.3 %); the dense D128 layer's BF16 and int8 rows on the RTX 2080 "
+         "Ti (dncen.sh at 8K and 32K, two censuses 1 % apart); Volta: the Quadro GV100's census at "
+         "7K and 82K (Gemma 4 12B's BF16 full layer 707 us a call for 153 MB)",
+         "one card a Turing or Volta row, two or three another: nothing left out",
+         "DECISIONS 140; choice_constants.h at KvSmRate")},
     {kChoice, "kMoeChunkShare",
      Holdout::none(
          "run_chunk.sh at a 22K prompt, 2026-10-23/24: Gemma 4 26B on the RTX 4070 Ti and 4090, "

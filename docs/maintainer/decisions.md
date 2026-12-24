@@ -727,7 +727,6 @@ closure's frontier, one between parts stays at its part's end. `ninferno_qwen3_5
 (Qwen3.5 9B MTP Q4_K_M, RTX 5070 Ti): every restore case byte-exact against its cold prefill. The prefill tail count (`prompt_tail.cpp`,
 DECISIONS 62) reads where the program places the capture, so it drops the call without a change.
 
-
 ## 64. Served speculation = the tune's round cost × the requests' acceptance; acceptance is the model's and the text's, not the card's (30.10, measured)
 
 **Question.** The plan's speculation gain is above the gain measured on the hard question set
@@ -1550,7 +1549,6 @@ mdecl3.sh, queued); a rate for V100 boards transfers by SMs x reference clock; V
 by its own linears' class (rest_weights), its routed banks at kMoeRoutedEta's Ada shares capped by the
 file's class rate (the same SMs decode them; no census); the 8 extra small
 kernels a Qwen step are not launches the model counts (about 40 us, 0.3 %).
-
 
 ## 73. The worth prices the benchmark's request mix (#507, 08.11, measured)
 
@@ -3505,7 +3503,6 @@ int8 call goes past the table to the cost model and its own tuned W4A8 band. `ro
 are deleted, and with them the loader, the tuner's path over a band and their tests. The selector goldens move at
 T 9-32 only (none at T <= 8).
 
-
 ## 106. One load table for every speculation profile: the joint verify priced on the card (#1315, 03.12, measured)
 
 **Question.** The load table (how deep `--spec auto` drafts at C concurrent requests) came from six sources: a
@@ -4396,7 +4393,6 @@ The choice's estimate of a narrow chunk is itself high (4675 against about 2500 
 
 The prompt's attention is left out: it grows with the prompt, not with the chunk, and costs both pools alike. No constant is added: the chunks are the ladders', the prompts and answers DECISIONS 73's, the rates the choice's.
 
-
 ## 121. Under the expert offload a start prices the cache's misses into the depth and the load table (#1570, #1584, epic E1, 16-17.12, stand exam on six cards)
 
 **Question.** Under `--expert-offload`, a round first copies over PCIe the routed experts that the Device cache does not hold. The profile's depths were priced as if every expert were on the Device, so a small cache kept drafting 3 deep where shallower or plain decode pays. On an RTX 5090, Qwen4-35B-A3B UD-Q4_K_M with an 8 GiB cache served 197 / 183 / 169 / 174 tok/s at C 1 / 2 / 4 / 8; plain decode runs 187 / 217 / 221 / 201 there.
@@ -5078,3 +5074,70 @@ A long conversation, one sequence, its prompts after short ones on which the tri
 **What it costs.** An RTX 5090 is at its 575 W limit with it at one sequence and runs 4 % lower clocks; the gain above is after that.
 
 **What would reverse it.** A served cell that loses 1 % or more against `--weight-walk off`, twice.
+
+## 140. The attention, the recurrent state and the small kernels compile whole-program on every tree (24.12, compiled code of three architectures, the ops' times on seven boards)
+
+**Question.** The builds below 120a compile the kernels as relocatable device code (RDC), the 120a build each file whole. Which kernels
+need RDC, and what does it cost them?
+
+**Decision.** None needs it: no file calls or reads another's device code. The attention over a KV cache (but Gemma 4's), the
+recurrent state, the KV append and the small kernels of `launcher/` move to `ninferno_ops_non_rdc`, the archive that held the NVFP4
+kernels of `setmaxnreg`, and compile whole on every tree. The projections, the mixtures and Gemma 4's attention stay as they are.
+
+**Why.** In relocatable code a warp's shuffle is a call, and the registers around it are allocated for one. Attention fills an SM's
+register file, so its tiles kept values in local memory inside their loops. Whole, by the compiled code for sm_86 and sm_89:
+
+| Kernel | Registers | Local memory accesses in the loop, all instances | Instructions of the loop |
+|---|---:|---:|---:|
+| INT8 prompt tile | 253 | 1672 -> 48 | -2 % |
+| INT8 prompt tile of Qwen4's sparse attention | 253 | 700 -> 4 | -23 % |
+| INT8 verify tiles | 126 | 3718 -> 2552 | 0 % |
+| FP8 verify tiles, sm_89 | 197 -> 153 | 1948 -> 0 | -2 % |
+| FP8 verify tiles, sm_86 | 253 | 4653 -> 2760 | -1 % |
+| K8V4 verify tiles, sm_89 | 207 -> 159 | 2328 -> 0 | +1 % |
+| K8V4 verify tiles, sm_86 | 253 | 5937 -> 2772 | -2 % |
+| NVFP4 prompt tile | 253 -> 233 | 248 -> 0 | -2 % |
+| Merge of a row's split keys | 108 -> 67 | 0 | -17 % |
+| A drafter's attention over its context | 253 -> 180 | 4491 -> 12 | -5 .. +223 % |
+| Recurrent state, a chunk's steps | 94 -> 60 | 0 | -51 .. -61 % |
+| RMSNorm | 48 -> 32 | 0 | -7 % |
+
+**What stays.** Whole, the projections' and the mixtures' 14 000 kernels keep their loops within 1 % by the median and their times: the
+best decode route of a cell on an RTX 4070 Ti -0.3 to +2.4 %, by the median 0.0, the ring tile within 0.4 %. A prompt's was slower on
+Ada and Ampere when the 120a build was chosen (`ninferno_cuda_archive`). Their compiled facts, route grids and fits are read from
+relocatable code, and would all be read again. Gemma 4's attention: -1.6 to +0.8 %.
+
+**Volta's exception.** There prompts over FP8, K8V4 and NVFP4 keys took 46, 51 and 22 % longer whole, and calls of 1 to 64 tokens over
+NVFP4 keys 21 %, so on sm_70 these three codecs' kernels stay relocatable. The compiled code does not say why. A warp's shuffle is a call
+there in both modes, 301 in the loop of the FP8 prompt tile; whole, that loop has the same 253 registers, 2 % fewer instructions, 137
+accesses to local memory for 489 and 13 % fewer cycles in its schedule. What differs is the called routine: the relocatable one yields
+before the warp waits for its lanes, the whole one does not. No profile was taken.
+
+**Exam.** The time of a call whole against relocatable, per cent: the median over the cells, and the least and the most. Prompts of 512
+to 2048 tokens after 0 to 32K, verify calls of 1 to 64 over 1K to 32K, 16 heads over 4 and over 2:
+
+| Board | Prompt, INT8 keys | Prompt, NVFP4 keys | 1 to 64 tokens, INT8 | FP8 | K8V4 | NVFP4 | BF16 | A drafter's context | Recurrent state |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 4090 | -13.9 (-30 .. -7) | +0.4 (-6 .. +1) | -2.8 (-16 .. +2) | -2.7 (-17 .. +3) | -3.4 (-16 .. +3) | -0.7 (-5 .. +2) | 0.0 (-7 .. +3) | -3.1 (-12 .. -2) | -5.1 (-8 .. -2) |
+| RTX 4070 Ti | -10.1 (-13 .. -9) | -2.4 (-6 .. 0) | -3.3 (-15 .. 0) | -5.8 (-21 .. +1) | -4.8 (-17 .. 0) | -1.0 (-7 .. +3) | -0.5 (-9 .. 0) | -1.7 (-7 .. 0) | -3.3 (-4 .. -3) |
+| RTX 4060 Ti | -11.4 (-13 .. -10) | -4.6 (-6 .. -3) | -3.7 (-20 .. 0) | -4.3 (-25 .. +1) | -4.0 (-19 .. 0) | -0.8 (-10 .. +1) | -0.3 (-10 .. +4) | -1.9 (-10 .. -1) | -3.2 (-4 .. -3) |
+| RTX 3090 | -14.0 (-18 .. -10) | +1.1 (-4 .. +2) | -4.7 (-21 .. 0) | -5.0 (-16 .. +1) | -5.1 (-10 .. +5) | -0.8 (-7 .. +2) | -0.1 (-8 .. +6) | -6.9 (-9 .. -4) | -11.5 (-15 .. -8) |
+| RTX 3060 | -11.3 (-14 .. -10) | +1.8 (-4 .. +2) | -6.0 (-19 .. -1) | -5.7 (-18 .. 0) | -6.1 (-12 .. 0) | -1.8 (-8 .. +1) | -0.8 (-9 .. +2) | not read | -3.0 (-4 .. -2) |
+| RTX 2080 Ti | -8.1 (-11 .. -6) | +0.5 (-7 .. +1) | -2.4 (-14 .. 0) | -4.1 (-17 .. 0) | -4.4 (-20 .. 0) | -0.3 (-3 .. +2) | -0.4 (-4 .. +1) | not read | -8.2 (-9 .. -8) |
+| Quadro GV100 | 0.0 (-1 .. +1) | as before | 0.0 (-4 .. +2) | as before | as before | as before | -1.0 (-10 .. +10) | not read | -12.9 |
+
+BF16, FP8 and K8V4 prompts within 1 % by the median. Whole models over INT8 keys, a prompt of 24 576 tokens in tok/s: Qwen3.8-27B
+UD-Q4_K_S 3611 -> 3662 on an RTX 4090 (+1.4 %) and 1670 -> 1692 on an RTX 3090 (+1.3 %), Qwen3.5-9B Q4_K_M 5617 -> 5691 on an RTX 4070 Ti
+(+1.3 %). A decode step of one token takes the same time there: the DRAM bounds its attention.
+
+**The choice's numbers** read from the old code are read again, by scripts now, from rows in the repository. The prompt attention's
+costs (`fit_attention_tiles.py`) and how fast a token's call reads each KV codec (`fit_kv_read.py`), the op's bench on seven and nine
+boards; a census of a whole prompt on an RTX 4070 Ti has the same calls within 2 %, but the first of a prompt. The reading rates had
+aged by more than this change: they were read a day before the BF16 kernel's repair on Ampere (#856) and NVFP4's new kernel (#849). The
+choice held that an RTX 3090 reads the two at 53 and 36 % of the DRAM's rate; it reads them at 95 and 92 %, and every board from Ampere
+on does so. No recorded choice moves.
+
+**What it costs.** The compile time is the same within 1 % (seven files, 1009 CPU-seconds against 1002). An executable grows by 11 %, 40
+MB: whole code is stored uncompressed.
+
+**What would reverse it.** A compiler that keeps relocatable code's shuffles inline: then one mode serves all.
