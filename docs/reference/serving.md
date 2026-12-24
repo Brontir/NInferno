@@ -2010,9 +2010,10 @@ not take at startup.
   - So a token in a piece of another size or start can get other last bits, and in a short piece
     another rounding of its activations. Two cold prefills of the same prompt with the same
     `--prefill-chunk` cut it alike. A prefill resumed from the cache at another point (a turn
-    boundary, a long anchor, the end of an earlier answer) does not. In our checks the logprobs of
-    greedy tokens moved by up to @@LOGPROB@@, and two words that near now and then changed places
-    (#492).
+    boundary, a long anchor, the end of an earlier answer) does not. We answered 24 conversations
+    of three turns cold and from the cache, 96 greedy tokens each (RTX 4070 Ti SUPER): the logprob
+    of a token moved by up to 0.38 on Gemma 4 12B and 0.25 on Qwen3.5 9B, and 22 and 20 of the
+    answers came to a place where two words are that near and went on differently (#492).
 
   `--activations exact` gives the same bytes at any cut.
 - `int8` (Qwen; other families refuse it at startup): eight bits. Every quantized linear may take
