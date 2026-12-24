@@ -313,6 +313,22 @@ double act(const ops::MoeConfig& c, double g, double u) {
     return g / (1.0 + std::exp(-g)) * u;
 }
 
+// fn(0) .. fn(n - 1) on the host's threads: the oracle's products are most of this test's time, and
+// the device waits for them.
+template <class Fn>
+void parallel_for(int n, const Fn& fn) {
+    const int threads =
+        std::min(n, static_cast<int>(std::max(1U, std::thread::hardware_concurrency())));
+    std::atomic<int> next{0};
+    const auto work = [&] {
+        for (int i = next++; i < n; i = next++) fn(i);
+    };
+    std::vector<std::thread> others;
+    for (int i = 1; i < threads; ++i) others.emplace_back(work);
+    work();
+    for (std::thread& t : others) t.join();
+}
+
 double dot(const Matrix& m, std::int32_t row, const std::vector<double>& x) {
     double s = 0.0;
     for (std::int32_t c = 0; c < m.k; ++c) s += m.at(row, c) * x[static_cast<std::size_t>(c)];
@@ -434,12 +450,9 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
     for (int k = 0; k < c.top_k; ++k) sum += score[order[k]];
     r.assign(static_cast<std::size_t>(H), 0.0);
     const bool interleaved = c.config.gate_up_layout == ops::MoeGateUpLayout::Interleaved;
-    for (int k = 0; k < c.top_k; ++k) {
+    std::vector<std::vector<double>> expert(static_cast<std::size_t>(c.top_k));
+    parallel_for(c.top_k, [&](int k) {
         const int e = order[k];
-        double w    = c.config.renormalize ? score[e] / sum : score[e];
-        w *= c.config.routed_scale;
-        if (l.has_expert_scale) w *= l.expert_scale.values[e];
-        w = static_cast<double>(static_cast<float>(w));
         std::vector<double> mid(F);
         for (int i = 0; i < F; ++i) {
             if (relu2(c)) {
@@ -455,11 +468,20 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
             mid[i] = round_bf16(act(c.config, g, u));
         }
         if (a8.down) mid = quantized_a8(mid, a8.mx);
+        expert[k].resize(static_cast<std::size_t>(H));
         for (int h = 0; h < H; ++h) {
             const int row = e * H + h;
             const double y = dot(l.down, row, mid) + (l.has_expert_bias ? l.down_bias.values[row] : 0.0);
-            r[h] += w * round_bf16(y);
+            expert[k][h]   = round_bf16(y);
         }
+    });
+    for (int k = 0; k < c.top_k; ++k) {
+        const int e = order[k];
+        double w    = c.config.renormalize ? score[e] / sum : score[e];
+        w *= c.config.routed_scale;
+        if (l.has_expert_scale) w *= l.expert_scale.values[e];
+        w = static_cast<double>(static_cast<float>(w));
+        for (int h = 0; h < H; ++h) r[h] += w * expert[k][h];
     }
     if (l.has_shared) {
         const int Fs = c.shared_inter;
@@ -580,17 +602,27 @@ int compare_run(const Case& c, const Layer& l, const std::vector<std::uint16_t>&
     }
     double err2 = 0.0, ref2 = 0.0, worst = 0.0, scale = 0.0;
     int compared = 0, ties = 0;
-    std::vector<double> xs(c.hidden), r;
+    // Sample: every token of a small call, 12 spread over a large one.
+    std::vector<std::int32_t> sample;
     for (std::int32_t token = 0; token < t; ++token) {
-        // Sample: every token of a small call, 12 spread over a large one.
-        if (t > 24 && token % (t / 12) != 0) continue;
-        const std::size_t base = static_cast<std::size_t>(offset + token) * c.hidden;
+        if (t <= 24 || token % (t / 12) == 0) sample.push_back(token);
+    }
+    std::vector<std::vector<double>> reference(sample.size()); // empty: a near-tie selection
+    parallel_for(static_cast<int>(sample.size()), [&](int i) {
+        const std::size_t base = static_cast<std::size_t>(offset + sample[i]) * c.hidden;
+        std::vector<double> xs(c.hidden), r;
         for (int h = 0; h < c.hidden; ++h) xs[h] = from_bf16(x[base + h]);
-        if (!reference_token(c, l, xs, r, a8)) {
+        if (reference_token(c, l, xs, r, a8)) reference[i] = std::move(r);
+    });
+    for (std::size_t i = 0; i < sample.size(); ++i) {
+        const std::int32_t token     = sample[i];
+        const std::vector<double>& r = reference[i];
+        if (r.empty()) {
             ++ties;
             continue;
         }
         ++compared;
+        const std::size_t base = static_cast<std::size_t>(offset + token) * c.hidden;
         for (int h = 0; h < c.hidden; ++h) {
             double ref = r[h];
             if (c.epilogue == ops::MoeEpilogue::AddResidual) ref += from_bf16(residual[base + h]);
