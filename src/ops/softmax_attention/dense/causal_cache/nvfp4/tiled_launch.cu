@@ -1,6 +1,5 @@
-// With the native NVFP4 family (setmaxnreg's producer/consumer register redistribution) this unit
-// compiles non-RDC; sm_80-89 builds compile its 4-producer form, without the transfer, in the ops
-// library (sources.cmake, instances.h).
+// With the native NVFP4 family this unit's warps redistribute registers by setmaxnreg (which RDC
+// would discard); sm_80-89 builds compile its 4-producer form, without the transfer (instances.h).
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/tiled_launch.h"
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/instances.h"
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/tiled_launch.cuh"

@@ -10,25 +10,21 @@ endif()
 add_library(ninferno_ops STATIC)
 ninferno_internal_includes(ninferno_ops)
 ninferno_cuda_archive(ninferno_ops)
-if(NINFERNO_WITH_NVFP4)
-  target_link_libraries(ninferno_ops PUBLIC ninferno_core PRIVATE ninferno_nvfp4_non_rdc)
-else()
-  target_link_libraries(ninferno_ops PUBLIC ninferno_core)
-endif()
 # The FP8 and BF16 TMA routes encode their tensor maps through the driver API on every build.
-target_link_libraries(ninferno_ops PUBLIC CUDA::cuda_driver)
+target_link_libraries(ninferno_ops PUBLIC ninferno_core CUDA::cuda_driver)
 
-# Warp-specialized SM120 NVFP4 kernels use setmaxnreg to transfer registers from
-# producer to consumer warpgroups. RDC makes ptxas discard that contract. These
-# self-contained kernels therefore use a non-RDC archive and host launchers.
-# Builds without the native NVFP4 family have no sources for it, so the archive is not created
-# (sm_80-89 compile the KV4 tiled kernel's 4-producer form, without setmaxnreg, in ninferno_ops).
-if(NINFERNO_WITH_NVFP4)
-  add_library(ninferno_nvfp4_non_rdc STATIC)
-  ninferno_internal_includes(ninferno_nvfp4_non_rdc)
-  ninferno_cuda_non_rdc_archive(ninferno_nvfp4_non_rdc)
-  target_link_libraries(ninferno_nvfp4_non_rdc PRIVATE ninferno_core ninferno::cudart CUDA::cuda_driver)
-endif()
+# The kernels that compile whole-program on every tree:
+# - the attention over a KV cache (but Gemma 4's), the recurrent state, the KV append and the small
+#   kernels of launcher/: with RDC their shuffles are calls, and the attention, which fills the
+#   register file, spills in its loops (ninferno_cuda_archive);
+# - the warp-specialized SM120 NVFP4 kernels, which move registers from producer to consumer
+#   warpgroups by setmaxnreg: RDC makes ptxas discard that contract.
+# Each library calls the other's host code. INTERFACE: neither archive waits for the other.
+add_library(ninferno_ops_non_rdc STATIC)
+ninferno_internal_includes(ninferno_ops_non_rdc)
+ninferno_cuda_non_rdc_archive(ninferno_ops_non_rdc)
+target_link_libraries(ninferno_ops_non_rdc PUBLIC ninferno_core CUDA::cuda_driver INTERFACE ninferno_ops)
+target_link_libraries(ninferno_ops INTERFACE ninferno_ops_non_rdc)
 
 include(basic_sources.cmake)
 include("${CMAKE_CURRENT_LIST_DIR}/attn_input_proj/sources.cmake")
