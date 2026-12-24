@@ -245,6 +245,13 @@ struct Gemma4AttentionArgs {
     std::int32_t chain_spans;   // spans wanted per row block (a call with fewer keys takes fewer)
     // Decode: the columns' places in their text where some stand beside the chain, else null.
     const std::int32_t* places;
+    // Prefill: the rows of the call's own positions where they lie apart from the cache's
+    // (gemma4_attention's call_rows), slot storage of call_capacity rows, else null.
+    const void* call_k;
+    const void* call_v;
+    const float* call_k_scale;
+    const float* call_v_scale;
+    std::int32_t call_capacity;
 };
 
 // Batch row b of a decode launch: its tokens' q, positions and out, its binding, and its own
@@ -646,18 +653,30 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
     const auto stage = [&](bool value_plane, int k0, int dead_rows) {
         const int valid_rows = min(Bc, range_hi - k0);
-        const int slot0      = k0 % capacity;
-        const auto slot_of   = [&](int row) {
+        // The tile's rows from this one on are the call's own, in their own storage.
+        const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
+        const int slot0     = k0 % capacity;
+        const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
+        // Where a row lies: its slot there, as rows from the start of the KV head's plane.
+        const auto slot_of = [&](int row) {
             if (table != nullptr) { return detail::gemma4_kv_page_slot(table, k0 + row); }
-            const int slot = slot0 + row;
-            return slot >= capacity ? slot - capacity : slot;
+            const int rows = row >= own_from ? args.call_capacity : capacity;
+            const int slot = (row >= own_from ? own_slot0 : slot0) + row;
+            return slot >= rows ? slot - rows : slot;
+        };
+        // A row's elements in the storage it lies in: `ring` and `own` are the two planes' starts.
+        const std::int64_t own_plane = static_cast<std::int64_t>(kv_head) * args.call_capacity * D;
+        const auto row_at            = [&](const auto* ring, const auto* own, int row, int width) {
+            return (row >= own_from ? own + own_plane / (D / width) : ring + plane / (D / width)) +
+                   static_cast<std::int64_t>(slot_of(row)) * width;
         };
         if constexpr (!Fp8) {
             __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(
                 gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
-            const __nv_bfloat16* head =
-                static_cast<const __nv_bfloat16*>(value_plane ? args.cache_v : args.cache_k) +
-                plane;
+            const auto* ring =
+                static_cast<const __nv_bfloat16*>(value_plane ? args.cache_v : args.cache_k);
+            const auto* own =
+                static_cast<const __nv_bfloat16*>(value_plane ? args.call_v : args.call_k);
 #pragma unroll
             for (int i = 0; i < StageIters; ++i) {
                 const int chunk  = tid + i * Threads;
@@ -665,17 +684,15 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int col    = chunk - row * RowChunks;
                 __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
                 if (row < valid_rows && row >= dead_rows) {
-                    const int slot = slot_of(row);
+                    const __nv_bfloat16* source = row_at(ring, own, row, D) + col * 8;
                     if constexpr (Volta || kStagedF16) {
                         // Rounded to f16 once here, for every warp's MMA that reads it (Volta's
                         // m8n8k4; Turing's m16n8k8, mma_bf16_staged).
-                        const uint4 v = __ldcg(reinterpret_cast<const uint4*>(
-                            head + static_cast<std::int64_t>(slot) * D + col * 8));
+                        const uint4 v = __ldcg(reinterpret_cast<const uint4*>(source));
                         store_vec(d, make_uint4(bf16x2_to_f16x2(v.x), bf16x2_to_f16x2(v.y),
                                                 bf16x2_to_f16x2(v.z), bf16x2_to_f16x2(v.w)));
                     } else {
-                        cp_async<16, Cache::cg>(
-                            d, head + static_cast<std::int64_t>(slot) * D + col * 8);
+                        cp_async<16, Cache::cg>(d, source);
                     }
                 } else {
                     store_vec(d, make_int4(0, 0, 0, 0));
@@ -685,10 +702,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             // Codes into the upper half of the plane's tile, row r at r * D; scales beside.
             unsigned char* dst =
                 gemma4_smem + (value_plane ? Tile::PlaneBytes : 0) + Tile::CodeOffset;
-            const auto* head =
-                static_cast<const std::uint8_t*>(value_plane ? args.cache_v : args.cache_k) + plane;
-            const float* scales = (value_plane ? args.v_scale : args.k_scale) + plane / D;
-            float* scale_dst    = row_scales + (value_plane ? Bc : 0);
+            const auto* ring =
+                static_cast<const std::uint8_t*>(value_plane ? args.cache_v : args.cache_k);
+            const auto* own =
+                static_cast<const std::uint8_t*>(value_plane ? args.call_v : args.call_k);
+            const float* ring_scales = value_plane ? args.v_scale : args.k_scale;
+            const float* own_scales  = value_plane ? args.call_v_scale : args.call_k_scale;
+            float* scale_dst         = row_scales + (value_plane ? Bc : 0);
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk  = tid + i * Threads;
@@ -698,15 +718,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                     dst + row * D +
                     ((value_plane ? VDirect : KDirect) ? code_swizzle(row, col) : col) * 16;
                 if (row < valid_rows && row >= dead_rows) {
-                    const int slot = slot_of(row);
-                    cp_async<16, Cache::cg>(d, head + static_cast<std::int64_t>(slot) * D + col * 16);
+                    cp_async<16, Cache::cg>(d, row_at(ring, own, row, D) + col * 16);
                 } else {
                     store_vec(d, make_int4(0, 0, 0, 0));
                 }
             }
             for (int row = tid; row < Bc; row += Threads) {
                 if (row < valid_rows && row >= dead_rows) {
-                    cp_async<4>(scale_dst + row, scales + slot_of(row));
+                    cp_async<4>(scale_dst + row, row_at(ring_scales, own_scales, row, 1));
                 } else {
                     scale_dst[row] = 0.0f;
                 }

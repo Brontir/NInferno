@@ -865,7 +865,7 @@ std::uint32_t ring_decoder_widest_call(const SequencePlanImpl& plan) noexcept {
 
 std::uint32_t ring_widest_call(std::uint32_t ring_call, const SequencePlanImpl& plan) noexcept {
     const std::uint32_t widest = ring_decoder_widest_call(plan);
-    if (ring_call == 0 || plan.features.vision) return widest;
+    if (ring_call == 0) return widest;
     return std::max(std::min(widest, ring_call), plan.draft_window + 1U);
 }
 

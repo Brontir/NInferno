@@ -5121,3 +5121,46 @@ A negative loss is a table faster than the rounds' own: the rule spreads its cho
 The selector takes a millisecond a question, and a start asks for up to 64 widths of every linear, so each question is asked once. A plan of Gemma 4 12B on the RTX 2080 Ti takes 4.9 s, as before.
 
 **What would reverse it.** A board whose rounds put the former price's depth first by 3 % or more, or a Turing board where the matrix kernel's loads and multiplications overlap.
+
+## 138. A prefill chunk is one call of a sliding layer of Gemma 4, over the ring and its own rows (24.12, byte tests on five architectures, prompts on four boards)
+
+**Question.** A lane's sliding ring holds `window + 255` rows (#1252), so a chunk of 1,024 tokens went through a sliding
+layer's preparation and attention in four calls of 256 columns, each with 34 key tiles to start on. A ring that takes the
+whole chunk is 60 % longer in every lane. Can the chunk be one call without it?
+
+**Decision.** Yes. The call's own keys and values go to the workspace, in slot storage of one chunk. `gemma4_attention`
+takes them as `call_rows`: a row of a position before the call comes from the lane's ring, one of the call from there. After
+the attention `gemma4_kv_copy` takes the last of them to the ring. The ring keeps its size and its bytes, and the workspace
+grows by the keys and values of one chunk, 32 MiB at most (31B, BF16 rows). It is a bound of the arena, not an addition to
+it, where another op is wider.
+
+A call goes this way by its own width, not the envelope's: where its columns fit the ring beside the window, it writes them
+there as before. Vision models kept long rings, because a block of image tokens sees its own later rows. With the call's rows
+beside the ring that reason is gone, and their lanes are as short now: 37 % less of the sliding rings at a chunk of 1,024.
+
+**Bytes.** A call over the ring and its own rows gives the outputs and the planes of the calls of 256 columns, in both
+profiles and under both masks, for codes and BF16 rows, whatever the ring held before.
+
+**Measured.** Gemma 4 12B Q4_K_M, milliseconds to the first token, four calls a chunk and one, two starts of each in turns:
+
+| Board | 1,424 tokens | 6,024 | 12,024 |
+|---|---:|---:|---:|
+| RTX 5090 | 184.8 / 179.2 (-3.0 %) | 697.8 / 684.7 (-1.9 %) | 1430 / 1409 (-1.5 %) |
+| RTX 4090 | 248.8 / 244.3 (-1.8 %) | 884.7 / 862.1 (-2.6 %) | 1791.8 / 1741.3 (-2.8 %) |
+| RTX 4070 Ti | 431.6 / 429.5 (-0.5 %) | 1675.9 / 1646.1 (-1.8 %) | 3469.4 / 3401.1 (-2.0 %) |
+| RTX 4070 Ti SUPER | 413.8 / 413.5 (zero) | 1582.0 / 1581.9 (zero) | 3253.8 / 3251.9 (zero) |
+
+A server with `--vision` for two conversations of 16,384 tokens on the RTX 5090 takes 4.76 GiB beside the weights of 31B, for
+6.55 before, and 1.89 GiB for 4.08 with 26B, whose chunk is 4,096 tokens. The calls of an answer (1 to 16 tokens) keep their
+time: -5 to +1.6 % on the RTX 5090, -1.8 to +1.2 % on the RTX 4070 Ti SUPER, about zero in sum. Their kernels are compiled anew,
+so the kernel facts of all architectures change (registers alone); no tile of a head of 256 or 512 changes its CTAs an SM.
+
+On the RTX 4070 Ti SUPER 128 CTAs of a call of 256 columns fill 66 SMs twice to within four places, so the four calls
+wasted nothing there. The larger reason is the next kernel: one that walks the keys once for many rows is worth its start
+only over a whole chunk (DECISIONS 139).
+
+**What was wrong on the way.** The first form kept one ring of `window + chunk` rows in the workspace, brought the window in
+before the call and took the rows back after it. The two copies cost half of what the single call gave (7.5 of 15 ms on the
+RTX 4070 Ti SUPER at 12,000 tokens): the attention can read two places as easily as one.
+
+**What would reverse it.** Rings as long as a chunk for another reason.
