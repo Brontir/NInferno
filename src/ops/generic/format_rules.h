@@ -390,24 +390,27 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "five tokens a row a warp (R8, the vector kernel) is the ranking's ground"},
     {Rule::RingVerify, Basis::Measured,
      FormatSet{Q::GGML_Q2_K, Q::GGML_IQ2_XXS, Q::GGML_IQ2_XS, Q::GGML_IQ2_S, Q::GGML_IQ1_S,
-               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::GGML_Q8_0},
-     9,
+               Q::GGML_IQ1_M},
+     5,
      "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
      "gb202:170sm",
      "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
      "5090",
      Evidence::TwoCards,
      "route-tune of every int8 route, then the ring tile and the best three others under one "
-     "protocol: 3840x3840, 3840x15360 and 15360x3840 at T 9 / 12 / 16 / 24 / 32",
+     "protocol: 3840x3840, 3840x15360 and 15360x3840 at T 5 / 6 / 8 and 9 / 12 / 16 / 24 / 32",
      "2026-12-24",
      "the ring tile's time against the best other route's, the mean over the boards and shapes at "
      "T 9 / 16 / 32: Q2_K -32 / -30 / -35 %, IQ2_XXS -35 / -36 / -35, IQ2_XS -28 / -27 / -27, "
-     "IQ2_S "
-     "-27 / -27 / -29, IQ1_S -29 / -34 / -38, IQ1_M -30 / -33 / -46, Q4_0 -12 / -16 / -26, Q8_0 -9 "
-     "/ "
-     "-12 / -17. The worst cell of the first six -4.5 %, of Q4_0 +8.6 (RTX 4090, 3840x3840, T 9), "
-     "of "
-     "Q8_0 +4.4 (the same matrix, T 32)"},
+     "IQ2_S -27 / -27 / -29, IQ1_S -29 / -34 / -38, IQ1_M -30 / -33 / -46; its worst cell -4.5 %"},
+    {Rule::RingVerify, Basis::Measured, FormatSet{Q::GGML_Q4_0, Q::Q8_G32_FP16}, 9,
+     "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
+     "gb202:170sm",
+     "RTX 3060, RTX 3090, RTX 4060 Ti, RTX 4070 Ti, RTX 4070 Ti SUPER, RTX 4090, RTX 5070 Ti, RTX "
+     "5090",
+     Evidence::TwoCards, "the same tables at T 9 / 12 / 16 / 24 / 32", "2026-12-24",
+     "the same means: Q4_0 -12 / -16 / -26 %, Q8_0 -9 / -12 / -17. The worst cells +8.6 % (Q4_0, "
+     "RTX 4090, 3840x3840, T 9) and +4.4 (Q8_0, the same matrix, T 32)"},
 
     // --- the thresholds ---
     {Rule::R8VerifyQ40MinValues, Basis::PlacedBetweenMeasured, FormatSet{Q::GGML_Q4_0},
