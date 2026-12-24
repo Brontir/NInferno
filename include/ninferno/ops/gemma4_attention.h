@@ -42,8 +42,8 @@ namespace ninferno::ops {
  * row codec, row_codec.h: FP8_E4M3FN, or I8 on sm_75 to sm_88 builds), each row (one position
  * of one head) with its own scale in k_scale / v_scale, contiguous FP32 planes shaped like k and v
  * without the D axis ([capacity, Hkv(, images)] or [64, pages, Hkv]). The row represents
- * scale * code: the writers take scale = absmax(row) / 448 (E4M3) or / 127 (I8), 0 for a zero
- * row, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
+ * scale * code: the writers take scale = absmax(row) / 448 (E4M3) or / 127 (I8), that of an absmax
+ * of 1 for a zero row, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
  * (src/ops/softmax_attention/gemma4/fp8_row.cuh). BF16 planes
  * leave the scale tensors empty.
  *
@@ -68,10 +68,14 @@ struct Gemma4KvLayer {
  * p + 1 over every query position of every call made under it; max_tokens bounds T. It sizes
  * launch grids and workspace only. It is never a mask and never changes the admitted key set or
  * the numerical result; a captured call is valid for every device state inside the promise.
+ * unit_values, a promise about the rows, is apart: it picks the arithmetic.
  */
 struct Gemma4AttentionEnvelope {
     std::uint32_t max_visible_keys = 0;
     std::int32_t max_tokens        = 0;
+    // Every visible row of V has the root mean square 1 or is shorter, as Gemma 4's value norm
+    // leaves it: what lets a call weigh the rows' codes by one-byte weights (Numeric).
+    bool unit_values = false;
 };
 
 /**
@@ -233,6 +237,12 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
  *   The BF16 output is promoted for comparison; its storage rounding belongs to the Op's
  *   criterion. Accumulation precision, the operand type of the probability-value product,
  *   reduction order and decomposition are private implementation choices.
+ *
+ *   A call of more than 16 tokens over FP8 planes whose caller promises unit_values, D 256 or 512
+ *   and Hq / Hkv a power of two, outside the invariant route profile, rounds the probabilities to
+ *   four significant bits, the largest product of one and its row's length exact (the prompt
+ * kernel, gemma4/prompt.cuh; tests/ops/test_gemma4_attention_fp8.cu holds its criterion). As every
+ * call of more than 16 tokens it gives a token the same bits in whatever call the token comes.
  *
  * Effects:
  *   out is completely overwritten and is the only observable mutation. The caller guarantees

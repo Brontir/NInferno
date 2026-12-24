@@ -9,6 +9,7 @@ Each constant the configuration choice could not derive from chip facts alone co
 | `speed_model/fit_decode.py` | decode rows per generation (`src/product/choice/choice_constants.h`) | `tests/fixtures/choice/decode_measured.json`, `decode_census.json` |
 | `speed_model/fit_moe_decode.py` | the routed-expert share of an MoE decode step (decision 65) | `tests/fixtures/choice/speed_measured.json` |
 | `prefill/fit_prefill.py` | prefill linears and attention per generation (needs NumPy) | `data/prefill/rows.json` |
+| `prefill/fit_gemma_prompt.py` | the calls of Gemma 4's prompt kernel, `kGemmaPromptCost` (decision 139) | `data/prefill/gemma_prompt.json` |
 | `prefill/fit_attention_tiles.py` | the prompt attention's costs a CTA: `kAttentionTileCost`, `kFp8AttentionTileCost`, `kBf16AttentionTileCost` (decision 140) | `data/prefill/attention_tiles.json`, `src/core/data/gpu_facts.json` |
 | `kv_read/fit_kv_read.py` | how fast one token's attention reads each KV codec: `kKvReadFactor`, `kKvSmRate`'s Qwen3.5 rows (decision 140) | `data/kv_read/rows.json`, `src/core/data/gpu_facts.json` |
 | `wide_tile/fit_plan.py` | the wide tile's law of a prefill call's plan (`wide_clocks_of`, `kWideCollectBytes`, `kWideSpillTenths`, `src/ops/generic/generic_wide_shape.h`) | `data/wide_tile/plans.csv` |

@@ -25,6 +25,7 @@ ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch_fold.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch_window.cu"
   "${CMAKE_CURRENT_LIST_DIR}/sliding_window/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/gemma4/prompt.cu"
 )
 # Volta decodes these codecs in software: whole-program, a prompt over them takes 22 to 51 % longer
 # there (DECISIONS 140).

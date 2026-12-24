@@ -4,20 +4,26 @@
 //
 // Every call appends its history and its own rows through gemma4_kv_append, attends, and reads
 // the planes back. Two checks:
-//   - the codec: every stored row against the BF16 row it came from (scale = absmax / 448 and
-//     each value within half an E4M3 step of the code times the scale; int8: absmax / 127 and
-//     within half a step, scale / 2);
+//   - the codec: every stored row against the BF16 row it came from (scale = absmax / 448, of a
+//     row of zeros 1 / 448, and each value within half an E4M3 step of the code times the scale;
+//     int8: absmax / 127 and within half a step, scale / 2);
 //   - the attention: against the FP64 formula of include/ninferno/ops/gemma4_attention.h over the
 //     values the kernel stages, BF16(FP32(code) * scale) from the codes and scales read back,
 //     under the BF16 op criterion (a BF16 cache is checked over its BF16 rows the same way).
+//     The prompt kernel (gemma4/prompt.cuh) weighs the values by E4M3 codes, four significant bits
+//     a weight, so its outputs answer to the spread of the row's values around its ideal: no value
+//     further than kCodeStep of the mean distance, and the errors of a call together within
+//     kCodeRms of what independent roundings would leave.
 // Geometries cover the four head widths, full and sliding layers, power-of-two and runtime GQA
 // groups; T covers the decode route (T <= 16) and the prefill route, calls on and off the
-// position grid.
+// position grid, rows of zeros and rows shorter and longer than the others, and an image's block.
 
 #include "core/device.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ops/op_tester.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <cuda_fp16.h>
@@ -40,6 +46,10 @@ namespace {
 constexpr double kUnit     = 1.0 / 256.0;
 constexpr double kSlack    = 17.0 / 16.0;
 constexpr double kRelL2Max = kUnit;
+// Half a step of a code is a sixteenth of the weight at most, 0.0255 of it in the mean square; the
+// scores' FP16 sums take the rest.
+constexpr double kCodeStep = 1.0 / 12.0;
+constexpr double kCodeRms  = 0.032;
 
 struct Geometry {
     const char* label;
@@ -64,11 +74,31 @@ constexpr Geometry kGeometries[] = {
 struct Call {
     int tokens;
     int base;
+
+    enum {
+        Unit,   // V rows of about one length
+        Short,  // some of zeros, some 2^-3 and 2^-6 of it, some with all of it in one value
+        Uneven, // from 2^-8 to 2^4 of it: no caller's promise of unit length
+    } values = Unit;
+
+    bool block = false; // Gemma4AttentionMask::Block: a D256 sliding layer's image
 };
 
 // 1100 tokens: the D512 layers of groups 8 and 16 take the wide prefill tile (64 rows) from 1024.
-constexpr Call kCalls[] = {{1, 0},  {1, 777},    {5, 1234},   {16, 2000},
-                           {37, 0}, {300, 1100}, {129, 3001}, {1100, 2560}};
+constexpr Call kCalls[] = {{1, 0},
+                           {1, 777},
+                           {5, 1234},
+                           {16, 2000},
+                           {37, 0},
+                           {300, 1100},
+                           {129, 3001},
+                           {1100, 2560},
+                           {129, 700, Call::Short},
+                           {129, 300, Call::Uneven},
+                           {280, 1500, Call::Unit, true},
+                           {280, 90, Call::Short, true}};
+
+constexpr const char* kValues[] = {"", " short", " uneven"}; // Call::values
 
 float bf16_round(float value) { return bf16_to_f32(f32_to_bf16(value)); }
 
@@ -87,10 +117,13 @@ constexpr double kRowMax = ops::kGemma4RowCodeMax;
 int run(const Geometry& g, const Call& call) {
     const int D = g.head_dim, Hq = g.q_heads, Hkv = g.kv_heads, W = g.window, T = call.tokens;
     const int p0 = call.base, top = p0 + T;
-    const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(top), T};
+    const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(top), T,
+                                                call.values != Call::Uneven};
     const int capacity = W > 0 ? W + T - 1 : top;
     const int pos_lo   = W > 0 ? std::max(0, p0 - capacity) : 0;
     const int G        = Hq / Hkv;
+    const auto mask =
+        call.block ? ops::Gemma4AttentionMask::Block : ops::Gemma4AttentionMask::Causal;
     std::mt19937 rng(static_cast<std::uint32_t>(D * 131 + Hq * 17 + T * 7 + p0));
     std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
 
@@ -104,6 +137,17 @@ int run(const Geometry& g, const Call& call) {
         const float outlier = (i % 97 == 5) ? 12.0F : 1.0F;
         k[i] = bf16_round(outlier * unit(rng));
         v[i] = bf16_round(bias[i % bias.size()] + unit(rng));
+        if (call.values != Call::Unit) {
+            const bool any            = call.values == Call::Uneven;
+            const std::size_t row     = i / static_cast<std::size_t>(D);
+            constexpr float kShort[]  = {0.0F, 0x1p-3F, 0x1p-6F};
+            constexpr float kUneven[] = {0.0F, 0x1p-8F, 0x1p4F};
+            if (row % 11 < 3) { v[i] *= (any ? kUneven : kShort)[row % 11]; }
+            if (row % 11 == 3 && !any) {
+                v[i] = i % D == row % D ? bf16_round(std::sqrt(static_cast<float>(D))) : 0.0F;
+            }
+            if (row % 13 == 6) { k[i] = 0.0F; }
+        }
     }
     std::vector<float> q(static_cast<std::size_t>(T) * Hq * D);
     const float q_amp = 6.0F / std::sqrt(static_cast<float>(D));
@@ -158,8 +202,11 @@ int run(const Geometry& g, const Call& call) {
         std::max<std::size_t>(1, ops::gemma4_attention_workspace_bytes(D, Hq, Hkv, envelope)));
     Tensor out(dout.p, DType::BF16, {D, Hq, T});
     ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}), Tensor(dpos.p, DType::I32, {T}),
-                          layer, 1.0F, envelope, workspace, out, nullptr);
+                          layer, 1.0F, envelope, workspace, out, nullptr, mask);
     cuda_synchronize();
+    const bool coded =
+        ops::detail::gemma4_prompt_takes(NINFERNO_BUILD_ARCH, D, Hq, Hkv, T, envelope.unit_values,
+                                         /*sinks=*/false);
     // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
     // appended rows are already in the planes; the attention alone runs again under each). Only
     // where this build runs the wide tile for the call (FP8 hardware, a tile that fits, group 8 or
@@ -189,6 +236,7 @@ int run(const Geometry& g, const Call& call) {
         };
         const auto under = [&](Gemma4PrefillSlices slices) {
             const SlicesOverride scope(slices);
+            const ops::ScopedInvariantRoutes profile; // where these tiles take the call everywhere
             DeviceBuffer o(dout.bytes);
             Tensor ot(o.p, DType::BF16, {D, Hq, T});
             ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}),
@@ -231,6 +279,7 @@ int run(const Geometry& g, const Call& call) {
                 auto& represented  = plane == 0 ? rk : rv;
                 double absmax      = 0.0;
                 for (int d = 0; d < D; ++d) { absmax = std::max(absmax, std::abs(double(orig[src + d]))); }
+                if (absmax == 0.0) { absmax = 1.0; }
                 if (std::abs(double(scale) - absmax / kRowMax) > 1e-6 * absmax / kRowMax + 1e-30) {
                     if (codec_bad++ < 4) {
                         std::printf("    scale of p=%d h=%d plane %d: %.9g, expected %.9g\n", p, h,
@@ -266,19 +315,22 @@ int run(const Geometry& g, const Call& call) {
     const auto got   = from_device_bf16(dout, static_cast<std::size_t>(T) * Hq * D);
     double v_max     = 0.0;
     for (const double x : rv) { v_max = std::max(v_max, std::abs(x)); }
-    long double err_sq = 0.0L, ideal_sq = 0.0L;
+    long double err_sq = 0.0L, ideal_sq = 0.0L, coded_err_sq = 0.0L, coded_sq = 0.0L;
     double worst       = 0.0;
+    std::vector<double> distance(static_cast<std::size_t>(D));
     std::int64_t bad = 0, non_finite = 0;
     std::vector<double> weights, sum(static_cast<std::size_t>(D));
-    for (int t = 0; t < T; ++t) {
+    // Of a long coded call every eighth token: its check goes over the keys twice.
+    for (int t = 0; t < T; t += coded && T > 300 ? 8 : 1) {
         const int p    = p0 + t;
         const int j_lo = W > 0 ? std::max(0, p - W + 1) : 0;
+        const int j_hi = call.block ? top - 1 : p;
         for (int head = 0; head < Hq; ++head) {
             const int kvh = head / G;
             const float* qr = q.data() + (static_cast<std::size_t>(t) * Hq + head) * D;
-            weights.assign(static_cast<std::size_t>(p - j_lo + 1), 0.0);
+            weights.assign(static_cast<std::size_t>(j_hi - j_lo + 1), 0.0);
             double maximum = -1e300;
-            for (int j = j_lo; j <= p; ++j) {
+            for (int j = j_lo; j <= j_hi; ++j) {
                 const double* kr = rk.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
                 double dot = 0.0;
                 for (int d = 0; d < D; ++d) { dot += double(qr[d]) * kr[d]; }
@@ -291,34 +343,59 @@ int run(const Geometry& g, const Call& call) {
                 denominator += w;
             }
             std::fill(sum.begin(), sum.end(), 0.0);
-            for (int j = j_lo; j <= p; ++j) {
+            for (int j = j_lo; j <= j_hi; ++j) {
                 const double* vr = rv.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
                 const double w   = weights[static_cast<std::size_t>(j - j_lo)];
                 for (int d = 0; d < D; ++d) { sum[static_cast<std::size_t>(d)] += w * vr[d]; }
             }
+            for (double& x : sum) { x /= denominator; }
+            // A coded call: how far a row's values lie from its ideal, by weight.
+            if (coded) {
+                std::fill(distance.begin(), distance.end(), 0.0);
+                for (int j = j_lo; j <= j_hi; ++j) {
+                    const double* vr =
+                        rv.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
+                    const double w = weights[static_cast<std::size_t>(j - j_lo)] / denominator;
+                    for (int d = 0; d < D; ++d) {
+                        const double away = w * std::abs(vr[d] - sum[static_cast<std::size_t>(d)]);
+                        distance[static_cast<std::size_t>(d)] += away;
+                        coded_sq += static_cast<long double>(away) * away;
+                    }
+                }
+            }
             for (int d = 0; d < D; ++d) {
-                const double ideal = sum[static_cast<std::size_t>(d)] / denominator;
+                const double ideal = sum[static_cast<std::size_t>(d)];
                 const double value = got[(static_cast<std::size_t>(t) * Hq + head) * D + d];
                 if (!std::isfinite(value)) {
                     ++non_finite;
                     continue;
                 }
                 const double error = std::abs(value - ideal);
-                const double limit = kSlack * kUnit * (v_max + std::abs(ideal));
-                worst              = std::max(worst, error / limit);
+                double limit       = kSlack * kUnit * (v_max + std::abs(ideal));
+                if (coded) { limit += kCodeStep * distance[static_cast<std::size_t>(d)]; }
+                worst = std::max(worst, error / limit);
                 bad += error > limit ? 1 : 0;
                 err_sq += static_cast<long double>(error) * error;
                 ideal_sq += static_cast<long double>(ideal) * ideal;
             }
         }
     }
+    // The codes' part of the errors: without what BF16 outputs round.
+    coded_err_sq = std::max(0.0L, err_sq - ideal_sq * (0.25L * kUnit * kUnit / 3.0L));
+    const double code_rms =
+        coded ? std::sqrt(double(coded_err_sq)) / std::max(std::sqrt(double(coded_sq)), 1e-300)
+              : 0.0;
     const double rel_l2 = std::sqrt(double(err_sq)) / std::max(std::sqrt(double(ideal_sq)), 1e-300);
-    const bool pass =
-        bad == 0 && non_finite == 0 && rel_l2 <= kRelL2Max && codec_bad == 0 && slices_differ == 0;
-    std::printf("  %-32s T=%-4d base=%-5d C=%-5d worst=%.3f rel_l2=%.2e codec_bad=%d "
-                "narrow_vs_wide_differ=%lld%s%s\n",
-                g.label, T, p0, capacity, worst, rel_l2, codec_bad,
-                static_cast<long long>(slices_differ), slices_note, pass ? "" : "  FAIL");
+    const bool pass     = bad == 0 && non_finite == 0 &&
+                      (coded ? code_rms <= kCodeRms : rel_l2 <= kRelL2Max) && codec_bad == 0 &&
+                      slices_differ == 0;
+    std::printf("  %-32s T=%-4d base=%-5d C=%-5d%s%s worst=%.3f rel_l2=%.2e codec_bad=%d "
+                "narrow_vs_wide_differ=%lld%s%s",
+                g.label, T, p0, capacity, kValues[call.values], call.block ? " block" : "", worst,
+                rel_l2, codec_bad, static_cast<long long>(slices_differ), slices_note,
+                pass ? "" : "  FAIL");
+    if (coded) { std::printf(" (weights in codes: rms %.4f)", code_rms); }
+    std::printf("\n");
     return pass ? 0 : 1;
 }
 
@@ -332,7 +409,10 @@ int main() {
     int failures = 0;
     try {
         for (const Geometry& g : kGeometries) {
-            for (const Call& c : kCalls) { failures += run(g, c); }
+            for (const Call& c : kCalls) {
+                if (c.block && (g.head_dim != 256 || g.window == 0)) { continue; }
+                failures += run(g, c);
+            }
         }
     } catch (const std::exception& e) {
         std::cerr << "exception: " << e.what() << '\n';
