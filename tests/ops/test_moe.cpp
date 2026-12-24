@@ -70,6 +70,9 @@ bool expect_down_r8(const ops::MoeWeights& w, std::int32_t t) {
 // predicate (gate_up_r8_rule): at most two and a half slots an expert on average, one and a quarter
 // for Q4_0, four for Q4_K, Q5_K and Q5_1, any number without tensor mma.sync.
 constexpr std::int32_t kDecodeWidth = 8;
+// The widest call the R8 tests run: under a wide tile's 64 tokens, so that every layer's default
+// plan there is a streaming one, with R8 or not.
+constexpr std::int32_t kWideR8 = 63;
 
 bool expect_gate_up_r8(QType gate_up, std::int32_t experts, std::int32_t top_k, std::int32_t t) {
     const bool dear =
@@ -757,7 +760,7 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
     Case c         = base;
     c.expert_policy = ops::LinearPolicy::AllowA8;
     const Layer l  = make_layer(c, seed);
-    constexpr std::int32_t both = kDecodeWidth, widest = 63, past_r8 = moe::kR8Tokens + 1;
+    constexpr std::int32_t both = kDecodeWidth, widest = kWideR8, past_r8 = moe::kR8Tokens + 1;
     // A shared expert's projections take the generic path's route at each width (a Q8 one's the
     // ring tile from five tokens), so the calls of such a layer are held to the oracle.
     const bool shared = c.shared_inter > 0;
@@ -1033,9 +1036,19 @@ int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
     const ops::ScopedPrefillRoutes profile(false);
     int failures = 0;
-    if (moe::select_plan(l.weights, c.config, narrow, false).w4a8()) {
-        std::cerr << c.label << ": the speed profile took W4A8 at T=" << narrow << '\n';
-        ++failures;
+    // The streaming plans of the calls of 64 tokens and more that give an expert few of them.
+    for (const std::int32_t t : {moe::kJobColumns, narrow}) {
+        if (t > narrow) { continue; }
+        const auto p = moe::select_plan(l.weights, c.config, t, false);
+        if (p.w4a8()) {
+            std::cerr << c.label << ": the speed profile took W4A8 at T=" << t << '\n';
+            ++failures;
+        } else if (!p.volta_hmma) {
+            const Run run = run_op(c, l, x, 0, t, residual, &p);
+            failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, p),
+                                    c.label + " speed-profile T=" + std::to_string(t) + " (" +
+                                        moe::plan_name(p) + ")");
+        }
     }
     const auto plan = moe::select_plan(l.weights, c.config, wide, false);
     // Volta has no tensor W4A8 (it runs on dp4a there): its wide calls take the HMMA stages, which
@@ -1218,13 +1231,12 @@ int check_r8_wide_jobs() {
     c.epilogue       = ops::MoeEpilogue::Store;
     const Layer l    = make_layer(c, 151U);
     const auto row   = static_cast<std::ptrdiff_t>(c.hidden);
-    auto x = random_bf16(static_cast<std::size_t>(moe::kR8Tokens) * c.hidden, 152U, -1.0, 1.0);
-    for (std::int32_t t = 1; t < moe::kR8Tokens; ++t)
-        std::copy_n(x.begin(), row, x.begin() + t * row);
+    auto x           = random_bf16(static_cast<std::size_t>(kWideR8) * c.hidden, 152U, -1.0, 1.0);
+    for (std::int32_t t = 1; t < kWideR8; ++t) std::copy_n(x.begin(), row, x.begin() + t * row);
     const std::vector<std::uint16_t> residual(x.size(), 0);
     int failures = 0, far = 0;
     const Run one = run_op(c, l, x, 0, 1, residual);
-    for (const std::int32_t t : {2, 3, 4, 5, 6, 7, 8, 11, 22, 37, moe::kR8Tokens}) {
+    for (const std::int32_t t : {2, 3, 4, 5, 6, 7, 8, 11, 22, 37, kWideR8}) {
         auto p = moe::select_plan(l.weights, c.config, t, false);
         if (t <= kDecodeWidth && p.gate_up_r8 < 0) continue;
         if (t > kDecodeWidth) {
