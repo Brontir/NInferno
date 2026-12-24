@@ -122,9 +122,10 @@ scan_kernel<.*> 32,40,48,56,64,88,92,100,?
 gated_norm_warp_kernel<.*> 24,36
 
 # Gemma 4 q/k/v preparation joined to the last projection (perf/gemma4-norm-join): the RoPE angle
-# table is built before the wait from positions (64), a call input uploaded before the step, and
-# the host-formed inverse frequencies ('?'); the q/k/v sources are read after the wait.
-gemma4_qkv_prepare_kernel< 64,?
+# table is built before the wait from places (72) - the call's positions, or, with side drafts, the
+# round's places (MtpDecodeIngress::target_rope_positions) - call inputs uploaded before the step,
+# and the host-formed inverse frequencies ('?'); the q/k/v sources are read after the wait.
+gemma4_qkv_prepare_kernel< 72,?
 
 # Gemma 4 decode combine: a programmatic dependent of the attention grid. It works out the live
 # splits before the wait from positions (40) at the batch row's offset (tokens, 80): the call's
