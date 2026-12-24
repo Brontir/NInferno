@@ -674,8 +674,13 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "one RTX 5090 timing at 64K context: a four-warp CTA, or an eight-warp CTA of 64 "
          "rows, sweeps in about 0.72 of a full eight-warp CTA's time",
          "one card: none left out; every board takes the figure", "int8/prompt_fast_cost.h",
-         "the one definition: the kernel's layout (template_launch.cuh) and the choice's estimate "
+         "the one definition: the kernel's layout (prompt_fast_layout.h) and the choice's estimate "
          "(choice.cpp, choice_constants.h kAttentionHalfCta) read it")},
+    {kInt8PromptCost, "kInt8PromptScheduleCost",
+     Holdout::none("calls of 1 to 300 columns over 1K to 33K keys at 16/4, 24/4 and 16/2 heads on "
+                   "the RTX 3090, the RTX 4070 Ti and the RTX 5070 Ti",
+                   "fitted on the three boards: none left out; every board takes the figures",
+                   "int8/prompt_fast_cost.h", "it picks one of two schedules with the same bytes")},
     {kRope, "kLargeBlockMaxTokens",
      Holdout::none("the RTX 5090 (its wave, 170 SMs x six CTAs: 1020) and the RTX 5080 (the "
                    "256-thread block equal or faster through 1020 tokens)",
