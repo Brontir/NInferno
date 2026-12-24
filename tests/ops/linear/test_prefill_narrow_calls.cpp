@@ -4,18 +4,9 @@
 // added and gated, on a shape of the generic path with tiles for a part of the board and on one
 // with more than it holds at once.
 //
-<<<<<<< HEAD
-// Two kernels cut K by the call (route_is_token_invariant):
-//   - ggml's matrix kernel by the tiles of the piece it runs. They are wider than a narrow call, so
-//     a token has one set of bytes in every piece up to 48 tokens, the narrowest tile a format has
-//     at that width.
-//   - The ring tile, which takes the calls one pass of it holds, by its columns, eight at least: a
-//     token has the bytes of a call that fills them.
-=======
 // ggml's matrix kernel is the exception: it splits K by the tiles of the piece it runs
 // (route_is_token_invariant). A narrow call is a tile the board may fill with more columns, and its
 // tokens have the bytes of the call that fills it.
->>>>>>> fable/join
 //
 // Then the shapes with kernels of their own, the fused input projections among them: their plans
 // choose the arithmetic by prefill_route_tokens and must size their workspace by the same width.
@@ -35,11 +26,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/generic/generic_gemm.h"
-<<<<<<< HEAD
-#include "ops/generic/generic_ring_shape.h"
-=======
 #include "ops/generic/generic_select_internal.h"
->>>>>>> fable/join
 #include "ops/generic/route_table.h"
 #include "ops/linear/fp8/fp8_policy.h"
 #include "ops/op_tester.h"
@@ -167,8 +154,10 @@ std::vector<std::uint16_t> activation(std::int32_t rows, std::int32_t tokens, st
 
 using Outputs = std::vector<std::vector<std::uint16_t>>;
 
-// The columns the activations here hold, and those of a wide call.
+// The columns the activations here hold, those of a wide call; and those of one the ring tile takes
+// where it takes a narrow one.
 constexpr std::int32_t kWide = 300;
+constexpr std::int32_t kRing = 48;
 
 // One layer. `run` makes a call of its own of the columns [offset, offset + tokens), in the
 // workspace the op asks for a call of that width.
@@ -182,56 +171,15 @@ struct Layer {
     bool same_bytes = true;
 };
 
-// A whole column tile of ggml's matrix kernel; of the other routes any call.
+// A whole column tile of ggml's matrix kernel, a pass of the ring's; of the other routes any call.
 std::int32_t reference_tokens(const generic::Problem& problem, const Weight& weight,
                               std::int32_t tokens) {
     const generic::Route route = generic::select_route(problem, weight, tokens, true);
+    if (route.family == generic::Family::RingMma) return kRing;
     if (route.family != generic::Family::GgmlMmq) return kWide;
     return generic::mmq_column_width(device_class(), problem, tokens);
 }
 
-<<<<<<< HEAD
-int check(const Case& c, const std::string& format, const char* policy, bool same_bytes = true) {
-    const std::string label = format + ' ' + policy + ' ' + kOpNames[static_cast<int>(c.op)] +
-                              " [" + std::to_string(c.weight.n) + ',' + std::to_string(c.weight.k) +
-                              ']';
-    const auto route_at = [&](std::int32_t tokens) {
-        return generic::select_route(c.problem(), c.weight, tokens, true);
-    };
-    const generic::Route band = route_at(17);
-    const bool ring           = band.family == generic::Family::RingMma;
-    const std::int32_t wide   = ring || band.family == generic::Family::GgmlMmq ? 48 : 300;
-    const auto x_host         = activation(c.weight.k, wide, 11);
-    const auto residual       = activation(c.rows(), wide, 13);
-    DeviceBuffer x(x_host.size() * 2);
-    x.copy_from_host(x_host.data(), x.bytes);
-    const std::uint64_t demotions = generic::route_demotion_count();
-    int failures                  = 0;
-    const auto row                = static_cast<std::size_t>(c.rows());
-    // The tokens of `x` by calls of one width.
-    std::map<std::int32_t, std::vector<std::uint16_t>> references;
-    const auto reference_of = [&](std::int32_t width) -> const std::vector<std::uint16_t>& {
-        std::vector<std::uint16_t>& all = references[width];
-        for (std::int32_t at = 0; all.size() < row * wide; at += width) {
-            const auto part = c.run(x, residual, at, width);
-            all.insert(all.end(), part.begin(), part.end());
-        }
-        return all;
-    };
-    const auto compare = [&](std::int32_t offset, std::int32_t tokens) {
-        const auto got = c.run(x, residual, offset, tokens);
-        if (!same_bytes) return;
-        const generic::Route own = route_at(tokens);
-        const std::int32_t width = ring ? generic::ring_columns(own.schedule, tokens) : wide;
-        const auto& reference    = reference_of(width);
-        for (std::int32_t t = 0; t < tokens; ++t) {
-            if (std::memcmp(got.data() + t * row, reference.data() + (offset + t) * row, row * 2) ==
-                0)
-                continue;
-            std::cerr << "DIFFERS " << label << ": " << tokens << " tokens at " << offset
-                      << ", token " << t << " (" << generic::route_name(own) << " against "
-                      << generic::route_name(route_at(width)) << " at " << width << ")\n";
-=======
 int check(const Layer& layer) {
     int failures = 0;
     std::map<std::pair<std::int32_t, std::int32_t>, Outputs> whole; // by the first token and width
@@ -248,7 +196,6 @@ int check(const Layer& layer) {
             if (std::equal(got[i].begin(), got[i].end(), want[i].begin() + shift)) continue;
             std::cerr << "DIFFERS " << layer.label << ": " << tokens << " tokens at " << offset
                       << " against " << width << " at " << begin << ", output " << i << '\n';
->>>>>>> fable/join
             ++failures;
             return;
         }
@@ -269,125 +216,9 @@ int check(const Layer& layer) {
         ++failures;
     }
     if (failures == 0) {
-<<<<<<< HEAD
-        std::cout << label << (same_bytes ? ": 1 to 17 tokens as in " : ": 1 to 17 tokens beside ")
-                  << (ring ? "a whole tile" : std::to_string(wide)) << " ("
-                  << generic::route_name(band) << ")\n";
-    }
-    return failures;
-}
-
-// A shape with kernels of its own, in the op that has them.
-struct Registered {
-    QType qtype;
-    Shape shape;
-    Op op;
-};
-
-constexpr Registered kRegistered[] = {
-    {QType::NVFP4, {14336, 5120}, Op::Store},
-    {QType::NVFP4, {16384, 5120}, Op::Store},
-    {QType::NVFP4, {34816, 5120}, Op::SwiGlu},
-    {QType::NVFP4, {5120, 6144}, Op::Add},
-    {QType::NVFP4, {5120, 17408}, Op::Add},
-    {QType::FP8_E4M3FN_ROW_BF16, {14336, 5120}, Op::Store},
-    {QType::FP8_E4M3FN_ROW_BF16, {16384, 5120}, Op::Store},
-    {QType::FP8_E4M3FN_ROW_BF16, {34816, 5120}, Op::SwiGlu},
-    {QType::FP8_E4M3FN_ROW_BF16, {5120, 6144}, Op::Add},
-    {QType::FP8_E4M3FN_ROW_BF16, {5120, 17408}, Op::Add},
-    {QType::Q8_G32_FP16, {12288, 2048}, Op::SwiGlu},
-    {QType::Q8_G32_FP16, {2048, 4096}, Op::Add},
-    {QType::Q8_G32_FP16, {5120, 6144}, Op::Add},
-    {QType::Q4_G64_FP16, {34816, 5120}, Op::SwiGlu},
-    {QType::Q5_G64_FP16, {5120, 6144}, Op::Add},
-    {QType::BF16, {5120, 6144}, Op::Add},
-};
-
-constexpr std::int32_t kProjectionTokens = 48;
-
-// The tokens of the call whose bytes a token of a call of `tokens` has: the ring's tile filled, or
-// all the columns the test has.
-std::int32_t projection_reference(const Weight& weight, ops::LinearPolicy policy,
-                                  std::int32_t tokens) {
-    const generic::Route route = generic::select_route(
-        {weight.qtype, policy, weight.n, weight.k, generic::Epilogue::Store}, weight, tokens, true);
-    return route.family == generic::Family::RingMma ? generic::ring_columns(route.schedule, tokens)
-                                                    : kProjectionTokens;
-}
-
-// A fused input projection: every output of a call, one after another.
-struct Projection {
-    std::string label;
-    std::int32_t hidden;
-    std::vector<std::int32_t> outputs; // the rows of each
-    std::function<std::int32_t(std::int32_t)> reference; // projection_reference
-    std::function<std::size_t(std::int32_t)> workspace_bytes;
-    std::function<void(const Tensor&, std::vector<Tensor>&, WorkspaceArena&)> launch;
-
-    // One vector of columns an output.
-    [[nodiscard]] std::vector<std::vector<std::uint16_t>>
-    run(const DeviceBuffer& x, std::int32_t offset, std::int32_t tokens) const {
-        std::vector<DeviceBuffer> stores;
-        std::vector<Tensor> tensors;
-        for (const std::int32_t rows : outputs) {
-            stores.emplace_back(static_cast<std::size_t>(rows) * tokens * 2);
-            tensors.emplace_back(stores.back().p, DType::BF16,
-                                 std::initializer_list<std::int32_t>{rows, tokens});
-        }
-        const Tensor tx(static_cast<std::uint16_t*>(x.p) +
-                            static_cast<std::size_t>(offset) * hidden,
-                        DType::BF16, {hidden, tokens});
-        DeviceArena workspace(std::max<std::size_t>(workspace_bytes(tokens), 256));
-        launch(tx, tensors, workspace);
-        cuda_check(cudaDeviceSynchronize(), "run");
-        std::vector<std::vector<std::uint16_t>> host;
-        for (std::size_t i = 0; i < outputs.size(); ++i) {
-            auto& values = host.emplace_back(static_cast<std::size_t>(outputs[i]) * tokens);
-            cuda_check(
-                cudaMemcpy(values.data(), stores[i].p, stores[i].bytes, cudaMemcpyDeviceToHost),
-                "download");
-        }
-        return host;
-    }
-};
-
-int check(const Projection& p, bool same_bytes) {
-    const auto x_host = activation(p.hidden, kProjectionTokens, 17);
-    DeviceBuffer x(x_host.size() * 2);
-    x.copy_from_host(x_host.data(), x.bytes);
-    int failures = 0;
-    // The columns [begin, begin + width) as one call, by begin and width.
-    std::map<std::pair<std::int32_t, std::int32_t>, std::vector<std::vector<std::uint16_t>>> whole;
-    const auto compare = [&](std::int32_t offset, std::int32_t tokens) {
-        const auto got = p.run(x, offset, tokens);
-        if (!same_bytes) return;
-        const std::int32_t width = p.reference(tokens);
-        const std::int32_t begin = offset / width * width;
-        auto& reference          = whole[{begin, width}];
-        if (reference.empty()) reference = p.run(x, begin, width);
-        for (std::size_t i = 0; i < p.outputs.size(); ++i) {
-            const auto row = static_cast<std::ptrdiff_t>(p.outputs[i]);
-            if (std::equal(got[i].begin(), got[i].end(),
-                           reference[i].begin() + (offset - begin) * row))
-                continue;
-            std::cerr << "DIFFERS " << p.label << ": " << tokens << " tokens at " << offset
-                      << ", output " << i << '\n';
-            ++failures;
-            return;
-        }
-    };
-    for (const std::int32_t tokens : {1, 2, 4, 7, 12, 16, 17}) compare(0, tokens);
-    compare(5, 3);
-    compare(33, 7);
-    if (failures == 0) {
-        std::cout << p.label
-                  << (same_bytes ? ": 1 to 17 tokens as in a call of " : ": 1 to 17 tokens beside ")
-                  << p.reference(1) << '\n';
-=======
         std::cout << layer.label << ": 1 to 17 tokens "
                   << (layer.same_bytes ? "as in " + std::to_string(layer.reference(1)) : "run")
                   << '\n';
->>>>>>> fable/join
     }
     return failures;
 }
@@ -543,57 +374,6 @@ int check_projections(int& cases) {
     for (const QType qtype :
          {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::Q8_G32_FP16, QType::BF16}) {
         if (!qtype_runs(qtype, "the input projections")) continue;
-<<<<<<< HEAD
-        const bool narrow         = qtype == QType::Q8_G32_FP16; // the 35B's: 2048 values
-        const std::int32_t hidden = narrow ? 2048 : 5120;
-        const std::int32_t head   = narrow ? 4096 : 6144;
-        const std::int32_t small  = narrow ? 512 : 1024;
-        const std::int32_t attn_n = 2 * (head + small);
-        const std::int32_t gdn_n  = narrow ? 12288 : 16384;
-        const DeviceWeight attn   = weight_of(qtype, attn_n, hidden);
-        const std::string format  = generic::format_label(qtype);
-        for (const auto& [policy, name] : policies(qtype)) {
-            const bool same = registered_invariant(qtype, policy);
-            run_check(
-                {.label   = format + ' ' + name + " attention input",
-                 .hidden  = hidden,
-                 .outputs = {head, head, small, small},
-                 .reference =
-                     [&, policy](std::int32_t t) {
-                         return projection_reference(attn.weight, policy, t);
-                     },
-                 .workspace_bytes =
-                     [&, policy](std::int32_t t) {
-                         return ops::attn_input_proj_workspace_capacity_bytes(qtype, attn_n, hidden,
-                                                                              policy, t, t);
-                     },
-                 .launch =
-                     [&, policy](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                         ops::attn_input_proj(x, attn.weight, out[0], out[1], out[2], out[3],
-                                              policy, ws, nullptr);
-                     }},
-                same);
-            if (qtype == QType::BF16) continue; // no such parent
-            const DeviceWeight gdn = weight_of(qtype, gdn_n, hidden);
-            run_check(
-                {.label   = format + ' ' + name + " GDN input",
-                 .hidden  = hidden,
-                 .outputs = {gdn_n - head, head},
-                 .reference =
-                     [&, policy](std::int32_t t) {
-                         return projection_reference(gdn.weight, policy, t);
-                     },
-                 .workspace_bytes =
-                     [&, policy](std::int32_t t) {
-                         return ops::gdn_input_proj_workspace_capacity_bytes(qtype, gdn_n, hidden,
-                                                                             policy, t, t);
-                     },
-                 .launch =
-                     [&, policy](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                         ops::gdn_input_proj(x, gdn.weight, out[0], out[1], policy, ws, nullptr);
-                     }},
-                same);
-=======
         const bool q8                = qtype == QType::Q8_G32_FP16; // the 35B's, of 2048 values
         const std::int32_t hidden    = q8 ? 2048 : 5120;
         const std::int32_t wide      = q8 ? 4096 : 6144;
@@ -634,7 +414,6 @@ int check_projections(int& cases) {
                 },
                 reference(gdn.weight), same);
             ++cases;
->>>>>>> fable/join
         }
     }
     // The Q8 parents without a gate.
@@ -652,36 +431,6 @@ int check_projections(int& cases) {
     // The 27B's Q4 and Q5 parents.
     const DeviceWeight qk = weight_of(QType::Q4_G64_FP16, 7168, 5120);
     const DeviceWeight gv = weight_of(QType::Q5_G64_FP16, 7168, 5120);
-<<<<<<< HEAD
-    run_check({.label     = "q4, q5 attention input",
-               .hidden    = 5120,
-               .outputs   = {6144, 6144, 1024, 1024},
-               .reference = [](std::int32_t) { return kProjectionTokens; },
-               .workspace_bytes =
-                   [](std::int32_t t) {
-                       return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t);
-                   },
-               .launch =
-                   [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                       ops::attn_input_proj(x, qk.weight, gv.weight, out[0], out[1], out[2], out[3],
-                                            ws, nullptr);
-                   }},
-              true);
-    const DeviceWeight qk4 = weight_of(QType::Q4_G64_FP16, 4096, 5120);
-    const DeviceWeight vz  = weight_of(QType::Q5_G64_FP16, 12288, 5120);
-    run_check(
-        {.label     = "q4, q5 GDN input",
-         .hidden    = 5120,
-         .outputs   = {10240, 6144},
-         .reference = [](std::int32_t) { return kProjectionTokens; },
-         .workspace_bytes =
-             [](std::int32_t t) { return ops::gdn_input_proj_pair_workspace_capacity_bytes(t, t); },
-         .launch =
-             [&](const Tensor& x, std::vector<Tensor>& out, WorkspaceArena& ws) {
-                 ops::gdn_input_proj(x, qk4.weight, vz.weight, out[0], out[1], ws, nullptr);
-             }},
-        true);
-=======
     failures += check_projection(
         "q4, q5 attention input", 5120, {6144, 6144, 1024, 1024},
         [](std::int32_t t) { return ops::attn_input_proj_pair_workspace_capacity_bytes(t, t); },
@@ -700,7 +449,6 @@ int check_projections(int& cases) {
         },
         [](std::int32_t) { return kWide; }, true);
     cases += 2;
->>>>>>> fable/join
     return failures;
 }
 
