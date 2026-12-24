@@ -5205,8 +5205,9 @@ them side by side and merges. The cost of both (`kInt8PromptScheduleCost`) picks
 1395 us for the verify kernel's 72 on an RTX 5090. The verify kernels split the keys by the call's width and the board.
 
 **Exam.** A prompt's call of 1024 tokens after 0 to 20K, against the kernel before, by the median: -0.1 % on an RTX 3060 (-0.8 to +1.9),
--0.4 % on an RTX 3090 (-2.5 to +5.8), -1.1 % on an RTX 4070 Ti (-2.8 to +3.1), +1.0 % on an RTX 5070 Ti (-0.8 to +2.4). A narrow call in the
-prompt profile against the verify kernels of the same width, us, 16 heads over 4:
+-0.4 % on an RTX 3090 (-2.5 to +5.8), -1.1 % on an RTX 4070 Ti (-2.8 to +3.1), -0.9 % on an RTX 4090 (-15.7 to -0.2), +1.0 % on an RTX 5070
+Ti (-0.8 to +2.4), +0.5 % on an RTX 5090 (-18.4 to +2.7). The two largest boards run a prompt's first chunk side by side, a sixth sooner. A
+narrow call in the prompt profile against the verify kernels of the same width, us, 16 heads over 4:
 
 | Tokens | RTX 4070 Ti, 8K keys | 32K | RTX 5070 Ti, 8K | 32K |
 |---:|---:|---:|---:|---:|
@@ -5220,9 +5221,14 @@ prompt profile against the verify kernels of the same width, us, 16 heads over 4
 Up to 8K keys a call of a few tokens pays 40 to 80 us for its bytes, in the exact mode and beside a decode alone: a decode's own calls keep
 the verify kernels. From 64 tokens on the prompt profile is the faster one.
 
+**The launch** chooses its CTAs' heights by dealing them to the SMs on paper, once for its own form and once to weigh the two schedules.
+Dealt one CTA at a time that took the host a tenth of a millisecond on 170 SMs, at every eager call; the SMs that free together are moved
+together now. An eager call of 1024 tokens after 1024 on an RTX 5090 with a warm L2: 382 us before, 144 now, as in a graph.
+
 **The choice's numbers** for an INT8 prompt call (`kAttentionTileCost`) are read again by their script from seven boards' calls of the new
-kernel: a generation's costs move by 0 to 9 %, a board's error by the fit of its generation's others from 15.3 to 14.3 %. None of 22 545
-start choices moves (every board in `gpu_facts.json`, fifteen quantizations, 8K, 32K and 128K of context, 1, 4 and 8 streams).
+kernel. A key before the chunk keeps its price within 3 %; a CTA's own cost rose to 61 and 68 thousand clocks on Ada and Blackwell, and the
+chunk's own keys fell by a third. A board's error by the fit of its generation's others: 13.2 %, from 15.3. None of 22 545 start choices
+moves (every board in `gpu_facts.json`, fifteen quantizations, 8K, 32K and 128K of context, 1, 4 and 8 streams).
 
 **What it costs.** Scratch: a sweep's state between two blocks or a narrow call's partials, whichever is more, 26 MB at most for 2048
 tokens of 16 heads.

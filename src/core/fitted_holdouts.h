@@ -239,7 +239,7 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
 };
 
 // The prompt attention's tile costs, three tables of one script: its --holdout line.
-inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 14.3 %, fp8 5.9 %, bf16 4.7 %";
+inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 13.2 %, fp8 5.9 %, bf16 4.7 %";
 inline constexpr std::string_view kAttentionTilesFit =
     "tools/fits/prefill/fit_attention_tiles.py (DECISIONS 140)";
 

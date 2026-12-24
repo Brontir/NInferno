@@ -69,18 +69,21 @@ struct Int8PromptFastLayout {
 };
 
 // Makespan of an eight-warp launch, in percent of one full CTA's sweep: wide CTAs issue first,
-// then the half-height ones, each to the SM that frees first.
-inline long long int8_prompt_fast_makespan(int wide, int narrow, int multiprocessors) {
-    constexpr int kHalfCostPercent = ::ninferno::ops::kInt8PromptHalfCtaPercent;
-    const int full_waves           = wide / multiprocessors;
-    const int partial              = wide % multiprocessors;
-    std::vector<long long> free_at(multiprocessors, 100LL * full_waves);
-    for (int sm = 0; sm < partial; ++sm) free_at[sm] += 100;
-    long long end = *std::max_element(free_at.begin(), free_at.end());
-    for (int i = 0; i < narrow; ++i) {
-        const auto sm = std::min_element(free_at.begin(), free_at.end());
-        *sm += kHalfCostPercent;
-        end = std::max(end, *sm);
+// then the half-height ones, each to the SM that frees first. The SMs are of two kinds, by whether
+// they took one of the last wide CTAs, and those of a kind free together: an eager launch asks for
+// this some twenty times, and a CTA at a time took a tenth of a millisecond of the host on 170 SMs.
+[[nodiscard]] constexpr long long int8_prompt_fast_makespan(int wide, int narrow,
+                                                            int multiprocessors) {
+    const int partial    = wide % multiprocessors;
+    const long long full = 100LL * (wide / multiprocessors);
+    long long early = full, late = full + 100; // when the SMs of either kind free
+    long long end = partial > 0 ? late : full;
+    while (narrow > 0) {
+        const bool first = partial == 0 || early <= late;
+        long long& free  = first ? early : late;
+        free += ::ninferno::ops::kInt8PromptHalfCtaPercent;
+        narrow -= first ? multiprocessors - partial : partial;
+        end = std::max(end, free);
     }
     return end;
 }

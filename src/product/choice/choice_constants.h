@@ -494,7 +494,7 @@ struct PrefillPredictionError {
 };
 
 inline constexpr PrefillPredictionError kPrefillPredictionError[] = {
-    {"ada", 0.0489, 0.1559, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
+    {"ada", 0.0497, 0.1577, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
 };
 // The shortest and the longest prompt of the fixture's rows the error is over (its 41K and 82K
 // rows have their own guard).
@@ -762,7 +762,7 @@ struct AttentionTileCost {
 };
 
 inline constexpr AttentionTileCost kAttentionTileCost[] = {
-    {"ada", 280, 160, 3, 0}, {"ga10x", 259, 149, 2, 33300}, {"gb20x", 213, 155, 2, 20900}};
+    {"ada", 181, 155, 3, 60800}, {"ga10x", 259, 149, 2, 33300}, {"gb20x", 142, 148, 2, 67800}};
 // A 64-row CTA against a 128-row one: the kernel's own figure, from its one definition
 // (int8/prompt_fast_cost.h, which int8_prompt_fast_layout reads too).
 inline constexpr double kAttentionHalfCta = ::ninferno::ops::kInt8PromptHalfCtaPercent / 100.0;

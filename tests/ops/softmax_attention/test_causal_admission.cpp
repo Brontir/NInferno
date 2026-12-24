@@ -2,19 +2,23 @@
 // causal_domain_refusal), no GPU: each refusal names its reason and its kind (not a call, the
 // execution contract, not compiled), and the plans' admission and the workspace query agree on
 // every row count, width and envelope at the boundaries for every KV storage. And the INT8 plan of
-// a decode graph on the boards' SM counts: one CTA an SM where they fill the card once.
+// a decode graph on the boards' SM counts: one CTA an SM where they fill the card once; and the
+// time of a prompt call's CTAs, against each of them dealt in turn.
 #include "ninferno/ops/softmax_attention.h"
 #include "ops/common/companion_room.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/softmax_attention/common/causal_geometry.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/plan.h"
+#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_layout.h"
 #include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 namespace detail = ninferno::ops::detail;
@@ -86,10 +90,32 @@ void check_int8_decode_wave() {
     }
 }
 
+// int8_prompt_fast_makespan moves the SMs that free together at once; the CTAs one by one, each to
+// the SM that frees first, end at the same time.
+void check_int8_prompt_makespan() {
+    for (const int sms : {1, 7, 28, 60, 70, 128, 170}) {
+        for (int wide = 0; wide <= 3 * sms; wide += 1 + sms / 9) {
+            for (int narrow = 0; narrow <= 5 * sms; narrow += 1 + sms / 7) {
+                std::vector<long long> free_at(sms, 0);
+                for (int i = 0; i < wide + narrow; ++i) {
+                    *std::min_element(free_at.begin(), free_at.end()) +=
+                        i < wide ? 100 : ninferno::ops::kInt8PromptHalfCtaPercent;
+                }
+                expect(detail::int8_prompt_fast_makespan(wide, narrow, sms) ==
+                           *std::max_element(free_at.begin(), free_at.end()),
+                       "INT8 prompt makespan: " + std::to_string(wide) + " CTAs and " +
+                           std::to_string(narrow) + " half ones on " + std::to_string(sms) +
+                           " SMs");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     check_int8_decode_wave();
+    check_int8_prompt_makespan();
     const CausalAttentionExecutionEnvelope ok{1, 4096};
     // Admitted at the boundaries: 8 rows of 16 columns, one row of any width, every pair.
     for (const detail::CausalHeadPair p : detail::kCausalHeadPairs) {
