@@ -5206,6 +5206,93 @@ The selector takes a millisecond a question, and a start asks for up to 64 width
 
 **What would reverse it.** A board whose rounds put the former price's depth first by 3 % or more, or a Turing board where the matrix kernel's loads and multiplications overlap.
 
+## 135. A prompt's call waits for its weights to 64 tokens and for its products past that, and each has its kernel: the int8 ring tile, and a tile that multiplies in FP16 from registers alone (24.12, every plan of 440 calls on eight boards, whole prompts on eight, KL divergence on three boards)
+
+**Question.** A prompt's linears ran ggml's int8 matrix kernel or the W4A8 tiles at every length from 17 tokens. What holds them up?
+
+**Answer.** Shared memory, at both ends.
+- A call of some tens of tokens lasts as long as its weights take to come from the DRAM. These kernels stage them: read, meet at a barrier, unpack, multiply. The ring tile of the verify calls (DECISIONS 126) never stops reading.
+- A longer one lasts as long as its products, and the matrix kernel reaches 20 to 38 % of the tensor cores' int8 rate on them. It unpacks codes, sums and scales through shared memory, and every stage waits for the one before.
+- Sixteen bits need not cost twice as much as eight. The half rate of a 16-bit MMA is that of its FP32 sum. One that adds to an FP16 runs at the full rate of 16-bit products: 128 clocks a token for a superblock of 256 rows.
+
+**Decision.** Under `fast` and `int8` on RTX 30, 40 and 50:
+- A call that one pass of the int8 ring tile holds, 64 tokens, runs on it (`ring-prefill-rule`), in every GGUF block format but Q4_1, Q5_0 and Q5_1, which have none. One of fewer than 17 tokens takes the schedule of 17.
+- A longer one runs on a new family, the wide tile (`Family::WideMma`, `generic_wide.cuh`), in Q4_0, Q8_0, Q2_K to Q6_K, IQ4_NL, IQ4_XS, IQ3_XXS and IQ3_S (`wide-prefill-rule`). So does a call of any length whose weight may not take int8 activations.
+- The other formats' longer calls, and every one on RTX 20, keep ggml's matrix kernel.
+
+An answer under `fast` or `int8` still depends in its last bits on where its prompt was cut, as the reference says: on which side of 64 tokens a call lies now, on the matrix kernel's slices before. `exact` is as it was.
+
+**The wide tile.**
+- *The arithmetic.* Weights and activations are FP16, each in a power of two of its row or its token that keeps every sum inside FP16. An output adds sixteen products of an MMA, sixteen MMAs a superblock, the superblocks of a part, and the parts. The error is 2.0e-3 of a sum's size, for the 1.6 to 1.7e-3 its rounding to BF16 costs anyway.
+- *The cut.* K is cut into at most sixteen parts by K alone. A token's bytes are those of its row, its activation and the parts, whatever the call's length, the unit's width, the board or how SMs share the work. The tests compare them over widths, passes, boards of 1 to 170 SMs and calls beside other kernels.
+- *The memory.* A warp keeps 32 rows by 32, 64 or 96 tokens in registers. Codes and activations come straight from global memory, a step ahead, between the products, and the eight warps of a CTA meet in L1. There is no stage of shared memory and no barrier.
+- *The last wave.* Its units are shared by all SMs: each sums parts of K and hands them over, and the unit's own CTA, or a second kernel, adds them in their order. A law of ten constants picks the width and the shares ([route rules](route-rules.md)): 0.4 % slower than the best plan on the mean of eight boards, 8.8 at worst.
+- *Asking ahead.* On RTX 40 a CTA of a call of up to 128 tokens asks the L2 for its next weights while it multiplies, in the formats that gain by it: Q6_K 16 %, Q5_K 8, Q4_K 4.
+- *Workspace.* The activation in FP16 and the parts handed over. A call of more than 1 024 tokens runs in passes, so that it does not grow with the chunk.
+
+**Measured, the kernels.** The projections of a Gemma 4 12B layer (gate and up, down, attention's four in and one out) by the rule, against the fastest of the kernels before, per cent, from the least gain to the most on eight boards (RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090):
+
+| | 32 tokens | 64 | 128 | 256 | 1 024 |
+|---|---:|---:|---:|---:|---:|
+| Q3_K | -24 to -37 | -14 to -27 | -15 to -27 | -16 to -30 | -22 to -31 |
+| Q4_K | -13 to -33 | -14 to -32 | -3 to -16 | 0 to -16 | -11 to -19 |
+| Q5_K | -10 to -25 | -8 to -33 | +2 to -11 | +2 to -17 | -12 to -22 |
+| Q6_K | -12 to -33 | -7 to -31 | 0 to -21 | -5 to -28 | -20 to -30 |
+| IQ4_XS | -13 to -26 | -6 to -23 | +4 to -6 | +6 to -4 | +1 to -4 |
+| Q8_0 | | | +16 to -3 | +14 to -9 | -1 to -10 |
+
+**Measured, whole prompts.** Milliseconds to the first token under `fast`, the engine of DECISIONS 129 and with this one, the mean of each kind, no drafter:
+
+| | RTX 3090, Gemma 4 12B Q4_K_M | RTX 4070 Ti SUPER, the same | RTX 5090, the same | RTX 4070 Ti SUPER, Qwen3.5 9B Q4_K_M |
+|---|---:|---:|---:|---:|
+| a prompt of 21 to 32 tokens | 28.3 to 18.0 | 24.6 to 18.1 | 12.5 to 9.0 | 21.4 to 19.6 |
+| the next turn of a conversation | 38.9 to 32.8 | 32.3 to 26.3 | 17.3 to 14.7 | 27.1 to 26.3 |
+| a cold conversation of 12 to 24 messages | 134 to 102 | 109 to 83.5 | 49.8 to 39.6 | 80.4 to 67.1 |
+| eight requests at once | 36.9 to 26.7 | 39.1 to 32.2 | 17.8 to 14.4 | 31.4 to 29.4 |
+| a prompt of 68 to 1 513 tokens | 130 to 112 | 107 to 87.0 | 49.2 to 41.5 | 72.1 to 63.7 |
+
+Both decisions against the engine before them, one prompt of so many tokens, Gemma 4 12B Q4_K_M:
+
+| tokens | RTX 4060 Ti | RTX 4070 Ti | RTX 4070 Ti SUPER | RTX 4090 | RTX 5070 Ti | RTX 5090 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 27 | 116 to 32.2, -72 % | 69.9 to 19.9, -71 % | 57.1 to 15.9, -72 % | 39.6 to 11.8, -70 % | 47.1 to 12.5, -73 % | 25.9 to 7.8, -70 % |
+| 56 | 121 to 35.7, -70 % | 72.8 to 22.5, -69 % | 61.3 to 18.5, -70 % | 41.5 to 13.7, -67 % | 50.1 to 13.6, -73 % | 28.2 to 9.0, -68 % |
+| 84 | 126 to 47.7, -62 % | 75.6 to 30.4, -60 % | 64.6 to 26.3, -59 % | 43.2 to 18.0, -58 % | 60.5 to 22.6, -63 % | 30.0 to 14.3, -52 % |
+| 144 | 161 to 73.9, -54 % | 92.9 to 42.7, -54 % | 82.6 to 40.1, -52 % | 51.8 to 26.2, -49 % | 80.4 to 35.4, -56 % | 36.9 to 20.1, -46 % |
+| 254 | 193 to 98.5, -49 % | 110 to 54.6, -50 % | 99.8 to 52.7, -47 % | 61.5 to 33.2, -46 % | 84.0 to 46.9, -44 % | 45.0 to 25.4, -44 % |
+| 524 | 336 to 198, -41 % | 189 to 110, -42 % | 173 to 105, -39 % | 100 to 60.2, -40 % | 160 to 94.5, -41 % | 74.8 to 50.4, -33 % |
+| 1 024 | 543 to 364, -33 % | 298 to 201, -33 % | 281 to 191, -32 % | 156 to 109, -30 % | 239 to 170, -29 % | 122 to 86.8, -29 % |
+| 3 024 | 1514 to 1142, -25 % | 831 to 631, -24 % | 780 to 597, -24 % | 431 to 337, -22 % | 680 to 531, -22 % | 346 to 271, -22 % |
+| 8 024 | 4048 to 3189, -21 % | 2232 to 1770, -21 % | 2095 to 1661, -21 % | 1146 to 934, -18 % | 1837 to 1479, -19 % | 933 to 754, -19 % |
+
+**Measured, the answers.** KL divergence from `exact` over a text of 261 to 273 thousand positions, the int8 kernels and now, and the tokens scored a second:
+
+| | mean | median | 99th percentile | the same first token | tok/s |
+|---|---:|---:|---:|---:|---:|
+| Gemma 4 12B Q4_K_M, RTX 3090 | 0.2659 to 0.1643 | 0.0201 to 0.0077 | 5.02 to 3.47 | 84.8 to 89.0 % | 1 560 to 1 883 |
+| the same, RTX 4070 Ti | 0.2619 to 0.1909 | 0.0195 to 0.0092 | 5.05 to 3.94 | 85.0 to 88.0 % | 1 782 to 2 122 |
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti SUPER | 0.00582 to 0.00261 | 0.00063 to 0.00029 | 0.0137 to 0.0069 | 98.2 to 98.7 % | 2 992 to 3 527 |
+| Qwen3.5 4B Q8_0, the same | 0.00591 to 0.00265 | 0.00069 to 0.00036 | 0.0150 to 0.0077 | 98.1 to 98.5 % | 4 536 to 4 910 |
+| Qwen3.8 27B UD-IQ3_XXS, the same | 0.00184 to 0.00123 | 0.00047 to 0.00029 | 0.0141 to 0.0088 | 98.4 to 98.7 % | 975 to 1 011 |
+
+What an int8 activation costs an answer is most of what `fast` loses to `exact`, and a long call no longer has one.
+
+**What it loses.** A Q8_0 matrix has a byte a weight: its products by int8 are few enough that the matrix kernel's stages do not hold them up. Prompts of 65 to 112 tokens start up to 14 % later on an RTX 4060 Ti (65 tokens +14, 79 +12, 95 +7, 127 +1, 159 -7, 191 -8 %) and within 3 % on an RTX 3090; on an RTX 5090 they start 15 to 32 % sooner. The int8 ring tile of 72 to 128 columns is to take them.
+
+**What it cost to find.** Two things made the same code 1.6 to 1.9 times slower in the engine than in its harness:
+- *A launch beside the one before it takes that one's split of L1.* On sm_120 the tile was launched as the next kernel's dependent (PDL) beside a kernel with 60 KB of shared memory a CTA, and kept that split: its activations no longer fitted L1. It is launched after the kernel before it has ended.
+- *Relocatable device code spills.* Built with `-rdc` on sm_86 and 89 the loop kept values in local memory (1.74 times the time). Its files are in the archive that compiles whole programs (DECISIONS 140).
+
+**Tried and left out.**
+- An int8 tile of the wide one's shape: 2 to 5 % faster at 32 and 64 tokens on some boards, slower from 128 on, and its answers depend on the quantizer.
+- Weights decoded ahead of the products: 18 % slower on an RTX 5090. Loads in one place of the loop: 8 %. More registers for loads and fewer for tokens: 15 to 40 %.
+- One read of the codes for all of a superblock: a word shifted right at its load makes the whole warp wait for it. Q6_K and Q8_0 read 8 and 16 bytes a load, in an order of the values made for it: 13.4 to 15.6 thousand clocks a superblock of 96 tokens for 14.7 to 18.6 before.
+- A loop unrolled sixteen steps: its speed changed by up to 40 % with any edit. Four steps, two runs of codes a turn, do not.
+- The ring's `exact` schedule for prompts of a `fast` engine, so that every call gave one call's bytes: 1.3 to 1.9 times the time of a long call.
+- More in [route rules](route-rules.md).
+
+**What would reverse it.** A served prompt that starts 3 % later than with the int8 kernels on a measured board, twice, but for those named above; or a KL divergence from `exact` above the int8 kernels'.
+
 ## 136. A routed expert decodes on R8 at every decode width, on one schedule and from no table; its down stage gives a warp at most six steps of the K loop (24.12, a layer's times on eight boards, a model on two)
 
 **Question.** A mixture of experts reads the weights of the experts its tokens chose and little else, so a decode or verify call is as fast as the kernel that turns those weights into sums. R8 (int8 activations, dot products) was ahead of the register MMA there by 10 to 50 % and yet ran only up to four tokens on Ampere, Turing and Volta and up to eight on Ada and Blackwell, on one of four schedules chosen by a table of boards (`a8_default_route`), beside bands measured on three boards and plans predicted for others (`routes/moe_pick`). A round of four drafts is five tokens a stream.
