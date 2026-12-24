@@ -8,8 +8,8 @@
 // each summed from zero, and the unit's sums add the parts in their order. Where the units of the
 // last wave are too few for the SMs, one CTA of each sums its first parts, and other CTAs share the
 // rest evenly, whichever unit it is of; or all of them share all the parts, and a second kernel
-// adds those up. The parts follow from K alone, so neither the call's width nor the number of SMs nor
-// the sharing changes a byte. (Between generations a byte does change: their FP16 MMAs round
+// adds those up. The parts follow from K alone, so neither the call's width nor the number of SMs
+// nor the sharing changes a byte. (Between generations a byte does change: their FP16 MMAs round
 // differently.)
 
 #include <cstddef>
