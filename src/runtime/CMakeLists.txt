@@ -8,6 +8,7 @@ add_library(ninferno_runtime_support STATIC
   engine/kv_capacity.cpp
   engine/plan_ladder.cpp
   engine/plan_dry_run.cpp
+  engine/plan_memo_check.cpp
   engine/quant_rule.cpp
   engine/public_types.cpp
 )

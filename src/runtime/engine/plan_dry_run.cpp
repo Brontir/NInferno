@@ -451,14 +451,6 @@ ScopedPlanProbe::ScopedPlanProbe() noexcept : outer_(std::exchange(t_plan_probe,
 
 ScopedPlanProbe::~ScopedPlanProbe() { t_plan_probe = outer_; }
 
-bool plan_memo_checked() noexcept {
-    static const bool on = [] {
-        const char* value = std::getenv("NINFERNO_PLAN_MEMO_CHECK");
-        return value != nullptr && std::string_view(value) == "1";
-    }();
-    return on;
-}
-
 namespace {
 PlanTokenizerQuery& tokenizer_query() {
     static PlanTokenizerQuery query;
