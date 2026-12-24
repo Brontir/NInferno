@@ -343,6 +343,42 @@ int run_case(int domain, int k, int batch, std::uint32_t seed) {
     return failures;
 }
 
+// speculative_place_side_drafts: a row that went on from a side column has that column's id and
+// hidden at its accepted place; the other rows, and every other column, keep theirs.
+int run_place(int rows, int columns, std::uint32_t seed) {
+    constexpr int kBatch = 4;
+    std::mt19937 rng(seed);
+    std::vector<std::int32_t> ids(static_cast<std::size_t>(columns) * kBatch);
+    std::vector<std::uint16_t> hidden(ids.size() * rows);
+    for (auto& x : ids) { x = static_cast<std::int32_t>(rng() % 100000); }
+    for (auto& x : hidden) { x = static_cast<std::uint16_t>(rng()); }
+    const std::vector<std::int32_t> accepted = {2, 0, columns - 1, 1},
+                                    last     = {columns - 1, 0, columns - 1, 2};
+    GuardedDeviceBuffer d_ids(ids.size() * 4), d_hidden(hidden.size() * 2);
+    d_ids.copy_from_host(ids.data(), d_ids.bytes());
+    d_hidden.copy_from_host(hidden.data(), d_hidden.bytes());
+    DeviceBuffer d_accepted = to_device(accepted), d_last = to_device(last);
+    Tensor id_view(d_ids.data(), DType::I32, {columns, kBatch});
+    Tensor hidden_view(d_hidden.data(), DType::BF16, {rows, columns, kBatch});
+    DeviceContext context;
+    ops::speculative_place_side_drafts(id_view, hidden_view,
+                                       Tensor(d_accepted.p, DType::I32, {kBatch}),
+                                       Tensor(d_last.p, DType::I32, {kBatch}), context.stream);
+    context.synchronize();
+    for (int b = 0; b < kBatch; ++b) {
+        const std::size_t from = static_cast<std::size_t>(b) * columns + last[b],
+                          to   = static_cast<std::size_t>(b) * columns + accepted[b];
+        ids[to]                = ids[from];
+        std::copy_n(hidden.begin() + from * rows, rows, hidden.begin() + to * rows);
+    }
+    const std::string label = "place rows " + std::to_string(rows);
+    return verify_exact((label + " ids").c_str(),
+                        from_device<std::int32_t>(d_ids.data(), ids.size()), ids) +
+           verify_exact((label + " hidden").c_str(),
+                        from_device<std::uint16_t>(d_hidden.data(), hidden.size()), hidden) +
+           d_ids.verify_guards(label) + d_hidden.verify_guards(label);
+}
+
 } // namespace
 
 int main() {
@@ -359,6 +395,7 @@ int main() {
         for (const int batch : {1, 4, 8, 8, 8}) { failures += run_case(domain, k, batch, seed++); }
     }
     failures += run_case(262144, 15, 4, seed++);
+    for (const int rows : {2560, 100}) { failures += run_place(rows, 6, seed++); }
     std::cout << "side drafts taken: " << g_mended << '\n';
     if (g_mended < 40) {
         std::cerr << "too few rows went on from a side draft to prove anything\n";

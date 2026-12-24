@@ -70,6 +70,8 @@ void poison_ingress_tail(MtpDecodeIngress& in, std::size_t rows, std::size_t dra
     poison_tail(in.target_valid_columns, rows, *byte);
     poison_tail(in.current_drafts, rows * draft_window, *byte);
     poison_tail(in.target_rope_positions, rows * width, *byte);
+    poison_tail(in.target_places, rows * width, *byte);
+    poison_tail(in.chain_columns, rows, *byte);
     poison_tail(in.text_kv_table_rows, rows, *byte);
     poison_tail(in.mtp_kv_table_rows, rows, *byte);
     poison_tail(in.state_source_slots, rows, *byte);
@@ -1193,6 +1195,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         }
         const std::uint32_t verified                = extent + side_count;
         mtp_host_ingress->current_extents[row]      = static_cast<std::int32_t>(extent);
+        mtp_host_ingress->chain_columns[row]        = static_cast<std::int32_t>(extent + 1);
         mtp_host_ingress->verify_extents[row]       = static_cast<std::int32_t>(verified);
         mtp_host_ingress->target_valid_columns[row] = static_cast<std::int32_t>(verified + 1);
         for (std::uint32_t j = 0; j < k; ++j) {
@@ -1204,10 +1207,11 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             // A side draft stands where the chain's draft after its parent does; the padding
             // repeats the last column.
             const std::uint32_t column = std::min(j, verified);
-            const std::uint32_t position =
-                frontier + (column > extent ? sides[column - extent - 1].parent + 1 : column);
-            mtp_host_ingress->target_rope_positions[row * width + j] =
-                checked_i32(position, "MTP batch RoPE position") + sequence.rope_delta;
+            const std::int32_t place   = checked_i32(
+                frontier + (column > extent ? sides[column - extent - 1].parent + 1 : column),
+                "MTP batch place");
+            mtp_host_ingress->target_places[row * width + j]         = place;
+            mtp_host_ingress->target_rope_positions[row * width + j] = place + sequence.rope_delta;
         }
         mtp_host_ingress->text_kv_table_rows[row] = text_kv_addresses->bound_row(sequence.kv->text);
         mtp_host_ingress->mtp_kv_table_rows[row] =
