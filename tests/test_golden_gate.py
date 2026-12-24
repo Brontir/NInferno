@@ -372,6 +372,10 @@ EXCLUDED = [
     ("src/core/data/isa_probe/*", "raw ISA probe output the rows were read from"),
     ("src/core/data/warp_inflight/*", "raw bytes-in-flight probe output the SM rate facts rows "
                                        "were read from (sm_rate_facts.json is listed)"),
+    ("src/ops/generic/data/frame_reads/*", "the kernels that may read their thread's frame inside a hot "
+                                           "loop and how often (tools/kernel_facts/frame_reads.py, "
+                                           "ninferno_frame_reads_test): a check of compiled code that no "
+                                           "selector reads"),
     ("src/core/device_traits.cpp", "reads the driver (display, WDDM) for the plan, not the selector"),
     ("src/core/gate_atlas.cpp", "audit table that calls the gate; the gate's rule is in a listed header"),
     ("src/ops/*/*/shapes/*.cpp", "per-shape tables of the per-format dispatch; the generic selector, "
