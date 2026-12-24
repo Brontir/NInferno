@@ -750,9 +750,12 @@ int run_width_case(int L, int width, int heads, KvCacheStorage storage,
     };
     const auto wide = run({width}, false);
     int errors      = 0;
+    // Widths a decode step, a verify call, a prompt's end and its chunks have, then the prompt cut
+    // in two.
     for (const auto& [widths, decode] :
-         {std::pair{std::vector<int>{1, 3, 4, 8, 16, 17, width - 49}, false},
-          {std::vector<int>{16, 1, 9, width - 26}, true}}) {
+         {std::pair{std::vector<int>{1, 6, 64, 1024, 3, 17, width - 1115}, false},
+          {std::vector<int>{16, 1, 6, width - 23}, true},
+          {std::vector<int>{width / 2, width - width / 2}, false}}) {
         const auto split  = run(widths, decode);
         std::size_t moved = 0;
         for (std::size_t i = 0; i < wide.size(); ++i) moved += wide[i] != split[i];
@@ -1163,13 +1166,12 @@ int main(int argc, char** argv) {
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
-    // 2040: the first rows see every key, the last ones a selection. 200 rows: more than any board
-    // runs with a CTA a split (row_attention.cu).
+    // 2040: the first rows see every key, the last ones a selection.
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
             for (const int heads : {16, 24})
                 for (const int L : {2040, 8000, 33000})
-                    failures += run_width_case(L, 200, heads, storage, execution) ? 1 : 0;
+                    failures += run_width_case(L, 1200, heads, storage, execution) ? 1 : 0;
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;
