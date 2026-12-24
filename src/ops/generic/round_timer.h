@@ -48,6 +48,7 @@ struct TimedCall {
     std::int32_t x_values = 0;
     std::array<std::int32_t, kMaxSegments> out_values{};
     std::vector<Weight> weights; // of one shape, a layer's each; a launch reads them in turn
+    std::size_t before_bytes = 0; // the weight of the projection before it in a round
     OwnLaunch own;               // the shape's own kernel, where it runs the call
 };
 
@@ -110,8 +111,11 @@ private:
     OwnLaunch own_;
     int launches_;
     Tensor x_;
-    std::optional<Tensor> hidden_; // what a norm makes the activations of, where one does
-    Tensor gain_;
+    std::size_t before_bytes_;
+    // Where a norm makes the activations: the residual, what the projection before adds to it, and
+    // the norm's gain.
+    std::optional<Tensor> hidden_;
+    Tensor branch_, gain_;
     std::array<Tensor, kMaxSegments> out_;
     std::vector<Weight> weights_;
     std::optional<DeviceArena> workspace_;

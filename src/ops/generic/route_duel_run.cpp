@@ -200,9 +200,13 @@ DenseCallRecorder::~DenseCallRecorder() { recorder = nullptr; }
 void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
                  cudaStream_t stream) {
     if (recorder == nullptr || prefill_routes_active()) return;
-    auto capture = cudaStreamCaptureStatusNone;
-    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-    if (capture != cudaStreamCaptureStatusActive) return; // no round replays it
+    auto status                = cudaStreamCaptureStatusNone;
+    unsigned long long capture = 0;
+    CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, &capture));
+    if (status != cudaStreamCaptureStatusActive) return; // no round replays it
+    const std::size_t before =
+        std::exchange(recorder->capture_, capture) == capture ? recorder->last_bytes_ : 0;
+    recorder->last_bytes_     = call.weight->payload_bytes;
     const std::int32_t tokens = call.x->ne[1];
     const int lanes           = std::max(1, round_lanes());
     auto& calls               = recorder->calls_;
@@ -222,6 +226,7 @@ void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
         it = calls.insert(calls.end(), std::move(c));
     }
     ++it->launches;
+    it->before_bytes = before; // the last layer's: a graph's first call has none before it
     const bool seen = std::ranges::any_of(
         it->weights, [&](const Weight& w) { return w.qdata == call.weight->qdata; });
     if (!seen && it->weights.size() < kLayers) it->weights.push_back(*call.weight);

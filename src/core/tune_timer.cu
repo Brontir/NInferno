@@ -60,15 +60,6 @@ __global__ void foreign_code_kernel(float seed, float* never) {
 
 constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time depends on them
 
-__device__ void write_activations(uint4* x, std::size_t n) {
-    for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x; i < n;
-         i += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
-        x[i] = make_uint4(kTwoValues, kTwoValues, kTwoValues, kTwoValues);
-    }
-}
-
-__global__ void write_activations_kernel(uint4* x, std::size_t n) { write_activations(x, n); }
-
 // Four reads of a thread are under way at a time: 32 KB an SM, three times what the memory's
 // latency holds of an RTX 5090's share of its rate.
 __global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, std::size_t words) {
@@ -84,7 +75,11 @@ __global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, 
     }
     __syncthreads();
     // The buffer is zeros: the store happens, and the loads cannot be dropped.
-    if (acc != 0x9e3779b9U) write_activations(x, n);
+    if (acc == 0x9e3779b9U) return;
+    for (std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x; i < n;
+         i += step) {
+        x[i] = make_uint4(kTwoValues, kTwoValues, kTwoValues, kTwoValues);
+    }
 }
 
 int multiprocessors() {
@@ -145,15 +140,9 @@ void TuneTimer::evict(int i) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-void TuneTimer::write(void* x, std::size_t bytes) {
-    const std::size_t words = bytes / 16;
-    const auto blocks = std::clamp<std::size_t>((words + 255) / 256, 1, multiprocessors() * 4);
-    write_activations_kernel<<<static_cast<unsigned>(blocks), 256, 0, stream_>>>(
-        static_cast<uint4*>(x), words);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void TuneTimer::write_late(void* x, std::size_t bytes, std::size_t read, int i) {
+void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i) {
+    CUDA_CHECK(cudaFuncSetAttribute(projection_kernel,
+                                    cudaFuncAttributePreferredSharedMemoryCarveout, 100));
     const std::size_t half = flush_.bytes / 2;
     const auto* weight     = static_cast<const std::byte*>(flush_.p) + ((i + 1) % 2) * half;
     CUDA_CHECK(pdl::launch_dependent({dim3(2 * multiprocessors()), dim3(256), 0, stream_},

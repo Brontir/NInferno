@@ -36,6 +36,8 @@ private:
     friend void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
                             cudaStream_t stream);
     std::vector<RecordedCall> calls_;
+    unsigned long long capture_ = 0; // the graph being captured, and its last call's weight
+    std::size_t last_bytes_     = 0;
 };
 
 // The dispatchers' hooks: nothing on a thread without a recorder. A call of the generic path

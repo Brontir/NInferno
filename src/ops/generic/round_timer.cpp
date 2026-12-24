@@ -2,7 +2,7 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
-#include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/gemma4_fused.h"
 
 #include <algorithm>
 #include <chrono>
@@ -27,9 +27,8 @@ constexpr std::chrono::milliseconds kRest{50};
 constexpr std::chrono::milliseconds kWarm{150};
 // The activations of a call come from the layer's norm, or from another projection where the call
 // adds to the residual (a feed-forward's or an attention's last) or reads more values than any
-// model's hidden state has. A projection reads its weight this long at least.
+// model's hidden state has.
 constexpr std::int32_t kWidestHidden = 8192;
-constexpr double kProjectionUs       = 8;
 // A companion takes its SMs while they are idle, as at the start of a round, whose first kernels
 // are small. On one the filler's reads hold it would keep the split of shared memory they run under
 // for the whole row, and no kernel with shared memory would start beside it.
@@ -61,12 +60,12 @@ std::size_t workspace_bytes(const TimedCall& c) {
 std::size_t scratch_bytes(const TimedCall& c, int launches, std::size_t l2_bytes) {
     std::size_t values = static_cast<std::size_t>(c.x_values);
     for (int s = 0; s < c.call.segments; ++s) values += static_cast<std::size_t>(c.out_values[s]);
-    if (behind_a_norm(c)) values += static_cast<std::size_t>(c.x_values) * 2; // and its gain
+    if (behind_a_norm(c)) values += static_cast<std::size_t>(c.x_values) * 3; // hidden_ to gain_
     return values * static_cast<std::size_t>(c.tokens) * 2 +
            static_cast<std::size_t>(copies_needed(c, launches, l2_bytes)) *
                aligned(c.weights.front().payload_bytes) +
            aligned(workspace_bytes(c)) +
-           static_cast<std::size_t>(c.call.segments + 4) * kScratchAlign;
+           static_cast<std::size_t>(c.call.segments + 5) * kScratchAlign;
 }
 
 // Moves every plane of `w` that lies in its payload to the same place in a copy of it.
@@ -110,7 +109,8 @@ std::size_t round_race_bytes(const TimedCall& call, int launches) {
 }
 
 RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches, bool beside)
-    : timer_(timer), call_(c.call), own_(c.own), launches_(launches), weights_(c.weights) {
+    : timer_(timer), call_(c.call), own_(c.own), launches_(launches), before_bytes_(c.before_bytes),
+      weights_(c.weights) {
     if (const auto shape = weight_walk_rule(device_class()); beside && shape) {
         if (!timer.companion_) {
             timer.companion_ = std::make_unique<WeightWalk>(WeightWalkShape{
@@ -130,8 +130,11 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches, bool b
     call_.x = &x_;
     if (behind_a_norm(c)) {
         hidden_ = scratch.alloc(DType::BF16, {c.x_values, c.tokens});
+        branch_ = scratch.alloc(DType::BF16, {c.x_values, c.tokens});
         gain_   = scratch.alloc(DType::BF16, {c.x_values});
-        CUDA_CHECK(cudaMemsetAsync(gain_.data, 0, gain_.bytes(), timer.stream_));
+        for (const Tensor& zero : {*hidden_, gain_}) {
+            CUDA_CHECK(cudaMemsetAsync(zero.data, 0, zero.bytes(), timer.stream_));
+        }
     }
     call_.prepared      = nullptr;
     call_.join_previous = call_.release_next = false;
@@ -155,13 +158,11 @@ void RoundRace::fill(int i) {
     timer.evict(i);
     // More than a companion's window, so that it leaves the next launch's weight alone.
     WeightWalk::passes(timer_.stream_, device_class().l2_bytes);
+    const Tensor& product = hidden_ ? branch_ : x_;
+    timer.project(product.data, product.bytes(), before_bytes_, i);
     if (hidden_) {
-        timer.write(hidden_->data, hidden_->bytes()); // the residual the layer before added to
-        ops::rmsnorm(*hidden_, gain_, 1e-6F, true, x_, timer_.stream_);
-    } else {
-        const double rate = device_class().facts.dram_bytes_per_s(); // 0: not known
-        timer.write_late(x_.data, x_.bytes(), static_cast<std::size_t>(kProjectionUs * 1e-6 * rate),
-                         i);
+        ops::gemma4_residual_norm(*hidden_, {branch_}, gain_, 1e-6F, 1.0F, {{gain_, x_}},
+                                  timer_.stream_, true);
     }
 }
 
