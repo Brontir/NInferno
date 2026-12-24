@@ -1404,6 +1404,10 @@ private:
     inspect_pressure_successors(const SequenceState& sequence, detail::PhysicalResources residual,
                                 const MaterializationSourceProtection* protection,
                                 const qwen3_5::detail::PressureDecision* current = nullptr) const;
+    // `changes` names state and KV changes only; the answer adds what they free, take and copy.
+    [[nodiscard]] qwen3_5::detail::PressureDecision
+    inspect_replica_changes(const SequenceState& sequence,
+                            qwen3_5::detail::PressureDecision changes) const;
     [[nodiscard]] std::vector<qwen3_5::detail::PressureDecision> inspect_shared_pressure_successors(
         const SharedPrefixState& shared, detail::PhysicalResources residual,
         const MaterializationSourceProtection* protection,
