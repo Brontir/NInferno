@@ -2011,7 +2011,7 @@ not take at startup.
   int8 activations where its route has them and none takes four, whatever the artifact recorded:
   the sites it kept BF16 (heads and embeddings recorded BF16 excepted) and the NVFP4 weights
   recorded for 4 bits (routed and shared experts included) alike, which may move quality. NVFP4
-  weights take them on prefill calls of 17 tokens or more on every GPU but Volta (V100 multiplies
+  weights take them on every prefill call on every GPU but Volta (V100 multiplies
   NVFP4 with BF16 activations on its tiled route); on RTX 50 (FP4 tensor cores) decode stays BF16,
   and so does speculative verify on the layers with native NVFP4 kernels (generic-path shapes take
   int8 from 17 tokens), while GPUs without FP4 tensor cores use int8 there too. Qwen 3.5/3.6 MoE
