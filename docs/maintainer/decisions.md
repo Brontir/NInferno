@@ -6676,7 +6676,8 @@ Against that rule the same columns bring, with two and with four more: Qwen3.8 2
   every row under `--activations exact` and `--side-drafts off`, verifies its chain.
 - *A DFlash2 round chooses on the device.* Its drafter's pass and the target's are one graph, so the host sees the drafts after both. One launch
   between them ranks a row's places in one warp and writes the columns, their places in the text and their parents
-  (`ops::speculative_prepare_draft_columns`, 8.5 us of a round of 22 ms on an RTX 5070 Ti). The accepted side draft's features take its place for the drafter's next pass.
+  (`ops::speculative_prepare_draft_columns`, 8.5 us of a round of 22 ms on an RTX 5070 Ti). The accepted side draft's features take its place
+  for the drafter's next pass.
 - *Such a round drafts its likeliest tokens at every temperature*, and the answer is corrected for a draft that is no draw: accepted with its own
   probability under the target. At temperature 0.7 seven drawn drafts bring 3.019 tokens a round and the seven likeliest 3.004, but chosen
   among the likeliest seven columns bring 3.229 and fifteen 3.52. Columns chosen among drawn drafts by their chance would bias the answer.
@@ -6690,7 +6691,8 @@ Against that rule the same columns bring, with two and with four more: Qwen3.8 2
 - *A published profile's choices are enough.* The count needed the pair's sections, and a profile of the registry keeps a choice's tokens a round
   alone, so those models had no side drafts at all (Qwen3.8 27B on an RTX 5070 Ti among them). The choice's own number serves now.
 
-**Measured, served.** Default starts, 20 greedy chats of 256 tokens a request at once, tokens a second: `--side-drafts off` → now.
+**Measured, served.** A server for four requests with the drafter named in the row, 20 greedy chats of 256 tokens a request at once, tokens a second:
+`--side-drafts off` → now.
 
 | Board, model, drafter | 1 request | 2 | 4 |
 |---|---:|---:|---:|
@@ -6713,8 +6715,9 @@ heavy, and the round goes from 18.96 to 19.96 ms where the price says 0.5 %. The
 - *Depth and columns priced together.* By the law, a deeper chain has more places worth a column, so a table weighed by the chosen columns asked
   for deeper chains at several requests. The boards say no, on two models: Qwen3.5 9B Q4_K_M on an RTX 4070 Ti SUPER at eight requests 1,258
   tokens a second at depth 3 and 1,195 at the depth 5 it asked for, at seven 1,103 and 1,061; Qwen3.8 27B UD-Q4_K_S on an RTX 3090 at five
-  367.7 at depth 4 and 353.0 at 5. Choosing the columns brought the same 4 % at either depth of the first. The rounds the profiles hold are
-  half reasoning about mathematics, whose drafts hold more often than a chat's (0.66 against 0.58 at depth 5), and that error grows with depth.
+  367.7 at depth 3 and 353.0 at the depth 5 it asked for (one run each). Choosing the columns brought the same 4 % at either depth of the
+  first. The rounds the profiles hold are half reasoning about mathematics, whose drafts hold more often than a chat's (0.66 against 0.58 at
+  depth 5), and that error grows with depth.
 - *A deeper DFlash2 block, verified in part.* With fifteen drafts and seven columns 3.25 tokens a round, with seven drafts 3.33: a longer block
   makes the first drafts worse, and a round of `c` columns cannot use a place deeper than `c`.
 - *An exponent for every drafter.* 0.8 % at most, and a number to fit for each new one.
