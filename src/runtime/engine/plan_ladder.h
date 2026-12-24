@@ -109,9 +109,9 @@ inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
 inline constexpr std::uint64_t kPlanKernelCodeBytes = std::uint64_t{64} << 20;
 
 // The largest frame of a plan's kernels, over the families, formats and KV codecs of decision
-// 185's table: 432 to 496 bytes, on Turing 112 without routed experts and 336 with them.
-// tools/audit/plan_frames.sh reads it for any artifact; ninferno_engine_warm_up_real_test fails
-// where a plan's kernel asks for more.
+// 185's table: 400 to 496 bytes; on Turing 48 to 128, and up to 336 with routed experts (tiles of
+// the IQ formats, the attention of two KV heads). tools/audit/plan_frames.sh reads it for any
+// artifact; ninferno_engine_warm_up_real_test fails where a plan's kernel asks for more.
 [[nodiscard]] constexpr std::uint64_t plan_frame_bytes(int compute_capability,
                                                        bool experts) noexcept {
     if (compute_capability != 75) { return 512; }
