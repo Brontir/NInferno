@@ -2,10 +2,12 @@
 
 #include "ninferno/types.h"
 
+#include <charconv>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace ninferno::product {
@@ -67,6 +69,32 @@ inline void validate_draft_width(const SpeculativeOptions& options, bool from_pr
         options.backend != SpeculativeBackend::DFlash2) {
         throw std::invalid_argument("--draft-width requires --spec dflash, dflash2 or auto");
     }
+}
+
+// --side-drafts auto|off|N (SpeculativeOptions::side_draft_tokens).
+[[nodiscard]] inline std::uint32_t parse_side_drafts(std::string_view value) {
+    if (value == "auto") { return SpeculativeOptions::kSideDraftsAuto; }
+    if (value == "off") { return 0; }
+    std::uint32_t count    = 0;
+    const char* const end  = value.data() + value.size();
+    const auto [stop, bad] = std::from_chars(value.data(), end, count);
+    if (value.empty() || stop != end || bad != std::errc{} || count > 14) {
+        throw std::invalid_argument("invalid --side-drafts (auto, off or 0..14): " +
+                                    std::string(value));
+    }
+    return count;
+}
+
+// The side drafts a server's launches run (MemorySummary::side_drafts) as "depth x rows: columns"
+// ("5x1:10,5x2:4"), "none" without any.
+[[nodiscard]] inline std::string side_drafts_label(const std::vector<SideDrafts>& side_drafts) {
+    std::string out;
+    for (const SideDrafts& entry : side_drafts) {
+        if (!out.empty()) { out += ','; }
+        out += std::to_string(entry.draft_tokens) + 'x' + std::to_string(entry.rows) + ':' +
+               std::to_string(entry.columns);
+    }
+    return out.empty() ? "none" : out;
 }
 
 // SpeculativeOptions::load as text: "2:7,3:3,5:0" (lanes:depth), "none" when empty.

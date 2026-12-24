@@ -323,6 +323,7 @@ void ProgramImpl::prepare_graphs() {
                 mtp_host_ingress->remaining_budgets[row] =
                     checked_i32(capacity, "graph representative MTP budget");
                 mtp_host_ingress->current_extents[row] = static_cast<std::int32_t>(extent);
+                mtp_host_ingress->verify_extents[row]  = static_cast<std::int32_t>(extent);
                 mtp_host_ingress->target_valid_columns[row] =
                     static_cast<std::int32_t>(extent + 1U);
                 for (std::uint32_t step = 0; step < drafts; ++step) {
@@ -437,7 +438,8 @@ void ProgramImpl::prepare_graphs() {
                                                  *mtp_host_ingress,
                                                  *mtp_host_egress,
                                                  state_images->continuation_hidden_store(),
-                                                 window.depth};
+                                                 window.depth,
+                                                 side_drafts};
             const GraphExecutionProfile code_warm = planned_profiles.front();
             prepare_representative(code_warm.min, 1, k);
             device.synchronize();

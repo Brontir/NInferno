@@ -440,9 +440,10 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
-    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds ride MTP
+    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds and side drafts ride MTP
         picked.ngram_draft_tokens = given.ngram_draft_tokens;
         picked.ngram_min_match    = given.ngram_min_match;
+        picked.side_draft_tokens  = given.side_draft_tokens;
     }
     return picked;
 }
@@ -543,6 +544,7 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
                             (*thinking ? "the thinking section and the answers" : "the answers") +
                             "; each choice at its own depth: " + spec::load_label(profile.load));
     }
+    out.engine.side_drafts      = priced_side_drafts(out.engine, profile);
     out.load_basis              = profile.load_basis;
     out.engine.context_limit = profile.context_limit;
     out.engine.decision_sources = decision_sources_of(resolved);
@@ -672,9 +674,10 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     const std::string why      = "no registry pair of this model prices its joint verify; the "
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
-    price_one(resolved, resolved.planned_facts, why, card, nullptr, whose);
+    const spec::ProposalRows* rows = resolved.planned_rows ? &*resolved.planned_rows : nullptr;
+    price_one(resolved, resolved.planned_facts, why, card, rows, whose);
     for (auto& other : resolved.other_kinds) {
-        price_one(other, other.planned_facts, why, card, nullptr, whose);
+        price_one(other, other.planned_facts, why, card, rows, whose);
     }
 }
 
@@ -1532,6 +1535,29 @@ bool snap_load_to_captured(SpeculativeOptions& options, std::uint32_t max_concur
         moved              = true;
     }
     return moved;
+}
+
+std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
+                                           const spec::Profile& priced) {
+    std::vector<SideDrafts> out;
+    if (options.backend != SpeculativeBackend::Mtp) { return out; }
+    const std::uint32_t window = speculative_window(options);
+    for (std::uint32_t depth = 1; depth <= window; ++depth) {
+        const spec::SpecConfig config{.mode = spec::Mode::Mtp,
+                                      .k    = static_cast<std::int32_t>(depth),
+                                      .proposal_head =
+                                          options.proposal_head == ProposalHead::Optimized};
+        for (std::uint32_t rows = 1; rows <= kMaximumConcurrency; ++rows) {
+            const std::int32_t columns =
+                spec::priced_side_drafts(priced, config, static_cast<std::int32_t>(rows));
+            if (columns > 0) {
+                out.push_back({.draft_tokens = depth,
+                               .rows         = rows,
+                               .columns      = static_cast<std::uint32_t>(columns)});
+            }
+        }
+    }
+    return out;
 }
 
 std::vector<SpeculationLoad> engine_load(const std::vector<spec::LoadBound>& load,

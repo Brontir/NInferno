@@ -1,0 +1,44 @@
+#pragma once
+
+#include "core/arena.h"
+#include "core/tensor.h"
+
+#include <cstddef>
+#include <cstdint>
+
+#include <cuda_runtime.h> // cudaStream_t
+
+namespace ninferno::ops {
+
+// The tokens a draft step reports for each row: its draft and the seven next best.
+inline constexpr std::int32_t kDraftChoices = 8;
+
+// Transient capacity of draft_choices for `rows` logits a column and up to `batch` columns.
+[[nodiscard]] std::size_t draft_choices_workspace_bytes(std::int32_t rows, std::int32_t batch);
+
+/**
+ * A draft step's tokens from the drafter's logits: the draft, and what it might have been instead.
+ *
+ *   v_0, v_1, ...      the rows of column b in descending order of float(logits[v,b]), equal
+ *                      values by the lower row, a NaN as -inf (argmax()'s order);
+ *   tokens[r,b]        = id_map[v_r], or v_r where id_map is null;
+ *   probabilities[r,b] = exp(logits[v_r,b]) / sum_{v < rows} exp(logits[v,b]);
+ *   next[b]            = tokens[0,b], what argmax() and proposal_remap_token_ids() give.
+ *
+ * logits is contiguous BF16 [rows,B] with 8 <= rows <= 2^20; id_map is null or a device I32 [rows]
+ * array; next is contiguous I32 [B], tokens I32 and probabilities FP32 [8,B] (rank fastest), all
+ * completely written. A column whose best logit is infinite has no probabilities (NaN).
+ *
+ * One launch: each block takes a tile of a column's rows, and the last block of a column merges
+ * its tiles. `arrived`, contiguous I32 [>= B], counts them: zero before the first call, zero again
+ * after each, so one buffer serves every call on a stream and nothing else writes it.
+ *
+ * The inputs are unchanged and no output overlaps them. Transient storage:
+ * draft_choices_workspace_bytes(). Numeric: FP32 exponentials and sums in a fixed order, so equal
+ * logits give equal bytes.
+ */
+void draft_choices(const Tensor& logits, const std::int32_t* id_map, Tensor& next, Tensor& tokens,
+                   Tensor& probabilities, Tensor& arrived, WorkspaceArena& workspace,
+                   cudaStream_t stream);
+
+} // namespace ninferno::ops

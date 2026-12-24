@@ -6,6 +6,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/narrow.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -14,8 +15,10 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace ninferno::ops {
 namespace {
@@ -117,6 +120,16 @@ std::size_t chain_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_
 
 // What the three allocations of the partials may lose to their alignment.
 constexpr std::size_t kPartialAlignment = 3 * 256;
+
+// A narrow call's workspace under the invariant route profile (narrow.h), 0 outside it. The widest
+// has the most.
+std::size_t narrow_bound(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
+                         Gemma4AttentionEnvelope envelope, std::int32_t window) {
+    if (!invariant_routes_active()) return 0;
+    return detail::gemma4_narrow_bytes(
+        head_dim, q_heads, kv_heads, window, static_cast<std::int32_t>(envelope.max_visible_keys),
+        std::min(envelope.max_tokens, detail::kGemma4DecodeMaxTokens));
+}
 
 } // namespace
 
@@ -234,6 +247,30 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
     detail::gemma4_kv_append_launch(k, v, positions, cache, binding, stream);
 }
 
+void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, const Tensor& to,
+                    cudaStream_t stream) {
+    constexpr const char* op = "gemma4_kv_move";
+    std::vector<detail::Gemma4KvMove> moves;
+    moves.reserve(layers.size());
+    for (const Gemma4KvLayer& layer : layers) {
+        const std::int32_t head_dim = layer.k.ne[0];
+        const std::int32_t kv_heads =
+            layer.block_tables.data != nullptr ? layer.k.ne[3] : layer.k.ne[2];
+        if (!head_width(head_dim) || kv_heads < 1) { fail(op, "unsupported KV geometry"); }
+        moves.push_back(
+            {&layer, detail::gemma4_kv_binding(layer, head_dim, kv_heads, op), kv_heads});
+        for (const Tensor* rows : {&from, &to}) {
+            if (rows->dtype != DType::I32 || rows->ne[0] != moves.back().binding.batch ||
+                rows->ne[1] != 1 || rows->ne[2] != 1 || rows->ne[3] != 1 ||
+                !rows->is_contiguous() || rows->data == nullptr) {
+                fail(op, "from and to must be contiguous I32 [B], a position per batch row");
+            }
+        }
+    }
+    if (moves.empty()) { fail(op, "no layers"); }
+    detail::gemma4_kv_move_launch(moves, from, to, stream);
+}
+
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,
                                              std::int32_t kv_heads,
                                              Gemma4AttentionEnvelope envelope,
@@ -254,7 +291,8 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
             detail::gemma4_attention_decode_plan(head_dim, q_heads, kv_heads, window, tokens));
         capacity = std::max(capacity, layout.peak_bytes(1));
     }
-    return std::max(capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window));
+    return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, window),
+                     narrow_bound(head_dim, q_heads, kv_heads, envelope, window)});
 }
 
 std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t q_heads,
@@ -275,7 +313,20 @@ std::size_t gemma4_attention_workspace_bytes(std::int32_t head_dim, std::int32_t
         (void)allocate_partials(layout, profile, plan);
         capacity = std::max(capacity, layout.peak_bytes(1));
     }
-    return std::max(capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0));
+    return std::max({capacity, chain_bound(head_dim, q_heads, kv_heads, envelope, 0),
+                     narrow_bound(head_dim, q_heads, kv_heads, envelope, 0)});
+}
+
+std::size_t gemma4_attention_signal_bytes(std::int32_t head_dim, std::int32_t q_heads,
+                                          std::int32_t kv_heads, Gemma4AttentionEnvelope envelope,
+                                          std::int32_t window, std::int32_t batch) {
+    constexpr const char* op = "gemma4_attention signals";
+    if (!is_geometry(head_dim, q_heads, kv_heads)) { fail(op, "unsupported geometry"); }
+    require_envelope(envelope, op);
+    if (!invariant_routes_active()) return 0;
+    return detail::gemma4_narrow_signal_bytes(
+        head_dim, q_heads, kv_heads, window, static_cast<std::int32_t>(envelope.max_visible_keys),
+        std::min(envelope.max_tokens, detail::kGemma4DecodeMaxTokens), batch);
 }
 
 std::size_t gemma4_attention_batch_workspace_bytes(const WorkspaceArena& arena, std::int32_t batch,
@@ -295,7 +346,7 @@ std::size_t gemma4_attention_batch_workspace_bytes(const WorkspaceArena& arena, 
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream, Gemma4AttentionMask mask,
-                      const Tensor* sinks) {
+                      const Tensor* sinks, const Tensor* places) {
     constexpr const char* op = "gemma4_attention";
     // A page pool keeps its pages on the third axis and its heads on the fourth.
     const std::int32_t kv_heads =
@@ -338,6 +389,14 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
          sinks->numel() != profile->q_heads)) {
         fail(op, "sinks must be contiguous FP32 [Hq]");
     }
+    if (places != nullptr) {
+        require_positions(*places, tokens, binding.batch, op);
+        if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active() ||
+            mask != Gemma4AttentionMask::Causal ||
+            profile->head_dim < detail::kGemma4PlacesHeadDim) {
+            fail(op, "columns beside the chain need a causal decode call of heads 256 or 512 wide");
+        }
+    }
     // The keys and values it reads, for the companion of the graph the call is captured in
     // (core/weight_walk.h). The lengths of a graph double from its first to its last: three
     // quarters of the last are in the middle.
@@ -362,7 +421,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                                                out,
                                                sinks,
                                                binding.fp8 ? &cache.k_scale : nullptr,
-                                               binding.fp8 ? &cache.v_scale : nullptr};
+                                               binding.fp8 ? &cache.v_scale : nullptr,
+                                               places};
     // The invariant route profile (prefill_routes.h): every call takes the prefill kernel, whose
     // row blocks and key tiles sit on the absolute-position grid, so a prompt cut anywhere, a
     // verify call and the decode steps of its columns give each token the same bytes. The decode
@@ -371,6 +431,14 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     // column differed from a decode step once the keys passed one split, or on a sliding layer
     // (gpt-oss, 64q/8kv W128, T=8: 2478 of 32768 values).
     if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active()) {
+        // A few tokens of a causal layer: two kernels with the same bytes, over more of the board.
+        if (detail::gemma4_narrow_takes(profile->head_dim, profile->q_heads, profile->kv_heads,
+                                        tokens, launch.block, sinks != nullptr) &&
+            detail::gemma4_narrow_launch(launch, binding.batch,
+                                         static_cast<std::int32_t>(envelope.max_visible_keys),
+                                         workspace, stream)) {
+            return;
+        }
         // A chained call (full causal layers) when its workspace fits what the arena has free:
         // the same bytes either way, so the arena only decides the speed.
         auto scope              = workspace.scope();

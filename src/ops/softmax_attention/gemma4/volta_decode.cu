@@ -213,15 +213,14 @@ __launch_bounds__(kVoltaThreads) void gemma4_volta_decode_kernel(const Gemma4Att
         __syncthreads();
         // Online softmax: a thread per row; masked keys take P = 0.
         if (tid < rows_total) {
-            const int r     = tid;
-            const int p     = min(p0 + r / G, p_call);
-            const int vis_l = args.window > 0 ? max(0, p - args.window + 1) : 0;
-            const int vis_h = args.block != 0 ? p_call : p;
-            float m         = m_s[r];
-            float m_tile    = NegInf;
+            const int r = tid;
+            const Gemma4VisibleKeys sees =
+                gemma4_visible_keys(row_, r / G, p0, p_call, args.window, args.block != 0);
+            float m      = m_s[r];
+            float m_tile = NegInf;
             for (int kk = 0; kk < tile_keys; ++kk) {
                 const int key = k0 + kk;
-                if (key >= vis_l && key <= vis_h) m_tile = fmaxf(m_tile, s_s[r][kk]);
+                if (sees(key)) m_tile = fmaxf(m_tile, s_s[r][kk]);
             }
             const float m_new = fmaxf(m, m_tile);
             float alpha       = 1.0F;
@@ -231,9 +230,7 @@ __launch_bounds__(kVoltaThreads) void gemma4_volta_decode_kernel(const Gemma4Att
                 l *= alpha;
                 for (int kk = 0; kk < tile_keys; ++kk) {
                     const int key  = k0 + kk;
-                    const float pv = key >= vis_l && key <= vis_h
-                                         ? exp2f((s_s[r][kk] - m_new) * sl)
-                                         : 0.0F;
+                    const float pv = sees(key) ? exp2f((s_s[r][kk] - m_new) * sl) : 0.0F;
                     s_s[r][kk]     = pv;
                     l += pv;
                 }

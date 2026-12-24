@@ -23,7 +23,9 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/sliding_window/sliding_window_attention.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/sliding_window/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/gemma4_attention.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/gemma4/kv_move.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/gemma4/narrow.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/volta_decode.cu"
 )
 

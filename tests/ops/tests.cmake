@@ -21,6 +21,7 @@ set(ninferno_op_tests
   embedding
   argmax
   logits_top16
+  draft_choices
   finite_check
   gdn_gating
   gdn_gating_proj
@@ -342,6 +343,11 @@ ninferno_add_op_test(ninferno_mtp_round_test
 
 ninferno_add_op_test(ninferno_speculative_round_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_round.cpp"
+  LIBRARIES ninferno_ops)
+
+# Rows that go on from a side draft (SpeculativeSideDrafts) against an FP64 oracle of the rule.
+ninferno_add_op_test(ninferno_speculative_side_drafts_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_side_drafts.cpp"
   LIBRARIES ninferno_ops)
 
 ninferno_add_op_test(ninferno_attn_input_proj_test

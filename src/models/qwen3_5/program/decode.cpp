@@ -66,6 +66,7 @@ void poison_ingress_tail(MtpDecodeIngress& in, std::size_t rows, std::size_t dra
     poison_tail(in.base_frontiers, rows, *byte);
     poison_tail(in.remaining_budgets, rows, *byte);
     poison_tail(in.current_extents, rows, *byte);
+    poison_tail(in.verify_extents, rows, *byte);
     poison_tail(in.target_valid_columns, rows, *byte);
     poison_tail(in.current_drafts, rows * draft_window, *byte);
     poison_tail(in.target_rope_positions, rows * width, *byte);
@@ -1107,6 +1108,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             SequenceState& sequence = active_sequence(part.lanes[row]);
             std::copy_n(copies[row].begin(), lengths[row], sequence.mtp_drafts.begin());
             sequence.mtp_draft_count             = static_cast<std::uint32_t>(lengths[row]);
+            sequence.mtp_choice_count            = 0;
             requests[part.lanes[row]].copy_round = true;
             // A launch of several rows takes the copy window itself: only it runs every batch
             // (launch_window_batches); a shorter copy (a nearly spent budget) would otherwise pick
@@ -1176,14 +1178,34 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
         mtp_host_ingress->remaining_budgets[row] = checked_i32(
             part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
+        // The columns the row's chain leaves free hold its side drafts: none beside a token mask
+        // (the mask rows follow the chain) or a depth the request named.
+        std::array<SideDraft, kMtpDecodeMaximumDrafts> sides{};
+        std::uint32_t side_count = 0;
+        if (extent != 0 && extent <= sequence.mtp_choice_count && !request.caps_drafts &&
+            !masks.active(part.rows[row])) {
+            const std::uint32_t entitled = text_kv_addresses->entitlement(sequence.kv->text) *
+                                           static_cast<std::uint32_t>(kPagedKVPageSize);
+            side_count = static_cast<std::uint32_t>(choose_side_drafts(
+                std::span<const DraftStepChoices>(sequence.mtp_choices.data(), extent),
+                std::span<SideDraft>(sides.data(), side_draft_room(k, extent, frontier,
+                                                                   std::min(capacity, entitled)))));
+        }
+        const std::uint32_t verified                = extent + side_count;
         mtp_host_ingress->current_extents[row]      = static_cast<std::int32_t>(extent);
-        mtp_host_ingress->target_valid_columns[row] = static_cast<std::int32_t>(extent + 1);
+        mtp_host_ingress->verify_extents[row]       = static_cast<std::int32_t>(verified);
+        mtp_host_ingress->target_valid_columns[row] = static_cast<std::int32_t>(verified + 1);
         for (std::uint32_t j = 0; j < k; ++j) {
-            mtp_host_ingress->current_drafts[row * k + j] =
-                j < extent ? sequence.mtp_drafts[j] : sequence.ledger.back();
+            mtp_host_ingress->current_drafts[row * k + j] = j < extent     ? sequence.mtp_drafts[j]
+                                                            : j < verified ? sides[j - extent].token
+                                                                           : sequence.ledger.back();
         }
         for (std::uint32_t j = 0; j < width; ++j) {
-            const std::uint32_t position = frontier + std::min(j, extent);
+            // A side draft stands where the chain's draft after its parent does; the padding
+            // repeats the last column.
+            const std::uint32_t column = std::min(j, verified);
+            const std::uint32_t position =
+                frontier + (column > extent ? sides[column - extent - 1].parent + 1 : column);
             mtp_host_ingress->target_rope_positions[row * width + j] =
                 checked_i32(position, "MTP batch RoPE position") + sequence.rope_delta;
         }
@@ -1196,7 +1218,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->rope_deltas[row]             = sequence.rope_delta;
         mtp_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
         ensure_sequence_kv_mapped(
-            sequence, frontier + extent + 1,
+            sequence, frontier + verified + 1,
             backend_kv_cache() != nullptr ? std::min(capacity, frontier + extent + k) : 0U);
     }
 
@@ -1220,7 +1242,8 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         *mtp_host_ingress,
         *mtp_host_egress,
         state_images->continuation_hidden_store(),
-        window.depth};
+        window.depth,
+        side_drafts};
 
     mark_workspace_usage(workspace_plan.mtp_round);
     model.mtp_decode_batch(schedule_state, static_cast<std::int32_t>(batch), k, envelopes,
@@ -1384,9 +1407,10 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
 }
 
 void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
-    const bool mtp            = speculative_backend == SpeculativeBackend::Mtp;
-    const std::uint32_t k     = launch_windows[launch_window_index].drafts;
-    const std::uint32_t width = k + 1U;
+    const bool mtp             = speculative_backend == SpeculativeBackend::Mtp;
+    const LaunchWindow& window = launch_windows[launch_window_index];
+    const std::uint32_t width  = window.drafts + 1U;
+    const std::uint32_t chain  = window_chain(window);
     // The launch's DFlash drafter drafted only the anchor and its k drafts (dflash_draft_width, by
     // the launch's rows, as the model's round resolved it).
     const bool narrow = !mtp && (!model.traits().dflash_block_width ||
@@ -1408,7 +1432,7 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         const std::int32_t next_i = mtp ? mtp_host_egress->next_extents[row] : 0;
         if (count_i <= 0 || count_i > static_cast<std::int32_t>(width) || accepted_i < 0 ||
             accepted_i + 1 != count_i || accepted_i > static_cast<std::int32_t>(extent) ||
-            next_i < 0 || next_i > static_cast<std::int32_t>(k) ||
+            next_i < 0 || next_i > static_cast<std::int32_t>(window.depth) ||
             static_cast<std::uint32_t>(count_i) > part.budgets[row].generated_tokens_remaining ||
             static_cast<std::uint64_t>(base_E) + static_cast<std::uint32_t>(count_i) > capacity) {
             throw std::runtime_error(mtp ? "MTP batch returned invalid row metadata"
@@ -1423,17 +1447,29 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         }
         const bool copy_round = mtp && request.copy_round;
         request.copy_round    = false;
+        // The column that drew the last token: the last accepted draft's, which a round that went
+        // on from a side draft finds past its chain.
+        auto last_column = static_cast<std::uint32_t>(accepted_i);
+        if (mtp && side_drafts) {
+            const std::int32_t column = mtp_host_egress->last_columns[row];
+            const std::int32_t last   = mtp_host_ingress->verify_extents[row];
+            if (column != accepted_i &&
+                (column <= static_cast<std::int32_t>(extent) || column > last)) {
+                throw std::runtime_error("MTP batch returned an invalid side draft");
+            }
+            last_column = static_cast<std::uint32_t>(column);
+        }
         if (extent == 0) {
             request.speculative_stats.fallback_steps += 1;
         } else {
             request.speculative_stats.rounds += 1;
-            request.speculative_stats.wide_rounds += k > request.draft_depth ? 1U : 0U;
+            request.speculative_stats.wide_rounds += chain > request.draft_depth ? 1U : 0U;
             request.speculative_stats.narrow_rounds += narrow ? 1U : 0U;
             if (copy_round) {
                 request.speculative_stats.copy_rounds += 1;
                 request.speculative_stats.copy_accepted_tokens +=
                     static_cast<std::uint32_t>(accepted_i);
-            } else if (k < request.draft_depth) {
+            } else if (chain < request.draft_depth) {
                 request.speculative_stats.capped_rounds += 1;
             } else {
                 request.judged_rounds += 1;
@@ -1441,6 +1477,11 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
             }
             request.speculative_stats.drafted_tokens += extent;
             request.speculative_stats.accepted_tokens += static_cast<std::uint32_t>(accepted_i);
+            if (mtp && side_drafts) {
+                request.speculative_stats.side_drafted_tokens +=
+                    static_cast<std::uint32_t>(mtp_host_ingress->verify_extents[row]) - extent;
+                request.speculative_stats.mended_rounds += last_column > extent ? 1U : 0U;
+            }
             auto& per_position = request.speculative_stats.accepted_per_position;
             if (per_position.size() < static_cast<std::size_t>(accepted_i)) {
                 per_position.resize(static_cast<std::size_t>(accepted_i), 0);
@@ -1457,14 +1498,15 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
             ++drafting_on;
         }
         if (!mtp) { sequence.dflash_context_frontier = base_E; }
-        request.pending   = PendingCandidate{
-              .kind          = PendingKind::Speculative,
-              .base_E        = base_E,
-              .base_S        = base_S,
-              .prompt_tokens = 0,
-              .produced      = static_cast<std::uint32_t>(count_i),
-              .launch_row    = static_cast<std::uint32_t>(row),
-              .launch_window = k,
+        request.pending = PendingCandidate{
+            .kind          = PendingKind::Speculative,
+            .base_E        = base_E,
+            .base_S        = base_S,
+            .prompt_tokens = 0,
+            .produced      = static_cast<std::uint32_t>(count_i),
+            .launch_row    = static_cast<std::uint32_t>(row),
+            .launch_window = static_cast<std::uint32_t>(launch_window_index),
+            .last_column   = last_column,
         };
         request.lifecycle = Lifecycle::Pending;
         request.timings.decode_seconds += seconds;

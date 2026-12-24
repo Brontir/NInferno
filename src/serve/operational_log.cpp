@@ -297,6 +297,10 @@ OperationalRecord render_request_done(const RequestLogContext& context,
             << " rounds, " << product::format_pretty_count(metrics.speculative_copy_accepted)
             << " accepted";
     }
+    if (metrics.speculative_side_drafted != 0) {
+        out << " | mended " << product::format_pretty_count(metrics.speculative_mended_rounds)
+            << " rounds";
+    }
     if (metrics.speculative_load_plain) {
         out << " | load plain " << product::format_pretty_count(metrics.speculative_plain_steps);
     }
@@ -706,6 +710,11 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
         } else {
             logger_->warn("{}", line);
         }
+    }
+    // What each launch verifies beside its rows' chains, by draft depth and rows.
+    if (!memory.side_drafts.empty()) {
+        logger_->info("speculation | side drafts {}",
+                      product::side_drafts_label(memory.side_drafts));
     }
     // One line with what runs since startup, whatever chose it (/v1/models meta.speculation).
     {

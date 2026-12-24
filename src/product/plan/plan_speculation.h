@@ -192,6 +192,8 @@ struct SpeculationReport {
     std::string load_basis;            // measured | facts | literal | none
     // The depth a step of C lanes runs at under the load table (0: plain), C the asked concurrency.
     std::int32_t depth_at_concurrency = 0;
+    // The side drafts its launches give a row, by depth and rows (DryRunPlan::side_drafts).
+    std::vector<SideDrafts> side_drafts;
     std::vector<SpeculationFallbackStep> fallbacks;
     std::vector<std::string> notes;
     // The profile's choice for requests with thinking and for those without (its configuration
@@ -214,6 +216,8 @@ struct SpeculationReport {
     // with no profile or no price.
     std::map<std::string, std::map<std::int32_t, double>> joint_scale;
     std::map<std::string, double> gains;
+    // Under --spec auto, what its side drafts weigh: spec::Profile::side_price.
+    std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
     // Which table the load bounds are (#1350): "per_choice" (facts_load: each choice the Engine
     // runs at its own depth and sections, `gains` the overall default's) or "one_configuration"
     // (served_load without a per-request choice: the served configuration on each group of

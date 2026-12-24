@@ -3038,7 +3038,7 @@ int main() {
                     check(op, 196, 2816, t);
                 }
             }
-            for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 56}) {
+            for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 48, 56}) {
                 const std::int32_t t = (columns + generic::ring_planes_of(schedule) - 1) /
                                        generic::ring_planes_of(schedule);
                 if (!generic::ring_schedule_runs(schedule, f.qtype, t)) continue;

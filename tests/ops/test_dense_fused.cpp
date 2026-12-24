@@ -689,9 +689,12 @@ int main() {
     // Llama / Mistral / Granite: no q/k norm, full rotary, GQA 4.
     failures += run_qkv({"llama D128 32/8", 128, 32, 8, 5, 0, ops::QkNorm::None, 128, 5e5, 1.0f,
                          false, 0.0f, 0});
-    // A prefill-width call (one block per token) far into the context.
-    failures += run_qkv({"llama D128 32/8 prefill", 128, 32, 8, 40, 200000, ops::QkNorm::None,
-                         128, 1e7, 1.0f, false, 0.0f, 0});
+    // Far into the context: a verify that shares a token's rows among blocks, and a prefill chunk
+    // of one block a token.
+    failures += run_qkv({"llama D128 32/8 verify", 128, 32, 8, 40, 200000, ops::QkNorm::None, 128,
+                         1e7, 1.0f, false, 0.0f, 0});
+    failures += run_qkv({"llama D128 32/8 prefill", 128, 32, 8, 520, 200000, ops::QkNorm::None, 128,
+                         1e7, 1.0f, false, 0.0f, 0});
     // OLMo 3: projection-wide q/k norm, MHA, YaRN attention factor.
     failures += run_qkv({"olmo D128 8/8 projection norm", 128, 8, 8, 3, 9000,
                          ops::QkNorm::Projection, 128, 5e5, 1.2079f, false, 0.0f, 0});

@@ -122,6 +122,16 @@ std::string joined(const std::vector<std::string>& items) {
     return out;
 }
 
+// Side drafts as "depth x rows: columns" ("5x1:10,5x2:4").
+std::string side_drafts_text(const std::vector<SideDrafts>& side_drafts) {
+    std::vector<std::string> items;
+    for (const SideDrafts& entry : side_drafts) {
+        items.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
+                        number(entry.columns));
+    }
+    return joined(items);
+}
+
 std::string_view activation_name(ActivationMode mode) {
     switch (mode) {
     case ActivationMode::Fast:
@@ -431,6 +441,8 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.request_draft_tokens"] = joined(depths);
     out["speculative.ngram_draft_tokens"]   = number(s.ngram_draft_tokens);
     out["speculative.ngram_min_match"]      = number(s.ngram_min_match);
+    out["speculative.side_draft_tokens"]       = number(s.side_draft_tokens);
+    out["speculative.side_drafts"]             = side_drafts_text(s.side_drafts);
     out["speculative.proposal_head"]        = std::string(head_name(s.proposal_head));
     out["speculative.draft_width"]          = std::string(width_name(s.draft_width));
     out["speculative.drafter_source_identity"] = std::string(drafter_source_identity);
@@ -495,6 +507,7 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
         windows.push_back(number(window.draft_tokens));
     }
     out["speculative_windows"] = joined(windows);
+    out["side_drafts"]         = side_drafts_text(memory.side_drafts);
     std::vector<std::string> breakpoints;
     for (const std::int32_t t : route_breakpoints) { breakpoints.push_back(number(t)); }
     out["route_breakpoints"] = joined(breakpoints);

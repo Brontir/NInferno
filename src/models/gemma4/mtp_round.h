@@ -12,6 +12,14 @@
 
 namespace ninferno::models::gemma4 {
 
+// What a step might have drafted instead (ops::draft_choices): I32 and FP32 [kDraftChoices, B], and
+// the Op's I32 [B] counters, zero between steps.
+struct DraftChoices {
+    Tensor tokens;
+    Tensor probabilities;
+    Tensor arrived;
+};
+
 // The drafter's step over caches it does not own: B rows at once, each attending the target's
 // last sliding and last full layer through its binding row (ops::Gemma4KvLayer). A step consumes
 // one token and one hidden state per row and yields the next draft and the state the next step
@@ -20,9 +28,11 @@ class DrafterPass {
 public:
     DrafterPass(const Drafter& drafter, const Model& target, DeviceContext& device);
 
-    // Activations and every Op's transient capacity of one step over `batch` rows.
+    // Activations and every Op's transient capacity of one step over `batch` rows, with its
+    // `choices` or its draft alone.
     [[nodiscard]] static std::size_t workspace_bytes(const Drafter& drafter,
-                                                     std::int32_t max_context, std::int32_t batch);
+                                                     std::int32_t max_context, std::int32_t batch,
+                                                     bool choices = false);
 
     // The target layers the drafter reads: its last sliding and last full layer.
     [[nodiscard]] std::int32_t sliding_source() const noexcept { return sliding_source_; }
@@ -31,13 +41,14 @@ public:
 
     // tokens, next: I32 [B]; hidden_in, carry_out: BF16 [H, B] (they may alias: the input is
     // consumed before the carry is written). query_positions rotate the queries; each row sees the
-    // target's keys through key_positions[b]. Both I32 [B]. dump_step >= 0 names the step for
-    // NINFERNO_GEMMA4_DUMP (an eager step dumps its input and logits as D<dump_step>).
+    // target's keys through key_positions[b]. Both I32 [B]. `choices` also takes the step's best
+    // tokens. dump_step >= 0 names the step for NINFERNO_GEMMA4_DUMP (an eager step dumps its
+    // input and logits as D<dump_step>).
     void step(DeviceArena& work, const Tensor& tokens, const Tensor& hidden_in,
               const Tensor& query_positions, const Tensor& key_positions,
               const ops::Gemma4KvLayer& sliding, const ops::Gemma4KvLayer& full,
               ops::Gemma4AttentionEnvelope envelope, Tensor& next, Tensor& carry_out,
-              std::int32_t dump_step = -1) const;
+              DraftChoices* choices = nullptr, std::int32_t dump_step = -1) const;
 
 private:
     const Drafter& drafter_;

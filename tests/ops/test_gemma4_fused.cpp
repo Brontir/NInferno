@@ -11,6 +11,7 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace ninferno;
@@ -47,14 +48,19 @@ std::vector<double> download_bf16(const GuardedDeviceBuffer& device, std::size_t
 // The cache-writing form of a prepare against its dense form run on the same positions: the
 // queries must be bit-identical, every cache slot a token addresses must hold that token's dense
 // K/V row bit for bit, and every other slot must keep its prior bytes. Positions start two slots
-// before the ring's end, so the rows wrap.
+// before the ring's end, so the rows wrap. With `beside` the tokens past the first two are rotated
+// at other places than they are stored at (gemma4_qkv_prepare's places, `cached`'s last argument),
+// and the dense form runs at those.
 template <class Dense, class Cached>
 int verify_cached_prepare(const std::string& label, int d, int q_heads, int kv_heads, int t_count,
-                          Dense dense, Cached cached) {
+                          Dense dense, Cached cached, bool beside = false) {
     const int capacity = t_count + 3;
     std::vector<std::int32_t> ring(t_count);
     for (int t = 0; t < t_count; ++t) { ring[t] = capacity - 2 + t; }
+    auto rotated = ring;
+    for (int t = 2; beside && t < t_count; ++t) { rotated[t] = ring[1 + t % 2]; }
     auto d_ring       = upload(ring);
+    auto d_places     = upload(rotated);
     const auto plane  = std::size_t(d) * capacity * kv_heads;
     const auto fill_k = bits(random_bf16_values(plane, 71, -1.0f, 1.0f));
     const auto fill_v = bits(random_bf16_values(plane, 73, -1.0f, 1.0f));
@@ -74,8 +80,14 @@ int verify_cached_prepare(const std::string& label, int d, int q_heads, int kv_h
     ops::Gemma4KvLayer cache;
     cache.k = Tensor(d_ck.data(), DType::BF16, {d, capacity, kv_heads});
     cache.v = Tensor(d_cv.data(), DType::BF16, {d, capacity, kv_heads});
-    dense(pos, q1, k, v);
-    cached(pos, q2, cache);
+    const Tensor places(d_places.data(), DType::I32, {t_count});
+    dense(places, q1, k, v);
+    if constexpr (std::is_invocable_v<Cached, const Tensor&, Tensor&, const ops::Gemma4KvLayer&,
+                                      const Tensor*>) {
+        cached(pos, q2, cache, beside ? &places : nullptr);
+    } else {
+        cached(pos, q2, cache);
+    }
     cuda_synchronize();
     int failures       = 0;
     const auto q_count = std::size_t(q_heads) * d * t_count;
@@ -354,17 +366,21 @@ int run_qkv(const QkvCase& c, bool report_controls) {
     failures += verify_pointwise(c.label + " q", got_q, ref_q, kCriterion);
     failures += verify_pointwise(c.label + " k", got_k, ref_k, kCriterion);
     failures += verify_pointwise(c.label + " v", got_v, ref_v, kCriterion);
-    failures += verify_cached_prepare(
-        c.label, d, c.q_heads, c.kv_heads, t_count,
-        [&](const Tensor& p, Tensor& q, Tensor& k, Tensor& v) {
-            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p, float(c.theta),
-                                    c.rotary_pairs, q, k, v, nullptr);
-        },
-        [&](const Tensor& p, Tensor& q, const ops::Gemma4KvLayer& cache) {
-            // Joined (a programmatic dependent of the kernel before): the bytes of the plain form.
-            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p, float(c.theta),
-                                    c.rotary_pairs, q, cache, nullptr, true);
-        });
+    for (const bool beside : {false, true}) {
+        failures += verify_cached_prepare(
+            c.label + (beside ? " beside" : ""), d, c.q_heads, c.kv_heads, t_count,
+            [&](const Tensor& p, Tensor& q, Tensor& k, Tensor& v) {
+                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p,
+                                        float(c.theta), c.rotary_pairs, q, k, v, nullptr);
+            },
+            [&](const Tensor& p, Tensor& q, const ops::Gemma4KvLayer& cache, const Tensor* places) {
+                // Joined (a programmatic dependent of the kernel before): the plain form's bytes.
+                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p,
+                                        float(c.theta), c.rotary_pairs, q, cache, nullptr, true,
+                                        places);
+            },
+            beside);
+    }
     // The same writer into one-byte rows, in the build's codec (#619 steps 9-10, #991).
     failures += verify_cached_rows(
         c.label, d, c.q_heads, c.kv_heads, t_count,
@@ -834,6 +850,9 @@ int main() {
     failures +=
         run_qkv({"31B sliding D256 32/16", 256, 32, 16, 3, 262000, 1.0e4, 128, false}, false);
     failures += run_qkv({"31B full D512 32/4 k=v", 512, 32, 4, 17, 70000, 1.0e6, 64, true}, true);
+    // 12B's: a verify that shares a token's rows among blocks, and a chunk of one block a token.
+    failures += run_qkv({"12B sliding D256 16/4", 256, 16, 4, 40, 90000, 1.0e4, 128, false}, false);
+    failures += run_qkv({"12B full D512 16/1 k=v", 512, 16, 1, 520, 0, 1.0e6, 64, true}, false);
     // DFlash drafters: the 16-token block of 26B (32/8) and 31B (64/8), and a context append.
     failures += run_dflash_qkv("dflash 26B block D128 32/8", 32, 8, 16, 1000);
     failures += run_dflash_qkv("dflash 31B block D128 64/8", 64, 8, 16, 250000);

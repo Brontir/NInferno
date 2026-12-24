@@ -39,6 +39,9 @@ struct ModelTraits {
     // Its MTP round runs copy rounds (SpeculativeOptions::ngram_draft_tokens): the drafter
     // proposes a depth below the window's (MtpBatchContext::draft_depth).
     bool copy_rounds = false;
+    // Its MTP round runs side drafts (SpeculativeOptions::side_draft_tokens): its verify attends
+    // columns beside a chain and moves an accepted one's keys and values to their place.
+    bool side_drafts = false;
 };
 
 // The model under the Program: its planning facts and every call the Program's orchestration makes

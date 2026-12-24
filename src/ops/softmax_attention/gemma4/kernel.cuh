@@ -52,6 +52,7 @@
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
+#include "ops/softmax_attention/gemma4/launch.h"
 
 #include <cuda_bf16.h>
 #include <math_constants.h>
@@ -242,6 +243,8 @@ struct Gemma4AttentionArgs {
     float4* chain_state;        // [Hkv * chain_blocks][(PVN + 1) * Threads]: the folded state
     std::int32_t chain_blocks;  // row blocks per KV head (the plain launch's grid.x)
     std::int32_t chain_spans;   // spans wanted per row block (a call with fewer keys takes fewer)
+    // Decode: the columns' places in their text where some stand beside the chain, else null.
+    const std::int32_t* places;
 };
 
 // Batch row b of a decode launch: its tokens' q, positions and out, its binding, and its own
@@ -257,6 +260,7 @@ struct Gemma4BatchRow {
     float* partial_acc;
     float* partial_m;
     float* partial_l;
+    const std::int32_t* places;
 };
 
 __device__ __forceinline__ Gemma4BatchRow gemma4_batch_row(const Gemma4AttentionArgs& args, int b,
@@ -271,7 +275,38 @@ __device__ __forceinline__ Gemma4BatchRow gemma4_batch_row(const Gemma4Attention
             args.batch_row + b,
             args.partial_acc + (args.partial_acc != nullptr ? partial * D : 0),
             args.partial_m + (args.partial_m != nullptr ? partial : 0),
-            args.partial_l + (args.partial_l != nullptr ? partial : 0)};
+            args.partial_l + (args.partial_l != nullptr ? partial : 0),
+            args.places != nullptr ? args.places + columns : nullptr};
+}
+
+// The keys a row sees: [lo, hi], and where a call may have columns beside the chain (Beside) such a
+// column's own past them (gemma4_attention's places; -1: none).
+template <bool Beside>
+struct Gemma4VisibleKeys {
+    int lo;
+    int hi;
+    int own;
+
+    __device__ __forceinline__ bool operator()(int key) const {
+        if constexpr (Beside) {
+            return (key >= lo && key <= hi) || key == own;
+        } else {
+            return key >= lo && key <= hi;
+        }
+    }
+};
+
+// Of column `token` of a decode call from position p0 to p_call. A padding column (positions
+// repeating the last real one) is the last real column again.
+__device__ __forceinline__ Gemma4VisibleKeys<true> gemma4_visible_keys(const Gemma4BatchRow& row,
+                                                                       int token, int p0,
+                                                                       int p_call, int window,
+                                                                       bool block) {
+    const int p     = min(p0 + token, p_call);
+    const int place = row.places != nullptr ? row.places[p - p0] : p;
+    const int lo    = window > 0 ? max(0, place - window + 1) : 0;
+    if (place < p) { return {lo, place - 1, p}; }
+    return {lo, block ? p_call : p, -1};
 }
 
 // The union key range [lo, hi) of a call, cut into `splits` chunks of equal Bc-aligned length
@@ -335,6 +370,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     void gemma4_attention_kernel(const Gemma4AttentionArgs args) {
 #endif
     static_assert(!(Chain && Partial), "a chained launch is a prefill launch");
+    constexpr bool Beside = Partial && Geo::D >= detail::kGemma4PlacesHeadDim;
     const Gemma4BatchRow row_ =
         gemma4_batch_row(args, Partial ? static_cast<int>(blockIdx.z) / args.kv_heads : 0, Geo::D);
     using Tile               = Gemma4Tile<Geo, WR, Bc, Fp8>;
@@ -526,8 +562,12 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     const int p_call  = gemma4_call_end(row_.positions, tokens) - 1;
     const int t_first = group.token(row_base);
     const int t_last  = min(tokens - 1, group.token(row_base + block_rows - 1));
-    // A row slice of padding columns only starts at p_call, not past it.
-    int range_lo = window > 0 ? max(0, min(p0 + t_first, p_call) - window + 1) : 0;
+    // A row slice of padding columns only starts at p_call, not past it. Columns beside the chain
+    // may stand anywhere along it.
+    int range_lo = window > 0
+                       ? max(0, min(p0 + (Beside && row_.places != nullptr ? 0 : t_first), p_call) -
+                                    window + 1)
+                       : 0;
     int range_hi = block ? p_call + 1 : min(p0 + t_last, p_call) + 1;
     if constexpr (Partial) {
         int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
@@ -570,15 +610,24 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         Partial || window == 0 ? 0 : max(0, max(0, p0 - window + 1) - range_lo);
 
     // Each row's visible keys, intersected with the CTA's key range.
-    int vis_lo[2];
-    int vis_hi[2];
+    Gemma4VisibleKeys<Beside> sees[2];
 #pragma unroll
     for (int r = 0; r < 2; ++r) {
         const int row = row_base + wr * 16 + gid + 8 * r;
-        const int p     = min(p0 + group.token(row), p_call);
-        const bool live = row >= 0 && row < row_end;
-        vis_lo[r]       = live ? max(range_lo, window > 0 ? p - window + 1 : 0) : 1;
-        vis_hi[r]       = live ? min(range_hi - 1, block ? p_call : p) : 0;
+        if constexpr (Beside) {
+            const bool live = row >= 0 && row < row_end;
+            // Dead rows index no column.
+            sees[r] =
+                gemma4_visible_keys(row_, live ? group.token(row) : 0, p0, p_call, window, block);
+            sees[r].lo  = live ? max(range_lo, sees[r].lo) : 1;
+            sees[r].hi  = live ? min(range_hi - 1, sees[r].hi) : 0;
+            sees[r].own = live && sees[r].own < range_hi ? sees[r].own : -1;
+        } else {
+            const int p     = min(p0 + group.token(row), p_call);
+            const bool live = row >= 0 && row < row_end;
+            sees[r].lo      = live ? max(range_lo, window > 0 ? p - window + 1 : 0) : 1;
+            sees[r].hi      = live ? min(range_hi - 1, block ? p_call : p) : 0;
+        }
     }
 
     const int binding        = detail::gemma4_kv_binding(args.kv, row_.batch_row);
@@ -920,8 +969,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
                 const int key = k0 + nt * 8 + 2 * tig + j;
-                s[nt][j]      = (key >= vis_lo[0] && key <= vis_hi[0]) ? s[nt][j] : NegInf;
-                s[nt][2 + j]  = (key >= vis_lo[1] && key <= vis_hi[1]) ? s[nt][2 + j] : NegInf;
+                s[nt][j]      = sees[0](key) ? s[nt][j] : NegInf;
+                s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
             }
             bm0 = fmaxf(bm0, fmaxf(s[nt][0], s[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(s[nt][2], s[nt][3]));

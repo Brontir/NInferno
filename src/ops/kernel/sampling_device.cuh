@@ -366,19 +366,23 @@ __device__ __forceinline__ bool sampling_token_allowed(const SamplingConfig& c, 
 // a temperature down to 1e-18.
 inline constexpr float kBannedLogit = -1.0e20f;
 
+// The tokens of the current speculative round before a column, which the global `token_counts` does
+// not hold yet: the first `length` drafts of the row's chain (statically known: column i of the
+// chain is only consumed when every earlier draft was accepted) and, in the column of a side draft,
+// its own token. The penalty at each column then sees the prefix a per-token sampler would.
+// Non-speculative callers have none.
+struct SamplingRoundPrefix {
+    const std::int32_t* chain = nullptr;
+    int length                = 0;
+    int own                   = -1;
+};
+
 // Applies the allowed-token mask and presence/frequency penalties to a raw logit. A disallowed
-// token becomes -inf. `overlay`/`overlay_len`
-// carry a round-local count overlay: tokens already committed earlier in the
-// current speculative round but not yet flushed to the global `token_counts`. For speculative
-// verify column `col` the overlay is exactly drafts[0..col-1] (statically known,
-// since column `col` is only consumed when every earlier draft was accepted), so
-// the penalty at each column sees the same prefix a per-token sampler would.
-// Non-speculative callers pass no overlay. The scan is bounded by k and
+// token becomes -inf. The scan of `prefix` is bounded by k and
 // only runs when penalties are active, so it is free on the no-penalty path. `column` selects
 // the mask row: 0 for sample(), the verify column for speculative acceptance.
 __device__ __forceinline__ float sampling_penalized_logit(float raw, int v, const SamplingConfig& c,
-                                                          const std::int32_t* overlay,
-                                                          int overlay_len) {
+                                                          const SamplingRoundPrefix& prefix) {
     float x = raw;
     if (!sampling_has_penalties(c)) { return x; }
     if (c.logit_bias != nullptr) {
@@ -394,9 +398,10 @@ __device__ __forceinline__ float sampling_penalized_logit(float raw, int v, cons
     }
     const int stored = c.token_counts != nullptr ? c.token_counts[v] : 0;
     int cnt          = stored & ~kPromptTokenSeen;
-    for (int j = 0; j < overlay_len; ++j) {
-        if (overlay[j] == v) { ++cnt; }
+    for (int j = 0; j < prefix.length; ++j) {
+        if (prefix.chain[j] == v) { ++cnt; }
     }
+    if (prefix.own == v) { ++cnt; }
     if (c.repetition_penalty != 1.0f && (cnt > 0 || (stored & kPromptTokenSeen) != 0)) {
         x = x > 0.0f ? x / c.repetition_penalty : x * c.repetition_penalty;
     }
@@ -406,10 +411,10 @@ __device__ __forceinline__ float sampling_penalized_logit(float raw, int v, cons
 }
 
 __device__ __forceinline__ float sampling_adjusted_logit(float raw, int v, const SamplingConfig& c,
-                                                         const std::int32_t* overlay = nullptr,
-                                                         int overlay_len = 0, int column = 0) {
+                                                         const SamplingRoundPrefix& prefix = {},
+                                                         int column                        = 0) {
     if (c.token_mask != nullptr && !sampling_token_allowed(c, column, v)) { return -CUDART_INF_F; }
-    return sampling_penalized_logit(raw, v, c, overlay, overlay_len);
+    return sampling_penalized_logit(raw, v, c, prefix);
 }
 
 // Staged mask access. Reading the mask word of every token straight from (mapped) memory costs
@@ -450,13 +455,12 @@ __device__ inline void sampling_stage_mask_words(const SamplingConfig& c, int co
 
 __device__ __forceinline__ float sampling_staged_logit(float raw, int v, const SamplingConfig& c,
                                                        const std::uint32_t* stage, int stage_first,
-                                                       const std::int32_t* overlay = nullptr,
-                                                       int overlay_len = 0) {
+                                                       const SamplingRoundPrefix& prefix = {}) {
     if (stage != nullptr) {
         const int offset = v - stage_first;
         if (((stage[offset >> 5] >> (offset & 31)) & 1u) == 0u) { return -CUDART_INF_F; }
     }
-    return sampling_penalized_logit(raw, v, c, overlay, overlay_len);
+    return sampling_penalized_logit(raw, v, c, prefix);
 }
 
 // Visits tokens [0, vocab) as `for (v = tid; v < vocab; v += blockDim.x)` would, calling
@@ -566,14 +570,13 @@ __device__ inline void
 sampling_build_truncated_small(const __nv_bfloat16* logits, std::int64_t base, std::int32_t vocab,
                                const SamplingConfig& cfg, float* tile_val, int* tile_idx,
                                float* cand_val, int* cand_idx, float* prob, int* n_support,
-                               const std::int32_t* overlay = nullptr, int overlay_len = 0,
-                               int column = 0) {
+                               const SamplingRoundPrefix& prefix = {}, int column = 0) {
     const int tid = threadIdx.x;
     const int cap = sampling_candidate_cap(cfg, vocab);
     if (tid < kSamplerTileItems) {
         if (tid < vocab) {
             const float x = sampling_adjusted_logit(__bfloat162float(logits[base + tid]), tid, cfg,
-                                                    overlay, overlay_len, column);
+                                                    prefix, column);
             tile_val[tid] = x;
             tile_idx[tid] = tid;
         } else {
@@ -598,7 +601,7 @@ sampling_build_truncated_small(const __nv_bfloat16* logits, std::int64_t base, s
 __device__ inline void sampling_build_truncated_block_fast(
     const __nv_bfloat16* logits, std::int64_t base, std::int32_t vocab, const SamplingConfig& cfg,
     float* merge_val, int* merge_idx, float* cand_val, int* cand_idx, float* prob, int* n_support,
-    const std::int32_t* overlay = nullptr, int overlay_len = 0, int column = 0) {
+    const SamplingRoundPrefix& prefix = {}, int column = 0) {
     const int tid = threadIdx.x;
     const int cap = min(sampling_candidate_cap(cfg, vocab), kSamplerFastCandidates);
 
@@ -613,8 +616,8 @@ __device__ inline void sampling_build_truncated_block_fast(
     const int fast_cap = cap;
     if (cfg.token_mask == nullptr) {
         for (int v = tid; v < vocab; v += blockDim.x) {
-            const float x = sampling_penalized_logit(__bfloat162float(logits[base + v]), v, cfg,
-                                                     overlay, overlay_len);
+            const float x =
+                sampling_penalized_logit(__bfloat162float(logits[base + v]), v, cfg, prefix);
             sampling_insert_candidate(local_val, local_idx, fast_cap, x, v);
         }
     } else {
@@ -622,9 +625,9 @@ __device__ inline void sampling_build_truncated_block_fast(
         sampling_for_each_token(cfg, column, vocab, reinterpret_cast<std::uint32_t*>(merge_val),
                                 kSamplerBlock * kSamplerFastCandidates,
                                 [&](int v, const std::uint32_t* stage, int stage_first) {
-                                    const float x = sampling_staged_logit(
-                                        __bfloat162float(logits[base + v]), v, cfg, stage,
-                                        stage_first, overlay, overlay_len);
+                                    const float x =
+                                        sampling_staged_logit(__bfloat162float(logits[base + v]), v,
+                                                              cfg, stage, stage_first, prefix);
                                     sampling_insert_candidate(local_val, local_idx, fast_cap, x,
                                                               v);
                                 });

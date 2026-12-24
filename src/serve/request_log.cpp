@@ -297,6 +297,8 @@ Json speculative_json(const GenerationMetrics& metrics) {
              {"capped_rounds", metrics.speculative_capped_rounds},
              {"copy_rounds", metrics.speculative_copy_rounds},
              {"copy_accepted_tokens", metrics.speculative_copy_accepted},
+             {"side_drafted_tokens", metrics.speculative_side_drafted},
+             {"mended_rounds", metrics.speculative_mended_rounds},
              {"shared_trip_deferrals", metrics.speculative_trips_held},
              {"load_plain", metrics.speculative_load_plain},
              {"context_plain", metrics.speculative_context_plain},
@@ -552,6 +554,7 @@ std::string format_server_start_json(
              {"speculative_draft_window", engine_options.speculative.draft_tokens},
              {"speculative_request_depths", engine_options.speculative.request_draft_tokens},
              {"speculative_load", product::speculation_load_label(engine_options.speculative.load)},
+             {"speculative_side_drafts", product::side_drafts_label(memory.side_drafts)},
              {"proposal_head", proposal_head_name(engine_options.speculative.proposal_head)},
              {"context_cost", Json{{"transfer_source", ninferno::context_cost_preset_source_name(
                                                            context_cost.transfer_source)},

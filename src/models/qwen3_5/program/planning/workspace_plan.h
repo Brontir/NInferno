@@ -83,6 +83,7 @@ struct WorkspacePlanKey {
     std::uint32_t draft_window    = 0;
     std::vector<std::uint32_t> launch_windows;
     std::vector<std::uint32_t> launch_window_batches;
+    bool side_drafts                       = false;
     std::uint32_t speculative_batch_limit  = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;
     KvCacheStorage kv_storage              = KvCacheStorage::BFloat16;

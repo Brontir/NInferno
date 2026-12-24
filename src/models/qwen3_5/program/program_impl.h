@@ -335,9 +335,11 @@ struct PendingCandidate {
     std::uint32_t prompt_tokens = 0;
     std::uint32_t produced      = 0;
     // Speculative: the row of the round's speculative launch that holds this candidate (the
-    // launch's egress, frames and replay records are indexed by it), and the launch's window.
+    // launch's egress, frames and replay records are indexed by it), the launch's window (its
+    // place in ProgramImpl::launch_windows), and the verify column that drew the last token.
     std::uint32_t launch_row    = 0;
     std::uint32_t launch_window = 0;
+    std::uint32_t last_column   = 0;
 };
 
 enum class Lifecycle : std::uint8_t {
@@ -418,13 +420,15 @@ struct DecodeGraphFamily {
 inline constexpr std::uint32_t kEngramIoThreads = 64;
 
 struct LaunchWindow {
-    std::uint32_t drafts    = 0;
-    // MTP: the depth its drafter proposes for the next round. drafts, except in the copy window
-    // (copy = true), whose rounds verify a copy proposal and draft the deepest other window's
-    // depth.
+    std::uint32_t drafts = 0; // a row verifies them and its pending token
+    std::uint32_t sides  = 0; // of them side drafts (LaunchWindowShape)
+    // MTP: the depth its drafter proposes for the next round. The window's chain, except in the
+    // copy window (copy = true), whose rounds verify a copy proposal and draft the deepest other
+    // window's depth.
     std::uint32_t depth     = 0;
     bool copy               = false;
     std::uint32_t min_batch = 1; // the smallest speculative batch its graphs cover
+    std::uint32_t rows      = 0; // the batches it is for (LaunchWindowShape)
     std::uint32_t batches   = 0; // the batches its graphs cover, bit (batch - 1)
     std::size_t graph_bytes = 0; // its part of the graph allowance
     DecodeGraphFamily graphs;
@@ -464,6 +468,11 @@ struct SequenceState {
     std::uint32_t dflash_context_frontier = 0;
     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
     std::uint32_t mtp_draft_count = 0;
+    // Beside mtp_drafts, what the drafter's steps might have drafted, where the engine runs side
+    // drafts: the first mtp_choice_count steps', none where the drafts are not the last round's
+    // drafter's (a prefill's, a copy proposal).
+    std::array<DraftStepChoices, qwen3_5::kMtpDecodeMaximumDrafts> mtp_choices{};
+    std::uint32_t mtp_choice_count = 0;
     bool tail_hidden_valid        = false;
     bool endpoint_valid           = false;
     RewriteCheckpoint rewrite_checkpoint;
@@ -737,7 +746,7 @@ public:
     const std::uint32_t shared_prefix_capacity;
     const std::uint32_t prefill_chunk;
     const std::uint32_t kv_lease_window; // EngineOptions::kv_lease_window (0: the whole output)
-    const std::uint32_t draft_window;        // the largest launch window
+    const std::uint32_t draft_window;    // the widest launch window
     const std::uint32_t default_draft_depth; // a request's depth unless it chooses one
     const SpeculativeBackend speculative_backend;
     const KvCacheStorage kv_storage;
@@ -751,6 +760,7 @@ public:
     // the shortest suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
+    const bool side_drafts;                               // a launch window has side drafts
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
@@ -819,8 +829,8 @@ public:
     // has none (weight_walk_rule) or --weight-walk is off.
     std::unique_ptr<WeightWalk> weight_walk;
     DecodeGraphFamily ordinary_graphs;
-    // Ascending by drafts; the last is draft_window. A step's speculative launch runs at the
-    // smallest window that covers its rows (launch_window_index).
+    // As the plan lays them out (launch_window_shapes), ascending by chain. A step's speculative
+    // launch runs in the first that covers its rows (launch_window_index).
     std::vector<LaunchWindow> launch_windows;
     std::size_t launch_window_index = 0;
 

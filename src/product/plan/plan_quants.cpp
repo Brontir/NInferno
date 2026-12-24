@@ -177,8 +177,6 @@ DryRunInputs inputs_for(const DryRunInputs& inputs, const QuantListing& quant) {
     return out;
 }
 
-namespace {
-
 convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     const auto& m = facts.model;
     if (!inputs.proposal_planned) { return {}; }
@@ -260,8 +258,6 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
                                      facts.shape.experts > 0, mtp_read,
                                      target ? &*target : nullptr);
 }
-
-} // namespace
 
 void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
                               const convert::FetchOptions& fetch, const std::string& quant) {
@@ -1622,8 +1618,9 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
     out << "\n";
     if (s.engine.backend != SpeculativeBackend::None) {
         out << "         load " << spec::load_label(s.load) << ", at "
-            << inputs.options.max_concurrency << " streams depth " << s.depth_at_concurrency
-            << "\n";
+            << inputs.options.max_concurrency << " streams depth " << s.depth_at_concurrency;
+        if (!s.side_drafts.empty()) { out << ", side drafts " << side_drafts_label(s.side_drafts); }
+        out << "\n";
     }
     if (s.with_thinking && s.without_thinking) {
         const auto text = [](const SpeculationReport::ThinkingVariant& v) {

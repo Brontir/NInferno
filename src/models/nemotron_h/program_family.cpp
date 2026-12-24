@@ -452,7 +452,7 @@ private:
                                            cudaMemcpyDeviceToDevice, s));
             }
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                     sizeof(qwen3_5::MtpDecodeEgress), s);
+                                     qwen3_5::kMtpDecodeChainEgressBytes, s);
         };
     }
 

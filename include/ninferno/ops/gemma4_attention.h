@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -128,6 +129,23 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
                       const Gemma4KvLayer& cache, cudaStream_t stream);
 
 /**
+ * Op: move one position's keys and values of every batch row, in every layer given.
+ *
+ *   For each layer, each batch row b with from[b] >= 0, every d < D and h < Hkv:
+ *     k[d, slot(to[b]), h] = k[d, slot(from[b]), h], v alike, and the two rows' scales,
+ *   slot(p) being the row's storage of position p (Gemma4KvLayer).
+ *
+ * An accepted side draft's keys and values go this way from past the chain to the draft's own
+ * place (gemma4_attention's `places`). layers: bindings as gemma4_kv_append takes them, of one
+ * batch size B and distinct planes (`stored` is ignored). from, to: contiguous device I32 [B],
+ * read on the device only; from[b] = -1 moves nothing of row b, any other from[b] and to[b] are two
+ * positions its storage holds. A bit-exact copy; every other byte is unchanged. No workspace.
+ * Stream-ordered and capture-safe: one launch for up to 62 layers, whatever the rows move.
+ */
+void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, const Tensor& to,
+                    cudaStream_t stream);
+
+/**
  * Op: Gemma 4 grouped-query Softmax Attention over one layer's slot storage, causal or block-wide.
  *
  * Math / indexing:
@@ -145,8 +163,9 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
  *   kvh cached for absolute position j,
  *
  *     score[j]     = scale * dot(FP64(q[:, h, t]), FP64(K[:, j]))
- *     prob[j]      = exp(score[j] - m) / (sum_{x in J} exp(score[x] - m) + [sinks] exp(sinks[h] - m)),
-                    m = max(max_J score, [sinks] sinks[h])
+ *     prob[j]      = exp(score[j] - m)
+ *                    / (sum_{x in J} exp(score[x] - m) + [sinks] exp(sinks[h] - m)),
+ *                    m = max(max_J score, [sinks] sinks[h])
  *     out[:, h, t] = sum_{j in J} prob[j] * FP64(V[:, j]).
  *
  *   sinks (optional, FP32 [Hq]) are learned per-head logits in score units (gpt-oss's attention
@@ -164,17 +183,27 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
  *   A batched call carries q, out [D, Hq, T, B] and positions [T, B]; batch row b is the
  *   single-sequence call above over its own binding, with the same result bits as that call.
  *
+ *   places (optional, shaped as positions) puts columns beside the chain of the others: a verify's
+ *   side drafts. Column t stands in its text at places[t]; its own key and value are stored at
+ *   positions[t], as every column's. places[t] = positions[t] is a column of the chain. A column
+ *   with places[t] < positions[t] sees the chain's keys before its place and its own:
+ *
+ *     J(t) = { j : j < places[t], and places[t] - W < j on a sliding layer } + { positions[t] }
+ *
+ *   Such columns follow all of the chain's, so no other column sees their keys. A padding column
+ *   is the last real column again, in its place too. Causal decode calls (T <= 16, no invariant
+ *   routes) of heads with D >= 256 only.
+ *
  * Supported domain:
- *   [D, Hq, Hkv, window] with D in {64, 128, 256, 512} (128-column warp slices; a 64-wide head is one
- *   slice of its own), Hq a
- *   multiple of Hkv with the GQA group Hq / Hkv in 1..16 (powers of two have their own instances,
- *   every other group shares one that reads it at run time), and any window >= 0 (0: full
- *   layer). The shipped profiles are points of this set: [256,16,8,1024] and [512,16,2,0]
- *   (26B-A4B), [256,32,16,1024] and [512,32,4,0] (31B), [256,16,8,1024] and [512,16,1,0] (12B);
- *   the DFlash drafters' [128,32,8,2048|0] (26B-A4B), [128,64,8,2048|0] (31B), [128,32,8,2048|0]
- *   (12B). mask == Block is admitted only on head_dim 128 and 256 layers. Any other
- *   geometry, a negative window, or Block elsewhere throws std::invalid_argument before a route
- *   is chosen. scale is finite and positive;
+ *   [D, Hq, Hkv, window] with D in {64, 128, 256, 512} (128-column warp slices; a 64-wide head is
+ *   one slice of its own), Hq a multiple of Hkv with the GQA group Hq / Hkv in 1..16 (powers of
+ *   two have their own instances, every other group shares one that reads it at run time), and any
+ *   window >= 0 (0: full layer). The shipped profiles are points of this set: [256,16,8,1024] and
+ *   [512,16,2,0] (26B-A4B), [256,32,16,1024] and [512,32,4,0] (31B), [256,16,8,1024] and
+ *   [512,16,1,0] (12B); the DFlash drafters' [128,32,8,2048|0] (26B-A4B), [128,64,8,2048|0] (31B),
+ *   [128,32,8,2048|0] (12B). mask == Block is admitted only on head_dim 128 and 256 layers. Any
+ *   other geometry, a negative window, or Block elsewhere throws std::invalid_argument before a
+ *   route is chosen. scale is finite and positive;
  *   1 <= T <= envelope.max_tokens. The drafter calls use T <= 16; wider T is served by the same
  *   routes as the target profiles and is not tuned for head_dim 128.
  *
@@ -215,11 +244,23 @@ void gemma4_kv_append(const Tensor& k, const Tensor& v, const Tensor& positions,
     const WorkspaceArena& arena, std::int32_t batch, std::int32_t head_dim, std::int32_t q_heads,
     std::int32_t kv_heads, Gemma4AttentionEnvelope envelope, std::int32_t window);
 
+/**
+ * The signal bytes (DeviceArena's signal_bytes, ArenaPage::signals) with which decode calls of
+ * `batch` rows under the invariant route profile set none in their workspace: 0 outside it, and
+ * where no kernel of the geometry uses signals. In an arena with fewer the calls give the same
+ * bytes and take two memsets each.
+ */
+[[nodiscard]] std::size_t gemma4_attention_signal_bytes(std::int32_t head_dim, std::int32_t q_heads,
+                                                        std::int32_t kv_heads,
+                                                        Gemma4AttentionEnvelope envelope,
+                                                        std::int32_t window,
+                                                        std::int32_t batch = 1);
+
 void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLayer& cache,
                       float scale, Gemma4AttentionEnvelope envelope, WorkspaceArena& workspace,
                       Tensor& out, cudaStream_t stream,
                       Gemma4AttentionMask mask = Gemma4AttentionMask::Causal,
-                      const Tensor* sinks = nullptr);
+                      const Tensor* sinks = nullptr, const Tensor* places = nullptr);
 
 /**
  * Minimum workspace capacity for every T in [1, envelope.max_tokens] and every mask at one
