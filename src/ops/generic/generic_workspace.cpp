@@ -130,9 +130,10 @@ std::size_t rmma_group_sums_bytes(WeightCodec codec, std::int32_t k, std::int32_
 namespace {
 // Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
 // weight itself (no FP16 copy): a format it reads, whole K runs, and the speed profile's widths
-// (volta_hmma_max_tokens; inside a prefill a call of 17 tokens or more takes the tiled route).
+// (volta_hmma_max_tokens; inside a prefill every call takes the tiled route, prefill_route_tokens).
 bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
-    if (max_tokens > volta_hmma_max_tokens() || current_features().mma_tensor) return false;
+    if (prefill_route_tokens(max_tokens) > volta_hmma_max_tokens() || current_features().mma_tensor)
+        return false;
     Weight w{};
     w.qtype = qtype;
     try {
