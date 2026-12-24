@@ -602,7 +602,7 @@ inline constexpr int kMoeW4a8BlockM = 64; // slots per CTA (divides kJobColumns)
 //   Q4_K    Qwen 35B-A3B       128      4     546 > 307   768 > 523  1514 >  665  2523 > 1799
 //   Q4_K    Gemma 4 26B-A4B    128      8     528 > 356   742 > 553  1366 >  860  2264 > 1928
 //   MXFP4   gpt-oss-20b         64      8     453 > 319   809 > 550  1320 >  900  2191 > 1996
-// Over 21 layers on six boards no call of 64 tokens or more that keeps the streaming tiles is
+// Over 39 layers on six boards no call of 64 tokens or more that keeps the streaming tiles is
 // behind the wide ones (tools/fits/moe/wide_slots.py, DECISIONS 184). Past the limit the two still
 // meet later in many layers of 256 experts, at 12 to 24 slots.
 inline constexpr double kMoeWideReadBytes   = 1.05;
