@@ -244,7 +244,7 @@ The duels are held before the served graphs are captured:
 - *Who wins.* The route of the fastest row, if it gains at least 1 % on the one the call takes
   without a duel. The call then answers with the authority `duel`.
 - *Beside a companion.* On boards whose rounds run beside the kernel that reads weights ahead
-  ([DECISIONS 128](decisions.md)) the rows of a call that the ring tile may take run beside it
+  ([DECISIONS 132](decisions.md)) the rows of a call that the ring tile may take run beside it
   too. It holds registers and shared memory of half of the SMs, and other kernels start some of
   their CTAs late there: a gate and up of 66 MB (Gemma 4 12B Q4_K_M, six tokens) took ggml's
   vector kernel 94 us on an RTX 4090, not 75, and 120 us on an RTX 5070 Ti, not 88. The tile

@@ -4773,7 +4773,7 @@ The sign changes with the board and the format: no rule takes these widths, and 
 
 **What would reverse it.** A served cell that loses 1 % or more against the engine without the tile, twice, with the round's linears as the cause. For the price: a card or a model whose loss is above these.
 
-## 128. A companion kernel reads the next weights into the L2 while a round's light kernels run (23.12, A/B on seven boards)
+## 132. A companion kernel reads the next weights into the L2 while a round's light kernels run (24.12, A/B on eight boards)
 
 **Question.** At one sequence the DRAM is busy for about 60 % of a round (Gemma 4 12B Q4_K_M: 4.0 of 7.1 ms on an RTX 5090, 6.8 of
 11.4 on an RTX 4090), and the int8 ring tile already reads as fast as the DRAM goes. What can the DRAM do in the rest?
@@ -4787,11 +4787,16 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
 - **Trial:** a graph's first 96 replays, half without the companion. It stays where the median replay is 0.5 % shorter with it. Graphs
   of 28 and 32 tokens make the same calls among as many kernels, and have a trial each.
   Tiles heavy in instructions wait for their SMs more than for the DRAM: Qwen3.8-27B UD-IQ3_XXS on an RTX 4070 Ti SUPER, one
-  sequence, took 26.90 ms a round without it, 27.41 with it, and 26.89 with the trial.
-- **A call it cannot follow** (another kernel's) leaves no marks. Its weight counts as still to come until the next call of the
-  tile begins, so the companion reads past a small one and stays quiet over a large one.
+  sequence, took 26.90 ms a round without it, 27.39 with it, and 26.87 with the trial.
+- **What other kernels read in between**, a dense call of another kernel or attention its keys and values, counts as still to come
+  until the next followed call begins. The L2 keeps what was read until about its own size has come after it, so a weight is read
+  ahead only where it fits 80 % of the L2 with all that comes before its use. Qwen3.8-27B at 28 000 tokens on an RTX 4090 reads
+  115 MB of keys and values a layer through 72 MB of L2: weights read past them were gone and read twice, attention took 660 us a
+  round longer, and of 24.57 ms a round the companion saved 0.14, not 0.86.
 - **A call that leaves it no place** on its SMs, by the call's registers and shared memory, ends it. That is most often the head,
   a graph's last call: on an RTX 4070 Ti SUPER its 16-bit tiles of 40 and 48 columns.
+- **The last call of a graph** has nothing behind it to read. The companion leaves when its window is full or when the call begins:
+  beside it a head of 56 columns took 57 us longer on an RTX 4070 Ti SUPER.
 - **The duel of a start** ([the duel](route-regret.md#the-duel)) times its rows beside the companion, and counts what it gives the
   tile, which no row shows.
 - `--weight-walk on` skips the trial, `off` runs none.
@@ -4808,24 +4813,35 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
   come beside a small waiting kernel: two of the 66 SMs of an RTX 4070 Ti SUPER were closed to the ring tile so, and an IQ3_S
   17408x5120 call of eight tokens took 94 us instead of 69.
 - Real loads. An SM drops up to a third of `prefetch.global.L2` instructions that follow one another closely.
+- Marks that take no registers where the ring's tile has none left. Written ahead of a unit's loads they left the 16-bit tile of 64
+  columns none for the loads' addresses, and eight of them came from local memory a unit (sm_89, Q4_K): calls of 30 and 32 tokens
+  took 5 to 27 % longer on an RTX 4090, 4070 Ti and 4070 Ti SUPER, beside a companion or not. The 16-bit tiles write them behind the
+  loads, those that quantize at a unit's end, and the 8-bit ones, which have registers to spare, ahead of the loads.
 
 **Exam.** Gemma 4 12B Q4_K_M with its drafter, a server of eight lanes, milliseconds a round without the companion / with the trial
 at 1, 2, 4 and 8 sequences. Servers in the order off, auto, auto, off, 20 requests of 128 tokens a sequence; zero is 0.5 % or less:
 
 | Board | 1 | 2 | 4 | 8 |
 |---|---:|---:|---:|---:|
-| RTX 5090 | 6.73 / 6.48 (-3.8 %) | 7.68 / 7.53 (-2.1 %) | 8.21 / 8.16 (-0.5 %) | 11.12 / 11.11 (zero) |
-| RTX 5070 Ti | 11.74 / 11.55 (-1.5 %) | 13.39 / 13.03 (-2.7 %) | 15.58 / 15.60 (zero) | 18.97 / 18.97 (zero) |
-| RTX 4090 | 10.93 / 10.33 (-5.5 %) | 12.25 / 11.47 (-6.3 %) | 14.30 / 13.62 (-4.7 %) | 17.02 / 16.44 (-3.4 %) |
-| RTX 4070 Ti SUPER | 15.65 / 14.88 (-4.9 %) | 17.44 / 16.77 (-3.8 %) | 20.65 / 20.19 (-2.2 %) | 24.73 / 24.70 (zero) |
-| RTX 4070 Ti | 20.14 / 19.38 (-3.8 %) | 22.21 / 21.28 (-4.2 %) | 25.94 / 25.16 (-3.0 %) | 30.88 / 30.28 (-2.0 %) |
-| RTX 4060 Ti | 33.59 / 32.55 (-3.1 %) | 36.79 / 35.75 (-2.8 %) | 42.52 / 41.58 (-2.2 %) | 50.24 / 49.57 (-1.3 %) |
+| RTX 5090 | 6.77 / 6.50 (-4.0 %) | 7.72 / 7.57 (-2.0 %) | 8.37 / 8.19 (-2.1 %) | 11.35 / 11.18 (-1.5 %) |
+| RTX 5070 Ti | 11.72 / 11.55 (-1.5 %) | 13.38 / 13.05 (-2.5 %) | 15.62 / 15.44 (-1.1 %) | 18.97 / 18.95 (zero) |
+| RTX 4090 | 10.99 / 10.32 (-6.1 %) | 12.28 / 11.53 (-6.1 %) | 14.38 / 13.71 (-4.6 %) | 17.21 / 16.62 (-3.4 %) |
+| RTX 4070 Ti SUPER | 15.66 / 14.97 (-4.4 %) | 17.45 / 16.86 (-3.4 %) | 20.65 / 20.25 (-2.0 %) | 24.65 / 24.48 (-0.7 %) |
+| RTX 4070 Ti | 20.16 / 19.46 (-3.5 %) | 22.31 / 21.42 (-4.0 %) | 25.89 / 25.28 (-2.3 %) | 30.83 / 30.26 (-1.9 %) |
+| RTX 4060 Ti | 33.53 / 32.60 (-2.8 %) | 36.81 / 35.89 (-2.5 %) | 42.47 / 41.86 (-1.5 %) | 50.10 / 49.40 (-1.4 %) |
 | RTX 3090 | 12.99 / 12.99 (zero) | 13.36 / 13.36 (zero) | 16.08 / 16.15 (zero) | 22.16 / 22.14 (zero) |
 | RTX 3060 | 28.71 / 28.70 (zero) | 33.07 / 32.99 (zero) | 40.78 / 40.90 (zero) | 51.22 / 51.24 (zero) |
 
-A long conversation keeps the gain. Six prompts of 12 000 to 14 000 tokens after short ones, on which the trial had fallen, one
-sequence: 7.23 / 6.94 ms on an RTX 5090, 11.57 / 10.92 on an RTX 4090, 12.45 / 12.28 on an RTX 5070 Ti, 16.55 / 15.81 on an RTX 4070
-Ti SUPER, each within 0.6 % of a round of its gain on the short ones.
+A long conversation, one sequence, its prompts after short ones on which the trial had fallen:
+- Gemma 4 12B at 12 000 to 14 000 tokens keeps most of its gain: 7.23 / 7.02 ms on an RTX 5090, 11.57 / 10.98 on an RTX 4090,
+  12.44 / 12.32 on an RTX 5070 Ti, 16.55 / 15.88 on an RTX 4070 Ti SUPER.
+- Qwen3.8-27B UD-Q4_K_S on an RTX 4090: 23.49 / 22.96 at 12 000 tokens, 24.65 / 24.03 at 28 000, and 22.20 / 21.51 on the short
+  prompts.
+- **Open:** the same model on an RTX 5090 keeps little of it, 13.97 / 13.46 on the short prompts, 14.54 / 14.46 at 14 000 tokens, and
+  takes 0.7 % longer at 29 000, 14.87 / 14.98, until the graph's next trial sends the companion away. Its keys and values are int8
+  there, and two CTAs of their attention, 192 threads of 168 registers each, fill an SM's register file. Beside the companion the
+  second one waits for the first to end: at 29 000 tokens a round's 16 calls take 1.46 ms, not 0.80, and the matrix calls give back
+  0.50. At 136 registers a thread both would fit beside it.
 
 **What it costs.** An RTX 5090 is at its 575 W limit with it at one sequence and runs 4 % lower clocks; the gain above is after that.
 
