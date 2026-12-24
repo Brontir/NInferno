@@ -1004,6 +1004,18 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "the comment names no board or timing: none left out; other geometries take "
                    "the rules of their KV head count",
                    "causal_cache/int8/plan.cpp at kTwoCtasPerSmMaxWidth")},
+    {kInt8CausalPlan, "kOneCtaKeyTiles",
+     Holdout::none("the RTX 3090 and RTX 3060, 24/4 heads, 1 to 8 tokens, windows of 512 to 28K "
+                   "keys (the causal attention bench)",
+                   "both boards of sm_86 at hand fitted it: none left out; the turns they gave are "
+                   "beside it",
+                   "causal_cache/int8/plan.cpp at kOneCtaKeyTiles")},
+    {kInt8CausalPlan, "kUnevenWaveKeyTiles",
+     Holdout::none("the RTX 5070 Ti, 24/4 heads, eight tokens of 2, 4 and 8 sequences, windows of "
+                   "512 to 28K keys each (the causal attention bench)",
+                   "the one board at hand whose wave leaves more than a fifteenth of its SMs idle: "
+                   "none left out",
+                   "causal_cache/int8/plan.cpp at kUnevenWaveKeyTiles")},
 
     // NVFP4 and FP8 activation routes.
     {kNvfp4AttnInput, "kNvfp4AttnInputFirstA4Tokens",

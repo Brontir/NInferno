@@ -10,44 +10,31 @@
 #include "ops/kv_cache/append/launch.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "core/device_class.h"
-#include "core/measured_boards.h"
 
 #include <cstdlib>
 
 namespace ninferno::ops::detail {
 namespace {
 
-// The twelve-warp schedule for three row tiles, by the nearest measured board. DFlash2 decode at a
-// 24K window, six passes: A100 127.1 -> 131.8 tok/s, RTX 4090 154.1 -> 156.9, A10 69.2 -> 70.1;
-// short windows within noise. The RTX 3090 loses at depth (128.3 -> 125.5), as in ninfer-all's own
-// profile, and keeps six warps.
-constexpr measured::Gate kWideGroupedPays[] = {{measured::kA100Sxm40, true},
-                                               {measured::kRtx4090, true},
-                                               {measured::kA10, true},
-                                               {measured::kRtx3090, false}};
-
-bool wide_grouped_takes() {
-    return !invariant_routes_active() && measured::measured_gate(kWideGroupedPays);
-}
-
 template <class G, int Tokens, class Input, bool Writable>
 void grouped(const CausalAttentionOperands& p, Int8KvCacheView<Writable> cache, Input input,
-             CausalKvPartition partition, CausalPartialView partial, cudaStream_t stream) {
+             const Int8KvCausalPlan& plan, CausalPartialView partial, cudaStream_t stream) {
     using Instance    = Int8KvGroupedInstance<G, Tokens>;
     const auto invoke = [&]<bool MultiBatch, bool Masked>() {
-        if constexpr (Instance::kHasWide) {
-            if (wide_grouped_takes()) {
-                launch_int8_kv_grouped_mma<G, typename Instance::WideSchedule, MultiBatch, Masked>(
-                    p, cache, input, partition, partial, stream);
-                return launch_causal_natural_merge<G, typename Instance::Merge, MultiBatch, Masked,
-                                                   false>(p, cache.valid_columns, partition,
-                                                          partial, stream);
-            }
-        }
-        launch_int8_kv_grouped_mma<G, typename Instance::Schedule, MultiBatch, Masked>(
-            p, cache, input, partition, partial, stream);
+        const auto launch = [&]<class Schedule>() {
+            launch_int8_kv_grouped_mma<G, Schedule, MultiBatch, Masked>(
+                p, cache, input, plan.partition, partial, stream);
+        };
+        if constexpr (!int8_kv_two_cta_tile(MultiBatch))
+            launch.template operator()<typename Instance::DecodeSchedule>();
+        else if constexpr (!kInt8KvOneCtaTile)
+            launch.template operator()<typename Instance::Schedule>();
+        else if (plan.one_cta_per_sm)
+            launch.template operator()<typename Instance::DecodeSchedule>();
+        else
+            launch.template operator()<typename Instance::Schedule>();
         launch_causal_natural_merge<G, typename Instance::Merge, MultiBatch, Masked, false>(
-            p, cache.valid_columns, partition, partial, stream);
+            p, cache.valid_columns, plan.partition, partial, stream);
     };
     if (p.batch == 1) {
         if (cache.valid_columns)
@@ -64,12 +51,12 @@ void grouped(const CausalAttentionOperands& p, Int8KvCacheView<Writable> cache, 
 
 template <class G, class Input, bool Writable>
 void grouped_instance(const CausalAttentionOperands& p, Int8KvCacheView<Writable> cache,
-                      Input input, CausalKvPartition partition, CausalPartialView partial,
+                      Input input, const Int8KvCausalPlan& plan, CausalPartialView partial,
                       cudaStream_t stream) {
     switch (p.width) {
 #define NINFERNO_INT8_GROUPED(T)                                                                   \
     case T:                                                                                        \
-        return grouped<G, T>(p, cache, input, partition, partial, stream)
+        return grouped<G, T>(p, cache, input, plan, partial, stream)
         NINFERNO_INT8_GROUPED(1);
         NINFERNO_INT8_GROUPED(2);
         NINFERNO_INT8_GROUPED(3);
@@ -97,7 +84,7 @@ void execute_grouped(const Tensor& q, const Tensor& positions, float scale,
                                   cache.num_kv_heads);
     p.gate = gate;
     with_causal_geometry(plan.query_heads, plan.kv_heads, [&]<class G>() {
-        grouped_instance<G>(p, view, input, plan.partition, partial.view(), stream);
+        grouped_instance<G>(p, view, input, plan, partial.view(), stream);
     });
 }
 
