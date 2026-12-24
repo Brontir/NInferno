@@ -319,6 +319,10 @@ struct I8ScheduleInfo {
 inline constexpr std::int32_t kR8MaxTokens    = 4;
 inline constexpr std::int32_t kR8DecodeTokens = 1;
 [[nodiscard]] bool r8_fits(QType qtype, std::int32_t k, std::int32_t tokens);
+// Whether the quantized activation of `slots` columns of K values, and below sm_80 the copy of a
+// codebook's grid, fit one CTA's shared memory: r8_fits without the generic kernel's token range
+// (the MoE R8 has its own, moe_internal.h kR8JobColumns).
+[[nodiscard]] bool r8_activation_fits(QType qtype, std::int32_t k, std::int32_t slots);
 // The multiple of K an R8 weight needs: a lane loads w4a8_span * w4a8_stride 32-value blocks
 // together (generic_w4a8.cuh: two for Q4_K and Q5_K, four for Q6_K and Q3_K, one otherwise).
 [[nodiscard]] std::int32_t r8_k_values(QType qtype);
