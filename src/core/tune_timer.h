@@ -73,12 +73,11 @@ public:
     // an RTX 3060 and an RTX 3090, 5 to 15 us more on an RTX 5090, 6 to 20 us on an RTX 4070 Ti.
     void evict(int i);
 
-    // Launches a projection that writes `bytes` at `x` and is written to be followed
-    // (core/pdl.cuh): the next launch may start at once, and waits for that. Until then this one
-    // reads `read` bytes of memory, of what evict(i) left alone and one L2 at most. It holds its
-    // SMs under the split of their memory that kernels with shared memory ask for: beside another
-    // split none of those starts, and a route's launch under this one would show no time saved.
-    void project(void* x, std::size_t bytes, std::size_t read, int i);
+    // Launches a projection that writes `bytes` at `x` after it has read `read` bytes of memory, of
+    // what evict(i) left alone and one L2 at most. `release`: the next launch may start under it
+    // (core/pdl.cuh). It holds its SMs under the split of their memory that kernels with shared
+    // memory ask for: beside another split none of those starts.
+    void project(void* x, std::size_t bytes, std::size_t read, int i, bool release);
 
     // Launches one thread that holds the stream for `us` microseconds, for a kernel of another
     // stream to take its SMs meanwhile.

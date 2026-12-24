@@ -158,8 +158,10 @@ void RoundRace::fill(int i) {
     timer.evict(i);
     // More than a companion's window, so that it leaves the next launch's weight alone.
     WeightWalk::passes(timer_.stream_, device_class().l2_bytes);
+    // As the models have it: a norm joins the projection before it, and the call starts under the
+    // norm; behind a projection alone the call starts at its end.
     const Tensor& product = hidden_ ? branch_ : x_;
-    timer.project(product.data, product.bytes(), before_bytes_, i);
+    timer.project(product.data, product.bytes(), before_bytes_, i, hidden_.has_value());
     if (hidden_) {
         ops::gemma4_residual_norm(*hidden_, {branch_}, gain_, 1e-6F, 1.0F, {{gain_, x_}},
                                   timer_.stream_, true);

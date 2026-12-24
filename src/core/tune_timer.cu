@@ -62,8 +62,9 @@ constexpr unsigned kTwoValues = 0x3c3c3c3cU; // finite BF16: no kernel's time de
 
 // Four reads of a thread are under way at a time: 32 KB an SM, three times what the memory's
 // latency holds of an RTX 5090's share of its rate.
-__global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, std::size_t words) {
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+__global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, std::size_t words,
+                                  bool release) {
+    if (release && threadIdx.x == 0) pdl::trigger_dependents();
     pdl::wait_for_dependencies();
     const std::size_t step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
     unsigned acc           = 0;
@@ -140,7 +141,7 @@ void TuneTimer::evict(int i) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i) {
+void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i, bool release) {
     CUDA_CHECK(cudaFuncSetAttribute(projection_kernel,
                                     cudaFuncAttributePreferredSharedMemoryCarveout, 100));
     const std::size_t half = flush_.bytes / 2;
@@ -148,7 +149,7 @@ void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i) {
     CUDA_CHECK(pdl::launch_dependent({dim3(2 * multiprocessors()), dim3(256), 0, stream_},
                                      projection_kernel, static_cast<uint4*>(x), bytes / 16,
                                      reinterpret_cast<const uint4*>(weight),
-                                     std::min(read, half) / 16));
+                                     std::min(read, half) / 16, release));
 }
 
 void TuneTimer::wait(double us) {

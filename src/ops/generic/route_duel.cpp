@@ -139,6 +139,20 @@ std::optional<DuelResult> from_json(const Json& entry) {
 
 double fastest(const std::vector<double>& rows) { return *std::ranges::min_element(rows); }
 
+// What a row takes: the mean of those that lie above the fastest by the rounding of their two time
+// stamps alone. A stamp ticks every 1.024 us on the consumer boards, a quarter of a microsecond a
+// call over a row of four, as much as separates the first routes of a call of 12.
+double quiet_us(const std::vector<double>& rows) {
+    constexpr double kStampsUs = 2 * 1.024;
+    const double least         = fastest(rows);
+    double sum                 = 0;
+    int n                      = 0;
+    for (const double us : rows) {
+        if (us <= least + kStampsUs) sum += us, ++n;
+    }
+    return sum / n;
+}
+
 } // namespace
 
 std::string_view duel_kernel_digest() {
@@ -191,7 +205,7 @@ bool helped_by_companion(Route route) {
 double companion_us(double us) { return std::min(kCompanionUs, kCompanionShare * us); }
 
 double Duel::row_us(std::size_t route) const {
-    return fastest(rows_[route]) - fastest(rows_.back());
+    return quiet_us(rows_[route]) - quiet_us(rows_.back());
 }
 
 double Duel::round_us(std::size_t route) const {
