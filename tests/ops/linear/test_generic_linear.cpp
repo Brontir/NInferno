@@ -2297,8 +2297,8 @@ int check_nvfp4_a8_routes() {
         const ops::ScopedPrefillRoutes prefill(true);
         if ((!ranked && (r8.family == generic::Family::W4a8Mma) != speed_w4a8) ||
             (r8p.family == generic::Family::W4a8Mma) == tiled ||
-            (tiled && ((fixed.has_value() && !ranked && !(r8 == *fixed)) ||
-                       !(r8p == *fixed_prefill))) ||
+            (tiled &&
+             ((fixed.has_value() && !ranked && !(r8 == *fixed)) || !(r8p == *fixed_prefill))) ||
             generic::owned_prefill_w4a8(dw.weight, a8, t) == tiled) {
             std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
                       << generic::route_name(r8p) << "\n";
