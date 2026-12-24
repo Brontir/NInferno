@@ -136,6 +136,9 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
                                             parameters.model.config().draft->position_capacity())
                   : parameters.model.config().text.max_position_embeddings,
           .copy_rounds    = family_copy_rounds(models::StateFamily::Qwen35),
+          .side_drafts    = family_side_drafts(parameters.model.config().text.qwen4
+                                                   ? models::StateFamily::Qwen4
+                                                   : models::StateFamily::Qwen35),
           .joined_prefill = family_joins_prefill(parameters.model.config().text.qwen4
                                                      ? models::StateFamily::Qwen4
                                                      : models::StateFamily::Qwen35) &&

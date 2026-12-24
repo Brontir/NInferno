@@ -205,7 +205,8 @@ rounds). A side draft (`--side-drafts`) is such a choice, verified in the same r
 chain. Where the chain breaks at its parent and the target's token is the side draft, the round goes
 on from it and yields the token after it too: it is mended.
 
-- **Columns.** `[anchor, d1..dk, s1..sm]`, at most 16. A side draft whose parent is column `q` stands
+- **Columns.** `[anchor, d1..dp, s1..sm]`, at most 16, where `p` is at most the chain's `k` drafts: a
+  round need not verify the whole chain. A side draft whose parent is column `q` stands
   at place `base + q + 1` of the text, for RoPE and the sliding window. Its keys and values are
   written past the chain, at `base +` its column. It sees the chain up to its parent and itself, and
   no other column sees it (`gemma4_attention`'s `places`, one more compare in the mask).
@@ -216,17 +217,20 @@ on from it and yields the token after it too: it is mended.
 - **State.** The accepted side draft's keys and values move to place `base + n + 1` in every layer
   that owns them, one launch for all (`ops::gemma4_kv_move`). The round's hidden column is the side
   draft's.
-- **Where they come from.** A drafter step returns its eight likeliest tokens with their
-  probabilities in the launch that takes its argmax (`ops::draft_choices`). The host ranks the
-  choices of every place by the choice's own probability times the cube of each draft's before it
-  (the drafter overrates its chain: a draft it gives 0.85 holds in 48 % of the rounds that reach
-  it), and gives the next launch as many as its columns leave free beside each row's chain
-  (`models/qwen3_5/program/planning/side_drafts.h`).
+- **Which places.** A drafter step returns its eight likeliest tokens with their probabilities `p` in
+  the launch that takes its argmax (`ops::draft_choices`). A choice `c` holds at a place the round
+  reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 156),
+  and the round reaches a place with the product of the chain's chances before it. The columns go to
+  the largest products, a draft of the chain and a side draft alike, so an unlikely tail of the
+  chain gives its columns to the second choices of its first places
+  (`choose_draft_columns`, `models/qwen3_5/program/planning/side_drafts.h`).
 - **How many.** For every depth and number of rows the count whose rounds take the least time over
   the sections the pair was measured on: the tokens it adds to a section's round against the price
-  of a round with that many more columns (`spec::priced_side_drafts`, DECISIONS 127). Each count has
+  of a round with that many more columns (`spec::priced_columns`, DECISIONS 127 and 156). The depth
+  under load is chosen with the count that pays beside it (`spec::facts_load`). Each count has
   a launch window of its own, so a batch's graph has exactly the columns it runs. None on the
-  26B-A4B: a further column decodes experts of its own, which the price does not know.
+  26B-A4B, which chooses among as many places as its chain has drafts: a further column decodes
+  experts of its own, which the price does not know.
 - **Without them.** The first round after a prefill (no drafter step ran yet), a request with a token
   mask or a draft depth of its own, a copy round, and `--activations exact`.
 

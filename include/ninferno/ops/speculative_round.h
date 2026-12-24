@@ -193,6 +193,75 @@ void speculative_accept_sparse_drafts(
     Tensor& accepted_drafts, std::int32_t token_domain, const SamplingConfig* configs,
     SpeculativeAcceptExecutionEnvelope envelope, WorkspaceArena& workspace, cudaStream_t stream);
 
+// What a drafter's shares say of the target's tokens (speculative_prepare_draft_columns): the
+// chance of a choice is `cover` times its share to the power `sharpness`, over the sum of those
+// powers.
+struct SpeculativeChoiceLaw {
+    float sharpness = 1.0F; // in (0, 4]
+    float cover     = 1.0F; // in (0, 1]
+};
+
+/**
+ * Op: speculative_prepare_draft_columns
+ *
+ * speculative_prepare_verify_inputs for a round that verifies the likeliest places of a row's draft
+ * tree: the first drafts of its chain and side drafts beside them, chosen among the tokens the
+ * drafter weighed for each place.
+ *
+ * Math / indexing:
+ *   Row b's drafter drafted a chain of current_extents[b] drafts and weighed the tokens
+ *   choices[:,i,b] for place i with the shares p[c]=probabilities[c,i,b]. The chance of choice c
+ *   there is
+ *
+ *     t(c,i) = law.cover * p[c]^law.sharpness / sum_j p[j]^law.sharpness,
+ *
+ *   that the chain holds up to place i the product H(i) of the chances of drafts 0..i-1, and that
+ *   the choice brings a token H(i)*t(c,i), at most the chain's own there. The row verifies the
+ *   min(T-1,room[b]) choices of the largest chances; equal ones: the earlier place, and there the
+ *   chain's draft first, then the lower rank. So the chain's are its first E drafts, every other
+ *   stands beside one of them, and those m are its side drafts, likeliest first:
+ *   chain_extents[b]=E, chain_columns[b]=E+1. A row with whole_chains[b]!=0, or without any chance,
+ *   verifies its chain alone, E the least of its extent, T-1 and room[b]. The drafts must be the
+ *   drafter's own choice (its likeliest), not a draw: which of them is verified depends on them.
+ *   With last=E+m, for 0<=j<T:
+ *
+ *     verify_ids[j,b]      = anchors[b] at j=0 and j>last, drafts[j-1,b] at 0<j<=E, the side
+ *                            draft j-E at E<j<=last;
+ *     verify_drafts[j-1,b] = verify_ids[j,b], j>0;
+ *     positions[j,b]       = base_positions[b]+min(j,last);
+ *     places[j,b]          = the same up to j=E, a side draft's base_positions[b]+i+1 for place i;
+ *     rope_positions[j,b]  = rope_positions[0,b]+places[j,b]-base_positions[b];
+ *     valid_columns[b]     = last+1.
+ *
+ *   A padding column (j>last) has the last column's place. The law and the order are
+ *   choose_draft_columns' on the host (src/models/qwen3_5/program/planning/side_drafts.h).
+ *
+ * Shapes / effects:
+ *   Contiguous I32 but for probabilities, FP32: choices and probabilities [N,K,B] with N in [2,16]
+ *   and distinct choices a place, drafts[i,b] one of choices[:,i,b] (else the first stands for it),
+ *   drafts [K,B], anchors, base_positions, current_extents (in [0,K]), room, whole_chains,
+ *   valid_columns, chain_extents and chain_columns [B], verify_ids, positions, places and
+ *   rope_positions [T,B], verify_drafts [T-1,B], K in [1,15], T in [2,16]. Writes every element of
+ *   the outputs; rope_positions[0,:] is an input. No overlap, no workspace.
+ */
+struct SpeculativeDraftColumns {
+    Tensor verify_ids;     // I32 [T,B]
+    Tensor verify_drafts;  // I32 [T-1,B]
+    Tensor positions;      // I32 [T,B]
+    Tensor places;         // I32 [T,B]
+    Tensor rope_positions; // I32 [T,B]
+    Tensor valid_columns;  // I32 [B]
+    Tensor chain_extents;  // I32 [B]
+    Tensor chain_columns;  // I32 [B]
+};
+
+void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& probabilities,
+                                       const Tensor& anchors, const Tensor& drafts,
+                                       const Tensor& base_positions, const Tensor& current_extents,
+                                       const Tensor& room, const Tensor& whole_chains,
+                                       SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
+                                       cudaStream_t stream);
+
 /**
  * Op: speculative_select_accepted_hidden
  *
@@ -206,6 +275,44 @@ void speculative_accept_sparse_drafts(
  */
 void speculative_select_accepted_hidden(const Tensor& hidden, const Tensor& selectors, Tensor& out,
                                         cudaStream_t stream);
+
+/**
+ * Op: speculative_place_side_drafts
+ *
+ * Math / indexing:
+ *   For each row b with last_columns[b] != accepted_drafts[b], an accepted side draft's
+ *   (SpeculativeSideDrafts):
+ *     verify_ids[accepted_drafts[b],b] = verify_ids[last_columns[b],b],
+ *     hidden[:,accepted_drafts[b],b]   = hidden[:,last_columns[b],b],
+ *   the place its token has in the row's text. Columns 0 to accepted_drafts[b] then hold what the
+ *   round accepted, in the text's order, as they do in a round without side drafts.
+ *
+ * Shape / numeric / effects:
+ *   verify_ids is contiguous I32 [T,B], hidden contiguous BF16 [D,T,B], accepted_drafts and
+ *   last_columns contiguous I32 [B] with every value in [0,T). A bit-exact copy; every other
+ *   column is unchanged. No workspace or other state.
+ */
+void speculative_place_side_drafts(Tensor& verify_ids, Tensor& hidden,
+                                   const Tensor& accepted_drafts, const Tensor& last_columns,
+                                   cudaStream_t stream);
+
+/**
+ * Op: speculative_place_side_columns
+ *
+ * Math / indexing:
+ *   For each row b with last_columns[b] != accepted_drafts[b], an accepted side draft's:
+ *     columns[:,accepted_drafts[b],lanes[b]] = columns[:,last_columns[b],lanes[b]],
+ *   as speculative_place_side_drafts does for the rows' hidden states, here for values kept by
+ * lane.
+ *
+ * Shape / numeric / effects:
+ *   columns is BF16 [D,T,L] with contiguous columns and any stride between lanes; lanes (distinct,
+ *   in [0,L)), accepted_drafts and last_columns (in [0,T)) are contiguous I32 [B]. A bit-exact
+ *   copy; every other column is unchanged. No workspace or other state.
+ */
+void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
+                                    const Tensor& accepted_drafts, const Tensor& last_columns,
+                                    cudaStream_t stream);
 
 /**
  * Op: proposal_remap_token_ids

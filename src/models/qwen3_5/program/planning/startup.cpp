@@ -74,7 +74,10 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
                             dimension(parameters.model.resources().public_token_count)),
         options);
     validate_program_options(options, parameters.model.config().text.max_position_embeddings,
-                             kMaximumMtpDraftTokens, true);
+                             kMaximumMtpDraftTokens, true,
+                             family_side_drafts(parameters.model.config().text.qwen4
+                                                    ? models::StateFamily::Qwen4
+                                                    : models::StateFamily::Qwen35));
     if (!options.speculative.drafter.empty()) {
         throw std::invalid_argument("Qwen3.5 artifacts carry their own drafter");
     }
@@ -124,7 +127,7 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
                               std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds,
-                              bool mtp_side_drafts) {
+                              bool side_drafts) {
     if (maximum_mtp_draft_tokens > kMtpDecodeMaximumDrafts) {
         throw std::logic_error("a family's MTP depth exceeds the Program's MTP round domain");
     }
@@ -198,11 +201,11 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
     }
     if (options.speculative.side_draft_tokens != 0 &&
         options.speculative.side_draft_tokens != SpeculativeOptions::kSideDraftsAuto &&
-        (options.speculative.backend != SpeculativeBackend::Mtp || !mtp_side_drafts ||
+        (!drafts_beside_chains(options.speculative.backend) || !side_drafts ||
          options.activations == ActivationMode::Exact)) {
         throw std::invalid_argument(
-            "side drafts (--side-drafts) need MTP speculation on a model whose verify runs them "
-            "(Gemma 4), without --activations exact");
+            "side drafts (--side-drafts) need MTP or DFlash2 speculation on a model whose verify "
+            "runs them (Qwen 3.5/3.6/3.8, Gemma 4), without --activations exact");
     }
     if (!speculation_load_valid(options.speculative)) {
         throw std::invalid_argument(
@@ -239,6 +242,10 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
     case SpeculativeBackend::DFlash2:
         static_assert(spec::engine_support("qwen3_5_text").dflash_depth == 15 &&
                       spec::engine_support("qwen3_5_moe_text").dflash_depth == 15);
+        static_assert(spec::engine_support("qwen3_5_text").chooses_columns ==
+                          family_side_drafts(models::StateFamily::Qwen35) &&
+                      spec::engine_support("qwen3_5_moe_text").chooses_columns ==
+                          family_side_drafts(models::StateFamily::Qwen35));
         if (!depths_within(15)) {
             throw std::invalid_argument("masked draft window must be in [1,15]");
         }

@@ -188,6 +188,7 @@ NOT_DECIDING = {
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
     # per-op API headers and helpers pulled in beside the selector: they decide nothing
+    "include/ninferno/ops/gated_delta_net.h",
     "include/ninferno/ops/gemma4_attention.h", "include/ninferno/ops/gemma4_fused.h",
     "include/ninferno/ops/gemma4_moe.h", "include/ninferno/ops/linear_add.h",
     "include/ninferno/ops/rmsnorm.h", "include/ninferno/ops/silu_mul.h", "include/ninferno/ops/sparse_moe.h",

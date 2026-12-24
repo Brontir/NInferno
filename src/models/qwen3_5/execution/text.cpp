@@ -672,7 +672,8 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
     }
 }
 
-void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens) {
+void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens,
+                                  ops::DraftChoices* choices) {
     auto proposal_scope = work_.scope();
     const int T         = hidden.ne[1];
     require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "proposal hidden");
@@ -680,6 +681,9 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
     require_tensor_window(logits, DType::BF16, dimension(config_.vocab_size), T, "proposal logits");
     nvtx::ScopedRange proposal_range(nvtx::Name::MtpProposal, nvtx::Category::Mtp,
                                      static_cast<std::uint64_t>(T));
+    if (choices != nullptr && config_.qwen4) {
+        throw std::logic_error("Qwen4 drafts no side drafts");
+    }
     if (config_.qwen4) {
         // Qwen4: the MTP head mixer over the block's residual (widened from the BF16 carried
         // hidden), then the shared head.
@@ -716,11 +720,15 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
     } else if (proposal_head_ != nullptr) {
         Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
         project(hidden, *proposal_head_, proposal_logits, work_, ctx_.stream);
-        ops::argmax(proposal_logits, proposal_tokens,
-                    proposal_head_ids_
-                        ? proposal_head_n_
-                        : dimension(parameters_.model.resources().public_token_count),
-                    ctx_.stream);
+        const std::int32_t rows = proposal_head_ids_
+                                      ? proposal_head_n_
+                                      : dimension(parameters_.model.resources().public_token_count);
+        if (choices != nullptr) {
+            ops::draft_choices(proposal_logits, rows, proposal_head_ids_, proposal_tokens, *choices,
+                               work_, ctx_.stream);
+            return;
+        }
+        ops::argmax(proposal_logits, proposal_tokens, rows, ctx_.stream);
         if (proposal_head_ids_ != nullptr) {
             ops::proposal_remap_token_ids(proposal_tokens, proposal_head_ids_, proposal_head_n_,
                                           ctx_.stream);
@@ -728,8 +736,13 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
     } else {
         Tensor output_logits = matrix_window(logits, T);
         project(hidden, mtp_->output_head, output_logits, work_, ctx_.stream);
-        ops::argmax(output_logits, proposal_tokens,
-                    dimension(parameters_.model.resources().public_token_count), ctx_.stream);
+        const std::int32_t rows = dimension(parameters_.model.resources().public_token_count);
+        if (choices != nullptr) {
+            ops::draft_choices(output_logits, rows, nullptr, proposal_tokens, *choices, work_,
+                               ctx_.stream);
+            return;
+        }
+        ops::argmax(output_logits, proposal_tokens, rows, ctx_.stream);
     }
 }
 
@@ -891,7 +904,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                                            const Tensor& linear_state_source_slots,
                                            ops::CausalAttentionExecutionEnvelope envelope,
                                            Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                           Tap& tap) {
+                                           Tap& tap, const ops::GdnSideColumns* sides) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
     if (width <= 0 || width > static_cast<std::int32_t>(kDFlashDecodeMaximumWidth) || batch <= 0 ||
@@ -913,6 +926,13 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), width, batch},
                          "target verify batch logits");
     require_tensor_shape(target_tokens, DType::I32, {width, batch}, "target verify batch tokens");
+    if (sides != nullptr) {
+        if (config_.qwen4) { throw std::logic_error("Qwen4 verifies no side drafts"); }
+        require_tensor_shape(sides->places, DType::I32, {width, batch},
+                             "target verify batch places");
+        require_tensor_shape(sides->chain_columns, DType::I32, {batch},
+                             "target verify batch chain columns");
+    }
 
     cudaStream_t stream = ctx_.stream;
     work_.reset();
@@ -924,6 +944,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         ScopedValue<const Tensor*> state_binding(active_linear_state_source_slots_,
                                                  &linear_state_source_slots);
         ScopedValue<const Tensor*> valid_binding(active_valid_columns_, &valid_columns);
+        ScopedValue<const ops::GdnSideColumns*> sides_binding(active_sides_, sides);
         ScopedValue<std::int32_t> batch_binding(active_sequence_batch_, batch);
         const ops::ScopedRoundLanes lanes_binding(batch);
         ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
@@ -968,11 +989,12 @@ void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_pos
                                       const Tensor& kv_table_rows,
                                       const Tensor& linear_state_source_slots,
                                       ops::CausalAttentionExecutionEnvelope envelope,
-                                      Tensor& hidden, Tensor& logits, Tensor& target_tokens) {
+                                      Tensor& hidden, Tensor& logits, Tensor& target_tokens,
+                                      const ops::GdnSideColumns* sides) {
     NullTap tap;
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             tap);
+                             tap, sides);
 }
 
 void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
@@ -981,10 +1003,10 @@ void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_pos
                                       const Tensor& linear_state_source_slots,
                                       ops::CausalAttentionExecutionEnvelope envelope,
                                       Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                      DFlashFeatureSink& sink) {
+                                      DFlashFeatureSink& sink, const ops::GdnSideColumns* sides) {
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             sink);
+                             sink, sides);
 }
 
 void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidden,
@@ -1026,14 +1048,26 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
     mtp_forward_core(ids, hidden, cache_positions, rope_positions, envelope, mtp_hidden, nullptr);
 }
 
-void TextContext::mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens) {
+void TextContext::move_text_keys(const Tensor& kv_table_rows, const Tensor& from,
+                                 const Tensor& to) {
+    if (batch_text_kv_ == nullptr) { throw std::logic_error("Text KV move has no batch cache"); }
+    std::vector<PagedKVBatchLayerView> layers;
+    layers.reserve(batch_text_kv_->layers());
+    for (std::uint32_t layer = 0; layer < batch_text_kv_->layers(); ++layer) {
+        layers.push_back(batch_text_kv_->batch_layer_view(layer));
+    }
+    ops::causal_kv_move(layers, kv_table_rows, from, to, ctx_.stream);
+}
+
+void TextContext::mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens,
+                                    ops::DraftChoices* choices) {
     const std::int32_t batch = hidden.ne[1];
     require_tensor_shape(hidden, DType::BF16, {carried_hidden(), batch},
                          "MTP proposal batch hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), batch},
                          "MTP proposal batch logits");
     require_tensor_shape(draft_tokens, DType::I32, {batch}, "MTP proposal batch tokens");
-    proposal_argmax(hidden, logits, draft_tokens);
+    proposal_argmax(hidden, logits, draft_tokens, choices);
 }
 
 void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase ph) {
@@ -1116,6 +1150,7 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
                                         active_sequence_batch_});
         Tensor position_batch = cache_positions.view({width, active_sequence_batch_});
         const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
+        const Tensor* const places = active_sides_ != nullptr ? &active_sides_->places : nullptr;
         const Tensor gate_batch = gate.view({dimension(config_.attention->head_dim), dimension(config_.attention->num_attention_heads), width, active_sequence_batch_});
         ops::causal_softmax_attention(
             q_batch, k_batch, v_batch, position_batch, valid, kv_table_rows,
@@ -1124,7 +1159,8 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
              dimension(config_.attention->num_key_value_heads)},
             static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
             (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
-            *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(), &gate_batch);
+            *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(), &gate_batch,
+            places);
     } else {
         ops::causal_softmax_attention(
             qn, kn, v, cache_positions, Tensor{}, kv_table_rows,
@@ -1220,7 +1256,7 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
             gdn_projection_record(projection_input, p, *config_.gdn, conv_states, valid,
                                   *active_linear_state_source_slots_, records.conv, query_output,
-                                  key_output, value_output, gate_output, work_, s);
+                                  key_output, value_output, gate_output, work_, s, active_sides_);
         } else {
             gdn_projection_snapshot(projection_input, p, *config_.gdn, conv_states, valid,
                                     *active_linear_state_source_slots_,
@@ -1297,7 +1333,7 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
                 static_cast<float>(
                     1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
                 recurrent_states, valid, *active_linear_state_source_slots_, records.key,
-                records.value, records.gate, out_batch, s);
+                records.value, records.gate, out_batch, s, active_sides_);
         } else {
             ops::gated_delta_net_batch_update(
                 q_batch, k_batch, v_batch, g_batch, beta_batch,

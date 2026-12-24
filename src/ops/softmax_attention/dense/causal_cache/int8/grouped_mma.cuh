@@ -3,6 +3,7 @@
 
 #include "ops/softmax_attention/dense/causal_cache/int8/schedule.cuh"
 #include "ops/softmax_attention/common/causal_partition.h"
+#include "ops/softmax_attention/common/causal_row_keys.cuh"
 #include "ops/softmax_attention/common/causal_epilogue.cuh"
 #include "ops/softmax_attention/common/causal_softmax.cuh"
 
@@ -29,7 +30,7 @@ __device__ __forceinline__ void warp_max_each(float (&x)[Values]) {
 // graph's tile (Schedule::kDecode) reads all its rows and has the first key tile come in before it
 // waits for any of them; row by row, as the other tiles do it, it would wait for the L2 each time.
 template <class Geometry, class Schedule, bool MultiBatch, bool Masked, class CacheInput,
-          bool ParallelQueries = false, bool Aligned = false>
+          bool ParallelQueries = false, bool Aligned = false, bool Sides = false>
 __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
     void int8_kv_grouped_mma_kernel(
         const __nv_bfloat16* q, CacheInput input, const std::int32_t* pos,
@@ -40,7 +41,7 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
         const std::int32_t* block_tables, const std::int32_t* valid_columns,
         const std::int32_t* table_rows, std::int32_t table_stride, std::int32_t full_width,
         std::int32_t logical_capacity, CausalKvPartition partition, float scale, float* partial_acc,
-        float* partial_m, float* partial_l) {
+        float* partial_m, float* partial_l, const std::int32_t* places) {
     constexpr int TokenTile            = Schedule::kTokenTile;
     constexpr int WarpsPerCta          = Schedule::kWarps;
     constexpr int KeyBlock             = Schedule::kKeyRows;
@@ -149,6 +150,7 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
         Masked ? pos[(MultiBatch ? batch * full_width : 0) + max(valid_columns[batch], 1) - 1]
                : pos[(MultiBatch ? batch * full_width : 0) + full_width - 1];
     pos += column_base;
+    if constexpr (Sides) places += column_base;
     if constexpr (CacheInput::writes_cache) {
         input.k += static_cast<std::int64_t>(256) * Geometry::KVHeads * column_base;
         input.v += static_cast<std::int64_t>(256) * Geometry::KVHeads * column_base;
@@ -608,6 +610,7 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
             causal_row_to_qt<Geometry>(row1, kv_head, q_head1, token1);
             const int qabs0 = (row0 < tile_tokens * Geometry::GroupSize) ? pos[token0] : -1;
             const int qabs1 = (row1 < tile_tokens * Geometry::GroupSize) ? pos[token1] : -1;
+            const CausalRowKeys<Sides> sees0(qabs0, places, token0), sees1(qabs1, places, token1);
             float bm0 = -CUDART_INF_F, bm1 = -CUDART_INF_F;
 #pragma unroll
             for (int jt = 0; jt < QkNtPerWarp; ++jt) {
@@ -616,19 +619,19 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
                 const int key0 = k0 + col0;
                 const int key1 = k0 + col1;
                 score[jt][0]   = (row0 < tile_tokens * Geometry::GroupSize && key0 >= split_start &&
-                                key0 < key_end && key0 <= qabs0)
+                                key0 < key_end && sees0(key0))
                                      ? score[jt][0] * scale
                                      : -CUDART_INF_F;
                 score[jt][1]   = (row0 < tile_tokens * Geometry::GroupSize && key1 >= split_start &&
-                                key1 < key_end && key1 <= qabs0)
+                                key1 < key_end && sees0(key1))
                                      ? score[jt][1] * scale
                                      : -CUDART_INF_F;
                 score[jt][2]   = (row1 < tile_tokens * Geometry::GroupSize && key0 >= split_start &&
-                                key0 < key_end && key0 <= qabs1)
+                                key0 < key_end && sees1(key0))
                                      ? score[jt][2] * scale
                                      : -CUDART_INF_F;
                 score[jt][3]   = (row1 < tile_tokens * Geometry::GroupSize && key1 >= split_start &&
-                                key1 < key_end && key1 <= qabs1)
+                                key1 < key_end && sees1(key1))
                                      ? score[jt][3] * scale
                                      : -CUDART_INF_F;
                 bm0            = fmaxf(bm0, fmaxf(score[jt][0], score[jt][1]));

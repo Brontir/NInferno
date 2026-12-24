@@ -71,8 +71,9 @@ static_assert(offsetof(OrdinaryDecodeIngress, tokens) == 0 &&
 //
 // A row verifies its anchor, the current_extents[b] drafts of its chain, and its side drafts after
 // them (LaunchWindow::sides): verify_extents[b] drafts in all, target_valid_columns[b]
-// of them and the anchor. Column j's keys and values go to base_frontiers[b] + j; it stands in the
-// row's text at target_rope_positions[j,b], a side draft's one past its parent's.
+// of them and the anchor. Column j's keys and values go to base_frontiers[b] + j. In the row's text
+// it stands at target_places[j,b], a position like those, a side draft's one past its parent's;
+// target_rope_positions[j,b] is the same place on the RoPE axis (rope_deltas).
 struct MtpDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> base_frontiers{};
@@ -82,6 +83,8 @@ struct MtpDecodeIngress {
     std::array<std::int32_t, kMaximumConcurrency> target_valid_columns{};
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> current_drafts{};
     std::array<std::int32_t, kMaximumConcurrency * kMtpDecodeMaximumWidth> target_rope_positions{};
+    std::array<std::int32_t, kMaximumConcurrency * kMtpDecodeMaximumWidth> target_places{};
+    std::array<std::int32_t, kMaximumConcurrency> chain_columns{}; // current_extents[b] + 1
     std::array<std::int32_t, kMaximumConcurrency> text_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> mtp_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> state_source_slots{};
@@ -124,6 +127,11 @@ struct DFlashPrefillIngress {
 
 // Stable pinned/device transfer formats for one exact-B DFlash transaction. The proposal is
 // produced and verified in the same round, so no draft state crosses the round boundary.
+//
+// In an engine with side drafts the round itself gives a row's columns, draft_room[b] past the
+// pending token's, to the likeliest of the choices its drafter weighed (ops::
+// speculative_prepare_draft_columns; whole_chains[b]: to its chain alone), and works out every
+// column's RoPE position from the first one's.
 struct DFlashDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> execution_frontiers{};
@@ -135,6 +143,8 @@ struct DFlashDecodeIngress {
     // continuation RoPE position so multimodal rows retain their per-sequence rope_delta.
     std::array<std::int32_t, kMaximumConcurrency * kDFlashDecodeMaximumWidth>
         target_rope_positions{};
+    std::array<std::int32_t, kMaximumConcurrency> draft_room{};
+    std::array<std::int32_t, kMaximumConcurrency> whole_chains{};
     std::array<std::int32_t, kMaximumConcurrency> text_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> dflash_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> active_lanes{};
@@ -149,6 +159,13 @@ struct DFlashDecodeEgress {
     std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumWidth> licensed_tokens{};
     std::array<std::int32_t, kMaximumConcurrency> licensed_counts{};
     std::array<std::int32_t, kMaximumConcurrency> accepted_drafts{};
+    // Of an engine with side drafts: the drafts of row b's chain it verified, its columns with the
+    // side drafts', and what the accept says of it (ops::SpeculativeSideDrafts).
+    std::array<std::int32_t, kMaximumConcurrency> chain_extents{};
+    std::array<std::int32_t, kMaximumConcurrency> valid_columns{};
+    std::array<std::int32_t, kMaximumConcurrency> last_columns{};
+    std::array<std::int32_t, kMaximumConcurrency> moved_from{};
+    std::array<std::int32_t, kMaximumConcurrency> moved_to{};
     // Mid-round, before the target verifies: the drafts (row r's k drafts at r * k), then the
     // ingress round_epoch, so a constrained row's verify masks can follow them along its grammar.
     // Not part of the copy at the round's end (kDFlashDecodeRoundEgressBytes).
@@ -203,6 +220,9 @@ struct DFlashDecodeStateLayout {
     TensorRegion proposal_ids;
     TensorRegion proposal_positions;
     TensorRegion verify_positions;
+    TensorRegion verify_places;
+    TensorRegion verify_drafts;
+    TensorRegion chain_columns;
     std::optional<TensorRegion> candidate_ids;
     std::optional<TensorRegion> proposal_q;
     TensorRegion append_positions;
@@ -295,6 +315,8 @@ struct MtpDecodeState {
     Tensor target_valid_columns;
     Tensor current_drafts;
     Tensor target_rope_positions;
+    Tensor target_places;
+    Tensor chain_columns;
     Tensor text_kv_table_rows;
     Tensor mtp_kv_table_rows;
     Tensor state_source_slots;
@@ -352,6 +374,8 @@ struct DFlashDecodeState {
     Tensor target_valid_columns;
     Tensor proposal_valid_columns;
     Tensor target_rope_positions;
+    Tensor draft_room;
+    Tensor whole_chains;
     Tensor text_kv_table_rows;
     Tensor dflash_kv_table_rows;
     Tensor active_lanes;
@@ -361,9 +385,19 @@ struct DFlashDecodeState {
     Tensor licensed_tokens;
     Tensor licensed_counts;
     Tensor accepted_drafts;
+    Tensor chain_extents;
+    Tensor verified_columns;
+    Tensor last_columns;
+    Tensor moved_from;
+    Tensor moved_to;
     Tensor proposal_ids;
     Tensor proposal_positions;
     Tensor verify_positions;
+    // Of an engine with side drafts: the columns' places in the row's text, the drafts behind them
+    // (the chain's, then the side drafts) and the columns up to the chain's last.
+    Tensor verify_places;
+    Tensor verify_drafts;
+    Tensor chain_columns;
     Tensor candidate_ids;
     Tensor proposal_q;
     Tensor append_positions;
@@ -382,8 +416,9 @@ struct DFlashDecodeState {
     DFlashDecodeState(DeviceSpan backing, const DFlashDecodeStateLayout& layout,
                       std::uint32_t batch_capacity, std::uint32_t draft_window);
 
-    // As MtpDecodeState::narrowed().
-    [[nodiscard]] DFlashDecodeState narrowed(std::uint32_t draft_window) const;
+    // As MtpDecodeState::narrowed(), for a window whose rows draft `chain` tokens and verify
+    // `draft_window` (at least as many: the rest are side drafts).
+    [[nodiscard]] DFlashDecodeState narrowed(std::uint32_t draft_window, std::uint32_t chain) const;
 };
 
 struct RoundState {

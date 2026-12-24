@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -141,6 +142,13 @@ void packed_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
  * gate, when given, is contiguous BF16 shaped like out, and out becomes exactly what
  * ops::sigmoid_mul(*gate, out) would make of the ungated result. Routes whose merge owns the final
  * store fold the multiply into it; the others apply the standalone kernel inside the Op.
+ *
+ * places, when given, is contiguous device I32 [W,B] and puts columns beside a row's chain: a
+ * verify's side drafts, stored after it. Column j stands in its text at places[j,b], a row of the
+ * cache as positions[j,b] is; its own key and value are stored at positions[j,b] like every
+ * column's. places = positions is a column of the chain. One with places < positions sees the
+ * chain's keys before its place, and its own: J = [0,places) + {positions}. valid_columns is given
+ * then, W is 2 to 16, and the invariant route profile (prefill_routes.h) has no such calls.
  */
 void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               const Tensor& positions, const Tensor& valid_columns,
@@ -148,7 +156,25 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               float scale, PagedKVBatchLayerView cache,
                               CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                               Tensor& out, DeviceExecutionView execution,
-                              const Tensor* gate = nullptr);
+                              const Tensor* gate = nullptr, const Tensor* places = nullptr);
+
+/**
+ * Op: move one position's keys and values of every batch row, in every layer given.
+ *
+ *   For each layer, each batch row b with from[b] >= 0 and every KV head h:
+ *     row(to[b], h) = row(from[b], h) in each of the layer's planes: the keys, the values and,
+ *   where the storage has them, their scales; row(p, h) is the storage of position p in the pages
+ *   of table row kv_table_rows[b].
+ *
+ * An accepted side draft's keys and values go this way from past the chain to the draft's own
+ * place (causal_softmax_attention's `places`). layers: views of one cache, so of one storage, one
+ * geometry and one block table; kv_table_rows, from, to: contiguous device I32 [B], read on the
+ * device only. from[b] = -1 moves nothing of row b; any other from[b] and to[b] are two positions
+ * whose pages the row has mapped. A bit-exact copy; every other byte is unchanged. No workspace.
+ * Stream-ordered and capture-safe: one launch for up to 112 layers, whatever the rows move.
+ */
+void causal_kv_move(std::span<const PagedKVBatchLayerView> layers, const Tensor& kv_table_rows,
+                    const Tensor& from, const Tensor& to, cudaStream_t stream);
 
 /**
  * Read-only single-sequence causal attention over an already populated cache.

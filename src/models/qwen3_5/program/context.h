@@ -9,6 +9,7 @@
 #include "ninferno/ops/kv_cache_append.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/sliding_window_attention.h"
+#include "ninferno/ops/speculative_round.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "models/qwen3_5/program/storage/draft_context.h"
 #include "models/qwen3_5/execution/text.h"
@@ -138,6 +139,8 @@ struct DFlashBatchContext {
     const qwen3_5::DFlashDecodeIngress& host_ingress;
     qwen3_5::DFlashDecodeEgress& host_egress;
     Tensor& continuation_hidden_store;
+    // As MtpBatchContext::side_drafts; the round itself chooses them (DFlashDecodeIngress).
+    bool side_drafts = false;
 };
 
 struct DFlashAppendContext {
@@ -182,6 +185,10 @@ struct TargetVerifyFrameView {
     const GdnReplayRecords* replay_records = nullptr;
     const ops::SamplingConfig* sampling    = nullptr;
     DFlashFeatureSink* feature_sink        = nullptr;
+    // The rows verify side drafts after their chains' chain_columns[b] columns. An accepted one's
+    // id, hidden, keys and values then stand in its own place, as a chain's would.
+    const ops::SpeculativeSideDrafts* side_drafts = nullptr;
+    Tensor chain_columns;
 };
 
 void configure_text_card(TextContext& card, const ExecutionCore& execution,

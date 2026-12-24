@@ -103,8 +103,9 @@ gated_delta_net::recurrent_batch_update_kernel<.*> 40,56,104,?
 # The verify round's recurrence (recurrent_record_kernel) launches as a programmatic dependent of
 # the projected conv and loads its state tile before the wait the same way: states (40) through the
 # initial slot (56) with the slot stride (120), the last fold's state, older than the conv. q, k,
-# v, g, beta and the valid columns are read after the wait.
-gated_delta_net::recurrent_record_kernel<.*> 40,56,120,?
+# v, g, beta and the valid columns are read after the wait; with side columns
+# (recurrent_record_sides_kernel) so are the places and the chains' lengths.
+gated_delta_net::recurrent_record_(sides_)?kernel<.*> 40,56,120,?
 
 # Mamba2 decode (mamba2.cu). conv_kernel launches as a programmatic dependent of a releasing input
 # projection (mamba2_conv's join_previous) and waits before it reads x (0, ldx 8): the weights (16),

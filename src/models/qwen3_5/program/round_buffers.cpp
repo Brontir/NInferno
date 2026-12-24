@@ -217,6 +217,12 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
             add_tensor(builder, DType::I32, {columns, batch}, "DFlash proposal positions");
         decode.verify_positions =
             add_tensor(builder, DType::I32, {columns, batch}, "target verify cache positions");
+        decode.verify_places =
+            add_tensor(builder, DType::I32, {columns, batch}, "target verify places");
+        decode.verify_drafts =
+            add_tensor(builder, DType::I32, {columns - 1, batch}, "target verify drafts");
+        decode.chain_columns =
+            add_tensor(builder, DType::I32, {batch}, "target verify chain columns");
         if (layout.spec.backend == SpeculativeBackend::DFlash2) {
             decode.candidate_ids =
                 add_tensor(builder, DType::I32, {16, columns - 1, batch}, "DFlash2 candidate ids");
@@ -302,6 +308,9 @@ MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& l
         ingress_tensor(offsetof(MtpDecodeIngress, current_drafts), DType::I32, {drafts, batch});
     target_rope_positions = ingress_tensor(offsetof(MtpDecodeIngress, target_rope_positions),
                                            DType::I32, {width, batch});
+    target_places =
+        ingress_tensor(offsetof(MtpDecodeIngress, target_places), DType::I32, {width, batch});
+    chain_columns = ingress_tensor(offsetof(MtpDecodeIngress, chain_columns), DType::I32, {batch});
     text_kv_table_rows =
         ingress_tensor(offsetof(MtpDecodeIngress, text_kv_table_rows), DType::I32, {batch});
     mtp_kv_table_rows =
@@ -385,7 +394,12 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         ingress_tensor(offsetof(DFlashDecodeIngress, target_valid_columns), DType::I32, {batch});
     proposal_valid_columns =
         ingress_tensor(offsetof(DFlashDecodeIngress, proposal_valid_columns), DType::I32, {batch});
+    draft_room   = ingress_tensor(offsetof(DFlashDecodeIngress, draft_room), DType::I32, {batch});
+    whole_chains = ingress_tensor(offsetof(DFlashDecodeIngress, whole_chains), DType::I32, {batch});
     verify_positions = layout.verify_positions.bind(backing);
+    verify_places    = layout.verify_places.bind(backing);
+    verify_drafts    = layout.verify_drafts.bind(backing);
+    chain_columns    = layout.chain_columns.bind(backing);
     if (layout.candidate_ids) { candidate_ids = layout.candidate_ids->bind(backing); }
     if (layout.proposal_q) { proposal_q = layout.proposal_q->bind(backing); }
     target_rope_positions = ingress_tensor(offsetof(DFlashDecodeIngress, target_rope_positions),
@@ -407,6 +421,12 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         egress_tensor(offsetof(DFlashDecodeEgress, licensed_counts), DType::I32, {batch});
     accepted_drafts =
         egress_tensor(offsetof(DFlashDecodeEgress, accepted_drafts), DType::I32, {batch});
+    chain_extents = egress_tensor(offsetof(DFlashDecodeEgress, chain_extents), DType::I32, {batch});
+    verified_columns =
+        egress_tensor(offsetof(DFlashDecodeEgress, valid_columns), DType::I32, {batch});
+    last_columns = egress_tensor(offsetof(DFlashDecodeEgress, last_columns), DType::I32, {batch});
+    moved_from   = egress_tensor(offsetof(DFlashDecodeEgress, moved_from), DType::I32, {batch});
+    moved_to     = egress_tensor(offsetof(DFlashDecodeEgress, moved_to), DType::I32, {batch});
     proposal_ids               = layout.proposal_ids.bind(backing);
     proposal_positions         = layout.proposal_positions.bind(backing);
     append_positions           = layout.append_positions.bind(backing);
@@ -430,6 +450,7 @@ MtpDecodeState MtpDecodeState::narrowed(std::uint32_t draft_window) const {
     MtpDecodeState out    = *this;
     out.current_drafts        = prefix_view(current_drafts, {drafts, batch});
     out.target_rope_positions = prefix_view(target_rope_positions, {width, batch});
+    out.target_places         = prefix_view(target_places, {width, batch});
     out.licensed_tokens       = prefix_view(licensed_tokens, {width, batch});
     // Step-major [batch, drafts]: the narrower window keeps the first steps.
     out.next_drafts        = prefix_view(next_drafts, {batch, drafts});
@@ -459,6 +480,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.current_extents            = cut(current_extents, 0);
     out.verify_extents             = cut(verify_extents, 0);
     out.target_valid_columns       = cut(target_valid_columns, 0);
+    out.chain_columns              = cut(chain_columns, 0);
     out.text_kv_table_rows         = cut(text_kv_table_rows, 0);
     out.mtp_kv_table_rows          = cut(mtp_kv_table_rows, 0);
     out.state_source_slots         = cut(state_source_slots, 0);
@@ -479,6 +501,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.next_probabilities         = cut(next_probabilities, 1);
     out.current_drafts             = cut(current_drafts, 1);
     out.target_rope_positions      = cut(target_rope_positions, 1);
+    out.target_places              = cut(target_places, 1);
     out.verify_ids                 = cut(verify_ids, 1);
     out.target_positions           = cut(target_positions, 1);
     out.target_argmax              = cut(target_argmax, 1);
@@ -494,26 +517,31 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     return out;
 }
 
-DFlashDecodeState DFlashDecodeState::narrowed(std::uint32_t draft_window) const {
+DFlashDecodeState DFlashDecodeState::narrowed(std::uint32_t draft_window,
+                                              std::uint32_t chain) const {
     const std::int32_t batch = anchors.ne[0];
-    if (draft_window == 0 || static_cast<std::int32_t>(draft_window) > draft_tokens.ne[0]) {
+    if (chain == 0 || draft_window < chain ||
+        static_cast<std::int32_t>(draft_window) > draft_tokens.ne[0]) {
         throw std::invalid_argument("DFlash decode frame cannot widen");
     }
-    const auto drafts = static_cast<std::int32_t>(draft_window);
-    const auto width  = drafts + 1;
+    const auto drafts         = static_cast<std::int32_t>(chain);
+    const auto block          = drafts + 1; // what the drafter runs and the round appends
+    const auto width          = static_cast<std::int32_t>(draft_window) + 1;
     DFlashDecodeState out     = *this;
     out.target_rope_positions = prefix_view(target_rope_positions, {width, batch});
     out.licensed_tokens       = prefix_view(licensed_tokens, {width, batch});
-    out.proposal_ids          = prefix_view(proposal_ids, {width, batch});
-    out.proposal_positions    = prefix_view(proposal_positions, {width, batch});
+    out.proposal_ids          = prefix_view(proposal_ids, {block, batch});
+    out.proposal_positions    = prefix_view(proposal_positions, {block, batch});
     out.verify_positions      = prefix_view(verify_positions, {width, batch});
+    out.verify_places         = prefix_view(verify_places, {width, batch});
+    out.verify_drafts         = prefix_view(verify_drafts, {width - 1, batch});
     if (candidate_ids.data) {
         out.candidate_ids = prefix_view(candidate_ids, {candidate_ids.ne[0], drafts, batch});
     }
     if (proposal_q.data) {
         out.proposal_q = prefix_view(proposal_q, {proposal_q.ne[0], drafts, batch});
     }
-    out.append_positions = prefix_view(append_positions, {width, batch});
+    out.append_positions = prefix_view(append_positions, {block, batch});
     out.draft_tokens     = prefix_view(draft_tokens, {drafts, batch});
     out.verify_ids       = prefix_view(verify_ids, {width, batch});
     out.target_argmax    = prefix_view(target_argmax, {width, batch});

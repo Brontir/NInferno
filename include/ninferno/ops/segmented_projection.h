@@ -13,6 +13,7 @@
 
 #include "core/arena.h"
 #include "core/tensor.h"
+#include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/weight_input.h"
 
 #include <cuda_runtime.h>
@@ -94,13 +95,11 @@ void segmented_gdn_input_proj_conv_snapshot(
     const Tensor& snapshot_base_slots, Tensor& query, Tensor& key, Tensor& value, Tensor& z,
     WorkspaceArena& workspace, cudaStream_t stream);
 
-void segmented_gdn_input_proj_conv_record(const Tensor& x,
-                                          const SegmentedProjectionWeights& weights,
-                                          const Tensor& conv_weight, const Tensor& conv_states,
-                                          const Tensor& valid_columns,
-                                          const Tensor& initial_state_slots, Tensor& conv_record,
-                                          Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-                                          WorkspaceArena& workspace, cudaStream_t stream);
+void segmented_gdn_input_proj_conv_record(
+    const Tensor& x, const SegmentedProjectionWeights& weights, const Tensor& conv_weight,
+    const Tensor& conv_states, const Tensor& valid_columns, const Tensor& initial_state_slots,
+    Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value, Tensor& z,
+    WorkspaceArena& workspace, cudaStream_t stream, const GdnSideColumns* sides = nullptr);
 
 // gdn_norm_gating_proj on a segmented a/b projection of any head count:
 //   h = x * rsqrt(mean(x^2) + eps) * (1 + norm_weight)   (BF16 output)

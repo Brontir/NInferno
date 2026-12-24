@@ -270,6 +270,38 @@ synchronization, and the pending batch resolves the plain rows one by one and th
 launch's rows in launch order. A plain row's drafter state stops at its switch: it never
 speculates again and its endpoint is not catalogued for reuse.
 
+### Side drafts
+
+A side draft (`--side-drafts`) is one of the drafter's next choices for a place of the chain,
+verified in the same round in a column past it. Where the chain breaks at the column before that
+place and the target's token is the side draft, the round goes on from it and yields the token after
+it too. Which places of the chain and beside it a round verifies, how many and how it accepts them is
+as for [Gemma 4](gemma4-model.md#side-drafts). Behind DFlash2 the round chooses them itself, between
+its drafter's pass and the target's ([DFlash](dflash.md#the-columns-a-dflash2-round-verifies)). The
+state is this family's:
+
+- **Attention.** A side column writes its keys and values past the chain, at the frontier plus its
+  column, and stands in the text at its place, one past its parent's: it sees the chain up to its
+  parent and itself, and no other column sees it (`causal_softmax_attention`'s `places`, every KV
+  codec). An accepted one's keys and values then move to its place in all attention layers, in one
+  launch (`ops::causal_kv_move`).
+- **GDN.** A side column starts from what its parent leaves behind, and nothing starts from it. The
+  recurrence walks the chain once and takes the side columns beside it (`GdnSideColumns`), and their
+  convolution reads the tokens of their own path (`ops::gdn_side_columns_conv`). The replay record
+  keeps each column's transition. The fold of a round that went on from a side draft replays the
+  chain up to the parent and then the side column's (`GdnReplayFoldRow::last_column`).
+- **The MTP layer** keeps keys and values of its own, for accepted tokens alone. Before it runs, the
+  accepted side draft's id and hidden take the column of their place
+  (`ops::speculative_place_side_drafts`), and the rest of the round is one without side drafts. Each
+  of its steps returns its eight likeliest tokens with their probabilities (`ops::draft_choices`),
+  over the ranked proposal head or the full one.
+- **The DFlash2 drafter's context** takes the features of the accepted tokens in the next round. A
+  side draft's column takes the place it stands for in every tapped layer
+  (`ops::speculative_place_side_columns`).
+
+Qwen4 verifies none: its PLE history and QSA tails advance along a chain. A mixture of experts takes
+none by default, as Gemma 4's does.
+
 ## Vision and multimodal positions
 
 The current native processor uses 16×16 spatial patches, pairs of frames, and 2×2 spatial merge.

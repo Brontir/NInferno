@@ -243,6 +243,10 @@ struct Profile {
     // joint_scale, on the same rates. Not written to a profile file; empty where nobody priced it
     // (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
+    // The Engine that runs the profile gives a row's verify columns to the likeliest places of its
+    // chain and beside it (EngineSupport::chooses_columns): its rounds bring and cost what
+    // priced_columns says of them. Set by the product with the family; not written to a file.
+    bool chooses_columns = false;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
     // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
@@ -365,30 +369,48 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 [[nodiscard]] std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
                                                 std::optional<bool> thinking);
 
-// The share of its chain's breaks that a round of `depth` drafts mends with `sides` side drafts
-// (the likeliest of the drafter's next choices, detail::choose_side_drafts), measured: Gemma 4 12B
-// Q4_K_M with its assistant at mtp:5, RTX 4090, 2000 rounds of greedy chats, 1 to 10 side drafts.
-// On servers (two boards, 200 chats each) 2 to 10 side drafts mend 0.91 to 0.96 of it, and a mended
-// round brings 1.07 tokens, for the next one starts past the hard place: the product is this curve
-// within 0.015. Another depth is read at as many side drafts a place of the chain (5 x sides /
-// depth); more of them than measured mend no more. Qwen3.8 27B with its MTP head (RTX 3090) mends
-// as much within 6 points at mtp:5, and at mtp:3 within 4 points of the same curve read so.
+// What a round of `depth` drafts brings with `sides` more columns when its columns go to the
+// likeliest places of the chain and beside it (detail::choose_draft_columns), over the whole chain
+// alone, as a share of the chain's breaks:
+//
+//     1 - (1 + 0.047 (depth - 1)^1.5 + (0.11 + 0.89 / depth) sides)^-0.69,
+//
+// also with no more columns: the chain's last places are often less likely than a side draft at
+// its first ones. Fitted on 92,000 rounds of greedy chats, 200 each, whose drafters' choices were
+// recorded: Qwen3.5 9B at mtp:4, Qwen3.8 27B at mtp:5 (two quantizations) and with DFlash2 at 7
+// and 15 drafts, Gemma 4 12B at mtp:5 and 26B-A4B at mtp:3, at depths to 10 and 15 columns. It
+// gives the tokens of a round within 0.7 % (rms), where one drafter differs from the mean of the
+// others by 0.8; the easy and the hard half of the chats lie within 0.04 of one curve.
 [[nodiscard]] double mended_share(std::int32_t sides, std::int32_t depth) noexcept;
 
-// The side drafts a row takes beside a chain of `config` in a launch of `streams` rows: the count
-// m, from 0, whose rounds take the least time over the mix of the measured sections (section_weight
-// w, as measured_choice weighs them),
+// The verify columns a row takes beyond the length of a chain of `config` in a launch of `streams`
+// rows, and what they do to the time of a token.
+struct PricedColumns {
+    std::int32_t sides = 0;   // side drafts: columns past the chain's length
+    double time        = 1.0; // a token's time over the round's whose columns are the chain's alone
+};
+
+// The count m of them, from 0, whose rounds take the least time over the mix of the measured
+// sections (section_weight w, as measured_choice weighs them),
 //
 //     sum of w / (E + B x mended_share(m, k)) x (1, or Profile::side_price's of m),
 //
-// with E the tokens a round of the chain alone yields on a section and B its chance to break there,
-// from the profile's measurements of its mode (`config`'s own depth or else the nearest measured
-// one, the drafts accepted as a geometric run). By section, for most of the time and of the breaks
-// are the hard one's: Gemma 4 12B at mtp:5, prose 2.4 tokens a round and 0.92 breaks, code 5.1 and
-// 0.29; two side drafts save the mix 8.3 % where the four sections' pooled round says 5.3, and
-// chats took 8.6 to 9.3. 0 where it is not measured or not priced.
-[[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
-                                              std::int32_t streams);
+// with E the tokens a round of the chain alone yields on a section and B its chance to break there.
+// Both are the profile's measurements of its mode (`config`'s own depth or else the nearest
+// measured one, the drafts accepted as a geometric run), or, where a published profile keeps none,
+// the tokens a round of the choices the Engine runs. By section, for most of the time and of the
+// breaks are the hard one's: Gemma 4 12B at mtp:5, prose 2.4 tokens a round and 0.92 breaks, code
+// 5.1 and 0.29; two side drafts save the mix 8.3 % where the four sections' pooled round says 5.3,
+// and chats took 8.6 to 9.3.
+//
+// No side drafts where they are not priced; and `time` 1 where nothing is known of the chain's
+// rounds, the drafter's rounds verify whole chains (drafts_beside_chains) or the Engine does not
+// choose the columns (Profile::chooses_columns). A configuration not priced with its proposal head
+// is read as with the other. `time` is over the sections
+// `thinking` names (measured_gain's), `sides` over them all: a launch gives its rows one count.
+[[nodiscard]] PricedColumns priced_columns(const Profile& profile, const SpecConfig& config,
+                                           std::int32_t streams,
+                                           std::optional<bool> thinking = std::nullopt);
 
 // ---------------------------------------------------------------------------------------------
 // Published profiles: the "profiles" list of a registry model entry or a bundle declaration, one

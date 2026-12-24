@@ -2088,43 +2088,65 @@ int main() {
                               plan::launch_window_shapes(masked, 4)[0].drafts == 5,
                           "side drafts are MTP's");
 
-        // Which tokens they are: the likeliest to be needed, a place's chance being that the chain
-        // holds up to it (each draft before it with the cube of its probability).
+        // Which places a row's columns hold: the likeliest to bring a token, a place's chance being
+        // that the target takes every draft before it and then it (choose_draft_columns).
         {
-            using plan::choose_side_drafts;
+            using plan::choose_draft_columns;
             using plan::DraftStepChoices;
             using plan::SideDraft;
             const std::vector<DraftStepChoices> steps{
                 {{10, 11, 12, 13, 14, 15, 16, 17}, {0.5F, 0.25F, 0.125F, 0.0625F, 0, 0, 0, 0}},
                 {{20, 21, 22, 23, 24, 25, 26, 27}, {0.5F, 0.5F, 0, 0, 0, 0, 0, 0}},
                 {{30, 31, 32, 33, 34, 35, 36, 37}, {0.25F, 0.25F, 0.25F, 0.125F, 0.125F, 0, 0, 0}}};
-            // 11: 1/4; 12: 1/8; 13 and 21 (1/8 x 1/2): 1/16, the earlier place first; 31, 32:
-            // 1/64 x 1/4; 33, 34: 1/64 x 1/8; the rest are impossible.
-            const std::vector<SideDraft> expected{{11, 0}, {12, 0}, {13, 0}, {21, 1},
+            // The shares to the power 0.7, over their sum, times 0.93: 10 is taken in 0.42 rounds,
+            // 11 in 0.26, 12 in 0.16, 13 in 0.10; 20 and 21 each in 0.42 x 0.465 = 0.194, the
+            // chain's own first; 30, 31 and 32 in 0.194 x 0.22 = 0.043, 33 and 34 in 0.026; the
+            // rest are impossible.
+            const std::vector<SideDraft> expected{{11, 0}, {21, 1}, {12, 0}, {13, 0},
                                                   {31, 2}, {32, 2}, {33, 2}, {34, 2}};
-            std::array<SideDraft, 15> out{};
-            const std::size_t all = choose_side_drafts(steps, out);
-            failures += check(all == expected.size() &&
-                                  std::equal(expected.begin(), expected.end(), out.begin()),
-                              "side drafts come in the order of their chance to be needed");
-            std::array<SideDraft, 2> two{};
-            failures += check(choose_side_drafts(steps, two) == 2 && two[0] == expected[0] &&
-                                  two[1] == expected[1] &&
-                                  choose_side_drafts(steps, std::span<SideDraft>{}) == 0 &&
-                                  choose_side_drafts({}, out) == 0,
-                              "as many side drafts as there is room and choice for");
-            // Room: the launch's free columns, within the places of the row's KV cache.
-            using plan::side_draft_room;
-            failures += check(
-                side_draft_room(15, 5, 100, 4096) == 10 && side_draft_room(5, 5, 100, 4096) == 0 &&
-                    side_draft_room(15, 5, 240, 256) == 10 &&
-                    side_draft_room(15, 5, 249, 256) == 1 &&
-                    side_draft_room(15, 5, 250, 256) == 0 && side_draft_room(15, 5, 254, 256) == 0,
-                "side drafts keep within the pages the request may map");
+            std::array<SideDraft, plan::kMaximumRowDrafts> out{};
+            // Columns, and the drafts of the chain and beside it that take them.
+            for (const auto& [columns, chain, sides] : {std::array{0U, 0U, 0U},
+                                                        {1U, 1U, 0U},
+                                                        {2U, 1U, 1U},
+                                                        {3U, 2U, 1U},
+                                                        {4U, 2U, 2U},
+                                                        {6U, 2U, 4U},
+                                                        {7U, 3U, 4U},
+                                                        {9U, 3U, 6U},
+                                                        {15U, 3U, 8U},
+                                                        {40U, 3U, 8U}}) {
+                out.fill({});
+                const plan::DraftColumns got = choose_draft_columns(steps, columns, out);
+                failures +=
+                    check(got.chain == chain && got.sides == sides &&
+                              std::equal(out.begin(), out.begin() + got.sides, expected.begin()),
+                          "a row's columns hold the likeliest places of its draft tree");
+            }
+            // A sure drafter's chain keeps its columns; one step names one place.
+            std::vector<DraftStepChoices> sure = steps;
+            for (DraftStepChoices& step : sure) {
+                step.probabilities = {0.999F, 0.001F, 0, 0, 0, 0, 0, 0};
+            }
+            failures += check(choose_draft_columns(sure, 3, out).chain == 3 &&
+                                  choose_draft_columns({}, 15, out).chain == 0 &&
+                                  choose_draft_columns({}, 15, out).sides == 0,
+                              "a chain the drafter is sure of keeps its columns");
             std::vector<DraftStepChoices> unknown = steps;
             unknown[0].probabilities.fill(std::numeric_limits<float>::quiet_NaN());
-            failures += check(choose_side_drafts(unknown, out) == 0,
-                              "a step without probabilities gives no side drafts");
+            failures += check(choose_draft_columns(unknown, 15, out).chain == 3 &&
+                                  choose_draft_columns(unknown, 15, out).sides == 0 &&
+                                  choose_draft_columns(unknown, 2, out).chain == 2,
+                              "a step without probabilities leaves the chain whole");
+            // Room: the launch's columns, within the places of the row's KV cache.
+            using plan::draft_columns_room;
+            failures += check(
+                draft_columns_room(15, 100, 4096) == 15 && draft_columns_room(5, 100, 4096) == 5 &&
+                    draft_columns_room(15, 240, 256) == 15 &&
+                    draft_columns_room(15, 249, 256) == 6 &&
+                    draft_columns_room(15, 254, 256) == 1 &&
+                    draft_columns_room(15, 255, 256) == 0 && draft_columns_room(15, 300, 256) == 0,
+                "a row's columns keep within the pages the request may map");
         }
 
         // The copy proposal: the continuation of the most recent occurrence of the longest

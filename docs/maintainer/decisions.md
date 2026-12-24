@@ -6368,3 +6368,142 @@ On the RTX 2080 Ti flushing the L2 takes the SM's copy of the code too, so its t
 - Spare drafts beside the chain (decision 127) for a mixture of experts, now that five to eight tokens cost less: from four to nine tokens a layer grows by 72 to 75 us on an RTX 3090, 3 ms on a round of 9.6, for 14 % more tokens a round. They pay below 1.3 ms.
 
 **What would reverse it.** A board on which a layer of `moe_bench` takes 1 % longer than with `select_plan_kernel` at any width to sixteen tokens.
+
+## 151. The rounds of the Qwen family verify side drafts too (24.12, two models, servers on three boards)
+
+**Question.** A round of Gemma 4 verifies the drafter's next choices in the columns its chain leaves free
+([127](#127-side-drafts-a-rounds-free-columns-hold-the-drafters-next-choices-2312-rounds-recorded-on-three-models-servers-on-six-boards)).
+The tables there say that they mend as many breaks of Qwen3.8 27B. But its layers are of two kinds. An attention layer can read around a
+column. A GDN layer has a state that every column changes for the next. What does a side column cost there?
+
+**Decision.** `--side-drafts auto` gives them to every MTP round of Qwen 3.5, 3.6 and 3.8, by the price of 127.
+
+- *The recurrence walks the chain once.* A side column starts from the state its parent leaves and nothing starts from it: the kernel takes
+  it beside the chain's next column, from a copy of the state in the same registers, and drops the copy. So `m` side columns are `m` columns
+  of arithmetic and no pass over the state. The convolution before it reads the three tokens of the column's own path.
+- *What an accepted one leaves* is what a chain would have left, bit for bit. The record of a round keeps every column's transition. The
+  fold replays the chain up to the parent and then the side column's.
+- *Its keys and values* stand past the chain, and move to their place in all attention layers in one launch.
+- *The MTP layer* reads the target's hidden of the accepted column at its place, and the round goes on as one without side drafts.
+
+**Measured, rounds.** Greedy prompts of the real-model test (`ninferno_speculation_side_drafts_real_test`), Qwen3.8 27B with three drafts,
+rounds until all answers are written, no side drafts / 2 / 10:
+
+| Board and quantization | rounds | breaks mended |
+|---|---|---|
+| RTX 5090, UD-Q4_K_S | 250 / 231 / 219 | - / 52 / 84 |
+| RTX 3090, UD-Q4_K_S | 255 / 226 / 212 | - / 45 / 78 |
+| RTX 4070 Ti SUPER, UD-IQ3_XXS | 261 / 245 / 234 | - / 48 / 120 |
+
+**Measured, served.** Qwen3.5 9B Q4_K_M, default starts with `--side-drafts auto` against `off`, 20 chats of 256 tokens a stream, the arms in the
+order off, auto, auto, off: tokens a second and ms a round.
+
+| Board | requests | off | auto | |
+|---|---:|---:|---:|---:|
+| RTX 4070 Ti SUPER | 1 | 221.1, 11.74 | 252.1, 12.14 | +14.0 % |
+|  | 2 | 386.9, 12.27 | 431.6, 12.62 | +11.6 % |
+|  | 4 | 696.4, 13.65 | 732.8, 14.63 | +5.2 % |
+| RTX 5090 | 1 | 531.8 | 586.1 | +10.2 % |
+|  | 2 | 947.1 | 981.8 | +3.7 % |
+|  | 4 | 1610.9 | 1667.9 | +3.5 % |
+| RTX 3090 (off once) | 1 | 265.3, 9.78 | 289.2, 10.04 | +9.0 % |
+|  | 2 | 444.7, 10.81 | 480.8, 11.35 | +8.1 % |
+|  | 4 | 803.8, 11.25 | 793.5, 11.47 | -1.3 % |
+
+- *Four requests on the RTX 3090 lose 1.3 %.* The load table takes the depth by the chain's price alone and the side drafts after it;
+  the two want one price.
+
+**Not covered.**
+
+- *Qwen4.* Its PLE history and its QSA tails advance along a chain. Three drafts with five side drafts would give 14 % more tokens a round,
+  and a column of a mixture of experts costs more than that yet (127).
+- *Mixtures of experts* of this family take none by default, for the same reason. `--side-drafts N` gives them.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol.
+
+## 156. A round's verify columns go to the likeliest places of its draft tree, and a DFlash2 round chooses them itself (24.12, 92,000 rounds recorded on five models, servers on five boards)
+
+**Question.** A round behind an MTP drafter verifies its whole chain and, in the columns left, the drafter's next choices
+([127](#127-side-drafts-a-rounds-free-columns-hold-the-drafters-next-choices-2312-rounds-recorded-on-three-models-servers-on-six-boards),
+[151](#151-the-rounds-of-the-qwen-family-verify-side-drafts-too-2412-two-models-servers-on-three-boards)). Behind DFlash2 it verifies its
+seven drafts and nothing else, though the round reaches the seventh in one case of twelve. Which places of the tree of drafts are worth a
+column, and who can choose them when the drafter and the target run in one graph?
+
+**Measured first.** Rounds of 200 greedy chats a model, with the drafter's eight likeliest choices for every place and their probabilities `p`,
+and the text that came of them. How often a choice holds at a place the round reaches:
+
+    chance(c) = 0.93 p_c^0.7 / sum over j of p_j^0.7
+
+A drafter is surer than it is right, and all of them by nearly the same law. Fitted alone, exponent and cover: Qwen3.5 9B MTP 1.00 and 0.89,
+Qwen3.8 27B MTP 0.65 and 0.90 to 0.91 (two quantizations), its DFlash2 0.75 and 0.94, Gemma 4 12B 0.50 and 0.92, 26B-A4B 0.50 and 0.93. The one
+law loses 0.8 % of the tokens a round at most against a model's own.
+
+A round reaches a place with the product of the chances before it. The columns with the largest products, a draft of the chain and a choice
+beside it alike, bring these tokens a round:
+
+| Model, drafter and drafts | rounds | the whole chain | as many columns, chosen | 2 more | 4 more | 8 more, to 15 | 15 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.5 9B Q4_K_M, MTP, 4 | 13,790 | 2.523 | 2.639 (+4.6 %) | 2.821 | 2.912 | 3.008 | 3.051 |
+| Qwen3.8 27B UD-Q4_K_S, MTP, 5 | 12,105 | 2.878 | 3.044 (+5.8 %) | 3.199 | 3.278 | 3.377 | 3.406 |
+| the same UD-IQ3_XXS, DFlash2, 7 | 12,205 | 3.061 | 3.333 (+8.9 %) | 3.459 | 3.533 | 3.626 | 3.626 |
+| Gemma 4 12B Q4_K_M, assistant, 5 | 11,954 | 2.932 | 3.057 (+4.3 %) | 3.228 | 3.319 | 3.420 | 3.451 |
+| Gemma 4 26B-A4B, assistant, 3 | 13,449 | 2.621 | 2.659 (+1.4 %) | 2.877 | 2.960 | 3.039 | 3.075 |
+
+The second of these columns costs the target nothing: the verify is as wide as before. 127 kept the whole chain and put the choices beside it.
+Against that rule the same columns bring, with two and with four more: Qwen3.8 27B with DFlash2 3.6 and 2.3 % more tokens, with MTP 1.6 and
+1.0, Qwen3.5 9B 1.9 and 2.0, Gemma 4 12B 0.6 and none.
+
+**Decision.**
+
+- *Every round behind MTP or DFlash2* in Qwen 3.5, 3.6 and 3.8 and Gemma 4 gives each row its columns so (`choose_draft_columns`), also where no
+  column more than the chain's length pays, and also in a mixture of experts. A row under a token mask or at a depth its request names, and
+  every row under `--activations exact` and `--side-drafts off`, verifies its chain.
+- *A DFlash2 round chooses on the device.* Its drafter's pass and the target's are one graph, so the host sees the drafts after both. One launch
+  between them ranks a row's places in one warp and writes the columns, their places in the text and their parents
+  (`ops::speculative_prepare_draft_columns`, 8.5 us of a round of 22 ms on an RTX 5070 Ti). The accepted side draft's features take its place for the drafter's next pass.
+- *Such a round drafts its likeliest tokens at every temperature*, and the answer is corrected for a draft that is no draw: accepted with its own
+  probability under the target. At temperature 0.7 seven drawn drafts bring 3.019 tokens a round and the seven likeliest 3.004, but chosen
+  among the likeliest seven columns bring 3.229 and fifteen 3.52. Columns chosen among drawn drafts by their chance would bias the answer.
+- *What `m` more columns bring* is one law of the depth `k` for every drafter (`spec::mended_share`), as a share of the chain's breaks:
+
+      1 - (1 + 0.047 (k - 1)^1.5 + (0.11 + 0.89 / k) m)^-0.69
+
+  It gives the tokens of a round within 0.7 % (rms) over all the records, depths to ten and columns to fifteen, where one drafter differs from
+  the mean of the others by 0.8.
+- *Depth and columns are priced together.* The load table took the depth by the whole chain's price and the columns after it. At eight columns
+  a row seven DFlash2 drafts bring 3.33 tokens and five with two beside them 3.22, so the depth is now ranked with the columns that pay
+  beside it (`spec::facts_load`, `priced_columns`).
+- *A published profile's choices are enough.* The count needed the pair's sections, and a profile of the registry keeps a choice's tokens a round
+  alone, so those models had no side drafts at all (Qwen3.8 27B on an RTX 5070 Ti among them). The choice's own number serves now.
+
+**Measured, served.** Default starts, 20 greedy chats of 256 tokens a request at once, tokens a second: `--side-drafts off` → now.
+
+| Board, model, drafter | 1 request | 2 | 4 |
+|---|---:|---:|---:|
+| RTX 3090, Qwen3.5 9B Q4_K_M, MTP | 265 → 292 (+9.9 %) | 445 → 486 (+9.4 %) | 793 → 810 (+2.0 %) |
+| RTX 4070 Ti SUPER, the same | 221 → 256 (+16.0 %) | 387 → 436 (+12.7 %) | 696 → 742 (+6.5 %) |
+| RTX 4070 Ti, Gemma 4 12B Q4_K_M, assistant | 161 → 181 (+12.3 %) | 270 → 298 (+10.6 %) | 486 → 525 (+8.1 %) |
+| RTX 4090, Qwen3.8 27B UD-Q4_K_S, MTP | 163 → 180 (+10.8 %) | 261 → 290 (+10.9 %) | 423 → 461 (+9.1 %) |
+| RTX 5070 Ti, Qwen3.8 27B UD-IQ3_XXS, MTP | 138 → 148 (+6.8 %) | 235 → 241 (+2.5 %) | 370 → 376 (+1.7 %) |
+| the same, DFlash2, seven drafts | 158 → 169 (+7.2 %) | 226 → 250 (+10.4 %) | 331 → 361 (+9.1 %) |
+
+The two rows of the RTX 5070 Ti verified no side draft before this change, the first for its published profile. Against the rule of 127 and 151,
+by request: the RTX 3090's row +2.2, +1.1 and +1.6 %, the RTX 4070 Ti SUPER's +1.5, +0.4 and +1.0, Gemma 4 12B on that board +0.8, +0.1 and +1.0.
+
+One column more than the chain and its price takes: on the RTX 5070 Ti a verify of five tokens moves to the ring tile, which the i-quants make
+heavy, and the round goes from 18.96 to 19.96 ms where the price says 0.5 %. The count that pays there, four, is still the best of 0 to 12
+(138.5, 141.4, 143.9, 146.8 tokens a second at 0, 1, 2 and 4; 128.5 at 5, where the verify is wider than eight tokens).
+
+**Tried and left out.**
+
+- *A deeper DFlash2 block, verified in part.* With fifteen drafts and seven columns 3.25 tokens a round, with seven drafts 3.33: a longer block
+  makes the first drafts worse, and a round of `c` columns cannot use a place deeper than `c`.
+- *An exponent for every drafter.* 0.8 % at most, and a number to fit for each new one.
+- *The probabilities as the drafter gives them*, without the law: 0.5 % more tokens for Qwen3.5 9B, 0.4 to 1.5 % fewer for the others and
+  1.3 to 1.8 fewer behind DFlash2.
+
+**Left as it is.** Under `--activations exact` every row verifies its chain, while the load table, one for both profiles, is still priced with
+the columns.
+
+**What would reverse it.** A served cell that loses 1 % or more against `--side-drafts off`, twice, in the paired protocol, or a drafter whose own
+law gains 2 % over the one here.

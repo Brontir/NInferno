@@ -6,6 +6,7 @@
 // registered full-vocabulary stochastic route uses the sampling partial/group
 // pipeline and caller-owned workspace. Sparse acceptance and emission use one warp per request.
 
+#include "ops/common/warp.cuh"
 #include "ops/kernel/sampling_device.cuh"
 
 #include <cuda_bf16.h>
@@ -806,6 +807,142 @@ __global__ void speculative_select_accepted_hidden_kernel(const __nv_bfloat16* h
     if (col < 0 || col >= cols) { return; }
     out[static_cast<std::int64_t>(batch) * rows + row] =
         hidden[(static_cast<std::int64_t>(batch) * cols + col) * rows + row];
+}
+
+__global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids,
+                                                     __nv_bfloat16* hidden,
+                                                     const std::int32_t* accepted,
+                                                     const std::int32_t* last_columns,
+                                                     std::int32_t rows, std::int32_t cols) {
+    const int batch = static_cast<int>(blockIdx.y);
+    const int row   = blockIdx.x * blockDim.x + threadIdx.x;
+    const int to = accepted[batch], from = last_columns[batch];
+    if (from == to || row >= rows || from < 0 || from >= cols || to < 0 || to >= cols) { return; }
+    if (row == 0) { verify_ids[batch * cols + to] = verify_ids[batch * cols + from]; }
+    const std::int64_t first          = static_cast<std::int64_t>(batch) * cols;
+    hidden[(first + to) * rows + row] = hidden[(first + from) * rows + row];
+}
+
+struct SpeculativeDraftColumnsArgs {
+    const std::int32_t* choices; // [ranks, k, B], as the probabilities
+    const float* probabilities;
+    const std::int32_t* anchors;
+    const std::int32_t* drafts;
+    const std::int32_t* base_positions;
+    const std::int32_t* extents;
+    const std::int32_t* room;
+    const std::int32_t* whole_chains;
+    std::int32_t* verify_ids;
+    std::int32_t* verify_drafts;
+    std::int32_t* positions;
+    std::int32_t* places;
+    std::int32_t* rope_positions;
+    std::int32_t* valid_columns;
+    std::int32_t* chain_extents;
+    std::int32_t* chain_columns;
+    float sharpness, cover;
+    int ranks, k, cols;
+};
+
+// One warp a row. A place's choices stand in `chance` with the chain's own first, so that the first
+// of equal chances is the earlier place's and there the chain's.
+__global__
+__launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
+    constexpr int kPlaces = 16;
+    __shared__ float chance[kPlaces * kPlaces];
+    __shared__ int token_of[kPlaces * kPlaces];
+    __shared__ int side_place[kPlaces], side_token[kPlaces];
+    const int lane = threadIdx.x, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
+    const int extent  = min(a.k, max(0, a.extents[row]));
+    const int columns = min(a.cols - 1, max(0, a.room[row]));
+    const bool whole  = a.whole_chains[row] != 0;
+    float held        = 1.0f; // the chance the chain holds up to the place
+#pragma unroll 1
+    for (int i = 0; i < extent; ++i) {
+        const int at       = (first + i) * ranks + lane;
+        const int token    = lane < ranks ? a.choices[at] : 0;
+        const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
+        const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
+        const float sum    = warp_sum(weight);
+        const float share  = sum > 0.0f ? held * a.cover * (weight / sum) : 0.0f;
+        const unsigned own =
+            __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
+        const int rank = own ? __ffs(own) - 1 : 0;
+        held           = __shfl_sync(0xffffffffU, share, rank);
+        if (lane < ranks) {
+            const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+            chance[i * ranks + slot]   = fminf(share, held);
+            token_of[i * ranks + slot] = token;
+        }
+    }
+    __syncthreads();
+    const int values = extent * ranks;
+    int chain = 0, sides = 0;
+#pragma unroll 1
+    while (!whole && chain + sides < columns) {
+        float best = 0.0f;
+        int at     = values;
+#pragma unroll 1
+        for (int v = lane; v < values; v += 32) {
+            if (chance[v] > best) {
+                best = chance[v];
+                at   = v;
+            }
+        }
+        const float most = warp_max(best);
+        if (!(most > 0.0f)) { break; }
+        at = best == most ? at : values;
+#pragma unroll
+        for (int offset = 16; offset > 0; offset /= 2)
+            at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
+        const bool own = at % ranks == 0;
+        if (lane == 0) {
+            if (!own) {
+                side_place[sides] = at / ranks;
+                side_token[sides] = token_of[at];
+            }
+            chance[at] = 0.0f;
+        }
+        chain += own ? 1 : 0;
+        sides += own ? 0 : 1;
+        __syncthreads();
+    }
+    if (chain == 0) { chain = min(extent, columns); } // whole, or no choice has a chance
+    const int last   = chain + sides;
+    const int column = min(lane, last);
+    const int place  = column <= chain ? column : side_place[column - chain - 1] + 1;
+    const int token  = lane == 0 || lane > last ? a.anchors[row]
+                       : lane <= chain          ? a.drafts[first + lane - 1]
+                                                : side_token[lane - chain - 1];
+    const int rope   = a.rope_positions[row * a.cols];
+    __syncthreads();
+    if (lane < a.cols) {
+        const int out     = row * a.cols + lane;
+        a.verify_ids[out] = token;
+        if (lane > 0) a.verify_drafts[row * (a.cols - 1) + lane - 1] = token;
+        a.positions[out]      = a.base_positions[row] + column;
+        a.places[out]         = a.base_positions[row] + place;
+        a.rope_positions[out] = rope + place;
+    }
+    if (lane == 0) {
+        a.valid_columns[row] = last + 1;
+        a.chain_extents[row] = chain;
+        a.chain_columns[row] = chain + 1;
+    }
+}
+
+__global__ void speculative_place_side_columns_kernel(__nv_bfloat16* columns,
+                                                      const std::int32_t* lanes,
+                                                      const std::int32_t* accepted,
+                                                      const std::int32_t* last_columns,
+                                                      std::int32_t rows, std::int64_t lane_stride) {
+    const int batch = static_cast<int>(blockIdx.y);
+    const int row   = blockIdx.x * blockDim.x + threadIdx.x;
+    const int to = accepted[batch], from = last_columns[batch];
+    if (from == to || row >= rows) { return; }
+    __nv_bfloat16* own = columns + lanes[batch] * lane_stride;
+    own[static_cast<std::int64_t>(to) * rows + row] =
+        own[static_cast<std::int64_t>(from) * rows + row];
 }
 
 __global__ void proposal_remap_token_ids_kernel(std::int32_t* proposal_tokens,

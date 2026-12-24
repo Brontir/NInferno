@@ -95,7 +95,7 @@ namespace ninferno::models::qwen3_5::detail {
                                                       std::uint32_t draft_tokens,
                                                       std::uint32_t rows) noexcept {
     constexpr auto most = static_cast<std::uint32_t>(kMaximumRowDrafts);
-    if (options.backend != SpeculativeBackend::Mtp || draft_tokens >= most) { return 0; }
+    if (!drafts_beside_chains(options.backend) || draft_tokens >= most) { return 0; }
     std::uint32_t asked = options.side_draft_tokens;
     if (asked == SpeculativeOptions::kSideDraftsAuto) {
         asked = 0;

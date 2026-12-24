@@ -81,6 +81,24 @@ void parallel_grouped(const CausalAttentionOperands& p, Fp8KvReadView cache,
         launch_causal_natural_merge<G, typename Instance::Merge, MultiBatch, Masked, false, true>(
             p, cache.valid_columns, partition, partial, stream);
     };
+    if (p.places != nullptr) {
+        // Columns beside a chain: one instance, whatever the rows.
+        if constexpr (Tokens == Fp8KvCausalPlan::kTokenTile) {
+            if (cache.valid_columns == nullptr)
+                throw std::invalid_argument("FP8 attention: places need the live columns");
+            launch_fp8_kv_grouped_mma<G, typename Instance::Schedule, true, true, false,
+                                      CausalCachedInput, true, true>(p, cache, {}, partition,
+                                                                     partial, stream);
+            const auto merge = [&]<bool MultiBatch>() {
+                launch_causal_natural_merge<G, typename Instance::Merge, MultiBatch, true, false,
+                                            true>(p, cache.valid_columns, partition, partial,
+                                                  stream);
+            };
+            return p.batch == 1 ? merge.template operator()<false>()
+                                : merge.template operator()<true>();
+        }
+        throw std::logic_error("FP8 attention: places take the widest token tile");
+    }
     if (p.batch == 1) {
         if (cache.valid_columns)
             invoke.template operator()<false, true>();
@@ -117,15 +135,19 @@ bool fp8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                              const Tensor& positions, const Tensor& valid, const Tensor& rows,
                              float scale, PagedKVBatchLayerView cache,
                              CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
-                             Tensor& out, DeviceExecutionView execution, const Tensor* gate) {
+                             Tensor& out, DeviceExecutionView execution, const Tensor* gate,
+                             const Tensor* places) {
     const cudaStream_t stream = execution.stream;
     const auto* gate_data     = gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr;
-    const auto plan = make_fp8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3],
-                                              envelope, execution.multiprocessor_count);
+    auto plan = make_fp8_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3], envelope,
+                                        execution.multiprocessor_count);
+    // The same tiles and splits as the plan's own, over the cache.
+    if (places != nullptr) { plan.family = Fp8KvFamily::ParallelGrouped; }
     if (plan.family != Fp8KvFamily::Grouped) {
         kv_cache_append_batch_launch(k, v, positions, valid, rows, cache, stream);
         auto p = make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                       cache.num_kv_heads);
+        if (places) p.places = static_cast<const std::int32_t*>(places->data);
         const auto view =
             make_quantized_causal_cache_view<Fp8KvCacheView<false>>(cache, &valid, &rows);
         if (plan.family == Fp8KvFamily::Tiled) {

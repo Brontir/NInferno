@@ -22,6 +22,8 @@ struct CausalAttentionOperands {
     // Optional BF16 gate laid out like out: a merge that owns the final store writes
     // out * sigmoid(gate) instead of out (causal_gated_output).
     const __nv_bfloat16* gate = nullptr;
+    // Laid out like positions, where columns stand beside a chain (CausalRowKeys).
+    const std::int32_t* places = nullptr;
 };
 
 struct CausalAppendInput {

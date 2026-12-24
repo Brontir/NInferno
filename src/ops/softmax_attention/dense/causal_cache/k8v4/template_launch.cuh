@@ -9,13 +9,15 @@
 namespace ninferno::ops::detail {
 
 template <class G, class S, bool MultiBatch, bool Masked, bool Writable, class Input,
-          bool ParallelQueries = false>
+          bool ParallelQueries = false, bool Sides = false>
 void launch_k8v4_kv_grouped_mma(const CausalAttentionOperands& p, K8V4KvCacheView<Writable> cache,
                                 Input input, CausalKvPartition partition, CausalPartialView partial,
                                 cudaStream_t stream) {
     static_assert(Writable == Input::writes_cache);
+    static_assert(!Sides || (MultiBatch && Masked && ParallelQueries && !Input::writes_cache));
     validate_quantized_causal_operands<G>(p, cache);
-    if ((!ParallelQueries && p.width != S::kTokenTile) || MultiBatch != (p.batch > 1) ||
+    if ((!ParallelQueries && p.width != S::kTokenTile) || (!Sides && MultiBatch != (p.batch > 1)) ||
+        Sides != (p.places != nullptr) || (Sides && partition.aligned) ||
         Masked != (cache.valid_columns != nullptr) || partition.capacity < 1 ||
         partition.target > CausalKvPartition::kMaxSplits || partition.target < 1 ||
         partition.key_shift < 6 || partition.key_shift > 14 ||
@@ -25,8 +27,8 @@ void launch_k8v4_kv_grouped_mma(const CausalAttentionOperands& p, K8V4KvCacheVie
     if constexpr (Input::writes_cache)
         if (!input.k || !input.v) throw std::invalid_argument("K8V4 append requires K/V");
     const auto launch = [&]<bool Aligned>() {
-        static constexpr auto kernel =
-            k8v4_kv_grouped_mma_kernel<G, S, MultiBatch, Masked, Input, ParallelQueries, Aligned>;
+        static constexpr auto kernel = k8v4_kv_grouped_mma_kernel<G, S, MultiBatch, Masked, Input,
+                                                                  ParallelQueries, Aligned, Sides>;
         constexpr int bytes = S::kDynamicArena ? S::kArenaBytes : 0;
         if constexpr (S::kDynamicArena) {
             static ::ninferno::PerDevice<bool> status;
@@ -35,15 +37,15 @@ void launch_k8v4_kv_grouped_mma(const CausalAttentionOperands& p, K8V4KvCacheVie
         const dim3 grid(G::KVHeads * (ParallelQueries ? div_up(p.width, S::kTokenTile) : 1),
                         partition.capacity, p.batch);
         kernel<<<grid, S::kThreads, bytes, stream>>>(
-            p.q, input, p.positions, cache.keys, cache.values, cache.key_scales,
-            cache.value_scales, cache.tables, cache.valid_columns, cache.table_rows,
-            cache.table_stride, p.width, p.visible_capacity, partition, p.scale, partial.acc,
-            partial.maximum, partial.sum);
+            p.q, input, p.positions, cache.keys, cache.values, cache.key_scales, cache.value_scales,
+            cache.tables, cache.valid_columns, cache.table_rows, cache.table_stride, p.width,
+            p.visible_capacity, partition, p.scale, partial.acc, partial.maximum, partial.sum,
+            p.places);
         CUDA_CHECK(cudaGetLastError());
     };
     // The invariant route profile launches the parallel tiles over the cache only
     // (CausalKvPartition::aligned_to_positions); only those instances are built aligned.
-    if constexpr (ParallelQueries && !Input::writes_cache) {
+    if constexpr (ParallelQueries && !Input::writes_cache && !Sides) {
         if (partition.aligned) return launch.template operator()<true>();
     } else {
         if (partition.aligned)

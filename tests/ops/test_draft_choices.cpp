@@ -18,6 +18,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -90,8 +91,11 @@ Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std:
     return out;
 }
 
-int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed) {
-    const std::string label = "rows " + std::to_string(rows) + " batch " + std::to_string(batch) +
+// `beyond`: rows of the logits past those a draft may have, all above every other.
+int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, int beyond = 0) {
+    const int stride        = rows + beyond;
+    const std::string label = "rows " + std::to_string(rows) + " of " + std::to_string(stride) +
+                              " batch " + std::to_string(batch) +
                               (fill == Fill::Ties      ? " ties"
                                : fill == Fill::Special ? " special"
                                                        : "") +
@@ -102,22 +106,22 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed) {
     DeviceBuffer d_map(std::max<std::size_t>(map.size() * 4, 4));
     if (mapped) { d_map.copy_from_host(map.data(), map.size() * 4); }
     const std::int32_t* ids = mapped ? static_cast<const std::int32_t*>(d_map.p) : nullptr;
-    const std::size_t count = static_cast<std::size_t>(rows) * batch;
+    const std::size_t count = static_cast<std::size_t>(stride) * batch;
     GuardedDeviceBuffer d_logits(count * 2), d_next(batch * 4), d_tokens(batch * kBest * 4),
         d_probabilities(batch * kBest * 4), d_arrived(8 * 4), d_argmax(batch * 4),
         d_workspace(ops::draft_choices_workspace_bytes(rows, batch));
     const std::vector<std::int32_t> zeros(8, 0);
     d_arrived.copy_from_host(zeros.data(), d_arrived.bytes());
-    const Tensor logits(d_logits.data(), DType::BF16, {rows, batch});
+    const Tensor logits(d_logits.data(), DType::BF16, {stride, batch});
     Tensor next(d_next.data(), DType::I32, {batch});
-    Tensor tokens(d_tokens.data(), DType::I32, {kBest, batch});
-    Tensor probabilities(d_probabilities.data(), DType::FP32, {kBest, batch});
-    Tensor arrived(d_arrived.data(), DType::I32, {8});
+    ops::DraftChoices choices{.tokens = Tensor(d_tokens.data(), DType::I32, {kBest, batch}),
+                              .probabilities =
+                                  Tensor(d_probabilities.data(), DType::FP32, {kBest, batch}),
+                              .arrived = Tensor(d_arrived.data(), DType::I32, {8})};
     Tensor argmax(d_argmax.data(), DType::I32, {batch});
     WorkspaceArena workspace(DeviceSpan{d_workspace.data(), d_workspace.bytes()});
     const auto launch = [&] {
-        ops::draft_choices(logits, ids, next, tokens, probabilities, arrived, workspace,
-                           context.stream);
+        ops::draft_choices(logits, rows, ids, next, choices, workspace, context.stream);
     };
     DecodeGraphDefinition definition;
     DecodeGraphExecutable graph;
@@ -127,7 +131,12 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed) {
     std::vector<std::uint8_t> first_bytes;
     for (int pass = 0; pass < 4; ++pass) { // eager, then replays; the last over the first's logits
         const auto host = make_logits(rows, batch, fill, seed + pass % 3);
-        d_logits.copy_from_host(host.data(), d_logits.bytes());
+        std::vector<std::uint16_t> wide(count, f32_to_bf16(60.0F));
+        for (int b = 0; b < batch; ++b) {
+            std::copy_n(host.begin() + static_cast<std::ptrdiff_t>(b) * rows, rows,
+                        wide.begin() + static_cast<std::ptrdiff_t>(b) * stride);
+        }
+        d_logits.copy_from_host(wide.data(), d_logits.bytes());
         for (GuardedDeviceBuffer* out : {&d_next, &d_tokens, &d_probabilities}) { out->fill(0xff); }
         cuda_synchronize();
         if (pass == 0) {
@@ -172,22 +181,23 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed) {
 int rejections() {
     DeviceBuffer scratch(1 << 16);
     WorkspaceArena workspace(1 << 16);
-    const auto attempt = [&](int rows, int batch, int counters, int choices) {
-        const Tensor logits(scratch.p, DType::BF16, {rows, batch});
+    const auto attempt = [&](int stride, int rows, int batch, int counters, int best) {
+        const Tensor logits(scratch.p, DType::BF16, {stride, batch});
         Tensor next(scratch.p, DType::I32, {batch});
-        Tensor tokens(scratch.p, DType::I32, {choices, batch});
-        Tensor probabilities(scratch.p, DType::FP32, {choices, batch});
-        Tensor arrived(scratch.p, DType::I32, {counters});
+        ops::DraftChoices choices{.tokens        = Tensor(scratch.p, DType::I32, {best, batch}),
+                                  .probabilities = Tensor(scratch.p, DType::FP32, {best, batch}),
+                                  .arrived       = Tensor(scratch.p, DType::I32, {counters})};
         try {
-            ops::draft_choices(logits, nullptr, next, tokens, probabilities, arrived, workspace,
-                               nullptr);
+            ops::draft_choices(logits, rows, nullptr, next, choices, workspace, nullptr);
         } catch (const std::invalid_argument&) { return 0; }
-        std::cerr << "accepted rows " << rows << " batch " << batch << " counters " << counters
-                  << " choices " << choices << '\n';
+        std::cerr << "accepted " << rows << " rows of " << stride << " batch " << batch
+                  << " counters " << counters << " choices " << best << '\n';
         return 1;
     };
-    return attempt(7, 1, 1, kBest) + attempt((1 << 20) + 1, 1, 1, kBest) +
-           attempt(64, 2, 1, kBest) + attempt(64, 1, 1, kBest - 1);
+    constexpr int kTooMany = (1 << 20) + 1;
+    return attempt(64, 7, 1, 1, kBest) + attempt(kTooMany, kTooMany, 1, 1, kBest) +
+           attempt(64, 65, 1, 1, kBest) + attempt(64, 64, 2, 1, kBest) +
+           attempt(64, 64, 1, 1, kBest - 1);
 }
 
 } // namespace
@@ -208,6 +218,12 @@ int main() {
             seed += 20;
         }
         failures += run_case(rows, 2, Fill::Special, false, seed);
+        seed += 20;
+    }
+    // Qwen's head has rows past its vocabulary (248320 of which 248077 are tokens); one more ends
+    // no thread's sixteen, one starts no column on 16 bytes.
+    for (const auto& [rows, beyond] : {std::pair{248077, 243}, {4096, 1}, {4099, 4}}) {
+        failures += run_case(rows, 3, Fill::Normal, false, seed, beyond);
         seed += 20;
     }
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " draft_choices (" << failures
