@@ -3,6 +3,7 @@
 // toward the lower expert id, the plan orders an expert's slots by assignment (token-major, then
 // rank), and the combine adds a token's experts in rank order.
 #include "ops/moe/moe_route.cuh"
+#include "ops/moe/moe_route_short.cuh"
 
 #include "core/per_device.h"
 #include "core/device.h"
@@ -22,6 +23,8 @@ namespace ninferno::ops::detail::moe {
 namespace {
 
 constexpr int kSelectWarps    = 8;
+// Warps that plan a short call: one assignment a lane, 16 tokens of top-8.
+constexpr int kPlanShortWarps = 4;
 // A combine CTA covers 64 runs of eight features of one token: a token of 2048..2816 features
 // spreads over four to six CTAs instead of one.
 constexpr int kCombineThreads = 64;
@@ -40,29 +43,42 @@ __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     plan_body<kPlanWarps>(a, plan_smem);
 }
 
-// A call of at most kPlanWarps tokens selects and plans in one CTA: warp t selects token t (as
-// select_kernel's warp does), and after the barrier the plan reads the ids the CTA wrote. The
-// same arithmetic as the two launches, one launch fewer.
+// A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
+// selects token t as select_kernel's warp does, and after the barrier the CTA plans, up to 128
+// assignments as a short call does (plan_short), more as plan_kernel does.
 __global__ __launch_bounds__(kPlanWarps * 32) void select_plan_kernel(SelectArgs s, PlanArgs p) {
-    extern __shared__ int plan_smem[];
-    const int lane = static_cast<int>(threadIdx.x) & 31;
-    const int warp = static_cast<int>(threadIdx.x) >> 5;
+    extern __shared__ __align__(16) int plan_smem[];
+    const int tid  = static_cast<int>(threadIdx.x);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
     if (warp < s.tokens) select_token(s, warp, lane);
     __syncthreads();
-    plan_body<kPlanWarps>(p, plan_smem);
+    if (p.assignments > kPlanShortWarps * 32) {
+        plan_body<kPlanWarps>(p, plan_smem);
+        return;
+    }
+    if (tid < p.assignments) plan_smem[tid] = p.ids[tid] | ((tid / p.top_k) << 16);
+    plan_short<kPlanShortWarps>(p, warp, lane, plan_smem,
+                                reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32));
 }
 
-// The same with plan_warp: one warp per token (at least one), no per-expert counters. The ids
-// reach the plan through shared memory, not by a global store and reload.
-__global__ __launch_bounds__(kPlanWarps * 32) void select_plan_warp_kernel(SelectArgs s,
-                                                                           PlanArgs p) {
-    __shared__ int ids[32];
-    __shared__ int jobs_at[32];
-    const int lane = static_cast<int>(threadIdx.x) & 31;
-    const int warp = static_cast<int>(threadIdx.x) >> 5;
-    if (warp < s.tokens) select_token(s, warp, lane, ids);
-    __syncthreads();
-    if (warp == 0) plan_warp(p, lane, ids, jobs_at);
+// The same for at most 32 C experts and top-k 8 (moe_route_short.cuh).
+template <int C>
+__global__ __launch_bounds__(kPlanWarps * 32) void route_short_kernel(SelectArgs s, PlanArgs p) {
+    extern __shared__ __align__(16) unsigned char route_smem[];
+    pdl::wait_for_dependencies();
+    route_short<C, kPlanShortWarps>(s, p, static_cast<int>(threadIdx.x) >> 5,
+                                    static_cast<int>(threadIdx.x) & 31, route_smem);
+}
+
+template <int C>
+void launch_route_short(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
+                        bool pdl) {
+    static_assert(route_short_smem_bytes<C, kPlanShortWarps>(kPlanWarps) <=
+                  kStaticSharedBytesPerBlock);
+    const std::size_t smem = route_short_smem_bytes<C, kPlanShortWarps>(select.tokens);
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, pdl, true,
+                           route_short_kernel<C>, select, plan));
 }
 
 // Grid (token, run of 64 * 8 features); each thread owns one run of eight features. It issues
@@ -179,20 +195,24 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream) {
+void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
+                        bool pdl) {
     if (select.tokens > kPlanWarps) {
         throw std::invalid_argument("moe: a fused selection and plan covers at most 16 tokens");
     }
     // Urgent, as the router: one CTA on the path that sets the layer's length, which beside the
     // shared expert's grids on the branch stream waited for an SM (RTX 5090, Nemotron 3.5 C=1
     // decode: 11 us beside them).
-    if (plan.assignments <= 32) {
-        const unsigned threads = static_cast<unsigned>(std::max(select.tokens, 1) * 32);
-        CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), 0, stream}, false, true,
-                               select_plan_warp_kernel, select, plan));
+    if (short_route(select.experts, select.top_k)) {
+        if (select.experts <= 128) {
+            launch_route_short<4>(select, plan, stream, pdl);
+        } else {
+            launch_route_short<8>(select, plan, stream, pdl);
+        }
         return;
     }
-    const std::size_t smem = plan_shared_bytes(plan.experts);
+    const std::size_t smem =
+        std::max(plan_shared_bytes(plan.experts), std::size_t{48 * kPlanShortWarps * sizeof(int)});
     static ::ninferno::PerDevice<bool> attribute;
     ::ninferno::allow_dynamic_smem(attribute, select_plan_kernel, static_cast<int>(kPlanSharedCeiling));
     CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, false, true,
