@@ -86,17 +86,21 @@ void ring_ctas_by_memory() {
               " boards, the RTX PRO 4000 Blackwell SFF Edition among them");
 }
 
-// The shared memory a ring CTA asks for (ring_block_bytes), of every format and width on every
-// board of the facts table and at every count of CTAs an SM is to have: where it is more than the
-// tile's own, those CTAs leave the weight walk's companion its bytes (kRingCompanionBytes), one CTA
+// What the ring CTAs of an SM take of it, of every format and width on every board of the facts
+// table. Their registers, by the law the kernels are compiled to (ring_registers), leave the weight
+// walk's companion its own, on the boards that bring an SM more weight a clock than the kernel's
+// architecture does as a rule too: an RTX 4060 Laptop, an RTX 5050 and the laptops of its series.
+// And their shared memory (ring_block_bytes), at every count of CTAs an SM is to have: where it is
+// more than the tile's own, those CTAs leave the companion its bytes (kRingCompanionBytes), one CTA
 // more finds no room, and it would with a KiB less each.
 void ring_ctas_leave_the_companion_room() {
-    int padded = 0, alone = 0;
+    int padded = 0, alone = 0, rich = 0;
     for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
         const auto card = ninferno::ops::route_analyzer::card_of(row);
         if (!card) continue;
         const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
                                    card->bpc, card->banks, card->cc};
+        rich += card->cc >= gen::kRingMarksArch && card->bpc > gen::kRingRichBytes;
         for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
             const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
             const gen::RingWork work{c.group, c.decode};
@@ -106,6 +110,17 @@ void ring_ctas_leave_the_companion_room() {
                         gen::ring_schedule_tile(codec, schedule, columns, 5120, card->cc);
                     const int own     = gen::ring_shared_bytes(codec, tile, card->cc);
                     const int running = gen::ring_running_ctas(codec, work, tile, board);
+                    const int each_thread = gen::ring_registers(codec, work, tile, card->cc);
+                    const int registers =
+                        running * tile.threads() * each_thread +
+                        gen::ring_companion_registers(codec, work, tile, card->cc);
+                    check(registers <= gen::kRingSmRegisters,
+                          std::string(row.name) + ", codec " +
+                              std::to_string(static_cast<int>(c.codec)) + ", schedule " +
+                              std::to_string(schedule) + ", " + std::to_string(columns) +
+                              " columns: " + std::to_string(running) + " CTAs of " +
+                              std::to_string(each_thread) + " registers a thread take " +
+                              std::to_string(registers) + " of an SM's");
                     for (int each = 1; each <= running; ++each) {
                         const int bytes =
                             gen::ring_block_bytes(codec, work, tile, board, each * board.sms);
@@ -131,6 +146,7 @@ void ring_ctas_leave_the_companion_room() {
     check(padded > 1000 && alone > 100 && alone < padded,
           "ring CTAs padded " + std::to_string(padded) + " times, one an SM " +
               std::to_string(alone) + " times");
+    check(rich >= 8, std::to_string(rich) + " boards from Ada on bring an SM more than six bytes");
 }
 
 // The wide tile's launches (generic_wide_shape.h wide_grid): the CTAs of every one sum each part of

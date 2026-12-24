@@ -403,7 +403,8 @@ inline constexpr int kRingCompanionBytes = 2048;
 // the marks took registers of a unit of 16 bits, and calls of 28 and 32 tokens 1.5 to 2.8 % longer
 // (RTX 3090); the 8-bit tiles keep the code of theirs, without which calls of 3 to 8 tokens took
 // 0.6 to 1 % longer there. On a later board such a build's graphs run without a companion.
-inline constexpr bool kRingMarks = kRingBuildArch >= 89;
+inline constexpr int kRingMarksArch = 89;
+inline constexpr bool kRingMarks    = kRingBuildArch >= kRingMarksArch;
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
 
@@ -485,10 +486,14 @@ inline constexpr int kRingSmRegisters = 65536;
 
 // Those beside `beside` registers of the SM that are another kernel's.
 [[nodiscard]] constexpr int ring_registers_beside(const RingCodec& codec, const RingWork& work,
-                                                  const RingTile& tile, int beside) noexcept {
-    // The boards of a build to Ampere's bring an SM more than six bytes a clock, later ones fewer.
-    const double bytes = kRingBuildArch < 89 ? 2 * kRingRichBytes : kRingRichBytes;
-    const int held     = ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch));
+                                                  const RingTile& tile, int beside,
+                                                  int arch = kRingBuildArch) noexcept {
+    // One kernel serves all boards of its architecture, with the registers of the CTAs that most of
+    // them run: Ampere's bring an SM more than six bytes a clock, later ones fewer. A later board
+    // that brings more (RTX 5050, the laptops' RTX 4060 and 50 series, H100) runs as many CTAs as
+    // the kernel leaves room for (ring_resident_ctas).
+    const double bytes = arch < 89 ? 2 * kRingRichBytes : kRingRichBytes;
+    const int held     = ring_held_ctas(codec, tile, ring_sm_bytes(arch), arch);
     const int fed      = ring_fed_warps(codec, work, tile, bytes) * 32 / tile.threads();
     const int ctas     = fed < 1 ? 1 : fed < held ? fed : held;
     const int most     = (kRingSmRegisters - beside) / (tile.threads() * ctas) / 8 * 8;
@@ -505,19 +510,35 @@ inline constexpr int kRingSmRegisters = 65536;
 // longer (RTX 5070 Ti, IQ2_S at 28 tokens). On sm_89 that tile needs more than the 208 the
 // companion leaves it.
 [[nodiscard]] constexpr bool ring_marks(const RingCodec& codec, const RingWork& work,
-                                        const RingTile& tile) noexcept {
-    if (!kRingMarks) return false;
+                                        const RingTile& tile, int arch = kRingBuildArch) noexcept {
+    if (arch < kRingMarksArch) return false;
     if (tile.planes == 1 || tile.columns <= 32) return true;
-    if (ring_registers_beside(codec, work, tile, kRingCompanionRegisters) == 255) return true;
+    if (ring_registers_beside(codec, work, tile, kRingCompanionRegisters, arch) == 255) return true;
     const double read = tile.rows * tile.superblocks * codec.row_bytes / kRingRichBytes;
-    return kRingBuildArch >= 120 && tile.columns <= kRingMaxColumns &&
+    return arch >= 120 && tile.columns <= kRingMaxColumns &&
            ring_unit_run_clocks(work, tile) < 1.5 * read;
 }
 
+// The registers of an SM that are the companion's beside the tile.
+[[nodiscard]] constexpr int ring_companion_registers(const RingCodec& codec, const RingWork& work,
+                                                     const RingTile& tile,
+                                                     int arch = kRingBuildArch) noexcept {
+    return ring_marks(codec, work, tile, arch) ? kRingCompanionRegisters : 0;
+}
+
 [[nodiscard]] constexpr int ring_registers(const RingCodec& codec, const RingWork& work,
-                                           const RingTile& tile) noexcept {
+                                           const RingTile& tile,
+                                           int arch = kRingBuildArch) noexcept {
     return ring_registers_beside(codec, work, tile,
-                                 ring_marks(codec, work, tile) ? kRingCompanionRegisters : 0);
+                                 ring_companion_registers(codec, work, tile, arch), arch);
+}
+
+// The CTAs of the tile whose registers an SM has, beside the companion's.
+[[nodiscard]] constexpr int ring_resident_ctas(const RingCodec& codec, const RingWork& work,
+                                               const RingTile& tile,
+                                               int arch = kRingBuildArch) noexcept {
+    return (kRingSmRegisters - ring_companion_registers(codec, work, tile, arch)) /
+           (tile.threads() * ring_registers(codec, work, tile, arch));
 }
 
 // Those of them the units' loop leaves free (SpareRegisters, generic_ring.cuh): a tenth in the
@@ -541,8 +562,9 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
     return ring_registers(codec, work, tile) / (wide ? 8 : 10);
 }
 
-// The CTAs of the tile an SM runs at once: the ones it holds, no more than 0.8 of its share of the
-// board's DRAM banks, and no more than its fed warps make.
+// The CTAs of the tile an SM runs at once: the ones it holds, by its shared memory and by the
+// registers the kernel was given, no more than 0.8 of its share of the board's DRAM banks, and no
+// more than its fed warps make.
 //
 // The rounds of Gemma 4 12B and of Qwen 3.8 27B (the Q4_K and Q6_K matrices of each, as often as
 // the model has them, whole calls from DRAM) at 1 and 6 tokens, int8 and 16-bit: percent a round
@@ -577,6 +599,8 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
     }
     const int fed = ring_fed_warps(codec, work, tile, board.bytes_a_clock) * 32 / tile.threads();
     running       = fed < running ? fed : running;
+    const int resident = ring_resident_ctas(codec, work, tile, board.arch);
+    running            = resident < running ? resident : running;
     return running > 1 ? running : 1;
 }
 
@@ -650,9 +674,9 @@ inline constexpr int kRingRowRead = 256;
 // 16 values), then Q4_K (450, groups of 32).
 static_assert(ring_instructions_a_byte({112, 0, 0}, {16, 630}, {8, 32, 2, 1}) > 0.45);
 static_assert(ring_instructions_a_byte({144, 8, 0}, {32, 450}, {8, 32, 2, 1}) < 0.25);
-inline constexpr RingBoard kRingRtx4090{128, 102400, 3.12, 384},
-    kRingRtx4070TiS{66, 102400, 3.9, 256}, kRingRtx5090{170, 102400, 4.38, 1024},
-    kRingRtx3090{82, 102400, 6.73, 384}, kRingRtx3060{28, 102400, 7.24, 192};
+inline constexpr RingBoard kRingRtx4090{128, 102400, 3.12, 384, 89},
+    kRingRtx4070TiS{66, 102400, 3.9, 256, 89}, kRingRtx5090{170, 102400, 4.38, 1024, 120},
+    kRingRtx3090{82, 102400, 6.73, 384, 86}, kRingRtx3060{28, 102400, 7.24, 192, 86};
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090) == 2);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4070TiS) == 2);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx5090) == 2);
@@ -681,11 +705,15 @@ static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx5
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx3090) == 3);
 static_assert(ring_running_ctas({144, 8, 0}, {32, 450}, {8, 32, 2, 2}, kRingRtx3060) == 4);
 // Q5_K has room for two; a heavy tile of eight warps runs alone on the RTX 5090; a board that does
-// not say its facts runs what it holds.
+// not say its facts runs what it holds, and one of Ada's that brings an SM 7.3 bytes a clock (RTX
+// 4060 Laptop) no more than the kernel has registers for.
 static_assert(ring_running_ctas({176, 8, 0}, {32, 530}, {8, 32, 2, 1}, kRingRtx3060) == 2);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx3090) == 2);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx5090) == 1);
-static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 102400}) == 4);
+static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
+                                {.sms = 3, .shared_per_sm = 102400, .arch = 86}) == 4);
+static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1},
+                                {24, 102400, 7.3, 128, 89}) == 2);
 
 // The shared memory of a CTA that leaves an SM room for `each` of them and for no CTA more: the
 // least such, in whole KiBs. Where the weight walk's companion is on an SM, the SM keeps one split
@@ -729,10 +757,10 @@ static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx50
 static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 170) ==
               50 * 1024);
 // An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 54 KiB each for two, 32 for four.
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0}, 216) ==
-              54 * 1024);
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0}, 432) ==
-              32 * 1024);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0, 0, 80},
+                               216) == 54 * 1024);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0, 0, 80},
+                               432) == 32 * 1024);
 static_assert(ring_room(167936, 32 * 1024) == 4 && ring_room(102400, 33 * 1024) == 2 &&
               ring_room(102400, 33109) == 2 && ring_room(102400, 32768) == 3 &&
               ring_room(102400, kRingBlockBytes) == 1);
