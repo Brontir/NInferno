@@ -3418,7 +3418,7 @@ int run_prompt_loud_value_case() {
     constexpr int kCut = 1000, kTile = kCut / 64 * 64;
     PromptCalls calls(kGeometries[3], KvCacheStorage::Int8Group64, 0, 1536, kCut);
     const auto whole = calls.read(1024, 1024), cut = calls.read(kCut, 1024);
-    int failures     = 0;
+    int failures = 0;
     for (std::size_t i = 0; i < whole.size(); ++i) {
         const int token = static_cast<int>(i / calls.q_column());
         const float a = bf16_to_f32(whole[i]), b = bf16_to_f32(cut[i]);
