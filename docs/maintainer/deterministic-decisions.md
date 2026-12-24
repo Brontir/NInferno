@@ -420,6 +420,8 @@ allowance and a margin:
 | Class reserve | under WDDM (native Windows, WSL 2) an 8th of the VRAM class, at most 4 GiB, on a card driving the display, a 32nd, at most 1 GiB, headless; an 8th, at least 4 GiB, on a GPU sharing the host's memory; else 0. The VRAM class is the total memory rounded down to 256 MiB | driver model, display, integrated: discrete facts |
 | Warm-up allowance | the card's stack, SMs x threads an SM x 512 bytes (128 MiB on an RTX 5090, 96 on a 4090, 53 on a 5070 Ti, 21 on a 3060), and 64 MiB for the kernels' code; 0 when nothing is automatic | the card's facts and a declared size; a start whose warm-up takes more moves the plan down after it |
 
+- Boards of one memory and one generation plan alike (#304), but for the stack: it follows from the
+  SMs, a discrete fact of the board like its memory. `tests/test_plan_dry_run.cpp` checks both.
 - The class reserve covers what Windows will add beyond what the free memory shows. Under WDDM
   `cudaMemGetInfo` may not see the desktop's use at all (the driver pages the card's memory), so
   the reserve is kept whole beside the measured free memory, never reduced by a declared desktop

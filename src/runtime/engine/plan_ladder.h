@@ -98,8 +98,8 @@ inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
 // graphs. Declared by the card, not measured, so --plan and a start say the same; a start that
 // takes more moves the plan down after it.
 //   The stack: the driver keeps the largest frame of the kernels' for every thread the card can
-//   hold (SMs x threads an SM x frame, to 2 MiB on ten cards: 22 MiB at 512 bytes on an RTX 3060,
-//   128 on an RTX 5090). The plans' kernels have frames of 48 to 496 bytes.
+//   hold (SMs x threads an SM x frame, measured on ten cards to its steps of 2 MiB: 21 MiB at 512
+//   bytes on an RTX 3060, 128 on an RTX 5090). The plans' kernels have frames of 48 to 496 bytes.
 //   The kernels' code: 58 MiB at most, beside the probe's graphs (Qwen3.8 27B on an RTX 4090; 18
 //   on an RTX 5090, 6 to 36 for smaller models).
 inline constexpr std::uint64_t kPlanFrameBytes      = 512;

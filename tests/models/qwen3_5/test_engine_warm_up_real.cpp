@@ -1,14 +1,16 @@
 // The kernel warm-up of an Engine of NINFERNO_TEST_ARTIFACT (any family) finds a prompt's kernels
 // without running them (core/kernel_recording.h): once the Engine stands, a prompt of every width
 // class the warm-up covered, with its rounds, takes no more Device memory and leaves the stack
-// limit. The dry run names the rung the start selects, and the start launches every graph it
-// uploads. Prints what the prompts took. Env: NINFERNO_TEST_ARTIFACT (else skip 77);
-// NINFERNO_TEST_SPEC ("mtp:5", "dflash2:7", "dflash:3"; unset: plain decode),
-// NINFERNO_TEST_DRAFTER (a drafter in a file of its own) and NINFERNO_TEST_EXPERT_CACHE (the routed
-// experts stay on the host, with a Device cache of so many MiB).
+// limit, which is within the plan's (kPlanFrameBytes). The dry run names the rung the start selects
+// and serves, and the start launches every graph it uploads. Prints what the prompts took. Env:
+// NINFERNO_TEST_ARTIFACT (else skip 77); NINFERNO_TEST_SPEC ("mtp:5", "dflash2:7", "dflash:3";
+// unset: plain decode), NINFERNO_TEST_DRAFTER (a drafter in a file of its own) and
+// NINFERNO_TEST_EXPERT_CACHE (the routed experts stay on the host, with a Device cache of so many
+// MiB).
 #include "core/decode_graph.h"
 #include "ninferno/engine.h"
 #include "ninferno/types.h"
+#include "runtime/engine/plan_ladder.h"
 #include "support/engine_options.h"
 
 #include <cuda_runtime_api.h>
@@ -89,7 +91,8 @@ int main() {
         const std::uint32_t planned = ninferno::plan_engine(options).rung;
         ninferno::Engine engine(options);
         const ninferno::MemorySummary memory = engine.memory_summary();
-        expect(memory.plan.selected_rung == planned, "the start selects the dry run's rung");
+        expect(memory.plan.selected_rung == planned && memory.plan.rung == planned,
+               "the start selects and serves the dry run's rung");
         expect(ninferno::graph_launches() != 0 && ninferno::graph_uploads_unlaunched() == 0,
                "the start launches every graph it uploads");
         const std::vector<ninferno::TokenId> text =
@@ -110,6 +113,8 @@ int main() {
                   << after.stack_limit << " | " << memory.kernel_warm_up_seconds << " s, kept "
                   << (memory.kernel_warm_up_lasting_bytes >> 20) << " MiB\n";
         expect(!memory.kernel_warm_up_widths_run.empty(), "an automatic fit warms up");
+        expect(after.stack_limit <= ninferno::runtime::kPlanFrameBytes,
+               "the plan keeps the stack of the largest frame");
         expect(taken == 0, "the prompts loaded no kernel the warm-up missed");
         expect(after.stack_limit == before.stack_limit,
                "no kernel of the prompts has a larger frame");
