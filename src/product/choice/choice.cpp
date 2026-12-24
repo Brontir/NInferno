@@ -1422,14 +1422,10 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
     using namespace ::ninferno::ops;
     const int keys = prefix + n; // of the call's last row
     const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
-    Gemma4PromptSchedule plan{};
-    if (layer.sliding) {
-        plan.rows  = kGemma4PromptItemRows;
-        plan.items = gemma4_prompt_row_blocks(n, layer.group) * layer.kv_heads;
-    } else {
-        plan = gemma4_prompt_schedule(n, layer.group, layer.kv_heads, keys, card.sms);
-    }
-    const double share   = plan.rows == kGemma4PromptItemRows ? 1.0 : cost.full_narrow;
+    const Gemma4PromptSchedule plan =
+        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms);
+    const bool narrow    = plan.rows == kGemma4PromptNarrowRows;
+    const double share   = !narrow ? 1.0 : layer.sliding ? cost.sliding_narrow : cost.full_narrow;
     const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);
     const double key     = share * (layer.sliding ? cost.sliding_key : cost.full_key);
     const int row_blocks = plan.items / layer.kv_heads;
@@ -1448,8 +1444,9 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         for (int item = 0; item < plan.items; ++item) {
             ctas.push_back(start + key * keys_of(item));
         }
-        // Two CTAs of heads of 256 share an SM; one alone takes `lone` times the share of two.
-        const double lone = layer.sliding ? cost.sliding_lone : 1.0;
+        // Two CTAs of 64 rows of heads of 256 share an SM; one alone takes `lone` times the share
+        // of two.
+        const double lone = layer.sliding && !narrow ? cost.sliding_lone : 1.0;
         return kGemmaPromptLaunchSeconds +
                std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())) /
                    card.clock_hz;

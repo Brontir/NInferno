@@ -881,8 +881,8 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
 // one: the 20 keep their bits, and the others are numbers.
 //
 // In the prefill profile the calls of heads of 256 and 512 over FP8 rows may be of any width, 1
-// included, and however many CTAs of the board share them (`any_width`: CTAs at a time, 0 for the
-// board's, and calls): a full layer's 4,096 tokens go over several blocks of keys.
+// included, and however the board's SMs share them (`any_width`: how many a call counts on, 0 for
+// the board's, and calls): a full layer's 4,096 tokens go over several blocks of keys.
 int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed, int total = 1024,
              const std::vector<std::pair<int, std::vector<int>>>& any_width = {}) {
     std::mt19937 rng(seed);
@@ -942,10 +942,10 @@ int run_cuts(const Geometry& g, int context, bool codes, std::uint32_t seed, int
     for (const auto& [slots, cut] : any_width) {
         const ops::ScopedPrefillRoutes prefill(true);
         ops::detail::gemma4_prompt_set_slots(slots);
-        failures += compare(label + std::to_string(cut.size()) + " calls, the first of " +
-                                std::to_string(cut.front()) + ", on " + std::to_string(slots) +
-                                " CTAs at a time",
-                            run(cut, q, p, total), whole);
+        failures +=
+            compare(label + std::to_string(cut.size()) + " calls, the first of " +
+                        std::to_string(cut.front()) + ", on " + std::to_string(slots) + " SMs",
+                    run(cut, q, p, total), whole);
         ops::detail::gemma4_prompt_set_slots(0);
     }
     if (!any_width.empty()) { return failures; }
@@ -1168,12 +1168,16 @@ int main() {
             narrow.push_back(16);
             single.push_back(4056);
             for (const Geometry& g : kGeometries) {
-                if (g.D == 256) {
+                if (g.D == 256) { // items of 64 rows and of 16, of a whole call too
                     failures += run_cuts(g, 2017, true, seed++, 1024,
                                          {{0, {1, 2, 5, 16, 1000}},
                                           {0, std::vector<int>(128, 8)},
+                                          {0, std::vector<int>(16, 64)},
                                           {0, {1008, 16}},
-                                          {0, {1023, 1}}});
+                                          {0, {1023, 1}},
+                                          {1, std::vector<int>(16, 64)},
+                                          {4000, {1024}},
+                                          {4000, {300, 724}}});
                 }
                 if (g.D != 512) { continue; }
                 failures += run_cuts(g, 4903, true, seed++, 4096,
