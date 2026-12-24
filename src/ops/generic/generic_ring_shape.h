@@ -271,8 +271,9 @@ inline constexpr int kRingSplitMostRowBytes = 144;
 }
 
 // The instructions of a warp on its half of a unit: the codec's, and for each eight columns the
-// products with the sums they go to, FP32 of int8 activations and integers of 16-bit ones. Within
-// 10 % of the count of every tile compiled for sm_86 and sm_89 (sm_120 runs a tenth fewer).
+// products with the sums they go to, FP32 of int8 activations and integers of 16-bit ones. The
+// loops compiled for sm_86, sm_89 and sm_120 have 11, 3 and 6 % fewer in the mean, a tile's own
+// from a third fewer to a half more.
 [[nodiscard]] constexpr int ring_warp_instructions(const RingWork& work,
                                                    const RingTile& tile) noexcept {
     const int products = ring_products(work);
@@ -507,7 +508,7 @@ inline constexpr int kRingSmRegisters = 65536;
     //     to 6.5                                 -1.6    +1.1     -2.0    +2.5
     //   RTX 4070 Ti SUPER, six formats, to 7.3   -2.5    +1.1     -3.2    +4.5
     // What room for two loses there is SwiGLU's, the longest calls. RTX 4060 Ti, 4070 Ti, 4070 Ti
-    // SUPER and 4090 as they are: level.
+    // SUPER, 4090 and 5090 as they are: level.
     const bool rich    = ring_rich_boards(arch);
     const double bytes = rich ? 2 * kRingRichBytes : kRingRichBytes;
     const int warps    = tile.planes == 1 && !rich ? 12 : ring_fed_warps(codec, work, tile, bytes);
