@@ -156,7 +156,7 @@ int run_path(const Path& path) {
         const qw::PackedWeight host = scaled_weight(path.qtype, s, stats);
         std::vector<std::int32_t> rows(kN);
         std::iota(rows.begin(), rows.end(), 0);
-        const std::vector<float> dequant = qw::materialize_rows_fp32(host, rows);
+        const std::vector<float> dequant = decoded_rows(host, rows);
         DeviceBuffer device_weight(host.payload.size());
         device_weight.copy_from_host(host.payload.data(), host.payload.size());
         const Weight weight = host.device_weight(device_weight.p);
@@ -186,7 +186,11 @@ int run_path(const Path& path) {
                 ++failures;
                 continue;
             }
-            const std::vector<double> got      = from_device_bf16(output.data(), reference.size());
+            std::vector<double> got = from_device_bf16(output.data(), reference.size());
+            // Each token in units of its activation (token_sizes).
+            const auto sizes = token_sizes(activation, kK);
+            divide_by_token(got, sizes);
+            divide_by_token(reference, sizes);
             const ReductionCriterion criterion = linear_criterion(path.compute);
             bool saturated_pass                = false;
             if (fp16_operands(t)) {
@@ -201,6 +205,7 @@ int run_path(const Path& path) {
                     std::vector<double> saturated(reference.size());
                     cpu_linear_gemm_fp64(clipped.data(), activation.data(), saturated.data(), kN,
                                          kK, t);
+                    divide_by_token(saturated, sizes);
                     const auto n = static_cast<std::int64_t>(got.size());
                     saturated_pass =
                         !reduction_passes(compute_reduction_stats(got.data(), reference.data(), n),
