@@ -242,13 +242,15 @@ Q8LinearAddPlan q8_linear_add_resolve_plan(const Q8LinearAddProblem& problem) {
     if (!q8_linear_add_admits(problem)) {
         throw std::invalid_argument("q8 linear_add: exact problem or column count is not admitted");
     }
-    const auto resolve_from = [&](const auto& routes) -> Q8LinearAddPlan {
-        return {column_route(routes, prefill_route_tokens(problem.cols),
-                             "q8 linear_add: admitted problem has no covering route")};
+    const auto resolve_from = [](const auto& routes, std::int32_t cols) -> Q8LinearAddPlan {
+        return {
+            column_route(routes, cols, "q8 linear_add: admitted problem has no covering route")};
     };
-    if (problem.rows == 5120) { return resolve_from(kN5120Routes); }
-    if (problem.k == 6144) { return resolve_from(kK6144Routes); }
-    return prefill_routes_active() ? resolve_from(kK4096PrefillRoutes) : resolve_from(kK4096Routes);
+    if (problem.rows == 5120) { return resolve_from(kN5120Routes, problem.cols); }
+    if (problem.k == 6144) { return resolve_from(kK6144Routes, problem.cols); }
+    return prefill_routes_active()
+               ? resolve_from(kK4096PrefillRoutes, prefill_route_tokens(problem.cols))
+               : resolve_from(kK4096Routes, problem.cols);
 }
 
 bool use_full(Q8LinearAddScheduleId schedule, const Q8LinearAddProblem& problem) {
