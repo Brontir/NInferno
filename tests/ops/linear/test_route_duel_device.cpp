@@ -170,9 +170,10 @@ void check_own_workspace() {
     }
 }
 
-// The call of a registered Q8_G32 shape, which the own kernel of the shape runs without a duel.
+// The call of a registered Q8_G32 shape below the ring tile's band, which the own kernel of the
+// shape runs without a duel.
 void check_own(cudaStream_t stream) {
-    constexpr std::int32_t rows = 2048, values = 4096, tokens = 24;
+    constexpr std::int32_t rows = 2048, values = 4096, tokens = 4;
     const Problem problem{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, rows, values,
                           Epilogue::Store};
     const auto layers = three_layers(problem.qtype, rows, values);

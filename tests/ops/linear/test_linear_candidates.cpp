@@ -167,8 +167,9 @@ void claims(const std::string& directory) {
         const ops::ScopedPrefillRoutes prefill(true);
         check(claim(24) != LinearClaim::Bf16Emulated, "but no prefill call");
     }
-    // A board of the build's own architecture: the ranking has no other's kernels.
-    const auto native = NINFERNO_BUILD_ARCH / 10 == 12 ? board_of(12, 0, 0x2B85, 170)
+    // A board of the build's own architecture, for the ranking has no other's kernels, with no more
+    // SMs than the call has work for on the ring tile.
+    const auto native = NINFERNO_BUILD_ARCH / 10 == 12 ? board_of(12, 0, 0x2C05, 70)
                         : NINFERNO_BUILD_ARCH == 89    ? board_of(8, 9, 0x2684, 128)
                                                        : board_of(8, 6, 0x2204, 82);
     const ninferno::ScopedDeviceClass scoped(native);
