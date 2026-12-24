@@ -1733,6 +1733,10 @@ struct PressurePlanningSessionImpl {
         bool identity = false;
     };
 
+    // Of each kind of resource, in the order of guidance_choices' residual, the most that evicting
+    // one more owner would free beyond the choices made.
+    using Relief = std::array<std::uint64_t, 6>;
+
     struct ConstructionSlot {
         std::vector<std::uint16_t> choices;
         std::vector<ConstructionOption> options;
@@ -1741,7 +1745,8 @@ struct PressurePlanningSessionImpl {
         std::uint32_t candidate_index = 0;
         std::uint32_t generation      = 0;
         std::uint32_t scan_generation = 1;
-        detail::PhysicalResources residual;
+        detail::PhysicalResources residual; // of `choices`, as `relief` is
+        Relief relief{};
         bool restore = false;
         bool leased  = false;
     };
@@ -1774,9 +1779,11 @@ struct PressurePlanningSessionImpl {
     static void release_construction(const void*, std::uint32_t, std::uint32_t) noexcept;
     [[nodiscard]] runtime::PressureTargetGuidance
     guidance_choices(std::uint32_t candidate_index, std::span<const std::uint16_t> choices,
-                     std::uint32_t ordinal,
+                     const Relief& relief, std::uint32_t ordinal,
                      std::optional<std::size_t> override_owner = std::nullopt,
                      const PressureDecision* override_decision = nullptr);
+    [[nodiscard]] Relief additional_relief(std::uint32_t candidate_index,
+                                           std::span<const std::uint16_t> choices) const;
     [[nodiscard]] detail::PhysicalResources
     construction_residual(std::uint32_t candidate_index,
                           std::span<const std::uint16_t> choices) const;

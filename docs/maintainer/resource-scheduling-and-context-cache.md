@@ -713,6 +713,12 @@ PrivateLoss_o(S_b,S_t)=u_o\max_{p\in o}
 `PrivateLoss` of different owners is summed. This way, nested checkpoints of the same continuation are not all treated as future requests,
 nor does a still-usable end checkpoint mask the loss of an earlier TurnClosure or long anchor.
 
+The turn that left a checkpoint matches it as well: the end of its own prompt is a place it could have started from. The next turn is
+expected already, so for the last turn of an owner's conversation the owner's own checkpoints (`own_demand`) only stand in for a prefix of
+someone else's that this turn matches: while they are there, a lost system prompt costs this turn nothing; once they are gone, it asks for
+the prompt as any other request does; and their own loss is the private loss alone. Counted twice, a one-time request that had just been
+answered weighed more than several short sessions, for 32 requests.
+
 \(u_o\) is the number of uses expected of the conversation among the next 32 requests, as the public value counts the uses of a prefix among the last
 32 (`conversation_pace.h`):
 
@@ -729,7 +735,7 @@ u_o=\frac{32}{\max(g_o,\ n_o)}
 A conversation that comes back every other request counts 16 times, one that has been silent for 64 requests half a time. Until it is late
 it counts in full, however long its pauses are. Three owners do not follow their own pace:
 
-- a Disposable one is not expected back, whatever it did before: \(g_o\) is sixteen times what the server is used to;
+- of a Disposable one nothing is expected, whatever it did before: 1/65536 of a use, which tells only between two of them;
 - a session a router keeps (`CacheRetentionHint::Kept`) is never late: until it is released, \(n_o\) does not count;
 - the branch a session has left begins again, as a RecentPrivate owner that never came back.
 
@@ -743,10 +749,13 @@ conversations take turns and all but one fit, the one silent for longest is the 
 
 | | before | the search alone | now |
 |---|---:|---:|---:|
-| a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −15.5 % |
+| a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −17.4 % |
 | six conversations in strict turn where five fit | 4,557,123 | −0.5 % | −0.5 % |
-| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −21.5 % |
-| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.6 % |
+| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −22.5 % |
+| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.5 % |
+
+A server that has just started has no pauses of its own yet. Over its first 32 requests, 200 streams of each kind, the four are at −0.02, +0.45
+(±0.29, one standard error), −14.1 and 0.00 %.
 
 Of a shared owner no uses are expected beyond those counted. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
 it is consumed on the first later exact match, or expires after 32 successful materializations.

@@ -343,6 +343,7 @@ struct PressureTargetGuidance {
     std::uint32_t degradation_units     = 0;
     std::uint32_t dropped_checkpoints   = 0;
     PrivateSourceMode source_mode       = PrivateSourceMode::ConsumeToActive;
+    // Of the owners in the order of `owner_outcomes`, each of which has at most one estimate.
     std::span<const PressureCheckpointLoss> checkpoint_losses;
     std::span<const PressureOwnerRecoveryGuidance> recovery_estimates;
     bool recovery_estimate_complete = false;

@@ -1024,15 +1024,15 @@ constexpr auto kClosure  = rt::CheckpointKind::TurnClosure;
 constexpr auto kAnchor   = rt::CheckpointKind::LongAnchor;
 
 // The pressure-resume scenario of test_engine_prefix_real.cpp as Qwen3.5 4B met it: a request lacks
-// one StateImage and five of 128 pages; a one-time request of 7,713 tokens and a live session of
-// 350 are idle. The cheapest is the endpoint of the one-time request, 37 tokens past its own turn
-// closure, and four of its pages. Priced from the root it looked like 2.5 s, and the session lost
-// its turn closure instead.
+// one StateImage and five of 128 pages; a request of 7,713 tokens without a session and a live
+// session of 350 are idle. The cheapest is the endpoint of the long one, 37 tokens past its own
+// turn closure, and four of its pages. Priced from the root it looked like 2.5 s, and the session
+// lost its turn closure instead.
 void test_scenario() {
     Memory memory;
     memory.page = {.payload_bytes = 1U << 20U, .copy_operations = 32};
     memory.owners.push_back(conversation(memory, 1, {{kEndpoint, 7713}, {kClosure, 7676}}));
-    memory.owners.push_back(conversation(memory, 16, {{kEndpoint, 350}, {kClosure, 343}}));
+    memory.owners.push_back(conversation(memory, 4, {{kEndpoint, 350}, {kClosure, 343}}));
     memory.owners[0].checkpoints[0].rebuild.chunks = 11;
     memory.owners[1].checkpoints[0].rebuild.chunks = 3;
     memory.owners[1].checkpoints[0].demanded       = 1; // the session's next turn
@@ -1052,7 +1052,7 @@ void test_scenario() {
     expect(outcomes[0].dropped == std::vector{memory.owners[0].checkpoints[0].ref} &&
                outcomes[0].moves.size() == 1 && outcomes[0].moves[0].begin_page == 116 &&
                outcomes[0].moves[0].page_count == 4,
-           "the one-time request gives its endpoint and four pages");
+           "the long request gives its endpoint and four pages");
     expect(!outcomes[1].evicted && outcomes[1].dropped.empty() && outcomes[1].moves.empty(),
            "the live session keeps everything");
 }

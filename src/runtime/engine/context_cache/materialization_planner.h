@@ -233,6 +233,7 @@ public:
             pressure.shared_owners.size() != pressure.shared_owner_ids.size()) {
             throw std::logic_error("materialization pressure owner arrays are not aligned");
         }
+        begin_guidance(pressure.owner_policy, pressure.checkpoint_policy);
         auto session = program.begin_pressure_planning(
             candidate_handles, candidate_ids, pressure.private_owners, pressure.private_owner_ids,
             pressure.shared_owners, pressure.shared_owner_ids);
@@ -1047,6 +1048,28 @@ private:
         return cost;
     }
 
+    // What every fold_guidance of one search is measured against.
+    void begin_guidance(std::span<const MaterializationOwnerPolicy> owner_policies,
+                        std::span<const MaterializationCheckpointPolicy> checkpoint_policies) {
+        portfolio_owner_scratch_.clear();
+        for (const MaterializationOwnerPolicy& policy : owner_policies) {
+            portfolio_owner_scratch_.push_back(
+                {.owner                  = policy.owner,
+                 .expected_uses          = policy.expected_uses,
+                 .explicit_shared_credit = policy.explicit_shared_credit});
+        }
+        portfolio_checkpoint_scratch_.clear();
+        for (const MaterializationCheckpointPolicy& policy : checkpoint_policies) {
+            portfolio_checkpoint_scratch_.push_back(
+                {.owner                = policy.owner,
+                 .demand_mask          = policy.demand_mask,
+                 .own_demand           = policy.own_demand,
+                 .rebuild_ns           = policy.rebuild_ns,
+                 .baseline_recovery_ns = policy.baseline_recovery_ns});
+        }
+        portfolio_loss_.begin(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
+    }
+
     [[nodiscard]] GuidanceCost
     fold_guidance(const CandidateInput& candidate, const PressureTargetGuidance& guidance,
                   std::span<const MaterializationOwnerPolicy> owner_policies,
@@ -1072,89 +1095,67 @@ private:
         cost.candidate_ordinal       = candidate.stable_ordinal;
         cost.stable_target_ordinal   = guidance.stable_target_ordinal;
 
+        // Both lists follow the order of the outcomes: what is left of them.
+        std::span<const PressureOwnerRecoveryGuidance> estimates = guidance.recovery_estimates;
+        std::span<const PressureCheckpointLoss> losses           = guidance.checkpoint_losses;
         for (const PressureOwnerOutcome& outcome : guidance.owner_outcomes) {
-            const MaterializationOwnerPolicy* policy =
-                owner_policy_for(owner_policies, outcome.owner);
-            if (policy == nullptr) {
+            const std::size_t place = portfolio_loss_.place_of(outcome.owner);
+            if (place == owner_policies.size()) {
                 throw std::logic_error("pressure guidance references an unknown logical owner");
             }
-            if (outcome.disposition == VictimDisposition::Evicted) { ++cost.owner_evictions; }
-            const bool may_reduce_recovery_value =
-                outcome.disposition == VictimDisposition::Evicted ||
-                outcome.dropped_checkpoints != 0 || outcome.degradation_units != 0;
-            if (!may_reduce_recovery_value) { continue; }
-            cost.affected_selected_hits =
-                saturating_add(cost.affected_selected_hits, policy->selected_hit_count);
-            cost.newest_affected_hit_epoch =
-                std::max(cost.newest_affected_hit_epoch, policy->last_hit_epoch);
-            cost.expected_uses = saturating_add(cost.expected_uses, policy->expected_uses);
-            if (policy->explicit_shared_credit) { ++cost.explicit_shared_losses; }
-        }
-        portfolio_owner_scratch_.clear();
-        for (const auto& policy : owner_policies) {
-            portfolio_owner_scratch_.push_back(
-                {.owner                  = policy.owner,
-                 .expected_uses          = policy.expected_uses,
-                 .explicit_shared_credit = policy.explicit_shared_credit});
-        }
-        portfolio_checkpoint_scratch_.clear();
-        for (const auto& checkpoint : checkpoint_policies) {
-            const auto outcome =
-                std::find_if(guidance.owner_outcomes.begin(), guidance.owner_outcomes.end(),
-                             [&](const auto& item) { return item.owner == checkpoint.owner; });
-            const auto loss =
-                std::find_if(guidance.checkpoint_losses.begin(), guidance.checkpoint_losses.end(),
-                             [&](const auto& item) {
-                                 return item.owner == checkpoint.owner &&
-                                        item.checkpoint == checkpoint.checkpoint;
-                             });
+            const MaterializationOwnerPolicy& policy = owner_policies[place];
+            const bool evicted = outcome.disposition == VictimDisposition::Evicted;
+            if (evicted) { ++cost.owner_evictions; }
+            if (evicted || outcome.dropped_checkpoints != 0 || outcome.degradation_units != 0) {
+                cost.affected_selected_hits =
+                    saturating_add(cost.affected_selected_hits, policy.selected_hit_count);
+                cost.newest_affected_hit_epoch =
+                    std::max(cost.newest_affected_hit_epoch, policy.last_hit_epoch);
+                cost.expected_uses = saturating_add(cost.expected_uses, policy.expected_uses);
+                if (policy.explicit_shared_credit) { ++cost.explicit_shared_losses; }
+            }
+            std::uint64_t restore = 0; // of what the target moves to Host
+            if (!estimates.empty() && estimates.front().owner == outcome.owner) {
+                for (std::size_t direction = 0; direction < 3; ++direction) {
+                    restore = saturating_add(
+                        restore,
+                        machine_cost.transfer_ns(static_cast<ContextTransferDirection>(direction),
+                                                 estimates.front().additional_restore[direction]));
+                }
+                estimates = estimates.subspan(1);
+            }
+            std::size_t lost = 0; // of the losses left, the first ones are its own
+            while (lost < losses.size() && losses[lost].owner == outcome.owner) { ++lost; }
             // An owner that keeps the checkpoint continues from it. One that loses it continues
             // from the nearest one it keeps below, plus the prefill between the two, as in the
             // exact assessment: the endpoint a few tokens past a turn closure costs next to
             // nothing.
-            const MaterializationCheckpointPolicy* kept = &checkpoint;
-            std::uint64_t recovery                      = 0;
-            if (loss != guidance.checkpoint_losses.end()) {
-                kept     = loss->kept ? checkpoint_policy_for(checkpoint_policies, checkpoint.owner,
-                                                              *loss->kept)
-                                      : nullptr;
-                recovery = machine_cost.prefill_ns(loss->rebuild);
-            }
-            if (kept == nullptr || (outcome != guidance.owner_outcomes.end() &&
-                                    outcome->disposition == VictimDisposition::Evicted)) {
-                recovery = checkpoint.rebuild_ns;
-            } else {
-                recovery            = saturating_add(recovery, kept->baseline_recovery_ns);
-                const auto estimate = std::find_if(
-                    guidance.recovery_estimates.begin(), guidance.recovery_estimates.end(),
-                    [&](const auto& item) { return item.owner == checkpoint.owner; });
-                if (estimate != guidance.recovery_estimates.end()) {
-                    for (std::size_t direction = 0; direction < 3; ++direction) {
-                        recovery = saturating_add(
-                            recovery, machine_cost.transfer_ns(
-                                          static_cast<ContextTransferDirection>(direction),
-                                          estimate->additional_restore[direction]));
-                    }
+            portfolio_loss_.change(place, [&](std::uint32_t index) {
+                const MaterializationCheckpointPolicy& checkpoint = checkpoint_policies[index];
+                if (evicted) { return checkpoint.rebuild_ns; }
+                const MaterializationCheckpointPolicy* kept = &checkpoint;
+                std::uint64_t prefill                       = 0;
+                for (const PressureCheckpointLoss& loss : losses.first(lost)) {
+                    if (loss.checkpoint != checkpoint.checkpoint) { continue; }
+                    kept    = loss.kept ? checkpoint_policy_for(checkpoint_policies, outcome.owner,
+                                                                *loss.kept)
+                                        : nullptr;
+                    prefill = machine_cost.prefill_ns(loss.rebuild);
                 }
-            }
-            portfolio_checkpoint_scratch_.push_back(
-                {.owner                = checkpoint.owner,
-                 .demand_mask          = checkpoint.demand_mask,
-                 .own_demand           = checkpoint.own_demand,
-                 .rebuild_ns           = checkpoint.rebuild_ns,
-                 .baseline_recovery_ns = checkpoint.baseline_recovery_ns,
-                 .target_recovery_ns   = recovery});
+                return kept == nullptr
+                           ? checkpoint.rebuild_ns
+                           : saturating_add(saturating_add(prefill, kept->baseline_recovery_ns),
+                                            restore);
+            });
+            losses = losses.subspan(lost);
         }
-        const auto value =
-            portfolio_value_.fold(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
-        const std::uint64_t loss =
-            saturating_add(value.baseline_public_value > value.target_public_value
-                               ? value.baseline_public_value - value.target_public_value
-                               : 0,
-                           value.private_transition_loss);
-        cost.estimated_total_ns  = saturating_add(priced.immediate_ns, loss);
-        cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, loss);
-        cost.recovery_complete = guidance.recovery_estimate_complete && !value.saturated;
+        if (!estimates.empty() || !losses.empty()) {
+            throw std::logic_error("pressure guidance does not follow the order of its owners");
+        }
+        const ContextPortfolioLoss::Loss loss = portfolio_loss_.take();
+        cost.estimated_total_ns               = saturating_add(priced.immediate_ns, loss.ns);
+        cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, loss.ns);
+        cost.recovery_complete   = guidance.recovery_estimate_complete && !loss.saturated;
         return cost;
     }
 
@@ -1399,6 +1400,7 @@ private:
     BoundedTargetLedger target_ledger_;
     std::vector<CombinedImpact> impact_scratch_;
     ContextPortfolioValue portfolio_value_;
+    ContextPortfolioLoss portfolio_loss_;
     std::vector<ContextPortfolioOwnerPolicy> portfolio_owner_scratch_;
     std::vector<ContextPortfolioCheckpointValue> portfolio_checkpoint_scratch_;
 };

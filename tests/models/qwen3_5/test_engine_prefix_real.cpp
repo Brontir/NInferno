@@ -1849,8 +1849,9 @@ int exercise_pressure_partial_spill_and_resume(const char* artifact) {
         return 1;
     }
 
+    // It names no session and asks again below. One that says it will not (Disposable) goes whole.
     const ninferno::GenerationResult long_result = engine.generate(
-        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Disposable)),
+        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Default)),
         fixed_output(kLongOutputTokens));
     if (long_result.prompt.prompt_tokens != kLongPromptTokens ||
         long_result.generated_token_ids.size() != kLongOutputTokens) {
@@ -1912,7 +1913,7 @@ int exercise_pressure_partial_spill_and_resume(const char* artifact) {
     }
     const ninferno::RuntimeStats before_resume = engine.runtime_stats();
     const ninferno::GenerationResult resumed   = engine.generate(
-        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Disposable)),
+        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Default)),
         fixed_output(1));
     const ninferno::RuntimeStats after_resume = engine.runtime_stats();
     const std::uint64_t restored_pages =

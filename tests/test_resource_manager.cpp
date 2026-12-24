@@ -11,6 +11,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -2071,6 +2072,65 @@ void test_portfolio_demand_and_owner_aggregation() {
             "a system prompt was asked for by a turn that has a state of its own");
     require(losses(true, true) == std::pair<std::uint64_t, std::uint64_t>{500, 1800},
             "a system prompt lost with its conversation was asked for by nobody");
+}
+
+// A forecast looks at what its target changes; the exact price folds the whole portfolio. One rule.
+void test_portfolio_loss_of_a_change_is_that_of_the_whole_fold() {
+    using namespace ninferno::runtime;
+    std::mt19937 random(154);
+    const auto draw = [&](std::uint32_t low, std::uint32_t high) {
+        return std::uniform_int_distribution<std::uint32_t>(low, high)(random);
+    };
+    ContextPortfolioLoss loss;
+    std::uint32_t lost = 0;
+    for (std::uint32_t problem = 0; problem < 2000; ++problem) {
+        std::vector<ContextPortfolioOwnerPolicy> owners;
+        std::vector<ContextPortfolioCheckpointValue> checkpoints;
+        const std::uint32_t count = draw(1, 6), first = draw(0, 2);
+        for (std::uint32_t place = 0; place < count; ++place) {
+            // Mostly numbered in order, as the ResourceManager does it.
+            const PlanningOwnerId owner{.value = first == 2 ? 7 * (count - place) : place};
+            const bool shared = draw(0, 2) == 0;
+            owners.push_back({.owner                  = owner,
+                              .expected_uses          = shared ? 0 : draw(1, 8 * kPaceUnit),
+                              .explicit_shared_credit = shared && draw(0, 1) != 0});
+            for (std::uint32_t left = draw(0, 3); left != 0; --left) {
+                const std::uint32_t rebuild = draw(0, 1000), demands = draw(0, 63) & draw(0, 63);
+                checkpoints.push_back({.owner                = owner,
+                                       .demand_mask          = demands,
+                                       .own_demand           = shared ? 0 : demands & draw(0, 63),
+                                       .rebuild_ns           = rebuild,
+                                       .baseline_recovery_ns = draw(0, rebuild + 10)});
+            }
+        }
+        loss.begin(owners, checkpoints);
+        for (std::uint32_t target = 0; target < 4; ++target) {
+            for (auto& checkpoint : checkpoints) {
+                checkpoint.target_recovery_ns = checkpoint.baseline_recovery_ns;
+            }
+            for (const ContextPortfolioOwnerPolicy& owner : owners) {
+                if (draw(0, 2) == 0) { continue; }
+                for (auto& checkpoint : checkpoints) {
+                    if (checkpoint.owner == owner.owner && draw(0, 3) != 0) {
+                        checkpoint.target_recovery_ns = draw(0, 1010);
+                    }
+                }
+                loss.change(loss.place_of(owner.owner), [&](std::uint32_t index) {
+                    return checkpoints[index].target_recovery_ns;
+                });
+            }
+            const auto whole = ContextPortfolioValue{}.fold(owners, checkpoints);
+            const std::uint64_t of_public =
+                whole.baseline_public_value > whole.target_public_value
+                    ? whole.baseline_public_value - whole.target_public_value
+                    : 0;
+            const ContextPortfolioLoss::Loss change = loss.take();
+            require(change.ns == of_public + whole.private_transition_loss && !change.saturated,
+                    "a forecast priced a change differently from the whole portfolio");
+            lost += of_public != 0 && whole.private_transition_loss != 0;
+        }
+    }
+    require(lost > 2000, "the random targets lost next to nothing");
 }
 
 void test_shared_capture_subtracts_private_transition_loss() {
@@ -4846,6 +4906,8 @@ int main() {
     run_test("private checkpoint identity loss",
              test_private_portfolio_loss_keeps_checkpoint_identity_fixed);
     run_test("portfolio demand and owner aggregation", test_portfolio_demand_and_owner_aggregation);
+    run_test("portfolio loss of a change is that of the whole fold",
+             test_portfolio_loss_of_a_change_is_that_of_the_whole_fold);
     run_test("shared capture private transition loss",
              test_shared_capture_subtracts_private_transition_loss);
     run_test("private capture priced by the shared rule",

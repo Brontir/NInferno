@@ -692,6 +692,7 @@ PressurePlanningSessionImpl::begin_construction(qwen3_5::PressureTargetHandle ta
         slot.candidate_index               = node.candidate_index;
         slot.residual =
             node.assessed_residual.value_or(construction_residual(node.candidate_index, choices));
+        slot.relief  = additional_relief(node.candidate_index, choices);
         slot.restore = restore;
         slot.leased  = true;
         if (++construction_generation == 0) { ++construction_generation; }
@@ -710,11 +711,12 @@ PressurePlanningSessionImpl::next_construction_option(qwen3_5::PressureConstruct
     if (slot.next_option < slot.options.size()) {
         const auto index   = static_cast<std::uint32_t>(slot.next_option++);
         const auto& option = slot.options[index];
-        return {.guidance = guidance_choices(slot.candidate_index, slot.choices, 0, option.victim,
-                                             option.identity ? nullptr : &option.decision),
-                .option   = {.cursor_generation = slot.generation,
-                             .scan_generation   = slot.scan_generation,
-                             .index             = index}};
+        return {.guidance =
+                    guidance_choices(slot.candidate_index, slot.choices, slot.relief, 0,
+                                     option.victim, option.identity ? nullptr : &option.decision),
+                .option = {.cursor_generation = slot.generation,
+                           .scan_generation   = slot.scan_generation,
+                           .index             = index}};
     }
     if (slot.next_owner == options.victims.size()) { return {.exhausted = true}; }
     const auto owner_index          = slot.next_owner++;
@@ -778,6 +780,7 @@ void PressurePlanningSessionImpl::choose_construction(qwen3_5::PressureConstruct
     }
     slot.choices[option.victim] = choice;
     slot.residual               = construction_residual(slot.candidate_index, slot.choices);
+    slot.relief                 = additional_relief(slot.candidate_index, slot.choices);
     slot.next_owner = slot.next_option = 0;
     slot.options.clear();
     if (++slot.scan_generation == 0) { ++slot.scan_generation; }
@@ -804,7 +807,11 @@ PressurePlanningSessionImpl::guidance(qwen3_5::PressureTargetHandle target) {
         throw std::logic_error("pressure target guidance is stale or conflicts with expansion");
     }
     TargetNode& node = targets[target.index_];
-    auto result = guidance_choices(node.candidate_index, victim_choices(node), node.stable_ordinal);
+    populate_options(node.candidate_index);
+    const auto choices = victim_choices(node);
+    auto result =
+        guidance_choices(node.candidate_index, choices,
+                         additional_relief(node.candidate_index, choices), node.stable_ordinal);
     if (node.assessed_residual &&
         *node.assessed_residual !=
             construction_residual(node.candidate_index, victim_choices(node))) {
@@ -813,9 +820,53 @@ PressurePlanningSessionImpl::guidance(qwen3_5::PressureTargetHandle target) {
     return result;
 }
 
+PressurePlanningSessionImpl::Relief
+PressurePlanningSessionImpl::additional_relief(std::uint32_t candidate_index,
+                                               std::span<const std::uint16_t> choices) const {
+    const CandidateOptions& options = candidate_options[candidate_index];
+    Relief relief{};
+    const auto update_relief = [&](std::size_t dimension, std::uint64_t eviction_removed,
+                                   std::uint64_t eviction_added, std::uint64_t current_removed,
+                                   std::uint64_t current_added) {
+        const std::uint64_t released = saturating_add(eviction_removed, current_added);
+        const std::uint64_t consumed = saturating_add(eviction_added, current_removed);
+        relief[dimension] =
+            std::max(relief[dimension], released > consumed ? released - consumed : 0U);
+    };
+    for (std::size_t index = 0; index < options.victims.size(); ++index) {
+        const CandidateVictimOptions& victim_options = options.victims[index];
+        const std::uint16_t eviction_choice          = victim_options.eviction_choice;
+        if (eviction_choice == 0 || choices[index] == eviction_choice) { continue; }
+        const PressureDecision& eviction = victim_options.decisions[eviction_choice - 1U];
+        const PressureDecision* current =
+            choices[index] == 0 ? nullptr : &victim_options.decisions[choices[index] - 1U];
+        const detail::PhysicalDelta empty{};
+        const detail::PhysicalDelta& prior = current == nullptr ? empty : current->effect;
+        update_relief(0, eviction.effect.removed.device.active_lanes,
+                      eviction.effect.added.device.active_lanes, prior.removed.device.active_lanes,
+                      prior.added.device.active_lanes);
+        update_relief(1, eviction.effect.removed.device.state_slots,
+                      eviction.effect.added.device.state_slots, prior.removed.device.state_slots,
+                      prior.added.device.state_slots);
+        update_relief(2, eviction.effect.removed.device.main_kv_pages,
+                      eviction.effect.added.device.main_kv_pages,
+                      prior.removed.device.main_kv_pages, prior.added.device.main_kv_pages);
+        update_relief(3, eviction.effect.removed.device.backend_kv_pages,
+                      eviction.effect.added.device.backend_kv_pages,
+                      prior.removed.device.backend_kv_pages, prior.added.device.backend_kv_pages);
+        update_relief(4, eviction.effect.removed.host.state_slots,
+                      eviction.effect.added.host.state_slots, prior.removed.host.state_slots,
+                      prior.added.host.state_slots);
+        update_relief(5, eviction.effect.removed.host.kv_bytes, eviction.effect.added.host.kv_bytes,
+                      prior.removed.host.kv_bytes, prior.added.host.kv_bytes);
+    }
+    return relief;
+}
+
 runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
-    std::uint32_t candidate_index, std::span<const std::uint16_t> choices, std::uint32_t ordinal,
-    std::optional<std::size_t> override_owner, const PressureDecision* override_decision) {
+    std::uint32_t candidate_index, std::span<const std::uint16_t> choices, const Relief& relief,
+    std::uint32_t ordinal, std::optional<std::size_t> override_owner,
+    const PressureDecision* override_decision) {
     populate_options(candidate_index);
     const CandidateState& candidate = *candidates[candidate_index].state;
     const CandidateOptions& options = candidate_options[candidate_index];
@@ -833,7 +884,8 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
     std::uint32_t total_degradation = 0;
     std::uint32_t total_dropped     = 0;
     for (std::size_t index = 0; index < options.victims.size(); ++index) {
-        const std::uint16_t choice                   = choices[index];
+        const std::uint16_t choice = choices[index];
+        if (choice == 0 && override_owner != index) { continue; }
         const CandidateVictimOptions& victim_options = options.victims[index];
         if (victim_options.owner_index >= owners.size() ||
             choice > victim_options.decisions.size()) {
@@ -917,42 +969,6 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
     append_residual(residual.host.state_slots, capacity.host.state_slots);
     append_residual(residual.host.kv_bytes, capacity.host.kv_bytes);
 
-    std::array<std::uint64_t, 6> maximum_additional_relief{};
-    const auto update_relief = [&](std::size_t dimension, std::uint64_t eviction_removed,
-                                   std::uint64_t eviction_added, std::uint64_t current_removed,
-                                   std::uint64_t current_added) {
-        const std::uint64_t released         = saturating_add(eviction_removed, current_added);
-        const std::uint64_t consumed         = saturating_add(eviction_added, current_removed);
-        maximum_additional_relief[dimension] = std::max(
-            maximum_additional_relief[dimension], released > consumed ? released - consumed : 0U);
-    };
-    for (std::size_t index = 0; index < options.victims.size(); ++index) {
-        const CandidateVictimOptions& victim_options = options.victims[index];
-        const std::uint16_t eviction_choice          = victim_options.eviction_choice;
-        if (eviction_choice == 0 || choices[index] == eviction_choice) { continue; }
-        const PressureDecision& eviction = victim_options.decisions[eviction_choice - 1U];
-        const PressureDecision* current =
-            choices[index] == 0 ? nullptr : &victim_options.decisions[choices[index] - 1U];
-        const detail::PhysicalDelta empty{};
-        const detail::PhysicalDelta& prior = current == nullptr ? empty : current->effect;
-        update_relief(0, eviction.effect.removed.device.active_lanes,
-                      eviction.effect.added.device.active_lanes, prior.removed.device.active_lanes,
-                      prior.added.device.active_lanes);
-        update_relief(1, eviction.effect.removed.device.state_slots,
-                      eviction.effect.added.device.state_slots, prior.removed.device.state_slots,
-                      prior.added.device.state_slots);
-        update_relief(2, eviction.effect.removed.device.main_kv_pages,
-                      eviction.effect.added.device.main_kv_pages,
-                      prior.removed.device.main_kv_pages, prior.added.device.main_kv_pages);
-        update_relief(3, eviction.effect.removed.device.backend_kv_pages,
-                      eviction.effect.added.device.backend_kv_pages,
-                      prior.removed.device.backend_kv_pages, prior.added.device.backend_kv_pages);
-        update_relief(4, eviction.effect.removed.host.state_slots,
-                      eviction.effect.added.host.state_slots, prior.removed.host.state_slots,
-                      prior.added.host.state_slots);
-        update_relief(5, eviction.effect.removed.host.kv_bytes, eviction.effect.added.host.kv_bytes,
-                      prior.removed.host.kv_bytes, prior.added.host.kv_bytes);
-    }
     const std::array<std::uint64_t, 6> residual_values{
         residual.device.active_lanes,  residual.device.state_slots,
         residual.device.main_kv_pages, residual.device.backend_kv_pages,
@@ -961,12 +977,11 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
     std::uint32_t remaining_steps = 0;
     for (std::size_t index = 0; index < residual_values.size(); ++index) {
         if (residual_values[index] == 0) { continue; }
-        if (maximum_additional_relief[index] == 0) {
+        if (relief[index] == 0) {
             remaining_steps = std::numeric_limits<std::uint32_t>::max();
             break;
         }
-        const std::uint64_t steps =
-            1U + (residual_values[index] - 1U) / maximum_additional_relief[index];
+        const std::uint64_t steps = 1U + (residual_values[index] - 1U) / relief[index];
         remaining_steps = std::max(remaining_steps, planning_saturating_u32(steps));
     }
     return runtime::PressureTargetGuidance{
