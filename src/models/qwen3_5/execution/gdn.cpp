@@ -160,10 +160,9 @@ void gdn_projection_record(const Tensor& hidden, const GdnParameters& parameters
         gdn_record_workspace_bytes(parameters, config, hidden.ne[2], hidden.ne[1], hidden.ne[1])));
     if (const auto* segmented =
             std::get_if<ops::SegmentedProjectionWeights>(&parameters.projection)) {
-        ops::segmented_gdn_input_proj_conv_record(hidden, *segmented, parameters.convolution,
-                                                  conv_states, valid_columns, initial_slots,
-                                                  conv_record, query, key, value, z, scratch,
-                                                  stream, sides);
+        ops::segmented_gdn_input_proj_conv_record(
+            hidden, *segmented, parameters.convolution, conv_states, valid_columns, initial_slots,
+            conv_record, query, key, value, z, scratch, stream, sides);
         return;
     }
     if (const auto* pair = std::get_if<ops::PairedProjectionWeights>(&parameters.projection)) {

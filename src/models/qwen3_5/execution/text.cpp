@@ -720,9 +720,9 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
     } else if (proposal_head_ != nullptr) {
         Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
         project(hidden, *proposal_head_, proposal_logits, work_, ctx_.stream);
-        const std::int32_t rows =
-            proposal_head_ids_ ? proposal_head_n_
-                               : dimension(parameters_.model.resources().public_token_count);
+        const std::int32_t rows = proposal_head_ids_
+                                      ? proposal_head_n_
+                                      : dimension(parameters_.model.resources().public_token_count);
         if (choices != nullptr) {
             ops::draft_choices(proposal_logits, rows, proposal_head_ids_, proposal_tokens, *choices,
                                work_, ctx_.stream);

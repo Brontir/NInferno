@@ -114,10 +114,10 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
     d_arrived.copy_from_host(zeros.data(), d_arrived.bytes());
     const Tensor logits(d_logits.data(), DType::BF16, {stride, batch});
     Tensor next(d_next.data(), DType::I32, {batch});
-    ops::DraftChoices choices{
-        .tokens        = Tensor(d_tokens.data(), DType::I32, {kBest, batch}),
-        .probabilities = Tensor(d_probabilities.data(), DType::FP32, {kBest, batch}),
-        .arrived       = Tensor(d_arrived.data(), DType::I32, {8})};
+    ops::DraftChoices choices{.tokens = Tensor(d_tokens.data(), DType::I32, {kBest, batch}),
+                              .probabilities =
+                                  Tensor(d_probabilities.data(), DType::FP32, {kBest, batch}),
+                              .arrived = Tensor(d_arrived.data(), DType::I32, {8})};
     Tensor argmax(d_argmax.data(), DType::I32, {batch});
     WorkspaceArena workspace(DeviceSpan{d_workspace.data(), d_workspace.bytes()});
     const auto launch = [&] {
@@ -184,10 +184,9 @@ int rejections() {
     const auto attempt = [&](int stride, int rows, int batch, int counters, int best) {
         const Tensor logits(scratch.p, DType::BF16, {stride, batch});
         Tensor next(scratch.p, DType::I32, {batch});
-        ops::DraftChoices choices{
-            .tokens        = Tensor(scratch.p, DType::I32, {best, batch}),
-            .probabilities = Tensor(scratch.p, DType::FP32, {best, batch}),
-            .arrived       = Tensor(scratch.p, DType::I32, {counters})};
+        ops::DraftChoices choices{.tokens        = Tensor(scratch.p, DType::I32, {best, batch}),
+                                  .probabilities = Tensor(scratch.p, DType::FP32, {best, batch}),
+                                  .arrived       = Tensor(scratch.p, DType::I32, {counters})};
         try {
             ops::draft_choices(logits, rows, nullptr, next, choices, workspace, nullptr);
         } catch (const std::invalid_argument&) { return 0; }

@@ -1207,7 +1207,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             // A side draft stands where the chain's draft after its parent does; the padding
             // repeats the last column.
             const std::uint32_t column = std::min(j, verified);
-            const std::int32_t place = checked_i32(
+            const std::int32_t place   = checked_i32(
                 frontier + (column > extent ? sides[column - extent - 1].parent + 1 : column),
                 "MTP batch place");
             mtp_host_ingress->target_places[row * width + j]         = place;

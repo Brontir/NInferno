@@ -415,8 +415,8 @@ void causal_kv_move(std::span<const PagedKVBatchLayerView> layers, const Tensor&
         }
     }
     for (const Tensor* t : {&kv_table_rows, &from, &to}) {
-        if (t->dtype != DType::I32 || t->data == nullptr || !t->is_contiguous() ||
-            t->ne[0] <= 0 || t->ne[0] != from.ne[0] || t->numel() != t->ne[0]) {
+        if (t->dtype != DType::I32 || t->data == nullptr || !t->is_contiguous() || t->ne[0] <= 0 ||
+            t->ne[0] != from.ne[0] || t->numel() != t->ne[0]) {
             fail("rows, from and to must be I32 [B]");
         }
     }

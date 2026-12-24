@@ -818,7 +818,7 @@ __global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids,
     const int to = accepted[batch], from = last_columns[batch];
     if (from == to || row >= rows || from < 0 || from >= cols || to < 0 || to >= cols) { return; }
     if (row == 0) { verify_ids[batch * cols + to] = verify_ids[batch * cols + from]; }
-    const std::int64_t first = static_cast<std::int64_t>(batch) * cols;
+    const std::int64_t first          = static_cast<std::int64_t>(batch) * cols;
     hidden[(first + to) * rows + row] = hidden[(first + from) * rows + row];
 }
 

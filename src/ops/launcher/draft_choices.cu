@@ -118,9 +118,9 @@ __device__ __forceinline__ float sum_block(float value, float* warp_sums) {
 }
 
 __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
-    const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles, const std::int32_t* id_map,
-    std::int32_t* next, std::int32_t* tokens, float* probabilities, std::int32_t* arrived,
-    TileRecord* records) {
+    const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
+    const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
+    std::int32_t* arrived, TileRecord* records) {
     __shared__ Keys lists[kWarps];
     __shared__ float sums[kWarps];
     __shared__ Keys winners;

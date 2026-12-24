@@ -12,11 +12,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -26,6 +28,13 @@ namespace {
 
 constexpr int kPage = static_cast<int>(kPagedKVPageSize);
 constexpr int kRows = 4, kPagesPerRow = 3, kPages = kRows * kPagesPerRow + 1, kBatch = 3;
+
+template <class T>
+GuardedDeviceBuffer upload(const std::vector<T>& host) {
+    GuardedDeviceBuffer device(host.size() * sizeof(T));
+    device.copy_from_host(host.data(), device.bytes());
+    return device;
+}
 
 struct Plane {
     std::size_t row_bytes = 0; // of one position of one head
@@ -51,18 +60,15 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
     for (auto& layer : planes) {
         const auto add = [&](DType dtype, std::int32_t extent) {
             if (extent == 0) { return Tensor{}; }
-            Plane plane;
-            plane.row_bytes = static_cast<std::size_t>(extent) * dtype_size(dtype);
-            plane.host.resize(plane.row_bytes * kPage * heads * kPages);
-            for (std::size_t i = 0; i < plane.host.size(); i += 4) {
+            const std::size_t row_bytes = static_cast<std::size_t>(extent) * dtype_size(dtype);
+            std::vector<std::uint8_t> host(row_bytes * kPage * heads * kPages);
+            for (std::size_t i = 0; i < host.size(); i += 4) {
                 const std::uint32_t word = rng();
-                for (int j = 0; j < 4; ++j) {
-                    plane.host[i + j] = static_cast<std::uint8_t>(word >> 8 * j);
-                }
+                std::memcpy(host.data() + i, &word, std::min<std::size_t>(4, host.size() - i));
             }
-            plane.device = upload(plane.host);
-            const Tensor view(plane.device.data(), dtype, {extent, kPage, heads, kPages});
-            layer.push_back(std::move(plane));
+            GuardedDeviceBuffer device = upload(host);
+            const Tensor view(device.data(), dtype, {extent, kPage, heads, kPages});
+            layer.push_back({row_bytes, std::move(host), std::move(device)});
             return view;
         };
         PagedKVBatchLayerView view;
@@ -114,7 +120,7 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
                 }
                 const std::string name = label + ", pass " + std::to_string(pass) + ", layer " +
                                          std::to_string(i) + ", plane " + std::to_string(p);
-                if (download<std::uint8_t>(plane.device, plane.host.size()) != plane.host) {
+                if (from_device<std::uint8_t>(plane.device.data(), plane.host.size()) != plane.host) {
                     std::cerr << name << " differs\n";
                     ++failures;
                 }
@@ -148,15 +154,12 @@ int rejections() {
         return 1;
     };
     return attempt("no layers", [](auto& layers, auto&, auto&, auto&) { layers.clear(); }) +
-           attempt("two storages",
-                   [](auto& layers, auto&, auto&, auto&) {
-                       layers[1].storage = KvCacheStorage::BFloat16;
-                   }) +
+           attempt("two storages", [](auto& layers, auto&, auto&,
+                                      auto&) { layers[1].storage = KvCacheStorage::BFloat16; }) +
            attempt("a layer without its scales",
                    [](auto& layers, auto&, auto&, auto&) { layers[1].v_scale_pages = {}; }) +
-           attempt("another batch", [&](auto&, auto&, auto&, auto& to) {
-               to = Tensor(scratch.p, DType::I32, {1});
-           });
+           attempt("another batch",
+                   [&](auto&, auto&, auto&, auto& to) { to = Tensor(scratch.p, DType::I32, {1}); });
 }
 
 } // namespace

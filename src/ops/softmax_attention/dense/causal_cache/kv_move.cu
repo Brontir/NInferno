@@ -102,10 +102,10 @@ void causal_kv_move_launch(std::span<const PagedKVBatchLayerView> layers,
         const std::size_t count = std::min<std::size_t>(kLayersPerLaunch, layers.size() - begin);
         for (std::size_t i = 0; i < count; ++i) {
             const PagedKVBatchLayerView& layer = layers[begin + i];
-            args.layers[i] = {{static_cast<char*>(layer.k_pages.data),
-                               static_cast<char*>(layer.v_pages.data),
-                               static_cast<char*>(layer.k_scale_pages.data),
-                               static_cast<char*>(layer.v_scale_pages.data)}};
+            args.layers[i]                     = {{static_cast<char*>(layer.k_pages.data),
+                                                   static_cast<char*>(layer.v_pages.data),
+                                                   static_cast<char*>(layer.k_scale_pages.data),
+                                                   static_cast<char*>(layer.v_scale_pages.data)}};
         }
         causal_kv_move_kernel<<<static_cast<unsigned int>(count), kMoveBlock, 0, stream>>>(args);
         CUDA_CHECK(cudaGetLastError());

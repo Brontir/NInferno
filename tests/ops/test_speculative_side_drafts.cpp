@@ -354,7 +354,9 @@ int run_place(int rows, int columns, std::uint32_t seed) {
     for (auto& x : hidden) { x = static_cast<std::uint16_t>(rng()); }
     const std::vector<std::int32_t> accepted = {2, 0, columns - 1, 1},
                                     last     = {columns - 1, 0, columns - 1, 2};
-    GuardedDeviceBuffer d_ids = upload(ids), d_hidden = upload(hidden);
+    GuardedDeviceBuffer d_ids(ids.size() * 4), d_hidden(hidden.size() * 2);
+    d_ids.copy_from_host(ids.data(), d_ids.bytes());
+    d_hidden.copy_from_host(hidden.data(), d_hidden.bytes());
     DeviceBuffer d_accepted = to_device(accepted), d_last = to_device(last);
     Tensor id_view(d_ids.data(), DType::I32, {columns, kBatch});
     Tensor hidden_view(d_hidden.data(), DType::BF16, {rows, columns, kBatch});
@@ -366,13 +368,14 @@ int run_place(int rows, int columns, std::uint32_t seed) {
     for (int b = 0; b < kBatch; ++b) {
         const std::size_t from = static_cast<std::size_t>(b) * columns + last[b],
                           to   = static_cast<std::size_t>(b) * columns + accepted[b];
-        ids[to] = ids[from];
+        ids[to]                = ids[from];
         std::copy_n(hidden.begin() + from * rows, rows, hidden.begin() + to * rows);
     }
     const std::string label = "place rows " + std::to_string(rows);
-    return verify_exact((label + " ids").c_str(), download<std::int32_t>(d_ids, ids.size()), ids) +
+    return verify_exact((label + " ids").c_str(),
+                        from_device<std::int32_t>(d_ids.data(), ids.size()), ids) +
            verify_exact((label + " hidden").c_str(),
-                        download<std::uint16_t>(d_hidden, hidden.size()), hidden) +
+                        from_device<std::uint16_t>(d_hidden.data(), hidden.size()), hidden) +
            d_ids.verify_guards(label) + d_hidden.verify_guards(label);
 }
 
