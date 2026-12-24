@@ -53,8 +53,11 @@
 
 namespace ninferno::ops::detail::generic::ring {
 
-// A table's place is ORed into its entries' offsets (entry_address), of 1024 bytes.
-extern __shared__ __align__(1024) std::uint8_t ring_smem[];
+// It begins at a multiple of 1024, for entry_address: a tile has no shared memory of its own
+// (tables_aligned). Not by its declaration: the linker gives a kernel that has some the largest
+// alignment of any such array of the program, and Gemma 4's attention took 1024 bytes a CTA for
+// 128.
+extern __shared__ __align__(128) std::uint8_t ring_smem[];
 
 __device__ __forceinline__ unsigned shared_address(unsigned offset) {
     return offset + static_cast<unsigned>(__cvta_generic_to_shared(ring_smem));
@@ -106,8 +109,8 @@ __device__ __forceinline__ T shared_load(unsigned offset) {
 
 // The address of a table's entry whose index are the bits `mask` of `word` turned down by `turn`:
 // two instructions, where a shift, a mask and the add of the table's place are three. `table` is
-// the shared address of the table, a multiple of its size. ring_smem begins at a multiple of 1024:
-// at 0, and from sm_100 on behind the 1024 bytes the driver keeps.
+// the shared address of the table, a multiple of its size, 1024 at most: ring_smem begins at 0, and
+// from sm_100 on behind the 1024 bytes the driver keeps.
 __device__ __forceinline__ unsigned entry_address(unsigned word, unsigned turn, unsigned mask,
                                                   unsigned table) {
     return (__funnelshift_r(word, word, turn) & mask) | table;
