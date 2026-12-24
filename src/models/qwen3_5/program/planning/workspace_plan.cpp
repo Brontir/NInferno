@@ -1026,7 +1026,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                 target_body(target, aggregate, aggregate, qwen3_5::TextPhase::Verify,
                             GdnWorkspacePath::ReplayRecord, batch, verify, verify, text_envelope);
                 const std::size_t accept =
-                    draft->dflash2.has_value()
+                    draft->dflash2.has_value() && !plan.side_drafts
                         ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
                               inputs.public_tokens, {false}, drafts, drafts, batch, batch)
                         : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(

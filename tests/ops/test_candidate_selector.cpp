@@ -275,21 +275,23 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
         for (std::int32_t step = 0; step < kSteps; ++step) {
             const std::size_t edge_base = lattice_offset(batch, step, predecessor_rank, 0);
             std::int32_t selected       = 0;
-            if (configs[batch].temperature > 0.0F) {
-                double maximum = lattice[edge_base];
-                for (std::int32_t candidate = 1; candidate < kCandidates; ++candidate) {
-                    maximum = std::max(maximum, lattice[edge_base + candidate]);
-                }
-                double sum = 0.0;
-                for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
-                    const double probability = std::exp((lattice[edge_base + candidate] - maximum) /
-                                                        configs[batch].temperature);
-                    result.probabilities[candidate_offset(batch, step, candidate)] = probability;
-                    sum += probability;
-                }
-                for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
-                    result.probabilities[candidate_offset(batch, step, candidate)] /= sum;
-                }
+            // The softmax of the edges at the row's temperature, a greedy row's at 1.
+            const bool draws         = configs[batch].temperature > 0.0F;
+            const double temperature = draws ? double(configs[batch].temperature) : 1.0;
+            const double maximum     = *std::max_element(
+                lattice.begin() + static_cast<std::ptrdiff_t>(edge_base),
+                lattice.begin() + static_cast<std::ptrdiff_t>(edge_base + kCandidates));
+            double sum = 0.0;
+            for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
+                const double probability =
+                    std::exp((lattice[edge_base + candidate] - maximum) / temperature);
+                result.probabilities[candidate_offset(batch, step, candidate)] = probability;
+                sum += probability;
+            }
+            for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
+                result.probabilities[candidate_offset(batch, step, candidate)] /= sum;
+            }
+            if (draws) {
                 const double uniform =
                     oracle_uniform(configs[batch].seed, base_positions[batch] + step);
                 double lower      = 0.0;
@@ -321,10 +323,6 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
                 }
                 result.minimum_decision_margin[batch] =
                     std::min(result.minimum_decision_margin[batch], best - second);
-                for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
-                    result.probabilities[candidate_offset(batch, step, candidate)] =
-                        candidate == selected ? 1.0 : 0.0;
-                }
             }
             result.drafts[static_cast<std::size_t>(batch) * kSteps + step] =
                 candidate_ids[candidate_offset(batch, step, selected)];
@@ -381,12 +379,21 @@ int verify_draws(const std::string& label, int batch, const std::vector<int>& id
                 const float value = q[base + c];
                 if (!std::isfinite(value) || value < 0) ++failures;
                 mass += value;
-                if (configs[b].temperature <= 0 && value != 0 && value != 1) ++failures;
             }
             if (std::abs(mass - 1.0) > 2.0e-6) ++failures;
-            const float uniform = configs[b].temperature > 0
-                                      ? oracle_uniform(configs[b].seed, positions[b] + i)
-                                      : 0.0F;
+            if (configs[b].temperature <= 0) { // the likeliest, not a draw
+                const auto first = q.begin() + static_cast<std::ptrdiff_t>(base);
+                const int at     = static_cast<int>(
+                    std::find(ids.begin() + static_cast<std::ptrdiff_t>(base),
+                                  ids.begin() + static_cast<std::ptrdiff_t>(base + kCandidates),
+                                  drafts[b * kSteps + i]) -
+                    (ids.begin() + static_cast<std::ptrdiff_t>(base)));
+                if (at == kCandidates ||
+                    q[base + at] < *std::max_element(first, first + kCandidates))
+                    ++failures;
+                continue;
+            }
+            const float uniform = oracle_uniform(configs[b].seed, positions[b] + i);
             float cumulative    = 0;
             int selected        = kCandidates - 1;
             for (int c = 0; c < kCandidates; ++c) {
@@ -542,11 +549,12 @@ int run(bool ties = false, bool dependent = false) {
             kSteps, kSteps, batch_size, batch_size);
         GuardedDeviceBuffer scratch(std::max<std::size_t>(capacity, 1));
         WorkspaceArena workspace(DeviceSpan{scratch.data(), scratch.bytes()});
+        const auto launch_with = [&](const ops::SamplingConfig* rows, cudaStream_t stream) {
+            selector_path(ids, unary, hidden, anchor, predecessor, successor, positions, rows,
+                          drafts, q, workspace, stream);
+        };
         const auto launch = [&](cudaStream_t stream) {
-            selector_path(ids, unary, hidden, anchor, predecessor, successor,
-                                         positions,
-                                         static_cast<const ops::SamplingConfig*>(config_device.p),
-                                         drafts, q, workspace, stream);
+            launch_with(static_cast<const ops::SamplingConfig*>(config_device.p), stream);
         };
         launch(nullptr);
         cuda_synchronize();
@@ -632,6 +640,26 @@ int run(bool ties = false, bool dependent = false) {
                                      from_device<float>(q_device.data(), q_count), actual_q);
             failures += scratch.verify_guards(label + " graph workspace");
         }
+        // Without configs every row drafts its likeliest tokens, as greedy configs say.
+        const std::vector<ops::SamplingConfig> greedy(batch_size);
+        DeviceBuffer greedy_device = to_device(greedy);
+        std::array<std::vector<int>, 2> greedy_drafts;
+        std::array<std::vector<float>, 2> greedy_q;
+        for (const int given : {0, 1}) {
+            draft_device.fill(0xff);
+            q_device.fill(0xff);
+            launch_with(given != 0 ? static_cast<const ops::SamplingConfig*>(greedy_device.p)
+                                   : nullptr,
+                        nullptr);
+            cuda_synchronize();
+            greedy_drafts[given] = from_device<int>(draft_device.data(), draft_count);
+            greedy_q[given]      = from_device<float>(q_device.data(), q_count);
+        }
+        failures += verify_exact((label + " drafts without configs").c_str(), greedy_drafts[0],
+                                 greedy_drafts[1]);
+        failures += verify_exact((label + " q without configs").c_str(), greedy_q[0], greedy_q[1]);
+        failures += verify_draws(label + " q without configs", batch_size, candidate_ids, greedy,
+                                 base_positions, greedy_drafts[0], greedy_q[0]);
     }
     if (!ties && !dependent && (kSteps == 1 || kSteps == 7 || kSteps == 15)) {
         constexpr std::array<int, 3> order{7, 0, 4};

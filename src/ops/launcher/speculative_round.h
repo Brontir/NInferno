@@ -30,7 +30,7 @@ void speculative_accept_sparse_drafts_launch(
     const Tensor& candidate_ids, const Tensor& proposal_q, const Tensor& current_extents,
     Tensor& round_lengths, Tensor& round_anchors, Tensor& licensed_tokens, Tensor& licensed_counts,
     Tensor& accepted_drafts, std::int32_t token_domain, const SamplingConfig* configs,
-    bool raw_greedy, DeviceSpan workspace, cudaStream_t stream, const SpeculativeSideDrafts* sides);
+    bool raw_greedy, DeviceSpan workspace, cudaStream_t stream);
 
 void speculative_draft_columns_launch(const Tensor& choices, const Tensor& probabilities,
                                       const Tensor& anchors, const Tensor& drafts,

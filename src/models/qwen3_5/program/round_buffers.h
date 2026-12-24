@@ -130,8 +130,8 @@ struct DFlashPrefillIngress {
 //
 // In an engine with side drafts the round itself gives a row's columns, draft_room[b] past the
 // pending token's, to the likeliest of the choices its drafter weighed (ops::
-// speculative_prepare_draft_columns; whole_chains[b]: a row whose chain is verified whole), and
-// works out every column's RoPE position from the first one's.
+// speculative_prepare_draft_columns; whole_chains[b]: to its chain alone), and works out every
+// column's RoPE position from the first one's.
 struct DFlashDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> execution_frontiers{};

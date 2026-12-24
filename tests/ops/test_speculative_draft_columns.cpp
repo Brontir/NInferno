@@ -71,12 +71,12 @@ Expected oracle(const Row& r, int ranks, int k, int cols) {
         };
         const double chain = chance(own);
         for (int j = 0; j < ranks; ++j) {
-            all.push_back({r.whole ? chance(j) : std::min(chance(j), chain), i, j,
+            all.push_back({std::min(chance(j), chain), i, j,
                            r.choices[static_cast<std::size_t>(i) * ranks + j], j == own});
         }
         held = chain;
     }
-    std::erase_if(all, [&](const Choice& c) { return !(c.chance > 0.0) || (r.whole && c.own); });
+    std::erase_if(all, [&](const Choice& c) { return r.whole != 0 || !(c.chance > 0.0); });
     std::stable_sort(all.begin(), all.end(), [](const Choice& a, const Choice& b) {
         if (a.chance != b.chance) { return a.chance > b.chance; }
         if (a.place != b.place) { return a.place < b.place; }
@@ -89,7 +89,7 @@ Expected oracle(const Row& r, int ranks, int k, int cols) {
         out.near           = out.near || (ratio != 1.0 && ratio > 1.0 - 3e-5) ||
                    (ratio == 1.0 && all[i].place != all[i - 1].place);
     }
-    int chain = r.whole ? std::min(extent, columns) : 0;
+    int chain = 0;
     std::vector<Choice> sides;
     for (const Choice& c : all) {
         if (chain + static_cast<int>(sides.size()) >= columns) { break; }
@@ -99,10 +99,7 @@ Expected oracle(const Row& r, int ranks, int k, int cols) {
             sides.push_back(c);
         }
     }
-    if (chain == 0) {
-        chain = std::min(extent, columns);
-        sides.clear();
-    }
+    if (chain == 0) { chain = std::min(extent, columns); }
     const int last = chain + static_cast<int>(sides.size());
     for (int j = 0; j < cols; ++j) {
         const int column = std::min(j, last);
@@ -128,7 +125,7 @@ Row make_row(std::mt19937& rng, int ranks, int k, int cols, int kind) {
     r.anchor = below(200000), r.base = 1000 + below(100000), r.rope = r.base + below(500) - 250;
     r.extent = kind == 1 ? below(k + 1) : k;
     r.room   = kind == 2 ? below(cols + 2) : cols - 1;
-    r.whole  = kind == 3 || kind == 4 ? 1 : 0;
+    r.whole  = kind == 3 ? 1 : 0;
     for (int i = 0; i < k; ++i) {
         std::vector<float> share;
         // A confident step now and then, else a flat one.
@@ -151,7 +148,7 @@ Row make_row(std::mt19937& rng, int ranks, int k, int cols, int kind) {
             r.choices.push_back(first + (j * 7) % (2 * ranks) + j * 2 * ranks);
             r.shares.push_back(share[j]);
         }
-        // A sampled row's draft is drawn (kind 4), any other's is the likeliest.
+        // Kind 4: a draft that is not its place's likeliest choice.
         r.drafts.push_back(
             r.choices[static_cast<std::size_t>(i) * ranks + (kind == 4 ? below(ranks) : 0)]);
     }
@@ -190,7 +187,7 @@ int run_columns(int ranks, int k, int cols, int batch, std::uint32_t seed) {
         valid.push_back(want.valid), chains.push_back(want.extent), columns.push_back(want.columns);
         g_sides += want.sides;
         g_cut += want.extent < std::min({r.extent, cols - 1, std::max(r.room, 0)}) ? 1 : 0;
-        if (ranks == static_cast<int>(plan::kDraftStepChoices) && r.whole == 0) {
+        if (ranks == static_cast<int>(plan::kDraftStepChoices) && r.whole == 0 && kind != 4) {
             // The host's function takes the same places.
             std::vector<plan::DraftStepChoices> steps(static_cast<std::size_t>(r.extent));
             for (std::size_t i = 0; i < steps.size(); ++i) {

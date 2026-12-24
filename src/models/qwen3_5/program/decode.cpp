@@ -1296,16 +1296,19 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     const auto extent_of = [&](std::size_t row, const SequenceState& sequence) {
         return masks_withhold_drafts(row) ? 0U : drafts_of(row, sequence);
     };
-    // The drafts a row verifies at most, those of its chain and beside it: the chain's alone under
-    // a token mask or at a depth the request named, as in launch_mtp.
+    // Whether the round gives a row's columns to the likeliest places of its chain and beside it:
+    // to the whole chain under a token mask or at a depth the request named, as in launch_mtp.
+    const auto chooses_columns = [&](std::size_t row, std::uint32_t extent) {
+        return side_drafts && extent != 0 && !requests[part.lanes[row]].caps_drafts &&
+               !masks.active(part.rows[row]);
+    };
+    // The drafts a row verifies at most.
     const auto room_of = [&](std::size_t row, const SequenceState& sequence) {
         const std::uint32_t extent = extent_of(row, sequence);
-        if (!side_drafts || extent == 0 || requests[part.lanes[row]].caps_drafts ||
-            masks.active(part.rows[row])) {
-            return extent;
-        }
-        return draft_columns_room(window.drafts, sequence.execution_frontier,
-                                  std::min(capacity, entitled_places(sequence)));
+        return chooses_columns(row, extent)
+                   ? draft_columns_room(window.drafts, sequence.execution_frontier,
+                                        std::min(capacity, entitled_places(sequence)))
+                   : extent;
     };
     std::uint32_t maximum_target_tokens = 1;
     for (std::size_t row = 0; row < part.size; ++row) {
@@ -1386,9 +1389,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->proposal_extents[row]       = static_cast<std::int32_t>(extent);
         dflash_host_ingress->target_valid_columns[row]   = static_cast<std::int32_t>(extent + 1U);
         dflash_host_ingress->draft_room[row]             = static_cast<std::int32_t>(room);
-        // A sampled row's drafts are drawn: which of them is verified must not depend on the draw.
-        dflash_host_ingress->whole_chains[row] =
-            room == extent || request.sampling_host.temperature > 0.0F ? 1 : 0;
+        dflash_host_ingress->whole_chains[row]           = chooses_columns(row, extent) ? 0 : 1;
         for (std::uint32_t column = 0; column < verify; ++column) {
             const std::uint32_t position = frontier + std::min(column, extent);
             dflash_host_ingress->target_rope_positions[row * verify + column] =

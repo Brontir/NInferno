@@ -178,12 +178,6 @@ void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor&
  *   committed only after the caller chooses a final prefix of the licensed output. All other
  *   inputs remain unchanged.
  *
- *   With `sides`, as in speculative_accept_greedy_drafts: a row whose token after its accepted
- *   prefix is a side draft of that place also takes the token after it, its column's argmax or a
- *   draw from that column's own distribution. drafts then is [K,B] with the side drafts after each
- *   chain, and candidate_ids and proposal_q hold the chain's Q<=K places, [16,Q,B], with
- *   current_extents[b] in [0,Q].
- *
  * Execution:
  *   all_rows_greedy_without_penalties=true promises the matching device configs and enables the
  *   raw target_tokens route. A false flag selects the general route and supports mixed rows.
@@ -197,8 +191,7 @@ void speculative_accept_sparse_drafts(
     const Tensor& candidate_ids, const Tensor& proposal_q, const Tensor& current_extents,
     Tensor& round_lengths, Tensor& round_anchors, Tensor& licensed_tokens, Tensor& licensed_counts,
     Tensor& accepted_drafts, std::int32_t token_domain, const SamplingConfig* configs,
-    SpeculativeAcceptExecutionEnvelope envelope, WorkspaceArena& workspace, cudaStream_t stream,
-    const SpeculativeSideDrafts* sides = nullptr);
+    SpeculativeAcceptExecutionEnvelope envelope, WorkspaceArena& workspace, cudaStream_t stream);
 
 // What a drafter's shares say of the target's tokens (speculative_prepare_draft_columns): the
 // chance of a choice is `cover` times its share to the power `sharpness`, over the sum of those
@@ -217,24 +210,31 @@ struct SpeculativeChoiceLaw {
  *
  * Math / indexing:
  *   Row b's drafter drafted a chain of current_extents[b] drafts and weighed the tokens
- *   choices[:,i,b] for place i with the shares probabilities[:,i,b]. The chance of choice c there
- * is t(c,i) = law.cover * probabilities[c,i,b]^law.sharpness / sum_j
- * probabilities[j,i,b]^law.sharpness, that the chain holds up to place i the product H(i) of the
- * chances of drafts 0..i-1, and that the choice brings a token H(i)*t(c,i), at most the chain's own
- * there. The row verifies the min(T-1, room[b]) choices of the largest chances; equal ones: the
- * earlier place, and there the chain's draft first, then the lower rank. So the chain's are its
- * first E drafts, every other stands beside one of them, and those m are its side drafts, likeliest
- * first: chain_extents[b]=E, chain_columns[b]=E+1. whole_chains[b]!=0 keeps the chain whole (E the
- * least of its extent, T-1 and room[b]) and gives only the columns past it to side drafts, by their
- * own chances: a row whose drafts are drawn, for which draft is verified must not depend on which
- * one was drawn. A row without any chance keeps its chain and has no side draft. With last=E+m, for
- * 0<=j<T: verify_ids[j,b]      = anchors[b] at j=0 and j>last, drafts[j-1,b] at 0<j<=E, the side
- * draft j-E at E<j<=last; verify_drafts[j-1,b] = verify_ids[j,b], j>0; positions[j,b]       =
- * base_positions[b]+min(j,last); places[j,b]          = the same up to j=E, a side draft's
- * base_positions[b]+i+1 for place i; rope_positions[j,b]  =
- * rope_positions[0,b]+places[j,b]-base_positions[b]; valid_columns[b]     = last+1. A padding
- * column (j>last) has the last column's place. The law and the order are choose_draft_columns' on
- * the host (src/models/qwen3_5/program/planning/side_drafts.h).
+ *   choices[:,i,b] for place i with the shares p[c]=probabilities[c,i,b]. The chance of choice c
+ *   there is
+ *
+ *     t(c,i) = law.cover * p[c]^law.sharpness / sum_j p[j]^law.sharpness,
+ *
+ *   that the chain holds up to place i the product H(i) of the chances of drafts 0..i-1, and that
+ *   the choice brings a token H(i)*t(c,i), at most the chain's own there. The row verifies the
+ *   min(T-1,room[b]) choices of the largest chances; equal ones: the earlier place, and there the
+ *   chain's draft first, then the lower rank. So the chain's are its first E drafts, every other
+ *   stands beside one of them, and those m are its side drafts, likeliest first:
+ *   chain_extents[b]=E, chain_columns[b]=E+1. A row with whole_chains[b]!=0, or without any chance,
+ *   verifies its chain alone, E the least of its extent, T-1 and room[b]. The drafts must be the
+ *   drafter's own choice (its likeliest), not a draw: which of them is verified depends on them.
+ *   With last=E+m, for 0<=j<T:
+ *
+ *     verify_ids[j,b]      = anchors[b] at j=0 and j>last, drafts[j-1,b] at 0<j<=E, the side
+ *                            draft j-E at E<j<=last;
+ *     verify_drafts[j-1,b] = verify_ids[j,b], j>0;
+ *     positions[j,b]       = base_positions[b]+min(j,last);
+ *     places[j,b]          = the same up to j=E, a side draft's base_positions[b]+i+1 for place i;
+ *     rope_positions[j,b]  = rope_positions[0,b]+places[j,b]-base_positions[b];
+ *     valid_columns[b]     = last+1.
+ *
+ *   A padding column (j>last) has the last column's place. The law and the order are
+ *   choose_draft_columns' on the host (src/models/qwen3_5/program/planning/side_drafts.h).
  *
  * Shapes / effects:
  *   Contiguous I32 but for probabilities, FP32: choices and probabilities [N,K,B] with N in [2,16]
