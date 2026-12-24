@@ -150,9 +150,16 @@ std::vector<std::pair<std::string, fs::path>> target_resources(const fs::path& t
     return out;
 }
 
+// Whether the hub may be asked for this drafter: under --drafter-download off only for one named
+// with --drafter (or the registry's own it is), which is asked for by name.
+bool may_download(const PlannedDrafter& d, const AttachOptions& options) {
+    return options.download || d.named || d.required;
+}
+
 // The fetch of a drafter's weights: the whole checkpoint, or its one GGUF file.
 FetchOptions drafter_fetch(const PlannedDrafter& d, const AttachOptions& options) {
-    auto fetch = options.fetch;
+    auto fetch       = options.fetch;
+    fetch.cache_only = !may_download(d, options);
     fetch.include.clear();
     fetch.quant    = d.decl.gguf;
     fetch.revision = d.decl.revision;
@@ -168,11 +175,17 @@ FetchOptions drafter_fetch(const PlannedDrafter& d, const AttachOptions& options
     return fetch;
 }
 
-// A drafter not fetched because downloads are off: recorded, and said once.
+// A drafter not fetched because downloads are off: recorded, and said once. One whose checkpoint
+// lies whole in the cache, at the commit it is pinned to, needs no download.
 bool skip_download(PlannedDrafter& d, const AttachOptions& options) {
-    // A drafter named with --drafter (or the registry's own it is) is asked for by name: fetched
-    // whatever --drafter-download says.
-    if (options.download || d.named || d.required) { return false; }
+    if (may_download(d, options)) { return false; }
+    const auto fetch = drafter_fetch(d, options);
+    const auto root  = fetch.cache.empty() ? default_hub_cache() : fetch.cache;
+    if (!d.decl.revision.empty() &&
+        snapshot_holds_model(root / hub_repo_directory(d.decl.repo) / "snapshots" / d.decl.revision,
+                             fetch, d.decl.repo)) {
+        return false;
+    }
     d.status = std::string(kSkippedDownload);
     log_line(options.log, "drafter " + d.decl.name + " (" + d.decl.repo + "): " + d.status);
     return true;
@@ -286,8 +299,9 @@ void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& 
         d.checks.push_back("note GGUF " + file + ": its metadata stands in for config.json");
         return;
     }
-    auto fetch    = options.fetch;
-    fetch.include = {"config.json", "tokenizer.json"};
+    auto fetch       = options.fetch;
+    fetch.cache_only = !may_download(d, options);
+    fetch.include    = {"config.json", "tokenizer.json"};
     fetch.quant.clear();
     fetch.revision   = d.decl.revision;
     const auto small = fetch_model(d.decl.repo, fetch);
@@ -445,6 +459,10 @@ nlohmann::json DrafterPlan::to_json() const {
         if (!d.artifact_id.empty()) { item["artifact_id"] = d.artifact_id; }
         if (!d.commit.empty()) { item["commit"] = d.commit; }
         if (d.named) { item["origin"] = "named"; }
+        if (d.waiting) {
+            item["waiting"]           = spec::drafter_json(*d.waiting);
+            item["waiting"]["status"] = d.waiting_status;
+        }
         drafters_json.push_back(std::move(item));
     }
     return Json{{"schema", 1},
@@ -1359,6 +1377,15 @@ void carry_failures(DrafterPlan& plan, const std::vector<PlannedDrafter>& failed
 
 namespace {
 
+// Whether a manifest entry's drafter is attached: built into the target, or a file of its own.
+bool attached_status(const std::string& status) {
+    return status == "embedded" || status == "converted" || status == "cached" ||
+           status == "attached";
+}
+
+void keep_earlier_drafters(DrafterPlan& plan, const fs::path& target_artifact,
+                           const AttachOptions& options);
+
 // The id of the file the refresh refused for drafter `name` of the target's manifest, "" where
 // none was refused (or there is no manifest to say).
 // The artifact id a drafter's conversion report records, "" without a readable report.
@@ -1530,7 +1557,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             convert_options.round_tiny_scales   = options.conversion.round_tiny_scales;
             convert_options.maintainer_quantize = options.conversion.maintainer_quantize;
             convert_options.log                 = options.log;
-            std::string suffix;
+            std::uint64_t shortlist{};
             if (d.decl.proposal_rows) {
                 if (const auto ranking = resolve_ranking(d.decl.ranking, options.repository)) {
                     convert_options.proposal      = true;
@@ -1539,7 +1566,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     // By name and content, not by where it lay: the drafter's bytes are the same
                     // on every machine that converts it.
                     convert_options.ranking_label = ranking_label(d.decl.ranking, *ranking);
-                    suffix = "_sl" + std::to_string(d.decl.proposal_rows);
+                    shortlist                     = d.decl.proposal_rows;
                     d.checks.push_back("ok ranking " + convert_options.ranking_label + " from " +
                                        ranking->string());
                 } else {
@@ -1566,15 +1593,14 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             const std::string stem = local_path            ? local_path->stem().string()
                                      : d.decl.gguf.empty() ? repo_name(d.decl.repo)
                                                            : fetched.model.stem().string();
-            // Named by what it holds: --drafter-quant replaces the declared quantization.
-            const std::string quant =
-                convert_options.drafter_quant.empty() ? "" : "." + convert_options.drafter_quant;
             // Content options the name does not carry give the drafter a directory of its own.
             const auto variant = drafter_options_key(convert_options);
             const auto home    = variant.empty() ? dir : dir / ("options-" + variant);
             fs::create_directories(home);
+            // Named by what it holds: --drafter-quant replaces the declared quantization.
             convert_options.out =
-                home / (stem + "." + d.decl.recipe + quant + suffix + ".ninferno");
+                home / (stem + spec::drafter_file_tail(d.decl.recipe, convert_options.drafter_quant,
+                                                       shortlist));
             // A file the refresh refused (refresh_changed_drafters: another drafter written at this
             // path) is no cache: converted again from the checkpoint just fetched.
             // A cache is the file its report describes: readable, with the id the report records.
@@ -1646,6 +1672,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             log_line(options.log, "  " + d.status);
         }
     }
+    keep_earlier_drafters(plan, target_artifact, options);
     // A failed drafter is listed as failed: the profiles that require it are passed over for the
     // others (spec::select_published), and drafters_incomplete() has the next run try again.
     auto manifest = plan.to_json();
@@ -1663,9 +1690,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
     // fails (a refresh's download or conversion), so a later default start retries it (#1622:
     // a GGUF is otherwise not drafted by default once its manifest holds no attached drafter).
     const auto drafting_status = [](const Json& d) {
-        const auto status = d.value("status", std::string());
-        return status == "embedded" || status == "converted" || status == "cached" ||
-               status == "attached";
+        return attached_status(d.value("status", std::string()));
     };
     bool drafting =
         std::any_of(manifest["drafters"].begin(), manifest["drafters"].end(), drafting_status);
@@ -1707,16 +1732,98 @@ namespace {
 // the id the manifest recorded, so the start would serve plain on every run ("changed since
 // attach"). `gone` counts a missing or unreadable file too.
 bool changed_since_attach(const Json& d, bool gone) {
-    const auto status   = d.value("status", std::string());
     const auto artifact = d.value("artifact", std::string());
-    const bool attached =
-        status == "embedded" || status == "converted" || status == "cached" || status == "attached";
-    if (!attached || artifact.empty()) { return false; }
+    if (!attached_status(d.value("status", std::string())) || artifact.empty()) { return false; }
     std::error_code error;
     if (!fs::is_regular_file(artifact, error)) { return gone; }
     try {
         return spec::artifact_id_hex(artifact) != d.value("artifact_id", std::string());
     } catch (const std::exception&) { return gone; }
+}
+
+// The drafter of a manifest's `entry` as an attach to `plan`'s target checks its converted file
+// `drafter` (check_drafter: architecture, kind, engine, vocabulary, the geometry it taps). The
+// registry's view of it (its entry geometry: a converted GGUF DFlash drafter's config holds no
+// num_target_layers) is the plan's; one the plan does not name, one the user gave, and a
+// `bundle`'s, which is its declaration's and never the registry's (whose stale-target refusal the
+// bundle's plan bypassed), are checked by their taps alone, as their attach was.
+PlannedDrafter check_attached(const DrafterPlan& plan, const Json& entry, const fs::path& drafter,
+                              bool bundle) {
+    const auto name     = entry.value("name", std::string());
+    const auto planned  = std::find_if(plan.drafters.begin(), plan.drafters.end(),
+                                       [&](const PlannedDrafter& p) { return p.decl.name == name; });
+    const bool declared = planned != plan.drafters.end() && !bundle;
+    PlannedDrafter d    = declared ? *planned : PlannedDrafter();
+    d.decl              = spec::parse_drafter(entry);
+    d.checks.clear();
+    if (!declared || entry.value("status", std::string()) == "attached") {
+        d.taps_only   = true;
+        d.unvalidated = false; // attached once: the engine runs it
+    }
+    const auto fp = spec::artifact_vocab_fingerprint(drafter);
+    check_drafter(plan.target, artifact_config(drafter), fp ? fp->value : "", d);
+    return d;
+}
+
+// A drafter that could not be had (no hub and no checkpoint in the cache, downloads off, a
+// conversion that failed, one that does not fit) leaves its place to the one an earlier start
+// attached under its name, where that one's file is still there and passes the checks. The very
+// drafter planned is simply attached: most updates of the registry change nothing of it. Another
+// one serves until the one planned can be had (PlannedDrafter::waiting); it never stands in for a
+// drafter the user named, but as another conversion of the same checkpoint.
+void keep_earlier_drafters(DrafterPlan& plan, const fs::path& target_artifact,
+                           const AttachOptions& options) {
+    Json manifest, before;
+    try {
+        manifest = Json::parse(read_file(spec::manifest_path(target_artifact)));
+        for (const auto& d : manifest.at("drafters")) {
+            before.push_back(spec::served_drafter(manifest, d));
+        }
+    } catch (const std::exception&) { return; } // no earlier start to take one from
+    for (auto& d : plan.drafters) {
+        // Not a component of the target, an optional variant, or a file given in this start.
+        if (!d.decl.component.empty() || !spec::split_variant(d.decl.name).second.empty() ||
+            options.drafter_artifacts.contains(d.decl.name) ||
+            !(d.status.starts_with("failed") || d.status.starts_with("incompatible") ||
+              d.status == kSkippedDownload)) {
+            continue;
+        }
+        const auto old = std::find_if(before.begin(), before.end(), [&](const Json& entry) {
+            return entry.value("name", std::string()) == d.decl.name;
+        });
+        if (old == before.end() || !attached_status(old->value("status", std::string())) ||
+            changed_since_attach(*old, true)) {
+            continue;
+        }
+        const auto file = old->value("artifact", std::string());
+        PlannedDrafter kept;
+        try {
+            kept = check_attached(plan, *old, file, plan.matched_by == "declaration");
+        } catch (const std::exception&) { continue; } // a file the checks cannot read
+        const bool by_name = d.named || d.required;
+        if (!kept.compatible ||
+            (by_name && (kept.decl.repo != d.decl.repo || kept.decl.revision != d.decl.revision))) {
+            continue;
+        }
+        // The quantization a --drafter-quant asks for is not the one declared.
+        auto asked = d.decl;
+        if (!options.conversion.drafter_quant.empty()) {
+            asked.quant = options.conversion.drafter_quant;
+        }
+        if (!spec::same_conversion(kept.decl, asked)) {
+            kept.waiting           = std::move(asked);
+            kept.waiting_status    = d.status;
+            kept.fetch_failed      = d.fetch_failed;
+            kept.conversion_output = d.conversion_output;
+        }
+        kept.status      = "cached";
+        kept.artifact    = file;
+        kept.artifact_id = old->value("artifact_id", std::string());
+        kept.commit      = old->value("commit", std::string());
+        log_line(options.log,
+                 "drafter " + d.decl.name + ": " + file + " (attached by an earlier start)");
+        d = std::move(kept);
+    }
 }
 
 } // namespace
@@ -1777,14 +1884,8 @@ std::vector<std::string> refresh_changed_drafters(const fs::path& target_artifac
     if (!fs::exists(path)) { return refreshed; }
     try {
         auto manifest = Json::parse(read_file(path));
-        // The checks an attach runs (check_drafter: architecture, kind, engine, vocabulary, the
-        // geometry it taps), against the target described once (only when a drafter changed) and
-        // the declaration the manifest's entry holds: a bundle's or a given name's, which no plan
-        // made from the artifact again would name, too.
-        // The registry's view of a drafter (its entry geometry: a converted GGUF DFlash drafter's
-        // config holds no num_target_layers) comes from the target's plan, made once; a bundle's
-        // drafter or a given one, which that plan does not name, is checked by its taps alone, as
-        // its attach was.
+        // The checks an attach runs (check_attached), against the target described and planned for
+        // once, only when a drafter changed.
         std::optional<DrafterPlan> plan;
         const bool bundle = manifest.value("matched_by", std::string()) == "declaration";
         const DrafterCheck attach_checks = [&](const Json& entry, const fs::path& drafter) {
@@ -1796,24 +1897,7 @@ std::vector<std::string> refresh_changed_drafters(const fs::path& target_artifac
                 }
                 plan = plan_drafters(std::move(described));
             }
-            const auto name = entry.value("name", std::string());
-            const auto planned =
-                std::find_if(plan->drafters.begin(), plan->drafters.end(),
-                             [&](const PlannedDrafter& p) { return p.decl.name == name; });
-            // A bundle's drafter is its declaration's, never the registry's (whose stale-target
-            // refusal the bundle's plan bypassed): a fresh one, checked by its taps.
-            PlannedDrafter d =
-                planned != plan->drafters.end() && !bundle ? *planned : PlannedDrafter();
-            d.decl = spec::parse_drafter(entry);
-            d.checks.clear();
-            if (planned == plan->drafters.end() || bundle ||
-                entry.value("status", std::string()) == "attached") {
-                d.taps_only   = true;  // a bundle's or a given drafter, as its attach took it
-                d.unvalidated = false; // attached once: the engine runs it
-            }
-            const auto fp = spec::artifact_vocab_fingerprint(drafter);
-            check_drafter(plan->target, artifact_config(drafter), fp ? fp->value : "", d);
-            return d.compatible;
+            return check_attached(*plan, entry, drafter, bundle).compatible;
         };
         const DrafterCheck& compatible = check ? check : attach_checks;
         bool refused_any               = false;
@@ -1874,10 +1958,16 @@ ManifestState read_manifest_state(const fs::path& artifact) {
         for (const auto& base : target.value("lineage", Json::array())) {
             if (base.is_string()) { state.lineage.push_back(base.get<std::string>()); }
         }
-        for (const auto& d : manifest.at("drafters")) {
+        for (const auto& entry : manifest.at("drafters")) {
+            const auto d      = spec::served_drafter(manifest, entry);
             const auto status = d.value("status", std::string());
-            state.attached    = state.attached || status == "embedded" || status == "converted" ||
-                             status == "cached" || status == "attached";
+            state.attached    = state.attached || attached_status(status);
+            // Planned by a build for other GPUs, whose registry gives it another quantization.
+            const auto* declared = spec::declared_drafter(manifest, d);
+            if (declared != nullptr &&
+                d.value("waiting", d).value("quant", std::string()) != declared->quant) {
+                state.registry_current = false;
+            }
             // A file the user gave (--drafter-artifact) is not planned again: a plan made without
             // that flag would drop the entry, which the refresh takes back once its file passes.
             if (status != "attached" && changed_since_attach(d, true)) { state.changed = true; }
@@ -1889,12 +1979,17 @@ ManifestState read_manifest_state(const fs::path& artifact) {
             if (status != "attached" && state.bundle_planned && changed_since_attach(d, true)) {
                 state.bundle_failed = true;
             }
+            // The drafter an earlier one serves in place of is tried again as if it had none.
+            const auto waiting = d.value("waiting", Json::object()).value("status", std::string());
             if (status.starts_with("failed")) {
                 state.failed        = true;
                 state.bundle_failed = state.bundle_planned;
             }
+            if (waiting.starts_with("failed")) { state.failed = true; }
             if (status.starts_with("not in the artifact")) { state.missing_companion = true; }
-            if (status == kSkippedDownload) { state.download_skipped = true; }
+            if (status == kSkippedDownload || waiting == kSkippedDownload) {
+                state.download_skipped = true;
+            }
         }
         state.parsed = true;
     } catch (const std::exception&) {}

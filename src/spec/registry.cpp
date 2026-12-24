@@ -13,6 +13,7 @@
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
+#include <tuple>
 
 namespace ninferno::spec {
 namespace {
@@ -91,6 +92,17 @@ Json drafter_json(const DrafterDecl& d) {
     if (!d.variants.empty()) { out["variants"] = d.variants; }
     if (!d.quant.empty()) { out["quant"] = d.quant; }
     return out;
+}
+
+bool same_conversion(const DrafterDecl& a, const DrafterDecl& b) {
+    return std::tie(a.repo, a.revision, a.gguf, a.recipe, a.quant, a.proposal_rows, a.ranking) ==
+           std::tie(b.repo, b.revision, b.gguf, b.recipe, b.quant, b.proposal_rows, b.ranking);
+}
+
+std::string drafter_file_tail(const std::string& recipe, const std::string& quant,
+                              std::uint64_t proposal_rows) {
+    return "." + recipe + (quant.empty() ? "" : "." + quant) +
+           (proposal_rows ? "_sl" + std::to_string(proposal_rows) : "") + ".ninferno";
 }
 
 ModelEntry parse_model_entry(const Json& item) {

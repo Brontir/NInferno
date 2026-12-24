@@ -72,6 +72,11 @@ struct PlannedDrafter {
     // Where its conversion was writing when it failed ("" when it failed before converting): the
     // warning names the file and how to clear it.
     std::string conversion_output;
+    // The drafter planned could not be had, and the one an earlier start attached serves in its
+    // place: decl, status and artifact are that one's, `waiting` is the declaration planned and
+    // waiting_status what became of it ("failed: ...", "incompatible: ...", kSkippedDownload).
+    std::optional<spec::DrafterDecl> waiting;
+    std::string waiting_status;
     std::string artifact; // the converted drafter
     std::string artifact_id;
     std::string commit;
@@ -219,8 +224,8 @@ struct AttachOptions {
     // them).
     bool named_only = false;
     // False (ninferno-serve --drafter-download off): no drafter is downloaded from its own
-    // repository; each one that would be is recorded as kSkippedDownload (a given file and the
-    // target's own MTP layers still attach).
+    // repository; each one that would be is recorded as kSkippedDownload (a given file, a drafter
+    // whose checkpoint is in the cache and the target's own MTP layers still attach).
     bool download = true;
     std::function<void(const std::string&)> log;
 };
@@ -241,8 +246,9 @@ fetch_companions(DrafterPlan& plan, const AttachOptions& options);
 
 // Fetches, checks and converts the separate drafters, records builtin and companion ones, and
 // writes <target_artifact>.speculation.json, a drafter that failed (an unreachable hub, an
-// offline cache without its file) listed as failed: the others serve meanwhile. Returns the
-// updated plan.
+// offline cache without its file) listed as failed: the others serve meanwhile, and in its own
+// place the drafter an earlier start attached under that name (PlannedDrafter::waiting), so that
+// an update of the registry never costs a start its speculation. Returns the updated plan.
 // Puts the failures of an earlier step (fetch_companions, then a conversion that failed) into a
 // plan made again from the converted artifact, by drafter name: attach_drafters keeps a status it
 // is given for a component the artifact lacks, so the manifest records the failure and
@@ -257,14 +263,16 @@ DrafterPlan attach_drafters(DrafterPlan plan, const std::filesystem::path& targe
 struct ManifestState {
     bool exists = false; // the file is there
     bool parsed = false; // and is JSON with a drafters list
-    // Planned from this build's drafter registry (an update may name a new drafter).
+    // Planned from this build's drafter registry (an update may name a new drafter), and by a
+    // build whose GPUs take each drafter in this one's quantization, or served in it all the same
+    // (spec::served_drafter: a cache two GPU generations share).
     bool registry_current = false;
     // A drafter attached from a file that is gone, unreadable or written again since (its id is no
     // longer the recorded one); a file the user gave (status "attached") does not count, as no
     // plan restores it.
     bool changed = false;
-    // A published drafter listed as failed: a variant ("<name>.<variant>", its own quantization)
-    // is optional and does not count.
+    // A published drafter listed as failed, also where an earlier one serves in its place: a
+    // variant ("<name>.<variant>", its own quantization) is optional and does not count.
     bool failed = false;
     // A companion the artifact lacks ("not in the artifact"): a checkpoint's is converted in again
     // while its download is there, a GGUF's never holds one.

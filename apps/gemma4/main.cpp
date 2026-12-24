@@ -32,10 +32,11 @@
 // request decodes at the speed of the later ones; --no-warm-up leaves the capture to the first
 // request (the old behaviour, for A/B measurements). spec-tune is a maintainer tool: it measures
 // every configuration the drafters allow (drafter flags, else the manifest's drafters: as
-// published, or with --drafter-variant V their variants "<name>.V", the q8/q4/nvfp4 builds
-// ninferno-convert attaches beside them) plus prompt lookup on the built-in corpus and writes the
-// profile under the drafters' manifest names. --drafter-variant V also picks the manifest's drafter
-// for an explicit --spec.
+// attached, or with --drafter-variant V their variants "<name>.V") plus prompt lookup on the
+// built-in corpus and writes the profile under the drafters' manifest names. --drafter-variant V
+// also picks the manifest's drafter for an explicit --spec. The variants are the q8/q4/nvfp4 builds
+// ninferno-convert attaches beside a drafter whose declaration lists them ("variants"): the
+// built-in registry lists none, a --drafter-registry file or a bundle may.
 //
 // generate --cuts prefills the prompt in calls that end at the given positions, as ninferno-serve
 // cuts a chat prompt at its execution boundaries (where the assistant turn begins, so that a
@@ -960,8 +961,10 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (!variant.empty() && !drafters.mtp && !drafters.dflash) {
-                    throw std::runtime_error("spec-tune --drafter-variant " + variant +
-                                             ": the manifest attaches no drafter of that variant");
+                    throw std::runtime_error(
+                        "spec-tune --drafter-variant " + variant +
+                        ": the manifest attaches no drafter of that variant (they are the "
+                        "\"variants\" a --drafter-registry file or a bundle declares)");
                 }
             } else if (args.flag("drafter-variant")) {
                 throw std::invalid_argument(

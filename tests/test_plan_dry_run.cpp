@@ -4,6 +4,7 @@
 // family table agrees with the Engine's, ninferno-ui's launch options are ninferno-serve's, and
 // the speculation report follows the start's order. CPU, no network, no GPU.
 
+#include "artifact/fixture.h"
 #include "artifact/formats.h"
 #include "convert/cache.h"
 #include "convert/drafters.h"
@@ -2055,6 +2056,16 @@ void test_speculation_order() {
         const auto memory = pr::attached_drafter_memory(attached, listing, "qwen3_5_text", 5120, nullptr);
         check(memory.bytes == 600ULL << 20 && !memory.state,
               "the GGUF drafter file's size; the repository's not read offline");
+        // Converted here: counted from the file the subject's speculation names (its three
+        // tensors), whatever the registry declares.
+        const ninferno::test::artifact_fixture::Fixture converted;
+        converted.write();
+        auto here = attached;
+        here.resolved.emplace();
+        here.resolved->drafters["assistant"] = converted.entry.string();
+        check(pr::attached_drafter_memory(here, listing, "qwen3_5_text", 5120, nullptr).bytes ==
+                  528 + 8 + 64,
+              "a drafter converted here is counted from its file");
         // Whether a start attaches them (DECISIONS 45): the speculation served drafts with
         // one, by its backend or, each request its own, either thinking flag's.
         pr::SpeculationReport report;

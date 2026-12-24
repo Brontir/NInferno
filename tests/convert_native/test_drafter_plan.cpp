@@ -9,7 +9,9 @@
 // no repository or lineage names takes the nearest registered model of its engine and vocabulary:
 // all of it at the same shape, only the choices of its own MTP layers at a nearby one; a
 // checkpoint the dense converter reads (gpt-oss) is described as the dense engine's; attaching
-// is still to do while the manifest is missing or lists a published drafter as failed.
+// is still to do while the manifest is missing or lists a published drafter as failed; a drafter
+// that cannot be had leaves its place to the one an earlier start attached; builds of two GPU
+// generations each serve their own file of a drafter from one manifest.
 #include "convert/acquire.h"
 #include "convert/drafters.h"
 
@@ -51,6 +53,8 @@ void expect(bool condition, const std::string& what, const std::string& detail =
         ++failures;
     }
 }
+
+const spec::Registry& builtin() { return spec::Registry::builtin(); }
 
 const spec::Registry& registry() {
     static const spec::Registry out = spec::Registry::parse(R"({
@@ -1151,12 +1155,244 @@ void keeps_given_drafters() {
         "a start that gives the name again does not keep the old mapping");
 }
 
+// A drafter that cannot be had (no hub and no checkpoint in the cache, downloads off, a conversion
+// that fails) leaves its place to the one an earlier start attached: the start keeps its
+// speculation, one line says what serves, why and what cures it, and a later start tries again.
+// Under --drafter-download off a checkpoint in the cache is converted: there is nothing to
+// download.
+void keeps_earlier_drafter() {
+    const TempDir scratch("ninferno_drafter_plan_earlier");
+    const ninferno::test::artifact_fixture::Fixture target;
+    target.write();
+    ninferno::test::artifact_fixture::Fixture drafter;
+    drafter.root["components"]["text"]["config"] =
+        Json{{"architectures", {"Gemma4AssistantForCausalLM"}}, {"backbone_hidden_size", 256}};
+    const std::string tokenizer = R"({"model": {"vocab": {"a": 0, "b": 1}}})";
+    for (std::size_t i = 0; i < tokenizer.size(); ++i) {
+        drafter.payload[i] = std::byte(tokenizer[i]);
+    }
+    drafter.root["objects"][0]["bytes"] = tokenizer.size();
+    drafter.write();
+    const auto manifest_path = spec::manifest_path(target.entry);
+
+    spec::DrafterDecl declared;
+    declared.name     = "assistant";
+    declared.kind     = "gemma4_assistant";
+    declared.repo     = "org/assistant";
+    declared.revision = "c0ffee0123456789abcdef0123456789abcdef01";
+    declared.recipe   = "gemma4_assistant_published";
+    declared.quant    = "nvfp4";
+    auto earlier      = declared;
+    earlier.quant     = "q8";
+
+    cv::AttachOptions options;
+    options.fetch.cache    = scratch.path();
+    options.fetch.endpoint = "http://127.0.0.1:9"; // no hub answers there
+    // A start whose plan asks for `asked`, after one that attached `before` from `file`.
+    const auto start = [&](const spec::DrafterDecl& before, const spec::DrafterDecl& asked,
+                           std::uint64_t hidden = 256, bool named = false) {
+        auto entry           = spec::drafter_json(before);
+        entry["status"]      = "converted";
+        entry["artifact"]    = drafter.entry.string();
+        entry["artifact_id"] = std::filesystem::exists(drafter.entry)
+                                   ? spec::artifact_id_hex(drafter.entry)
+                                   : std::string("00");
+        std::ofstream(manifest_path) << Json{{"drafters", Json::array({entry})}}.dump();
+        cv::DrafterPlan plan;
+        plan.target.engine               = "gemma4";
+        plan.target.geometry.hidden_size = hidden;
+        cv::PlannedDrafter d;
+        d.decl      = asked;
+        d.supported = true;
+        d.named     = named;
+        plan.drafters.push_back(d);
+        return cv::attach_drafters(plan, target.entry, options);
+    };
+    const auto manifest = [&] { return Json::parse(read_text(manifest_path))["drafters"][0]; };
+    const auto file     = drafter.entry.string();
+
+    // Another quantization of it, no hub and no checkpoint here.
+    auto plan  = start(earlier, declared);
+    auto entry = manifest();
+    expect(plan.drafters[0].status == "cached" && plan.drafters[0].artifact == file &&
+               entry.value("status", "") == "cached" && entry.value("artifact", "") == file &&
+               entry.value("quant", "") == "q8",
+           "a drafter that cannot be had leaves its place to the earlier one", entry.dump());
+    const auto waiting = entry.value("waiting", Json::object());
+    expect(waiting.value("quant", "") == "nvfp4" &&
+               waiting.value("status", "").starts_with("failed: "),
+           "the manifest names the drafter planned and why it waits", entry.dump());
+    auto state = cv::read_manifest_state(target.entry);
+    expect(state.attached && state.failed && !state.bundle_failed && cv::drafters_incomplete(state),
+           "a later start tries the drafter planned again");
+    std::vector<std::string> lines;
+    cv::AcquireOptions acquire;
+    acquire.log = [&](const std::string& line) { lines.push_back(line); };
+    for (const auto mode : {cv::Drafters::Attach, cv::Drafters::Default, cv::Drafters::Require}) {
+        lines.clear();
+        acquire.drafters = mode;
+        try {
+            cv::check_attached_drafters(plan, acquire);
+        } catch (const std::exception& error) {
+            expect(false, "an earlier drafter that serves stopped the start", error.what());
+        }
+        const auto said = lines.size() == 1 ? lines[0] : std::string();
+        expect(line_starts_warning(said) &&
+                   said.find("org/assistant in nvfp4 failed") != std::string::npos &&
+                   said.find(drafter.entry.filename().string()) != std::string::npos &&
+                   said.find("hf download org/assistant") != std::string::npos &&
+                   said.find("speculative decoding off") == std::string::npos,
+               "one line says what serves, why and what cures it", said);
+    }
+    // The very drafter planned: attached, with nothing to wait for (an update of the registry
+    // that changes nothing of it).
+    plan  = start(declared, declared);
+    entry = manifest();
+    expect(entry.value("status", "") == "cached" && entry.value("artifact", "") == file &&
+               !entry.contains("waiting") && !cv::drafters_incomplete(target.entry),
+           "the drafter planned, attached before, needs no checkpoint", entry.dump());
+    lines.clear();
+    cv::check_attached_drafters(plan, acquire);
+    expect(lines.empty(), "nothing is said of it", lines.empty() ? "" : lines[0]);
+    // Downloads off: kept without a retry until a start may download.
+    options.download = false;
+    plan             = start(earlier, declared);
+    entry            = manifest();
+    state            = cv::read_manifest_state(target.entry);
+    expect(entry.value("artifact", "") == file &&
+               entry.value("waiting", Json::object()).value("status", "") == cv::kSkippedDownload &&
+               state.download_skipped && !cv::drafters_incomplete(state) &&
+               cv::drafters_incomplete(cv::with_download_policy(state, true)),
+           "downloads off: the earlier drafter serves until a start may download", entry.dump());
+    lines.clear();
+    cv::check_attached_drafters(plan, acquire);
+    expect(lines.size() == 1 &&
+               lines[0].find("Start without --drafter-download off") != std::string::npos,
+           "the line names the flag", lines.empty() ? "" : lines[0]);
+    // Downloads off with the checkpoint in the cache: converted, as far as these bytes go.
+    const auto snapshot =
+        scratch.path() / "models--org--assistant" / "snapshots" / declared.revision;
+    std::filesystem::create_directories(snapshot);
+    std::ofstream(snapshot / "config.json") << drafter.root["components"]["text"]["config"].dump();
+    expect(start(earlier, declared).drafters[0].waiting_status == cv::kSkippedDownload,
+           "downloads off: a checkpoint without its weights is a download");
+    std::ofstream(snapshot / "model.safetensors") << "no tensors";
+    const auto tried = start(earlier, declared).drafters[0];
+    expect(tried.waiting_status.starts_with("failed: ") && tried.artifact == file,
+           "downloads off: a checkpoint in the cache is converted", tried.waiting_status);
+    std::filesystem::remove_all(scratch.path() / "models--org--assistant");
+    options.download = true;
+    // Another repository's drafter serves too, but never for one the user named.
+    auto moved = declared;
+    moved.repo = "org/assistant-2";
+    expect(start(declared, moved).drafters[0].artifact == file,
+           "the registry names another repository: the earlier drafter serves");
+    expect(start(declared, moved, 256, true).drafters[0].status.starts_with("failed: "),
+           "a drafter the user named is not replaced by another repository's");
+    // One that does not fit the target, or whose file is gone, does not serve.
+    expect(start(earlier, declared, 512).drafters[0].status.starts_with("failed: "),
+           "an earlier drafter that no longer fits does not serve");
+    std::filesystem::remove(drafter.entry);
+    expect(start(earlier, declared).drafters[0].status.starts_with("failed: "),
+           "an earlier drafter whose file is gone does not serve");
+}
+
+// GPUs of two generations share a cache, and their builds' registries give one drafter two
+// quantizations ("quant_by_arch"): a manifest the other build wrote is planned again until this
+// build's file lies beside the other's; then each build serves its own from that manifest as it is.
+void two_generations_share_a_cache() {
+    const ninferno::test::artifact_fixture::Fixture target, drafter;
+    target.write();
+    drafter.write();
+    const auto manifest_path      = spec::manifest_path(target.entry);
+    const spec::ModelEntry* model = nullptr;
+    spec::DrafterDecl own;
+    for (const auto& entry : builtin().models()) {
+        for (const auto& d : entry.drafters) {
+            if (model == nullptr && d.kind == "gemma4_assistant") {
+                model = &entry;
+                own   = d;
+            }
+        }
+    }
+    expect(model != nullptr && !own.quant.empty(), "a drafter whose kind names its quantization");
+    if (model == nullptr) { return; }
+    auto other  = own;
+    other.quant = own.quant == "q8" ? "nvfp4" : "q8";
+    // A drafter's converted file, its report and its options, as an attach leaves them.
+    const auto id   = spec::artifact_id_hex(drafter.entry);
+    const auto file = [&](const spec::DrafterDecl& d) {
+        return (drafter.directory /
+                ("assistant" + spec::drafter_file_tail(d.recipe, d.quant, d.proposal_rows)))
+            .string();
+    };
+    const auto convert = [&](const spec::DrafterDecl& d, const std::string& reported,
+                             const std::string& made_with) {
+        std::filesystem::copy_file(drafter.entry, file(d),
+                                   std::filesystem::copy_options::overwrite_existing);
+        std::ofstream(file(d) + ".conversion.json") << Json{{"artifact_id", reported}}.dump();
+        std::ofstream(file(d) + ".options") << made_with;
+    };
+    convert(other, id, "tokenizer=a");
+    auto entry           = spec::drafter_json(other);
+    entry["status"]      = "converted";
+    entry["artifact"]    = file(other);
+    entry["artifact_id"] = id;
+    const auto write     = [&](const Json& drafter_entry) {
+        std::ofstream(manifest_path) << Json{
+                {"schema", 1},
+                {"entry", model->id},
+                {"registry_sha256", builtin().source_sha256()},
+                {"drafters",
+             Json::array({drafter_entry})}}.dump();
+        return read_text(manifest_path);
+    };
+    const auto served = [&] {
+        const auto m = spec::read_manifest(manifest_path);
+        return m && m->drafters.size() == 1 ? m->drafters[0].artifact : std::string();
+    };
+    const auto written = write(entry);
+    expect(served() == file(other) && cv::drafters_incomplete(target.entry),
+           "the other generation's drafter serves until this build's is converted");
+    convert(own, id, "tokenizer=a");
+    expect(served() == file(own) && !cv::drafters_incomplete(target.entry) &&
+               read_text(manifest_path) == written,
+           "this build's file beside it serves, and the manifest is left to the other one",
+           served());
+    // The other build's wait for its own quantization is not this one's.
+    auto waited                 = entry;
+    waited["waiting"]           = spec::drafter_json(own);
+    waited["waiting"]["status"] = "failed: x";
+    write(waited);
+    expect(!cv::drafters_incomplete(target.entry), "this build's file is here: nothing waits");
+    // A file that is not the one its report describes, or made with other options, is no drafter
+    // of this target: planned again.
+    write(entry);
+    convert(own, "00", "tokenizer=a");
+    expect(served() == file(other) && cv::drafters_incomplete(target.entry),
+           "a file its report does not describe does not serve");
+    convert(own, id, "tokenizer=b");
+    expect(served() == file(other) && cv::drafters_incomplete(target.entry),
+           "a file made with other options does not serve");
+    // This build's own entry, and one the user gave, are left as they are.
+    auto mine           = spec::drafter_json(own);
+    mine["status"]      = "cached";
+    mine["artifact"]    = file(own);
+    mine["artifact_id"] = id;
+    write(mine);
+    expect(served() == file(own) && !cv::drafters_incomplete(target.entry),
+           "this build's own drafter needs no plan");
+    convert(own, id, "tokenizer=a");
+    entry["status"] = "attached";
+    write(entry);
+    expect(served() == file(other) && !cv::drafters_incomplete(target.entry),
+           "a drafter the user gave stays the one given");
+}
+
 // --drafter REPO: a drafter the registry does not pin. Its kind is read from its config's
 // architecture; it is checked against the target as a declared one is and refused with a plain
 // reason; one that fits is placed as its kind runs on the target's engine and replaces the
 // declared drafter of its kind (the registry's own, named by its repository, is kept).
-const spec::Registry& builtin() { return spec::Registry::builtin(); }
-
 cv::DrafterTarget qwen9b() {
     cv::DrafterTarget t;
     t.repo         = "unsloth/Qwen3.5-9B-GGUF";
@@ -1420,6 +1656,8 @@ int main() {
     num_target_layers();
     dspine_is_no_dflash();
     keeps_given_drafters();
+    keeps_earlier_drafter();
+    two_generations_share_a_cache();
     lineage();
     reused_lineage();
     reused_gguf_source();
