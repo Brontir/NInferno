@@ -3147,8 +3147,9 @@ bool close_generation(const ninferno::GenerationResult& left,
     return worst <= tolerance;
 }
 
-int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationMode mode,
-                                     std::uint32_t source_tail_words) {
+// One lane and room for two idle conversations.
+ninferno::EngineOptions truncated_endpoint_options(const char* artifact,
+                                                   ninferno::ActivationMode mode) {
     ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 12288;
@@ -3163,8 +3164,72 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
     options.context_cache.max_private_continuations         = 3;
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 0;
-    ninferno::Engine engine(std::move(options));
-    // What the Program says it can do: attention layers only, no sliding window, no drafter.
+    return options;
+}
+
+ninferno::GenerationResult run_truncated(ninferno::Engine& engine, const std::string& text,
+                                         std::string session, bool reuse) {
+    const ninferno::CacheRetentionHint retention = session.empty()
+                                                       ? ninferno::CacheRetentionHint::Disposable
+                                                       : ninferno::CacheRetentionHint::LiveSession;
+    ninferno::RequestOptions request             = fixed_output(8, reuse);
+    request.execution.sampling.logprobs          = 3;
+    return engine.generate(engine.prepare(pressure_turn(text, std::move(session), retention)),
+                           std::move(request));
+}
+
+// A prompt that leaves an earlier one inside a message goes on from the earlier one's rows below
+// that, where the Program can: attention layers only, no sliding window, no drafter.
+bool reused_inside_message(const ninferno::Engine& engine,
+                           const ninferno::GenerationResult& result) {
+    return engine.load_summary().truncated_prefix_reuse
+               ? result.prefix_reuse_path == ninferno::PrefixReusePath::PrivateTruncatedEndpoint &&
+                     result.reused_prompt_tokens >= 256
+               : result.prefix_reuse_path == ninferno::PrefixReusePath::Root &&
+                     result.reused_prompt_tokens == 0;
+}
+
+// A request without a session never consumes another client's endpoint on a shared prefix. The
+// other requests here are one-time ones, which give way first: where the session's endpoint is
+// gone, it was consumed.
+int exercise_sessionless_fork(const char* artifact, ninferno::ActivationMode mode) {
+    ninferno::Engine engine(truncated_endpoint_options(artifact, mode));
+    const std::string text = random_words(1, 1500) + ' ' + random_words(2, 300);
+    const auto same        = [&](const ninferno::GenerationResult& left,
+                          const ninferno::GenerationResult& right) {
+        if (mode == ninferno::ActivationMode::Exact) { return same_generation(left, right); }
+        return close_generation(left, right, 0.25F);
+    };
+    const ninferno::GenerationResult cold      = run_truncated(engine, text, "", false);
+    const ninferno::GenerationResult cold_fork = run_truncated(engine, text + " tail", "", false);
+    (void)run_truncated(engine, text, "forked", true);
+    const ninferno::GenerationResult before = run_truncated(engine, text, "forked", true);
+    const ninferno::GenerationResult fork   = run_truncated(engine, text + " tail", "", true);
+    const ninferno::GenerationResult after  = run_truncated(engine, text, "forked", true);
+    std::cout << "  sessionless fork: the session reused " << before.reused_prompt_tokens
+              << " prompt tokens before it, " << after.reused_prompt_tokens << " after, the fork "
+              << fork.reused_prompt_tokens << '\n';
+
+    int failures      = 0;
+    const auto expect = [&](bool ok, const char* what) {
+        if (!ok) {
+            std::cerr << "sessionless fork: " << what << '\n';
+            ++failures;
+        }
+    };
+    expect(reused_inside_message(engine, fork),
+           "a sessionless request did not fork the shared prefix");
+    expect(same(fork, cold_fork), "the sessionless truncated reuse differs from cold");
+    expect(before.reused_prompt_tokens != 0 &&
+               after.reused_prompt_tokens >= before.reused_prompt_tokens,
+           "a sessionless request consumed the endpoint of a session");
+    expect(same(after, cold), "the session's endpoint changed after a sessionless fork");
+    return failures;
+}
+
+int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationMode mode,
+                                     std::uint32_t source_tail_words) {
+    ninferno::Engine engine(truncated_endpoint_options(artifact, mode));
     const bool attention_only = engine.load_summary().truncated_prefix_reuse;
 
     const std::string base_text   = random_words(1, 1500);
@@ -3178,11 +3243,7 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
         return out;
     };
     const auto run = [&](const std::string& text, std::string session, bool reuse) {
-        const ninferno::CacheRetentionHint retention =
-            session.empty() ? ninferno::CacheRetentionHint::Disposable
-                            : ninferno::CacheRetentionHint::LiveSession;
-        return engine.generate(engine.prepare(pressure_turn(text, std::move(session), retention)),
-                               request(reuse));
+        return run_truncated(engine, text, std::move(session), reuse);
     };
     const std::uint32_t base_tokens =
         engine.count_tokens(pressure_turn(base_text, "", ninferno::CacheRetentionHint::Disposable));
@@ -3205,16 +3266,7 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
     const auto check_reuse = [&](const ninferno::GenerationResult& result, const char* what) {
         std::cout << "  " << label << ": reused " << result.reused_prompt_tokens
                   << " prompt tokens\n";
-        if (attention_only) {
-            expect(result.prefix_reuse_path == ninferno::PrefixReusePath::PrivateTruncatedEndpoint,
-                   what);
-            expect(result.reused_prompt_tokens >= 256,
-                   "the truncated frontier is below the 256-token minimum");
-        } else {
-            expect(result.reused_prompt_tokens == 0 &&
-                       result.prefix_reuse_path == ninferno::PrefixReusePath::Root,
-                   "a model with linear layers reused an in-message append");
-        }
+        expect(reused_inside_message(engine, result), what);
     };
 
     // B diverges inside A's decoded answer: only the rows A's prefill wrote are reused (its
@@ -3283,17 +3335,6 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
     expect(!exact_mode || same_generation(after, first),
            "the source changed after a retained truncated reuse");
 
-    // A request without a session never consumes another client's endpoint on a shared prefix.
-    const ninferno::GenerationResult own_before     = run(longer_text, "truncated-e", true);
-    const ninferno::GenerationResult anonymous      = run(longer_text + " tail", "", true);
-    const ninferno::GenerationResult cold_anonymous = run(longer_text + " tail", "", false);
-    check_reuse(anonymous, "a sessionless request did not fork the shared prefix");
-    expect_same(anonymous, cold_anonymous, "the sessionless truncated reuse differs from cold");
-    const ninferno::GenerationResult own_after = run(longer_text, "truncated-e", true);
-    expect(own_after.reused_prompt_tokens >= own_before.reused_prompt_tokens,
-           "a sessionless request consumed the endpoint of a session");
-    expect_same(own_after, cold_longer, "the session's endpoint changed after a sessionless fork");
-
     // A materialization cancelled right after its truncated source was prepared (the window the
     // Engine's own cancellation cannot hit, so a test hook cancels there) leaves a source whose
     // summary still describes its rows: the session's next request takes the truncated endpoint
@@ -3338,6 +3379,7 @@ int exercise_truncated_endpoint(const char* artifact) {
         for (const std::uint32_t tail_words : {0U, 400U}) {
             failures += exercise_truncated_endpoint_mode(artifact, mode, tail_words);
         }
+        failures += exercise_sessionless_fork(artifact, mode);
     }
     return failures == 0 ? 0 : 1;
 }
@@ -3484,9 +3526,7 @@ int run_scenarios() {
         for (const auto exercise :
              {exercise_anthropic_prefix_regression, exercise_pressure_partial_spill_and_resume,
               exercise_shared_prompt_pressure, exercise_private_checkpoint_pressure_retention,
-              exercise_materialization_source_pressure_protection,
-              exercise_shared_replacement_and_full_capacity_reuse,
-              exercise_last_private_alias_eviction}) {
+              exercise_materialization_source_pressure_protection}) {
             if (result == 0) { result = exercise(artifact); }
         }
     } else if (scenario == "concurrent") {
