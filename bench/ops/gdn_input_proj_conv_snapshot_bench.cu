@@ -576,11 +576,11 @@ public:
     [[nodiscard]] std::size_t workspace_capacity(Form form, std::int32_t batch,
                                                  std::int32_t tokens) const {
         if (form == Form::Record) {
-            return ops::gdn_input_proj_conv_record_workspace_capacity_bytes(2048, 2048, 4096, batch,
-                                                                            tokens, tokens);
+            return ops::gdn_input_proj_conv_record_workspace_capacity_bytes(
+                QType::Q8_G32_FP16, 12288, 2048, kPolicy, batch, tokens, tokens);
         }
-        return ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(2048, 2048, 4096, batch,
-                                                                          tokens, tokens);
+        return ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
+            QType::Q8_G32_FP16, 12288, 2048, kPolicy, batch, tokens, tokens);
     }
 
     void launch(Form form, const Tensor& x, Tensor& conv_states, const Tensor& initial,
@@ -591,17 +591,19 @@ public:
         if (form == Form::Record) {
             ops::gdn_input_proj_conv_record(x, parent_.weight, convolution_weight, conv_states,
                                             valid_columns, initial, conv_record, query, key, value,
-                                            z, workspace, stream);
+                                            z, kPolicy, workspace, stream);
         } else {
             ops::gdn_input_proj_conv_snapshot(x, parent_.weight, convolution_weight, conv_states,
                                               valid_columns, initial, snapshot_base, query, key,
-                                              value, z, workspace, stream);
+                                              value, z, kPolicy, workspace, stream);
         }
     }
 
     void flush(cudaStream_t stream) { bench::flush_l2(flush_, stream); }
 
 private:
+    static constexpr ops::LinearPolicy kPolicy = ops::LinearPolicy::A16Only;
+
     bench::PackedQuantizedWeight parent_;
     DeviceBuffer conv_weight_;
     bench::L2FlushBuffer flush_;
