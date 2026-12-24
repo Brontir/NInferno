@@ -1060,10 +1060,9 @@ struct MoeCall {
     // A wide call outside the prefill profile takes the grouped W4A8 on the plan's own
     // register-MMA schedules where the banks admit it, as the prefill profile does from T=17: the
     // int8 tier is 2-4x BF16 on every card (ad102 op bench, Gemma 4 26B Q4_0 experts: T=64 947 ->
-    // 771 us, T=8192 7776 -> 6054 us). Not NVFP4 banks
-    // where the build has the W4A4 kernels: there the grouped W4A8 is the int8 prefill of a
-    // W4A16 checkpoint (prefill profile only, as owned_prefill_w4a8 for the dense projections),
-    // and a wide verify keeps its A16 plan.
+    // 771 us, T=8192 7776 -> 6054 us). Not NVFP4 banks where the build has the W4A4 kernels: there
+    // the grouped W4A8 is the int8 prefill of a W4A16 checkpoint (prefill profile only, as
+    // owned_prefill_w4a8 for the dense projections), and a wide verify keeps its A16 plan.
     [[nodiscard]] MoePlan speed_w4a8(MoePlan plan) const {
         const bool nvfp4_native =
             generic::w4a4_schedule_count() > 0 &&
