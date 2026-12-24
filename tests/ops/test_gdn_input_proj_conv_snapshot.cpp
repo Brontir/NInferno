@@ -327,7 +327,7 @@ int run_batched_case(std::string_view label, std::int32_t hidden, std::int32_t v
                      std::int32_t z_rows, std::int32_t width, std::int32_t batch,
                      std::vector<std::int32_t> valid_columns, const std::vector<float>& conv_weight,
                      std::size_t workspace_bytes, const ReductionCriterion& criterion,
-                     ProjectQkv&& project_qkv, ProjectZ&& project_z, Launch&& launch, bool qx_parents = false) {
+                     ProjectQkv&& project_qkv, ProjectZ&& project_z, Launch&& launch, QType parent) {
     const std::int32_t channels          = kQueryRows + kKeyRows + value_rows;
     const std::int32_t aggregate_columns = width * batch;
     const std::int32_t slots             = aggregate_columns + batch;
@@ -480,8 +480,8 @@ int run_batched_case(std::string_view label, std::int32_t hidden, std::int32_t v
     }
     if (workspace.used() != 0 ||
         !workspace_query_holds(workspace.peak_used(), workspace_bytes,
-                               qx_parents && qx_query_covers_prefill_a8(QType::Q4_G64_FP16,
-                                                                        aggregate_columns))) {
+                               qx_query_covers_prefill_a8(parent, aggregate_columns) ||
+                                   query_covers_prefill_tiles(parent, aggregate_columns))) {
         std::cerr << label << ": workspace query/execution high-water mismatch\n";
         ++failures;
     }
@@ -757,8 +757,7 @@ int run_q4_q5() {
             ops::gdn_input_proj_conv_snapshot(x, query_key.view(), value_z_weight.view(), conv,
                                               state, valid, initial, snapshot_base, q, k, v, z,
                                               workspace, nullptr);
-        },
-        true);
+        }, QType::Q4_G64_FP16);
     // The batched organisations whose aggregate column count is 10 reach the same Q5 parent
     // mechanism as the dense B=1 W=10 case above, through the seam of a multi-request call: B=2/W=5
     // here, which covers the per-request history split and the aggregate route. Two forms of the
@@ -792,8 +791,7 @@ int run_q4_q5() {
             ops::gdn_input_proj_conv_snapshot(x, query_key.view(), value_z_weight.view(), conv,
                                               state, valid, initial, snapshot_base, q, k, v, z,
                                               workspace, nullptr);
-        },
-        true);
+        }, QType::Q4_G64_FP16);
 
     // One batched case with mixed valid prefixes whose aggregate column count is 8 (4 x 2): two
     // live prefixes (4 and 2 of 4) over the same projection route, plus the exact-zero invalid
@@ -829,8 +827,7 @@ int run_q4_q5() {
             ops::gdn_input_proj_conv_snapshot(x, query_key.view(), value_z_weight.view(), conv,
                                               state, valid, initial, snapshot_base, q, k, v, z,
                                               workspace, nullptr);
-        },
-        true);
+        }, QType::Q4_G64_FP16);
     // One batched case with mixed valid prefixes whose aggregate column count is 48 (16 x 3). The
     // projection is routed once for the whole call from that aggregate column count - so this case
     // exercises the mixed valid prefixes and the exact-zero invalid tails, not three different
@@ -865,8 +862,7 @@ int run_q4_q5() {
             ops::gdn_input_proj_conv_snapshot(x, query_key.view(), value_z_weight.view(), conv,
                                               state, valid, initial, snapshot_base, q, k, v, z,
                                               workspace, nullptr);
-        },
-        true);
+        }, QType::Q4_G64_FP16);
     failures += query_key.verify_preserved("batched Q4/Q5 query/key weight");
     failures += value_z_weight.verify_preserved("batched Q4/Q5 value/z weight");
     failures += query_key.verify_preserved("batched Q4/Q5 query/key weight");
@@ -960,7 +956,8 @@ int run_q8_case(DevicePackedWeight& parent, std::int32_t tokens, std::int32_t in
         verify_preserved("snapshot base slot" + suffix, device_snapshot_base, snapshot_base_value);
     failures += parent.verify_preserved("snapshot parent weight" + suffix);
     if (workspace.used() != 0 ||
-        !workspace_query_holds(workspace.peak_used(), workspace_bytes, false)) {
+        !workspace_query_holds(workspace.peak_used(), workspace_bytes,
+                               query_covers_prefill_tiles(QType::Q8_G32_FP16, tokens))) {
         std::cerr << "snapshot" << suffix << ": workspace query/execution high-water mismatch\n";
         ++failures;
     }
@@ -1028,7 +1025,7 @@ int run_q8() {
                 ops::gdn_input_proj_conv_snapshot(x, parent.view(), conv, state, valid, initial,
                                                   snapshot_base, q, k, v, z, policy, workspace,
                                                   nullptr);
-            });
+            }, QType::Q8_G32_FP16);
     }
     failures += parent.verify_preserved("batched Q8 parent weight");
     return failures;
@@ -1181,7 +1178,7 @@ int run_nvfp4() {
             ops::gdn_input_proj_conv_snapshot(x, parent.view(), conv, state, valid, initial,
                                               snapshot_base, q, k, v, z, ops::LinearPolicy::AllowA4,
                                               workspace, nullptr);
-        });
+        }, QType::NVFP4);
     failures += parent.verify_preserved("batched NVFP4 parent weight");
     return failures;
 }
@@ -1337,7 +1334,7 @@ int run_fp8() {
                 ops::gdn_input_proj_conv_snapshot(x, parent.view(), conv, state, valid, initial,
                                                   snapshot_base, q, k, v, z,
                                                   ops::LinearPolicy::AllowA8, workspace, nullptr);
-            });
+            }, QType::FP8_E4M3FN_ROW_BF16);
     };
     failures += run_batched(4, 2, {4, 2}, 937U);
     failures += run_batched(16, 8, {16, 13, 11, 7, 5, 3, 2, 1}, 941U);
