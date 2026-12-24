@@ -5496,3 +5496,156 @@ does there, for INT8 and FP16: 1.6 % less decode by the estimate, inside the cho
 MB: whole code is stored uncompressed.
 
 **What would reverse it.** A compiler that keeps relocatable code's shuffles inline: then one mode serves all.
+
+## 141. An INT8 prompt call folds blocks of 2048 keys, so a token's bytes do not follow its call (24.12, the call's time on seven boards)
+
+**Question.** A prompt's end may run beside the decodes of other requests, in one pass over the weights, a few tokens at a time. Its INT8
+attention then runs in calls of other widths than a prompt's chunks. How do its keys and values stay the same bytes?
+
+**Decision.** From sm_80 on the prompt kernel folds a row's keys in blocks of 2048, cut by their position in the context alone
+(`Int8PromptCuts`), at every width. Two schedules share the blocks: a wide call sweeps them one after another in a CTA, a narrow one runs
+them side by side and merges. The cost of both (`kInt8PromptScheduleCost`) picks one; the bytes are the same.
+`prefill_attention_ignores_width` says so to the planner.
+
+**Why blocks.** One sweep over all keys, the wide call's order before, gives a narrow call no work to share: 16 tokens over 32K keys took
+1395 us for the verify kernel's 72 on an RTX 5090. The verify kernels split the keys by the call's width and the board.
+
+**Exam.** A prompt's call of 1024 tokens after 0 to 20K, against the kernel before, by the median: -0.1 % on an RTX 3060 (-0.8 to +1.9),
+-0.4 % on an RTX 3090 (-2.5 to +5.8), -1.1 % on an RTX 4070 Ti (-2.8 to +3.1), -0.9 % on an RTX 4090 (-15.7 to -0.2), +1.0 % on an RTX 5070
+Ti (-0.8 to +2.4), +0.5 % on an RTX 5090 (-18.4 to +2.7). The two largest boards run a prompt's first chunk side by side, a sixth sooner. A
+narrow call in the prompt profile against the verify kernels of the same width, us, 16 heads over 4:
+
+| Tokens | RTX 4070 Ti, 8K keys | 32K | RTX 5070 Ti, 8K | 32K |
+|---:|---:|---:|---:|---:|
+| 1 | 46 -> 107 | 156 -> 179 | 31 -> 111 | 96 -> 119 |
+| 8 | 57 -> 114 | 166 -> 196 | 39 -> 113 | 104 -> 123 |
+| 16 | 68 -> 116 | 197 -> 206 | 49 -> 113 | 139 -> 121 |
+| 32 | 116 -> 118 | 389 -> 291 | 80 -> 111 | 260 -> 158 |
+| 64 | 240 -> 157 | 877 -> 442 | 143 -> 137 | 502 -> 299 |
+| 256 | 1091 -> 514 | 4117 -> 2014 | 533 -> 375 | 1987 -> 1365 |
+
+Up to 8K keys a call of a few tokens pays 40 to 80 us for its bytes, in the exact mode and beside a decode alone: a decode's own calls keep
+the verify kernels. From 64 tokens on the prompt profile is the faster one.
+
+**The launch** chooses its CTAs' heights by dealing them to the SMs on paper, once for its own form and once to weigh the two schedules.
+Dealt one CTA at a time that took the host a tenth of a millisecond on 170 SMs, at every eager call; the SMs that free together are moved
+together now. An eager call of 1024 tokens after 1024 on an RTX 5090 with a warm L2: 382 us before, 144 now, as in a graph.
+
+**The choice's numbers** for an INT8 prompt call (`kAttentionTileCost`) are read again by their script from seven boards' calls of the new
+kernel. A key before the chunk keeps its price within 3 %; a CTA's own cost rose to 61 and 68 thousand clocks on Ada and Blackwell, and the
+chunk's own keys fell by a third. A board's error by the fit of its generation's others: 13.2 %, from 15.3. None of 22 545 start choices
+moves (every board in `gpu_facts.json`, fifteen quantizations, 8K, 32K and 128K of context, 1, 4 and 8 streams).
+
+**What it costs.** Scratch: a sweep's state between two blocks or a narrow call's partials, whichever is more, 26 MB at most for 2048
+tokens of 16 heads.
+
+**What would reverse it.** A wide call 2 % slower than one sweep, twice, on two boards.
+
+## 143. A decode graph's INT8 attention has one CTA an SM, which reads its rows at once (24.12, the call's time and bytes on ten boards, rounds of two models on three)
+
+**Question.** At 512 keys a decode call of eight tokens over an INT8 cache took 26 us on an RTX 5090, one of 8000 keys 39. The keys are a
+tenth of the first. What is the rest, and who needs it?
+
+**Decision.** The call of a decode graph (1 to 8 tokens) has as many CTAs as SMs, one on each, and a CTA has all it reads before its first
+key on its way at once: Q's rows, the new keys and values, the pages, the first key tile. The build keeps the tile of two CTAs an SM for the
+calls that would not fill the SMs so: several sequences whose KV heads do not divide them (`causal_wave_fills`, `kUnevenWaveKeyTiles`), and
+on Ampere a window too deep for the SMs (`kOneCtaKeyTiles`). Wider calls and the invariant route profile keep that tile everywhere: the
+order of its sums is in the profile's bytes. Volta keeps it, Turing never had room for two.
+
+**Why.** Before it reads a key, every CTA brings Q into the cache's codes and writes the new keys and values into the cache. Its warps did
+so row by row: a read, the transform's shuffles, four maxima over the warp, a store, then the next row. At eight tokens that is eight rows
+and six pairs of a new token and a group in turn, each with its own wait for the L2, and the first key tile was asked for after the last of
+them. Two CTAs an SM did it twice an SM; on Turing, whose 64 KiB hold one, in two waves.
+
+- A warp now issues all its loads, then the shuffles of all its rows step by step, and the first key tile is on its way before Q's rows are
+  back (not where the call writes into that tile).
+- One CTA an SM of 8, 16, 12 and 16 warps for one to four row tiles does the work once, and has the tile behind the one on its way come to
+  the L2 (32-key tiles; of 64 keys from GDDR7 on: on an RTX 4060 Ti 3 % slower, on an RTX 5070 Ti 4 % faster at 28 thousand keys).
+- It leaves the weight walk's companion its registers (`launch_threads_beside_companion`): two CTAs an SM of 126 registers a thread fill the
+  register file, and beside the companion one of them waited for the other.
+
+**Exam.** One call with its merge, us, before / after, 24 heads over 4, one sequence:
+
+| Board, 1 token | 512 keys | 2000 | 8000 | 28 000 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 10.2 / 10.2 | 12.3 / 10.2 | 20.5 / 18.4 | 47.1 / 47.1 |
+| RTX 5070 Ti | 10.2 / 10.2 | 14.3 / 12.3 | 30.7 / 28.7 | 81.9 / 79.9 |
+| RTX 4090 | 12.3 / 10.2 | 15.4 / 12.3 | 28.7 / 26.6 | 73.7 / 70.7 |
+| RTX 4070 Ti SUPER | 12.3 / 10.2 | 17.4 / 14.3 | 36.9 / 35.8 | 105.5 / 104.4 |
+| RTX 4070 Ti | 12.3 / 10.2 | 19.5 / 17.4 | 46.1 / 44.0 | 135.2 / 135.2 |
+| RTX 4060 Ti | 13.3 / 12.3 | 25.6 / 23.6 | 71.7 / 71.7 | 227.3 / 228.4 |
+| RTX 3090 | 14.3 / 12.3 | 18.4 / 16.4 | 35.8 / 31.7 | 87.0 / 82.9 |
+| RTX 3060 | 16.4 / 14.3 | 27.6 / 24.6 | 64.5 / 63.5 | 192.5 / 189.4 |
+| RTX 2080 Ti | 22.4 / 15.7 | 30.1 / 23.7 | 67.6 / 54.3 | 168.4 / 155.7 |
+| Quadro GV100 | 26.6 / 21.5 | 31.7 / 28.7 | 54.3 / 52.2 | 117.8 / 117.8 |
+
+| 5 tokens | 512 keys | 2000 | 8000 | 28 000 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 16.4 / 12.3 | 18.1 / 14.3 | 26.6 / 22.5 | 55.3 / 49.2 |
+| RTX 5070 Ti | 16.4 / 14.3 | 20.5 / 16.4 | 38.9 / 32.8 | 90.1 / 84.0 |
+| RTX 4090 | 19.5 / 15.4 | 23.6 / 19.5 | 37.9 / 31.7 | 82.9 / 77.8 |
+| RTX 4070 Ti SUPER | 19.5 / 15.4 | 24.6 / 21.5 | 47.1 / 41.0 | 113.7 / 108.5 |
+| RTX 4070 Ti | 18.4 / 15.4 | 28.7 / 22.5 | 53.2 / 49.2 | 144.4 / 140.3 |
+| RTX 4060 Ti | 22.5 / 18.4 | 33.8 / 28.7 | 79.9 / 77.8 | 235.5 / 235.5 |
+| RTX 3090 | 24.6 / 19.5 | 31.7 / 25.6 | 50.2 / 47.1 | 107.5 / 102.4 |
+| RTX 3060 | 32.8 / 24.6 | 44.0 / 38.9 | 90.1 / 90.1 | 249.9 / 249.9 |
+| RTX 2080 Ti | 36.9 / 24.6 | 52.5 / 36.7 | 102.2 / 73.7 | 238.2 / 196.1 |
+| Quadro GV100 | 47.1 / 38.9 | 51.2 / 47.2 | 82.9 / 77.8 | 154.6 / 153.6 |
+
+| 8 tokens | 512 keys | 2000 | 8000 | 28 000 |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 26.6 / 16.4 | 28.7 / 18.4 | 38.9 / 26.6 | 67.6 / 55.0 |
+| RTX 5070 Ti | 26.3 / 16.4 | 30.7 / 22.5 | 51.2 / 38.9 | 104.4 / 96.3 |
+| RTX 4090 | 22.5 / 19.5 | 30.7 / 26.6 | 56.3 / 39.9 | 100.4 / 84.0 |
+| RTX 4070 Ti SUPER | 27.6 / 20.5 | 33.8 / 27.6 | 57.3 / 51.2 | 126.0 / 126.0 |
+| RTX 4070 Ti | 27.6 / 20.5 | 36.9 / 28.7 | 65.5 / 55.3 | 156.7 / 146.4 |
+| RTX 4060 Ti | 32.8 / 23.6 | 43.0 / 33.8 | 90.1 / 85.0 | 247.8 / 238.6 |
+| RTX 3090 | 35.8 / 25.6 | 46.1 / 33.8 | 72.2 / 58.4 | 141.8 / 141.3 |
+| RTX 3060 | 47.1 / 32.8 | 58.4 / 50.2 | 119.8 / 120.8 | 325.7 / 331.3 |
+| RTX 2080 Ti | 57.3 / 34.8 | 85.7 / 50.9 | 159.6 / 98.3 | 354.3 / 254.4 |
+| Quadro GV100 | 79.9 / 64.5 | 139.3 / 128.0 | 227.3 / 225.3 | 534.5 / 534.5 |
+
+The mean over 1 to 8 tokens and these windows, per cent, by geometry: 24 heads over 4 -29 on an RTX 2080 Ti, -16 on an RTX 4090, -15 on an
+RTX 5070 Ti, -13, -9 and -6 on an RTX 4070 Ti, 4060 Ti and 3060; 16 over 2, 16 over 4 and 8 over 2 -17 to -27, -14, -8 to -11, -8 to -11, -6
+and -6 to -9 there. Of 768 cells the most any lost is 1 to 3 %: 6 to 8 tokens past 8 thousand keys on the RTX 3060, which keeps two CTAs an
+SM there.
+
+Several sequences of eight tokens, 24 heads over 4: on an RTX 5090 four of 512 keys each 28.7 -> 20.2 us and of 28 thousand 182 -> 164,
+eight 34.8 -> 24.6 and 336 -> 317; on an RTX 4090 four 43.0 -> 27.6 and 299 -> 274, eight 57.3 -> 34.8 and 548 -> 527. The boards whose SMs
+such a call does not fill keep two CTAs an SM and gain from the start alone: up to 15 % on an RTX 4070 Ti, 4060 Ti, 3090 and 3060, and never
+more than 1.5 % the other way.
+
+A wave that leaves SMs idle pays for them where its CTAs are busy to the end: three and four row tiles over a deep window. On an RTX 5070 Ti
+the wave of two, four or eight sequences takes 64 of 70 SMs. Eight tokens of 512 keys each gain by it all the same (28.7 -> 20.5, 34.8 ->
+26.3 and 46.8 -> 36.9 us); of 28 thousand keys each they lost 2, 2 and 5 %. So past 75 key tiles an SM such a call takes a wave that leaves
+no more than a fifteenth of the SMs, or two CTAs an SM (`kUnevenWaveKeyTiles`): 184 -> 184, 354 -> 352 and 678 -> 680 us.
+
+**Bytes.** The invariant profile's outputs and caches are the same in 144 of 144 cells on every board (four geometries, 1 to 8 and 12
+tokens, 40 to 9000 keys). In the default profile the caches are the same, and an output differs where the count of splits did, as it does
+between boards. A further token of the window takes the time it took (RTX 4090 2.25 -> 2.23 ns, RTX 5090 1.30 -> 1.29, RTX 2080 Ti 5.03 ->
+5.04): the choice's reading rates stay.
+
+**Quality.** Qwen3.5-9B Q4_K_M by calls of 8, 5 and 1 tokens over an INT8 cache, against its exact prompt pass over a BF16 cache, four texts
+of 33 KB (9 KB at one token): the mean KLD is 0.00152 -> 0.00165, 0.00183 -> 0.00180 and 0.00157 -> 0.00151, the paired difference below its
+standard error or as large (0.00016, 0.00040 and 0.00005); the medians stay at 0.0004, as many positions are better as worse, and the first
+token agrees at 98.5 % of them both ways.
+
+**Rounds**, ms, one conversation, speculation as chosen. Qwen3.8-27B UD-Q4_K_S on an RTX 5090: short chats 14.00 -> 13.90 (-0.7 %), 7.8
+thousand tokens 14.44 -> 14.20 (-1.7 %), 28 thousand 14.87 -> 14.63 (-1.6 %); on an RTX 4090 over an INT8 cache 22.00 -> 21.99, 22.90 ->
+22.51 (-1.7 %) and 23.69 -> 23.41 (-1.2 %). Qwen3.5-9B UD-Q4_K_XL on an RTX 2080 Ti: 18.06 -> 18.06 and at 6.6 thousand 19.92 -> 19.71 (-1.1
+%). Four short conversations at once take the same time on both boards, 18.7 and 28.6 ms.
+
+**Tried and left.**
+- The new start in the tile of two CTAs an SM. Beside the companion they have 96 registers a thread: 1 to 3 % slower at 28 thousand keys on
+  Ada. On Turing two waves with a start of twice the code: 2 to 8 % slower at 2 to 5 tokens.
+- One CTA an SM everywhere on Ampere: a quarter slower at 28 thousand keys on an RTX 3060.
+- Two tiles ahead in the L2: nothing. The tile ahead in the tile of two CTAs an SM: 1 to 3 us slower on Ada.
+- The rows in one short loop: half the code, 1 to 2 us slower at 6 to 8 tokens on Ada and Ampere.
+- More splits than one wave's for several sequences: slower at every window but on 60 SMs with 8.
+
+The rule that gave three row tiles twelve warps on the boards nearest an RTX 4090, an A100 and an A10 (`kWideGroupedPays`) goes: from sm_75
+on that is the tile. No A100 and no A10 was at hand.
+
+**What it costs.** The code of a tile, 40 to 70 KB on sm_75. The server grows by 5.5 MB of 1366 on Blackwell and by 2 of 423 on Ada.
+
+**What would reverse it.** A board on which two CTAs an SM serve a decode's window 2 % faster, twice: it takes a bound as Ampere's.

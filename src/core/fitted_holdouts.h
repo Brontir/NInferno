@@ -239,7 +239,7 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
 };
 
 // The prompt attention's tile costs, three tables of one script: its --holdout line.
-inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 15.3 %, fp8 5.9 %, bf16 4.7 %";
+inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 13.2 %, fp8 5.9 %, bf16 4.7 %";
 inline constexpr std::string_view kAttentionTilesFit =
     "tools/fits/prefill/fit_attention_tiles.py (DECISIONS 140)";
 
@@ -685,8 +685,13 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "one RTX 5090 timing at 64K context: a four-warp CTA, or an eight-warp CTA of 64 "
          "rows, sweeps in about 0.72 of a full eight-warp CTA's time",
          "one card: none left out; every board takes the figure", "int8/prompt_fast_cost.h",
-         "the one definition: the kernel's layout (template_launch.cuh) and the choice's estimate "
+         "the one definition: the kernel's layout (prompt_fast_layout.h) and the choice's estimate "
          "(choice.cpp, choice_constants.h kAttentionHalfCta) read it")},
+    {kInt8PromptCost, "kInt8PromptScheduleCost",
+     Holdout::none("calls of 1 to 300 columns over 1K to 33K keys at 16/4, 24/4 and 16/2 heads on "
+                   "the RTX 3090, the RTX 4070 Ti and the RTX 5070 Ti",
+                   "fitted on the three boards: none left out; every board takes the figures",
+                   "int8/prompt_fast_cost.h", "it picks one of two schedules with the same bytes")},
     {kRope, "kLargeBlockMaxTokens",
      Holdout::none("the RTX 5090 (its wave, 170 SMs x six CTAs: 1020) and the RTX 5080 (the "
                    "256-thread block equal or faster through 1020 tokens)",
@@ -1029,6 +1034,18 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "the comment names no board or timing: none left out; other geometries take "
                    "the rules of their KV head count",
                    "causal_cache/int8/plan.cpp at kTwoCtasPerSmMaxWidth")},
+    {kInt8CausalPlan, "kOneCtaKeyTiles",
+     Holdout::none("the RTX 3090 and RTX 3060, 24/4 heads, 1 to 8 tokens, windows of 512 to 28K "
+                   "keys (the causal attention bench)",
+                   "both boards of sm_86 at hand fitted it: none left out; the turns they gave are "
+                   "beside it",
+                   "causal_cache/int8/plan.cpp at kOneCtaKeyTiles")},
+    {kInt8CausalPlan, "kUnevenWaveKeyTiles",
+     Holdout::none("the RTX 5070 Ti, 24/4 heads, eight tokens of 2, 4 and 8 sequences, windows of "
+                   "512 to 28K keys each (the causal attention bench)",
+                   "the one board at hand whose wave leaves more than a fifteenth of its SMs idle: "
+                   "none left out",
+                   "causal_cache/int8/plan.cpp at kUnevenWaveKeyTiles")},
 
     // NVFP4 and FP8 activation routes.
     {kNvfp4AttnInput, "kNvfp4AttnInputFirstA4Tokens",

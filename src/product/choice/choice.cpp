@@ -1459,8 +1459,8 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
 
 namespace {
 
-// The INT8 prompt kernel's layout of a call (int8/template_launch.cuh int8_prompt_fast_layout): its
-// leading 64-row slots, every slot when `all`.
+// The INT8 prompt kernel's layout of a call (int8/prompt_fast_layout.h int8_prompt_fast_layout):
+// its leading 64-row slots, every slot when `all`.
 struct Int8PromptLayout {
     bool all  = false;
     int slots = 0;
