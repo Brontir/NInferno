@@ -24,7 +24,7 @@ void run_prepared(Context& state, DecodeGraphExecutable* executable, Body&& body
 template <class Context, class Body>
 void capture_graph(Context& state, DecodeGraphDefinition& definition, Body&& body) {
     state.execution.work.reset();
-    definition.capture(state.execution.device.stream, body);
+    definition.capture(state.execution.device.stream, body, state.execution.weight_walk);
 }
 
 } // namespace ninferno::models::qwen3_5::execution

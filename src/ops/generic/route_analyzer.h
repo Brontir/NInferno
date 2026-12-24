@@ -82,6 +82,10 @@ struct Settings {
     // Resolved calls use the column width of the actual MMQ launch. Zero keeps the ranker's
     // original width model.
     int mmq_columns = 0;
+    // Whether a tile of ggml's matrix kernel loads its weights and then multiplies, instead of the
+    // two overlapping in part (price_mmq): what a round measures on Turing. The ranker's input
+    // keeps the form its trees were grown on.
+    bool mmq_apart = false;
 };
 
 // The board numbers and architecture facts a price reads. Built by card_of; nullopt where the

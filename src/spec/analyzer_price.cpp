@@ -8,12 +8,16 @@
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
+#include "ops/generic/route_query.h"
 #include "spec/round_cost.h"
 
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace ninferno::spec {
@@ -22,14 +26,58 @@ namespace {
 namespace generic = ops::detail::generic;
 namespace ra      = ops::route_analyzer;
 
-// The route the dispatch fixes for a call ahead of any ranking, asked of its own rules on the
-// card's board: the ring tile's where it takes the call (ring_dispatched), else under the exact
-// profile the register MMA's one schedule.
-std::optional<generic::Route> fixed_route(const CardRates& card, const generic::Problem& problem,
-                                          std::int32_t tokens) {
-    const ScopedDeviceClass board(
-        synthetic_device_class(0, card.compute_capability / 10, card.compute_capability % 10,
-                               card.sms, static_cast<std::size_t>(card.l2_bytes), 0));
+// The card's board as the dispatch reads it: a class of no device of this process, whose duels are
+// that device's.
+DeviceClass board_of(const CardRates& card) {
+    constexpr int kBusBits = 256; // of a rate the card gives whole
+    auto board             = board_class(
+        {.major  = card.compute_capability / 10,
+                     .minor  = card.compute_capability % 10,
+                     .sms    = card.sms,
+                     .driver = BoardDriverView{
+                         .l2_bytes         = static_cast<std::size_t>(card.l2_bytes),
+                         .sm_clock_khz     = static_cast<int>(card.clock_hz * 1e-3),
+                         .memory_clock_khz = static_cast<int>(card.dram_bytes_per_s / (kBusBits / 4) * 1e-3),
+                         .memory_bus_bits  = kBusBits}});
+    board.device = -1;
+    return board;
+}
+
+// The selector's route (route_query). A question takes it a millisecond, and a start prices up to
+// 64 widths of every linear several times over: each is asked once, past eight tokens for the
+// tile's whole eight columns.
+std::optional<generic::Route> selected_route(const CardRates& card, const DeviceClass& board,
+                                             const generic::Problem& problem, std::int32_t tokens) {
+    constexpr std::int32_t kTile = 8;
+    if (tokens > kTile) { tokens = (tokens + kTile - 1) / kTile * kTile; }
+    using Asked = std::tuple<int, int, double, double, double, QType, ops::LinearPolicy,
+                             generic::Epilogue, std::int32_t, std::int32_t, std::int32_t>;
+    static std::mutex mutex;
+    static std::map<Asked, std::optional<generic::Route>> answers;
+    const Asked asked{card.compute_capability,
+                      card.sms,
+                      card.clock_hz,
+                      card.dram_bytes_per_s,
+                      static_cast<double>(card.l2_bytes),
+                      problem.qtype,
+                      problem.policy,
+                      problem.epilogue,
+                      problem.n,
+                      problem.k,
+                      tokens};
+    const std::lock_guard lock(mutex);
+    if (const auto at = answers.find(asked); at != answers.end()) { return at->second; }
+    return answers[asked] = generic::route_query(board, problem.qtype, problem.policy,
+                                                 problem.epilogue, problem.n, problem.k, tokens);
+}
+
+// The route the dispatch gives a call on the card's board, asked of its own rules: the ring tile's
+// where it takes the call (ring_dispatched), else under the exact profile the register MMA's one
+// schedule, else the selector's.
+std::optional<generic::Route>
+dispatched_route(const CardRates& card, const generic::Problem& problem, std::int32_t tokens) {
+    const auto device = board_of(card);
+    const ScopedDeviceClass board(device);
     const bool exact = card.activations == ActivationMode::Exact;
     const ops::ScopedInvariantRoutes profile(exact);
     for (int schedule = 0; schedule < generic::kRingSchedules; ++schedule) {
@@ -38,9 +86,12 @@ std::optional<generic::Route> fixed_route(const CardRates& card, const generic::
             return generic::Route{generic::Family::RingMma, static_cast<std::uint8_t>(schedule)};
         }
     }
-    if (!exact) { return std::nullopt; }
-    return generic::Route{generic::Family::RegisterMma,
-                          static_cast<std::uint8_t>(generic::invariant_rmma(problem.k, tokens))};
+    if (exact) {
+        return generic::Route{
+            generic::Family::RegisterMma,
+            static_cast<std::uint8_t>(generic::invariant_rmma(problem.k, tokens))};
+    }
+    return selected_route(card, device, problem, tokens);
 }
 
 // The cheapest route ranked for a call that `policy` admits: without eight-bit activations the
@@ -79,15 +130,17 @@ void register_analyzer_linear_price(bool ring) {
             ring && group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
         try {
             if (!today) { return cheapest_ns(*board, call, recorded, settings); }
+            auto parts        = settings;
+            parts.mmq_apart   = card.compute_capability < 80; // a round on Turing (Settings)
             const auto policy = models::effective_policy(recorded, card.activations);
             const generic::Problem problem{*q, policy, call.n, call.k, call.epilogue};
-            if (const auto route = fixed_route(card, problem, tokens)) {
+            if (const auto route = dispatched_route(card, problem, tokens)) {
                 if (const auto ns =
-                        ra::price_ns(*board, call, generic::route_name(*route), settings)) {
+                        ra::price_ns(*board, call, generic::route_name(*route), parts)) {
                     return *ns;
                 }
             }
-            return cheapest_ns(*board, call, policy, settings);
+            return cheapest_ns(*board, call, policy, parts);
         } catch (const std::exception&) { return 0.0; }
     };
     if (!ring) {

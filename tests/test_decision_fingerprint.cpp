@@ -257,6 +257,8 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.maintainer.route_policy = ninferno::RoutePolicy::Legacy; }},
         {"maintainer.expert_file_layers",
          [](EngineOptions& o) { o.maintainer.expert_file_layers = 20; }},
+        {"maintainer.weight_walk",
+         [](EngineOptions& o) { o.maintainer.weight_walk = ninferno::WeightWalkMode::Off; }},
         {"expert_file_layers",
          [](EngineOptions& o) {
              o.expert_offload     = ninferno::ExpertOffload::Fixed;

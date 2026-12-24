@@ -44,6 +44,12 @@ constexpr std::size_t kTurns = 4;
 // What a winner has to gain on the route the call takes without a duel. Two timings of one
 // kernel differ by less; a smaller gain is not worth other bytes.
 constexpr double kLead = 0.01;
+// What the companion takes off a call of the int8 ring tile, the call and the light kernels before
+// it together: 4.9, 4.7 and 5.3 us of a call of 66 MB (Gemma 4 12B Q4_K_M, one sequence, 41, 76
+// and 86 us without it; RTX 5090, 4090 and 5070 Ti), so no share of the time, and a tenth of calls
+// of 6 to 19 MB. The 16-bit tile of the head gained nothing (+4, 0 and -1 us of 355 to 701).
+constexpr double kCompanionUs    = 5;
+constexpr double kCompanionShare = 0.1;
 // A row this far over the fastest of its kind was lengthened by other work on the board: on a
 // quiet RTX 4070 Ti SUPER none of 6,000 rows was. Of the rows of a start's duels, desktop frames
 // of 0.4 and 1.7 ms lengthened 5 to 13 % and another program's 24 ms bursts 15 %, and the winners
@@ -80,6 +86,7 @@ struct Store {
     TuneMode mode = TuneMode::Off;
     std::filesystem::path file;
     std::map<int, std::string> boards;         // by device: what its results are kept under
+    std::map<int, bool> companions;            // by device: whether its rounds run beside one
     std::map<std::string, DuelResult> results; // by board and call, as the file names them
 };
 
@@ -101,12 +108,13 @@ std::string entry_name(const Store& s, const DuelCall& c) {
     return call_name(s, c.problem) + std::to_string(c.width) + (c.own ? "|own" : "");
 }
 
-// Everything a timing depends on but the call: the board, its driver, the build's kernels.
-std::string board_name(const DeviceClass& d, std::string_view driver) {
+// Everything a winner depends on but the call: the board, whether its rounds run beside a
+// companion, its driver, the build's kernels.
+std::string board_name(const DeviceClass& d, std::string_view driver, bool companion) {
     char pci[16];
     std::snprintf(pci, sizeof(pci), "0x%04x", static_cast<unsigned>(d.pci_device_id));
-    return std::string(pci) + ':' + std::to_string(d.sms) + "sm|" + std::string(driver) + '|' +
-           std::string(duel_kernel_digest());
+    return std::string(pci) + ':' + std::to_string(d.sms) + "sm" + (companion ? "+walk" : "") +
+           '|' + std::string(driver) + '|' + std::string(duel_kernel_digest());
 }
 
 std::string winner_name(const DuelResult& r) {
@@ -176,8 +184,19 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     return menu;
 }
 
+bool helped_by_companion(Route route) {
+    return route.family == Family::RingMma && route.schedule != kRingExact;
+}
+
+double companion_us(double us) { return std::min(kCompanionUs, kCompanionShare * us); }
+
 double Duel::row_us(std::size_t route) const {
     return fastest(rows_[route]) - fastest(rows_.back());
+}
+
+double Duel::round_us(std::size_t route) const {
+    const double us = row_us(route);
+    return route == helped_ ? us - launches_ * companion_us(us / launches_) : us;
 }
 
 std::vector<std::size_t> Duel::close() const {
@@ -185,9 +204,9 @@ std::vector<std::size_t> Duel::close() const {
     std::iota(in.begin(), in.end(), std::size_t{0});
     if (turns() < kOfAll) return in;
     std::erase_if(in, [&](std::size_t r) { return rows_[r].size() < turns(); });
-    double best = row_us(in.front());
-    for (const std::size_t r : in) best = std::min(best, row_us(r));
-    std::erase_if(in, [&](std::size_t r) { return r != 0 && row_us(r) > best * (1 + kDrop); });
+    double best = round_us(in.front());
+    for (const std::size_t r : in) best = std::min(best, round_us(r));
+    std::erase_if(in, [&](std::size_t r) { return r != 0 && round_us(r) > best * (1 + kDrop); });
     return in;
 }
 
@@ -215,9 +234,9 @@ std::size_t Duel::winner() const {
     if (turns() == 0) return 0; // one route is no duel
     std::size_t best = 0;
     for (std::size_t r = 1; r + 1 < rows_.size(); ++r) {
-        if (row_us(r) < row_us(best)) best = r;
+        if (round_us(r) < round_us(best)) best = r;
     }
-    return row_us(best) <= row_us(0) * (1 - kLead) ? best : 0;
+    return round_us(best) <= round_us(0) * (1 - kLead) ? best : 0;
 }
 
 int Duel::rows() const {
@@ -270,8 +289,8 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds
     return order;
 }
 
-void set_route_duel(TuneMode mode, const std::filesystem::path& directory,
-                    std::string_view driver) {
+void set_route_duel(TuneMode mode, const std::filesystem::path& directory, std::string_view driver,
+                    bool companion) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
     s.mode = mode;
@@ -279,11 +298,12 @@ void set_route_duel(TuneMode mode, const std::filesystem::path& directory,
         s.results.clear();
         return;
     }
-    const auto folder       = directory.empty() ? sys::cache_dir() : directory;
-    s.file                  = folder.empty() ? folder : folder / "route_duel.json";
-    const auto& device      = device_class();
-    const auto board        = board_name(device, driver);
-    s.boards[device.device] = board;
+    const auto folder           = directory.empty() ? sys::cache_dir() : directory;
+    s.file                      = folder.empty() ? folder : folder / "route_duel.json";
+    const auto& device          = device_class();
+    const auto board            = board_name(device, driver, companion);
+    s.boards[device.device]     = board;
+    s.companions[device.device] = companion;
     const auto ours = [&](const std::string& name) { return name.starts_with(board + '|'); };
     if (mode == TuneMode::Retune) {
         std::erase_if(s.results, [&](const auto& r) { return ours(r.first); });
@@ -297,6 +317,13 @@ void set_route_duel(TuneMode mode, const std::filesystem::path& directory,
             if (auto result = from_json(entry)) s.results.try_emplace(name, std::move(*result));
         } catch (const std::exception&) {} // no entry this build writes: the call is dueled again
     }
+}
+
+bool duels_for_companion() {
+    Store& s = store();
+    std::lock_guard lock(s.mutex);
+    const auto it = s.companions.find(device_class().device);
+    return it != s.companions.end() && it->second;
 }
 
 std::optional<DuelResult> duel_result(const DuelCall& call) {
