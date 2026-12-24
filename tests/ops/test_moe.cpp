@@ -1509,18 +1509,21 @@ int check_table_plans() {
         Case c;
         std::uint32_t seed;
         std::int32_t tokens;
+        bool prefill;
         const char* plan;
-    } cases[] = {{oss_like(), 83U, 8, "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1"},
-                 {oss_like(), 83U, 300, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
-                 {qwen3_like(), 85U, 300, "rmma.m1.n8.w4x1|rmma.m1.n4.w4x1"}};
+    } cases[] = {{oss_like(), 83U, 8, false, "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1"},
+                 // What is left of a prompt for a last call plans as the prompt's other calls do.
+                 {oss_like(), 83U, 8, true, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
+                 {oss_like(), 83U, 300, true, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
+                 {qwen3_like(), 85U, 300, true, "rmma.m1.n8.w4x1|rmma.m1.n4.w4x1"}};
 
     for (const auto& k : cases) {
         const Layer l = make_layer(k.c, k.seed);
         const auto plan = ops::detail::moe::plan_name(
-            ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, true));
+            ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, k.prefill));
         if (plan != k.plan) {
-            std::cerr << k.c.label << " T=" << k.tokens << ": the table is not steering (" << plan
-                      << ")\n";
+            std::cerr << k.c.label << " T=" << k.tokens << (k.prefill ? " of a prompt" : "")
+                      << ": the table is not steering (" << plan << ")\n";
             ++failures;
         }
     }
