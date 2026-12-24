@@ -37,6 +37,7 @@
 #include <iostream>
 #include <optional>
 #include <sstream>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -218,6 +219,129 @@ rt::PlanDeviceFacts card(double vram_gib, int cc, bool wddm = false, bool displa
 // ninferno-serve's options for a context (0: automatic) and streams, as its parser defaults them.
 EngineOptions serve_like(std::uint32_t context, std::uint32_t streams) {
     return pr::launch_options({.max_context = context, .max_concurrency = streams}).options;
+}
+
+std::string text_of(const rt::DryRunRung& r, std::uint32_t concurrency) {
+    const rt::PlanRungBytes& b = r.bytes;
+    std::string out =
+        rt::describe_plan_rung(r.rung, concurrency) + " needs " + std::to_string(r.needed) + ":";
+    for (const std::uint64_t part :
+         {b.kv, b.states, b.rings, b.workspace, b.graphs, b.fixed, b.host_state_image}) {
+        out += ' ' + std::to_string(part);
+    }
+    return out + ' ' + b.workspace_basis;
+}
+
+// What a dry run says of the rung it serves, as text.
+std::string served_text(const rt::DryRunPlan& p) {
+    std::ostringstream out;
+    out << p.planned << p.fits << ' ' << int(p.reserve) << ' ' << p.weight_bytes << ' '
+        << p.free_after_weights << ' ' << p.estimate_basis << " | ";
+    if (const rt::DryRunRung* r = p.chosen()) { out << text_of(*r, p.axes.concurrency); }
+    return out.str();
+}
+
+// Everything it says.
+std::string text_of(const rt::DryRunPlan& p) {
+    std::ostringstream out;
+    out << served_text(p) << " | " << p.rung << ' ' << p.reason << " |";
+    for (const ninferno::ConcurrencyFit& f : p.fits_instead) {
+        out << ' ' << f.max_concurrency << 'x' << f.max_context;
+    }
+    for (const rt::DryRunRung& r : p.ladder) { out << '\n' << text_of(r, p.axes.concurrency); }
+    return out.str();
+}
+
+// A probe (rt::ScopedPlanProbe) serves the rung the whole plan serves, and says no more.
+void check_probe(const std::string& name, const rt::PlanModelFacts& model,
+                 const rt::PlanDeviceFacts& device, const EngineOptions& options,
+                 const rt::DryRunPlan& whole) {
+    const rt::ScopedPlanProbe probe;
+    const rt::DryRunPlan alone = rt::dry_run_plan(model, device, options);
+    check(served_text(alone) == served_text(whole), name + ": a probe serves the plan's rung");
+    check(alone.ladder.empty() && alone.fits_instead.empty(), name + ": and lays out no other");
+}
+
+// A planning scope's memos (rt::ScopedPlanWorkspaceMemo) answer each plan as one laid out afresh
+// says, whatever was planned before it in the scope: other weights, cards, streams, contexts,
+// codecs, activations and drafters of the same model.
+void test_scope_answers_as_afresh() {
+    struct Ask {
+        std::string name;
+        rt::PlanModelFacts model;
+        rt::PlanDeviceFacts device;
+        EngineOptions options;
+    };
+
+    const std::vector<std::pair<std::string, rt::PlanModelFacts>> models = {
+        {"27B", qwen27b(11 * kGiB)},       {"27B, more weights", qwen27b(15 * kGiB)},
+        {"35B-A3B", moe35b(13 * kGiB)},    {"Gemma 31B", gemma31b(13 * kGiB)},
+        {"gpt-oss", gptoss20b(12 * kGiB)}, {"Nemotron", nemotron30b(14 * kGiB)}};
+    std::vector<Ask> asks;
+    std::size_t refused = 0;
+    for (const auto& [name, model] : models) {
+        for (const auto& [gib, cc] :
+             std::vector<std::pair<double, int>>{{16, 89}, {16, 120}, {24, 86}}) {
+            for (const std::uint32_t streams : {1U, 4U}) {
+                for (const std::uint32_t context : {0U, 32768U}) {
+                    EngineOptions plain          = serve_like(context, streams);
+                    plain.speculative            = {};
+                    EngineOptions mtp            = plain;
+                    mtp.speculative.backend      = ninferno::SpeculativeBackend::Mtp;
+                    mtp.speculative.draft_tokens = 3;
+                    EngineOptions exact          = plain;
+                    exact.activations            = ninferno::ActivationMode::Exact;
+                    EngineOptions wide           = plain;
+                    wide.kv_cache                = ninferno::KvCacheStorage::BFloat16;
+                    for (const EngineOptions& options : {plain, mtp, exact, wide}) {
+                        asks.push_back({name + " on " + std::to_string(int(gib)) + " GiB sm_" +
+                                            std::to_string(cc) + ", " + std::to_string(streams) +
+                                            " streams, context " + std::to_string(context) +
+                                            ", ask " + std::to_string(asks.size()),
+                                        model, card(gib, cc), options});
+                    }
+                }
+            }
+        }
+    }
+    std::vector<std::string> afresh;
+    for (const Ask& a : asks) {
+        const rt::DryRunPlan plan = rt::dry_run_plan(a.model, a.device, a.options);
+        refused += !plan.fits && !plan.fits_instead.empty();
+        afresh.push_back(text_of(plan));
+        check_probe(a.name, a.model, a.device, a.options, plan);
+    }
+    check(refused != 0 && refused != asks.size(), "some of the plans do not fit");
+    // Where the rung changes with the free memory: every 64 MiB beside the weights.
+    std::set<std::string> served;
+    const rt::ScopedPlanWorkspaceMemo scope;
+    for (const auto& [name, model] : models) {
+        rt::PlanDeviceFacts device = card(24, 89, true);
+        for (const std::uint32_t streams : {1U, 4U}) {
+            const EngineOptions options = serve_like(0, streams);
+            for (std::uint64_t beside = 0; beside <= 6 * kGiB; beside += kGiB / 16) {
+                device.free_bytes         = model.weight_bytes + beside;
+                const rt::DryRunPlan plan = rt::dry_run_plan(model, device, options);
+                const std::string what    = name + ", " + std::to_string(streams) + " streams, " +
+                                         std::to_string(beside >> 20) + " MiB beside the weights";
+                check_probe(what, model, device, options, plan);
+                if (plan.fits) {
+                    served.insert(name + rt::describe_plan_rung(plan.chosen()->rung, streams));
+                }
+            }
+        }
+    }
+    check(served.size() > 100,
+          "the free memory steps over many rungs: " + std::to_string(served.size()));
+    for (int pass = 0; pass < 2; ++pass) {
+        for (std::size_t i = 0; i < asks.size(); ++i) {
+            const Ask& a = asks[pass == 0 ? i : asks.size() - 1 - i];
+            check(text_of(rt::dry_run_plan(a.model, a.device, a.options)) ==
+                      afresh[&a - asks.data()],
+                  a.name + ": the scope's plan is the one laid out afresh, pass " +
+                      std::to_string(pass));
+        }
+    }
 }
 
 // ---- 1. The seams: the dry run's ladder is the one a start builds from the same functions.
@@ -3495,6 +3619,7 @@ int main() {
     }
     test_host_tier_spec();
     test_seams();
+    test_scope_answers_as_afresh();
     test_choice_chunk();
     test_family_table();
     test_launch_options_match_serve();

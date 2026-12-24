@@ -2456,7 +2456,11 @@ the same options, with the same functions (`runtime/engine/plan_dry_run.h`: `pla
 model says about itself:
 
 - **A hub id**: the repository listing (every file's size) and the header of one GGUF file (an HTTP
-  range of a few MiB), or `config.json` for safetensors weights. Nothing else is downloaded.
+  range that ends with it: 11 MiB of a Qwen 3.8, nearly all of it the tokenizer), or `config.json`
+  for safetensors weights. Without `--quant` the headers of the other quantizations too: the tokenizer
+  is theirs as well, so 100 KiB of each. Nothing else is downloaded. What was read is kept beside the
+  repository's conversions (`<cache>/models--org--name/ninferno/<commit>/gguf_headers.v1`, 13 MiB): a
+  commit's files do not change, and the next plan asks the hub for nothing.
 - **A local GGUF file, checkpoint or `.ninferno` artifact**: its header, `config.json` or text
   config.
 

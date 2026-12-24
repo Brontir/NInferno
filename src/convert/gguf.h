@@ -56,6 +56,8 @@ struct GgufFile {
     nlohmann::json metadata = nlohmann::json::object();
     // Value type of each key (for an ARRAY, the element type) and whether it is an array.
     std::map<std::string, std::pair<GgufValueType, bool>> types;
+    // The arrays `metadata` leaves out (GgufArrays::Short) and their lengths.
+    std::map<std::string, std::uint64_t> left_out;
     std::vector<GgufTensor> tensors;
 
     [[nodiscard]] bool has(const std::string& key) const { return metadata.contains(key); }
@@ -66,6 +68,12 @@ struct GgufFile {
     }
 };
 
+// Whether a parse keeps every array of the metadata, or passes over the long ones: the tokenizer's
+// three lists have some 700,000 items, and most readers of a header want its other keys and its
+// tensors.
+enum class GgufArrays : std::uint8_t { All, Short };
+inline constexpr std::uint64_t kShortArray = 4096; // items, at most
+
 // Parse a whole GGUF file held in memory. `label` names it in errors. Checks every tensor's type,
 // byte size, alignment and extent against the file.
 [[nodiscard]] GgufFile parse_gguf(const std::byte* data, std::size_t size, const std::string& label);
@@ -74,7 +82,8 @@ struct GgufFile {
 // are downloaded): tensor extents are checked against `file_size`. Throws GgufTruncated when the
 // header, metadata or tensor infos run past `size` (a longer head reads them).
 [[nodiscard]] GgufFile parse_gguf_head(const std::byte* data, std::size_t size,
-                                       std::uint64_t file_size, const std::string& label);
+                                       std::uint64_t file_size, const std::string& label,
+                                       GgufArrays arrays = GgufArrays::All);
 
 // The Hugging Face repository (org/name) a GGUF's metadata names as the model's source: the first
 // of general.base_model.0.repo_url, general.source.repo_url, general.source.huggingface.repository

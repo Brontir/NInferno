@@ -523,11 +523,16 @@ struct Speed {
     std::string_view why;
 };
 
+// The prefill rates of one model and quantization on one card, as they are worked out: a choice
+// asks for the same few dozen of them for every candidate, up to 10,000 times (choice.cpp).
+class PrefillRates;
+
 // Decode at `context` tokens in the window with `concurrency` rows, and prefill of a `prompt`
-// (0: long enough to fill every chunk), on `card`.
+// (0: long enough to fill every chunk), on `card`. `rates`: of this model, quantization and card.
 [[nodiscard]] Speed speed_of(const ModelFacts& model, const CardFacts& card,
                              const QuantOption& quant, const Candidate& candidate,
-                             std::uint32_t concurrency, double context, std::uint32_t prompt = 0);
+                             std::uint32_t concurrency, double context, std::uint32_t prompt = 0,
+                             PrefillRates* rates = nullptr);
 
 // One request of `prompt` tokens in and `answer` out on one stream of `concurrency`: the prompt at
 // the prefill rate, the answer at the decode rate at the middle of its window.
@@ -536,7 +541,8 @@ struct Speed {
 [[nodiscard]] double single_request_seconds(const ModelFacts& model, const CardFacts& card,
                                             const QuantOption& quant, const Candidate& candidate,
                                             const Task& task, std::uint32_t prompt,
-                                            SpeedBasis* basis = nullptr);
+                                            SpeedBasis* basis   = nullptr,
+                                            PrefillRates* rates = nullptr);
 
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that
@@ -545,7 +551,8 @@ struct Speed {
 // requests' estimates.
 [[nodiscard]] double request_seconds(const ModelFacts& model, const CardFacts& card,
                                      const QuantOption& quant, const Candidate& candidate,
-                                     const Task& task, SpeedBasis* basis = nullptr);
+                                     const Task& task, SpeedBasis* basis = nullptr,
+                                     PrefillRates* rates = nullptr);
 
 // The mix in words, for a reason or a listing: "a 2048+512-token request" without a long one, else
 // "the request mix: 20 of 2048+512 tokens, 6 of 24576+512".

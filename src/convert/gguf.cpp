@@ -40,6 +40,11 @@ public:
         return out;
     }
 
+    void skip(std::uint64_t bytes) {
+        need(bytes);
+        at_ += bytes;
+    }
+
     [[nodiscard]] std::size_t position() const noexcept { return at_; }
     [[nodiscard]] std::size_t remaining() const noexcept { return size_ - at_; }
 
@@ -106,7 +111,7 @@ nlohmann::json scalar(Reader& in, GgufValueType type) {
 
 bool valid_type(std::uint32_t type) { return type <= 12; }
 
-// The fewest bytes a value of `type` takes (a string: its length word).
+// The fewest bytes a value of `type` takes (a string: its length word; any other, all it takes).
 std::uint64_t min_bytes(GgufValueType type) {
     switch (type) {
     case GgufValueType::U8:
@@ -180,11 +185,12 @@ Header read_header(Reader& in, std::uint64_t file_size) {
 }
 
 // One metadata key/value pair into `out` (its value as JSON, its type); its key.
-std::string read_pair(Reader& in, std::uint64_t file_size, GgufFile& out) {
+std::string read_pair(Reader& in, std::uint64_t file_size, GgufFile& out,
+                      GgufArrays arrays = GgufArrays::All) {
     auto key        = in.string();
     const auto type = in.read<std::uint32_t>();
     if (!valid_type(type)) { in.fail(key + ": invalid metadata type " + std::to_string(type)); }
-    if (out.metadata.contains(key)) { in.fail("duplicate metadata key " + key); }
+    if (out.types.contains(key)) { in.fail("duplicate metadata key " + key); }
     if (static_cast<GgufValueType>(type) == GgufValueType::ARRAY) {
         const auto element = in.read<std::uint32_t>();
         const auto count   = in.read<std::uint64_t>();
@@ -193,12 +199,21 @@ std::string read_pair(Reader& in, std::uint64_t file_size, GgufFile& out) {
         }
         if (count > file_size) { in.fail(key + ": implausible array length"); }
         in.need_items(count, min_bytes(static_cast<GgufValueType>(element)));
+        out.types[key] = {static_cast<GgufValueType>(element), true};
+        if (arrays == GgufArrays::Short && count > kShortArray) {
+            if (static_cast<GgufValueType>(element) == GgufValueType::STRING) {
+                for (std::uint64_t j = 0; j < count; ++j) { in.skip(in.read<std::uint64_t>()); }
+            } else {
+                in.skip(count * min_bytes(static_cast<GgufValueType>(element)));
+            }
+            out.left_out[key] = count;
+            return key;
+        }
         auto values = nlohmann::json::array();
         values.get_ref<nlohmann::json::array_t&>().reserve(count);
         for (std::uint64_t j = 0; j < count; ++j) {
             values.push_back(scalar(in, static_cast<GgufValueType>(element)));
         }
-        out.types[key]    = {static_cast<GgufValueType>(element), true};
         out.metadata[key] = std::move(values);
     } else {
         out.types[key]    = {static_cast<GgufValueType>(type), false};
@@ -210,14 +225,14 @@ std::string read_pair(Reader& in, std::uint64_t file_size, GgufFile& out) {
 // The file's first `size` bytes of `file_size`: the header, the metadata and the tensor infos read
 // from them, the tensors checked against the whole file.
 GgufFile parse(const std::byte* data, std::size_t size, std::uint64_t file_size,
-               const std::string& label) {
+               const std::string& label, GgufArrays arrays) {
     Reader in(data, size, label);
     GgufFile out;
     const Header header     = read_header(in, file_size);
     out.version             = header.version;
     const auto tensor_count = header.tensor_count;
     const auto kv_count     = header.kv_count;
-    for (std::uint64_t i = 0; i < kv_count; ++i) { (void)read_pair(in, file_size, out); }
+    for (std::uint64_t i = 0; i < kv_count; ++i) { (void)read_pair(in, file_size, out, arrays); }
     if (const auto* alignment = out.find("general.alignment")) {
         if (!alignment->is_number_unsigned() || alignment->get<std::uint64_t>() == 0 ||
             (alignment->get<std::uint64_t>() & (alignment->get<std::uint64_t>() - 1))) {
@@ -323,13 +338,13 @@ std::optional<std::string> gguf_metadata_base_repository(const nlohmann::json& m
 }
 
 GgufFile parse_gguf(const std::byte* data, std::size_t size, const std::string& label) {
-    return parse(data, size, size, label);
+    return parse(data, size, size, label, GgufArrays::All);
 }
 
 GgufFile parse_gguf_head(const std::byte* data, std::size_t size, std::uint64_t file_size,
-                         const std::string& label) {
+                         const std::string& label, GgufArrays arrays) {
     if (size > file_size) { throw std::invalid_argument(label + ": a head longer than its file"); }
-    return parse(data, size, file_size, label);
+    return parse(data, size, file_size, label, arrays);
 }
 
 GgufMetadataPrefix parse_gguf_metadata_prefix(const std::byte* data, std::size_t size,

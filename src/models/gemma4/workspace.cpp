@@ -50,11 +50,8 @@ std::size_t target_activation_bytes(const Config& c, std::int32_t columns, std::
     return bytes;
 }
 
-std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
-                            const WorkspaceLinear& head, std::int32_t max_context,
-                            std::int32_t columns, std::int32_t head_columns,
-                            std::size_t routed_experts, std::int32_t ring_call) {
-    std::size_t op = routed_experts;
+std::size_t projection_op_bytes(std::span<const WorkspaceLinear> linears, std::int32_t columns) {
+    std::size_t op = 0;
     for (std::size_t i = 0; i < linears.size(); ++i) {
         const WorkspaceLinear& p = linears[i];
         // The layers repeat a few shapes, and a plan asks this at each of its rungs.
@@ -69,6 +66,14 @@ std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> li
             }
         }
     }
+    return op;
+}
+
+std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
+                            const WorkspaceLinear& head, std::int32_t max_context,
+                            std::int32_t columns, std::int32_t head_columns, std::size_t beside,
+                            std::int32_t ring_call) {
+    std::size_t op = std::max(beside, projection_op_bytes(linears, columns));
     for (const auto* g : {&c.sliding, &c.full}) {
         const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), columns};
         const std::int32_t window = g == &c.sliding ? c.sliding_window : 0;

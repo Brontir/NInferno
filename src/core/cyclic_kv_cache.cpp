@@ -45,13 +45,12 @@ CyclicKVCacheLayout plan_cyclic_kv_cache(LayoutBuilder& builder, std::uint32_t l
     const auto padded = static_cast<std::int32_t>(layout.padded_capacity);
     const std::int32_t row = int8 ? cyclic_kv_int8_row_bytes(head_dim) : head_dim;
     for (std::uint32_t layer = 0; layer < layers; ++layer) {
-        const std::string prefix = "Cyclic KV layer " + std::to_string(layer);
         layout.k.push_back(builder.add_tensor(int8 ? DType::I8 : DType::BF16,
                                               {row, padded, num_kv_heads, lane_capacity},
-                                              kArenaAlign, prefix + " K"));
+                                              kArenaAlign, "Cyclic KV K"));
         layout.v.push_back(builder.add_tensor(int8 ? DType::I8 : DType::FP16,
                                               {row, padded, num_kv_heads, lane_capacity},
-                                              kArenaAlign, prefix + " V"));
+                                              kArenaAlign, "Cyclic KV V"));
     }
     return layout;
 }

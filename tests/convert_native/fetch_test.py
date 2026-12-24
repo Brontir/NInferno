@@ -128,6 +128,31 @@ def main() -> int:
     ggufnorange = {"m-Q4_K_M.gguf": blob(3 * MIB, 52)}
     hub.add_repo("org/ggufnorange", ggufnorange)
     hub.behavior[hub.sha(ggufnorange["m-Q4_K_M.gguf"])] = {"no_range"}
+    # The quantizations of one model: a header of 0.9 MB each, nearly all of it the tokenizer they
+    # share (Q8_0's is another: a token longer).
+    def gguf_model(label, tensor="blk.0.attn_norm.weight", longer=""):
+        def string(text):
+            return struct.pack("<Q", len(text.encode())) + text.encode()
+        def pair(key, kind, value):
+            return string(key) + struct.pack("<I", kind) + value
+        tokens = [f"token {i}" for i in range(40000)]
+        tokens[7] += longer
+        pairs = [pair("general.architecture", 8, string("qwen35")),
+                 pair("general.name", 8, string("model " + label * 5)),
+                 pair("tokenizer.ggml.tokens", 9,
+                      struct.pack("<IQ", 8, len(tokens)) + b"".join(map(string, tokens))),
+                 pair("tokenizer.ggml.token_type", 9,
+                      struct.pack("<IQ", 5, len(tokens)) + struct.pack(f"<{len(tokens)}i", *range(len(tokens)))),
+                 pair("quantize.label", 8, string(label))]
+        header = b"GGUF" + struct.pack("<IQQ", 3, 1, len(pairs)) + b"".join(pairs) + tensor_info(tensor, [MIB // 2], 0)
+        header += bytes(-len(header) % 32)
+        return {"tokens": tokens, "tensors": [[tensor, 0]], "keys": len(pairs), "header": len(header),
+                "data": header + blob(2 * MIB, 70 + len(label))}
+    ggufmodels = {"Q2_K": gguf_model("Q2_K"), "Q4_K_M": gguf_model("Q4_K_M", tensor="blk.0.ffn_norm.weight"),
+                  "UD-Q6_K_XL": gguf_model("UD-Q6_K_XL"), "Q8_0": gguf_model("Q8_0", longer=" longer")}
+    for repo in ("org/ggufmodels", "org/ggufmodelsnorange"):
+        hub.add_repo(repo, {"config.json": b'{"model_type": "qwen3_5"}',
+                            **{f"m-{label}.gguf": m["data"] for label, m in ggufmodels.items()}})
     # A small vision projector without a quantization in its name, beside a model.
     hub.add_repo("org/smallproj", {"m-Q4_0.gguf": blob(MIB, 52), "mmproj-model.gguf": blob(MIB, 53)})
     # File roles by name: a model named iMatrix in the middle and one named DFlash2 are models; an
@@ -494,6 +519,57 @@ def main() -> int:
             both = head("--include=*.gguf", MIB)
             case("gguf head of an --include choosing two models", both.get("path") == "m-Q4_K_M.gguf"
                  and both.get("parts") == 1)
+
+            # The headers a plan reads of every quantization (read_gguf_headers, fetch_gguf_header):
+            # one read whole, in a request that ends with it, the others beside it by their two ends;
+            # one whose tokenizer is another, whole too. Kept beside the conversions: the next plan
+            # asks the hub for nothing, so it needs no network.
+            def models(repo, cache, mode="--headers=" + ",".join(ggufmodels)):
+                environment = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
+                environment.update({"HF_ENDPOINT": base, **kept_env})
+                reset()
+                result = subprocess.run([str(probe), repo, mode, "0", str(work / cache)],
+                                        capture_output=True, text=True, env=environment)
+                asked = [r for r in stats()["requests"] if r[0] != "/reset" and r[0] != "/stats"]
+                return (json.loads(result.stdout) if result.returncode == 0 else {"error": result.stderr}), asked
+
+            def right(answer):
+                return answer == {label: {"path": f"m-{label}.gguf", "file_bytes": len(m["data"]),
+                                          "tensors": m["tensors"], "tokens": m["tokens"], "keys": m["keys"]}
+                                  for label, m in ggufmodels.items()}
+
+            def spans(asked):  # the bytes each request asked for: (of a header's ends, of more)
+                asked = [tuple(map(int, r[1][6:].split("-"))) for r in asked if r[0].startswith("/cdn/")]
+                short = [last - first for first, last in asked if last - first < 100 * 1024]
+                return len(short), len(asked) - len(short)
+
+            _, first = models("org/ggufmodels", "cache-models", "--headers=Q4_K_M")
+            answer, asked = models("org/ggufmodels", "cache-models")
+            case("gguf headers: the first whole, the others by their ends",
+                 right(answer) and spans(first) == (0, 1) and spans(asked) == (6, 1))
+            again, asked = models("org/ggufmodels", "cache-models")
+            case("gguf headers kept: no request at all", right(again) and asked == [])
+            headers = sorted((work / "cache-models").glob("models--org--ggufmodels/ninferno/*/gguf_headers.v1/*.header"))
+            sizes = sorted(f.stat().st_size for f in headers)
+            case("gguf headers kept in the room of one or two",
+                 len(headers) == 4 and sizes[0] < 200 * 1024 and sizes[1] < 200 * 1024)
+            for file in headers[1:3]:
+                file.write_bytes(file.read_bytes()[: 40 * 1024])
+            mended, asked = models("org/ggufmodels", "cache-models")
+            case("a damaged header read again", right(mended) and any(r[0].startswith("/cdn/") for r in asked)
+                 and models("org/ggufmodels", "cache-models")[1] == [])
+            for m in ggufmodels.values():
+                hub.behavior[hub.sha(m["data"])] = {"no_range"}
+            unranged, asked = models("org/ggufmodelsnorange", "cache-models")
+            kept, later = models("org/ggufmodelsnorange", "cache-models")
+            case("gguf headers from a server without ranges", right(unranged) and right(kept) and later == [])
+            for m in ggufmodels.values():
+                hub.behavior.pop(hub.sha(m["data"]))
+            # A small file of a commit (a drafter's config.json) is kept too; a branch's is asked for.
+            pinned = "org/ggufmodels@c0ffee0123456789abcdef0123456789abcdef01"
+            configs = [models(spec, "cache-models", "--config") for spec in (pinned, pinned, "org/ggufmodels")]
+            case("a commit's config.json kept", all(c[0] == {"model_type": "qwen3_5"} for c in configs)
+                 and [len(c[1]) for c in configs] == [1, 0, 1])
 
             # The listing a plan reads counts what the fetch takes: the Transformers-named weights with
             # their MTP part, not a second copy beside them (consolidated.safetensors); a small
