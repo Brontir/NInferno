@@ -51,8 +51,9 @@ inline constexpr std::int32_t kWidePassTokens = 1024;
 [[nodiscard]] std::size_t wide_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t max_tokens);
 
-// The tile for a call of the prefill profile, where it takes the weight: every one of
-// kPrefillBandMinTokens tokens or more.
+// The tile for a call of the prefill profile, where it takes the weight. The ring tile's rule comes
+// first (ring_prefill_route) and takes the calls one pass of it holds; `tokens` is what the profile
+// asks for, kPrefillBandMinTokens at least.
 [[nodiscard]] std::optional<Route> wide_prefill_route(const Problem& problem, const Weight& weight,
                                                       std::int32_t tokens);
 

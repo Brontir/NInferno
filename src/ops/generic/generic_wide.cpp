@@ -6,6 +6,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/layout.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_select_internal.h"
 
 #include <algorithm>
@@ -92,7 +93,7 @@ std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epi
 }
 
 std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t max_tokens) {
-    if (max_tokens < kPrefillBandMinTokens) return 0;
+    if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
     const bool takes = weight != nullptr
                            ? wide_refusal(0, *weight) == ScheduleRefusal::None
                            : wide_supports(p.qtype) && wide_extent(p.n, p.k) && wide_on_device();
