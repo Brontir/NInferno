@@ -5071,3 +5071,37 @@ on does so. No recorded choice moves.
 MB: whole code is stored uncompressed.
 
 **What would reverse it.** A compiler that keeps relocatable code's shuffles inline: then one mode serves all.
+
+## 141. An INT8 prompt call folds blocks of 2048 keys, so a token's bytes do not follow its call (24.12, three boards)
+
+**Question.** A prompt's end may run beside the decodes of other requests, in one pass over the weights, a few tokens at a time. Its INT8
+attention then runs in calls of other widths than a prompt's chunks. How do its keys and values stay the same bytes?
+
+**Decision.** From sm_80 on the prompt kernel folds a row's keys in blocks of 2048, cut by their position in the context alone
+(`Int8PromptCuts`), at every width. Two schedules share the blocks: a wide call sweeps them one after another in a CTA, a narrow one runs
+them side by side and merges. The cost of both (`kInt8PromptScheduleCost`) picks one; the bytes are the same.
+`prefill_attention_ignores_width` says so to the planner.
+
+**Why blocks.** One sweep over all keys, the wide call's order before, gives a narrow call no work to share: 16 tokens over 32K keys took
+1395 us for the verify kernel's 72 on an RTX 5090. The verify kernels split the keys by the call's width and the board.
+
+**Exam.** A prompt's call of 1024 tokens after 0 to 20K, against the kernel before: -1.1 % by the median on an RTX 4070 Ti (-2.8 to +3.1),
++1.0 % on an RTX 5070 Ti (-0.8 to +2.4). A narrow call in the prompt profile against the verify kernels of the same width, us, 16 heads
+over 4:
+
+| Tokens | RTX 4070 Ti, 8K keys | 32K | RTX 5070 Ti, 8K | 32K |
+|---:|---:|---:|---:|---:|
+| 1 | 46 -> 107 | 156 -> 179 | 31 -> 111 | 96 -> 119 |
+| 8 | 57 -> 114 | 166 -> 196 | 39 -> 113 | 104 -> 123 |
+| 16 | 68 -> 116 | 197 -> 206 | 49 -> 113 | 139 -> 121 |
+| 32 | 116 -> 118 | 389 -> 291 | 80 -> 111 | 260 -> 158 |
+| 64 | 240 -> 157 | 877 -> 442 | 143 -> 137 | 502 -> 299 |
+| 256 | 1091 -> 514 | 4117 -> 2014 | 533 -> 375 | 1987 -> 1365 |
+
+Up to 8K keys a call of a few tokens pays 40 to 80 us for its bytes, in the exact mode and beside a decode alone: a decode's own calls keep
+the verify kernels. From 64 tokens on the prompt profile is the faster one.
+
+**What it costs.** Scratch: a sweep's state between two blocks or a narrow call's partials, whichever is more, 26 MB at most for 2048
+tokens of 16 heads.
+
+**What would reverse it.** A wide call 2 % slower than one sweep, twice, on two boards.
