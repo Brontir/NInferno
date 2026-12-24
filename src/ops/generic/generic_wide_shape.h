@@ -150,15 +150,20 @@ struct WideGrid {
     }
 };
 
-// Whether a CTA asks the L2 for the next superblock of its weights while it multiplies one: where the
-// DRAM takes longer to bring a superblock to every SM than the products take, so that both run side by
-// side. So it is on RTX 40 (3.0 to 4.6 bytes a clock an SM): 32 tokens by 3840x15360 of Q4_K take 77 us
-// for 108 on an RTX 4070 Ti SUPER, 93 for 142 on a 4070 Ti and 158 for 227 on a 4060 Ti. More units of
-// the same rows find them in the L2 anyway, and a small matrix leaves an SM few superblocks in a row.
-// An RTX 5090 gains nothing below K 21504, and the 3 MiB L2 of an RTX 3060 has dropped the superblock
-// before its turn (13 % slower), so their trees leave it out (generic_wide.cuh).
-[[nodiscard]] constexpr bool wide_asks_ahead(const WideGrid& g, int sms) noexcept {
-    return g.column_units <= 2 && g.row_units * g.superblocks >= 4 * sms;
+// A CTA asks the L2 for the next superblock of its weights while it multiplies one, where the DRAM
+// takes longer to bring a superblock to every SM than the products take: then both run side by side.
+// 32 tokens by 3840x15360 of Q4_K take 77 us for 108 on an RTX 4070 Ti SUPER, 93 for 142 on a 4070 Ti,
+// 158 for 227 on a 4060 Ti and 63 for 71 on a 5070 Ti. It costs where it brings nothing, 2 to 9 %:
+// where several units of the same rows find them in the L2 anyway, and where a matrix leaves an SM few
+// superblocks. An RTX 3060's L2, 3 MiB, has lost a superblock by its turn (13 % slower).
+struct WideAhead {
+    int units;       // of the same rows, at most; 0: never
+    int superblocks; // of one column of units, at least, for each SM
+};
+
+[[nodiscard]] constexpr bool wide_asks_ahead(const WideAhead& a, const WideGrid& g,
+                                             int sms) noexcept {
+    return g.column_units <= a.units && g.row_units * g.superblocks >= a.superblocks * sms;
 }
 
 // A lane's sums of a part, in chunks of sixteen bytes: an FP16 for each of its rows and tokens, and
