@@ -7,6 +7,7 @@
 #include "ops/softmax_attention/gemma4/kv_address.h"
 #include "ops/softmax_attention/gemma4/launch.h"
 #include "ops/softmax_attention/gemma4/narrow.h"
+#include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -457,6 +458,12 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
                                                binding.fp8 ? &cache.v_scale : nullptr,
                                                places,
                                                call_rows};
+    if (detail::gemma4_prompt_takes(NINFERNO_BUILD_ARCH, profile->head_dim, profile->q_heads,
+                                    profile->kv_heads, tokens, binding.fp8 && envelope.unit_values,
+                                    sinks != nullptr)) {
+        detail::gemma4_prompt_launch(launch, binding.batch, stream);
+        return;
+    }
     // The invariant route profile (prefill_routes.h): every call takes the prefill kernel, whose
     // row blocks and key tiles sit on the absolute-position grid, so a prompt cut anywhere, a
     // verify call and the decode steps of its columns give each token the same bytes. The decode

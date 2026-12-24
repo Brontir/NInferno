@@ -45,15 +45,8 @@ __device__ __forceinline__ float moe_bias(const GemmArgs& a, std::int64_t index)
 __device__ __forceinline__ float moe_sigmoid(float v) { return 1.0F / (1.0F + expf(-v)); }
 
 // Situ (Inkling 2): alpha = the gate's soft cap, limit = the up's. Out of line, so the other
-// activations' kernels keep their code: every expert kernel holds every case of the switch below,
-// and the kernel facts count the code outside the K loop over all of them (sass_counts: a callee is
-// not counted). Inlined, its two tanhf raised every MoE kernel's outside stall 10-40 % and moved
-// sealed routes/moe_pick bands of models that never call it (#1226). Out of line, the call site and
-// the registers saved around it still count: on sm_86 the GateUp moegemm rows' outside stall sits
-// 10.3 % above the pre-Situ facts at the median (7.5-12.8 % p10-p90, up to 49 %), moer8's 5.5 %;
-// no sealed band moves, and the other activations' executed path is as before (the static sum over
-// every case is #1209's to replace).
-// Its own calls pay one call and return an output value, beside two tanhf.
+// activations' kernels keep their code: every expert kernel holds every case of the switch below
+// (#1226). Its own calls pay one call and return an output value, beside two tanhf.
 static __device__ __noinline__ float moe_situ(float g, float u, float alpha, float limit) {
     return alpha * tanhf(g / alpha) * (1.0F / (1.0F + expf(-g))) * (limit * tanhf(u / limit));
 }
@@ -84,9 +77,8 @@ __device__ __forceinline__ float moe_activation(const GemmArgs& a, float g, floa
 }
 
 // A non-gated stage's activation (Stage::Up, u the up sum): Relu2 soft-capped where asked
-// (Mistral 5, #1608), else moe_activation's. Apart from moe_activation, so the gated stages keep
-// their code: the expert-call law prices every instruction outside the K loop, the unexecuted
-// switch arms too, and a soft cap there moved the sealed picks of SwiGLU layers (routes/moe_pick).
+// (Mistral 5, #1608), else moe_activation's. Apart from moe_activation, so the gated stages'
+// kernels do not hold it.
 __device__ __forceinline__ float moe_up_activation(const GemmArgs& a, float u) {
     if (a.activation == 3 && a.relu2_clamp > 0.0F) {
         const float r = fmaxf(moe_soft_cap(u, a.relu2_clamp), 0.0F);

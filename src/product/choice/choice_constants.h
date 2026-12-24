@@ -831,6 +831,24 @@ inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"ada", 186, 250, 1}, {"ga10x", 180, 255, 1}, {"gb20x", 157, 222, 2}, {"turing", 430, 575, 1},
     {"volta", 615, 805, 1}};
 
+// Gemma 4's prompt kernel over FP8 rows (gemma4/prompt.cuh, from sm_89 on, fast activations;
+// DECISIONS 139). A CTA takes 64 packed rows of a KV head, 64 / group tokens, over the union of
+// their keys in tiles of 32. An SM of full work gives each of its CTAs `start` SM-clocks and `key`
+// a key, for the heads of 256 (sliding) and of 512 (full). A CTA of the first fills half of an SM
+// and takes `lone` times that with nothing beside it. fit_gemma_prompt.py: 100 calls of five
+// boards, ada within -9 .. +8 %, gb20x within -15 .. +11 %.
+struct GemmaPromptCost {
+    std::string_view generation;
+    double sliding_start, sliding_key, sliding_lone, full_start, full_key;
+    int cards;
+};
+
+inline constexpr double kGemmaPromptRows            = 64;
+inline constexpr double kGemmaPromptKeys            = 32;
+inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
+inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
+    {"ada", 13870, 78.8, 1.26, 17520, 165.5, 3}, {"gb20x", 18700, 49.6, 1.25, 13490, 129.8, 2}};
+
 // The attention a prefill runs over its prompt (choice.cpp attention_seconds: the full layers over
 // every earlier token, the sliding ones over the window) reaches this share of the BF16 tensor peak
 // (fit_prefill.py, the same points; Volta's BF16 rate is the fitted aggregate, Turing's the spec

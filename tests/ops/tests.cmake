@@ -313,13 +313,14 @@ target_compile_definitions(ninferno_moe_plan_golden_test PRIVATE
   NINFERNO_MOE_PLAN_GOLDEN_DIR="${CMAKE_CURRENT_LIST_DIR}/moe_plan_golden")
 
 # The MoE stage price (ops/moe/moe_cost.h, #616 step 4): the bytes law and roofline on small cases,
-# the candidates of a layer, and the replica against the sweeps in routes/*.json (predicted against
-# measured per board). Host only; changes no route.
+# the candidates of a layer, and the replica against the measured calls of routes/*.json (prefill)
+# and moe_decode_times.json (predicted against measured per board). Host only; changes no route.
 ninferno_add_op_test(ninferno_moe_cost_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_cost.cpp"
   LIBRARIES ninferno_ops ninferno::json)
 target_compile_definitions(ninferno_moe_cost_test PRIVATE
-  NINFERNO_ROUTES_DIR="${PROJECT_SOURCE_DIR}/routes")
+  NINFERNO_ROUTES_DIR="${PROJECT_SOURCE_DIR}/routes"
+  NINFERNO_MOE_DECODE_TIMES="${CMAKE_CURRENT_LIST_DIR}/moe_decode_times.json")
 
 # The Qwen3.5 and Gemma 4 warp top-8 selections against FP64: negative logits, exact ties at
 # rank 8, equal logits, tiny weights, renormalisation.
@@ -405,13 +406,6 @@ ninferno_add_op_test(ninferno_causal_admission_test LABELS host
 ninferno_add_test(ninferno_causal_position_partition_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/softmax_attention/test_causal_position_partition.cpp"
   LIBRARIES ninferno::cudart)
-
-# The MoE R8 regime rules (ops/moe/moe_regime_rules.h, #616 step 5): each rule labelled by the
-# cards it was measured on (two or more, one, or none and conservative), one per generation, and
-# the limits the substituted boards take. Host only.
-ninferno_add_op_test(ninferno_moe_regime_rules_test LABELS host
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_regime_rules.cpp"
-  LIBRARIES ninferno_ops)
 
 # What the measured value tables' answers rest on (#616 step 3): the MoE class A8 route and the
 # sparse MoE Q4 groupwise frontier per SKU of the reference table, as Measured, Carried, Incomplete

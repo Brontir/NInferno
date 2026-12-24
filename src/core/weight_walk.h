@@ -17,7 +17,7 @@
 // begins (WeightWalk::passes), so where that is more than the window nothing is read beside it.
 //
 // It writes nothing the graph reads, so it cannot change a result. It is launched right before its
-// graph and begins with it, on SMs of its own choice, one CTA an SM (take_place), and it ends with
+// graph and begins with it, on the board's last SMs, one CTA each (take_place), and it ends with
 // the graph, or after kMostCycles where that does not come.
 //
 // Whether it pays is the graph's own matter: where few of the dense calls are followed, or a light

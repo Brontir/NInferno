@@ -14,9 +14,9 @@ ninferno_cuda_archive(ninferno_ops)
 target_link_libraries(ninferno_ops PUBLIC ninferno_core CUDA::cuda_driver)
 
 # The kernels that compile whole-program on every tree:
-# - the attention over a KV cache (but Gemma 4's), the recurrent state, the KV append and the small
-#   kernels of launcher/: with RDC their shuffles are calls, and the attention, which fills the
-#   register file, spills in its loops (ninferno_cuda_archive);
+# - the attention over a KV cache (of Gemma 4's the prompt kernel alone), the recurrent state, the KV
+#   append and the small kernels of launcher/: with RDC their shuffles are calls, and the attention,
+#   which fills the register file, spills in its loops (ninferno_cuda_archive);
 # - the warp-specialized SM120 NVFP4 kernels, which move registers from producer to consumer
 #   warpgroups by setmaxnreg: RDC makes ptxas discard that contract.
 # Each library calls the other's host code. INTERFACE: neither archive waits for the other.

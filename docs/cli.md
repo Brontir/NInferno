@@ -137,8 +137,7 @@ evidence walk for every call the fit does not hold. It reports at startup when t
 inactive or was raced on earlier kernels. `evidence` is that walk alone, where the cost model
 or rules decide wherever a route table entry was measured on another board. It was the
 default before the ranking and is deprecated: it stays for comparisons and will be removed.
-`legacy` keeps the first answering authority and predates the predicted MoE plans of
-`routes/moe_pick`. `shortlist` is for maintainer comparisons. It requires a measured table in
+`legacy` keeps the first answering authority. `shortlist` is for maintainer comparisons. It requires a measured table in
 `--route-dir` and refuses startup if the table's board class differs from the bound CUDA
 device. Calls outside the table's coverage use `evidence`. Both options use existing data
 without running a benchmark.
@@ -267,10 +266,12 @@ Override the template:
 | `fast` (default) | Encodes activations on wide calls (prefill, batched verify): 4 bits for NVFP4 weights; 8 bits (int8, one scale per 32 values) for 4/5/6-bit integer formats that record `AllowA8` (GGUF Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q4_K, Q5_K, Q6_K and u4 with zero points). |
 | `int8` | Eight bits: every quantized linear may take int8 activations (one scale per 32 values) where its route has one, and none takes four, whatever the artifact recorded; a head or embedding recorded BF16-only keeps BF16. This includes NVFP4 weights recorded for 4 bits with a calibrated input scale (a W4A4 checkpoint), which before ran their 4-bit route under int8 too. NVFP4 weights take int8 activations on prefill calls of 17 tokens or more on every GPU but Volta (V100 multiplies NVFP4 with BF16 activations on its tiled route), including those `fast` runs at 4 bits (a W4A16 checkpoint such as nvidia/Qwen3.6-27B-NVFP4: `exact` 16, `int8` 8, `fast` 4 bits on RTX 50); on RTX 50 (FP4 tensor cores) decode keeps BF16, and so does speculative verify on the layers with native NVFP4 kernels (generic-path NVFP4 shapes, such as shared experts and shapes without a native kernel, take int8 on every call of 17 tokens or more, a wide verify included), while GPUs without FP4 tensor cores use int8 there too. Qwen models only; other families refuse it at startup. |
 
-`fast` also uses int8 activations (one scale per 32 values) for codebook experts at decode widths:
-the IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S gate/up banks of the generic MoE layer, as in
-Qwen3.5/3.6 MoE GGUF artifacts. This applies to calls of at most four tokens (a prompt of at most
-four tokens included) on GPU classes whose MoE route lists it. `--activations exact` disables it.
+`fast` also uses int8 activations (one scale per 32 values) in decode and verify calls for the
+routed experts of a mixture-of-experts model: the gate/up bank of every format of 2 to 8 bits but the
+one-bit and ternary ones, FP8 and, on RTX 50, NVFP4; on Volta the down bank as well. A call of more
+than eight tokens keeps 16-bit activations where each expert gets more than two and a half of its
+tokens on average (four in Q4_K, Q5_K and Q5_1, one and a quarter in Q4_0). `--activations exact`
+disables it.
 
 ## Startup memory profile
 

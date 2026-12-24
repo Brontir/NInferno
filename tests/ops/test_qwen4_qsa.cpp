@@ -706,11 +706,8 @@ int run_width_case(int L, int width, int heads, KvCacheStorage storage,
     };
     // The outputs of the rows in calls of these widths; the decode Op for the calls it takes.
     const auto run = [&](const std::vector<int>& widths, bool decode) {
-        cuda_check(
-            cudaMemcpy(f.d_tail.p, tail_keys.data(), tail_keys.size() * 2, cudaMemcpyHostToDevice),
-            "tail keys");
-        cuda_check(cudaMemcpy(f.d_tail_pos.p, tail_pos.data(), 4, cudaMemcpyHostToDevice),
-                   "tail position");
+        f.d_tail.copy_from_host(tail_keys.data(), tail_keys.size() * 2);
+        f.d_tail_pos.copy_from_host(tail_pos.data(), 4);
         d_out.fill(0x55);
         int first = 0;
         for (const int w : widths) {

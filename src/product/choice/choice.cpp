@@ -1348,17 +1348,26 @@ double deal(const std::vector<double>& ctas, int slots) {
     return *std::max_element(free.begin(), free.end());
 }
 
-// Gemma 4's attention by its CTAs (kGemmaAttentionCost); a layer type whose tile was not read keeps
-// its share, as attention_seconds prices it.
-double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card, double prompt,
-                                     std::uint32_t chunk, bool* transferred) {
+// Gemma 4's attention by its CTAs: over FP8 rows the prompt kernel's where the generation has it
+// (kGemmaPromptCost), else kGemmaAttentionCost's; a layer type whose tile was not read keeps its
+// share, as attention_seconds prices it.
+double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card,
+                                     KvCacheStorage kv_codec, double prompt, std::uint32_t chunk,
+                                     bool* transferred) {
     const std::string_view gen = generation_of(card);
+    const GemmaPromptCost* prompt_cost = nullptr;
+    if (kv_codec == KvCacheStorage::Fp8E4M3Row256) {
+        for (const GemmaPromptCost& row : kGemmaPromptCost) {
+            if (row.generation == gen) { prompt_cost = &row; }
+        }
+    }
     const GemmaAttentionCost* cost = nullptr;
     for (const GemmaAttentionCost& row : kGemmaAttentionCost) {
         if (row.generation == gen) { cost = &row; }
     }
     if (cost == nullptr || chunk == 0) { return 0; }
-    if (transferred != nullptr && cost->cards < 2) { *transferred = true; }
+    const int cards = prompt_cost != nullptr ? prompt_cost->cards : cost->cards;
+    if (transferred != nullptr && cards < 2) { *transferred = true; }
     bool share_transferred = false;
     const double share     = attention_eta(gen, share_transferred) * peak(card, Route::Bf16);
     // As the device launches it (ops/softmax_attention/gemma4 chain_pays): a lent row does not
@@ -1376,6 +1385,32 @@ double gemma_attention_tiled_seconds(const ModelFacts& model, const CardFacts& c
         if (layers <= 0 || width <= 0) { return; }
         const double heads = dim > 0 ? std::round(width / (layers * 2 * dim)) : 0;
         const double group = kv > 0 ? heads / kv : 0;
+        if (prompt_cost != nullptr && dim == (sliding ? 256 : 512) && group >= 1 && group <= 32) {
+            const double start  = sliding ? prompt_cost->sliding_start : prompt_cost->full_start;
+            const double key    = sliding ? prompt_cost->sliding_key : prompt_cost->full_key;
+            const double lone   = sliding ? prompt_cost->sliding_lone : 1.0;
+            const double tokens = std::floor(kGemmaPromptRows / group);
+            std::vector<double> ctas;
+            for (double prefix = 0; prefix < prompt; prefix += chunk) {
+                const double n = std::min<double>(chunk, prompt - prefix);
+                ctas.clear();
+                for (double h = 0; h < kv; ++h) {
+                    for (double b = std::ceil(n / tokens) - 1; b >= 0; --b) {
+                        const double last  = prefix + std::min((b + 1) * tokens, n);
+                        const double first = sliding && window > 0
+                                                  ? std::max(0.0, prefix + b * tokens - window + 1)
+                                                  : 0.0;
+                        const double tiles = std::ceil(last / kGemmaPromptKeys) -
+                                             std::floor(first / kGemmaPromptKeys);
+                        ctas.push_back((start + tiles * kGemmaPromptKeys * key) / card.clock_hz);
+                    }
+                }
+                seconds += layers * (kGemmaPromptLaunchSeconds +
+                                     std::max(deal(ctas, card.sms),
+                                               lone * *std::max_element(ctas.begin(), ctas.end())));
+            }
+            return;
+        }
         const bool read    = sliding ? dim == 256 && group >= 1 && group <= 32 : dim == 512 && group == 16;
         if (!read) {
             // attention_seconds' pairs up to x tokens: x^2 / 2, past the window x w - w^2 / 2.
@@ -1515,7 +1550,7 @@ double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFa
 double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card, KvCacheStorage kv,
                                        double prompt, std::uint32_t chunk, bool* transferred) {
     if (prompt > 0 && card.sms > 0 && card.clock_hz > 0 && model.family == "gemma4_text") {
-        return gemma_attention_tiled_seconds(model, card, prompt, chunk, transferred);
+        return gemma_attention_tiled_seconds(model, card, kv, prompt, chunk, transferred);
     }
     // A pure function of what it reads below (the model's attention geometry, the board's SMs,
     // clock, bytes and generation, the codec, the prompt and the chunk), priced per candidate and

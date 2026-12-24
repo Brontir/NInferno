@@ -22,7 +22,7 @@ set(NINFERNO_KERNEL_FACTS_ENTRIES "")
 foreach(file IN LISTS NINFERNO_KERNEL_FACTS_FILES)
   get_filename_component(stem "${file}" NAME_WE)
   # A Windows build (nvcc with MSVC as the host compiler) makes other register allocations of some
-  # kernels than the Linux build the snapshot was read from (02.12: sm_89 and sm_90 r8 / moer8 /
+  # kernels than the Linux build the snapshot was read from (02.12: sm_89 and sm_90 r8 /
   # gemma4 rows). data/kernel_facts/windows/sm_<arch>.txt, read off the Windows engine, then
   # describes the engine that ships there (tools/release/windows/package-native.ps1).
   if(WIN32 AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/data/kernel_facts/windows/${stem}.txt")

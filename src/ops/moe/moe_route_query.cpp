@@ -75,17 +75,12 @@ std::optional<MoeRouteAnswer> moe_route_query(const DeviceClass& device, const M
         config.top_k = layer.top_k;
         if (layer.relu2) { config.activation = MoeActivation::Relu2; }
 
-        // moe()'s own split of the call (Volta's build; never under the prefill profile), then
-        // the cascade on the call it runs.
-        const std::int32_t split = moe_split_tokens(weights, config, tokens);
-        const std::int32_t call  = split > 0 ? split : tokens;
-        MoePlanQuery q           = moe_plan_query(weights, config, call, prefill);
+        MoePlanQuery q = moe_plan_query(weights, config, tokens, prefill);
         MoeRouteAnswer out;
-        out.stages      = stage_routes(weights, q.plan);
-        out.plan        = q.plan;
-        out.authority   = q.authority;
-        out.evidence    = std::move(q.evidence);
-        out.call_tokens = call;
+        out.stages    = stage_routes(weights, q.plan);
+        out.plan      = q.plan;
+        out.authority = q.authority;
+        out.evidence  = std::move(q.evidence);
         return out;
     } catch (const std::exception&) {
         // The op refuses the layer (moe's validation, a geometry the layout cannot hold).

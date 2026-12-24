@@ -2526,6 +2526,48 @@ void prices_gemma_attention_tiles(const json& fixture) {
     check(b > 0 && std::abs(a / b - 35.0 / 20) < 1e-9, "a KV-shared Gemma 4: its attending layers' heads and count");
 }
 
+// Gemma 4's prompt kernel over FP8 rows by its CTAs (kGemmaPromptCost; DECISIONS 139): the calls
+// tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on five boards.
+void prices_gemma_prompt_kernel() {
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                     "/tools/fits/data/prefill/gemma_prompt.json");
+    const json data = json::parse(in);
+    double worst = 0, squares = 0;
+    int calls = 0;
+    for (const auto& [board, us] : data.at("us").items()) {
+        const ch::CardFacts card = board_card(std::stoi(board, nullptr, 16));
+        for (std::size_t i = 0; i < us.size(); ++i, ++calls) {
+            const json& call    = data.at("calls")[i];
+            const json& layer   = data.at("layers").at(call[0].get<std::string>());
+            const double tokens = call[1], prefix = call[2];
+            const int dim = layer.at("head_dim"), kv_heads = layer.at("kv_heads"),
+                      group    = layer.at("group");
+            const bool sliding = layer.at("window").get<int>() > 0;
+            ch::ModelFacts one;
+            one.family                                           = "gemma4_text";
+            one.window                                           = 1024;
+            (sliding ? one.sliding_layers : one.full_layers)     = 1;
+            (sliding ? one.sliding_head_dim : one.full_head_dim) = dim;
+            (sliding ? one.sliding_kv_heads : one.full_kv_heads) = kv_heads;
+            (sliding ? one.sliding_attention_width : one.full_attention_width) =
+                2.0 * kv_heads * group * dim;
+            const auto through = [&](double prompt) {
+                return ch::prefill_attention_tiled_seconds(
+                    one, card, KvCacheStorage::Fp8E4M3Row256, prompt,
+                    static_cast<std::uint32_t>(std::max(tokens, 1024.0)));
+            };
+            const double error =
+                (through(prefix + tokens) - through(prefix)) * 1e6 / us[i].get<double>() - 1;
+            worst = std::max(worst, std::abs(error));
+            squares += error * error;
+        }
+    }
+    std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
+              << ", worst " << worst << "\n";
+    check(calls == 100 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
+          "Gemma 4's prompt kernel by its CTAs: 5 % in the root mean square, no call off by 16 %");
+}
+
 void contradictory_pins(const json& fixture) {
     const Bench b = nine_b(fixture, "RTX 4070 Ti");
     ch::Pins pins;
@@ -5096,6 +5138,7 @@ int main() {
         const json prefill_rows = json::parse(prefills);
         prefills_by_format(prefill_rows);
         prices_gemma_attention_tiles(prefill_rows);
+        prices_gemma_prompt_kernel();
         prefills_pay_tail_calls(prefill_rows);
         prefill_prices_the_selectors_route(prefill_rows);
         std::ifstream census(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/decode_census.json");

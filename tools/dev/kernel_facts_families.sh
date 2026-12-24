@@ -1,8 +1,8 @@
 #!/bin/bash
 # kernel_facts_families.sh REPO [ARCH...] : regenerate the section families of the kernel-facts
-# snapshots (mmq and w4a8, #785; gemma4, #830; r8, #613 PR-10; i8, #613 PR-6; moer8 and moegemm,
-# #619 step 11) on the release toolchain, on a build machine's CPU, and check them. KFF_FAMILIES
-# picks them (default mmq,w4a8,gemma4,r8,i8,moer8,moegemm): sm_70's snapshot is made with
+# snapshots (mmq and w4a8, #785; gemma4, #830; r8, #613 PR-10; i8, #613 PR-6) on the release
+# toolchain, on a build machine's CPU, and check them. KFF_FAMILIES
+# picks them (default mmq,w4a8,gemma4,r8,i8): sm_70's snapshot is made with
 # CUDA 12.8 and holds the gemma4 section alone (CUDACXX=/usr/local/cuda-12.8/bin/nvcc
 # KFF_FAMILIES=gemma4 kernel_facts_families.sh REPO 70).
 #
@@ -41,26 +41,23 @@ REPO=$(realpath "$1"); shift
 ARCHS=("$@"); [ ${#ARCHS[@]} -gt 0 ] || ARCHS=(75 80 86 89 90 100 120a)
 ROOT=$(realpath -m "${KFF_ROOT:-$HOME/kff}"); mkdir -p "$ROOT"
 JOBS=${KFF_JOBS:-8}; NVCC=${CUDACXX:-/usr/local/cuda-13.4/bin/nvcc}
-ALL_FAMS=${KFF_FAMILIES:-mmq,w4a8,gemma4,r8,i8,moer8,moegemm}
-# The families one arch is written with (FAMS, FAM_LIST): all of them, but for sm_100, which takes
-# no routed-expert family (moer8, moegemm) yet: six of its W4a8Nvfp4 GateUp rows read as unknown
-# flow (#987), and the kernel-facts test waives its MoE sections.
+ALL_FAMS=${KFF_FAMILIES:-mmq,w4a8,gemma4,r8,i8}
+# The families one arch is written with (FAMS, FAM_LIST).
 arch_fams() {
   FAMS=$ALL_FAMS
-  [ "$1" != 100 ] || FAMS=$(echo ",$ALL_FAMS," | sed 's/,moer8,/,/; s/,moegemm,/,/; s/^,//; s/,$//')
-  # The selector golden test's sm_120a link holds none of these families' kernels (below): they
-  # are read there from ninferno-serve, so a run on the golden test leaves them out and says so.
+  # The selector golden test's sm_120a link holds no Gemma 4 kernel (below): they are read there
+  # from ninferno-serve, so a run on the golden test leaves them out and says so.
   if [ "$1" = 120a ] && [ "${TARGET:-}" = ninferno_selector_golden_test ]; then
-    local kept; kept=$(echo ",$FAMS," | sed 's/,gemma4,/,/; s/,moer8,/,/; s/,moegemm,/,/; s/^,//; s/,$//')
-    [ "$kept" = "$FAMS" ] || echo "sm_120a: ${FAMS} less gemma4, moer8, moegemm on $TARGET (read them with KFF_TARGET=ninferno-serve)"
+    local kept; kept=$(echo ",$FAMS," | sed 's/,gemma4,/,/; s/^,//; s/,$//')
+    [ "$kept" = "$FAMS" ] || echo "sm_120a: ${FAMS} less gemma4 on $TARGET (read it with KFF_TARGET=ninferno-serve)"
     FAMS=$kept
   fi
   IFS=, read -r -a FAM_LIST <<< "$FAMS"
 }
 arch_fams all
 # The binary read (KFF_TARGET): the selector golden test by default. Its sm_120a link holds no
-# Gemma 4 kernel (libninferno_ops.a does, 232) and no routed-expert one (moer8, moegemm), so those
-# families are read there from ninferno-serve (KFF_TARGET=ninferno-serve KFF_FAMILIES=...).
+# Gemma 4 kernel (libninferno_ops.a does, 232), so that family is read there from ninferno-serve
+# (KFF_TARGET=ninferno-serve KFF_FAMILIES=gemma4).
 TARGET=${KFF_TARGET:-ninferno_selector_golden_test}
 case "$TARGET" in
   ninferno-serve) BIN_REL=apps/ninferno-serve ;;

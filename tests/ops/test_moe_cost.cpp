@@ -1,16 +1,18 @@
 // The MoE stage price (ops/moe/moe_cost.h, #616 step 4): the law's own terms on small cases, the
-// candidate list on a layer of three generations' boards, and the replica: every MoE row of the
-// sweeps on disk (routes/<class>.json "moe": rows [T, default us, chosen us]; "evidence_us" comes
-// from the MoE sweep of the bench, "evidence_decode_us" from the load-time MoE tuner, the minimum
-// over the candidates' medians), priced by moe_layer_price on that board's facts with the table's
-// own plan, predicted against measured. Only the boards whose table holds that board's own sweep
-// are replayed: RTX 4060 Ti, RTX 5090, RTX 5080, RTX 5060 Ti (the RTX 5070 Ti table's MoE section
-// is the RTX 5080's sweep, so it is not a source). Every row of those tables is either replayed or
-// counted under the reason it was not, the counts are printed, an unknown expert format fails the
-// test, and the number of replayed rows per board is asserted exactly (a renamed field or a new
+// candidate list on a layer of three generations' boards, and the replica: every measured MoE call
+// on disk, priced by moe_layer_price on that board's facts with the plan it was timed on, predicted
+// against measured. Prefill widths are the tables' (routes/<class>.json "moe", "evidence_us": rows
+// [T, default us, chosen us] of the bench's MoE sweep). Decode widths are moe_decode_times.json's
+// (rows [T, plan, us]): the best plan's median of the load-time tuner on the model's own layer
+// ("model_biases") or of the bench's sweep, November 2026; an R8 stage's schedule was one of four
+// and is written as the one that is left (the price does not read it). Only the boards that hold
+// their own sweep are replayed: RTX 4060 Ti, RTX 5090, RTX 5080, RTX 5060 Ti (the RTX 5070 Ti
+// table's MoE section is the RTX 5080's sweep, so it is not a source). Every row is either replayed
+// or counted under the reason it was not, the counts are printed, an unknown expert format fails
+// the test, and the number of replayed rows per board is asserted exactly (a renamed field or a new
 // format cannot empty the replica silently).
 //
-// What the replica prices is the table's plan, the kind the sweep measured. It is not always the
+// What the replica prices is the row's plan, the kind the sweep measured. It is not always the
 // kind production selects today: on the RTX 5090 and RTX 5080 prefill rows select_plan takes the
 // grouped W4A8 (the prefill-w4a8 authority) while the table holds the register MMA, so the kind
 // production runs there is verified by no sweep, nor are the W4A8 and Volta HMMA prices anywhere.
@@ -29,9 +31,9 @@
 //     experts) or its spread can put above a measured time, so no bound is asserted on it;
 //   - at every T a strict bound (moe_layer_dram_floor_seconds: k experts' weights of each bank, the
 //     router's weights and x read once; derived at strict_floor_checks) is at most measured, with
-//     no tolerance. The rows come from the bench sweep (evidence_us) and the load-time tuner
-//     (evidence_decode_us); both flush the L2 where the device has room (tune_timer.h), which is
-//     what keeps a weight read from being served by it;
+//     no tolerance. The rows come from the bench sweep and the load-time tuner; both flush the L2
+//     where the device has room (tune_timer.h), which is what keeps a weight read from being served
+//     by it;
 //   - predicted / measured is at least kRecordedMinRatio of the board: a RECORDED BASELINE of the
 //     current price (the smallest ratio of the run that set it, rounded down), not a derived
 //     figure. It stops the price from collapsing unseen. The distance of the ratio from 1 is the
@@ -162,7 +164,6 @@ void law_checks() {
     s.rows               = 1000;
     s.out_rows           = 500;
     s.cols               = 1000;
-    s.router_quantizes_x = true; // an unpadded x: the router's CTAs wrote the R8 codes
     const auto decode    = moe::price_moe_stage(s, moe::MoeStageKernel::RegisterMma, 1, board);
     check(decode && decode->dram_seconds > decode->compute_seconds,
           "a one-token stage is bandwidth-bound");
@@ -234,20 +235,19 @@ void law_checks() {
           "an R8 gate/up reads int8 codes (36/32 bytes a value)");
     check(r8_down && close(r8_down->bytes, 1e8 + 10 * 1000 * 2.0 + out_bytes),
           "an R8 down stage reads the BF16 intermediate, not int8 codes");
-    // A padded gate/up (the router's width 800 under a bank K of 1000): x is not quantized by the
-    // router. On R8 and the register MMA the widening pass first copies x into a zero-padded BF16
-    // row (reads 800 values, writes 1000: (800 + 1000) x 2 bytes a token), and the stage reads that
-    // copy at the bank's K of 1000 values; the W4A8 quantize pass walks 800 values (25 blocks) and
-    // the kernel reads the codes over the bank's K, with no widening pass.
+    // A padded gate/up (the router's width 800 under a bank K of 1000). On the register MMA the
+    // widening pass first copies x into a zero-padded BF16 row (reads 800 values, writes 1000: (800
+    // + 1000) x 2 bytes a token), and the stage reads that copy at the bank's K of 1000 values. R8
+    // reads the router's codes over the bank's K, and the W4A8 quantize pass walks 800 values (25
+    // blocks) and the kernel reads the codes over the bank's K: no widening pass for either.
     moe::MoeStageShape padded = s;
     padded.x_cols             = 800;
-    padded.router_quantizes_x = false;
     const double widen_padded = (800 + 1000) * 2.0;
     const auto r8_padded      = moe::price_moe_stage(padded, moe::MoeStageKernel::R8, 1, board);
-    check(r8_padded && close(r8_padded->widen_bytes, widen_padded) &&
-              close(r8_padded->bytes, 1e8 + widen_padded + 1000 * 2.0 + out_bytes),
-          "an R8 gate/up of a padded x pays the widening pass and reads BF16 x over the bank's K "
-          "(the zero tail included)");
+    check(r8_padded && r8_padded->widen_bytes == 0.0 &&
+              close(r8_padded->bytes, 1e8 + 1000 * 36.0 / 32.0 + out_bytes),
+          "an R8 gate/up of a padded x reads the router's codes over the bank's K (the zero tail "
+          "included), with no widening pass");
     const auto rmma_padded =
         moe::price_moe_stage(padded, moe::MoeStageKernel::RegisterMma, 1, board);
     check(rmma_padded && close(rmma_padded->widen_bytes, widen_padded) &&
@@ -457,8 +457,9 @@ void shape_checks() {
     // The widening pass on the two padded layers of the replayed tables: Nemotron's hidden 2688
     // under a gate/up K of 2816 (relu^2), gpt-oss's 2880 under 3072. A token's row is read at the
     // router's width and written at the bank's K, 2 bytes a value: (2688 + 2816) x 2 = 11008 and
-    // (2880 + 3072) x 2 = 11904 bytes. The register MMA and R8 pay it (the padded BF16 copy), and
-    // so does Volta's HMMA (its f16 pass), W4A8 does not (its quantize pass reads x instead).
+    // (2880 + 3072) x 2 = 11904 bytes. The register MMA pays it (the padded BF16 copy), and so does
+    // Volta's HMMA (its f16 pass); W4A8 (its quantize pass) and R8 (the router's) read x
+    // themselves.
     const moe::MoeBoardFacts board{1e12, 100, 2e9, 64.0, 2048.0, 128.0};
 
     struct Padded {
@@ -474,7 +475,7 @@ void shape_checks() {
         const auto up =
             moe::moe_stage_shape(padded_layer->weights, padded_layer->config, moe::Stage::GateUp);
         const std::string tag = " (hidden " + std::to_string(p.hidden) + ")";
-        check(up && up->x_cols == p.hidden && up->cols == p.k && !up->router_quantizes_x,
+        check(up && up->x_cols == p.hidden && up->cols == p.k,
               "the padded gate/up's x is the router's width under the bank's K" + tag);
         if (!up) continue;
         for (const std::int32_t tokens : {1, 4}) {
@@ -482,7 +483,9 @@ void shape_checks() {
                  {moe::MoeStageKernel::RegisterMma, moe::MoeStageKernel::R8,
                   moe::MoeStageKernel::VoltaHmma, moe::MoeStageKernel::W4a8}) {
                 const auto price  = moe::price_moe_stage(*up, kind, tokens, board);
-                const double want = kind == moe::MoeStageKernel::W4a8 ? 0.0 : tokens * p.per_token;
+                const bool own =
+                    kind == moe::MoeStageKernel::W4a8 || kind == moe::MoeStageKernel::R8;
+                const double want = own ? 0.0 : tokens * p.per_token;
                 check(price && std::abs(price->widen_bytes - want) <= 1e-9 * std::max(1.0, want),
                       std::string("the widening pass of ") + moe::moe_kernel_name(kind) + tag +
                           ", T = " + std::to_string(tokens) + ": " +
@@ -614,8 +617,6 @@ void layer_checks() {
         // The router's CTAs quantize x on this call, and their quantize tasks load its T = 2 BF16
         // rows a second time (args.xq, apart from the router MMA's args.x): 2 x 2048 x 2 = 8192
         // bytes on top of the codes they write (2 x 2048 / 32 x 40 = 5120 bytes).
-        check(moe::moe_router_quantizes_x(w, layer->config, r8, 2),
-              "the router's CTAs quantize x for the R8 gate/up at T = 2" + tag);
         check(r8_price && std::abs(r8_price->dram_seconds * board.dram_bytes_per_s -
                                    (layer_bytes_by_hand(w, experts, top_k, 2, relu2, false) -
                                     2 * 2048 * 2 + 2 * 2048 * 36.0 / 32.0 + 8192 + 5120)) <=
@@ -923,17 +924,20 @@ void strict_floor_checks() {
 }
 
 // format_has_min is production's: r8_admits bounds the down stage's quantized activation in shared
-// memory at 36 bytes a 32-value block, 40 with a min. A down bank of K = 40192 (whole 256-value
-// blocks) at T = 1 needs 1256 blocks x 36 = 45216 bytes (fits 49152) without a min, x 40 = 50240
-// (does not) with one, so r8_admits is true exactly for a format without a min. Formats the
-// fixture cannot build, or R8 refuses for another reason, are counted, not silently skipped. The
-// one refusal a build may have is NVFP4 on a build with the native NVFP4 kernels (sm_120a,
-// kNativeNvfp4): r8_bank_refusal sends it to them (BankRefusal::NativeBuild), so that build tests
-// eleven formats without a min, every other build twelve. Any other refusal fails the test.
+// memory at 36 bytes a 32-value block and slot, 40 with a min, at every T for the widest job's
+// eight slots. A down bank of K = 5120 (whole 256-value blocks) needs 160 blocks x 8 x 36 = 46080
+// bytes (fits 49152) without a min, x 40 = 51200 (does not) with one, so r8_admits is true exactly
+// for a format without a min (on the pinned sm_89 board: below sm_80 a codebook's grid is copied
+// beside it). Formats the fixture cannot build, or R8 refuses for another reason, are counted, not
+// silently skipped. The one refusal a build may have is NVFP4 on a build with the native NVFP4
+// kernels (sm_120a, kNativeNvfp4): r8_bank_refusal sends it to them (BankRefusal::NativeBuild), so
+// that build tests eleven formats without a min, every other build twelve. Any other refusal fails
+// the test.
 void format_min_binding_checks() {
     const DeviceClass scoped_class = generic::board_device_class(board_named("rtx4090"));
     const ScopedDeviceClass scoped(scoped_class);
     int tested = 0, with_min = 0, without_min = 0, not_built = 0, refused = 0;
+    constexpr std::int32_t kAtLimit = 5120;
     std::string refusals;
     for (const QType q :
          {QType::GGML_Q4_0, QType::GGML_Q4_1, QType::GGML_Q5_0, QType::GGML_Q5_1, QType::GGML_Q4_K,
@@ -942,7 +946,7 @@ void format_min_binding_checks() {
           QType::Q8_G32_FP16, QType::MXFP4, QType::NVFP4}) {
         std::unique_ptr<Built> layer;
         try {
-            layer = build(q, q, 2, 1, 256, 40192, false);
+            layer = build(q, q, 2, 1, 256, kAtLimit, false);
         } catch (const std::invalid_argument&) {
             ++not_built;
             continue;
@@ -966,7 +970,8 @@ void format_min_binding_checks() {
                              q == QType::GGML_Q4_K || q == QType::GGML_Q5_K;
         const bool admitted = moe::r8_admits(layer->weights, layer->weights.down, 1);
         check(admitted == !has_min, "format " + std::to_string(static_cast<int>(q)) +
-                                        ": r8_admits at K = 40192 is true exactly without a min");
+                                        ": r8_admits at K = " + std::to_string(kAtLimit) +
+                                        " is true exactly without a min");
         check(moe::moe_format_has_min(q) == has_min,
               "format " + std::to_string(static_cast<int>(q)) +
                   ": moe_format_has_min is the literal list of the formats with a min");
@@ -1192,12 +1197,12 @@ Spread spread_of(const std::vector<Row>& rows, bool compute_priced) {
     return out;
 }
 
-// The sweeps on disk, one board at a time.
-void replica(const std::filesystem::path& routes_dir) {
+// The measured calls on disk, one board at a time.
+void replica(const std::filesystem::path& routes_dir, const std::filesystem::path& decode_file) {
     struct Source {
         const char* file;
         const char* board;
-        std::size_t expected_rows; // the rows of its table the replica replays, exactly
+        std::size_t expected_rows; // the rows the replica replays, exactly
         // RECORDED BASELINE: the smallest predicted / measured of the run that set it, rounded
         // down (not derived; see the header). The absent terms of moe_cost.h are what it measures.
         // It guards the lowest row of the board only, and is to be RE-RECORDED when the tables are
@@ -1209,8 +1214,10 @@ void replica(const std::filesystem::path& routes_dir) {
                               {"gb202.json", "rtx5090", 9, 0.22},
                               {"gb203.json", "rtx5080", 23, 0.38},
                               {"gb206.json", "rtx5060ti", 24, 0.39}};
-    std::printf("replica: moe_layer_price (bytes law + roofline) against the sweeps in "
-                "routes/*.json\n");
+    std::ifstream decode_in(decode_file);
+    check(static_cast<bool>(decode_in), "cannot read " + decode_file.string());
+    const Json decode = Json::parse(decode_in).at("boards");
+    std::printf("replica: moe_layer_price (bytes law + roofline) against the measured calls\n");
     std::printf("predicted / measured per board. full: a compute term in every stage; dram-only: "
                 "a stage without one (R8, block-scaled MXFP8, no native BF16 MMA) stands at its "
                 "DRAM floor\n");
@@ -1227,7 +1234,9 @@ void replica(const std::filesystem::path& routes_dir) {
         std::vector<Row> rows;
         // The rows of the table not replayed, by reason.
         std::map<std::string, int> skipped;
-        for (const Json& e : table.value("moe", Json::array())) {
+        // One layer's rows: a table's prefill ones on the table's plan, else decode ones on their
+        // own.
+        const auto replay = [&](const Json& e, const Json& measured, bool prefill) {
             const std::string format = e.at("format").get<std::string>();
             const std::string down   = e.value("down_format", format);
             const auto q             = qtype_of(format);
@@ -1236,87 +1245,86 @@ void replica(const std::filesystem::path& routes_dir) {
                 check(false,
                       std::string(source.board) +
                           ": an expert format the test cannot build: " + (q ? down : format));
-                continue;
+                return;
             }
             const std::int32_t experts = e.at("experts"), top_k = e.at("top_k"),
                                hidden = e.at("hidden"), inter = e.at("inter");
-            // The tables carry no activation field: Nemotron mixer (hidden 2688) is the one
-            // non-gated (relu^2) layer of them.
+            // The rows carry no activation field: Nemotron mixer (hidden 2688) is the one non-gated
+            // (relu^2) layer of them.
             const bool relu2 = hidden == kRelu2Hidden;
             std::unique_ptr<Built> layer;
             try {
                 layer = build(*q, *dq, experts, top_k, hidden, inter, relu2);
             } catch (const std::invalid_argument& error) {
                 ++skipped[std::string("layer the fixture cannot pack: ") + error.what()];
-                continue;
+                return;
             }
             const moe::MoeRouteKey key = moe::route_key(layer->weights, layer->config);
             // The load-time tuner times the model's own layer: gpt-oss (the one MXFP4 layer of
-            // hidden 2880 in the tables) carries a router bias and both expert biases, BF16 as
-            // the converter writes them (convert/dense.cpp: builder.vector and builder.custom
-            // store BF16). The bench's sweep builds its layers without biases.
-            const bool gpt_oss    = *q == QType::MXFP4 && hidden == 2880;
-            ops::MoeWeights tuned = layer->weights;
-            if (gpt_oss) {
-                void* const fake   = reinterpret_cast<void*>(std::uintptr_t{1} << 33);
-                tuned.router_bias  = Tensor(fake, DType::BF16, {experts});
-                tuned.gate_up_bias = Tensor(fake, DType::BF16, {experts * 2 * inter});
-                tuned.down_bias    = Tensor(fake, DType::BF16, {experts * hidden});
+            // hidden 2880) carries a router bias and both expert biases, BF16 as the converter
+            // writes them (convert/dense.cpp: builder.vector and builder.custom store BF16). The
+            // bench's sweep builds its layers without biases.
+            ops::MoeWeights weights = layer->weights;
+            if (e.value("model_biases", false) && *q == QType::MXFP4 && hidden == 2880) {
+                void* const fake     = reinterpret_cast<void*>(std::uintptr_t{1} << 33);
+                weights.router_bias  = Tensor(fake, DType::BF16, {experts});
+                weights.gate_up_bias = Tensor(fake, DType::BF16, {experts * 2 * inter});
+                weights.down_bias    = Tensor(fake, DType::BF16, {experts * hidden});
             }
-            for (const auto& [field, prefill] :
-                 {std::pair{"evidence_us", true}, std::pair{"evidence_decode_us", false}}) {
-                if (!e.contains(field)) continue;
-                const ops::MoeWeights& weights = prefill ? layer->weights : tuned;
-                for (const Json& row : e.at(field)) {
-                    const std::int32_t t   = row.at(0);
-                    const double chosen_us = row.at(2).get<double>();
-                    const auto plan        = moe::table_plan(key, t, prefill);
-                    if (chosen_us <= 0) {
-                        ++skipped["no measured time"];
-                        continue;
-                    }
-                    if (!plan) {
-                        ++skipped["no table plan at that T"];
-                        continue;
-                    }
-                    // Both sweeps time Store calls (bench/ops/moe_bench.cu, moe_tune.cpp).
-                    const auto price = moe::moe_layer_price(weights, layer->config, *plan,
-                                                            ops::MoeEpilogue::Store, t, *facts);
-                    if (!price) {
-                        ++skipped["no price"];
-                        continue;
-                    }
-                    const auto strict =
-                        moe::moe_layer_dram_floor_seconds(weights, layer->config, t, *facts);
-                    if (!strict) {
-                        ++skipped["no strict bound"];
-                        continue;
-                    }
-                    rows.push_back({price->seconds, chosen_us * 1e-6, price->compute_priced,
-                                    price->compute_binds, t, *strict});
-                    // A padded x: the row's ratio with the widening pass and without it (the pass
-                    // is a kernel before the gate/up's MMA, paid on top of it: the stage less the
-                    // pass), printed for the reader.
-                    if (layer->weights.gate_up.k != layer->weights.router.k) {
-                        const auto up =
-                            moe::moe_stage_shape(layer->weights, layer->config, moe::Stage::GateUp);
-                        const moe::MoeStageKernel up_kind =
-                            moe::stage_routes(layer->weights, *plan).gate_up.kernel;
-                        const auto up_price =
-                            up ? moe::price_moe_stage(*up, up_kind, t, *facts) : std::nullopt;
-                        if (up_price) {
-                            const double without =
-                                price->seconds - up_price->widen_bytes / facts->dram_bytes_per_s;
-                            std::printf("%-10s padded x %s %s T %d (%s): predicted / measured "
-                                        "%.4f, without the widening pass %.4f (%.0f bytes)\n",
-                                        source.board, format.c_str(), moe::moe_kernel_name(up_kind),
-                                        t, field, price->seconds / (chosen_us * 1e-6),
-                                        without / (chosen_us * 1e-6), up_price->widen_bytes);
-                        }
+            for (const Json& row : measured) {
+                const std::int32_t t   = row.at(0);
+                const double chosen_us = row.at(2).get<double>();
+                const auto plan        = prefill ? moe::table_plan(key, t, true)
+                                                 : moe::parse_plan(row.at(1).get<std::string>(), hidden);
+                if (chosen_us <= 0) {
+                    ++skipped["no measured time"];
+                    continue;
+                }
+                if (!plan) {
+                    ++skipped["no plan at that T"];
+                    continue;
+                }
+                // Both sweeps time Store calls (bench/ops/moe_bench.cu, moe_tune.cpp).
+                const auto price = moe::moe_layer_price(weights, layer->config, *plan,
+                                                        ops::MoeEpilogue::Store, t, *facts);
+                if (!price) {
+                    ++skipped["no price"];
+                    continue;
+                }
+                const auto strict =
+                    moe::moe_layer_dram_floor_seconds(weights, layer->config, t, *facts);
+                if (!strict) {
+                    ++skipped["no strict bound"];
+                    continue;
+                }
+                rows.push_back({price->seconds, chosen_us * 1e-6, price->compute_priced,
+                                price->compute_binds, t, *strict});
+                // A padded x: the row's ratio with the widening pass and without it (the pass is a
+                // kernel before the gate/up's MMA, paid on top of it: the stage less the pass),
+                // printed for the reader.
+                if (layer->weights.gate_up.k != layer->weights.router.k) {
+                    const auto up =
+                        moe::moe_stage_shape(layer->weights, layer->config, moe::Stage::GateUp);
+                    const moe::MoeStageKernel up_kind =
+                        moe::stage_routes(layer->weights, *plan).gate_up.kernel;
+                    const auto up_price =
+                        up ? moe::price_moe_stage(*up, up_kind, t, *facts) : std::nullopt;
+                    if (up_price) {
+                        const double without =
+                            price->seconds - up_price->widen_bytes / facts->dram_bytes_per_s;
+                        std::printf("%-10s padded x %s %s T %d: predicted / measured %.4f, without "
+                                    "the widening pass %.4f (%.0f bytes)\n",
+                                    source.board, format.c_str(), moe::moe_kernel_name(up_kind), t,
+                                    price->seconds / (chosen_us * 1e-6),
+                                    without / (chosen_us * 1e-6), up_price->widen_bytes);
                     }
                 }
             }
+        };
+        for (const Json& e : table.value("moe", Json::array())) {
+            replay(e, e.value("evidence_us", Json::array()), true);
         }
+        for (const Json& e : decode.at(source.board)) replay(e, e.at("rows"), false);
         for (const auto& [reason, count] : skipped) {
             std::printf("%-10s skipped %d row(s): %s\n", source.board, count, reason.c_str());
         }
@@ -1422,7 +1430,8 @@ int main() {
         w4a8_admission_checks();
         w4a8_partial_block_checks();
         coverage_binding_checks();
-        replica(std::filesystem::path(NINFERNO_ROUTES_DIR));
+        replica(std::filesystem::path(NINFERNO_ROUTES_DIR),
+                std::filesystem::path(NINFERNO_MOE_DECODE_TIMES));
     } catch (const std::exception& error) {
         std::fprintf(stderr, "moe cost: %s\n", error.what());
         return 1;
