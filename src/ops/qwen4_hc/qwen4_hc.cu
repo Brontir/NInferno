@@ -12,9 +12,10 @@
 //                rows' dots, then mixed[c] = 1/4 sum_s R'[sH+c] rstd_s gamma[sH+c] sigmoid(gate).
 // Each weight byte is read once for all T columns; weights are decoded 8 values a lane-step.
 //
-// Prefill (T > 16): entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
-// linear(up), gate_mix_kernel.
+// Prefill (T > 16), and every call of the invariant route profile: entry_norm_kernel (R', 1/rms,
+// BF16 xn), linear(down), lo_inject_kernel, linear(up), gate_mix_kernel.
 #include "ninferno/ops/qwen4_hc.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/qwen4_hc/qwen4_hc_forms.h"
 
 #include "core/device.h" // CUDA_CHECK
@@ -1697,7 +1698,11 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 //   against the two linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8: the same line.
 // The line between the two Ampere/Ada rows is the down grid's CTAs an SM, more than 2 taking the
 // 3060's row.
+//
+// The forms round differently (the unfused one passes BF16 between its steps), so the invariant
+// profile runs the one that takes every width: a token's bytes then follow no other token's call.
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
+    if (invariant_routes_active()) { return Qwen4HcForm::Unfused; }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
     const DeviceClass& dc   = device_class();
     int fused_max           = kQwen4HcFusedMaxTokens;

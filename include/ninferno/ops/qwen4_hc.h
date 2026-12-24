@@ -94,9 +94,10 @@ struct Qwen4HcMixOutputs {
  * norm and the down projection with its SiLU (each CTA recomputes its slice of the norm, the four
  * 1/rms factors multiply the per-stream partial sums, a last-CTA ticket sums the slices); then the
  * up projection with the gate, the norm and the stream mean in its epilogue. Every weight byte is
- * read once for all T columns; everything else is FP32 up to the BF16 mixed. Wider calls run the
- * prefill form: the entry update and norm (xn rounded to BF16), linear() for down and up (BF16
- * outputs), and the elementwise SiLU and gate-mix kernels.
+ * read once for all T columns; everything else is FP32 up to the BF16 mixed. Wider calls, and
+ * every call of the invariant route profile (ops/prefill_routes.h), run the prefill form: the
+ * entry update and norm (xn rounded to BF16), linear() for down and up (BF16 outputs), and the
+ * elementwise SiLU and gate-mix kernels.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
