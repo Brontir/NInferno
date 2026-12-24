@@ -139,6 +139,8 @@ struct DFlashBatchContext {
     const qwen3_5::DFlashDecodeIngress& host_ingress;
     qwen3_5::DFlashDecodeEgress& host_egress;
     Tensor& continuation_hidden_store;
+    // As MtpBatchContext::side_drafts; the round itself chooses them (DFlashDecodeIngress).
+    bool side_drafts = false;
 };
 
 struct DFlashAppendContext {
