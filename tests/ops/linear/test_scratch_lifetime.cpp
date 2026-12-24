@@ -65,6 +65,7 @@ std::optional<g::PreparedRule> rule_of(const g::ResolvedRoute& r) {
     case g::Family::GgmlVec:
     case g::Family::GgmlMmq:
     case g::Family::RingMma:
+    case g::Family::WideMma:
         return g::prepared_rule(r, q4k.weight);
     case g::Family::R8Mma:
     case g::Family::W4a8Mma:
@@ -245,7 +246,8 @@ int main() {
     for (const auto family :
          {g::Family::RegisterMma, g::Family::R8Mma, g::Family::GgmlVec, g::Family::GgmlMmq,
           g::Family::TiledMma, g::Family::W4a8Mma, g::Family::I8Mma, g::Family::W4a4Mma,
-          g::Family::StagedMma, g::Family::Nvfp4TiledMma, g::Family::Scalar, g::Family::RingMma}) {
+          g::Family::StagedMma, g::Family::Nvfp4TiledMma, g::Family::Scalar, g::Family::RingMma,
+          g::Family::WideMma}) {
         for (const bool pre : {false, true}) {
             if (pre && family != g::Family::R8Mma) continue;
             for (const auto epilogue : {g::Epilogue::Store, g::Epilogue::SwiGlu}) {

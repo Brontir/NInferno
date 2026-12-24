@@ -633,6 +633,13 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
+    // A 16-bit tile wider than a pass of 8-bit columns, of 256 threads, writes no marks in any
+    // build: its registers leave a companion no room (generic_ring_shape.h ring_marks).
+    expect(!generic::ring_marks(generic::RingTile{96, 128, 1, 2}) &&
+               generic::ring_marks(generic::RingTile{96, 64, 1, 2}) == generic::kRingMarks &&
+               generic::ring_marks(generic::RingTile{64, 128, 1, 2}) == generic::kRingMarks &&
+               generic::ring_marks(generic::RingTile{64, 128, 1, 1}) == generic::kRingMarks,
+           "the marks of a build, but for the wide 16-bit tiles of 256 threads");
 }
 
 } // namespace

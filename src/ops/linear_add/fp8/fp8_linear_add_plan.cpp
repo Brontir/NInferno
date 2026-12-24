@@ -49,7 +49,8 @@ Fp8LinearAddRoute resolve_route(std::int32_t output_rows, std::int32_t input_row
         prefill ? 17
                 : (input_rows == Fp8N5120K6144::kInputRows ? kFp8A8FirstTokensK6144
                                                            : kFp8A8FirstTokensK17408);
-    return tokens >= first_a8 ? Fp8LinearAddRoute::A8 : Fp8LinearAddRoute::A16;
+    return prefill_route_tokens(tokens) >= first_a8 ? Fp8LinearAddRoute::A8
+                                                    : Fp8LinearAddRoute::A16;
 }
 
 void launch_a16(const Tensor& x, const Weight& weight, Tensor& residual, cudaStream_t stream) {

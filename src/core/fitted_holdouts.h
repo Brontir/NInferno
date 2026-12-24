@@ -50,6 +50,7 @@ inline constexpr std::string_view kRoundCost     = "src/spec/round_cost.h";
 inline constexpr std::string_view kCostConstants = "src/core/cost_constants.h";
 inline constexpr std::string_view kMoeShare      = "src/spec/moe_routed_share.h";
 inline constexpr std::string_view kWave          = "src/ops/common/sm_wave_rules.h";
+inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide_shape.h";
 inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.h";
 // Kernels' and dispatch's own fitted launch constants (no tag in their files; the test checks each
 // key is a definition there, it does not audit the files' other definitions).
@@ -313,6 +314,22 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "whose "
          "census reads them (one for most): a one-card row prices only its boards' estimate",
          "DECISIONS 66")},
+    {kChoice, "kWideTileCost",
+     Holdout::none(
+         "the clocks: whole prompts of 3, 7 and 22 thousand tokens of Q4_K files on eight boards "
+         "(tests/fixtures/choice/prefill_wide_measured.json), against the law's clocks at the "
+         "registry's clock rate; the copy: the launch before the tile in 200 calls of its harness "
+         "(tools/fits/data/wide_tile/plans.csv), against the DRAM's rate",
+         "one row a generation, the mean of its boards: RTX 3060 0.94 and 3090 0.98; RTX 4060 Ti "
+         "0.96, 4070 Ti 0.97, 4070 Ti SUPER 1.03 and 4090 1.10; RTX 5070 Ti 0.93 and 5090 1.12. No "
+         "board left out; tests/test_choice_prefill_routes.cpp holds the error over all the rows",
+         "choice_constants.h at kWideTileCost; docs/maintainer/route-rules.md")},
+    {kChoice, "kWideOtherFormat",
+     Holdout::none("the same rows: Q5_K_M, Q6_K and Q8_0 files against the Q4_K_M one of the same "
+                   "model on the same board, seven pairs on four boards",
+                   "one number for every format but the nibbles', from 1.04 to 1.10 by pair; the "
+                   "tile alone at 1,024 tokens takes 1.05 to 1.17 of Q4_K's time; none left out",
+                   "choice_constants.h at kWideOtherFormat")},
     {kChoice, "kMmqTileCost",
      Holdout::quoted(
          "Qwen3.5 9B's Q3_K_M, Q4_K_M (the MTP file), Q5_K_M and Q6_K 7K-token prompts (nsys, the "
@@ -647,6 +664,16 @@ inline constexpr Holdout h_volta_copy_bound = Holdout::none(
     "the same bound as choice_constants.h kVoltaCopyMinDramBps (the estimate's copy)");
 
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "kRingVerifyWork",
+     Holdout::none(
+         "route_tune graphs of the int8 ring tile against the ranking's first other route on an "
+         "RTX 3090, an RTX 4090 and an RTX 5070 Ti: 20 matrices of 0.5 to 59 M weights in Q4_K, "
+         "Q6_K, Q8_0 and IQ3_XXS at 12 to 48 tokens, 640 cells a board (2026-12-24)",
+         "one number for the three boards, fitted and scored on the same cells: no board and no "
+         "matrix left out, and the timings are not in the repository. The row has its "
+         "sensitivity: over the faster of the two routes 0.6 M leaves 1.5, 2.1 and 1.3 %, the "
+         "0.7 M taken 1.2, 1.9 and 1.5 %, 0.8 M 1.2, 1.3 and 2.2 %",
+         "route_rules.h at kRingVerifyWork; generic_ring_shape.h at ring_verify_pays")},
     {kRouteRules, "kVoltaCopyMinDramGbps", h_volta_copy_bound},
     {kRouteRules, "volta_copy_pays: the two comparisons", h_volta_copy_bound},
     {kRouteRules, "kRmmaMidMinTokens", h_speed_rule},
@@ -712,10 +739,10 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the RTX 5090: the band edges (token counts) hold the grid near 192 CTAs",
                    "one board: none left out; every board takes the edges",
                    "bf16_gdn_gating_proj_plan.cpp at k27Routes")},
-    {kGdnGating, "k35Routes",
+    {kGdnGating, "kCanonicalRoutes",
      Holdout::none("the RTX 5090: the same token-count edges hold the grid near 256 CTAs",
                    "one board: none left out; every board takes the edges",
-                   "bf16_gdn_gating_proj_plan.cpp at k35Routes")},
+                   "bf16_gdn_gating_proj_plan.cpp at kCanonicalRoutes")},
     {kRmsNormRope, "kTextHeadsPerBlock",
      Holdout::none("one sm_120a board: the optimum at three heads a block, the plateau flat from "
                    "two to nine",
@@ -1085,6 +1112,37 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the measured A16 / A8 speed frontier at K = 17408 (T = 20)",
                    "the comment names no board or margin: none left out",
                    "fp8_linear_add_plan.cpp at resolve_route")},
+
+    // The wide tile's plan of a prefill call: one law, fitted by one script.
+    {kWideShape, "wide_clocks_of",
+     Holdout::checked(
+         "every plan of 385 prefill calls on the RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, "
+         "4090 and 5070 Ti (tools/fits/data/wide_tile/plans.csv)",
+         "the RTX 5090, 55 calls",
+         "how much slower the plan the law takes is than the call's best "
+         "one, the mean of the calls",
+         "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "each of the eight boards in turn left out of the fit: 0.5 %")},
+    {kWideShape, "kWideCollectBytes",
+     Holdout::checked("the same plans: those whose parts a second kernel adds up",
+                      "the RTX 5090, 55 calls",
+                      "how much slower the plan the law takes is than the call's best one, the "
+                      "mean of the calls",
+                      "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
+    {kWideShape, "kWideSpillTenths",
+     Holdout::checked(
+         "the same plans: those whose parts take more than a quarter of the L2",
+         "the RTX 5090, 55 calls",
+         "how much slower the plan the law takes is than the call's best one, the "
+         "mean of the calls",
+         "0.4 %", "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md",
+         "the share itself (kWideSumsOfL2) was tried at an eighth, a quarter and a half: "
+         "0.56, 0.41 and 0.40 %")},
+    {kWideShape, "kWideSumsOfL2",
+     Holdout::none("the same plans, an eighth, a quarter and a half of the L2 tried",
+                   "three values tried on all boards, none left out: a quarter and a half lose the "
+                   "same",
+                   "tools/fits/wide_tile/fit_plan.py; docs/maintainer/route-rules.md")},
 
     {kSparseMoeSmallT, "kMtpPaths1MaxTokens",
      Holdout::none("the commit that tuned sparse MoE verification through T = 16 (the Q8 MTP "

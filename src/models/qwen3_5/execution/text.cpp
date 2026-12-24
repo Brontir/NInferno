@@ -335,6 +335,31 @@ void TextContext::set_linear_state_slots(std::int32_t source_slot, std::int32_t 
     linear_state_destination_slot_ = destination_slot;
 }
 
+void TextContext::cut_prefill_parts(std::uint32_t begin, std::int32_t columns) {
+    const std::uint32_t end = begin + static_cast<std::uint32_t>(columns);
+    std::vector<std::uint32_t> ends{end};
+    const auto cut_at = [&](std::span<const std::uint32_t> frontiers) {
+        for (const std::uint32_t frontier : frontiers) {
+            if (frontier > begin && frontier < end) { ends.push_back(frontier); }
+        }
+    };
+    cut_at(passed_frontiers_);
+    if (ends.size() > 1 && passed_states_ == nullptr) {
+        throw std::logic_error("a prefill call past a checkpoint has no state for its end");
+    }
+    // Under exact activations the recurrence takes a token at a time, whatever the parts.
+    if (!ops::invariant_routes_active()) { cut_at(execution_frontiers_); }
+    std::sort(ends.begin(), ends.end());
+    ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+    prefill_parts_.clear();
+    for (const std::uint32_t at : ends) {
+        const auto passed = std::count_if(passed_frontiers_.begin(), passed_frontiers_.end(),
+                                          [&](std::uint32_t f) { return f > begin && f < at; });
+        prefill_parts_.push_back({.end   = static_cast<std::int32_t>(at - begin),
+                                  .state = static_cast<std::int32_t>(passed) - 1});
+    }
+}
+
 void TextContext::set_gdn_state_action(GdnStateAction action,
                                        const GdnReplayRecords* replay_records) {
     if ((action == GdnStateAction::RecordForReplay) != (replay_records != nullptr)) {
@@ -1211,12 +1236,25 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         dump(beta, T, "beta", s);
         dump(qkv, T, "qkv", s);
         dump(z_flat, T, "z", s);
-        Tensor conv_state_in =
-            state_.conv_slot(static_cast<std::uint32_t>(gidx), linear_state_source_slot_);
-        Tensor conv_state_out =
-            state_.conv_slot(static_cast<std::uint32_t>(gidx), linear_state_destination_slot_);
-        ops::causal_conv1d_silu_split(qkv, p.convolution, conv_state_in, conv_state_out, qc, kc, vc,
-                                      s);
+        // Each column's convolution is its own, so a launch covers the parts that end in one state.
+        const auto layer   = static_cast<std::uint32_t>(gidx);
+        Tensor state       = state_.conv_slot(layer, linear_state_source_slot_);
+        std::int32_t begin = 0;
+        for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
+            const PrefillPart& part = prefill_parts_[at];
+            if (at + 1 != prefill_parts_.size() && prefill_parts_[at + 1].state == part.state) {
+                continue;
+            }
+            const auto columns = [&](const Tensor& t) {
+                return t.slice(1, begin, part.end - begin);
+            };
+            Tensor next = part.state < 0 ? state_.conv_slot(layer, linear_state_destination_slot_)
+                                         : passed_states_->conv_slot(layer, part.state);
+            Tensor q = columns(qc), k = columns(kc), v = columns(vc);
+            ops::causal_conv1d_silu_split(columns(qkv), p.convolution, state, next, q, k, v, s);
+            state = next;
+            begin = part.end;
+        }
         dump(qc, T, "cq", s);
         dump(kc, T, "ck", s);
         dump(vc, T, "cv", s);
@@ -1269,15 +1307,28 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
                 *active_linear_state_destination_slots_, out_batch, s);
         }
     } else {
-        Tensor recurrent_state_in =
-            state_.recurrent_slot(static_cast<std::uint32_t>(gidx), linear_state_source_slot_);
-        Tensor recurrent_state_out =
-            state_.recurrent_slot(static_cast<std::uint32_t>(gidx), linear_state_destination_slot_);
-        ops::gated_delta_net(q_recurrent, k_recurrent, vv, g, beta,
-                             static_cast<float>(1.0 / std::sqrt(static_cast<double>(
-                                                          config_.gdn->linear_key_head_dim))),
-                             /*normalize_qk=*/true, work_, recurrent_state_in, recurrent_state_out,
-                             o, ctx_.execution_view());
+        const auto layer   = static_cast<std::uint32_t>(gidx);
+        Tensor state       = state_.recurrent_slot(layer, linear_state_source_slot_);
+        std::int32_t begin = 0;
+        for (const PrefillPart& piece : prefill_parts_) {
+            const auto part = [&](const Tensor& t, int columns) {
+                return t.slice(columns, begin, piece.end - begin);
+            };
+            Tensor next = piece.state < 0
+                              ? state_.recurrent_slot(layer, linear_state_destination_slot_)
+                              : passed_states_->recurrent_slot(layer, piece.state);
+            Tensor out  = part(o, 2);
+            // The launch before a later part's wrote the state it reads.
+            DeviceExecutionView execution = ctx_.execution_view();
+            execution.state_loads_early   = begin == 0;
+            ops::gated_delta_net(
+                part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2), part(g, 1), part(beta, 1),
+                static_cast<float>(
+                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
+                /*normalize_qk=*/true, work_, state, next, out, execution);
+            state = next;
+            begin = piece.end;
+        }
     }
 
     Tensor on = workspace::gdn_normalized_output(work_, config_, T)
@@ -1964,6 +2015,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             len = vision_chunk.length;
         }
         const bool is_last = finalize_at_end && (t0 + len == T);
+        cut_prefill_parts(prompt_t0, len);
         nvtx::ScopedRange chunk_range(nvtx::Name::PrefillChunk, nvtx::Category::Prefill,
                                       static_cast<std::uint64_t>(len));
         if (config_.qwen4) {
@@ -2323,6 +2375,8 @@ PrefillChunkResult TextContext::prefill_chunk(const qwen3_5::PreparedPromptData&
     return prefill_impl(tokens.subspan(begin, nominal_length), nullptr, &multimodal, sink,
                         finalize_at_end);
 }
+
+bool debug_prefill_cuts_set() { return !prefill_cuts()->empty(); }
 
 void set_debug_prefill_cuts(const std::vector<std::uint64_t>& cuts) {
     std::vector<long long> sorted;

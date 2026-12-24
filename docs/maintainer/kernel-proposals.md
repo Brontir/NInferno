@@ -2151,6 +2151,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - The dispatch gives it the K-quants and the codebook formats from five tokens (`ring_verify`,
     `format_rules.h`) and every format it reads at every width under the exact profile. To eight tokens
     a duel of the board can take the call from the rule.
+  - A prompt's call of up to 64 tokens, in every format it reads, under `fast` and `int8` (DECISIONS 135).
   - The round's price follows the dispatch: past eight rows the same rule, then the tile's own law
     (`price_ring_pass`) at the activations each matrix keeps, and a fifth of the small-T row
     price's rest a row (`kRowRestShare`).
@@ -2158,3 +2159,33 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     to eight streams at depths 2 to 5, int8 and BF16 activations) its error falls from 28 to 8 % on
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
+
+### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
+- **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
+  `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)
+  takes it.
+  - ggml's matrix kernel and the W4A8 tiles stood here.
+- **Law.** Such a call lasts as long as its tensor cores multiply, if nothing holds them up.
+  - The int8 kernels reached 20 to 38 % of the int8 rate: they unpack codes, sums and scales through
+    shared memory between barriers, 8 to 16 KB a stage.
+  - An MMA of 16-bit values that adds to an FP16 takes half the clocks of one that adds to an FP32. A
+    superblock of 256 rows takes 128 clocks a token at that rate and nothing less.
+- **Variant.** `generic_wide.cuh`: a unit of 256 rows by 32, 64 or 96 tokens by the whole K, a CTA an SM.
+  - No shared memory in the loop: codes and activations are loaded a step ahead, between products, and
+    the warps meet in L1.
+  - K cut into at most sixteen parts by K alone. The SMs that would idle in the last wave sum parts for
+    others, so a token's bytes are the same in a call of any width.
+  - On sm_89 a CTA of a call to 128 tokens asks the L2 for its next weights while it multiplies, in the
+    formats that gain by it.
+- **Prediction.** Not frozen: written after the code. The products alone were 45 % of the time of the
+  first version. They are 63 % at 32 tokens, 85 at 64 and 90 at 96 now.
+- **Acceptance.** `ninferno_linear_generic_test` (against FP64; a token's bytes over widths, passes,
+  boards of 1 to 170 SMs, segments, and beside other kernels), `ninferno_generic_routes_host_test`
+  (every part of every grid once), KL divergence from `exact` no worse than the int8 kernels'.
+- **Measured.** DECISIONS 135; the plan's law and its losses: [route rules](route-rules.md).
+- **Decision.** Kept, under `fast` and `int8`: every prompt call past the ring tile's 64 tokens of the
+  formats it reads, and at any length a weight that keeps 16-bit activations. Its price is in the plan
+  (`kWideTileCost`).
+- **Open.** Between 65 and about 110 tokens a call still waits for its weights on boards of a narrow bus:
+  Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
+  them.

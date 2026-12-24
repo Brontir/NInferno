@@ -207,8 +207,8 @@ struct LinearShape {
 // ModelFacts::prefill_routes): ggml's matrix kernel; the W4A8 tiles, classic or producer-warp (a
 // Q8_0 linear's int8 tile among them); another kernel of 8- or 4-bit activations (I8, R8, the
 // vector kernel, W4A4); one of 16-bit activations (the register, tiled and staged MMA, the scalar
-// route; Volta's CUTLASS runs a tiled call). Unknown: not asked, or not answered.
-enum class PrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16 };
+// route; Volta's CUTLASS runs a tiled call); the wide tile. Unknown: not asked, or not answered.
+enum class PrefillKernel : std::uint8_t { Unknown, Mmq, W4a8, OtherA8, A16, Wide };
 
 // The kernels of a routed layer's two grouped stages at a decode width, and the share of the
 // routed bytes the layers that take them hold (ModelFacts::moe_routes).

@@ -224,7 +224,7 @@ decltype(ModelFacts::prefill_routes) prefill_fn(const json& table) {
         const auto key    = prefill_key(linear_of(object_at(q, "linear")),
                                         unsigned_of<std::uint32_t>(q.at("tokens")),
                                         enum_of<ActivationMode>(q.at("activations"), 3));
-        const auto answer = enum_of<PrefillKernel>(entry.at("answer"), 5);
+        const auto answer = enum_of<PrefillKernel>(entry.at("answer"), 6);
         if (!answers->emplace(key, answer).second) {
             throw std::invalid_argument("duplicate prefill route query: " + key);
         }

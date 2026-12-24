@@ -162,6 +162,7 @@ NOT_DECIDING = {
     "src/core/cuda_error.h", "src/core/device.cu", "src/core/device.h", "src/core/file_io.h",
     "src/core/hex.h", "src/core/per_device.h", "src/core/sha256.cpp", "src/core/sha256.h",
     "src/core/per_device.cpp",  # the current device's ordinal (cudaGetDevice) for PerDevice (#620)
+    "src/core/device_class_asks.h",  # how often a thread asked for its board, for the tests
     "src/core/sys.cpp", "src/core/sys.h", "src/core/tensor.cpp", "src/core/tensor.h",
     "src/core/tune_timer.cu", "src/core/tune_timer.h", "src/core/units.h",
     "src/core/weight_view.cpp", "src/core/weight_view.h",
@@ -219,6 +220,12 @@ NOT_DECIDING = {
     "src/ops/generic/generic_ring_iq2xxs.cu", "src/ops/generic/generic_ring_iq2xs.cu",
     "src/ops/generic/generic_ring_iq2s.cu", "src/ops/generic/generic_ring_iq1s.cu",
     "src/ops/generic/generic_ring_iq1m.cu", "src/ops/generic/generic_ring_q40.cu",
+    # the wide tile's kernels; admission: generic_wide.cpp
+    "src/ops/generic/generic_wide.cu", "src/ops/generic/generic_wide.cuh",
+    "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
+    "src/ops/generic/generic_wide_codecs.cuh",
+    "src/ops/generic/generic_wide_ggml32.cu", "src/ops/generic/generic_wide_kquant.cu",
+    "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
@@ -365,6 +372,10 @@ EXCLUDED = [
     ("src/core/data/isa_probe/*", "raw ISA probe output the rows were read from"),
     ("src/core/data/warp_inflight/*", "raw bytes-in-flight probe output the SM rate facts rows "
                                        "were read from (sm_rate_facts.json is listed)"),
+    ("src/ops/generic/data/frame_reads/*", "the kernels that may read their thread's frame inside a hot "
+                                           "loop and how often (tools/kernel_facts/frame_reads.py, "
+                                           "ninferno_frame_reads_test): a check of compiled code that no "
+                                           "selector reads"),
     ("src/core/device_traits.cpp", "reads the driver (display, WDDM) for the plan, not the selector"),
     ("src/core/gate_atlas.cpp", "audit table that calls the gate; the gate's rule is in a listed header"),
     ("src/ops/*/*/shapes/*.cpp", "per-shape tables of the per-format dispatch; the generic selector, "

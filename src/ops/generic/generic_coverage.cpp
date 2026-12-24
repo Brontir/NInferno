@@ -11,6 +11,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_table.h"
@@ -95,6 +96,16 @@ FamilyCoverage other_family_coverage(Family family, const Weight& w, LinearPolic
             // Compiled out below sm_80 (as the manifest says).
             c.compiled +=
                 ring_supports(w.qtype) && (NINFERNO_BUILD_ARCH == 0 || NINFERNO_BUILD_ARCH >= 80);
+            c.legal += why == ScheduleRefusal::None;
+        }
+        return c;
+    case Family::WideMma:
+        c.declared = wide_schedule_count();
+        for (int i = 0; i < c.declared; ++i) {
+            const ScheduleRefusal why = wide_refusal(i, w);
+            c.schedules.push_back({i, why});
+            c.compiled +=
+                wide_supports(w.qtype) && (NINFERNO_BUILD_ARCH == 0 || NINFERNO_BUILD_ARCH >= 80);
             c.legal += why == ScheduleRefusal::None;
         }
         return c;
@@ -263,6 +274,13 @@ BuildManifest build_manifest() {
         s.compiled = m.arch == 0 || m.arch >= 80;
         for (const auto& [qtype, codec] : formats) {
             if (ring_compiled(codec)) s.only_formats.push_back(qtype);
+        }
+    });
+    // generic_wide.cu: the FP16 m16n8k16, sm_80 on; below, no kernels.
+    add(Family::WideMma, wide_schedule_count(), [&](int, ManifestSchedule& s) {
+        s.compiled = m.arch == 0 || m.arch >= 80;
+        for (const auto& [qtype, codec] : formats) {
+            if (wide_compiled(codec)) s.only_formats.push_back(qtype);
         }
     });
     // generic_i8.cu compiles its kernels from sm_80 on (NINFERNO_I8_KERNELS); below, empty bodies.

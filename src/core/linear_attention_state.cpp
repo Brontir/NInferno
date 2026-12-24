@@ -200,18 +200,30 @@ Tensor LinearAttentionStatePool::recurrent_slot(std::uint32_t layer, std::int32_
 void LinearAttentionStatePool::copy_slot(std::int32_t src, std::int32_t dst, cudaStream_t stream) {
     validate_layer_slot(*this, 0, src, "LinearAttentionStatePool copy_slot source");
     validate_layer_slot(*this, 0, dst, "LinearAttentionStatePool copy_slot destination");
-    if (src == dst) { return; }
+    if (src != dst) { copy_slot_from(*this, src, dst, stream); }
+}
+
+void LinearAttentionStatePool::copy_slot_from(const LinearAttentionStatePool& source,
+                                              std::int32_t src, std::int32_t dst,
+                                              cudaStream_t stream) {
+    validate_layer_slot(source, 0, src, "LinearAttentionStatePool copy_slot_from source");
+    validate_layer_slot(*this, 0, dst, "LinearAttentionStatePool copy_slot_from destination");
+    if (source.layer_count() != layer_count() ||
+        source.spec_.recurrent_dtype != spec_.recurrent_dtype) {
+        throw std::invalid_argument("LinearAttentionStatePool copy between unlike pools");
+    }
+    const auto copy = [&](const Tensor& from, const Tensor& to) {
+        if (from.bytes() != to.bytes()) {
+            throw std::invalid_argument("LinearAttentionStatePool copy between unlike pools");
+        }
+        CUDA_CHECK(
+            cudaMemcpyAsync(to.data, from.data, from.bytes(), cudaMemcpyDeviceToDevice, stream));
+    };
     for (std::uint32_t layer = 0; layer < layer_count(); ++layer) {
-        const Tensor source      = conv_slot(layer, src);
-        const Tensor destination = conv_slot(layer, dst);
-        CUDA_CHECK(cudaMemcpyAsync(destination.data, source.data, source.bytes(),
-                                   cudaMemcpyDeviceToDevice, stream));
+        copy(source.conv_slot(layer, src), conv_slot(layer, dst));
     }
     for (std::uint32_t layer = 0; layer < layer_count(); ++layer) {
-        const Tensor source      = recurrent_slot(layer, src);
-        const Tensor destination = recurrent_slot(layer, dst);
-        CUDA_CHECK(cudaMemcpyAsync(destination.data, source.data, source.bytes(),
-                                   cudaMemcpyDeviceToDevice, stream));
+        copy(source.recurrent_slot(layer, src), recurrent_slot(layer, dst));
     }
 }
 
