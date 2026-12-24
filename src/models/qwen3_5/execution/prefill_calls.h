@@ -10,10 +10,11 @@
 // planner and the tests use the same rule as the execution.
 namespace ninferno::models::qwen3_5::execution {
 
-// Calls of at most 16 tokens take the decode/verify routes (A16 projections, small-T attention,
-// the small-T MoE), which round differently from the prefill routes. A prefill never leaves such a
-// call behind a longer one: the call before it stops early instead, so every token of a segment of
-// at least kPrefillMinTokens is computed by the prefill routes whatever the chunk size.
+// Calls of at most 16 tokens keep a few kernels of the decode and verify widths (small-T attention,
+// the Gated DeltaNet's control, the fused NVFP4 MoE's router: ninferno/ops/prefill_routes.h), which
+// round differently from the prefill's. A prefill never leaves such a call behind a longer one: the
+// call before it stops early instead, so every token of a segment of at least kPrefillMinTokens is
+// computed by the prefill routes whatever the chunk size.
 inline constexpr std::uint32_t kPrefillMinTokens = 17;
 
 // The early stop lands on a grid of the Gated DeltaNet scan's chunks counted from the call's first

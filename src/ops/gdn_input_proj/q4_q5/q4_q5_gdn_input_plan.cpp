@@ -155,7 +155,7 @@ Q4Q5GdnInputConvPlan q4_q5_gdn_input_conv_resolve_plan(const Q4Q5GdnInputProblem
         invariant_routes_active()) {
         return {Q4Q5GdnInputConvScheduleId::Materialized};
     }
-    switch (prefill_route_tokens(problem.cols)) {
+    switch (problem.cols) {
     case 1:
     case 2:
     case 3:

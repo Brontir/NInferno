@@ -50,12 +50,11 @@ std::size_t fp8_linear_swiglu_workspace_capacity_bytes(LinearPolicy policy, std:
         throw std::invalid_argument("fp8 linear_swiglu workspace: invalid token interval");
     }
     (void)resolve_route(policy, min_tokens);
-    (void)resolve_route(policy, max_tokens);
-    const bool interval_uses_a8 = fp8_a8_allowed(policy) && max_tokens >= 5;
-    return interval_uses_a8 ? fp8_a8_workspace_capacity_bytes(
-                                  max_tokens, Fp8N34816K5120::kInputRows,
-                                  fp8_linear_swiglu_partial_capacity_bytes(max_tokens))
-                            : 0;
+    return resolve_route(policy, max_tokens) == Fp8LinearSwiGluRoute::A8
+               ? fp8_a8_workspace_capacity_bytes(
+                     max_tokens, Fp8N34816K5120::kInputRows,
+                     fp8_linear_swiglu_partial_capacity_bytes(max_tokens))
+               : 0;
 }
 
 void fp8_linear_swiglu_dispatch(const Tensor& x, const Weight& weight, Tensor& out,

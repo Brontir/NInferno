@@ -13,4 +13,7 @@ namespace ninferno::models::qwen3_5::execution {
 // grid alone. Set by the engine at construction, before any prefill.
 void set_debug_prefill_cuts(const std::vector<std::uint64_t>& cuts);
 
+// Whether there are any: a call that may end on a cut runs past no capture.
+[[nodiscard]] bool debug_prefill_cuts_set();
+
 } // namespace ninferno::models::qwen3_5::execution

@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 
 #include "models/qwen3_5/execution/linear.h"
+#include "models/qwen3_5/execution/prefill_cuts.h"
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
@@ -137,7 +138,8 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
           .copy_rounds    = family_copy_rounds(models::StateFamily::Qwen35),
           .joined_prefill = family_joins_prefill(parameters.model.config().text.qwen4
                                                      ? models::StateFamily::Qwen4
-                                                     : models::StateFamily::Qwen35),
+                                                     : models::StateFamily::Qwen35) &&
+                            !execution::debug_prefill_cuts_set(),
       },
       invariant_(parameters.model.options().activations == ActivationMode::Exact) {}
 

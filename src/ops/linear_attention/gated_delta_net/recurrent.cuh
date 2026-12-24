@@ -932,7 +932,8 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
     __align__(16) float state[kDvPerWarp][kQkPerLane];
     load_state_tile(state, access.state_read_base(coord), coord);
     // Launched as a programmatic dependent of the conv where the device has PDL. The state is the
-    // previous token's (written two or more kernels ago); q, k, v, g and beta are this token's.
+    // previous call's (written two or more kernels ago; a launch right after the one that wrote it
+    // is a plain one, DeviceExecutionView::state_loads_early); q, k, v, g and beta are this call's.
     // In a plain launch the wait returns at once.
     pdl::wait_for_dependencies();
     run_recurrent_sequence<NormalizeInputs, OutputEffects>(state, access, coord, width);
