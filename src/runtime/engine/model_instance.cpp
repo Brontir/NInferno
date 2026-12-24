@@ -19,6 +19,7 @@
 #include "core/paged_kv_cache.h"
 #include "core/startup.h"
 #include "core/sys.h"
+#include "core/weight_walk.h"
 #include "models/qwen3_5/execution/parameters.h"
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/measurement.h"
@@ -689,9 +690,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // An exact engine leaves the winners of a fast one beside it alone.
     const bool route_duels = takes_route_duels(options);
     if (options.activations != ActivationMode::Exact) {
+        const bool companion = options.use_cuda_graph &&
+                               options.maintainer.weight_walk != WeightWalkMode::Off &&
+                               weight_walk_rule(device.device_class()).has_value();
         ops::detail::generic::set_route_duel(
             route_duels ? options.maintainer.start_timing : TuneMode::Off,
-            options.maintainer.tune_cache, nvidia_driver_release());
+            options.maintainer.tune_cache, nvidia_driver_release(), companion);
     }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);

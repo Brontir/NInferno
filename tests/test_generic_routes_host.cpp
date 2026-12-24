@@ -86,7 +86,7 @@ void ring_ctas_by_memory() {
 // The shared memory a ring CTA asks for (ring_block_bytes), of every format and width on every
 // board of the facts table and at every count of CTAs an SM is to have: where it is more than the
 // tile's own, those CTAs leave the weight walk's companion its bytes (kRingCompanionBytes), one CTA
-// an SM too, and one CTA more finds no room, but where a block's most is less than half an SM.
+// more finds no room, and it would with a KiB less each.
 void ring_ctas_leave_the_companion_room() {
     int padded = 0, alone = 0;
     for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
@@ -111,8 +111,8 @@ void ring_ctas_leave_the_companion_room() {
                         alone += each == 1;
                         const int left = board.shared_per_sm - each * (bytes + 1024);
                         const int room = gen::ring_room(board.shared_per_sm, bytes);
-                        check(bytes > own && left >= gen::kRingCompanionBytes &&
-                                  (room == each || bytes == gen::kRingBlockBytes),
+                        check(bytes > own && left >= gen::kRingCompanionBytes && room == each &&
+                                  gen::ring_room(board.shared_per_sm, bytes - 1024) > each,
                               std::string(row.name) + ", codec " +
                                   std::to_string(static_cast<int>(c.codec)) + ", schedule " +
                                   std::to_string(schedule) + ", " + std::to_string(columns) +

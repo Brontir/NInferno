@@ -52,6 +52,11 @@ enum class RoutePolicy : std::uint8_t { Legacy, Evidence, Relative, Shortlist };
 // The policy of a start that names none, and of a process before any start sets one.
 inline constexpr RoutePolicy kReleaseRoutePolicy = RoutePolicy::Relative;
 
+// The companion of the decode graphs that reads the next weights into the L2 while the light
+// kernels of a round run (--weight-walk, core/weight_walk.h): Auto runs it on the boards it pays
+// on, beside the graphs whose first replays it shortened; On runs it there beside every graph.
+enum class WeightWalkMode : std::uint8_t { Auto, On, Off };
+
 // How artifact payloads (the weights) are read at load (--artifact-io): Auto reads local disks with
 // O_DIRECT (a 20+ GB payload kept out of the page cache) and network, FUSE and host-shared file
 // systems through the page cache; Direct and Buffered force one. The bytes read are the same.
@@ -247,6 +252,20 @@ inline constexpr std::uint32_t kMaximumDecodeSteps = 32;
         return "buffered";
     }
     return "auto";
+}
+
+[[nodiscard]] constexpr const char* weight_walk_name(WeightWalkMode mode) noexcept {
+    return mode == WeightWalkMode::Off ? "off" : mode == WeightWalkMode::On ? "on" : "auto";
+}
+
+// --weight-walk auto|on|off.
+[[nodiscard]] inline WeightWalkMode parse_weight_walk(std::string_view text) {
+    for (const WeightWalkMode mode :
+         {WeightWalkMode::Auto, WeightWalkMode::On, WeightWalkMode::Off}) {
+        if (text == weight_walk_name(mode)) { return mode; }
+    }
+    throw std::invalid_argument("--weight-walk must be auto, on or off, not '" + std::string(text) +
+                                "'");
 }
 
 // --artifact-io auto|direct|buffered.

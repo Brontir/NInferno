@@ -292,6 +292,10 @@ struct RingGrid {
     int ctas  = 0;
     // Whether every other unit of a tile brings the next one's weight too (ring_reads_ahead).
     bool ahead = false;
+    // Where share i leaves how far it is, for who reads the weights ahead of the graph
+    // (core/weight_walk.h WalkMarks): word i gets call << 16 | units begun. Null: nobody does.
+    int* marks = nullptr;
+    int call   = 0;
 };
 
 // The shares a tile's exact sums come from at most: their number has four bits of the sum
@@ -366,6 +370,12 @@ inline constexpr int kRingCompanionRegisters = 4 * 3072;
 // The shared memory of an SM that padded CTAs leave the same kernel (ring_padded_bytes): a word of
 // its own, for which the driver takes 256 bytes and 1 KiB.
 inline constexpr int kRingCompanionBytes = 2048;
+// Whether the tiles tell the companion how far they are (RingGrid::marks): from the first
+// architecture whose boards have one (core/weight_walk.cu weight_walk_rule). In an earlier build
+// the marks took registers of a unit of 16 bits, and calls of 28 and 32 tokens 1.5 to 2.8 % longer
+// (RTX 3090); the 8-bit tiles keep the code of theirs, without which calls of 3 to 8 tokens took
+// 0.6 to 1 % longer there. On a later board such a build's graphs run without a companion.
+inline constexpr bool kRingMarks = kRingBuildArch >= 89;
 // The instructions a byte from which a tile is heavy: its SM bounds it, not its DRAM.
 inline constexpr double kRingHeavyInstructions = 0.3;
 
@@ -561,15 +571,14 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRt
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {32, 128, 1, 1}, kRingRtx5090) == 1);
 static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 102400}) == 4);
 
-// The shared memory of a CTA that leaves an SM room for `each` of them and the weight walk's
-// companion, and for no CTA more: whole KiBs, of a block's most at most. The companion is on its
-// SMs before the round's first tile. Without its bytes the CTAs fill the SM (two of 49 KiB and the
-// driver's 1 KiB make 100), and beside it one of them finds no room, the only one where `each` is
-// one (a probe beside such a kernel on 95 of an RTX 5090's 170 SMs: one CTA of 49 KiB there for
-// two, three of 24 for four).
+// The shared memory of a CTA that leaves an SM room for `each` of them and for no CTA more: the
+// least such, in whole KiBs. Where the weight walk's companion is on an SM, the SM keeps one split
+// of its memory through the round, and a CTA begins beside what is left of the launches before its
+// own, wherever that lies. Of the most bytes, 48 KiB for two, the last CTA of such an SM found no
+// room until another had ended: in a round of Qwen3.8-27B UD-Q4_K_S on an RTX 5090 some 20 of the
+// 340 of each call behind a norm, 13.82 ms, and none with 33 KiB, 13.59.
 [[nodiscard]] constexpr int ring_padded_bytes(int shared_per_sm, int each) noexcept {
-    const int alone = ((shared_per_sm - kRingCompanionBytes) / each - 1024) / 1024 * 1024;
-    return alone < kRingBlockBytes ? alone : kRingBlockBytes;
+    return shared_per_sm / (each + 1) / 1024 * 1024;
 }
 
 // The shared memory a CTA of a grid of `ctas` asks for: its tile's, or, where the SM has room for
@@ -594,32 +603,35 @@ static_assert(ring_running_ctas({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {3, 10240
     return ring_padded_bytes(board.shared_per_sm, each);
 }
 
-static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090, 256) == 49152);
+static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx4090, 256) ==
+              33 * 1024);
 // Four of the tile's own bytes, the most an SM has room for: nothing to pad.
 static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, kRingRtx3060, 112) == 24576);
 // A grid of 320 CTAs on the RTX 5090's 170 SMs, which run three of Q4_K's tile: room for two.
-static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 320) == 49152);
+static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 320) ==
+              33 * 1024);
 static_assert(ring_block_bytes({144, 8, 0}, {32, 450}, {8, 32, 2, 1}, kRingRtx5090, 170) ==
-              97 * 1024);
-// An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 80 KiB each for two, 39 for four.
+              50 * 1024);
+// An SM of 164 KiB (sm_80) has room for six CTAs of the tile: 54 KiB each for two, 32 for four.
 static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 5.0}, 216) ==
-              80 * 1024);
+              54 * 1024);
 static_assert(ring_block_bytes({112, 0, 0}, {16, 630}, {8, 32, 2, 1}, {108, 167936, 10.0}, 432) ==
-              39 * 1024);
-static_assert(ring_room(167936, 39 * 1024) == 4 && ring_room(102400, 49152) == 2 &&
+              32 * 1024);
+static_assert(ring_room(167936, 32 * 1024) == 4 && ring_room(102400, 33 * 1024) == 2 &&
               ring_room(102400, 33109) == 2 && ring_room(102400, 32768) == 3 &&
               ring_room(102400, kRingBlockBytes) == 1);
 
-// Padded CTAs beside the companion are as many as without it, and one more finds no room even
-// without it: the shared memory of an SM on Turing (64 KiB), Volta (96), Ampere to Blackwell (100)
-// and sm_80 (164). The CTAs an SM has room for by a tile's own bytes are more than `each`, so the
-// tile fits what they are padded to.
+// Padded CTAs leave the companion its bytes, one more finds no room, and it would with a KiB less
+// each: the shared memory of an SM on Turing (64 KiB), Volta (96), Ampere to Blackwell (100) and
+// sm_80 (164). The CTAs an SM has room for by a tile's own bytes are more than `each`, so the tile
+// fits what they are padded to.
 constexpr bool ring_padding_holds(int shared_per_sm) noexcept {
     for (int each = 1; each <= 4; ++each) {
         const int bytes = ring_padded_bytes(shared_per_sm, each);
         const int own   = shared_per_sm / (each + 1) - 1024; // the largest tile that is padded
         if (each * (bytes + 1024) + kRingCompanionBytes > shared_per_sm ||
-            ring_room(shared_per_sm, bytes) != each || bytes < own / 256 * 256) {
+            ring_room(shared_per_sm, bytes) != each || bytes < own / 256 * 256 ||
+            ring_room(shared_per_sm, bytes - 1024) <= each) {
             return false;
         }
     }

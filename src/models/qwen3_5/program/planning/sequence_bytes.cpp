@@ -733,6 +733,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .decode_pacing           = options.pacing,
         .features                = models::load_options(options),
         .use_cuda_graph          = options.use_cuda_graph,
+        .weight_walk             = options.maintainer.weight_walk,
         .causal_scoring          = options.purpose == EnginePurpose::CausalScoring,
         .device                  = options.device,
         .multiprocessor_count    = multiprocessor_count,
@@ -789,6 +790,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;
     impl->use_cuda_graph          = inputs.use_cuda_graph;
+    impl->weight_walk             = inputs.weight_walk;
     impl->causal_scoring          = inputs.causal_scoring;
     impl->device                  = inputs.device;
     impl->multiprocessor_count    = inputs.multiprocessor_count;

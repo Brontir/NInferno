@@ -55,6 +55,12 @@ struct DuelMenu {
 // timed the tile. The winners are kept under it.
 [[nodiscard]] std::string_view duel_kernel_digest();
 
+// A graph's companion (core/weight_walk.h) reads the weight of the ring tile's next call while the
+// light kernels of a round run. A duel times a call after another and sees nothing of that: a call
+// of `us` there takes this much less in a round, where its route is one the companion helps.
+[[nodiscard]] bool helped_by_companion(Route route);
+[[nodiscard]] double companion_us(double us);
+
 // One call's duel, without a clock: the caller times a row of launches of each route turn()
 // names, in that order, beside a row of the filler that stands between them, and hands the times
 // back. Whatever else the board does meanwhile, a desktop's frames or another program's kernels,
@@ -63,6 +69,12 @@ struct DuelMenu {
 class Duel {
 public:
     explicit Duel(std::size_t routes) : rows_(routes + 1) {}
+
+    // Counts what a companion takes off each of the `launches` in a row of `route` (companion_us).
+    void beside_companion(std::size_t route, int launches) {
+        helped_   = route;
+        launches_ = launches;
+    }
 
     [[nodiscard]] std::vector<std::size_t> turn() const; // empty: the duel is over
 
@@ -85,9 +97,12 @@ public:
 private:
     [[nodiscard]] std::size_t turns() const { return rows_.back().size(); }
 
-    [[nodiscard]] std::vector<std::size_t> close() const; // still timed
+    [[nodiscard]] std::vector<std::size_t> close() const;   // still timed
+    [[nodiscard]] double round_us(std::size_t route) const; // the row's calls in a round
 
     std::vector<std::vector<double>> rows_; // a route's, and the filler's last
+    std::optional<std::size_t> helped_;     // beside_companion
+    int launches_ = 0;
 };
 
 // Whether other work took so much of the board during `rows` timed rows, of which it lengthened
@@ -125,10 +140,14 @@ struct DuelResult {
 };
 
 // Turns the duel on for the calling thread's device: `directory` holds the file ("": NInferno's
-// cache directory) and `driver` names the display driver. A result belongs to the board, its
-// driver and the build's projection kernels; TuneMode::On adds those of the file to what the
-// process has, Retune forgets both, Off all.
-void set_route_duel(TuneMode mode, const std::filesystem::path& directory, std::string_view driver);
+// cache directory), `driver` names the display driver, and `companion` says whether the round
+// graphs run beside one (companion_us). A result belongs to the board, its driver, the build's
+// projection kernels and `companion`; TuneMode::On adds those of the file to what the process has,
+// Retune forgets both, Off all.
+void set_route_duel(TuneMode mode, const std::filesystem::path& directory, std::string_view driver,
+                    bool companion = false);
+// Whether the round graphs of the calling thread's device run beside a companion, as told there.
+[[nodiscard]] bool duels_for_companion();
 [[nodiscard]] std::optional<DuelResult> duel_result(const DuelCall& call);
 // The one that decides a call launched now: for a call of the generic path also that of the duel in
 // which a route took it from its shape's own kernel.

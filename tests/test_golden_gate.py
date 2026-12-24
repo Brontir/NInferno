@@ -203,6 +203,9 @@ NOT_DECIDING = {
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
+    # the companion of the decode graphs: a kernel beside them, launched by no route. What it gives a
+    # call of the ring tile is the duel's (route_duel.cpp)
+    "src/core/weight_walk.cu", "src/core/weight_walk.h",
     "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",

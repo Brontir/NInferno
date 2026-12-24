@@ -1,9 +1,12 @@
 #pragma once
 
+#include "core/weight_walk.h"
+
 #include <cuda_runtime.h>
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -26,7 +29,10 @@ public:
     DecodeGraphDefinition(DecodeGraphDefinition&& other) noexcept;
     DecodeGraphDefinition& operator=(DecodeGraphDefinition&& other) noexcept;
 
-    void capture(cudaStream_t stream, const std::function<void()>& body);
+    // With a `walk`, which must outlive the graph, each replay runs beside a companion that reads
+    // the weights ahead of the captured dense calls (core/weight_walk.h).
+    void capture(cudaStream_t stream, const std::function<void()>& body,
+                 WeightWalk* walk = nullptr);
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
 
@@ -36,7 +42,15 @@ public:
 
 private:
     friend class DecodeGraphExecutable;
-    cudaGraph_t graph_          = nullptr;
+
+    // The companion of a graph: its plan and who launches it; none where no call is followed.
+    struct Companion {
+        WeightWalk* walk = nullptr;
+        std::shared_ptr<const WeightWalk::Plan> plan;
+    };
+
+    cudaGraph_t graph_ = nullptr;
+    Companion companion_;
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;
 };
@@ -73,7 +87,8 @@ public:
     void reset() noexcept;
 
 private:
-    cudaGraphExec_t exec_       = nullptr;
+    cudaGraphExec_t exec_ = nullptr;
+    DecodeGraphDefinition::Companion companion_; // the installed definition's
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;     // the installed definition's
     bool uploaded_              = false; // since the last launch
