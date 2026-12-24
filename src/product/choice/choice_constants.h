@@ -494,7 +494,7 @@ struct PrefillPredictionError {
 };
 
 inline constexpr PrefillPredictionError kPrefillPredictionError[] = {
-    {"ada", 0.0489, 0.1559, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
+    {"ada", 0.0497, 0.1577, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
 };
 // The shortest and the longest prompt of the fixture's rows the error is over (its 41K and 82K
 // rows have their own guard).
@@ -765,8 +765,8 @@ inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill 
 // `in_chunk` a key of its own chunk (the causal diagonal) and `prefix` a key before the chunk.
 // The three codecs' costs are fitted on the op's calls of 1024 tokens after 0 to 20K, each
 // generation's boards together (tools/fits/prefill/fit_attention_tiles.py prints them, and their
-// errors a board; DECISIONS 140). The nsys census of a 22K-token prompt on the RTX 4070 Ti has the
-// same calls within 2 %, but the first, 6 .. 12 % shorter there.
+// errors a board; DECISIONS 140, INT8's 141). The nsys census of a 22K-token prompt on the RTX 4070
+// Ti has the same calls within 2 %, but the first, 6 .. 12 % shorter there.
 struct AttentionTileCost {
     std::string_view generation;
     double in_chunk, prefix; // SM-clocks a key of a CTA
@@ -775,7 +775,7 @@ struct AttentionTileCost {
 };
 
 inline constexpr AttentionTileCost kAttentionTileCost[] = {
-    {"ada", 257, 156, 3, 20700}, {"ga10x", 252, 149, 2, 32200}, {"gb20x", 207, 144, 2, 32500}};
+    {"ada", 181, 155, 3, 60800}, {"ga10x", 259, 149, 2, 33300}, {"gb20x", 142, 148, 2, 67800}};
 // A 64-row CTA against a 128-row one: the kernel's own figure, from its one definition
 // (int8/prompt_fast_cost.h, which int8_prompt_fast_layout reads too).
 inline constexpr double kAttentionHalfCta = ::ninferno::ops::kInt8PromptHalfCtaPercent / 100.0;

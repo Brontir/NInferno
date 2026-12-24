@@ -1,19 +1,27 @@
 #pragma once
 
 #include "ops/common/arch_limits.h"
+#include "ops/common/companion_room.h"
 #include "ops/softmax_attention/common/causal_geometry.h"
 
 namespace ninferno::ops::detail {
 
-template <int TokenTile, int Warps, int KeyTile, int MinBlocks = 1, bool DynamicArena = true>
+// `Decode`: the tile of a decode graph, alone on its SM. A warp reads its rows of Q and its share
+// of the new keys all at once, and the kernel beside the graph keeps its registers.
+template <int TokenTile, int Warps, int KeyTile, int MinBlocks = 1, bool Decode = false,
+          bool DynamicArena = true>
 struct Int8KvGroupedMmaSchedule {
     static_assert(TokenTile > 0 && Warps > 0 && Warps <= 16 && MinBlocks > 0);
+    static_assert(!Decode || MinBlocks == 1);
     static_assert(KeyTile == 32 || KeyTile == 64);
     static constexpr int kTokenTile     = TokenTile;
     static constexpr int kWarps         = Warps;
     static constexpr int kThreads       = Warps * 32;
     static constexpr int kKeyRows       = KeyTile;
     static constexpr int kMinBlocks     = MinBlocks;
+    static constexpr bool kDecode       = Decode;
+    static constexpr int kBoundThreads =
+        Decode ? launch_threads_beside_companion(kThreads) : kThreads;
     static constexpr bool kDynamicArena = DynamicArena;
     static constexpr int kArenaBytes    = 4 * KeyTile * 256;
 };

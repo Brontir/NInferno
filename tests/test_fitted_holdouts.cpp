@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 166;
+constexpr std::size_t kExpectedRecords = 169;
 
 int failures = 0;
 
