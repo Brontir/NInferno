@@ -420,7 +420,7 @@ int selection() {
     return failures;
 }
 
-int warm_up_only_moves_down() {
+int check_moves_down_from_its_rung() {
     int failures = 0;
     ByteModel model;
     const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(automatic(262144, 1)), model);
@@ -428,14 +428,14 @@ int warm_up_only_moves_down() {
     const std::uint64_t free = 5 * kGiB;
     const auto chosen        = rt::select_plan_rung(ladder, model.cost_fn(ladder), free, margins);
     failures += check(chosen.has_value(), "a rung fits 5 GiB");
-    // The warm-up took less than its allowance: the rung stays, though a higher one now fits.
+    // A check from the chosen rung: it stays while it fits, though a higher one would too.
     const auto kept = rt::verify_plan_rung(ladder, model.cost_fn(ladder, true), free - 30 * kMiB,
                                            margins, *chosen);
     failures += check(kept && kept->rung == chosen->rung, "a rung that still fits stays");
     const auto roomy =
         rt::verify_plan_rung(ladder, model.cost_fn(ladder, true), 40 * kGiB, margins, *chosen);
     failures += check(roomy && roomy->rung == chosen->rung,
-                      "re-measuring more free memory never moves the plan up");
+                      "a check moves the plan above no rung it starts from");
     // It took 300 MiB more: the first lower rung that fits.
     const auto moved = rt::verify_plan_rung(ladder, model.cost_fn(ladder, true),
                                             free - 300 * kMiB - 64 * kMiB, margins, *chosen);
@@ -500,8 +500,8 @@ int select_then_check_pass_zero() {
                                .kept,
                           "a WarmUp rung the probe outgrew is refused");
     }
-    // An automatic plan (Linux): pass 0 keeps the rung (the probe took less than the allowance),
-    // a probe shortfall moves it down, never up.
+    // An automatic plan (Linux): pass 0 keeps the rung (the probe took less than the allowance), a
+    // probe shortfall moves it down, and the first check with the graphs measured may move it up.
     {
         ByteModel model;
         const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(automatic(262144, 1)), model);
@@ -1101,7 +1101,7 @@ int scenarios() {
 
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
-                   warm_up_only_moves_down() + select_then_check_pass_zero() + pins() +
+                   check_moves_down_from_its_rung() + select_then_check_pass_zero() + pins() +
                    widest_chunk() + content_monotone_in_free_memory() + scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;

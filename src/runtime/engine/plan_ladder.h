@@ -35,7 +35,7 @@
 //
 // Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached
 // states, chunk) never grows down the ladder: with the selection's first fit, more free memory
-// never selects less (the warm-up may move a rung down by what it kept, and never refuses what
+// never selects less (the warm-up may move the rung by what it kept, and never refuses what
 // less free memory served while the probe's lasting graph memory does not grow with the probed
 // rung's context; when it does, a refusal band of a few MiB can appear at the very bottom of the
 // ladder, a refusal and never an out-of-memory). An explicit option pins its axis: --max-context
@@ -100,8 +100,8 @@ inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
 [[nodiscard]] bool plan_family_widens(std::string_view model_type) noexcept;
 
 // What the kernel warm-up takes for good after the selection's measurement besides the planned
-// graphs. Declared by the card, not measured, so --plan and a start say the same; a start that
-// takes more moves the plan down after it.
+// graphs. Declared by the card, not measured, so --plan and a start's selection say the same; the
+// start selects again once it is measured.
 //   The stack: the driver keeps the largest frame of the kernels' for every thread the card can
 //   hold (SMs x threads an SM x frame, measured on ten cards to its steps of 2 MiB).
 //   The kernels' code: 58 MiB at most, beside the probe's graphs (Qwen3.8 27B on an RTX 4090; 18

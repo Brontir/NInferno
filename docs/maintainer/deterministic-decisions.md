@@ -364,7 +364,7 @@ Host tier, none with one. From the top:
 
 Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached states,
 chunk) never grows down the ladder. With the selection's first fit, more free memory never selects
-less on any axis. The warm-up's check may then move a rung down by what the warm-up kept for good,
+less on any axis. The warm-up's check may then move the rung by what the warm-up kept for good,
 which differs per rung, so the served content is monotone only as far as that is; what holds at
 every check is that a free size served is never followed by a larger one refused (the check falls
 back to the last rung on its held bytes, as the selection does). That holds while the probe's
@@ -451,15 +451,17 @@ allowance and a margin:
 
 ### The warm-up
 
-The kernel warm-up runs at the chosen rung, measures what it took for good (kernel code, stack,
-the probe's graphs, the Host tier's pinning) and checks the rung again on the free memory left, the
-allowance taken. The driver keeps the first probe's graphs for the rung's own, so they count as part
-of the rung's graph allowance. The rung stays when it still fits, that is while code, stack and
-graphs together take no more than was kept for them. Otherwise the plan moves to the first lower rung
-that fits, recorded as `selected_rung` (the rung before the warm-up) beside `rung` in the plan
-summary (`meta.plan`, the server-start record). The re-measurement never moves the plan above the
-selection. When no rung from the chosen one down fits on the margins, the last rung is taken on its
-held bytes (`warm_up`), as the selection would have taken it with that free memory.
+The kernel warm-up runs at the chosen rung and measures what it took for good: kernel code, stack,
+the probe's graphs, the Host tier's pinning. Then the rung is chosen again, once, on the free memory
+left and with no allowance kept, since all they stood for is measured. The plan takes the first rung
+of the same prefill chunk that fits (the warm-up covered the prompt widths of that chunk alone):
+above the selected one where the allowances kept too much, below it where they kept too little. A
+longer context gets graphs of its own, measured in turn, and from there the plan only moves down.
+Until the rung's graphs are made, the first probe's count as part of their allowance: the driver
+keeps them for the rung's own. The plan summary (`meta.plan`, the server-start record) has
+`selected_rung`, the rung before the warm-up and the one `--plan` names, beside `rung`. When no rung
+fits on the margins, the last rung is taken on its held bytes (`warm_up`), as the selection would
+have taken it with that free memory.
 
 The chosen rung keeps the tier it was admitted at. A `warm_up` rung was admitted on its held bytes
 (no graph allowance, no warm-up allowance, no class reserve), so the plan holds the graphs from the
@@ -491,7 +493,7 @@ check, and the shortfall that moves a rung down.
   or Program runs, so it takes the load's time (seconds from the page cache). A real start runs the
   load-time route tuner before it reads the free memory, and the code of the kernels it launched
   stays loaded, so `--plan` can read a little more free memory than the start; the start may then
-  land a rung lower, and its warm-up may move it down again, never up.
+  land a rung lower, and once its warm-up is measured the rung is chosen again, up or down.
 
 ### Without the weights
 

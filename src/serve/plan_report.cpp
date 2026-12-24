@@ -189,7 +189,8 @@ std::string render_plan_text(const ServePlan& served, std::uint32_t max_concurre
         table(out, *served.plain);
     }
     out << "the rungs are declared (artifact, options, device facts); the free memory picks the "
-           "first that fits, and a real start's kernel warm-up may only move it down\n";
+           "first that fits, and a real start picks again once its warm-up has measured what the "
+           "kernels take\n";
     return out.str();
 }
 

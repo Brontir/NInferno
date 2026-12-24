@@ -1269,9 +1269,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // path, where its prefill is recorded and not run (core/kernel_recording.h: 27B on an RTX 4070
     // Ti SUPER, 0.5 s where running them took 32); and a probe Program at the rung's context
     // captures every decode graph class of it. The selection kept plan_warm_up_allowance() and the
-    // planned graph allowance for this; the free memory left is then measured, and the rung stays
-    // when it still fits, else the plan moves to the first lower rung that does (never to a higher
-    // one: re-measuring cannot move the plan above the declared selection). The probes hold one
+    // planned graph allowance for this; the free memory left is then measured, and the plan takes
+    // the first rung of the same prefill chunk that fits it (plan_highest_measured_rung), once;
+    // from there it only moves down. The probes hold one
     // request's KV and no cached states or Host tier, so they fit wherever the plan does. The
     // driver keeps a destroyed graph's memory for the next graph, so once the probe built the
     // rung's graph set, the served Program's identical set takes that memory again and the plan

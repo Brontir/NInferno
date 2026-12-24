@@ -2360,7 +2360,7 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
    context is refused with the usual HTTP 400.
 
 Every step lowers one axis and keeps the others, so more free memory never selects less context,
-pool, cached states or chunk (the warm-up may then move the rung down by what it kept, never
+pool, cached states or chunk (the warm-up may then move the rung by what it kept, never
 refusing a start that less free memory would serve). `ninferno-serve` configures a Host tier by default on Linux, WSL 2
 and native Windows (max(8, 2 x the private conversations) StateImages: 18, 24 and 32 at
 `--max-concurrency` 1, 4 and 8, and 8 GiB of KV, scaled down to what the host can pin); not on a

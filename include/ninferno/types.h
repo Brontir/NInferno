@@ -1727,8 +1727,8 @@ struct PlanRungSummary {
 struct PlanSummary {
     std::uint32_t rung  = 0; // 1-based; 0: no ladder (the causal-scoring Engine)
     std::uint32_t rungs = 0;
-    // The rung the measurement before the kernel warm-up picked; the warm-up may only move the
-    // plan to a lower rung, recorded here (equal to `rung` when it did not).
+    // The rung picked before the kernel warm-up, with allowances for what that takes; `rung` is
+    // picked once it is measured, higher or lower.
     std::uint32_t selected_rung = 0;
     // 1-based: the first rung at the configured prefill chunk. The rungs above it only widen an
     // MoE's automatic chunk (#1483), so a rung between them gives up no asked context, pool, state
