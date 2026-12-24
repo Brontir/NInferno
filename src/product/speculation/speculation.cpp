@@ -56,7 +56,7 @@ std::set<std::string> proposal_head_drafters(const artifact::Directory& dir) {
     const auto text        = components.find("text");
     if (text == components.end() || !text->second.proposal.has_value()) { return out; }
     // A "+head" choice of a drafter binds the head through its own Use: the converter's default
-    // head serves the drafters whose rows it chose (MTP, DFlash), never DFlash2.
+    // head serves the drafters whose rows it chose.
     for (const char* component : {"mtp", "dflash", "dflash2"}) {
         if (components.contains(component) &&
             dir.uses.contains({"proposal/head", std::string(component) + "/final_hidden"})) {
@@ -1435,15 +1435,16 @@ std::filesystem::path model_drafter(const std::filesystem::path& artifact,
 ProposalHead model_draft_head(bool head_serves_backend, SpeculativeBackend backend,
                               ProposalHead given) noexcept {
     if (given == ProposalHead::Optimized) { return given; }
-    const bool restricted = backend == SpeculativeBackend::DFlash || backend == SpeculativeBackend::Mtp;
-    return restricted && head_serves_backend ? ProposalHead::Optimized : ProposalHead::Full;
+    return backend != SpeculativeBackend::None && head_serves_backend ? ProposalHead::Optimized
+                                                                      : ProposalHead::Full;
 }
 
 ProposalHead model_draft_head(const std::filesystem::path& artifact, SpeculativeBackend backend,
                               const std::filesystem::path& separate_drafter, ProposalHead given) {
-    const char* component = backend == SpeculativeBackend::DFlash ? "dflash"
-                            : backend == SpeculativeBackend::Mtp  ? "mtp"
-                                                                  : nullptr;
+    const char* component = backend == SpeculativeBackend::DFlash    ? "dflash"
+                            : backend == SpeculativeBackend::DFlash2 ? "dflash2"
+                            : backend == SpeculativeBackend::Mtp     ? "mtp"
+                                                                     : nullptr;
     if (given == ProposalHead::Optimized || component == nullptr || !separate_drafter.empty() ||
         !engine_support(artifact).proposal_head) {
         return given;
