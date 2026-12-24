@@ -5057,6 +5057,9 @@ turn, up to 40 % of the L2 ahead. It writes nothing a graph reads.
   on the last SMs, a round of 10.02 ms) 50 and 10 % for the companion change a round by +0.2 and -0.1 %; a preference of 10 or 25 %
   shared for every kernel but the tiles over weights costs 4.4 and 0.8 %, of 10 % for the recurrent record, the norms and the
   quantizer alone 3.0 %.
+- A nap of a microsecond between two looks at the marks. Without it a companion that waits holds up the loads of the others on its
+  SM all the same. With it the rounds of Gemma 4 E4B are 0.1 to 0.8 % shorter on an RTX 5090 and 0.1 to 0.3 % on a 4070 Ti, those of
+  12B 0.7 % on a 4090 and up to 0.4 % on a 5070 Ti. Naps of 0.5 and 2 us came within 0.4 % of that.
 - Real loads. An SM drops up to a third of `prefetch.global.L2` instructions that follow one another closely.
 - Marks that take no registers where the ring's tile has none left. Written ahead of a unit's loads they left the 16-bit tile of 64
   columns none for the loads' addresses, and eight of them came from local memory a unit (sm_89, Q4_K): calls of 30 and 32 tokens

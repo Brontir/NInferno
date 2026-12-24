@@ -45,6 +45,12 @@ struct Followed {
     friend constexpr bool operator==(const Followed&, const Followed&) = default;
 };
 
+// Between two looks at a word that says how far the graph is: a CTA that looks without a pause
+// holds up the loads of the others on its SM. A microsecond, a tenth of a dense call, made the
+// rounds of Gemma 4 E4B 0.6 % shorter on an RTX 5090, of 12B 0.7 % on a 4090 and 0.3 % on a 5070
+// Ti; half of it and twice as much came within 0.4 % of that.
+__device__ __forceinline__ void nap() { __nanosleep(1000); }
+
 __device__ __forceinline__ int mark_at(const int* p) {
     int v;
     asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];\n" : "=r"(v) : "l"(p));
@@ -96,6 +102,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
     if (mark_at(words + kQuietWord) > graph) return;
     while (mark_at(words + kEndsWord) < graph) { // the graph before this one still runs
         if (given_up()) return;
+        nap();
     }
     if (ended()) return;
 
@@ -141,6 +148,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
                 // The window is full and the call before the last is done: the last begins without
                 // a companion beside it. A clean mark is that of a call before the first, done.
                 if (last && __all_sync(0xffffffffU, call == i - 1 && unit == kShareDone)) return;
+                nap();
             }
             for (int s = 0; s < group && !begun; ++s) {
                 const int u = share(from + s) + d;
@@ -208,6 +216,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
         }
         while (begun && !last && mark_at(words + from) < (i << 16 | kShareDone)) {
             if (ended()) return;
+            nap();
         }
     }
 }
