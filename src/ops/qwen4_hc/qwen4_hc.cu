@@ -1,6 +1,6 @@
 // ninferno::ops - the Qwen4 hyper-connection Ops (contracts in ninferno/ops/qwen4_hc.h).
 //
-// Decode and verify (T <= 16): two kernels a mix.
+// Two forms (qwen4_hc_form). The fused one, for rank 256 with the inject rows merged into down:
 //   down_kernel  a CTA = 20 rows of the down weight x one 512-value slice of K (one stream's
 //                quarter at H 2048): 13 x 16 = 208 CTAs. It issues its weight loads first, then
 //                applies the entry update to its slice of R (row group 0 writes R'), sums the
@@ -10,16 +10,20 @@
 //                stream's 1/rms: y = 1/4 sum_s rstd_s sum_{k in s} down[n,k] gamma[k] R'[k].
 //   up_kernel    a CTA = 8 channels, a warp = one channel's 4 rows (s*H + c): 256 CTAs. The gate
 //                rows' dots, then mixed[c] = 1/4 sum_s R'[sH+c] rstd_s gamma[sH+c] sigmoid(gate).
-// Each weight byte is read once for all T columns; weights are decoded 8 values a lane-step.
+// Each weight byte is read once for up to 16 columns; weights are decoded 8 values a lane-step. A
+// wider call runs passes of 16 side by side, on tensor cores tiles cut for it (down_wide_kernel):
+// the sums keep their order and their FP32, so a column has the same bytes at every width.
 //
-// Prefill (T > 16): entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
+// The unfused one: entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
 // linear(up), gate_mix_kernel.
 #include "ninferno/ops/qwen4_hc.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/qwen4_hc/qwen4_hc_forms.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "core/pdl.cuh"
+#include "core/per_device.h"
 #include "ops/common/mma.cuh"
 
 #include <cuda_bf16.h>
@@ -234,15 +238,45 @@ struct DownParams {
     float* lo                  = nullptr; // [T][256]
     float* inject              = nullptr; // [T][4]
     float* rstd                = nullptr; // [T][4]
+
+    // The CTA's pass (grid z) of a call: its columns, with partials and tickets of its own.
+    template <int TB>
+    __device__ __forceinline__ DownParams pass(int rows) const {
+        DownParams p = *this;
+        if constexpr (TB >= kQwen4HcFusedMaxTokens) {
+            const long long z = blockIdx.z, first = z * TB, K = S * hidden;
+            const long long slices = z * gridDim.x * gridDim.y;
+            p.tokens               = min(tokens - static_cast<int>(first), TB);
+            p.res_in += first * K;
+            p.block += first * (entry == static_cast<int>(Qwen4HcEntry::Widen) ? K : hidden);
+            p.inj_in += first * S;
+            if (res_out != nullptr) { p.res_out += first * K; }
+            p.part += slices * rows * TB;
+            p.ss_part += slices * TB;
+            p.tickets += z * kMaxRowGroups;
+            p.lo += first * L;
+            p.inject += first * S;
+            p.rstd += first * S;
+        }
+        return p;
+    }
 };
 
-// Sums N values (a power of two <= 32) over the warp, one result a lane: lane l returns the warp
-// sum of v[l & (N - 1)] (recursive halving: N - 1 shuffles, then log2(32 / N) for the rest).
+// Sums N values (a power of two <= 32) over the warp: lane l returns the sum of v[l >> kOwner<N>]
+// (recursive halving: N - 1 shuffles, then log2(32 / N) for the rest). The lanes are added in one
+// order whatever N, the warp's halves first, so a column's sum does not follow the call's width.
+template <int N>
+constexpr int kOwner = N == 1    ? 5
+                       : N == 2  ? 4
+                       : N == 4  ? 3
+                       : N == 8  ? 2
+                       : N == 16 ? 1
+                                 : 0;
+
 template <int N>
 __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
 #pragma unroll
-    for (int c = N; c > 1; c >>= 1) {
-        const int o      = c >> 1;
+    for (int c = N, o = 16; c > 1; c >>= 1, o >>= 1) {
         const bool upper = (lane & o) != 0;
 #pragma unroll
         for (int i = 0; i < c / 2; ++i) {
@@ -252,8 +286,14 @@ __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
         }
     }
 #pragma unroll
-    for (int o = N; o < 32; o <<= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
+    for (int o = 16 / N; o > 0; o >>= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
     return v[0];
+}
+
+// Whether the lane is the one that stores its reduce_scatter<N> value.
+template <int N>
+__device__ __forceinline__ bool stores(int lane) {
+    return (lane & ((1 << kOwner<N>)-1)) == 0;
 }
 
 // The entry update of the two consecutive values k, k + 1 (k even, one stream) of every column
@@ -287,7 +327,8 @@ __device__ __forceinline__ void stage_entry(const DownParams& p, int k, int stre
 }
 
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
+__global__ void __launch_bounds__(kThreads) down_kernel(DownParams call) {
+    const DownParams p = call.pass<TB>(kDownRows);
     __shared__ __align__(16) float act[TB][kDownSlice];
     __shared__ float red[kDownRows][2][TB];
     __shared__ float warp_ss[kThreads / 32][TB];
@@ -345,7 +386,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
     }
     {
         const float v = reduce_scatter<TB>(ss, lane);
-        if (lane < TB) { warp_ss[warp][lane] = v; }
+        if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
     if (tid < TB) {
@@ -378,7 +419,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
             acc[t]          = fmaf(v[7], a1.w, d);
         }
         const float sum = reduce_scatter<TB>(acc, lane);
-        if (lane < TB) { red[rr][half][lane] = sum; }
+        if (stores<TB>(lane)) { red[rr][half][lane >> kOwner<TB>] = sum; }
     }
     __syncthreads();
     for (int idx = tid; idx < kDownRows * TB; idx += kThreads) {
@@ -431,12 +472,28 @@ struct UpParams {
     const float* res   = nullptr;
     const float* gamma = nullptr;
     __nv_bfloat16* out = nullptr;
+
+    template <int TB>
+    __device__ __forceinline__ UpParams pass() const { // DownParams::pass
+        UpParams p = *this;
+        if constexpr (TB >= kQwen4HcFusedMaxTokens) {
+            const long long first = static_cast<long long>(blockIdx.z) * TB;
+            p.tokens              = min(tokens - static_cast<int>(first), TB);
+            p.lo += first * L;
+            p.rstd += first * S;
+            p.res += first * S * hidden;
+            p.out += first * hidden;
+        }
+        return p;
+    }
 };
 
-// A warp a channel c: value j = s * TB + t of the warp is gate row s * H + c at column t. With
-// N = 4 TB values, a lane ends up owning value (lane & 31) + 32 h for h < N / 32 (or lane & (N-1)).
+// A warp a channel c: value j = s * TB + t of the warp is gate row s * H + c at column t. Of the
+// N = 4 TB values a lane ends up with (lane >> kOwner<NC>) + NC h, h < N / NC: the lanes' two upper
+// bits are the stream's, or with 16 columns the upper one and h.
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
+__global__ void __launch_bounds__(kThreads) up_kernel(UpParams call) {
+    const UpParams p = call.pass<TB>();
     constexpr int N  = S * TB;
     constexpr int NC = N < 32 ? N : 32; // values a reduce_scatter chunk
     constexpr int CH = N / NC;          // chunks
@@ -460,7 +517,7 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
     float xn[CH];
 #pragma unroll
     for (int h = 0; h < CH; ++h) {
-        const int j = (lane & (NC - 1)) + NC * h;
+        const int j = (lane >> kOwner<NC>)+NC * h;
         const int s = j / TB, t = min(j % TB, p.tokens - 1);
         const int k = s * p.hidden + c;
         xn[h] = __ldcg(p.res + static_cast<long long>(t) * K + k) * __ldcg(p.rstd + t * S + s) *
@@ -489,19 +546,21 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
             acc[s * TB + t] = fmaf(v[7], a1.w, d);
         }
     }
+    // The streams' sum in one order at any width: (0 + 1) + (2 + 3).
     float m = 0.0F;
 #pragma unroll
     for (int h = 0; h < CH; ++h) {
         float chunk[NC];
 #pragma unroll
         for (int i = 0; i < NC; ++i) { chunk[i] = acc[h * NC + i]; }
-        m += xn[h] * sigmoidf_(reduce_scatter<NC>(chunk, lane));
+        float pair = xn[h] * sigmoidf_(reduce_scatter<NC>(chunk, lane));
+        pair += __shfl_xor_sync(0xffffffffU, pair, CH == 1 ? 8 : 16);
+        m = h == 0 ? pair : m + pair;
     }
-    // The stream sum: the lanes of one column differ in the value's stream bits.
-#pragma unroll
-    for (int o = TB; o < NC; o <<= 1) { m += __shfl_xor_sync(0xffffffffU, m, o); }
-    if (lane < TB && lane < p.tokens) {
-        p.out[static_cast<long long>(lane) * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
+    if constexpr (CH == 1) { m += __shfl_xor_sync(0xffffffffU, m, 16); }
+    const int t = lane >> kOwner<NC>;
+    if (stores<NC>(lane) && t < TB && t < p.tokens) {
+        p.out[static_cast<long long>(t) * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
     }
 }
 
@@ -735,6 +794,23 @@ __device__ __forceinline__ void mma_chunk(const MDec& d, const __nv_bfloat16* ac
     }
 }
 
+// The values 2 pair, 2 pair + 1 of a column's staged slice: hi + lo BF16, and for the formats with
+// mins the sum of each 32-value chunk, whose sixteen pairs are half a warp's lanes.
+template <Fmt F, int NB, int Pitch, int Chunks>
+__device__ __forceinline__ void stage_pair(__nv_bfloat16 (&act)[2][NB][Pitch],
+                                           float (&sums)[NB][Chunks], int t, int pair, float2 a) {
+    const float hx                                     = __bfloat162float(__float2bfloat16(a.x));
+    const float hy                                     = __bfloat162float(__float2bfloat16(a.y));
+    *reinterpret_cast<unsigned*>(&act[0][t][2 * pair]) = bf16_pair(hx, hy);
+    *reinterpret_cast<unsigned*>(&act[1][t][2 * pair]) = bf16_pair(a.x - hx, a.y - hy);
+    if constexpr (has_min(F)) {
+        float s = a.x + a.y;
+#pragma unroll
+        for (int o = 8; o > 0; o >>= 1) { s += __shfl_xor_sync(0xffffffffU, s, o); }
+        if ((pair & 15) == 0) { sums[t][pair >> 4] = s; }
+    }
+}
+
 // Resident CTAs an SM the tensor-core kernels are compiled for. Without an early start (sm_80-89)
 // the grids run cold, so occupancy is what keeps the weight loads in flight: 4 down CTAs (64
 // registers) and 8 up CTAs an SM, for the 8-column instantiations (the 16-column ones spill under
@@ -827,20 +903,11 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
             ss[tc] = on ? fmaf(v.x, v.x, v.y * v.y) : 0.0F;
             if (on) { a = make_float2(v.x * gm.x, v.y * gm.y); }
         }
-        const float hx                                    = __bfloat162float(__float2bfloat16(a.x));
-        const float hy                                    = __bfloat162float(__float2bfloat16(a.y));
-        *reinterpret_cast<unsigned*>(&act[0][t][2 * tid]) = bf16_pair(hx, hy);
-        *reinterpret_cast<unsigned*>(&act[1][t][2 * tid]) = bf16_pair(a.x - hx, a.y - hy);
-        if constexpr (has_min(F)) {
-            float s = a.x + a.y;
-#pragma unroll
-            for (int o = 8; o > 0; o >>= 1) { s += __shfl_xor_sync(0xffffffffU, s, o); }
-            if ((lane & 15) == 0) { asum[t][tid >> 4] = s; }
-        }
+        stage_pair<F>(act, asum, t, tid, a);
     }
     {
         const float v = reduce_scatter<TB>(ss, lane);
-        if (lane < TB) { warp_ss[warp][lane] = v; }
+        if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
     if (tid < NB) {
@@ -957,22 +1024,221 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
     }
 }
 
-constexpr int kUpThreads = 128; // 4 warps
-constexpr int kUpMChans  = 16;  // channels a CTA: a warp's m16 tile is 4 channels
+// The down projection of a wide call, down_mma_kernel's arithmetic in its order, so its bytes, in
+// one of two cuts of kWideColumns columns of a 512-value slice. For throughput a CTA has every row
+// of the weight, a warp sixteen, so each activation is staged once, and a warp takes the slice's
+// quarters in turn. A call that would leave SMs idle has the rows in bands (grid z), a band a CTA,
+// four warps to sixteen rows, a quarter each, at the same time. down_reduce_kernel adds the slices
+// up.
+constexpr int kWideTiles   = 4;
+constexpr int kWideColumns = 8 * kWideTiles;
+constexpr int kWideWarps   = 17; // the 256 rows of the low rank and the inject rows
+constexpr int kBandTiles   = 4;  // sixteens of rows a band; the last has the one left over too
+constexpr int kBandWarps   = 4 * (kBandTiles + 1);
+
+template <Fmt F>
+struct WideStage {
+    __nv_bfloat16 act[2][kWideColumns][kMPitch];
+    float asum[kWideColumns][kMChunks];
+    float warp_ss[8][kWideColumns];
+};
+
+template <Fmt F>
+struct Quarter { // 128 values of the lane's two rows
+    MHead<F> ha, hb;
+    MChunk<F> ca[4], cb[4];
+};
+
+template <Fmt F>
+__device__ __forceinline__ Quarter<F> load_quarter(const WRef& w, int ra, int rb, int k, int q) {
+    Quarter<F> r;
+    r.ha = load_mhead<F>(w, ra, k);
+    r.hb = load_mhead<F>(w, rb, k);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        r.ca[i] = load_mchunk<F>(w, ra, k + 32 * i, q);
+        r.cb[i] = load_mchunk<F>(w, rb, k + 32 * i, q);
+    }
+    return r;
+}
+
+// R' at the values k, k + 1 of the call's column t.
+__device__ __forceinline__ float2 entry_pair(const DownParams& p, int t, int k, int stream) {
+    const long long at = static_cast<long long>(t) * S * p.hidden + k;
+    if (p.entry == static_cast<int>(Qwen4HcEntry::Plain)) {
+        return *reinterpret_cast<const float2*>(p.res_in + at);
+    }
+    const long long from = p.entry == static_cast<int>(Qwen4HcEntry::Widen)
+                               ? at
+                               : static_cast<long long>(t) * p.hidden + k - stream * p.hidden;
+    const float2 b = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(p.block + from));
+    if (p.entry != static_cast<int>(Qwen4HcEntry::Combine)) { return b; }
+    const float w  = 2.0F * sigmoidf_(p.inj_in[t * S + stream]);
+    const float2 x = *reinterpret_cast<const float2*>(p.res_in + at);
+    return make_float2(fmaf(w, b.x, x.x), fmaf(w, b.y, x.y));
+}
+
+template <Fmt F, bool kBands>
+__global__ void __launch_bounds__(32 * (kBands ? kBandWarps : kWideWarps), 1)
+    down_wide_kernel(DownParams p) {
+    constexpr int NT = kWideTiles, NB = kWideColumns;
+    constexpr int kPieces = 8 * NB, kBatch = 8; // a warp stages 64 values of a column a piece
+    extern __shared__ __align__(16) char shared[];
+    auto& stage   = *reinterpret_cast<WideStage<F>*>(shared);
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
+    const int warps = blockDim.x / 32, K = S * p.hidden, k_base = blockIdx.x * kMSlice;
+    const int first = blockIdx.y * NB, stream = k_base / p.hidden;
+    const int tile = kBands ? warp >> 2 : warp, quarter = kBands ? warp & 3 : 0;
+    const int band = blockIdx.z * kBandTiles, row = (band + tile) * 16;
+    const bool computes = tile < kBandTiles || !kBands || blockIdx.z + 1 == gridDim.z;
+    const int ra = min(row + g, p.n - 1), rb = min(row + g + 8, p.n - 1);
+    Quarter<F> next = load_quarter<F>(p.w, ra, rb, k_base + 128 * quarter, q);
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+
+    const bool writes = blockIdx.z == 0; // the residual and the norms' parts, once
+    for (int piece0 = warp; piece0 < kPieces; piece0 += kBatch * warps) {
+        float2 r[kBatch];
+#pragma unroll
+        for (int i = 0; i < kBatch; ++i) {
+            const int piece = piece0 + i * warps, t = first + piece / 8;
+            r[i] = make_float2(0.0F, 0.0F);
+            if (piece < kPieces && t < p.tokens) {
+                r[i] = entry_pair(p, t, k_base + 64 * (piece % 8) + 2 * lane, stream);
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < kBatch; ++i) {
+            const int piece = piece0 + i * warps, t = piece / 8, pair = 32 * (piece % 8) + lane;
+            if (piece >= kPieces) { break; }
+            const int k = k_base + 2 * pair;
+            if (writes && p.res_out != nullptr && first + t < p.tokens) {
+                *reinterpret_cast<float2*>(p.res_out + static_cast<long long>(first + t) * K + k) =
+                    r[i];
+            }
+            float ss[1] = {fmaf(r[i].x, r[i].x, r[i].y * r[i].y)};
+            ss[0]       = reduce_scatter<1>(ss, lane);
+            if (lane == 0) { stage.warp_ss[piece % 8][t] = ss[0]; }
+            const float2 gm = *reinterpret_cast<const float2*>(p.gamma + k);
+            stage_pair<F>(stage.act, stage.asum, t, pair,
+                          make_float2(r[i].x * gm.x, r[i].y * gm.y));
+        }
+    }
+    __syncthreads();
+    if (writes && tid < NB && first + tid < p.tokens) {
+        float sum = 0.0F;
+#pragma unroll
+        for (int w = 0; w < 8; ++w) { sum += stage.warp_ss[w][tid]; }
+        p.ss_part[(first + tid) * gridDim.x + blockIdx.x] = sum;
+    }
+
+    const auto quarter_sums = [&](const Quarter<F>& now, int kq, float (&acc)[NT][4]) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int kl = 128 * kq + 32 * i;
+            const MDec d = mdecode<F>(now.ha, now.hb, now.ca[i], now.cb[i], k_base + kl);
+            mma_chunk<F, NT>(d, &stage.act[0][0][0], kMPitch, NB * kMPitch, kl,
+                             &stage.asum[0][4 * kq + i], kMChunks, lane, acc);
+        }
+    };
+    // Element e of a tile's sums: column 8 (e / 4) + 2 q + (e & 1), row g + 4 (e & 2).
+    const auto store = [&](int in_row, int in_lane, int e, float sum) {
+        const int t = first + 8 * (e / 4) + 2 * (in_lane & 3) + (e & 1),
+                  n = in_row + (in_lane >> 2) + 4 * (e & 2);
+        if (t < p.tokens && n < p.n) {
+            p.part[(static_cast<long long>(t) * gridDim.x + blockIdx.x) * p.n + n] = sum;
+        }
+    };
+    if constexpr (kBands) {
+        float acc[NT][4] = {};
+        if (computes) { quarter_sums(next, quarter, acc); }
+        __syncthreads();
+        // The activations are spent: their place takes the quarters' sums.
+        auto& sums = *reinterpret_cast<float (*)[kBandTiles + 1][4 * NT][32]>(shared);
+#pragma unroll
+        for (int e = 0; e < 4 * NT; ++e) { (&sums)[quarter][tile][e][lane] = acc[e / 4][e % 4]; }
+        __syncthreads();
+        if (!computes) { return; }
+        // A warp adds up a quarter of its tile.
+#pragma unroll
+        for (int i = 0; i < NT; ++i) {
+            const int e = NT * quarter + i;
+            float sum   = (&sums)[0][tile][e][lane];
+#pragma unroll
+            for (int kq = 1; kq < 4; ++kq) { sum += (&sums)[kq][tile][e][lane]; }
+            store(row, lane, e, sum);
+        }
+    } else {
+        float part[NT][4];
+        for (int kq = 0; kq < 4; ++kq) {
+            const Quarter<F> now = next;
+            if (kq < 3) { next = load_quarter<F>(p.w, ra, rb, k_base + 128 * (kq + 1), q); }
+            float acc[NT][4] = {};
+            quarter_sums(now, kq, acc);
+#pragma unroll
+            for (int e = 0; e < 4 * NT; ++e) {
+                part[e / 4][e % 4] =
+                    kq == 0 ? acc[e / 4][e % 4] : part[e / 4][e % 4] + acc[e / 4][e % 4];
+            }
+        }
+#pragma unroll
+        for (int e = 0; e < 4 * NT; ++e) { store(row, lane, e, part[e / 4][e % 4]); }
+    }
+}
+
+// The slices of a wide call's down projection added up, a CTA a column: the norms, lo, inject.
+__global__ void __launch_bounds__(kThreads) down_reduce_kernel(DownParams p) {
+    __shared__ float rs[S];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int t = blockIdx.x, tid = threadIdx.x;
+    const int per_stream = p.hidden / kMSlice, splits = S * per_stream;
+    if (tid < S) {
+        float sum = 0.0F;
+        for (int j = 0; j < per_stream; ++j) {
+            sum += p.ss_part[t * splits + tid * per_stream + j];
+        }
+        rs[tid]             = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+        p.rstd[t * S + tid] = rs[tid];
+    }
+    __syncthreads();
+    for (int n = tid; n < p.n; n += kThreads) {
+        const float* part = p.part + static_cast<long long>(t) * splits * p.n + n;
+        float y           = 0.0F;
+        for (int j = 0; j < splits; j += 4) { // H is a multiple of 512: four streams' slices
+            float v[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { v[i] = part[static_cast<long long>(j + i) * p.n]; }
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { y = fmaf(rs[(j + i) / per_stream], v[i], y); }
+        }
+        y *= 1.0F / S;
+        if (n < L) {
+            p.lo[static_cast<long long>(t) * L + n] = y * sigmoidf_(y);
+        } else {
+            p.inject[t * S + (n - L)] = y;
+        }
+    }
+}
+
+constexpr int kUpWarps = 4; // a decode call's CTA and a banded one's: a warp's tile is 4 channels
+constexpr int kWideUpWarps = 16; // a wide call's, its columns staged for four times the channels
 constexpr int kUpPitch   = L + 16;
 constexpr int kUpChunks  = L / 32;
 
 // The up projection on tensor cores. A warp: one m16 tile, rows s * H + c for 4 channels c and
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
 // the other two from lane ^ 16, the gate times the norm, the streams' mean.
-template <Fmt F, int TB>
-__global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_kernel(UpParams p) {
-    constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
+template <Fmt F, int TB, int Warps = kUpWarps>
+__global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
+    up_mma_kernel(UpParams call) {
+    const UpParams p = call.pass<TB>();
+    constexpr int NT = TB > 8 ? TB / 8 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 los[2][NB][kUpPitch];
     __shared__ float lsum[NB][kUpChunks];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int g = lane >> 2, q = lane & 3;
-    const int c  = blockIdx.x * kUpMChans + warp * 4 + (g & 3);
+    const int c  = (blockIdx.x * Warps + warp) * 4 + (g & 3);
     const int sa = g >> 2, sb = sa + 2;
     const int ra = sa * p.hidden + c, rb = sb * p.hidden + c;
     const MHead<F> ha = load_mhead<F>(p.w, ra, 0);
@@ -991,12 +1257,16 @@ __global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_
 #endif
     pdl::wait_for_dependencies();
 
-    // lo (two values a thread a column) and the epilogue's normalized inputs, loads together.
-    float2 lv[TB];
+    // lo, a warp 64 values of a column a piece, and the epilogue's normalized inputs, loads
+    // together.
+    constexpr int kLoads = 4 * TB / Warps;
+    static_assert(kLoads * Warps == 4 * TB, "whole pieces");
+    float2 lv[kLoads];
 #pragma unroll
-    for (int t = 0; t < TB; ++t) {
-        lv[t] = __ldcg(reinterpret_cast<const float2*>(
-            p.lo + static_cast<long long>(min(t, p.tokens - 1)) * L + 2 * tid));
+    for (int i = 0; i < kLoads; ++i) {
+        const int piece = i * Warps + warp, t = min(piece / 4, p.tokens - 1);
+        lv[i] = __ldcg(reinterpret_cast<const float2*>(p.lo + static_cast<long long>(t) * L +
+                                                       64 * (piece % 4) + 2 * lane));
     }
     const int K = S * p.hidden;
     float xa[NT][2], xb[NT][2];
@@ -1012,18 +1282,11 @@ __global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_
         }
     }
 #pragma unroll
-    for (int t = 0; t < NB; ++t) {
-        const float2 a = t < TB && t < p.tokens ? lv[t < TB ? t : 0] : make_float2(0.0F, 0.0F);
-        const float hx = __bfloat162float(__float2bfloat16(a.x));
-        const float hy = __bfloat162float(__float2bfloat16(a.y));
-        *reinterpret_cast<unsigned*>(&los[0][t][2 * tid]) = bf16_pair(hx, hy);
-        *reinterpret_cast<unsigned*>(&los[1][t][2 * tid]) = bf16_pair(a.x - hx, a.y - hy);
-        if constexpr (has_min(F)) {
-            float s = a.x + a.y;
-#pragma unroll
-            for (int o = 8; o > 0; o >>= 1) { s += __shfl_xor_sync(0xffffffffU, s, o); }
-            if ((lane & 15) == 0) { lsum[t][tid >> 4] = s; }
-        }
+    for (int i = 0; i < 4 * NB / Warps; ++i) {
+        const int piece = i * Warps + warp, t = piece / 4;
+        const bool on = i < kLoads && t < p.tokens;
+        stage_pair<F>(los, lsum, t, 32 * (piece % 4) + lane,
+                      on ? lv[i < kLoads ? i : 0] : make_float2(0.0F, 0.0F));
     }
     __syncthreads();
 
@@ -1085,6 +1348,8 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     // A CTA a (stream, column), four consecutive channels a thread a pass.
     __shared__ float part[kNormThreads / 32];
     __shared__ float rstd_s;
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int s = blockIdx.x, t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const long long base = static_cast<long long>(t) * S * p.hidden + s * p.hidden;
     float ss             = 0.0F;
@@ -1123,6 +1388,8 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
 // first `rank` rows are the low rank, the rest (if any) the inject rows.
 __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
                                  __nv_bfloat16* lo, float* inject) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (idx >= static_cast<long long>(n) * tokens) { return; }
     const int t = static_cast<int>(idx / n), r = static_cast<int>(idx % n);
@@ -1139,6 +1406,8 @@ __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int to
 __global__ void __launch_bounds__(kNormThreads)
     inject_rows_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject) {
     __shared__ float part[kNormThreads / 32];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int r = blockIdx.x, t = blockIdx.y, tid = threadIdx.x;
     const float* row       = w + static_cast<long long>(r) * K;
     const __nv_bfloat16* x = xn + static_cast<long long>(t) * K;
@@ -1157,6 +1426,8 @@ __global__ void __launch_bounds__(kNormThreads)
 // mixed[c, t] = 1/4 sum_s R'[sH + c, t] rstd[s, t] gamma[sH + c] sigmoid(gate[sH + c, t]).
 __global__ void gate_mix_kernel(const float* res, const float* rstd, const float* gamma,
                                 const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int c = 2 * (blockIdx.x * blockDim.x + threadIdx.x), t = blockIdx.y;
     if (c >= hidden) { return; }
     const long long base = static_cast<long long>(t) * S * hidden;
@@ -1313,7 +1584,7 @@ DownFn down_mma_fn(int tb) {
 }
 
 template <Fmt F>
-UpFn up_mma_fn(int tb) {
+UpFn up_mma_fn(int tb, bool bands) {
     switch (tb) {
     case 1:
         return up_mma_kernel<F, 1>;
@@ -1323,8 +1594,11 @@ UpFn up_mma_fn(int tb) {
         return up_mma_kernel<F, 4>;
     case 8:
         return up_mma_kernel<F, 8>;
-    default:
+    case 16:
         return up_mma_kernel<F, 16>;
+    default:
+        return bands ? up_mma_kernel<F, kWideColumns, kUpWarps>
+                     : up_mma_kernel<F, kWideColumns, kWideUpWarps>;
     }
 }
 
@@ -1344,18 +1618,18 @@ DownFn down_mma_for(Fmt f, int tb) {
     }
 }
 
-UpFn up_mma_for(Fmt f, int tb) {
+UpFn up_mma_for(Fmt f, int tb, bool bands) {
     switch (f) {
     case Fmt::Q8:
-        return up_mma_fn<Fmt::Q8>(tb);
+        return up_mma_fn<Fmt::Q8>(tb, bands);
     case Fmt::Bf16:
-        return up_mma_fn<Fmt::Bf16>(tb);
+        return up_mma_fn<Fmt::Bf16>(tb, bands);
     case Fmt::Q4K:
-        return up_mma_fn<Fmt::Q4K>(tb);
+        return up_mma_fn<Fmt::Q4K>(tb, bands);
     case Fmt::Q5K:
-        return up_mma_fn<Fmt::Q5K>(tb);
+        return up_mma_fn<Fmt::Q5K>(tb, bands);
     default:
-        return up_mma_fn<Fmt::Q6K>(tb);
+        return up_mma_fn<Fmt::Q6K>(tb, bands);
     }
 }
 
@@ -1434,6 +1708,48 @@ DownFn down_kernel_for(Fmt f, int tb) {
     }
 }
 
+// Bands of a wide call's rows where their CTAs are little more than the SMs. Measured (us a mix at
+// 32 / 64 / 96 / 128 columns, every row a CTA against bands): RTX 5090 39.6 / 43.2 / 46.1 / 47.5
+// against 23.2 / 28.8 / 41.1 / 47.5, RTX 4090 46.5 / 52.8 / 54.0 / 56.2 against 26.5 / 34.1 / 55.9
+// / 62.2, RTX 4060 Ti 51 / 67 / 110 / 125 against 51 / 88 / 125 / 162.
+int wide_bands(int n, int splits, int passes) {
+    const int bands = std::max((n + 15) / 16 / kBandTiles, 1);
+    return 4 * bands * splits * passes <= 5 * device_class().sms ? bands : 1;
+}
+
+template <Fmt F, bool kBands>
+void launch_down_wide(const DownParams& p, dim3 grid, cudaStream_t stream) {
+    const int tiles = (p.n + 15) / 16, bands = static_cast<int>(grid.z);
+    const int warps = kBands ? 4 * (tiles - (bands - 1) * kBandTiles) : tiles;
+    need(warps <= (kBands ? kBandWarps : kWideWarps), "qwen4_hc_mix",
+         "the down projection has more rows than a CTA");
+    static PerDevice<bool> raised;
+    allow_dynamic_smem(raised, down_wide_kernel<F, kBands>, sizeof(WideStage<F>));
+    CUDA_CHECK(pdl::launch_dependent({grid, dim3(32 * warps), sizeof(WideStage<F>), stream},
+                                     down_wide_kernel<F, kBands>, p));
+}
+
+template <Fmt F>
+void launch_down_wide(const DownParams& p, dim3 grid, cudaStream_t stream) {
+    return grid.z > 1 ? launch_down_wide<F, true>(p, grid, stream)
+                      : launch_down_wide<F, false>(p, grid, stream);
+}
+
+void launch_down_wide(Fmt f, const DownParams& p, dim3 grid, cudaStream_t stream) {
+    switch (f) {
+    case Fmt::Q8:
+        return launch_down_wide<Fmt::Q8>(p, grid, stream);
+    case Fmt::Bf16:
+        return launch_down_wide<Fmt::Bf16>(p, grid, stream);
+    case Fmt::Q4K:
+        return launch_down_wide<Fmt::Q4K>(p, grid, stream);
+    case Fmt::Q5K:
+        return launch_down_wide<Fmt::Q5K>(p, grid, stream);
+    case Fmt::Q6K:
+        return launch_down_wide<Fmt::Q6K>(p, grid, stream);
+    }
+}
+
 UpFn up_kernel_for(Fmt f, int tb) {
     switch (f) {
     case Fmt::Q8:
@@ -1456,14 +1772,22 @@ struct DecodeSizes {
 };
 
 DecodeSizes decode_sizes(int hidden, int n, int tokens) {
-    const int tb = token_bucket(tokens), splits = S * hidden / kDownSlice;
+    const int splits = S * hidden / kDownSlice, bucket = token_bucket(tokens);
+    const std::size_t passes = (tokens + bucket - 1) / bucket, tb = passes * bucket;
     // the partials of either geometry: 20-row groups (FMA form) or 32-row groups (MMA form)
     const int rows =
         std::max((n + kDownRows - 1) / kDownRows * kDownRows, (n + kMRows - 1) / kMRows * kMRows);
     return {round256(sizeof(float) * rows * splits * tb),
             round256(sizeof(float) * ((n + kDownRows - 1) / kDownRows) * splits * tb),
             round256(sizeof(float) * L * tokens), round256(sizeof(float) * S * tokens),
-            round256(sizeof(int) * kMaxRowGroups)};
+            round256(sizeof(int) * kMaxRowGroups * passes)};
+}
+
+DecodeSizes wide_sizes(int hidden, int n, int tokens) {
+    const std::size_t columns = tokens, splits = S * hidden / kMSlice;
+    return {round256(sizeof(float) * n * splits * columns),
+            round256(sizeof(float) * splits * columns), round256(sizeof(float) * L * columns),
+            round256(sizeof(float) * S * columns), 0};
 }
 
 struct PrefillSizes {
@@ -1546,10 +1870,12 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     need(hidden > 0 && hidden % kDownSlice == 0 && max_tokens > 0, "qwen4_hc_mix_workspace_bytes",
          "H must be a positive multiple of 512 and max_tokens positive");
     const int n = down.n;
-    // Every decode carve grows with T, so the widest fused call bounds them.
-    const DecodeSizes d =
-        decode_sizes(hidden, n, std::min<int>(max_tokens, kQwen4HcFusedMaxTokens));
-    std::size_t bytes = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
+    // Every carve grows with T, so the widest call bounds them.
+    std::size_t bytes = 0;
+    for (const DecodeSizes& z :
+         {decode_sizes(hidden, n, max_tokens), wide_sizes(hidden, n, max_tokens)}) {
+        bytes = std::max(bytes, z.part + z.ss + z.lo + z.rstd + z.tickets + kSlack);
+    }
     {
         // the unfused form at any width (detail::qwen4_hc_form decides it per width)
         const PrefillSizes p  = prefill_sizes(hidden, n, up.k, max_tokens);
@@ -1579,18 +1905,21 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     const auto* gamma  = static_cast<const float*>(weights.gamma.data);
     auto scope         = workspace.scope();
 
-    need(form == Qwen4HcForm::Unfused || tokens <= kQwen4HcFusedMaxTokens, "qwen4_hc_mix",
-         "the fused form takes at most 16 columns");
     need(form == Qwen4HcForm::Unfused || qwen4_hc_fusable(weights), "qwen4_hc_mix",
          "the fused form takes rank 256 with the inject rows merged into down");
     if (form == Qwen4HcForm::Fused) {
-        const DecodeSizes z = decode_sizes(hidden, weights.down.n, tokens);
-        const int tb        = token_bucket(tokens);
-        const int rgs       = (weights.down.n + kDownRows - 1) / kDownRows;
+        const bool mma  = device_class().features.mma_bf16_native;
+        const bool wide = mma && tokens > kQwen4HcFusedMaxTokens; // tiles of its own
+        const int n     = weights.down.n;
+        const DecodeSizes z =
+            wide ? wide_sizes(hidden, n, tokens) : decode_sizes(hidden, n, tokens);
+        const int tb        = wide ? kWideColumns : token_bucket(tokens);
         const int splits    = K / kDownSlice;
+        const int passes    = (tokens + tb - 1) / tb;
+        const int bands     = wide ? wide_bands(n, splits, passes) : 1;
         DownParams d;
         d.w       = weight_ref(weights.down, fd);
-        d.n       = weights.down.n;
+        d.n       = n;
         d.hidden  = hidden;
         d.tokens  = tokens;
         d.eps     = eps;
@@ -1605,22 +1934,30 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         d.lo      = static_cast<float*>(workspace.alloc_bytes(z.lo).data);
         d.rstd    = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
         d.inject  = inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr;
-        if (int* page = workspace.ticket_page(); page != nullptr) {
-            d.tickets = page + arena_tickets::kQwen4Hc;
+        if (wide) {
+            launch_down_wide(fd, d, dim3(splits, passes, bands), stream);
+            CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kThreads), 0, stream},
+                                             down_reduce_kernel, d));
         } else {
-            d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
-            CUDA_CHECK(cudaMemsetAsync(d.tickets, 0, z.tickets, stream));
-        }
-        const bool mma = device_class().features.mma_bf16_native;
-        if (mma) {
-            const int mrgs = (weights.down.n + kMRows - 1) / kMRows;
-            DownFn fn      = down_mma_for<true>(fd, tb);
-            const bool cl =
-                device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
-            if (!cl) { fn = down_mma_for<false>(fd, tb); }
-            launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
-        } else {
-            launch_decode(down_kernel_for(fd, tb), dim3(rgs, splits), dim3(kThreads), 0, stream, d);
+            if (int* page = workspace.ticket_page(); page != nullptr && passes == 1) {
+                d.tickets = page + arena_tickets::kQwen4Hc;
+            } else {
+                d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
+                CUDA_CHECK(cudaMemsetAsync(d.tickets, 0, z.tickets, stream));
+            }
+            if (mma) {
+                const int mrgs = (n + kMRows - 1) / kMRows;
+                DownFn fn      = down_mma_for<true>(fd, tb);
+                const bool cl  = device_class().features.clusters && splits == kMCluster &&
+                                clusters_fit(fn, mrgs);
+                if (!cl) { fn = down_mma_for<false>(fd, tb); }
+                launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream,
+                              d);
+            } else {
+                launch_decode(down_kernel_for(fd, tb),
+                              dim3((n + kDownRows - 1) / kDownRows, splits, passes), dim3(kThreads),
+                              0, stream, d);
+            }
         }
         UpParams u;
         u.w      = weight_ref(weights.up, fu);
@@ -1631,13 +1968,11 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         u.res    = static_cast<const float*>(out.residual.data);
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
-        if (mma) {
-            launch_decode(up_mma_for(fu, tb), dim3(hidden / kUpMChans), dim3(kUpThreads), 0, stream,
-                          u);
-        } else {
-            launch_decode(up_kernel_for(fu, tb), dim3(hidden / kUpChannels), dim3(kThreads), 0,
-                          stream, u);
-        }
+        const int warps = !mma ? kThreads / 32 : wide && bands == 1 ? kWideUpWarps : kUpWarps;
+        const int chans = mma ? 4 * warps : kUpChannels;
+        launch_decode(mma ? up_mma_for(fu, tb, bands > 1) : up_kernel_for(fu, tb),
+                      dim3((hidden + chans - 1) / chans, 1, passes), dim3(32 * warps), 0, stream,
+                      u);
         return;
     }
 
@@ -1658,27 +1993,27 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     e.gamma   = gamma;
     e.xn      = static_cast<__nv_bfloat16*>(xn.data);
     e.rstd    = rstd;
-    entry_norm_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(e);
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
+                                     entry_norm_kernel, e));
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
-    lo_inject_kernel<<<static_cast<unsigned>((ny + 255) / 256), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(y.data), weights.down.n, rank, tokens,
-        static_cast<__nv_bfloat16*>(lo.data),
-        inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr);
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(
+        pdl::launch_dependent({dim3(static_cast<unsigned>((ny + 255) / 256)), dim3(256), 0, stream},
+                              lo_inject_kernel, static_cast<const __nv_bfloat16*>(y.data),
+                              weights.down.n, rank, tokens, static_cast<__nv_bfloat16*>(lo.data),
+                              inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
     if (weights.inject.data != nullptr) {
-        inject_rows_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(
+        CUDA_CHECK(pdl::launch_dependent(
+            {dim3(S, tokens), dim3(kNormThreads), 0, stream}, inject_rows_kernel,
             static_cast<const float*>(weights.inject.data),
-            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data));
-        CUDA_CHECK(cudaGetLastError());
+            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data)));
     }
     linear(lo, weights.up, gate, policy, workspace, stream);
-    gate_mix_kernel<<<dim3((hidden + 255) / 256, tokens), 128, 0, stream>>>(
-        static_cast<const float*>(out.residual.data), rstd, gamma,
-        static_cast<const __nv_bfloat16*>(gate.data), hidden,
-        static_cast<__nv_bfloat16*>(out.mixed.data));
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(pdl::launch_dependent({dim3((hidden + 255) / 256, tokens), dim3(128), 0, stream},
+                                     gate_mix_kernel, static_cast<const float*>(out.residual.data),
+                                     static_cast<const float*>(rstd), gamma,
+                                     static_cast<const __nv_bfloat16*>(gate.data), hidden,
+                                     static_cast<__nv_bfloat16*>(out.mixed.data)));
 }
 
 } // namespace detail
@@ -1697,9 +2032,24 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 //   against the two linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8: the same line.
 // The line between the two Ampere/Ada rows is the down grid's CTAs an SM, more than 2 taking the
 // 3060's row.
+//
+// The forms round differently (the unfused one passes BF16 between its steps), so the invariant
+// profile runs one at every width: a token's bytes then follow no other token's call. By that
+// profile's times, fused / unfused at 1, 8 and 1024 columns:
+// - RTX 5090 6.9 / 12.5, 9.7 / 13.4, 208 / 281; RTX 4090 the last 293 / 406 (the unfused form took
+//   15 and 4 % off the two boards' decode): fused.
+// - Quadro GV100 17.7 / 93.7, 58 / 95, 4499 / 2277: no tensor cores in either form, fused for the
+//   decode's sake.
+// - RTX 2080 Ti 18.5 / 34.6, 65 / 36, 6566 / 678: linear() has Turing's tensor cores and the fused
+//   kernels have not: unfused.
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
+    const DeviceClass& dc = device_class();
+    if (invariant_routes_active()) {
+        const bool linear_alone =
+            dc.features.mma_tensor && !dc.features.mma_slow && !dc.features.mma_bf16_native;
+        return linear_alone ? Qwen4HcForm::Unfused : Qwen4HcForm::Fused;
+    }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
-    const DeviceClass& dc   = device_class();
     int fused_max           = kQwen4HcFusedMaxTokens;
     if (!dc.features.pdl) { fused_max = kDownCtas > 2 * dc.sms ? 4 : 8; }
     return tokens <= fused_max ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
@@ -1766,8 +2116,8 @@ void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float 
     e.res_in = static_cast<const float*>(residual.data);
     e.gamma  = static_cast<const float*>(weight.data);
     e.xn     = static_cast<__nv_bfloat16*>(out.data);
-    entry_norm_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(e);
-    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
+                                     entry_norm_kernel, e));
 }
 
 } // namespace ninferno::ops

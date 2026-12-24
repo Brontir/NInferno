@@ -1,6 +1,7 @@
 #include "ops/gdn_input_proj/nvfp4/nvfp4_gdn_input_plan.h"
 #include "core/weight.h"
 
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
@@ -16,16 +17,16 @@ enum class Nvfp4GdnInputRoute : std::uint8_t {
     A16,
     A16Exact, // A16Only: tensor-core A16 invariant in T (nvfp4_a16_exact.cuh)
     A4,
-    W4A8, // AllowA8 from 17 tokens: the generic path's int8 W4A8 (generic::owned_prefill_w4a8)
+    W4A8, // AllowA8 in a prefill: the generic path's int8 W4A8 (generic::owned_prefill_w4a8)
 };
 
 // A16Only is the exact contract (ActivationMode::Exact): one token-invariant A16 route at every
-// width. AllowA8 has no 8-bit form among these kernels: it keeps the tuned A16 routes below 17
-// tokens and outside a prefill (decode, any verify), and a prefill call from 17 takes the generic
-// W4A8, both parts in one call (the dispatch asks generic::owned_prefill_w4a8; the workspace
-// query, which cannot know the profile, reserves its planes).
+// width. AllowA8 has no 8-bit form among these kernels: it keeps the tuned A16 routes outside a
+// prefill (decode, any verify), and a prefill call takes the generic W4A8, both parts in one call
+// (the dispatch asks generic::owned_prefill_w4a8; the workspace query reserves its planes).
 Nvfp4GdnInputRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("nvfp4 gdn_input_proj: T must be positive"); }
+    tokens = prefill_route_tokens(tokens);
     if (policy == LinearPolicy::A16Only) { return Nvfp4GdnInputRoute::A16Exact; }
     if (policy == LinearPolicy::AllowA8) {
         return tokens >= 17 ? Nvfp4GdnInputRoute::W4A8 : Nvfp4GdnInputRoute::A16;
@@ -65,7 +66,7 @@ std::size_t nvfp4_gdn_input_workspace_capacity_bytes(LinearPolicy policy, std::i
         return generic::workspace_capacity_bytes(
             {QType::NVFP4, policy, Nvfp4N16384K5120::kOutputRows, Nvfp4N16384K5120::kInputRows,
              generic::Epilogue::Store},
-            nullptr, std::max(min_tokens, 17), max_tokens);
+            nullptr, std::min(std::max(min_tokens, 17), max_tokens), max_tokens);
     }
     return route == Nvfp4GdnInputRoute::A4
                ? nvfp4_a4_workspace_capacity_bytes(max_tokens, Nvfp4N16384K5120::kInputRows)

@@ -215,6 +215,47 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "eight 8-column tiles fit its registers and Q6_K's stages 91 of a block's 99 KiB. A wider "
      "call reads the weight once per 64 columns, the prefill tiles' ground",
      ""},
+    {"kRingMaxExactColumns", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingMaxExactColumns = 96;", 96, "none recorded", "none recorded",
+     "the widest 16-bit tile the kernel is compiled for, 48 tokens, one CTA of 256 threads an SM: "
+     "a lane's sums of twelve 8-column tiles are 108 of its 255 registers with Q4_K's products, "
+     "and Q5_K's stages of 128 rows 98.7 of a block's 99 KiB. The last pass of a call takes them "
+     "where that saves a pass (ring_next_pass)",
+     ""},
+    {"kRingVerifyQuarters", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingVerifyQuarters = 7;", 7, "ga102:82sm, ad102:128sm, gb203:70sm",
+     "RTX 3090, RTX 4090, RTX 5070 Ti",
+     "ring_verify_pays's comment: the 16-bit tile against the ranking's first other route, "
+     "route_tune graphs of 20 single matrices of 0.5 to 59 M weights in seven formats at 12 to 48 "
+     "tokens, 980 cells a board, 2026-12-24. The mean of what the choice takes over the faster "
+     "of the two: the tile everywhere 17.8, 20.2 and 5.5 %, by the shares 0.7, 2.3 and 1.3 %. "
+     "Between the shares timed: at 1.56 units a CTA the matrix kernel leads (RTX 3090), at 1.83 "
+     "the tile (RTX 5070 Ti); a whole 2 leaves 1.4, 1.0 and 3.5 % at 12 to 32 tokens",
+     ""},
+    {"kRingVerifyWork", Basis::Fitted, "generic_ring_shape.h",
+     "inline constexpr long long kRingVerifyWork = 700000;", 700000,
+     "ga102:82sm, ad102:128sm, gb203:70sm", "RTX 3090, RTX 4090, RTX 5070 Ti",
+     "ring_verify_pays's comment: the int8 tile of pairs against the ranking's first other "
+     "route, the same matrices in Q4_K, Q6_K, Q8_0 and IQ3_XXS at 12 to 48 tokens, 640 cells a "
+     "board, 2026-12-24: the tile everywhere 8.3, 13.0 and 2.8 %, by the work 1.2, 1.9 and "
+     "1.5 %. One number for three boards whose own best are 0.7 to 0.8 M, 0.8 M and 0.5 M: 0.6 "
+     "M leaves 1.5, 2.1 and 1.3 %, 0.8 M 1.2, 1.3 and 2.2 %",
+     ""},
+    {"kRingWaitColumns", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingWaitColumns = 48;", 48, "ad103:66sm, ad102:128sm",
+     "RTX 4070 Ti SUPER, RTX 4090",
+     "multiply's comment (generic_ring.cuh): Q4_K's and Q4_0's 16-bit tiles that quantize "
+     "their own activation keep 1 to 6 values a unit in the frame at 56 and 64 columns "
+     "(sm_89, tools/kernel_facts/frame_reads.py), with the wait none; at 48 columns none either "
+     "way, and Q4_K 3840x15360 at 24 tokens is within 0.6 % with it. No choice of a route: a "
+     "form of the kernel",
+     ""},
+    {"kRingWaitTiles", Basis::Measured, "generic_ring_shape.h",
+     "inline constexpr int kRingWaitTiles = 4;", 4, "ad103:66sm, ad102:128sm",
+     "RTX 4070 Ti SUPER, RTX 4090",
+     "multiply's comment (generic_ring.cuh): the one count timed, against no wait. No choice of "
+     "a route: a form of the kernel",
+     ""},
     {"kRingSplitMostRowBytes", Basis::Measured, "generic_ring_shape.h",
      "inline constexpr int kRingSplitMostRowBytes = 144;", 144, "ga106:28sm, ga102:82sm",
      "RTX 3060, RTX 3090",
@@ -316,7 +357,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "timing of its own (the timing is the single-sequence rule's, RTX 5070 Ti)",
      ""},
     {"Ask: lanes at the builders", Basis::Structural, "route_authorities.cpp",
-     "tokens, ops::round_lanes(),", 0, kUnknown, kUnknown,
+     "asked_tokens(profile, tokens), ops::round_lanes(),", 0, kUnknown, kUnknown,
      "resolve_ask and ask_below_profiles read the lane count from ops::round_lanes() (the rule "
      "above reads it from the Ask): a contract of where the value comes from, with no timing of "
      "its own (the timing is mmq_verify_rule's single-sequence rule, RTX 5070 Ti)",

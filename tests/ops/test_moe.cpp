@@ -3,7 +3,8 @@
 // without renormalization, scales and biases, all three activations, both gate/up row orders, a
 // shared expert with and without its gate, both epilogues, decode, streaming and prefill widths.
 // Then the route contract: under the prefill profile a token's bytes do not depend on its call,
-// on the default routes and on the plans a route table gives (narrower jobs included).
+// on the default routes and on the plans a route table gives (narrower jobs included), but for a
+// shared expert whose short calls have a kernel of their own (prefill_widths.h).
 //
 // The oracle evaluates the formula in FP64 from the exact stored-weight decode and rounds where
 // the Op's contract rounds (the activation product and each expert's output to BF16; the shared
@@ -22,6 +23,8 @@
 #include "ninferno/ops/route_table.h"
 #include "ninferno/ops/weight_input.h"
 #include "ops/common/native_nvfp4.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/quantized_weight.h"
@@ -638,10 +641,14 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
     return failures;
 }
 
-// Under the prefill profile every call of 17 tokens or more gives a token the same bytes.
+// Under the prefill profile every call gives a token the same bytes, the narrow ones a prompt's
+// last tokens may leave included; where the shared expert runs those on a kernel of their own,
+// every longer one.
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
+    const std::int32_t apart =
+        l.has_shared ? test::ring_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
     const std::int32_t wide = 300;
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -649,16 +656,22 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     const Run reference = run_op(c, l, x, 0, wide, residual);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
+        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
         {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}};
+    int compared = 0;
     for (const auto [offset, t] : windows) {
+        if (t <= apart) continue;
         const Run run = run_op(c, l, x, offset, t, residual);
+        ++compared;
         if (std::memcmp(run.out.data(), reference.out.data() + static_cast<std::size_t>(offset) * c.hidden,
                         run.out.size() * 2) != 0) {
             std::cerr << c.label << " invariance: window " << offset << "+" << t << " differs\n";
             ++failures;
         }
     }
-    if (failures == 0) std::cout << c.label << ": 8 windows byte-identical to the wide call\n";
+    if (failures == 0) {
+        std::cout << c.label << ": " << compared << " windows byte-identical to the wide call\n";
+    }
     return failures;
 }
 
@@ -1423,18 +1436,21 @@ int check_table_plans() {
         Case c;
         std::uint32_t seed;
         std::int32_t tokens;
+        bool prefill;
         const char* plan;
-    } cases[] = {{oss_like(), 83U, 8, "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1"},
-                 {oss_like(), 83U, 300, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
-                 {qwen3_like(), 85U, 300, "rmma.m1.n8.w4x1|rmma.m1.n4.w4x1"}};
+    } cases[] = {{oss_like(), 83U, 8, false, "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1"},
+                 // What is left of a prompt for a last call plans as the prompt's other calls do.
+                 {oss_like(), 83U, 8, true, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
+                 {oss_like(), 83U, 300, true, "rmma.m1.n4.w4x1|rmma.m1.n4.w4x1"},
+                 {qwen3_like(), 85U, 300, true, "rmma.m1.n8.w4x1|rmma.m1.n4.w4x1"}};
 
     for (const auto& k : cases) {
         const Layer l = make_layer(k.c, k.seed);
         const auto plan = ops::detail::moe::plan_name(
-            ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, true));
+            ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, k.prefill));
         if (plan != k.plan) {
-            std::cerr << k.c.label << " T=" << k.tokens << ": the table is not steering (" << plan
-                      << ")\n";
+            std::cerr << k.c.label << " T=" << k.tokens << (k.prefill ? " of a prompt" : "")
+                      << ": the table is not steering (" << plan << ")\n";
             ++failures;
         }
     }

@@ -1,6 +1,7 @@
 #include "ops/linear_swiglu/fp8/fp8_linear_swiglu_plan.h"
 
 #include "core/weight.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/linear/fp8/fp8_policy.h"
 
 #include "ops/linear/fp8/fp8_a8_plan.h"
@@ -26,6 +27,7 @@ enum class Fp8LinearSwiGluRoute : std::uint8_t {
 
 Fp8LinearSwiGluRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
     if (tokens <= 0) { throw std::invalid_argument("fp8 linear_swiglu: T must be positive"); }
+    tokens = prefill_route_tokens(tokens);
     if (policy == LinearPolicy::A16Only) { return Fp8LinearSwiGluRoute::A16; }
     if (!allows_a8(policy)) {
         throw std::invalid_argument("fp8 linear_swiglu admits only A16 or A8");
@@ -48,12 +50,11 @@ std::size_t fp8_linear_swiglu_workspace_capacity_bytes(LinearPolicy policy, std:
         throw std::invalid_argument("fp8 linear_swiglu workspace: invalid token interval");
     }
     (void)resolve_route(policy, min_tokens);
-    (void)resolve_route(policy, max_tokens);
-    const bool interval_uses_a8 = fp8_a8_allowed(policy) && max_tokens >= 5;
-    return interval_uses_a8 ? fp8_a8_workspace_capacity_bytes(
-                                  max_tokens, Fp8N34816K5120::kInputRows,
-                                  fp8_linear_swiglu_partial_capacity_bytes(max_tokens))
-                            : 0;
+    return resolve_route(policy, max_tokens) == Fp8LinearSwiGluRoute::A8
+               ? fp8_a8_workspace_capacity_bytes(
+                     max_tokens, Fp8N34816K5120::kInputRows,
+                     fp8_linear_swiglu_partial_capacity_bytes(max_tokens))
+               : 0;
 }
 
 void fp8_linear_swiglu_dispatch(const Tensor& x, const Weight& weight, Tensor& out,

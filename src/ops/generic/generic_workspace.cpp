@@ -15,6 +15,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/route_pins.h"
 
@@ -97,6 +98,8 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qt
     case Family::RingMma:
         return ring_workspace_bytes(route.schedule, *format_facts(qtype).codec, k, rows, epilogue,
                                     tokens);
+    case Family::WideMma:
+        return wide_workspace_bytes(k, rows, epilogue, tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:
@@ -138,9 +141,10 @@ std::size_t rmma_group_sums_bytes(WeightCodec codec, std::int32_t k, std::int32_
 namespace {
 // Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
 // weight itself (no FP16 copy): a format it reads, whole K runs, and the speed profile's widths
-// (volta_hmma_max_tokens; inside a prefill a call of 17 tokens or more takes the tiled route).
+// (volta_hmma_max_tokens; inside a prefill every call takes the tiled route, prefill_route_tokens).
 bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
-    if (max_tokens > volta_hmma_max_tokens() || current_features().mma_tensor) return false;
+    if (prefill_route_tokens(max_tokens) > volta_hmma_max_tokens() || current_features().mma_tensor)
+        return false;
     Weight w{};
     w.qtype = qtype;
     try {
@@ -152,7 +156,8 @@ bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
 
 std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows, std::int32_t k,
                                           std::int32_t max_tokens, bool swiglu) {
-    if (max_tokens < kPrefillBandMinTokens || volta_hmma_interval(qtype, k, max_tokens) ||
+    if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens ||
+        volta_hmma_interval(qtype, k, max_tokens) ||
         !volta_cutlass_runs(volta_cutlass_only_qtype(qtype), max_tokens) ||
         !volta_cutlass_qtype(qtype))
         return 0;
@@ -294,10 +299,11 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     // The W4A4 plane grows with T; any W4A4 route in the interval is bounded by the largest T.
     // A build without the W4A4 kernels (sm_89, sm_86) runs those calls on W4A8 (below).
     const std::int8_t forced = route_probe_state.quantized_act;
+    const bool band          = prefill_route_tokens(max_tokens) >= kPrefillBandMinTokens;
     const bool a4            = problem.qtype == QType::NVFP4 && w4a4_schedule_count() > 0 &&
                     allows_a4(problem.policy) &&
                     (weight == nullptr || allows_w4a4(*weight, problem.policy)) && forced != 0 &&
-                    (max_tokens >= kPrefillBandMinTokens || forced == 1);
+                    (band || forced == 1);
     if (a4) {
         return with_gather(route_workspace_bytes(Route{Family::W4a4Mma, 0}, problem.k, max_tokens));
     }
@@ -308,7 +314,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     const bool a8          = w4a8_supports(problem.qtype) && allows_a8(problem.policy) &&
                     w4a8_k_admits(problem.qtype, problem.k) &&
                     (weight == nullptr || allows_w4a8(*weight, problem.policy)) && forced != 0 &&
-                    ((max_tokens >= kPrefillBandMinTokens && !volta_tiled) || forced == 1);
+                    ((band && !volta_tiled) || forced == 1);
     // R8 at verify widths reads the same planes (the activation quantized once per call). Every
     // format with the pre-quantized form: the dense tuner may give it R8 at verify widths.
     const bool r8_verify = r8_verify_compiled(problem.qtype) && allows_a8(problem.policy) &&
@@ -325,7 +331,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
         const std::int32_t hi = prefill ? max_tokens : std::min(max_tokens, kMmqMaxTokens);
         const std::int32_t t  = std::min(max_tokens, prefill ? kMmqPrefillSlice : kMmqMaxTokens);
         if (ggml_mmq_format(problem.qtype) && allows_a8(problem.policy) && forced != 0 &&
-            hi >= std::max(min_tokens, kMmqMinTokens) &&
+            prefill_route_tokens(hi) >= std::max(min_tokens, kMmqMinTokens) &&
             (problem.n % ggml_mmq::kRowMultiple) == 0 && (problem.k % ggml_mmq::kKMultiple) == 0 &&
             ggml_mmq::device_supported()) {
             const std::int32_t plane_rows =
@@ -348,6 +354,10 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
             forced != 0 ? ring_capacity_bytes(problem, weight, min_tokens, max_tokens) : 0;
         ring > 0) {
         mmq = std::max(mmq, ring + kGgmlArenaSlack);
+    }
+    // The wide tile of the prefill profile; a route probe answers before it.
+    if (forced < 0) {
+        mmq = std::max(mmq, wide_capacity_bytes(problem, weight, min_tokens, max_tokens));
     }
     // Volta's tiled route decodes into FP16 rows for CUTLASS (volta_cutlass_runs).
     const bool only = weight != nullptr ? volta_cutlass_only(codec_of(*weight))

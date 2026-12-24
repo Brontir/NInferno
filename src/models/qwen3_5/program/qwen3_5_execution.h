@@ -53,6 +53,9 @@ public:
                          const VisionPrefillPlan& plan,
                          std::size_t& handoff_peak_bytes) const override;
 
+    [[nodiscard]] std::uint32_t
+    joined_call_tokens(std::uint32_t chunk, std::uint32_t cursor, std::uint32_t end,
+                       std::span<const std::uint32_t> frontiers) const override;
     [[nodiscard]] std::uint32_t prefill_call_tokens(std::uint32_t chunk, std::uint32_t cursor,
                                                     std::uint32_t end) const override;
     [[nodiscard]] execution::PrefillChunkResult
@@ -86,6 +89,8 @@ public:
     void mtp_decode_batch(execution::MtpBatchContext& state, std::int32_t batch_size,
                           std::uint32_t k, execution::MtpCausalAttentionEnvelopes envelopes,
                           DecodeGraphExecutable* executable) const override;
+    void append_prefill_context(execution::PrefillContext& state, const Tensor& features,
+                                const Tensor& positions) const override;
     void dflash_append_context(execution::DFlashAppendContext& state, const Tensor& features,
                                const Tensor& positions, const Tensor& commit_counts,
                                const Tensor& lanes, const Tensor& table_rows,

@@ -365,6 +365,19 @@ void check_ring(const std::filesystem::path& directory) {
     check(by.unranked == (std::ranges::find(by.routes, ring) != by.routes.end()) &&
               !duel_menu_query(board, p, 6, 1, false, 0).unranked,
           "no rule and no score is behind it there, and the menu says so");
+    // A matrix of too little work for the tile's CTAs (ring_verify_pays). To eight tokens its
+    // rule names the tile all the same and a duel has the word; past them the ranking has the
+    // call, and the tile is timed beside it unranked.
+    Problem small  = p;
+    small.n        = 1024;
+    small.k        = 2048;
+    const auto few = duel_menu_query(board, small, 8, 1, false, 0);
+    const auto far = duel_menu_query(board, small, 12, 1, false, 0);
+    check(!few.routes.empty() && few.routes.front() == ring && !few.unranked,
+          "a small matrix keeps the tile to eight tokens");
+    check(!far.routes.empty() && far.routes.front() != ring &&
+              far.unranked == (std::ranges::find(far.routes, ring) != far.routes.end()),
+          "and is ranked past them");
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };

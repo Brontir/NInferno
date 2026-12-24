@@ -95,8 +95,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                    : std::nullopt),
       dflash_host(is_masked_draft_backend(plan.speculative_backend)
                       ? std::make_optional<PinnedHostBuffer>(sizeof(qwen3_5::DFlashDecodeIngress) +
-                                                             sizeof(qwen3_5::DFlashDecodeEgress) +
-                                                             sizeof(qwen3_5::DFlashPrefillIngress))
+                                                             sizeof(qwen3_5::DFlashDecodeEgress))
                       : std::nullopt),
       context_source_ready_(device_in), context_completion_(device_in),
       speculative_tail_ready_(device_in),
@@ -395,6 +394,12 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         }
     }
     prefill_hidden = plan.persistent.prefill_hidden.bind(backing);
+    if (const auto& ahead = plan.persistent.prefill_ahead) {
+        prefill_ahead.emplace();
+        prefill_ahead->hidden = ahead->hidden.bind(backing);
+        if (ahead->recurrent) { prefill_ahead->recurrent.emplace(backing, *ahead->recurrent); }
+        if (ahead->features) { prefill_ahead->features = ahead->features->bind(backing); }
+    }
     if (plan.persistent.score_hidden) {
         score_hidden = plan.persistent.score_hidden->bind(backing);
     }
@@ -494,12 +499,8 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         dflash_host_egress  = reinterpret_cast<qwen3_5::DFlashDecodeEgress*>(
             static_cast<unsigned char*>(dflash_host->data()) +
             sizeof(qwen3_5::DFlashDecodeIngress));
-        *dflash_host_ingress        = {};
-        *dflash_host_egress         = {};
-        dflash_prefill_host_ingress = reinterpret_cast<qwen3_5::DFlashPrefillIngress*>(
-            static_cast<unsigned char*>(dflash_host->data()) +
-            sizeof(qwen3_5::DFlashDecodeIngress) + sizeof(qwen3_5::DFlashDecodeEgress));
-        *dflash_prefill_host_ingress = {};
+        *dflash_host_ingress = {};
+        *dflash_host_egress  = {};
     }
     CUDA_CHECK(cudaMemsetAsync(io.rope_delta.data, 0, io.rope_delta.bytes(), device.stream));
     if (io.mtp) {
@@ -717,10 +718,7 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
                 nullptr,
                 nullptr,
                 state_slot,
-                state_slot,
-                0,
-                0,
-                nullptr};
+                state_slot};
             mark_workspace_usage(workspace_plan.text_prefill);
             // Targets scored a decode step's or a round's tokens per call take that call's
             // routes (the speed profile, the release's ranking among them), not a prefill

@@ -89,8 +89,9 @@ enum class Gemma4MoeActivations : std::uint8_t { Recorded, A16Only };
  *
  * `activations` picks the prefill route's activation encoding (see Gemma4MoeActivations). Under
  * either value a column's output does not depend on how many other columns share a call of more
- * than 16 tokens. Under the invariant route profile (ninferno/ops/prefill_routes.h) every call, a
- * single token included, takes the A16 prefill route, so it does not depend on T at all.
+ * than 16 tokens, nor in the prefill route profile (ninferno/ops/prefill_routes.h) a narrower one,
+ * which takes the prefill route too. Under the invariant route profile every call, a single token
+ * included, takes the A16 prefill route, so it does not depend on T at all.
  */
 void gemma4_moe(const Tensor& router_input, const Tensor& expert_input,
                 const Gemma4MoeWeights& weights, float eps, Tensor& out, WorkspaceArena& workspace,

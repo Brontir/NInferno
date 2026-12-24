@@ -11,11 +11,13 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/format_facts.h"
 #include "core/weight.h"
 #include "ninferno/ops/route_table.h"
 #include "ninferno/option_enums.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
@@ -279,9 +281,12 @@ int check_case(const Case& c, cudaStream_t stream) {
             continue;
         }
         if (!bands[t]) {
-            if (!(chosen == heuristic)) {
-                std::cerr << c.name << " T=" << t
-                          << ": an untuned prefill band left the heuristic\n";
+            // The ring tile's rule or the wide one's takes the width before any band.
+            auto rule = generic::ring_prefill_route(problem, d.weight, t);
+            if (!rule) rule = generic::wide_prefill_route(problem, d.weight, t);
+            if (!(chosen == rule.value_or(heuristic))) {
+                std::cerr << c.name << " T=" << t << ": an untuned prefill band left "
+                          << (rule ? "its tile's rule" : "the heuristic") << "\n";
                 ++failures;
             }
             continue;
@@ -447,15 +452,22 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         return "{\"schema\": \"ninferno-route-table/1\", \"gpu\": {\"class\": \"" + gpu +
                "\", \"name\": \"test\"}, \"entries\": [" + entries + "]}";
     };
-    const auto entry = [](std::int32_t n, std::int32_t k, const std::string& routes) {
-        return R"({"format": "q8", "compute": "a16", "epilogue": "store", "n": )" +
-               std::to_string(n) + R"(, "k": )" + std::to_string(k) + ", " + routes + "}";
+    const auto entry = [](QType q, std::int32_t n, std::int32_t k, const std::string& routes) {
+        return R"({"format": ")" + std::string(format_facts(q).route) +
+               R"(", "compute": "a16", "epilogue": "store", "n": )" + std::to_string(n) +
+               R"(, "k": )" + std::to_string(k) + ", " + routes + "}";
     };
     // The decode problem has the lent decode bands, the prefill problem only a lent prefill route
     // (its decode widths are timed as usual, so its retime is the bands' alone). The own table
-    // holds neither.
-    const Case dec{"q8 lent decode", QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2560, 2048};
-    const Case pre{"q8 lent prefill", QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2560, 3072};
+    // holds neither. Where the wide tile's rule takes Q8's prefill ahead of any table, the prefill
+    // problem is a BF16 weight, which that tile does not read.
+    const auto q8  = QType::Q8_G32_FP16;
+    const auto a16 = ops::LinearPolicy::A16Only;
+    const bool wide_reads =
+        generic::wide_capacity_bytes({q8, a16, 2560, 3072, generic::Epilogue::Store}, nullptr, 64,
+                                     64) > 0;
+    const Case dec{"q8 lent decode", q8, a16, 2560, 2048};
+    const Case pre{"lent prefill", wide_reads ? QType::BF16 : q8, a16, 2560, 3072};
     const auto dir = scratch / "tables";
     std::filesystem::create_directories(dir);
     const std::string gpu = ops::route_gpu_class();
@@ -464,10 +476,11 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         if (ch == ':') ch = '-';
     }
     std::ofstream(dir / (own + ".json"))
-        << table(gpu, entry(4096, 1024, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])"));
-    std::ofstream(dir / (similar.front() + ".json")) << table(
-        similar.front(), entry(dec.n, dec.k, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])") + ", " +
-                             entry(pre.n, pre.k, R"("prefill": "rmma.m1.n8.w4x1")"));
+        << table(gpu, entry(q8, 4096, 1024, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])"));
+    std::ofstream(dir / (similar.front() + ".json"))
+        << table(similar.front(),
+                 entry(q8, dec.n, dec.k, R"("bands": [[1, 16, "rmma.m1.n1.w1x8"]])") + ", " +
+                     entry(pre.qtype, pre.n, pre.k, R"("prefill": "rmma.m1.n8.w4x1")"));
     // Restored before return: the scratch directory is removed after the test.
     const std::string previous_dir = ops::route_table_dir();
     ops::set_route_table_dir(dir);

@@ -115,3 +115,12 @@ of each architecture from a build of it (`ninja ninferno_kernel_facts_update` in
 A build label with no snapshot of its own (`121a`, `120f`, or an architecture added before its
 snapshot) prices its register-MMA kernels by threads alone and never takes their latency or wide
 variants; `ninferno_kernel_facts_test` fails on such a build until its snapshot is committed.
+
+The same slow tests hold the hot loops of the kernel families named in
+`src/ops/generic/data/frame_reads/families.txt` (the ring's tiles) to no read or write of a
+thread's frame, which the compiler adds once a thread's registers are all taken and only the
+loop's SASS shows (`ninferno_frame_reads_test`, on the architectures that keep a list
+`sm_<arch>.txt` beside the families; under another nvcc than the list's it skips, its last line
+`FRAME READS NOT CHECKED: ...`). A kernel that has such reads is listed there by name with the
+most it may have and why. After an edit of such a kernel, `ninja ninferno_frame_reads_update`
+rewrites the build's list; a new line has to be given its reason by hand before the check passes.

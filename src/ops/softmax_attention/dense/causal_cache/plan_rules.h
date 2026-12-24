@@ -126,6 +126,15 @@ inline bool causal_wave_fills(int independent_tiles, int multiprocessor_count) {
            multiprocessor_count * 9 / 10;
 }
 
+// The narrow split's kernel (causal_cache/narrow_split.cuh) serves the invariant route profile at a
+// verify's widths. This many of its tiles hold a call's query rows, each a CTA over a split's keys;
+// 0: the call is none of its own. The other tile of the profile reads a split's keys once for all
+// rows of a token tile, and keeps deep windows of many rows where a build says so.
+inline int causal_narrow_split_tiles(int width, int group) {
+    return NINFERNO_BUILD_ARCH >= 80 && width <= kCausalMaxBatchedWidth ? (width * group + 15) / 16
+                                                                        : 0;
+}
+
 // The split partition of a quantized grouped plan: splits for one wave of the device's SMs over
 // the independent tiles, or two waves when the kernel keeps two CTAs resident per SM or when
 // one would not fill the SMs.

@@ -1,0 +1,24 @@
+# The kernel families whose hot loop is held to no read or write of a thread's frame
+# (tools/kernel_facts/frame_reads.py, ninferno_frame_reads_test), a line each:
+#
+#   family | least kernels | name | kernel | through
+#
+#   family         its name in the lists (sm_<arch>.txt) and in the tool's lines;
+#   least kernels  the fewest of them a binary that holds the family has: under them the name's
+#                  pattern no longer says the kernels, and the check fails;
+#   name           a Python regular expression found in the kernel's mangled name, its template
+#                  arguments as named groups;
+#   kernel         the kernel's line in a list, from the groups: {group} its text ('' where the
+#                  group took no part), {group:a,b,c} the word its number picks, from zero;
+#   through        the opcodes an iteration of the hot loop runs through besides its MMAs, most
+#                  wanted first: OPCODE, or OPCODE if group=value.
+#
+# The hot loop of a kernel is its loop with the most MMAs (the smallest of them where several
+# have as many), and its iteration the shortest path from the loop's head back to it through all
+# of the MMAs and of the opcodes named: what runs every time, without what a loop adds once in a
+# while (a ring tile's close).
+#
+# ring: ring_kernel<Codec, Columns, Rows, Superblocks, Planes, Direct, CallArgs<Gated>>
+# (src/ops/generic/generic_ring.cuh). A unit copies its weight (LDGSTS), and a tile that quantizes
+# its own activation takes the largest of its values on the way (FMNMX).
+ring | 100 | ring_kernelINS\d_\d*(?P<codec>\w+?)(?:ILi(?P<bits>\d+)EE)?ELi(?P<columns>\d+)ELi(?P<rows>\d+)ELi(?P<superblocks>\d+)ELi(?P<planes>\d+)ELb(?P<direct>\d)ENS\d_8CallArgsILb(?P<gated>\d) | {codec}{bits} {rows}x{superblocks} {columns} columns {planes:?,8,16} bits {direct:launch,own} {gated:plain,gated} | LDGSTS, FMNMX if direct=1

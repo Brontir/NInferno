@@ -23,6 +23,7 @@
 #include "models/qwen3_5/program/prefix_identity.h"
 #include "models/qwen3_5/program/planning/resource_projection.h"
 #include "models/qwen3_5/program/planning/prefill_exact.h"
+#include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/execution/text.h"
 #include "models/qwen3_5/execution/qwen4_engram.h"
 #include "models/qwen3_5/execution/vision.h"
@@ -574,6 +575,29 @@ struct RequestControl {
         bool prepare_mtp                    = false;
         ReusePath reuse                     = ReusePath::Root;
         MtpBridgeMode mtp_bridge            = MtpBridgeMode::None;
+
+        // What the prompt's end leaves on the host: the first token, its log probabilities where
+        // the request asks for them, whether its row faulted, and the first drafts.
+        struct Begin {
+            TokenId token      = 0;
+            std::uint8_t fault = 0;
+            std::optional<ops::TokenLogprobs> logprobs;
+            std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> drafts{};
+        };
+
+        // What a call computed past the capture frontier it left the sequence at
+        // (runtime_support::joined_prefill_call): where the sequence stands next, each stop after
+        // the capture at the one before it. The last is the call's end, with `begin` where that is
+        // the prompt's. The states there are ProgramImpl::prefill_ahead's, by the stop's index.
+        struct Ahead {
+            std::array<std::uint32_t, runtime_support::kPassedCaptures> stops{};
+            std::uint32_t count = 0;
+            std::uint32_t next  = 0;
+            std::uint32_t first = 0; // where the call left the sequence
+            std::optional<Begin> begin;
+        };
+
+        std::optional<Ahead> ahead;
     };
 
     std::optional<Prefill> prefill;
@@ -642,6 +666,12 @@ public:
     make_capture_physical_candidate(const CaptureAssessment& assessment) const;
     void select_shared_captures(AdmissionCandidate& candidate, const PreparedPromptData& prompt,
                                 std::span<const std::uint32_t> frontiers);
+    // Where a prefill of the prompt from `begin` on ends a call whatever the chunk, ascending: at
+    // its captures but those a call passes, and at the prompt's execution frontiers where the
+    // model's calls do not join.
+    [[nodiscard]] std::vector<std::uint32_t>
+    prefill_boundaries(const PreparedPromptData& prompt, std::uint32_t begin,
+                       std::span<const CaptureGroup> captures) const;
     [[nodiscard]] runtime::PrefillWork
     shared_capture_split_prefill_work(const AdmissionCandidate& candidate,
                                       const PreparedPromptData& prompt,
@@ -809,6 +839,16 @@ public:
     std::optional<ops::GdnReplayFoldPlan> replay_fold;
     qwen3_5::RoundState io;
     Tensor prefill_hidden;
+
+    // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
+    // it.
+    struct PrefillAhead {
+        Tensor hidden;
+        std::optional<LinearAttentionStatePool> recurrent;
+        Tensor features;
+    };
+
+    std::optional<PrefillAhead> prefill_ahead;
     std::optional<Tensor> score_hidden;
     Tensor sampling_config;
     Tensor token_counts;
@@ -849,9 +889,8 @@ public:
     qwen3_5::MtpDecodeIngress* mtp_host_ingress = nullptr;
     qwen3_5::MtpDecodeEgress* mtp_host_egress   = nullptr;
     std::optional<PinnedHostBuffer> dflash_host;
-    qwen3_5::DFlashDecodeIngress* dflash_host_ingress          = nullptr;
-    qwen3_5::DFlashDecodeEgress* dflash_host_egress            = nullptr;
-    qwen3_5::DFlashPrefillIngress* dflash_prefill_host_ingress = nullptr;
+    qwen3_5::DFlashDecodeIngress* dflash_host_ingress = nullptr;
+    qwen3_5::DFlashDecodeEgress* dflash_host_egress   = nullptr;
     // A step that mixes speculative and plain rows publishes its tokens here, row-major at the
     // speculative launch's width.
     std::array<TokenId, kMaximumConcurrency * qwen3_5::kDFlashDecodeMaximumWidth> step_tokens{};
@@ -1491,6 +1530,8 @@ private:
     [[nodiscard]] runtime::PrefillStepResult
     advance_prefill(SequenceState& sequence, RequestControl& request,
                     runtime::ExecutionTiming* failed_timing);
+    void append_ahead_context(const SequenceState& sequence, std::uint32_t first,
+                              std::uint32_t begin, std::uint32_t end);
     void enqueue_dflash_context_append(std::span<const std::uint32_t> lanes,
                                        std::span<const std::uint32_t> starts,
                                        std::span<const std::uint32_t> counts);

@@ -352,7 +352,7 @@ runtime::ExecutionTiming ProgramImpl::append_forced_tokens(
             }
 
             if (drafting && is_masked_draft_backend(speculative_backend)) {
-                if (!dflash || !io.dflash_prefill || !dflash_prefill_host_ingress || !sequence.kv ||
+                if (!dflash || !io.dflash_prefill || !sequence.kv ||
                     (backend_kv_cache() && !sequence.kv->backend)) {
                     throw std::logic_error("DFlash forced continuation state is incomplete");
                 }
@@ -381,8 +381,7 @@ runtime::ExecutionTiming ProgramImpl::append_forced_tokens(
                     selectors.destination,
                     0,
                     sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend)
-                                         : 0,
-                    dflash_prefill_host_ingress};
+                                         : 0};
                 schedule_state.rope_delta = sequence.rope_delta;
                 mark_workspace_usage(drafting && speculative_backend == SpeculativeBackend::Mtp
                                          ? workspace_plan.mtp_prefill
@@ -657,15 +656,12 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
                 }
             }
             try {
-                std::span<const std::uint32_t> rewrites =
-                    prefill.prompt.identity.rewrite_execution_frontiers;
-                state.rebuild_work = rebuild_work_at_frontier(prefill.prompt, cursor, prefill_chunk,
-                                                              prefill.capture_groups, rewrites);
+                const std::vector<std::uint32_t> boundaries =
+                    prefill_boundaries(prefill.prompt, 0, prefill.capture_groups);
+                state.rebuild_work =
+                    rebuild_work_at_frontier(prefill.prompt, cursor, prefill_chunk, boundaries);
                 std::uint32_t tail_begin = 0;
-                for (const CaptureGroup& group : prefill.capture_groups) {
-                    runtime_support::include_rebuild_boundary(tail_begin, group.frontier, cursor);
-                }
-                for (const std::uint32_t boundary : rewrites) {
+                for (const std::uint32_t boundary : boundaries) {
                     runtime_support::include_rebuild_boundary(tail_begin, boundary, cursor);
                 }
                 state.rebuild_tail_begin = tail_begin;
