@@ -34,9 +34,9 @@ void launch_ring_quantizer(const GemmArgs& a, const RingLaunch& l,
 
 void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                  WorkspaceArena* workspace, cudaStream_t stream) {
-    const int most = ring_pass_tokens(schedule);
-    for (int first = 0; first < args.tokens; first += most) {
-        const GemmArgs pass = token_slice(args, first, std::min(most, args.tokens - first));
+    for (int first = 0, tokens = 0; first < args.tokens; first += tokens) {
+        tokens              = ring_next_pass(schedule, args.tokens - first);
+        const GemmArgs pass = token_slice(args, first, tokens);
         const RingLaunch launch =
             ring_launch(schedule, codec, args.k, args.rows, epilogue, pass.tokens);
         switch (codec) {

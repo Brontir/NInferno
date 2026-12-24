@@ -18,7 +18,7 @@ endfunction()
 
 # The identity of what a route duel times beside the kernels of the fit: the ring tile, with the
 # host's laws of its launch, and the kernels the ops have of their own for a registered shape. The
-# duel keeps its winners under it.
+# duel keeps its winners under it. No duel times the wide tile: it is a prefill's.
 function(ninferno_duel_digest repository result)
   file(GLOB paths LIST_DIRECTORIES false ${ARGN}
     RELATIVE "${repository}" "${repository}/src/ops/generic/generic_ring*")
@@ -63,9 +63,10 @@ function(ninferno_relative_fit_digest repository result)
       message(FATAL_ERROR "Invalid relative-fit input ${rule}")
     endif()
   endforeach()
-  # The ring tile's sources, which the rules' globs match too. No input of the ranking describes
-  # the tile, so no race of a fit timed it: a change of it leaves the fit's kernels as they were.
-  list(FILTER paths EXCLUDE REGEX "^src/ops/generic/generic_ring")
+  # The ring tile's sources and the wide tile's, which the rules' globs match too. No input of the
+  # ranking describes them, so no race of a fit timed them: a change of either leaves the fit's
+  # kernels as they were.
+  list(FILTER paths EXCLUDE REGEX "^src/ops/generic/generic_(ring|wide)")
   ninferno_source_digest("${repository}" "${paths}" digest)
   set(${result} "${digest}" PARENT_SCOPE)
 endfunction()

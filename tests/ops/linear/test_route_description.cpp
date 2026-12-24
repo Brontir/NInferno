@@ -13,6 +13,7 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 
@@ -152,6 +153,11 @@ int main() {
                                   generic::ring_workspace_bytes(ran.schedule, generic::codec_of(w),
                                                                 k, n, epilogue, t),
                               at + ": workspace is ring_workspace_bytes'");
+                    } else if (ran.family == generic::Family::WideMma) {
+                        const ScopedDeviceClass board(device);
+                        check(d->workspace_bytes ==
+                                  generic::wide_workspace_bytes(k, n, epilogue, t),
+                              at + ": workspace is wide_workspace_bytes'");
                     } else if (ran.family != generic::Family::GgmlMmq &&
                                ran.family != generic::Family::GgmlVec &&
                                ran.family != generic::Family::R8Mma) {

@@ -4,6 +4,7 @@
 // (H 2048, 4 streams, rank 256, 4 inject rows); the formats are those unsloth's quantizations ship.
 #include "core/arena.h"
 #include "core/device.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_hc.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
@@ -299,6 +300,51 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     return failures;
 }
 
+// Under the invariant route profile a column's bytes are the same in every call that carries it:
+// one call of all the columns against calls of each width that has tiles, passes or a cut of its
+// own (a wide call's rows go in bands where the board has the SMs for them).
+int invariant_case(const Pair& w, std::uint32_t seed) {
+    constexpr int T         = 150;
+    const std::string label = std::string("qwen4_hc_mix invariant down=") +
+                              qname(w.down.weight.qtype) + " up=" + qname(w.up.weight.qtype);
+    const Inputs in    = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
+    DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
+    DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
+    const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {K}), w.down.weight,
+                                         w.up.weight};
+    const ops::ScopedInvariantRoutes exact(true);
+    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, w.down.weight, w.up.weight,
+                                                        ops::LinearPolicy::A16Only, T));
+    const auto run = [&](std::initializer_list<int> calls) {
+        DeviceBuffer res(std::size_t(K) * T * 4), mixed(std::size_t(H) * T * 2);
+        DeviceBuffer inject(std::size_t(S) * T * 4);
+        const auto part = [](const DeviceBuffer& d, DType type, int rows, int first, int t) {
+            return Tensor(static_cast<char*>(d.p) + dtype_size(type) * rows * first, type,
+                          {rows, t});
+        };
+        int first = 0;
+        for (const int t : calls) {
+            const ops::Qwen4HcEntryInputs entry{
+                Qwen4HcEntry::Combine, part(d_res, DType::FP32, K, first, t),
+                part(d_block, DType::BF16, H, first, t), part(d_inj, DType::FP32, S, first, t)};
+            ops::Qwen4HcMixOutputs out{part(res, DType::FP32, K, first, t),
+                                       part(mixed, DType::BF16, H, first, t),
+                                       part(inject, DType::FP32, S, first, t)};
+            ops::qwen4_hc_mix(entry, weights, kEps, ops::LinearPolicy::A16Only, out, arena,
+                              nullptr);
+            first += t;
+        }
+        cuda_synchronize();
+        std::vector<std::vector<double>> got{from_device_f32(res, std::size_t(K) * T),
+                                             from_device_bf16(mixed, std::size_t(H) * T),
+                                             from_device_f32(inject, std::size_t(S) * T)};
+        return got;
+    };
+    if (run({T}) == run({1, 6, 16, 17, 40, T - 80})) { return 0; }
+    std::cerr << "FAIL: " << label << ": a column's bytes follow the call that carries it\n";
+    return 1;
+}
+
 // Two sublayers in a row through ping-pong buffers, decode width, captured once into a CUDA graph
 // and replayed: the second mix's entry is the first's residual, its mixed output as the block
 // output (a stand-in block) and its inject.
@@ -505,6 +551,7 @@ int main() {
         for (int t : {3, 17}) { failures += mix_case(q8, Qwen4HcEntry::Plain, t, 4000 + t); }
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
+        failures += invariant_case(q8, 5100);
         failures += refusal_cases(q8);
     }
 
@@ -547,6 +594,7 @@ int main() {
     for (const auto& f : formats) {
         const Pair p = pair(f.down, f.up, Lr + S);
         for (int t : {1, 8, 17}) { failures += mix_case(p, Qwen4HcEntry::Combine, t, 6000 + t); }
+        failures += invariant_case(p, 6100);
     }
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {

@@ -1525,8 +1525,11 @@ bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor&
                                  query, s);
     const auto envelope = *active_causal_attention_envelope_;
     // Short contexts select every key: the dense causal kernels where they have this geometry (16
-    // heads); Qwen3.8-Flash-Next's 24 heads select them all and take the union-sparse kernel.
-    if (envelope.max_visible_keys <= config_.qwen4->indexer.dense_context() &&
+    // heads); Qwen3.8-Flash-Next's 24 heads select them all and take the union-sparse kernel. So
+    // does the invariant route profile: the envelope is the call's, and a row's bytes follow the
+    // row.
+    if (!ops::invariant_routes_active() &&
+        envelope.max_visible_keys <= config_.qwen4->indexer.dense_context() &&
         ops::causal_softmax_attention_supports(
             {dimension(config_.attention->head_dim),
              dimension(config_.attention->num_attention_heads),

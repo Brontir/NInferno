@@ -3,10 +3,12 @@
 // step does; 83 by default, Qwen4-35B-A3B's 82 sublayers and the head), captured in one CUDA graph
 // and replayed. Prints the chain's time a replay, its time a mix, and the DRAM bound of the weight
 // bytes at the probe's read rate; `--linear` also times the two projections through linear() (the
-// unfused form's GEMMs) on the same chain.
+// unfused form's GEMMs) on the same chain; `--exact` captures in the invariant profile with BF16
+// activations (--activations exact).
 #include "core/arena.h"
 #include "core/device.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno_bench_common.h"
 #include "ops/generic/random_weight.h"
@@ -85,6 +87,7 @@ int main(int argc, char** argv) {
     int mixes = 83, samples = 31;
     QType down_q = QType::Q8_G32_FP16, up_q = QType::Q8_G32_FP16;
     bool with_linear = false;
+    bool exact       = false;
     std::string form = "auto";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -104,15 +107,22 @@ int main(int argc, char** argv) {
             up_q = parse_format(next());
         else if (a == "--linear")
             with_linear = true;
+        else if (a == "--exact")
+            exact = true;
         else if (a == "--form")
             form = next();
         else {
-            std::printf("usage: ninferno_qwen4_hc_bench [--tokens 1,2,4,8] [--mixes 83] "
-                        "[--down q8|q4k|q5k|q6k|bf16] [--up ...] [--samples N] [--linear]\n");
+            std::printf(
+                "usage: ninferno_qwen4_hc_bench [--tokens 1,2,4,8] [--mixes 83] "
+                "[--down q8|q4k|q5k|q6k|bf16] [--up ...] [--samples N] [--linear] [--exact] "
+                "[--form fused|unfused]\n");
             return a == "--help" ? 0 : 2;
         }
     }
     const int max_t = *std::max_element(tokens.begin(), tokens.end());
+    const ops::LinearPolicy policy =
+        exact ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
+    const ops::ScopedInvariantRoutes routes(exact);
     std::vector<bench::RandomWeight> downs, ups;
     for (int m = 0; m < mixes; ++m) {
         downs.push_back(bench::random_weight(down_q, Lr + S, K, 11U + 2U * m));
@@ -134,9 +144,9 @@ int main(int argc, char** argv) {
     inj[0].fill(0);
     inj[1].fill(0);
     mixed.fill(0);
-    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, downs[0].weight, ups[0].weight,
-                                                        ops::LinearPolicy::AllowA8, max_t) +
-                      (std::size_t(64) << 20));
+    DeviceArena arena(
+        ops::qwen4_hc_mix_workspace_bytes(H, downs[0].weight, ups[0].weight, policy, max_t) +
+        (std::size_t(64) << 20));
     cudaStream_t stream;
     check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
 
@@ -160,8 +170,7 @@ int main(int argc, char** argv) {
             const auto f = form == "fused"     ? ops::detail::Qwen4HcForm::Fused
                            : form == "unfused" ? ops::detail::Qwen4HcForm::Unfused
                                                : ops::detail::qwen4_hc_form(t);
-            ops::detail::qwen4_hc_mix_form(f, e, w, 1e-6F, ops::LinearPolicy::AllowA8, o, arena,
-                                           stream);
+            ops::detail::qwen4_hc_mix_form(f, e, w, 1e-6F, policy, o, arena, stream);
         }
         check(cudaStreamEndCapture(stream, &graph), "end capture");
         cudaGraphExec_t exec;
@@ -179,9 +188,9 @@ int main(int argc, char** argv) {
             check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "capture");
             for (int m = 0; m < mixes; ++m) {
                 Tensor x(lin_out.p, DType::BF16, {K, t}), y(mixed.p, DType::BF16, {Lr + S, t});
-                ops::linear(x, downs[m].weight, y, ops::LinearPolicy::AllowA8, arena, stream);
+                ops::linear(x, downs[m].weight, y, policy, arena, stream);
                 Tensor lo(mixed.p, DType::BF16, {Lr, t}), g(lin_out.p, DType::BF16, {K, t});
-                ops::linear(lo, ups[m].weight, g, ops::LinearPolicy::AllowA8, arena, stream);
+                ops::linear(lo, ups[m].weight, g, policy, arena, stream);
             }
             check(cudaStreamEndCapture(stream, &graph), "end capture");
             check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");

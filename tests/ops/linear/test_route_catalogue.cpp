@@ -93,6 +93,8 @@ const char* catalogue_family_name(Family f) {
         return "fp8b";
     case Family::RingMma:
         return "ring";
+    case Family::WideMma:
+        return "wide";
     }
     return "?";
 }
@@ -116,6 +118,7 @@ Activation activation_of(Route r) {
     case Family::TiledMma:
     case Family::StagedMma:
     case Family::Nvfp4TiledMma:
+    case Family::WideMma:
         return Activation::A16;
     }
     return Activation::A16;
@@ -155,10 +158,11 @@ const FamilyCount kCatalogue[] = {
     {Family::I8Mma, 3, generic::i8_schedule_count},
     {Family::Fp8BlockMma, 1, fp8_block_schedules},
     {Family::RingMma, 3, generic::ring_schedule_count},
+    {Family::WideMma, 1, generic::wide_schedule_count},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.
-static_assert(static_cast<std::size_t>(Family::RingMma) + 1 == std::size(kCatalogue));
+static_assert(static_cast<std::size_t>(Family::WideMma) + 1 == std::size(kCatalogue));
 
 // Every (family, schedule) of this build, after the pinned counts have been compared with the
 // implementation's.
@@ -269,6 +273,7 @@ void check_invariance(const std::vector<Route>& routes, const std::string& board
         case Family::GgmlVec:
         case Family::I8Mma:
         case Family::Fp8BlockMma:
+        case Family::WideMma:
             if (!invariant)
                 fail(where + ": a family whose sums are a token's own is not invariant");
             break;
@@ -320,6 +325,7 @@ void check_workspace(const std::vector<Route>& routes, const std::string& board)
                                   // query bounds its stream-k fixup by the device's SM count
                                   // (cudaGetDeviceProperties), which a host test has no board for
             case Family::RingMma: // the same: ring_workspace_bytes, by the board's SMs
+            case Family::WideMma: // wide_workspace_bytes
                 if (bytes != 0) fail(where + ": sized by rows and board in route_workspace_bytes");
                 break;
             case Family::RegisterMma:

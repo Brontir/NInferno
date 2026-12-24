@@ -172,11 +172,16 @@ std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tok
 // Its route, where the tile reads the weight.
 std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
                                        std::int32_t tokens);
+// Its route for a call of the prefill profile that one pass of it holds, where the policy has int8
+// activations: such a call waits for the weights, and the tile reads them in the longest runs. A
+// wider one is the wide tile's (generic_wide.h).
+std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& weight,
+                                        std::int32_t tokens);
 // Whether the dispatch can give a call of the width to the schedule: under the invariant profile
-// the 16-bit one at every width, else the one of ring_verify_schedule where the tile takes the
-// verify whole, and any of them on the tile's eight columns, where it is a candidate of the
-// ranking; none in a prefill. A plan reserves the tile's workspace for these widths alone
-// (ring_capacity_bytes).
+// the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of
+// ring_verify_schedule where the tile takes the verify whole, and any of them on the tile's eight
+// columns, where it is a candidate of the ranking. A plan reserves the tile's workspace for these
+// widths alone (ring_capacity_bytes).
 bool ring_dispatched(int schedule, const Problem& problem, std::int32_t tokens);
 // Its int8 schedule for a call no fit ranks: kRingSplit on GA10x where its tiles fill the SMs,
 // else kRingA8.
