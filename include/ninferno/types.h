@@ -34,51 +34,6 @@ inline constexpr std::size_t kDefaultMediaLiveBytes      = 2ULL << 30;
 inline constexpr std::uint32_t kDefaultHostStateSlots    = 8;
 inline constexpr std::size_t kDefaultHostKvCapacityBytes = 8ULL << 30;
 
-enum class KvCacheStorage : std::uint8_t {
-    BFloat16,
-    Int8Group64,
-    Fp8E4M3Row256,
-    Nvfp4Group16,
-    Fp8KeyNvfp4Value,
-};
-
-// The --kv-dtype spelling of each storage, as every tool parses and prints it.
-inline constexpr std::string_view kKvCacheStorageNames = "bf16|int8|fp8|nvfp4|k8v4";
-
-[[nodiscard]] constexpr std::string_view kv_cache_storage_name(KvCacheStorage storage) noexcept {
-    switch (storage) {
-    case KvCacheStorage::BFloat16:
-        return "bf16";
-    case KvCacheStorage::Int8Group64:
-        return "int8";
-    case KvCacheStorage::Fp8E4M3Row256:
-        return "fp8";
-    case KvCacheStorage::Nvfp4Group16:
-        return "nvfp4";
-    case KvCacheStorage::Fp8KeyNvfp4Value:
-        return "k8v4";
-    }
-    return "unknown";
-}
-
-// The storage's layout for reports: the int8 and fp8 storages with their scale grouping, the
-// others as their --kv-dtype spelling. Fp8E4M3Row256 (--kv-dtype fp8) holds E4M3 codes for the
-// Qwen paged pool on every build, and for the Gemma 4 / dense rows on sm_89+ and Volta builds:
-// "fp8-e4m3-row256". The Gemma 4 / dense rows of sm_75..88 builds hold int8 codes in the same
-// layout (src/ops/softmax_attention/gemma4/row_codec.h, #619 steps 9-10): with rows_int8 (the
-// running program's MemorySummary::kv_rows_int8) the label is "int8-row256" (#991).
-[[nodiscard]] constexpr std::string_view kv_cache_storage_layout(KvCacheStorage storage,
-                                                                 bool rows_int8 = false) noexcept {
-    switch (storage) {
-    case KvCacheStorage::Int8Group64:
-        return "int8-group64";
-    case KvCacheStorage::Fp8E4M3Row256:
-        return rows_int8 ? "int8-row256" : "fp8-e4m3-row256";
-    default:
-        return kv_cache_storage_name(storage);
-    }
-}
-
 // How the linear-attention layers keep their recurrent state between calls (--state-dtype).
 // - FP32: --activations exact, and the families without an automatic choice.
 // - BF16: half the bytes of every state slot and cached state image (Qwen 3.5 GDN layers). The

@@ -4,12 +4,12 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/common/causal_partition.h"
 #include "core/device_class.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 #include <algorithm>
 #include <stdexcept>
 
 namespace ninferno::ops::detail {
 namespace {
-constexpr int kGroupedPrefillMaxWidth = 256;
 // NINFERNO-SPECIAL(geometry:16/2): the 128-row prefill tiles, measured only for Qwen3.5 group 8,
 // from this width and with at least this many keys before the call's first column (and the width
 // a multiple of the 128-row tile, coverage).
@@ -43,7 +43,7 @@ Bf16KvCausalPlan make_bf16_kv_causal_plan(int heads, int kv_heads, int width, in
     const int group     = heads / kv_heads;
     const int visible   = envelope.max_visible_keys;
     const bool invariant = invariant_routes_active();
-    if (width > kGroupedPrefillMaxWidth && !invariant) {
+    if (width > kBf16KvGroupedMaxWidth && !invariant) {
         // NINFERNO-SPECIAL(geometry:16/2): 128-row tiles measured only for Qwen3.5 group 8.
         const auto instance = heads == 16 && kv_heads == 2 && width >= kTiled128MinWidth &&
                                       width % 128 == 0 && visible - width >= kTiled128MinPastKeys
@@ -100,9 +100,25 @@ Bf16KvCausalPlan make_bf16_kv_causal_plan(int heads, int kv_heads, int width, in
 std::size_t bf16_kv_workspace_bytes(int heads, int kv_heads, int batch, int min_width,
                                     int max_width, CausalAttentionExecutionEnvelope envelope,
                                     int multiprocessor_count) {
+    const auto prompt = [&](int width) {
+        return causal_prompt_takes(KvCacheStorage::BFloat16, batch, width, kBf16KvGroupedMaxWidth);
+    };
+    return std::max(prompt(max_width) ? causal_prompt_workspace_bytes(heads, kv_heads, max_width,
+                                                                      envelope.max_visible_keys,
+                                                                      multiprocessor_count)
+                                      : 0,
+                    prompt(min_width)
+                        ? 0
+                        : bf16_kv_plan_workspace_bytes(heads, kv_heads, batch, min_width, max_width,
+                                                       envelope, multiprocessor_count));
+}
+
+std::size_t bf16_kv_plan_workspace_bytes(int heads, int kv_heads, int batch, int min_width,
+                                         int max_width, CausalAttentionExecutionEnvelope envelope,
+                                         int multiprocessor_count) {
     std::size_t maximum = 0;
     const auto widths   = causal_grouped_workspace_widths(
-        min_width, max_width, kGroupedPrefillMaxWidth, invariant_routes_active());
+        min_width, max_width, kBf16KvGroupedMaxWidth, invariant_routes_active());
     for (int width = widths.first; width <= widths.last; ++width) {
         const auto plan = make_bf16_kv_causal_plan(heads, kv_heads, width, batch, envelope,
                                                    multiprocessor_count);

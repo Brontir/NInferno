@@ -161,7 +161,14 @@ generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 # scales (16), row stride (24) and block count (32) - with the row clamped by the call's row count
 # (40: DownParams::n) or placed by its hidden width (40: UpParams::hidden). The residual, block
 # output, injects, gamma and the partial sums are read after it.
-ninferno::ops::(down|up)(_mma|_wide)?_kernel<\(ninferno::ops::Fmt\) 0,8,16,24,32,40
+ninferno::ops::(down|up)(_mma|_wide)?_kernel<\(ninferno::ops::hc::Fmt\) 0,8,16,24,32,40
+
+# Its int8 form (int8_mix.cu; the parameters begin with Int8Mix: down 0, up 40). The down CTA loads
+# its weight rows, the inject rows with their scales and gamma (128) before the wait, all placed by
+# its slices in turn (160); the up CTA its rows, placed by the hidden width (88), and gamma. The
+# residual, the block output, the injects and the first two kernels' outputs are read after it.
+ninferno::ops::hc::down_kernel< 0,16,24,32,128,160
+ninferno::ops::hc::up_kernel< 40,48,56,64,72,88,128
 
 # Gemma 4's narrow call of the invariant profile (gemma4/narrow.cuh): the first steps of the values
 # load while the kernel before it still weighs. They are rows of the layer's cache, appended before

@@ -25,7 +25,7 @@ namespace ninferno::ops::detail {
                                                 std::int32_t kv_heads, std::int32_t window,
                                                 std::int32_t tokens, std::int32_t keys);
 
-// Tests: the CTAs a schedule counts on at a time, 0 for the board's. No output may depend on it.
+// Tests: the SMs a schedule counts on, 0 for the board's. No output may depend on it.
 void gemma4_prompt_set_slots(int slots);
 
 // Runs the call, over at most `keys` keys, a batch row after the other.

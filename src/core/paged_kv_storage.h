@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/dtype.h"
-#include "ninferno/types.h"
+#include "ninferno/option_enums.h"
 
 #include <cstddef>
 #include <cstdint>
