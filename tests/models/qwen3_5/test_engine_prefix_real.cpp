@@ -17,6 +17,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -244,6 +245,28 @@ ninferno::EngineOptions host_tier_no_cached_state_options(const char* artifact,
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 0;
     return options;
+}
+
+// Waits until `reached` holds for the engine's counters, a minute at most.
+bool wait_for(const ninferno::Engine& engine, std::string_view what,
+              const std::function<bool(const ninferno::RuntimeStats&)>& reached) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!reached(engine.runtime_stats())) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::cerr << "a running request " << what << " in a minute\n";
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// The counters once no request is left. The engine answers a request before it lets go of what the
+// request held and counts that, so a read right after generate() may still see its references.
+ninferno::RuntimeStats idle_stats(const ninferno::Engine& engine) {
+    (void)wait_for(engine, "was not released",
+                   [](const ninferno::RuntimeStats& stats) { return stats.running_requests == 0; });
+    return engine.runtime_stats();
 }
 
 std::vector<std::uint8_t> gradient_ppm(int width = 64, int height = 64) {
@@ -697,7 +720,7 @@ int exercise_shared_replacement_and_full_capacity_reuse(const char* artifact) {
         R"(","parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}})";
     const ninferno::GenerationResult replacement = engine.generate(
         engine.prepare(tool_prompt(bravo_tool, "Use bravo once.")), capture_request);
-    const ninferno::RuntimeStats after_replacement = engine.runtime_stats();
+    const ninferno::RuntimeStats after_replacement = idle_stats(engine);
     if (replacement.generated_token_ids.size() != 1) {
         std::cerr << "shared replacement fixture did not produce its deterministic stop token\n";
         return 1;
@@ -706,7 +729,7 @@ int exercise_shared_replacement_and_full_capacity_reuse(const char* artifact) {
     // identical Bravo prompt must therefore materialize from the retained shared prefix.
     const ninferno::GenerationResult filled =
         engine.generate(engine.prepare(plain_prompt("Another private endpoint.")), capture_request);
-    const ninferno::RuntimeStats after_filler = engine.runtime_stats();
+    const ninferno::RuntimeStats after_filler = idle_stats(engine);
     if (filled.generated_token_ids.size() != 1) {
         std::cerr << "shared replacement fixture did not displace the exact private endpoint\n";
         return 1;
@@ -718,7 +741,7 @@ int exercise_shared_replacement_and_full_capacity_reuse(const char* artifact) {
     full_capacity_request.stop.publish_stop_token = true;
     const ninferno::GenerationResult reused         = engine.generate(
         engine.prepare(tool_prompt(bravo_tool, "Use bravo once.")), full_capacity_request);
-    const ninferno::RuntimeStats after_reuse = engine.runtime_stats();
+    const ninferno::RuntimeStats after_reuse = idle_stats(engine);
 
     if (reused.generated_token_ids.size() != 1) {
         std::cerr << "shared replacement fixture did not complete all requests\n";
@@ -773,14 +796,16 @@ int exercise_shared_replacement_and_full_capacity_reuse(const char* artifact) {
 
 int exercise_anthropic_prefix_regression(const char* artifact) {
     ninferno::Engine engine(anthropic_prefix_regression_engine_options(artifact));
-    if (!engine.options().context_cache.max_shared_prefixes ||
-        *engine.options().context_cache.max_shared_prefixes !=
-            ninferno::kMaximumExplicitPromptCacheMarkers) {
-        std::cerr << "single-concurrency Engine did not expose four default shared prefixes\n";
+    // By default the catalog holds every shared prefix one request may publish.
+    if (engine.options().context_cache.max_shared_prefixes.value_or(0) <
+        ninferno::kMaximumPreparedPromptCacheCandidatesPerRequest) {
+        std::cerr << "the default shared catalog is smaller than one request's candidates: "
+                  << engine.options().context_cache.max_shared_prefixes.value_or(0) << '\n';
         return 1;
     }
 
-    const auto conversation = [](bool followup, const ninferno::GenerationResult* first = nullptr) {
+    const auto conversation = [](bool followup, const ninferno::GenerationResult* first = nullptr,
+                                 bool with_reasoning = true) {
         ninferno::PromptInput input;
         input.options.enable_thinking   = true;
         input.options.preserve_thinking = true;
@@ -798,7 +823,7 @@ int exercise_anthropic_prefix_regression(const char* artifact) {
 
         ninferno::ChatMessage assistant;
         assistant.role              = ninferno::ChatRole::Assistant;
-        assistant.reasoning_content = first->reasoning;
+        if (with_reasoning) { assistant.reasoning_content = first->reasoning; }
         if (!first->content.empty()) {
             assistant.parts.push_back(ninferno::MessagePart{
                 .kind = ninferno::MessagePartKind::Text, .text = first->content, .media = {}});
@@ -830,18 +855,26 @@ int exercise_anthropic_prefix_regression(const char* artifact) {
                   << " finish=" << static_cast<int>(first.finish_reason) << '\n';
         return 1;
     }
+    // A template that keeps the reasoning of a closed turn renders the answer as it was generated,
+    // and the follow-up resumes behind it. One without preserve_thinking (Qwen3.5's) leaves the
+    // reasoning out, so the follow-up resumes before the answer.
+    const bool keeps_reasoning = engine.count_tokens(conversation(true, &first)) !=
+                                 engine.count_tokens(conversation(true, &first, false));
+    const ninferno::PrefixReusePath resume_path =
+        keeps_reasoning ? ninferno::PrefixReusePath::PrivateEndpoint
+                        : ninferno::PrefixReusePath::PrivateResponseReplay;
     const ninferno::RuntimeStats before_followup = engine.runtime_stats();
     const ninferno::GenerationResult followup =
         engine.generate(engine.prepare(conversation(true, &first)), generation_options(1, false));
     const ninferno::RuntimeStats after_followup = engine.runtime_stats();
     const std::uint64_t followup_prefill =
         after_followup.computed_prefill_tokens - before_followup.computed_prefill_tokens;
-    if (followup.generated_token_ids.size() != 1 ||
-        followup.prefix_reuse_path != ninferno::PrefixReusePath::PrivateEndpoint ||
+    if (followup.generated_token_ids.size() != 1 || followup.prefix_reuse_path != resume_path ||
         followup.reused_prompt_tokens == 0 ||
         followup_prefill != followup.prompt.prompt_tokens - followup.reused_prompt_tokens) {
-        std::cerr << "model-output reasoning frontier did not resume from PrivateEndpoint: path="
-                  << static_cast<int>(followup.prefix_reuse_path)
+        std::cerr << "the follow-up did not resume from its session's checkpoint: expected path="
+                  << static_cast<int>(resume_path)
+                  << " path=" << static_cast<int>(followup.prefix_reuse_path)
                   << " reused=" << followup.reused_prompt_tokens
                   << " prompt=" << followup.prompt.prompt_tokens << " computed=" << followup_prefill
                   << '\n';
@@ -1816,8 +1849,9 @@ int exercise_pressure_partial_spill_and_resume(const char* artifact) {
         return 1;
     }
 
+    // It names no session and asks again below. One that says it will not (Disposable) goes whole.
     const ninferno::GenerationResult long_result = engine.generate(
-        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Disposable)),
+        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Default)),
         fixed_output(kLongOutputTokens));
     if (long_result.prompt.prompt_tokens != kLongPromptTokens ||
         long_result.generated_token_ids.size() != kLongOutputTokens) {
@@ -1872,12 +1906,14 @@ int exercise_pressure_partial_spill_and_resume(const char* artifact) {
                   << " device_pages=" << before_pressure.device_main_kv_occupied_pages << '/'
                   << after_pressure.device_main_kv_occupied_pages
                   << " maximal=" << short_b.materialization.selected_maximal_fallback
-                  << " budget=" << short_b.materialization.budget_exhausted << '\n';
+                  << " budget=" << short_b.materialization.budget_exhausted
+                  << " targets=" << short_b.materialization.targets_evaluated
+                  << " price_ms=" << short_b.materialization.predicted_total_ns / 1000000U << '\n';
         return 1;
     }
     const ninferno::RuntimeStats before_resume = engine.runtime_stats();
     const ninferno::GenerationResult resumed   = engine.generate(
-        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Disposable)),
+        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Default)),
         fixed_output(1));
     const ninferno::RuntimeStats after_resume = engine.runtime_stats();
     const std::uint64_t restored_pages =
@@ -1910,6 +1946,78 @@ int exercise_pressure_partial_spill_and_resume(const char* artifact) {
                       << " reused=" << again.reused_prompt_tokens << '\n';
             return 1;
         }
+    }
+    return 0;
+}
+
+// Three idle sessions that begin with one system prompt, and a request that needs nearly the whole
+// KV pool. Their pages go to Host, and every session goes on from there afterwards. The pages of
+// the system prompt move with one of their holders: a target that moved them with two would be
+// none, and what is left for the request then is to evict everything.
+int exercise_shared_prompt_pressure(const char* artifact) {
+    constexpr std::uint32_t kSessions = 3, kLongPromptTokens = 7683;
+    ninferno::EngineOptions options                 = pressure_resume_engine_options(artifact);
+    options.context_cache.device_state_slots        = 8;
+    options.context_cache.max_private_continuations = kSessions + 1U;
+    options.context_cache.max_shared_prefixes       = 2;
+    ninferno::Engine engine(std::move(options));
+
+    const auto repeated = [](std::string_view word, std::uint32_t count) {
+        std::string text;
+        for (std::uint32_t index = 0; index < count; ++index) { text.append(word); }
+        return text;
+    };
+    const auto session = [&](std::uint32_t index) {
+        ninferno::PromptInput turn = pressure_turn(
+            repeated(index == 0 ? " bravo" : (index == 1 ? " charlie" : " delta"), 1100),
+            "shared-prompt-" + std::to_string(index), ninferno::CacheRetentionHint::LiveSession);
+        turn.options.tool_jsons.push_back(
+            R"({"type":"function","function":{"name":"lookup","description":")" +
+            repeated("stable-schema ", 450) +
+            R"(","parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}})");
+        turn.context_cache.markers.push_back(ninferno::PromptCacheMarker{
+            .kind             = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
+            .evidence         = ninferno::SharedCandidateEvidence::ExplicitBoundary,
+            .location         = ninferno::PromptCacheMarkerLocation::ToolBoundary,
+            .after_tool_count = 1,
+        });
+        return turn;
+    };
+    for (std::uint32_t index = 0; index < kSessions; ++index) {
+        (void)engine.generate(engine.prepare(session(index)), fixed_output(1));
+    }
+    const ninferno::RuntimeStats before = idle_stats(engine);
+    const std::optional<std::string> long_text =
+        exact_repeated_prompt_text(engine, kLongPromptTokens, "alpha");
+    if (!long_text) {
+        std::cerr << "shared-prompt-pressure could not construct its long prompt\n";
+        return 1;
+    }
+    const ninferno::GenerationResult pressed = engine.generate(
+        engine.prepare(pressure_turn(*long_text, "", ninferno::CacheRetentionHint::Disposable)),
+        fixed_output(1));
+    const ninferno::RuntimeStats after = idle_stats(engine);
+    const std::uint64_t evicted =
+        after.pressure_private_owners_evicted - before.pressure_private_owners_evicted +
+        after.pressure_shared_owners_evicted - before.pressure_shared_owners_evicted;
+    std::uint32_t resumed = 0;
+    std::ostringstream turns;
+    for (std::uint32_t index = 0; index < kSessions; ++index) {
+        const ninferno::GenerationResult again =
+            engine.generate(engine.prepare(session(index)), fixed_output(1));
+        resumed += again.reused_prompt_tokens == again.prompt.prompt_tokens;
+        turns << " path=" << static_cast<int>(again.prefix_reuse_path)
+              << " reused=" << again.reused_prompt_tokens << '/' << again.prompt.prompt_tokens;
+    }
+    if (evicted != 0 || pressed.materialization.selected_maximal_fallback || resumed != kSessions) {
+        std::cerr << "shared-prompt-pressure lost a session: resident pages "
+                  << before.device_main_kv_occupied_pages << ", evicted " << evicted << ", moved "
+                  << after.main_kv_d2h_pages - before.main_kv_d2h_pages << " pages, "
+                  << pressed.materialization.targets_evaluated << " targets, price "
+                  << pressed.materialization.predicted_total_ns / 1000000U << " ms, maximal "
+                  << pressed.materialization.selected_maximal_fallback << "; next turns"
+                  << turns.str() << '\n';
+        return 1;
     }
     return 0;
 }
@@ -2343,20 +2451,6 @@ int exercise_crowded_conversations(const char* artifact) {
     return 0;
 }
 
-// Waits until `reached` holds for the engine's counters, a minute at most.
-bool wait_for(const ninferno::Engine& engine, std::string_view what,
-              const std::function<bool(const ninferno::RuntimeStats&)>& reached) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (!reached(engine.runtime_stats())) {
-        if (std::chrono::steady_clock::now() >= deadline) {
-            std::cerr << "a running request " << what << " in a minute\n";
-            return false;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return true;
-}
-
 // Waits until the engine has kept `captures` checkpoints since its start.
 bool wait_for_captures(const ninferno::Engine& engine, std::uint64_t captures) {
     return wait_for(engine, "kept no checkpoint", [&](const ninferno::RuntimeStats& stats) {
@@ -2700,7 +2794,7 @@ int exercise_concurrent_resource_settlement(const char* artifact) {
             return 1;
         }
     }
-    const ninferno::RuntimeStats settled = engine.runtime_stats();
+    const ninferno::RuntimeStats settled = idle_stats(engine);
     if (settled.running_requests != 0 || settled.materializing_requests != 0 ||
         settled.prefilling_requests != 0 || settled.decode_ready_requests != 0 ||
         settled.capture_pending_requests != 0 || settled.terminal_pending_requests != 0) {
@@ -3054,8 +3148,9 @@ bool close_generation(const ninferno::GenerationResult& left,
     return worst <= tolerance;
 }
 
-int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationMode mode,
-                                     std::uint32_t source_tail_words) {
+// One lane and room for two idle conversations.
+ninferno::EngineOptions truncated_endpoint_options(const char* artifact,
+                                                   ninferno::ActivationMode mode) {
     ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 12288;
@@ -3070,8 +3165,72 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
     options.context_cache.max_private_continuations         = 3;
     options.context_cache.max_shared_prefixes               = 0;
     options.context_cache.max_long_anchors_per_continuation = 0;
-    ninferno::Engine engine(std::move(options));
-    // What the Program says it can do: attention layers only, no sliding window, no drafter.
+    return options;
+}
+
+ninferno::GenerationResult run_truncated(ninferno::Engine& engine, const std::string& text,
+                                         std::string session, bool reuse) {
+    const ninferno::CacheRetentionHint retention = session.empty()
+                                                       ? ninferno::CacheRetentionHint::Disposable
+                                                       : ninferno::CacheRetentionHint::LiveSession;
+    ninferno::RequestOptions request             = fixed_output(8, reuse);
+    request.execution.sampling.logprobs          = 3;
+    return engine.generate(engine.prepare(pressure_turn(text, std::move(session), retention)),
+                           std::move(request));
+}
+
+// A prompt that leaves an earlier one inside a message goes on from the earlier one's rows below
+// that, where the Program can: attention layers only, no sliding window, no drafter.
+bool reused_inside_message(const ninferno::Engine& engine,
+                           const ninferno::GenerationResult& result) {
+    return engine.load_summary().truncated_prefix_reuse
+               ? result.prefix_reuse_path == ninferno::PrefixReusePath::PrivateTruncatedEndpoint &&
+                     result.reused_prompt_tokens >= 256
+               : result.prefix_reuse_path == ninferno::PrefixReusePath::Root &&
+                     result.reused_prompt_tokens == 0;
+}
+
+// A request without a session never consumes another client's endpoint on a shared prefix. The
+// other requests here are one-time ones, which give way first: where the session's endpoint is
+// gone, it was consumed.
+int exercise_sessionless_fork(const char* artifact, ninferno::ActivationMode mode) {
+    ninferno::Engine engine(truncated_endpoint_options(artifact, mode));
+    const std::string text = random_words(1, 1500) + ' ' + random_words(2, 300);
+    const auto same        = [&](const ninferno::GenerationResult& left,
+                          const ninferno::GenerationResult& right) {
+        if (mode == ninferno::ActivationMode::Exact) { return same_generation(left, right); }
+        return close_generation(left, right, 0.25F);
+    };
+    const ninferno::GenerationResult cold      = run_truncated(engine, text, "", false);
+    const ninferno::GenerationResult cold_fork = run_truncated(engine, text + " tail", "", false);
+    (void)run_truncated(engine, text, "forked", true);
+    const ninferno::GenerationResult before = run_truncated(engine, text, "forked", true);
+    const ninferno::GenerationResult fork   = run_truncated(engine, text + " tail", "", true);
+    const ninferno::GenerationResult after  = run_truncated(engine, text, "forked", true);
+    std::cout << "  sessionless fork: the session reused " << before.reused_prompt_tokens
+              << " prompt tokens before it, " << after.reused_prompt_tokens << " after, the fork "
+              << fork.reused_prompt_tokens << '\n';
+
+    int failures      = 0;
+    const auto expect = [&](bool ok, const char* what) {
+        if (!ok) {
+            std::cerr << "sessionless fork: " << what << '\n';
+            ++failures;
+        }
+    };
+    expect(reused_inside_message(engine, fork),
+           "a sessionless request did not fork the shared prefix");
+    expect(same(fork, cold_fork), "the sessionless truncated reuse differs from cold");
+    expect(before.reused_prompt_tokens != 0 &&
+               after.reused_prompt_tokens >= before.reused_prompt_tokens,
+           "a sessionless request consumed the endpoint of a session");
+    expect(same(after, cold), "the session's endpoint changed after a sessionless fork");
+    return failures;
+}
+
+int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationMode mode,
+                                     std::uint32_t source_tail_words) {
+    ninferno::Engine engine(truncated_endpoint_options(artifact, mode));
     const bool attention_only = engine.load_summary().truncated_prefix_reuse;
 
     const std::string base_text   = random_words(1, 1500);
@@ -3085,11 +3244,7 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
         return out;
     };
     const auto run = [&](const std::string& text, std::string session, bool reuse) {
-        const ninferno::CacheRetentionHint retention =
-            session.empty() ? ninferno::CacheRetentionHint::Disposable
-                            : ninferno::CacheRetentionHint::LiveSession;
-        return engine.generate(engine.prepare(pressure_turn(text, std::move(session), retention)),
-                               request(reuse));
+        return run_truncated(engine, text, std::move(session), reuse);
     };
     const std::uint32_t base_tokens =
         engine.count_tokens(pressure_turn(base_text, "", ninferno::CacheRetentionHint::Disposable));
@@ -3112,16 +3267,7 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
     const auto check_reuse = [&](const ninferno::GenerationResult& result, const char* what) {
         std::cout << "  " << label << ": reused " << result.reused_prompt_tokens
                   << " prompt tokens\n";
-        if (attention_only) {
-            expect(result.prefix_reuse_path == ninferno::PrefixReusePath::PrivateTruncatedEndpoint,
-                   what);
-            expect(result.reused_prompt_tokens >= 256,
-                   "the truncated frontier is below the 256-token minimum");
-        } else {
-            expect(result.reused_prompt_tokens == 0 &&
-                       result.prefix_reuse_path == ninferno::PrefixReusePath::Root,
-                   "a model with linear layers reused an in-message append");
-        }
+        expect(reused_inside_message(engine, result), what);
     };
 
     // B diverges inside A's decoded answer: only the rows A's prefill wrote are reused (its
@@ -3190,17 +3336,6 @@ int exercise_truncated_endpoint_mode(const char* artifact, ninferno::ActivationM
     expect(!exact_mode || same_generation(after, first),
            "the source changed after a retained truncated reuse");
 
-    // A request without a session never consumes another client's endpoint on a shared prefix.
-    const ninferno::GenerationResult own_before     = run(longer_text, "truncated-e", true);
-    const ninferno::GenerationResult anonymous      = run(longer_text + " tail", "", true);
-    const ninferno::GenerationResult cold_anonymous = run(longer_text + " tail", "", false);
-    check_reuse(anonymous, "a sessionless request did not fork the shared prefix");
-    expect_same(anonymous, cold_anonymous, "the sessionless truncated reuse differs from cold");
-    const ninferno::GenerationResult own_after = run(longer_text, "truncated-e", true);
-    expect(own_after.reused_prompt_tokens >= own_before.reused_prompt_tokens,
-           "a sessionless request consumed the endpoint of a session");
-    expect_same(own_after, cold_longer, "the session's endpoint changed after a sessionless fork");
-
     // A materialization cancelled right after its truncated source was prepared (the window the
     // Engine's own cancellation cannot hit, so a test hook cancels there) leaves a source whose
     // summary still describes its rows: the session's next request takes the truncated endpoint
@@ -3245,6 +3380,7 @@ int exercise_truncated_endpoint(const char* artifact) {
         for (const std::uint32_t tail_words : {0U, 400U}) {
             failures += exercise_truncated_endpoint_mode(artifact, mode, tail_words);
         }
+        failures += exercise_sessionless_fork(artifact, mode);
     }
     return failures == 0 ? 0 : 1;
 }
@@ -3322,6 +3458,10 @@ int exercise_cancel_after_capture(const char* artifact, bool tight) {
             engine.generate(engine.prepare(prompt(round)), fixed_output(8));
         const ninferno::GenerationResult cold =
             engine.generate(engine.prepare(prompt(round)), fixed_output(8, false));
+        // The engine answers a request before it lets go of it (idle_stats).
+        (void)wait_for(engine, "was not released", [](const ninferno::RuntimeStats& stats) {
+            return stats.running_requests <= 1;
+        });
         if (engine.runtime_stats().running_requests != 1) {
             std::cerr << where << round << ": the request beside it ended with it\n";
             return 1;
@@ -3388,6 +3528,12 @@ int run_scenarios() {
         result = exercise_vision_engines(artifact);
     } else if (scenario == "all") {
         result = exercise_artifact(artifact);
+        for (const auto exercise :
+             {exercise_anthropic_prefix_regression, exercise_pressure_partial_spill_and_resume,
+              exercise_shared_prompt_pressure, exercise_private_checkpoint_pressure_retention,
+              exercise_materialization_source_pressure_protection}) {
+            if (result == 0) { result = exercise(artifact); }
+        }
     } else if (scenario == "concurrent") {
         result = exercise_concurrent_resource_settlement(artifact);
     } else if (scenario == "host-restore") {
@@ -3416,6 +3562,8 @@ int run_scenarios() {
         result = exercise_shared_rewrite_materialization(artifact);
     } else if (scenario == "pressure-resume") {
         result = exercise_pressure_partial_spill_and_resume(artifact);
+    } else if (scenario == "shared-prompt-pressure") {
+        result = exercise_shared_prompt_pressure(artifact);
     } else if (scenario == "private-checkpoint-pressure") {
         result = exercise_private_checkpoint_pressure_retention(artifact);
     } else if (scenario == "source-pressure-protection") {

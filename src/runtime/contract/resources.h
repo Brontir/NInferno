@@ -312,6 +312,15 @@ struct PressurePhysicalGuidance {
     bool requires_exact_feedback = false;
 };
 
+// A checkpoint that the target drops while its owner stays, and the prefill that brings it back
+// from `kept`, the nearest one the owner has left below it, or from the root where that is null.
+struct PressureCheckpointLoss {
+    PlanningOwnerId owner;
+    CheckpointRef checkpoint;
+    std::optional<CheckpointRef> kept;
+    PrefillWork rebuild;
+};
+
 struct PressureOwnerRecoveryGuidance {
     PlanningOwnerId owner;
     CoalescedTransferWork additional_restore;
@@ -334,7 +343,8 @@ struct PressureTargetGuidance {
     std::uint32_t degradation_units     = 0;
     std::uint32_t dropped_checkpoints   = 0;
     PrivateSourceMode source_mode       = PrivateSourceMode::ConsumeToActive;
-    std::span<const PressureCheckpointOutcome> checkpoint_changes;
+    // Of the owners in the order of `owner_outcomes`, each of which has at most one estimate.
+    std::span<const PressureCheckpointLoss> checkpoint_losses;
     std::span<const PressureOwnerRecoveryGuidance> recovery_estimates;
     bool recovery_estimate_complete = false;
 };
