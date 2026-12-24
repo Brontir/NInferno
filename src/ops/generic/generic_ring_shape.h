@@ -385,8 +385,7 @@ inline constexpr int kRingMostShares = 15;
 // -28; RTX 4090 -19, -22, -18 and -21, -24, -24; RTX 5070 Ti -19, -19, -3 and -31, -29, -18.
 [[nodiscard]] constexpr bool ring_past_l1(const RingCodec& codec, const RingTile& tile) noexcept {
     if (tile.planes == 2) return tile.columns > kRingMaxColumns;
-    return kRingBuildArch >= 89 &&
-           ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;
+    return kRingBuildArch >= 89 && ring_held_ctas(codec, tile, ring_sm_bytes(kRingBuildArch)) == 1;
 }
 
 // The instructions a tile's warps run a byte of its weight.

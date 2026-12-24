@@ -175,6 +175,7 @@ struct Stage {
 // (multiply): C::kDirectWaits, false where a codec says nothing.
 template <class C, class = void>
 struct DirectWaits : std::false_type {};
+
 template <class C>
 struct DirectWaits<C, std::void_t<decltype(C::kDirectWaits)>>
     : std::bool_constant<C::kDirectWaits> {};
@@ -215,8 +216,8 @@ __device__ __forceinline__ void multiply(const Stage& at, const Lane& l, typenam
         const int block = C::kPair == 1 ? 2 * j : 4 * (j >> 1) + (j & 1);
 #pragma unroll
         for (int n = 0; n < M::kTile.columns / 8; ++n) {
-            const uint4 b = shared_load<uint4>(at.activation +
-                                               M::chunk_at(n * 8 + l.q, j * 4 + l.c) + wait);
+            const uint4 b =
+                shared_load<uint4>(at.activation + M::chunk_at(n * 8 + l.q, j * 4 + l.c) + wait);
             const unsigned v[2][2] = {{b.x, b.y}, {b.z, b.w}};
 #pragma unroll
             for (int g = 0; g < 2; ++g) {

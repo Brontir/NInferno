@@ -470,8 +470,8 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     s.x.copy_from_host(x.data(), s.x.bytes);
     check_reference(s, x);
     // 33, 37, 44 and 48: the tiles of 72, 80, 88 and 96 columns, a pass each.
-    constexpr int kWidths[] = {1,  8, 5,  32, 2, 17, 6,  56, 4,  12, 33,
-                               7,  16, 3, 24, 9, 64, 28, 48, 37, 44};
+    constexpr int kWidths[] = {1, 8,  5, 32, 2, 17, 6,  56, 4,  12, 33,
+                               7, 16, 3, 24, 9, 64, 28, 48, 37, 44};
     constexpr int kRuns     = static_cast<int>(std::size(kWidths));
     const int runs          = all ? tokens * 3 : kRuns;
     for (int i = 0; i < runs; ++i) {

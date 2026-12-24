@@ -915,8 +915,11 @@ int main() {
     // Seven counts of streams a row of the build's own cards: six rows on sm_120a, nine on sm_89,
     // five on sm_86, two on sm_75.
     const std::string_view arch = ninferno::ops::detail::generic::kernel_facts::build_arch();
-    const int own_rows =
-        arch == "120a" ? 6 : arch == "89" ? 9 : arch == "86" ? 5 : arch == "75" ? 2 : 0;
+    const int own_rows          = arch == "120a" ? 6
+                                  : arch == "89" ? 9
+                                  : arch == "86" ? 5
+                                  : arch == "75" ? 2
+                                                 : 0;
     std::printf("the start's own rounds judged: %d cells, %d rows of sm_%s cards\n", start_cells,
                 own_rows, std::string(arch).c_str());
     expect(start_cells >= 7 * own_rows,
