@@ -615,10 +615,10 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 
 // Whether an SM of `shared` bytes of shared memory holds two CTAs of the 64-slot tile, each with
 // the `reserved` bytes the driver keeps. Turing's 64 KiB hold one, whose four warps leave each of
-// the SM's schedulers a single one to wait out every load with. On jobs of few slots the tile then
-// takes twice as long as the 32-slot one, two of which fit (1.96 on average over eight layers on
-// the RTX 2080 Ti; 1.0 to 1.65 on boards of 100 KiB), so it never pays for the two jobs of 32 slots
-// that it replaces: 1.26 to 1.53 of their time from 64 slots an expert to 256.
+// the SM's schedulers a single one to wait out every load with; of the 32-slot tile two fit. There
+// a call keeps that one past 32 slots an expert too, in twice the jobs: the wide tile took 1.1 to
+// 1.6 of its time at 64 slots an expert, 1.0 to 1.5 at 128 and 1.01 at 512 (RTX 2080 Ti, eleven
+// formats).
 [[nodiscard]] constexpr bool moe_w4a8_wide_pays(std::size_t shared, int reserved) {
     return 2 * static_cast<std::size_t>(moe_w4a8_tile_bytes(kJobColumns) + reserved) <= shared;
 }
