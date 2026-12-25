@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 173;
+constexpr std::size_t kExpectedRecords = 175;
 
 int failures = 0;
 
@@ -319,6 +319,7 @@ const std::vector<Spec>& specs() {
              "kMoeChunkVerified",        // the generations a sweep verified the carried curve on
              "kDefaultChunk",
              "kMoeChunks",
+             "kNarrowChunks",
              // the kernels' own geometry and thresholds, read off their source
              "kW4a8KquantTokens",
              "kW4a8KquantRows",
@@ -334,17 +335,8 @@ const std::vector<Spec>& specs() {
              "kVoltaCutlassMinTokens",
              "kVoltaCopyMinTokens",
              "kExpertJobSlots",
-             // derived: the INT8 prompt kernel's kInt8PromptHalfCtaPercent / 100, whose record
-             // (int8/prompt_fast_cost.h) holds the holdout
-             "kAttentionHalfCta",
-             "kFp8AttentionTiledMinWidth",
-             "kFp8AttentionMaxSplits",
-             "kFp8AttentionSplitKeys",
-             "kFp8AttentionKeyTile",
-             "kBf16AttentionQueryRows",
-             "kAttentionQueryRows",
-             "kAttentionTileHeadDim",
-             "kAttentionTiledMinWidth",
+             "kAttentionPromptHeadDim",
+             "kAttentionPromptKvHeads",
              "kGemmaChainMinTokens",
              // measurements of accuracy (KLD against the exact reference): data, not fitted
              "kKldDefaultFamily",
@@ -415,7 +407,7 @@ const std::vector<Spec>& specs() {
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
         {fit::kWideShape, Mode::RecordedOnly, {}},
-        {fit::kInt8PromptCost, Mode::RecordedOnly, {}},
+        {fit::kPromptSchedule, Mode::RecordedOnly, {}},
         {fit::kRope, Mode::RecordedOnly, {}},
         {fit::kRmsNorm, Mode::RecordedOnly, {}},
         {fit::kMoePrefill, Mode::RecordedOnly, {}},

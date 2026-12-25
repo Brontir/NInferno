@@ -9,6 +9,7 @@
 #include "product/speculation/speculation.h"
 #include "spec/engine_support.h"
 #include "spec/gpu_identity.h"
+#include "runtime/engine/kv_capacity.h"
 #include "runtime/engine/quant_rule.h"
 
 #include <algorithm>
@@ -196,15 +197,17 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         const ServedLoad table =
             served_load(p, served->menu.primary.config, per_request, ask.thinking);
         const std::vector<spec::LoadBound>& load = table.load;
-        // A bounded depth's gain: the choice's sections' (per choice), or, where the table judges
-        // one configuration on every group of sections its requests decode, the worst group's,
-        // as that table weighs it (spec::facts_load_one).
+        // A bounded depth's gain, measured or priced from a deeper one's as the load table prices
+        // it (spec::priced_gain: a published profile lists its choices' depths alone): the choice's
+        // sections' (per choice), or, where the table judges one configuration on every group of
+        // sections its requests decode, the worst group's, as that table weighs it
+        // (spec::facts_load_one).
         const auto gain_at = [&](const spec::SpecConfig& at) -> std::optional<double> {
-            if (!table.one_configuration) { return spec::measured_gain(p, at, thinking); }
+            if (!table.one_configuration) { return spec::priced_gain(p, at, thinking); }
             std::optional<double> worst;
             for (const bool group : {true, false}) {
                 if (group && !ask.thinking) { continue; }
-                if (const auto g = spec::measured_gain(p, at, group)) {
+                if (const auto g = spec::priced_gain(p, at, group)) {
                     worst = worst ? std::min(*worst, *g) : *g;
                 }
             }
@@ -672,6 +675,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     out.task.concurrency = std::max<std::uint32_t>(o.max_concurrency, 1);
     const runtime::QuantAsk ask = quant_ask_of(inputs, facts.model.native_context);
     const std::vector<std::uint32_t> steps = runtime::quant_own_targets(ask);
+    static_assert(std::end(choice::kNarrowChunks)[-1] == runtime::kNarrowestAutomaticPrefillChunk);
     // Own contexts cached by what changes the memory (the KV codec, ring, state, chunk, drafter).
     std::vector<std::pair<choice::Candidate, choice::OwnContext>> seen;
     std::function<choice::OwnContext(const choice::Candidate&)> cached_own;
@@ -736,7 +740,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             pinned.ask.given = c.drafter > 0 ? axis.served[c.drafter - 1].engine : SpeculativeOptions{};
             pinned.options.speculative = pinned.ask.given;
         }
-        if (memory == OwnContext::Steps) {
+        const bool pool_pinned = shares_pinned_pool(o);
+        if (memory == OwnContext::Steps && !pool_pinned) {
             // The first of Auto's steps it holds of its own (steps are tried longest first).
             for (const std::uint32_t step : steps) {
                 if (holds_own_context(facts, pinned, step)) { return step; }
@@ -744,17 +749,26 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             return pool_kept(c); // the quant axis weighs the drafter the Exact choice admits
         }
         const PlannedSpeculation planned = plan_model(facts, pinned);
-        const std::uint32_t tokens       = own_context_of(facts, pinned, planned);
-        if (tokens != 0) { return choice::OwnContext(tokens); }
+        const runtime::DryRunRung* rung  = planned.plan.chosen();
+        // Beside a pinned pool a candidate holds what one request may take of it, the same for all
+        // whose plan fits: the worth is between those (DECISIONS 188).
+        const std::uint32_t tokens = !pool_pinned ? own_context_of(facts, pinned, planned)
+                                     : rung != nullptr && !rung->rung.survival
+                                         ? rung->rung.max_context
+                                         : 0;
+        if (tokens != 0) {
+            choice::OwnContext held(tokens);
+            // The start's own plan, under its automatic context: what one request may take.
+            if (rung != nullptr) { held.longest = rung->rung.max_context; }
+            return held;
+        }
         choice::OwnContext kept = pool_kept(c);
         // Nothing of its own, no pool the rule keeps: the survival rung its plan serves, which the
         // choice reads only where no candidate holds the asked context (#1599).
-        if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits) {
-            if (const runtime::DryRunRung* rung = planned.plan.chosen()) {
-                kept.survival = rung->rung.max_context;
-                // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
-                kept.chunk = rung->rung.prefill_chunk;
-            }
+        if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits && rung != nullptr) {
+            kept.survival = rung->rung.max_context;
+            // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
+            kept.chunk = rung->rung.prefill_chunk;
         }
         return kept;
     };
@@ -776,7 +790,9 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability);
     const choice::Allowed allowed =
         choice::allowed_axes(model, storage ? storage->kv : KvCacheStorage::BFloat16);
-    out.task.contexts  = steps;
+    out.task.contexts       = steps;
+    out.task.first_step     = row_tier;
+    out.task.pool_pinned    = shares_pinned_pool(o);
     out.allowed_activations = allowed.activations;
     out.kv_options          = kv_options(facts, inputs.device.compute_capability);
     // A mode the family does not run (int8 outside Qwen): the start refuses it, so there is no
@@ -801,7 +817,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             return out;
         }
     }
-    out.choice         = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
+    out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
     out.drafter_load_price    = axis.load_price;
@@ -948,8 +964,8 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
     }
     // --lm-head-draft with a drafter the artifact's proposal head does not serve (#1473): the
     // head binds a Use on that drafter's final hidden state, absent from a converted artifact
-    // whose head serves others (the converter's default head serves MTP and DFlash, never
-    // DFlash2), so the load would fail on the missing Use. Refused here, naming what runs. Only
+    // whose head serves others (one the converter made for MTP before it drafted for DFlash2
+    // too), so the load would fail on the missing Use. Refused here, naming what runs. Only
     // where the artifact's head is read (proposal_bytes): a hub plan before its conversion
     // carries none and is judged at the start.
     if (given.proposal_head == ProposalHead::Optimized && facts.model.proposal_bytes > 0) {
@@ -1239,26 +1255,29 @@ Json choice_json(const ServedChoice& served) {
     // first target re-scored at the settled one (choose()).
     choice::Task priced = served.task;
     if (served.choice.context != 0) { priced.contexts = {served.choice.context}; }
-    Json out = {{"task",
-                 {{"context", served.choice.context},
-                  {"contexts", served.task.contexts},
-                  {"concurrency", served.task.concurrency},
-                  {"prompt", served.task.prompt},
-                  {"answer", served.task.answer},
-                  {"long_prompt", priced.long_prompt()},
-                  {"mix_short_requests", choice::kMixShortRequests},
-                  {"mix_long_requests", choice::kMixLongRequests},
-                  {"accuracy_weight", served.task.accuracy_weight}}},
-                {"why", served.choice.why},
-                {"by_worth", served.choice.by_worth},
-                {"activations_by_worth", served.choice.activations_by_worth},
-                {"resolution", round_to(served.choice.resolution, 4)},
-                {"resolution_basis",
-                 std::string(choice::resolution_basis_name(served.choice.resolution_basis))},
-                {"resolution_decides", served.choice.resolution_decides},
-                {"resolution_floor", round_to(served.choice.resolution_floor, 4)},
-                {"chunk_by_speed", served.choice.chunk_by_speed},
-                {"chunk_basis", std::string(choice::chunk_basis_name(served.choice.chunk_basis))}};
+    Json out = {
+        {"task",
+         {{"context", served.choice.context},
+          {"contexts", served.task.contexts},
+          {"concurrency", served.task.concurrency},
+          {"prompt", served.task.prompt},
+          {"answer", served.task.answer},
+          {"long_prompt", priced.long_prompt()},
+          {"mix_short_requests", choice::kMixShortRequests},
+          {"mix_long_requests", choice::kMixLongRequests},
+          {"accuracy_weight", served.task.accuracy_weight}}},
+        {"why", served.choice.why},
+        // The longer own context plain decode alone holds, given up for the drafter (0: none).
+        {"plain_context", served.choice.plain_context},
+        {"by_worth", served.choice.by_worth},
+        {"activations_by_worth", served.choice.activations_by_worth},
+        {"resolution", round_to(served.choice.resolution, 4)},
+        {"resolution_basis",
+         std::string(choice::resolution_basis_name(served.choice.resolution_basis))},
+        {"resolution_decides", served.choice.resolution_decides},
+        {"resolution_floor", round_to(served.choice.resolution_floor, 4)},
+        {"chunk_by_speed", served.choice.chunk_by_speed},
+        {"chunk_basis", std::string(choice::chunk_basis_name(served.choice.chunk_basis))}};
     // The activation modes the model runs (a choice the user may pin: --activations), whatever
     // is pinned now: what a selector offers.
     Json modes = Json::array();

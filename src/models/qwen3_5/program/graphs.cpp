@@ -456,7 +456,8 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
 
     // The same of a launch window, over its narrowed frame and records.
     const auto window_profiles = [&](const LaunchWindow& window, std::uint32_t batch_size) {
-        const bool mtp = speculative_backend == SpeculativeBackend::Mtp;
+        // A round without a drafter has the target's ranges alone, those of an MTP round.
+        const bool mtp = speculative_backend == SpeculativeBackend::Mtp || window.alone;
         auto planned   = mtp ? mtp_graph_profiles(capacity, window.drafts)
                              : dflash_graph_profiles(speculative_backend, capacity,
                                                      window_chain(window), batch_size);
@@ -473,7 +474,8 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             *mtp_host_egress,
             state_images->continuation_hidden_store(),
             window.depth,
-            side_drafts};
+            side_drafts,
+            window.alone};
     };
     const auto dflash_state = [&](LaunchWindow& window) {
         return execution::DFlashBatchContext{
@@ -484,7 +486,8 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             *dflash_host_ingress,
             *dflash_host_egress,
             state_images->continuation_hidden_store(),
-            side_drafts};
+            side_drafts,
+            window.alone};
     };
     // The side drafts of a window's representative inputs: a DFlash row's, whose chain is
     // shorter than its verified columns; an MTP round's host records the whole window.
@@ -503,13 +506,14 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         device.synchronize();
         if (speculative_backend == SpeculativeBackend::Mtp) {
             auto state = mtp_state(window);
-            model.mtp_decode_batch(state, 1, k,
-                                   mtp_causal_attention_envelopes(first.max, k, capacity), nullptr);
+            model.mtp_decode_batch(
+                state, 1, k, mtp_causal_attention_envelopes(first.max, k, window.depth, capacity),
+                nullptr);
         } else {
             // The round drafts `chain` tokens and verifies `k`.
             const std::uint32_t chain = window_chain(window);
             auto state                = dflash_state(window);
-            model.dflash_decode_batch(state, 1, chain, dflash_envelopes(first.max, chain),
+            model.dflash_decode_batch(state, 1, chain, dflash_envelopes(first.max, window.append),
                                       dflash_target_envelope(first.max, k), nullptr);
         }
         device.synchronize();
@@ -522,14 +526,14 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         const ops::ScopedRoundLanes round(batch, static_cast<int>(k) + 1);
         if (speculative_backend == SpeculativeBackend::Mtp) {
             auto state = mtp_state(window);
-            model.capture_mtp_decode_batch(state, batch, k,
-                                           mtp_causal_attention_envelopes(planned.max, k, capacity),
-                                           definition);
+            model.capture_mtp_decode_batch(
+                state, batch, k,
+                mtp_causal_attention_envelopes(planned.max, k, window.depth, capacity), definition);
         } else {
             const std::uint32_t chain = window_chain(window);
             auto state                = dflash_state(window);
             model.capture_dflash_decode_batch(state, batch, chain,
-                                              dflash_envelopes(planned.max, chain),
+                                              dflash_envelopes(planned.max, window.append),
                                               dflash_target_envelope(planned.max, k), definition);
         }
     };

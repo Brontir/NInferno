@@ -100,12 +100,13 @@ nvfp4_a16_gemv_kernel<.*> 8,16
 # token back. q, k, v, g and beta (0..32) are read after the wait. '?' is a state address formed
 # from a loaded slot.
 gated_delta_net::recurrent_batch_update_kernel<.*> 40,56,104,?
-# The verify round's recurrence (recurrent_record_kernel) launches as a programmatic dependent of
-# the projected conv and loads its state tile before the wait the same way: states (40) through the
-# initial slot (56) with the slot stride (120), the last fold's state, older than the conv. q, k,
-# v, g, beta and the valid columns are read after the wait; with side columns
-# (recurrent_record_sides_kernel) so are the places and the chains' lengths.
-gated_delta_net::recurrent_record_(sides_)?kernel<.*> 40,56,120,?
+# A verify's GDN layer past its projection (mixer.cuh) launches as a programmatic dependent of that
+# projection. The CTAs that run the recurrence load their state rows before the wait: states (40)
+# through the initial slot (56), written by the last fold; and the row's valid columns (48), the
+# round's own from before its first layer. Which CTA holds what follows from the numbers of heads
+# (176, 180), the width (196) and the sequences (200). The projected rows, the gates and the places
+# of side columns are read after the wait.
+gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
 
 # Mamba2 decode (mamba2.cu). conv_kernel launches as a programmatic dependent of a releasing input
 # projection (mamba2_conv's join_previous) and waits before it reads x (0, ldx 8): the weights (16),
@@ -161,7 +162,14 @@ generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 # scales (16), row stride (24) and block count (32) - with the row clamped by the call's row count
 # (40: DownParams::n) or placed by its hidden width (40: UpParams::hidden). The residual, block
 # output, injects, gamma and the partial sums are read after it.
-ninferno::ops::(down|up)(_mma|_wide)?_kernel<\(ninferno::ops::Fmt\) 0,8,16,24,32,40
+ninferno::ops::(down|up)(_mma|_wide)?_kernel<\(ninferno::ops::hc::Fmt\) 0,8,16,24,32,40
+
+# Its int8 form (int8_mix.cu; the parameters begin with Int8Mix: down 0, up 40). The down CTA loads
+# its weight rows, the inject rows with their scales and gamma (128) before the wait, all placed by
+# its slices in turn (160); the up CTA its rows, placed by the hidden width (88), and gamma. The
+# residual, the block output, the injects and the first two kernels' outputs are read after it.
+ninferno::ops::hc::down_kernel< 0,16,24,32,128,160
+ninferno::ops::hc::up_kernel< 40,48,56,64,72,88,128
 
 # Gemma 4's narrow call of the invariant profile (gemma4/narrow.cuh): the first steps of the values
 # load while the kernel before it still weighs. They are rows of the layer's cache, appended before

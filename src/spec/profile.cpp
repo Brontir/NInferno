@@ -467,6 +467,7 @@ Json to_json(const Profile& p) {
         Json rows = Json::object();
         for (const auto& [mode, n] : p.proposal_rows.rows) { rows[mode] = n; }
         out["proposal_rows"] = std::move(rows);
+        if (p.proposal_rows.q4) { out["proposal_q4"] = true; }
     }
     if (p.served) { out["served"] = served_json(*p.served); }
     if (p.portable) { out["portable"] = served_json(*p.portable); }
@@ -500,6 +501,7 @@ Profile profile_from_json(const Json& doc) {
             p.proposal_rows.rows[mode] = n.get<std::uint64_t>();
         }
     }
+    p.proposal_rows.q4 = doc.value("proposal_q4", false);
     p.overall         = choice_from(doc.at("default"));
     p.non_thinking    = choice_from(doc.at("non_thinking"));
     p.thinking        = choice_from(doc.at("thinking"));
@@ -667,12 +669,43 @@ double geometric_rate(double tokens, std::int32_t depth) {
 
 } // namespace
 
+namespace {
+
+// The gain of `config`, `price` its round price, by a published profile, which keeps the choices it
+// made without the sections measured: that of the choice requests of `thinking` run, where it is as
+// deep or deeper, at the tokens a round and the round price of `config`'s depth over its own.
+std::optional<double> published_gain(const Profile& profile, const SpecConfig& config, double price,
+                                     std::optional<bool> thinking) {
+    const ServedChoices runs =
+        profile.served ? *profile.served
+                       : ServedChoices{profile.overall, profile.thinking, profile.non_thinking};
+    const Choice& c = !thinking ? runs.overall : *thinking ? runs.thinking : runs.non_thinking;
+    SpecConfig same = c.config;
+    same.k          = config.k;
+    if (!(same == config) || c.config.k < config.k || c.tok_s <= 0 || c.plain_tok_s <= 0) {
+        return std::nullopt;
+    }
+    if (c.config.k == config.k) { return c.speedup(); }
+    const auto own = profile.round_price_one.find(c.config.label());
+    if (own == profile.round_price_one.end() || own->second <= 0 || c.tokens_per_round <= 1.0) {
+        return std::nullopt;
+    }
+    const double shallow =
+        geometric_tokens(geometric_rate(c.tokens_per_round, c.config.k), config.k);
+    return c.speedup() * shallow / c.tokens_per_round * own->second / price;
+}
+
+} // namespace
+
 std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
                                   std::optional<bool> thinking) {
     if (const auto measured = measured_gain(profile, config, thinking)) { return measured; }
     if (!config.enabled()) { return std::nullopt; }
     const auto price = profile.round_price_one.find(config.label());
     if (price == profile.round_price_one.end() || price->second <= 0) { return std::nullopt; }
+    if (profile.measurements.empty()) {
+        return published_gain(profile, config, price->second, thinking);
+    }
     // The shallowest deeper depth of the same configuration measured on these sections.
     std::optional<SpecConfig> deeper;
     for (const Measurement& m : profile.measurements) {

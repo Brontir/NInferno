@@ -613,7 +613,7 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
     out.inputs.drafter_state = drafter.state;
     out.inputs.drafter_geometry = drafter.assistant;
     out.inputs.proposal_planned       = drafter.proposal_planned;
-    out.inputs.proposal_drafter_bytes = drafter.proposal_drafter_bytes;
+    out.inputs.proposal_drafter       = drafter.proposal_drafter;
     // A repository's quantizations each have their weights, and the lab's pairs are of weights:
     // every row of the table resolves its own (the subject above is the one read).
     if (model.listing.size() > 1) { out.inputs.subject_of = out.subjects->lookup(); }
@@ -938,7 +938,7 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
         bare.subject                = alone;
         bare.subject_of             = nullptr;
         bare.drafter_bytes          = 0;
-        bare.proposal_drafter_bytes = 0; // a DFlash companion's share of the proposal head
+        bare.proposal_drafter       = {}; // a block drafter's share of the proposal head
         bare.drafter_state.reset();
         bare.drafter_geometry.reset();
         return served_at(bare, product::plan_model(facts, bare));
@@ -984,11 +984,18 @@ HubQuantChoice choice_of(const product::QuantRow& row, const product::QuantPlan&
     if (options.max_context == 0 && options.max_concurrency > 1 && row.launch_context != 0) {
         out.launch_context = row.launch_context;
         if (log) {
-            log("quant | --max-context-cap " + std::to_string(row.launch_context) +
-                ": each of the " + std::to_string(options.max_concurrency) + " streams keeps " +
-                std::to_string(row.launch_context) +
-                " tokens of its own (an automatic context would let them share one pool; a busy "
-                "card still steps down)");
+            const std::string cap = std::to_string(row.launch_context);
+            const std::string each =
+                "each of the " + std::to_string(options.max_concurrency) + " streams keeps ";
+            log("quant | --max-context-cap " + cap + ": " +
+                (row.drafter_context != 0
+                     ? each + std::to_string(row.drafter_context) +
+                           " tokens of its own beside the drafter (" + cap +
+                           " only without one), and a request takes up to " + cap
+                     : each + cap +
+                           " tokens of its own (an automatic context would let them share one "
+                           "pool; "
+                           "a busy card still steps down)"));
         }
     }
     if (log && plan.pick && plan.pick->tier == runtime::QuantPickTier::Desktop &&

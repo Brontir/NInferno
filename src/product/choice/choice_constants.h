@@ -53,7 +53,7 @@
 #include "core/cost_constants.h"
 #include "ninferno/types.h"
 #include "ops/generic/route_cost_constants.h"
-#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_cost.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 #include <cstdint>
 #include <string_view>
@@ -494,7 +494,7 @@ struct PrefillPredictionError {
 };
 
 inline constexpr PrefillPredictionError kPrefillPredictionError[] = {
-    {"ada", 0.0497, 0.1577, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
+    {"ada", 0.0495, 0.158, 3}, // RTX 4060 Ti, 4070 Ti, 4090: 70 points
 };
 // The shortest and the longest prompt of the fixture's rows the error is over (its 41K and 82K
 // rows have their own guard).
@@ -761,69 +761,31 @@ inline constexpr double kVoltaCopyMinDramBps  = 870e9 / 1.13; // kVoltaCopyMinDr
 // an expert), ceil(slots / 64) + min(slots, experts) rows of tiles, before the routing is known.
 inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill widths
 
-// The INT8-KV prompt kernel (ops/softmax_attention int8/prompt_fast.cuh, sm_80 on, a head width of
-// 256 and int8 keys and values: Qwen 3.5's full layers): a CTA of 128 query rows of one head over
-// every key before its last row, one CTA a SM (98 KiB of shared memory), issued longest first (the
-// last row block of every head, then the one before) to the SM that frees first. Where 128-row CTAs
-// would leave the last wave mostly idle the kernel lays the call out otherwise
-// (int8_prompt_fast_layout): its first rows as 64-row CTAs issued last, or 64-row CTAs throughout,
-// each at kAttentionHalfCta of a full one (the kernel's own figure). A CTA takes `cta` SM-clocks,
-// `in_chunk` a key of its own chunk (the causal diagonal) and `prefix` a key before the chunk.
-// The three codecs' costs are fitted on the op's calls of 1024 tokens after 0 to 20K, each
-// generation's boards together (tools/fits/prefill/fit_attention_tiles.py prints them, and their
-// errors a board; DECISIONS 140, INT8's 141). The nsys census of a 22K-token prompt on the RTX 4070
-// Ti has the same calls within 2 %, but the first, 6 .. 12 % shorter there.
-struct AttentionTileCost {
+// The prompt kernel of Qwen 3.5's full layers (ops/softmax_attention
+// causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, BF16, INT8 and FP8 keys and
+// values): a call costs what the schedule that the kernel itself runs it by says (prompt/schedule.h
+// causal_prompt_schedule), in the time of a sweep's CTA over 2048 keys, 64 query rows of BF16 and
+// 128 of the others: `cta` SM-clocks (tools/fits/prefill/fit_prompt_attention.py fits them with the
+// schedule and prints a board's errors; DECISIONS 146).
+struct AttentionPromptCost {
     std::string_view generation;
-    double in_chunk, prefix; // SM-clocks a key of a CTA
-    int cards;
-    double cta = 0;          // SM-clocks a CTA besides its keys
-};
-
-inline constexpr AttentionTileCost kAttentionTileCost[] = {
-    {"ada", 181, 155, 3, 60800}, {"ga10x", 259, 149, 2, 33300}, {"gb20x", 142, 148, 2, 67800}};
-// A 64-row CTA against a 128-row one: the kernel's own figure, from its one definition
-// (int8/prompt_fast_cost.h, which int8_prompt_fast_layout reads too).
-inline constexpr double kAttentionHalfCta = ::ninferno::ops::kInt8PromptHalfCtaPercent / 100.0;
-
-// The FP8-KV prompt kernel (ops/softmax_attention common/mxfp8_tiled_mma.cuh, `--kv-dtype fp8`, a
-// call wider than kFp8AttentionTiledMinWidth): a CTA of 128 query rows of one head and one split of
-// the call's keys (99 KiB, one a SM), the grid row tiles x heads x splits in launch order. The
-// splits: mxfp8_tiled_partition's target (1 .. 8, the fewest waves a split) capped at one a 512
-// keys the call's last row sees; split s owns the 64-key tiles [s T / a, (s + 1) T / a) of those
-// keys, a CTA the ones up to its last row. A CTA takes `cta` SM-clocks (its query rows' load and
-// rotation, paid by a CTA with no keys too) and `key` a key (fit_attention_tiles.py).
-struct Fp8AttentionTileCost {
-    std::string_view generation;
-    double key, cta; // SM-clocks
+    KvCacheStorage kv;
+    double cta; // SM-clocks
     int cards;
 };
 
-inline constexpr Fp8AttentionTileCost kFp8AttentionTileCost[] = {
-    {"ada", 165, 37300, 3}, {"ga10x", 242, 74900, 2}, {"gb20x", 131, 35500, 2}};
-inline constexpr double kFp8AttentionTiledMinWidth = 80; // fp8/plan.cpp kGroupedPrefillMaxWidth
-inline constexpr int kFp8AttentionMaxSplits        = 8;  // kMxfp8TiledMaxSplits
-inline constexpr double kFp8AttentionSplitKeys     = 512; // the keys a split at the least
-inline constexpr double kFp8AttentionKeyTile       = 64;
-// The merge after every call reads each row's FP32 partial of every active split (a CTA with no
-// keys stores an empty one) and writes the BF16 row: at 0.85 .. 1.04 of the DRAM rate where its
-// bytes outgrow the board's L2 (the 21K census: RTX 4060 Ti 0.86, 4070 Ti 0.85, 3060 0.92, 5070 Ti
-// 1.03), at 2.4 .. 4.7 of it where the L2 holds them (RTX 5090 2.4 .. 3.2 at 7K, its 21K prompt's
-// late chunks 1.6; the 4070 Ti's and 5070 Ti's first chunk 4.7 / 3.2). A board without its L2 in
-// the table (gpu_facts.json l2_mib) takes the DRAM rate.
-inline constexpr double kAttentionMergeDramShare = 0.9;
-inline constexpr double kAttentionMergeL2Share   = 3.0;
-// The BF16-KV prompt kernel (ops/softmax_attention bf16/tiled_mma.cuh: `--kv-dtype bf16`): a CTA of
-// 64 query rows of one head (98 KiB, one a SM), issued in plain launch order (a head's row blocks
-// first to last, then the next head; fit_attention_tiles.py).
-inline constexpr AttentionTileCost kBf16AttentionTileCost[] = {
-    {"ada", 163, 129, 3}, {"ga10x", 153, 123, 2}, {"gb20x", 152, 116, 2}};
-inline constexpr double kBf16AttentionQueryRows = 64;
-inline constexpr double kAttentionQueryRows = 128; // a CTA's query rows (8 warps x 16)
-inline constexpr double kAttentionTileHeadDim = 256;
-// A call of at most this many tokens takes the grouped kernels instead (int8/plan.cpp
-// kGroupedPrefillMaxWidth: the keys split over the SMs), priced by the share.
-inline constexpr double kAttentionTiledMinWidth = 256;
+inline constexpr AttentionPromptCost kAttentionPromptCost[] = {
+    {"ada", KvCacheStorage::BFloat16, 272000, 4},
+    {"ga10x", KvCacheStorage::BFloat16, 262000, 2},
+    {"gb20x", KvCacheStorage::BFloat16, 249000, 2},
+    {"ada", KvCacheStorage::Int8Group64, 354000, 4},
+    {"ga10x", KvCacheStorage::Int8Group64, 345000, 2},
+    {"gb20x", KvCacheStorage::Int8Group64, 330000, 2},
+    {"ada", KvCacheStorage::Fp8E4M3Row256, 355000, 4},
+    {"ga10x", KvCacheStorage::Fp8E4M3Row256, 554000, 2},
+    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 304000, 2}};
+inline constexpr double kAttentionPromptHeadDim = 256;
+inline constexpr int kAttentionPromptKvHeads    = 4; // of a model whose KV heads are not known
 
 // Gemma 4's attention kernel (ops/softmax_attention/gemma4, BF16 or FP8 planes; DECISIONS 68). A CTA
 // is a row block of one KV head: 32 packed rows, 32 / group tokens (block_rows / G), the grid one
@@ -851,22 +813,25 @@ inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"volta", 615, 805, 1}};
 
 // Gemma 4's prompt kernel over FP8 rows (gemma4/prompt.cuh, from sm_89 on, fast activations;
-// DECISIONS 139 and 155), its CTAs dealt as the launch deals them (gemma4/prompt_cut.h). An SM of
-// full work gives each of its CTAs `start` SM-clocks and `key` a key, for the heads of 256
+// DECISIONS 139, 155 and 170), its CTAs dealt as the launch deals them (gemma4/prompt_cut.h). An SM
+// of full work gives each of its CTAs `start` SM-clocks and `key` a key, for the heads of 256
 // (sliding) and of 512 (full). A CTA of the first fills half of an SM and takes `lone` times that
 // with nothing beside it. Of the second a sweep takes `turn` more for every key block after its
-// first, and a CTA of 16 rows `narrow` times that of 64. fit_gemma_prompt.py.
+// first. A CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. No
+// call is shorter than the reads of its keys and values, once each at kGemmaPromptDramShare of the
+// DRAM's rate: a few tokens over many KV heads are. fit_gemma_prompt.py.
 struct GemmaPromptCost {
     std::string_view generation;
-    double sliding_start, sliding_key, sliding_lone;
+    double sliding_start, sliding_key, sliding_lone, sliding_narrow;
     double full_start, full_key, full_turn, full_narrow;
     int cards;
 };
 
 inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
+inline constexpr double kGemmaPromptDramShare       = 0.9;
 inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
-    {"ada", 12200, 79.9, 1.28, 21660, 152.1, 35100, 0.560, 3},
-    {"gb20x", 14880, 51.8, 1.23, 16030, 120.3, 45000, 0.499, 2}};
+    {"ada", 13350, 75.8, 1.25, 0.354, 19930, 153.3, 31470, 0.355, 3},
+    {"gb20x", 14860, 57.9, 1.34, 0.410, 16490, 126.0, 41880, 0.411, 2}};
 
 // The attention a prefill runs over its prompt (choice.cpp attention_seconds: the full layers over
 // every earlier token, the sliding ones over the window) reaches this share of the BF16 tensor peak
@@ -1064,6 +1029,10 @@ struct VerifiedChunkCurve {
 inline constexpr VerifiedChunkCurve kMoeChunkVerified[] = {{"gb20x", 2}};
 inline constexpr std::uint32_t kDefaultChunk = 1024;
 inline constexpr std::uint32_t kMoeChunks[] = {1024, 2048, 4096};
+// Narrower than the default: a drafter takes one for the room its working memory gives back, where
+// it has none at the default (DECISIONS 188). Down to the narrowest the engine prefills in
+// (runtime::kNarrowestAutomaticPrefillChunk).
+inline constexpr std::uint32_t kNarrowChunks[] = {512, 256, 128};
 
 // ---- Accuracy.
 

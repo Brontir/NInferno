@@ -19,7 +19,7 @@ TensorRegion add_tensor(LayoutBuilder& builder, DType dtype,
 Tensor prefix_view(const Tensor& tensor, std::initializer_list<std::int32_t> shape) {
     Tensor out(tensor.data, tensor.dtype, shape);
     if (!tensor.is_contiguous() || out.numel() > tensor.numel()) {
-        throw std::logic_error("narrowed decode frame exceeds its storage");
+        throw std::logic_error("a launch window's rows exceed the decode frame");
     }
     return out;
 }
@@ -32,8 +32,9 @@ std::int32_t checked_i32(std::uint64_t value, const char* label) {
 }
 
 void validate_spec(const RoundStateSpec& spec) {
-    if (spec.causal_scoring && (spec.backend != SpeculativeBackend::None ||
-                                spec.draft_window != 0 || spec.batch_capacity != 1)) {
+    if (spec.causal_scoring &&
+        (spec.backend != SpeculativeBackend::None || spec.draft_window != 0 || spec.columns != 0 ||
+         spec.batch_capacity != 1)) {
         throw std::invalid_argument("scoring controls require one non-speculative sequence");
     }
     if (spec.hidden <= 0) { throw std::invalid_argument("RoundState hidden must be positive"); }
@@ -43,19 +44,14 @@ void validate_spec(const RoundStateSpec& spec) {
     if (spec.backend == SpeculativeBackend::Mtp && spec.draft_window == 0) {
         throw std::invalid_argument("RoundState cannot enable MTP with an empty draft window");
     }
-    if (spec.backend == SpeculativeBackend::Mtp && spec.draft_window > kMtpDecodeMaximumDrafts) {
-        throw std::invalid_argument("RoundState MTP draft window exceeds the decode frame domain");
-    }
-    if (is_masked_draft_backend(spec.backend) &&
-        (spec.draft_window == 0 || spec.draft_window > kDFlashDecodeMaximumDrafts)) {
-        throw std::invalid_argument(
-            "RoundState DFlash draft window exceeds the decode frame domain");
-    }
     if (spec.batch_capacity == 0 || spec.batch_capacity > kMaximumConcurrency) {
         throw std::invalid_argument("RoundState batch capacity must be in [1,8]");
     }
-    (void)checked_i32(static_cast<std::uint64_t>(spec.draft_window) + 1ULL,
-                      "RoundState draft window exceeds int32");
+    if (spec.backend != SpeculativeBackend::None &&
+        (!holds_rows(1, spec.draft_window) || spec.columns <= spec.draft_window ||
+         spec.columns > kMaximumConcurrency * kMtpDecodeMaximumWidth)) {
+        throw std::invalid_argument("RoundState decode frame is outside the supported domain");
+    }
 }
 
 } // namespace
@@ -141,25 +137,19 @@ OrdinaryDecodeState::OrdinaryDecodeState(DeviceSpan backing,
 void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layout) {
     if (layout.complete) { throw std::logic_error("RoundState layout is already complete"); }
     validate_spec(layout.spec);
-    const std::int32_t columns =
-        checked_i32(static_cast<std::uint64_t>(layout.spec.draft_window) + 1ULL,
-                    "RoundState columns exceed int32");
-    const std::int32_t drafts = checked_i32(std::max<std::uint64_t>(1ULL, layout.spec.draft_window),
-                                            "RoundState drafts exceed int32");
-    const auto i32            = [&](std::int32_t count, const char* label) {
+    const auto columns = static_cast<std::int32_t>(layout.spec.columns);
+    const auto i32     = [&](std::int32_t count, const char* label) {
         return add_tensor(builder, DType::I32, {count}, label);
     };
     if (layout.spec.backend == SpeculativeBackend::Mtp) {
+        const auto drafts = static_cast<std::int32_t>(layout.spec.draft_window);
         layout.mtp.emplace();
-        const auto ar_steps =
-            checked_i32(std::max<std::uint64_t>(1ULL, layout.spec.draft_window - 1ULL),
-                        "RoundState MTP AR steps exceed int32");
         layout.mtp->position         = i32(1, "MTP prefill autoregressive position");
         layout.mtp->ar_hidden        = add_tensor(builder, DType::BF16, {layout.spec.hidden, 1},
                                                   "MTP prefill autoregressive hidden");
         layout.mtp->draft_tokens     = i32(drafts, "MTP prefill draft tokens");
-        layout.mtp->target_input_ids = i32(columns, "MTP prefill target input ids");
-        layout.mtp->target_positions = i32(columns, "MTP prefill target positions");
+        layout.mtp->target_input_ids = i32(drafts + 1, "MTP prefill target input ids");
+        layout.mtp->target_positions = i32(drafts + 1, "MTP prefill target positions");
 
         layout.mtp_decode.emplace();
         MtpDecodeStateLayout& decode = *layout.mtp_decode;
@@ -167,37 +157,29 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
         decode.egress  = builder.add(sizeof(MtpDecodeEgress), kArenaAlign, "MTP decode egress");
         const auto batch =
             checked_i32(layout.spec.batch_capacity, "RoundState MTP batch capacity exceeds int32");
-        decode.verify_ids =
-            add_tensor(builder, DType::I32, {columns, batch}, "MTP decode verify ids");
-        decode.target_positions =
-            add_tensor(builder, DType::I32, {columns, batch}, "MTP decode target positions");
-        decode.target_argmax =
-            add_tensor(builder, DType::I32, {columns, batch}, "MTP decode target argmax");
-        decode.target_logits =
-            add_tensor(builder, DType::BF16, {layout.spec.output_rows, columns, batch},
-                       "MTP decode target logits");
-        decode.target_hidden = add_tensor(
-            builder, DType::BF16, {layout.spec.hidden, columns, batch}, "MTP decode target hidden");
+        decode.verify_ids       = i32(columns, "MTP decode verify ids");
+        decode.target_positions = i32(columns, "MTP decode target positions");
+        decode.target_argmax    = i32(columns, "MTP decode target argmax");
+        decode.target_logits = add_tensor(builder, DType::BF16, {layout.spec.output_rows, columns},
+                                          "MTP decode target logits");
+        decode.target_hidden = add_tensor(builder, DType::BF16, {layout.spec.hidden, columns},
+                                          "MTP decode target hidden");
         decode.target_continuation_hidden =
             add_tensor(builder, DType::BF16, {layout.spec.hidden, batch},
                        "MTP decode target continuation hidden");
         decode.proposal_logits = add_tensor(builder, DType::BF16, {layout.spec.output_rows, batch},
                                             "MTP decode proposal logits");
-        decode.alignment_ids =
-            add_tensor(builder, DType::I32, {columns, batch}, "MTP decode alignment ids");
-        decode.alignment_hidden =
-            add_tensor(builder, DType::BF16, {layout.spec.hidden, columns, batch},
-                       "MTP decode alignment hidden");
+        decode.alignment_ids    = i32(columns, "MTP decode alignment ids");
+        decode.alignment_hidden = add_tensor(builder, DType::BF16, {layout.spec.hidden, columns},
+                                             "MTP decode alignment hidden");
         decode.ar_hidden = add_tensor(builder, DType::BF16, {layout.spec.hidden, batch},
                                       "MTP decode autoregressive hidden");
         decode.next_hidden =
             add_tensor(builder, DType::BF16, {layout.spec.hidden, batch}, "MTP decode next hidden");
-        decode.ar_positions      = add_tensor(builder, DType::I32, {batch, ar_steps},
-                                              "MTP decode autoregressive positions");
-        decode.ar_rope_positions = add_tensor(builder, DType::I32, {batch, ar_steps},
-                                              "MTP decode autoregressive rope positions");
-        decode.ar_valid_columns  = add_tensor(builder, DType::I32, {batch, ar_steps},
-                                              "MTP decode autoregressive valid columns");
+        // A row's steps after its first are fewer than its columns.
+        decode.ar_positions      = i32(columns, "MTP decode autoregressive positions");
+        decode.ar_rope_positions = i32(columns, "MTP decode autoregressive rope positions");
+        decode.ar_valid_columns  = i32(columns, "MTP decode autoregressive valid columns");
     }
     if (is_masked_draft_backend(layout.spec.backend)) {
         DFlashPrefillStateLayout& prefill = layout.dflash_prefill.emplace();
@@ -211,38 +193,27 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
             builder.add(sizeof(DFlashDecodeEgress), kArenaAlign, "DFlash decode egress");
         const auto batch = checked_i32(layout.spec.batch_capacity,
                                        "RoundState DFlash batch capacity exceeds int32");
-        decode.proposal_ids =
-            add_tensor(builder, DType::I32, {columns, batch}, "DFlash proposal ids");
-        decode.proposal_positions =
-            add_tensor(builder, DType::I32, {columns, batch}, "DFlash proposal positions");
-        decode.verify_positions =
-            add_tensor(builder, DType::I32, {columns, batch}, "target verify cache positions");
-        decode.verify_places =
-            add_tensor(builder, DType::I32, {columns, batch}, "target verify places");
-        decode.verify_drafts =
-            add_tensor(builder, DType::I32, {columns - 1, batch}, "target verify drafts");
-        decode.chain_columns =
-            add_tensor(builder, DType::I32, {batch}, "target verify chain columns");
+        decode.proposal_ids       = i32(columns, "DFlash proposal ids");
+        decode.proposal_positions = i32(columns, "DFlash proposal positions");
+        decode.verify_positions   = i32(columns, "target verify cache positions");
+        decode.verify_places      = i32(columns, "target verify places");
+        decode.verify_drafts      = i32(columns, "target verify drafts");
+        decode.chain_columns      = i32(batch, "target verify chain columns");
         if (layout.spec.backend == SpeculativeBackend::DFlash2) {
             decode.candidate_ids =
-                add_tensor(builder, DType::I32, {16, columns - 1, batch}, "DFlash2 candidate ids");
-            decode.proposal_q = add_tensor(builder, DType::FP32, {16, columns - 1, batch},
-                                           "DFlash2 sampled proposal q");
+                add_tensor(builder, DType::I32, {16, columns}, "DFlash2 candidate ids");
+            decode.proposal_q =
+                add_tensor(builder, DType::FP32, {16, columns}, "DFlash2 sampled proposal q");
         }
-        decode.append_positions =
-            add_tensor(builder, DType::I32, {columns, batch}, "DFlash append positions");
-        decode.append_counts = add_tensor(builder, DType::I32, {batch}, "DFlash append counts");
-        decode.draft_tokens =
-            add_tensor(builder, DType::I32, {columns - 1, batch}, "DFlash proposal draft tokens");
-        decode.verify_ids =
-            add_tensor(builder, DType::I32, {columns, batch}, "DFlash target verify ids");
-        decode.target_argmax =
-            add_tensor(builder, DType::I32, {columns, batch}, "DFlash target argmax");
-        decode.target_logits =
-            add_tensor(builder, DType::BF16, {layout.spec.output_rows, columns, batch},
-                       "DFlash target logits");
-        decode.target_hidden = add_tensor(
-            builder, DType::BF16, {layout.spec.hidden, columns, batch}, "DFlash target hidden");
+        decode.append_positions = i32(columns, "DFlash append positions");
+        decode.append_counts    = i32(batch, "DFlash append counts");
+        decode.draft_tokens     = i32(columns, "DFlash proposal draft tokens");
+        decode.verify_ids       = i32(columns, "DFlash target verify ids");
+        decode.target_argmax    = i32(columns, "DFlash target argmax");
+        decode.target_logits = add_tensor(builder, DType::BF16, {layout.spec.output_rows, columns},
+                                          "DFlash target logits");
+        decode.target_hidden =
+            add_tensor(builder, DType::BF16, {layout.spec.hidden, columns}, "DFlash target hidden");
         decode.target_continuation_hidden = add_tensor(
             builder, DType::BF16, {layout.spec.hidden, batch}, "DFlash target continuation hidden");
     }
@@ -272,19 +243,29 @@ DFlashPrefillState::DFlashPrefillState(DeviceSpan backing, const DFlashPrefillSt
 }
 
 MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& layout,
-                               std::uint32_t batch_capacity, std::uint32_t draft_window) {
-    if (batch_capacity == 0 || batch_capacity > kMaximumConcurrency || draft_window == 0 ||
-        draft_window > kMtpDecodeMaximumDrafts) {
-        throw std::invalid_argument("MTP decode state dimensions are outside the supported domain");
-    }
+                               std::uint32_t batch_capacity)
+    : ingress(layout.ingress.bind(backing)), egress(layout.egress.bind(backing)) {
+    bind_transfers(static_cast<std::int32_t>(batch_capacity), 1);
+    verify_ids                 = layout.verify_ids.bind(backing);
+    target_positions           = layout.target_positions.bind(backing);
+    target_argmax              = layout.target_argmax.bind(backing);
+    target_logits              = layout.target_logits.bind(backing);
+    target_hidden              = layout.target_hidden.bind(backing);
+    target_continuation_hidden = layout.target_continuation_hidden.bind(backing);
+    proposal_logits            = layout.proposal_logits.bind(backing);
+    alignment_ids              = layout.alignment_ids.bind(backing);
+    alignment_hidden           = layout.alignment_hidden.bind(backing);
+    ar_hidden                  = layout.ar_hidden.bind(backing);
+    next_hidden                = layout.next_hidden.bind(backing);
+    ar_positions               = layout.ar_positions.bind(backing);
+    ar_rope_positions          = layout.ar_rope_positions.bind(backing);
+    ar_valid_columns           = layout.ar_valid_columns.bind(backing);
+}
+
+void MtpDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) {
     static_assert(std::is_standard_layout_v<MtpDecodeIngress>);
     static_assert(std::is_standard_layout_v<MtpDecodeEgress>);
-    const auto batch          = static_cast<std::int32_t>(batch_capacity);
-    const auto drafts         = static_cast<std::int32_t>(draft_window);
     const auto width          = drafts + 1;
-    const auto steps          = std::max(drafts - 1, 1);
-    ingress                   = layout.ingress.bind(backing);
-    egress                    = layout.egress.bind(backing);
     const auto ingress_tensor = [&](std::size_t offset, DType dtype,
                                     std::initializer_list<std::int32_t> shape) {
         return Tensor(static_cast<unsigned char*>(ingress.data) + offset, dtype, shape);
@@ -342,39 +323,34 @@ MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& l
                                            {choices, batch, drafts});
     next_probabilities = egress_tensor(offsetof(MtpDecodeEgress, next_probabilities), DType::FP32,
                                        {choices, batch, drafts});
-    verify_ids       = layout.verify_ids.bind(backing);
-    target_positions = layout.target_positions.bind(backing);
-    target_argmax    = layout.target_argmax.bind(backing);
-    target_logits    = layout.target_logits.bind(backing);
-    target_hidden    = layout.target_hidden.bind(backing);
-    target_continuation_hidden = layout.target_continuation_hidden.bind(backing);
-    proposal_logits            = layout.proposal_logits.bind(backing);
-    alignment_ids              = layout.alignment_ids.bind(backing);
-    alignment_hidden           = layout.alignment_hidden.bind(backing);
-    ar_hidden                  = layout.ar_hidden.bind(backing);
-    next_hidden                = layout.next_hidden.bind(backing);
-    ar_positions               = layout.ar_positions.bind(backing);
-    ar_rope_positions          = layout.ar_rope_positions.bind(backing);
-    ar_valid_columns           = layout.ar_valid_columns.bind(backing);
-    if (ar_positions.ne[0] != batch || ar_positions.ne[1] != steps) {
-        throw std::logic_error("MTP decode AR layout does not match its configured dimensions");
-    }
 }
 
 DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeStateLayout& layout,
-                                     std::uint32_t batch_capacity, std::uint32_t draft_window) {
-    if (batch_capacity == 0 || batch_capacity > kMaximumConcurrency || draft_window == 0 ||
-        draft_window > kDFlashDecodeMaximumDrafts) {
-        throw std::invalid_argument(
-            "DFlash decode state dimensions are outside the supported domain");
-    }
+                                     std::uint32_t batch_capacity)
+    : ingress(layout.ingress.bind(backing)), egress(layout.egress.bind(backing)) {
+    bind_transfers(static_cast<std::int32_t>(batch_capacity), 1);
+    verify_positions = layout.verify_positions.bind(backing);
+    verify_places    = layout.verify_places.bind(backing);
+    verify_drafts    = layout.verify_drafts.bind(backing);
+    chain_columns    = layout.chain_columns.bind(backing);
+    if (layout.candidate_ids) { candidate_ids = layout.candidate_ids->bind(backing); }
+    if (layout.proposal_q) { proposal_q = layout.proposal_q->bind(backing); }
+    proposal_ids               = layout.proposal_ids.bind(backing);
+    proposal_positions         = layout.proposal_positions.bind(backing);
+    append_positions           = layout.append_positions.bind(backing);
+    append_counts              = layout.append_counts.bind(backing);
+    draft_tokens               = layout.draft_tokens.bind(backing);
+    verify_ids                 = layout.verify_ids.bind(backing);
+    target_argmax              = layout.target_argmax.bind(backing);
+    target_logits              = layout.target_logits.bind(backing);
+    target_hidden              = layout.target_hidden.bind(backing);
+    target_continuation_hidden = layout.target_continuation_hidden.bind(backing);
+}
+
+void DFlashDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) {
     static_assert(std::is_standard_layout_v<DFlashDecodeIngress>);
     static_assert(std::is_standard_layout_v<DFlashDecodeEgress>);
-    const auto batch          = static_cast<std::int32_t>(batch_capacity);
-    const auto drafts         = static_cast<std::int32_t>(draft_window);
     const auto width          = drafts + 1;
-    ingress                   = layout.ingress.bind(backing);
-    egress                    = layout.egress.bind(backing);
     const auto ingress_tensor = [&](std::size_t offset, DType dtype,
                                     std::initializer_list<std::int32_t> shape) {
         return Tensor(static_cast<unsigned char*>(ingress.data) + offset, dtype, shape);
@@ -396,12 +372,10 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         ingress_tensor(offsetof(DFlashDecodeIngress, proposal_valid_columns), DType::I32, {batch});
     draft_room   = ingress_tensor(offsetof(DFlashDecodeIngress, draft_room), DType::I32, {batch});
     whole_chains = ingress_tensor(offsetof(DFlashDecodeIngress, whole_chains), DType::I32, {batch});
-    verify_positions = layout.verify_positions.bind(backing);
-    verify_places    = layout.verify_places.bind(backing);
-    verify_drafts    = layout.verify_drafts.bind(backing);
-    chain_columns    = layout.chain_columns.bind(backing);
-    if (layout.candidate_ids) { candidate_ids = layout.candidate_ids->bind(backing); }
-    if (layout.proposal_q) { proposal_q = layout.proposal_q->bind(backing); }
+    copies = ingress_tensor(offsetof(DFlashDecodeIngress, copies), DType::I32, {drafts, batch});
+    copy_misses =
+        ingress_tensor(offsetof(DFlashDecodeIngress, copy_misses), DType::FP32, {drafts, batch});
+    copy_counts = ingress_tensor(offsetof(DFlashDecodeIngress, copy_counts), DType::I32, {batch});
     target_rope_positions = ingress_tensor(offsetof(DFlashDecodeIngress, target_rope_positions),
                                            DType::I32, {width, batch});
     text_kv_table_rows =
@@ -422,47 +396,32 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
     accepted_drafts =
         egress_tensor(offsetof(DFlashDecodeEgress, accepted_drafts), DType::I32, {batch});
     chain_extents = egress_tensor(offsetof(DFlashDecodeEgress, chain_extents), DType::I32, {batch});
+    copied_drafts = egress_tensor(offsetof(DFlashDecodeEgress, copied_drafts), DType::I32, {batch});
     verified_columns =
         egress_tensor(offsetof(DFlashDecodeEgress, valid_columns), DType::I32, {batch});
     last_columns = egress_tensor(offsetof(DFlashDecodeEgress, last_columns), DType::I32, {batch});
     moved_from   = egress_tensor(offsetof(DFlashDecodeEgress, moved_from), DType::I32, {batch});
     moved_to     = egress_tensor(offsetof(DFlashDecodeEgress, moved_to), DType::I32, {batch});
-    proposal_ids               = layout.proposal_ids.bind(backing);
-    proposal_positions         = layout.proposal_positions.bind(backing);
-    append_positions           = layout.append_positions.bind(backing);
-    append_counts              = layout.append_counts.bind(backing);
-    draft_tokens               = layout.draft_tokens.bind(backing);
-    verify_ids                 = layout.verify_ids.bind(backing);
-    target_argmax              = layout.target_argmax.bind(backing);
-    target_logits              = layout.target_logits.bind(backing);
-    target_hidden              = layout.target_hidden.bind(backing);
-    target_continuation_hidden = layout.target_continuation_hidden.bind(backing);
 }
 
-MtpDecodeState MtpDecodeState::narrowed(std::uint32_t draft_window) const {
-    const std::int32_t batch = anchors.ne[0];
-    if (draft_window == 0 || static_cast<std::int32_t>(draft_window) > current_drafts.ne[0]) {
-        throw std::invalid_argument("MTP decode frame cannot widen");
+MtpDecodeState MtpDecodeState::laid_out(std::uint32_t rows, std::uint32_t drafts,
+                                        std::uint32_t depth) const {
+    if (!holds_rows(rows, drafts) || depth == 0 || depth > drafts) {
+        throw std::invalid_argument("MTP launch window is outside the supported domain");
     }
-    const auto drafts = static_cast<std::int32_t>(draft_window);
-    const auto width  = drafts + 1;
-    const auto steps  = std::max(drafts - 1, 1);
-    MtpDecodeState out    = *this;
-    out.current_drafts        = prefix_view(current_drafts, {drafts, batch});
-    out.target_rope_positions = prefix_view(target_rope_positions, {width, batch});
-    out.target_places         = prefix_view(target_places, {width, batch});
-    out.licensed_tokens       = prefix_view(licensed_tokens, {width, batch});
-    // Step-major [batch, drafts]: the narrower window keeps the first steps.
-    out.next_drafts        = prefix_view(next_drafts, {batch, drafts});
-    out.next_choices       = prefix_view(next_choices, {next_choices.ne[0], batch, drafts});
-    out.next_probabilities = prefix_view(next_probabilities, {next_choices.ne[0], batch, drafts});
-    out.verify_ids         = prefix_view(verify_ids, {width, batch});
+    const auto batch   = static_cast<std::int32_t>(rows);
+    const auto width   = static_cast<std::int32_t>(drafts) + 1;
+    const auto steps   = std::max(static_cast<std::int32_t>(depth) - 1, 1);
+    MtpDecodeState out = *this;
+    out.bind_transfers(batch, width - 1);
+    out.verify_ids       = prefix_view(verify_ids, {width, batch});
     out.target_positions = prefix_view(target_positions, {width, batch});
     out.target_argmax    = prefix_view(target_argmax, {width, batch});
     out.target_logits    = prefix_view(target_logits, {target_logits.ne[0], width, batch});
     out.target_hidden    = prefix_view(target_hidden, {target_hidden.ne[0], width, batch});
     out.alignment_ids    = prefix_view(alignment_ids, {width, batch});
     out.alignment_hidden = prefix_view(alignment_hidden, {alignment_hidden.ne[0], width, batch});
+    // Step-major [batch, steps].
     out.ar_positions      = prefix_view(ar_positions, {batch, steps});
     out.ar_rope_positions = prefix_view(ar_rope_positions, {batch, steps});
     out.ar_valid_columns  = prefix_view(ar_valid_columns, {batch, steps});
@@ -517,36 +476,35 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     return out;
 }
 
-DFlashDecodeState DFlashDecodeState::narrowed(std::uint32_t draft_window,
-                                              std::uint32_t chain) const {
-    const std::int32_t batch = anchors.ne[0];
-    if (chain == 0 || draft_window < chain ||
-        static_cast<std::int32_t>(draft_window) > draft_tokens.ne[0]) {
-        throw std::invalid_argument("DFlash decode frame cannot widen");
+DFlashDecodeState DFlashDecodeState::laid_out(std::uint32_t rows, std::uint32_t drafts,
+                                              std::uint32_t chain, std::uint32_t append) const {
+    if (!holds_rows(rows, drafts) || chain > drafts || append <= chain || append > drafts + 1U) {
+        throw std::invalid_argument("DFlash launch window is outside the supported domain");
     }
-    const auto drafts         = static_cast<std::int32_t>(chain);
-    const auto block          = drafts + 1; // what the drafter runs and the round appends
-    const auto width          = static_cast<std::int32_t>(draft_window) + 1;
-    DFlashDecodeState out     = *this;
-    out.target_rope_positions = prefix_view(target_rope_positions, {width, batch});
-    out.licensed_tokens       = prefix_view(licensed_tokens, {width, batch});
-    out.proposal_ids          = prefix_view(proposal_ids, {block, batch});
-    out.proposal_positions    = prefix_view(proposal_positions, {block, batch});
-    out.verify_positions      = prefix_view(verify_positions, {width, batch});
-    out.verify_places         = prefix_view(verify_places, {width, batch});
-    out.verify_drafts         = prefix_view(verify_drafts, {width - 1, batch});
-    if (candidate_ids.data) {
-        out.candidate_ids = prefix_view(candidate_ids, {candidate_ids.ne[0], drafts, batch});
-    }
-    if (proposal_q.data) {
-        out.proposal_q = prefix_view(proposal_q, {proposal_q.ne[0], drafts, batch});
-    }
-    out.append_positions = prefix_view(append_positions, {block, batch});
-    out.draft_tokens     = prefix_view(draft_tokens, {drafts, batch});
+    const auto batch      = static_cast<std::int32_t>(rows);
+    const auto width      = static_cast<std::int32_t>(drafts) + 1;
+    DFlashDecodeState out = *this;
+    out.bind_transfers(batch, width - 1);
+    out.append_positions =
+        prefix_view(append_positions, {static_cast<std::int32_t>(append), batch});
+    out.verify_positions = prefix_view(verify_positions, {width, batch});
+    out.verify_places    = prefix_view(verify_places, {width, batch});
+    out.verify_drafts    = prefix_view(verify_drafts, {width - 1, batch});
     out.verify_ids       = prefix_view(verify_ids, {width, batch});
     out.target_argmax    = prefix_view(target_argmax, {width, batch});
     out.target_logits    = prefix_view(target_logits, {target_logits.ne[0], width, batch});
     out.target_hidden    = prefix_view(target_hidden, {target_hidden.ne[0], width, batch});
+    if (chain == 0) { return out; }
+    const auto drafted     = static_cast<std::int32_t>(chain);
+    out.proposal_ids       = prefix_view(proposal_ids, {drafted + 1, batch});
+    out.proposal_positions = prefix_view(proposal_positions, {drafted + 1, batch});
+    out.draft_tokens       = prefix_view(draft_tokens, {drafted, batch});
+    if (candidate_ids.data) {
+        out.candidate_ids = prefix_view(candidate_ids, {candidate_ids.ne[0], drafted, batch});
+    }
+    if (proposal_q.data) {
+        out.proposal_q = prefix_view(proposal_q, {proposal_q.ne[0], drafted, batch});
+    }
     return out;
 }
 
@@ -570,12 +528,10 @@ RoundState::RoundState(DeviceSpan backing, const RoundStateLayout& layout) {
     if (layout.mtp) { mtp.emplace(backing, *layout.mtp); }
     if (layout.dflash_prefill) { dflash_prefill.emplace(backing, *layout.dflash_prefill); }
     if (layout.mtp_decode) {
-        mtp_decode.emplace(backing, *layout.mtp_decode, layout.spec.batch_capacity,
-                           layout.spec.draft_window);
+        mtp_decode.emplace(backing, *layout.mtp_decode, layout.spec.batch_capacity);
     }
     if (layout.dflash_decode) {
-        dflash_decode.emplace(backing, *layout.dflash_decode, layout.spec.batch_capacity,
-                              layout.spec.draft_window);
+        dflash_decode.emplace(backing, *layout.dflash_decode, layout.spec.batch_capacity);
     }
 }
 

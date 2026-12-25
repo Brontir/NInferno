@@ -1110,26 +1110,27 @@ bool prices_two_streams(const Profile& p) {
 // least first (leximin: the least gain over the choices, then the next least, ...), the shallower
 // only where every gain ties: the bound is judged by the choice it serves worst, then by the next
 // (a choice that runs its own depth under both of two bounds does not decide between them), which
-// with one choice is that choice's best depth. Plain decode where no depth serves them all. The
-// cost of serving every choice: one that loses, even slightly, at every depth makes the count
-// decode plainly for all of them, forgoing another choice's gain however large. Each count ranks
-// every priced depth on its own (DECISIONS 117, #1412): the depth that serves a count best is the
-// one whose C x (depth + 1) rows fill the verify's tiles there, which need not fall as C grows (RTX
-// 3060, Qwen3.5-9B-MTP, forced: mtp:2 best at C2, mtp:3 8 % ahead of it at C4). The greedy order
-// before it (each count within the bound of the count before: a table never rose) ran depth 2 at
-// C4 there, and depth 2 at C8 on the RTX 4090's Gemma 4 26B where depth 3 was 6 % faster. The
-// table is cut at the first count where no depth serves them all (plain decode from there on: a
-// row turned plain does not resume, banded_load).
-// Past kPricedStreams streams (a plain step of more rows than the rounds were measured at), or
-// where a depth is not priced (a joint verify past kVerifyColumnRows rows, or a drafter's pass past
-// kPricedVerifyRows on a card without mma.sync tiles: load_gain), it is not run; plain decode from
-// the first stream count nothing is priced for. The compute term of a joint verify overtakes the
-// weight bytes at a row count that grows with SMs x clock x int8 rate over DRAM rate, which is what
-// the price carries. A choice's gain at a shallower depth is over its own sections, as its own gain
-// at its depth is: every section for the overall default (nullopt), the thinking or the other
-// sections for the thinking and non-thinking ones. That gain is over the mix of those sections,
-// without select's rule that a default loses to plain decode on none of them: the bound governs
-// throughput over the mix, so a depth may pass here while one section loses.
+// with one choice is that choice's best depth. The table's depth at the count before stays
+// while the best leads it by at most kDepthTie. Plain decode where no depth
+// serves them all. The cost of serving every choice: one that loses, even slightly, at every depth
+// makes the count decode plainly for all of them, forgoing another choice's gain however large.
+// Each count ranks every priced depth on its own (DECISIONS 117, #1412): the depth that serves a
+// count best is the one whose C x (depth + 1) rows fill the verify's tiles there, which need not
+// fall as C grows (RTX 3060, Qwen3.5-9B-MTP, forced: mtp:2 best at C2, mtp:3 8 % ahead of it at
+// C4). The greedy order before it (each count within the bound of the count before: a table never
+// rose) ran depth 2 at C4 there, and depth 2 at C8 on the RTX 4090's Gemma 4 26B where depth 3 was
+// 6 % faster. The table is cut at the first count where no depth serves them all (plain decode from
+// there on: a row turned plain does not resume, banded_load). Past kPricedStreams streams (a plain
+// step of more rows than the rounds were measured at), or where a depth is not priced (a joint
+// verify past kVerifyColumnRows rows, or a drafter's pass past kPricedVerifyRows on a card without
+// mma.sync tiles: load_gain), it is not run; plain decode from the first stream count nothing is
+// priced for. The compute term of a joint verify overtakes the weight bytes at a row count that
+// grows with SMs x clock x int8 rate over DRAM rate, which is what the price carries. A choice's
+// gain at a shallower depth is over its own sections, as its own gain at its depth is: every
+// section for the overall default (nullopt), the thinking or the other sections for the thinking
+// and non-thinking ones. That gain is over the mix of those sections, without select's rule that a
+// default loses to plain decode on none of them: the bound governs throughput over the mix, so a
+// depth may pass here while one section loses.
 namespace {
 
 // One choice facts_load serves, judged on a group of sections (nullopt: every section).
@@ -1142,6 +1143,12 @@ struct LoadEntry {
     std::optional<bool> sections;
     bool own_gain;
 };
+
+double mean_log(const std::vector<double>& gains) {
+    double sum = 0;
+    for (const double g : gains) { sum += std::log(g); }
+    return sum / static_cast<double>(gains.size());
+}
 
 std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>& entries) {
     // An entry's gain at C streams under a bound of `bound`: its choice runs min(bound, its own
@@ -1163,33 +1170,44 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         if (!gain) { return std::nullopt; }
         return *gain * scale->second;
     };
+    // The entries' gains under a bound of `bound`, ascending; empty where one of them does not
+    // gain.
+    const auto gains_under = [&](std::int32_t bound, std::int32_t streams) {
+        std::vector<double> gains;
+        for (const LoadEntry& e : entries) {
+            const auto gain = gain_under(e, bound, streams);
+            if (!gain || *gain <= std::max(1.0, p.load_min_gain)) { return std::vector<double>{}; }
+            gains.push_back(*gain);
+        }
+        std::sort(gains.begin(), gains.end());
+        return gains;
+    };
     std::int32_t deepest = 0;
     for (const LoadEntry& e : entries) { deepest = std::max(deepest, e.choice->config.k); }
     std::vector<std::int32_t> depths; // from 2 streams on, up to the first plain
     for (std::int32_t streams = 2;
          streams <= kPricedStreams + 1 && (depths.empty() || depths.back() > 0); ++streams) {
         std::int32_t depth = 0;
-        std::vector<double> served; // the entries' gains at `depth`, ascending (empty: plain)
+        std::vector<double> served; // the entries' gains at `depth` (empty: plain)
         std::int32_t cap = deepest; // Profile::load_cap's bound at this count
         for (const LoadBound& b : p.load_cap) {
             if (b.lanes <= streams) { cap = std::min(deepest, b.depth); }
         }
         for (std::int32_t d = 1; d <= cap; ++d) {
-            std::vector<double> gains;
-            for (const LoadEntry& e : entries) {
-                const auto gain = gain_under(e, d, streams);
-                if (!gain || *gain <= std::max(1.0, p.load_min_gain)) {
-                    gains.clear();
-                    break;
-                }
-                gains.push_back(*gain);
-            }
-            if (gains.empty()) { continue; }
-            std::sort(gains.begin(), gains.end());
+            std::vector<double> gains = gains_under(d, streams);
             // Leximin: the least gain first, then the next least, ...; the shallower on a tie.
-            if (served.empty() || served < gains) {
+            if (!gains.empty() && (served.empty() || served < gains)) {
                 served = std::move(gains);
                 depth  = d;
+            }
+        }
+        // The table's depth at the count before stays where the best leads it by no more than the
+        // price can tell (kDepthTie).
+        if (depth != 0 && !depths.empty() && depths.back() != depth && depths.back() <= cap) {
+            const std::vector<double> kept = gains_under(depths.back(), streams);
+            if (!kept.empty() && served.front() <= kept.front() * kDepthTie &&
+                mean_log(served) <= mean_log(kept) + std::log(kDepthTie)) {
+                depth = depths.back();
             }
         }
         depths.push_back(depth);

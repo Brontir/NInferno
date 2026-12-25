@@ -25,6 +25,10 @@ Where it is not precise it warns; it fails only where a finding is near certain.
                    still uses, when no remaining include reaches the header. Forward declarations count
                    as a declaration; a file with an include that cannot be resolved is skipped, except
                    for an unresolved `.inc` (generated tables), which is ignored.
+  engine-include   (FAILS, exit 1) an added #include of the Engine API (ninferno/types.h, ninferno/engine.h)
+                   in a kernel source or a header one can read (include/ninferno/ops, src/ops): a change of
+                   any Engine option, its comment too, would compile the kernels again. The enumerations they
+                   need are in ninferno/option_enums.h.
   dup-block        (WARNS) a run of >= 4 consecutive added non-blank lines that repeats in the same file
                    (other added lines or old content); only copies of 10+ lines, or a copy that is the
                    whole added run, are reported, on the later copy.
@@ -37,7 +41,7 @@ commit message of the PR.
 
 Usage: diff_lint.py [--base REF] [--head REV] [--exact]   (default: merge base with origin/master, HEAD)
        diff_lint.py --scan-tree [--head REV]   (bad-literal over every line of the tree, not a diff)
-Exit 1 on a bad-literal finding.
+Exit 1 on a bad-literal or engine-include finding.
 """
 import argparse
 import os
@@ -943,6 +947,21 @@ def bad_literals(path, content, only=None):
     return out
 
 
+# ---------------------------------------------------------------- the Engine API in kernels
+
+ENGINE_API_RX = re.compile(r'\s*#\s*include\s*["<]ninferno/(?:types|engine)\.h[">]')
+
+
+def engine_includes(path, added):
+    """Added includes of the Engine API in a kernel source or in a header of the ops or the core."""
+    if ext(path) not in {".h", ".cuh", ".cu"} or not path.startswith(
+            ("include/ninferno/ops/", "src/ops/", "src/core/")):
+        return []
+    return [(path, num, "engine-include", "every change of an Engine option would compile this kernel "
+             "again; its enumerations are in ninferno/option_enums.h")
+            for num, line in added if ENGINE_API_RX.match(line) and ALLOW not in line]
+
+
 # ---------------------------------------------------------------- driver
 
 def lint(diff_text, tree, allow=frozenset(), base=None):
@@ -962,6 +981,7 @@ def lint(diff_text, tree, allow=frozenset(), base=None):
     for path, d in files.items():
         if lintable(path, LIT_CXX_EXT | {".py"}) and d["added"]:
             findings += bad_literals(path, tree.read(path), {n for n, _ in d["added"]})
+        findings += engine_includes(path, d["added"])
     removed = [(p, d["removed"], d.get("old") or p) for p, d in files.items()]
     removed += [(p, [rows], p) for p, rows in parse_deleted(diff_text).items()]
     findings += removed_calls(tree, removed, allow, base)

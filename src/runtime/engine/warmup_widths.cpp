@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -200,8 +201,9 @@ const std::vector<WarmUpClassProbe>& warm_up_class_probes() {
 
 std::vector<std::uint32_t> kernel_warm_up_widths(std::uint32_t chunk) {
     if (chunk <= kWarmUpExactWidths) {
-        throw std::invalid_argument("the warm-up width set needs a chunk above " +
-                                    std::to_string(kWarmUpExactWidths));
+        std::vector<std::uint32_t> all(chunk);
+        std::iota(all.begin(), all.end(), 1U);
+        return all;
     }
     if (chunk > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::invalid_argument("the warm-up width set needs a chunk that fits int32");

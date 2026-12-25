@@ -1305,18 +1305,33 @@ std::optional<fs::path> resolve_ranking(const std::string& name, const fs::path&
 
 std::uint64_t companion_drafter_bytes(std::string_view target_model_type, std::string_view kind,
                                       std::string_view declared_quant,
-                                      std::uint64_t published_bytes) noexcept {
+                                      std::uint64_t published_bytes,
+                                      std::uint64_t tables) noexcept {
     const double declared = declared_quant == "q8"      ? 8.5
                             : declared_quant == "q4"    ? 4.25
                             : declared_quant == "nvfp4" ? 4.5
                                                         : 0.0;
-    if (declared > 0) { return static_cast<std::uint64_t>(static_cast<double>(published_bytes) * declared / 16.0); }
+    if (declared > 0) {
+        const std::uint64_t kept = std::min(tables, published_bytes);
+        return kept + static_cast<std::uint64_t>(static_cast<double>(published_bytes - kept) *
+                                                 declared / 16.0);
+    }
     const bool qwen = target_model_type.starts_with("qwen3_5") || target_model_type.starts_with("qwen3_6");
     if (!qwen || (kind != "dflash" && kind != "dflash2")) { return published_bytes; }
     constexpr double kQ8 = 8.5 / 16.0;            // q8_g32_fp16 against BF16
     const double kept    = kind == "dflash2" ? 0.101 : 0.0; // stays BF16 (see the header)
     const double bytes   = static_cast<double>(published_bytes);
     return static_cast<std::uint64_t>(bytes * kept + bytes * (1.0 - kept) * kQ8);
+}
+
+std::uint64_t dflash2_codebook_bytes(const nlohmann::json& config) {
+    const auto fields = config.find("dflash_config");
+    if (fields == config.end() || !fields->is_object()) { return 0; }
+    const auto count = [](const nlohmann::json& object, const char* key) {
+        const auto it = object.find(key);
+        return it != object.end() && it->is_number_unsigned() ? it->get<std::uint64_t>() : 0;
+    };
+    return 2 * count(config, "vocab_size") * count(*fields, "selector_rank") * 2;
 }
 
 std::string ranking_label(const std::string& name, const fs::path& path) {

@@ -195,10 +195,12 @@ receives raw BF16 q/k; normalization precision and the chunked/recurrent impleme
 to its qualified route. Large prefill can use parallel state passing, while decode uses recurrence.
 
 Ordinary decode updates the lane's current state. Speculative verification leaves persistent state
-unchanged and writes convolution and recurrent records. After output resolution, one Fold applies
-the committed prefix of that recorded physical block. The projection/convolution/record fusion
-remains in the model's finite execution choices. [ReplaySSM](replayssm-gdn.md) defines the record
-and commit semantics, including their numerical boundary.
+unchanged and records each column's transition: its projected rows, raw k, v and gates. Past the
+input projection such a layer is one launch for every weight format
+(`ops::gated_delta_net_mix_record`: the convolution, the recurrence and the gated norm). After output
+resolution, one Fold applies the committed prefix of that recorded physical block.
+[ReplaySSM](replayssm-gdn.md) defines the record and commit semantics, including their numerical
+boundary.
 
 ### Sparse MoE
 
@@ -287,9 +289,9 @@ state is this family's:
   launch (`ops::causal_kv_move`).
 - **GDN.** A side column starts from what its parent leaves behind, and nothing starts from it. The
   recurrence walks the chain once and takes the side columns beside it (`GdnSideColumns`), and their
-  convolution reads the tokens of their own path (`ops::gdn_side_columns_conv`). The replay record
-  keeps each column's transition. The fold of a round that went on from a side draft replays the
-  chain up to the parent and then the side column's (`GdnReplayFoldRow::last_column`).
+  convolution reads the tokens of their own path. The replay record keeps each column's transition.
+  The fold of a round that went on from a side draft replays the chain up to the parent and then the
+  side column's (`GdnReplayFoldRow::last_column`).
 - **The MTP layer** keeps keys and values of its own, for accepted tokens alone. Before it runs, the
   accepted side draft's id and hidden take the column of their place
   (`ops::speculative_place_side_drafts`), and the rest of the round is one without side drafts. Each

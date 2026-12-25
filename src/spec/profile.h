@@ -181,8 +181,9 @@ struct ServedChoices {
 struct Profile {
     ProfileKey key;
     std::string artifact;
-    // The draft head rows the tuned artifact's drafters read ("proposal_rows": {"mtp": 57344},
-    // spec::artifact_proposal_rows): what the measured rounds paid for the head. Empty: the full
+    // The draft head rows the tuned artifact's drafters read ("proposal_rows": {"mtp": 57344}, and
+    // "proposal_q4" where they are ProposalRows::q4; spec::artifact_proposal_rows): what the
+    // measured rounds paid for the head. Empty: the full
     // head (no proposal head; a tune before it was recorded, all of them before #170's default
     // proposal head).
     ProposalRows proposal_rows;
@@ -361,7 +362,9 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // x price(d) / price(k). nullopt where neither is known (no deeper measured depth, or either
 // depth unpriced). A geometric run is the acceptance's least-structured shape; measured runs
 // accept the first draft more often than the later ones, so the derived gain errs low at the
-// shallower depth (it favours the measured one).
+// shallower depth (it favours the measured one). A published profile keeps no measurements but the
+// choices it made: k is then the depth of the one those requests run, its tokens a round and gain
+// that choice's (DECISIONS 188).
 [[nodiscard]] std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
                                                 std::optional<bool> thinking);
 

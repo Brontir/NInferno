@@ -38,6 +38,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -62,7 +63,8 @@ public:
           traits_{.hidden        = shape.hidden,
                   .output_rows   = shape.output_rows,
                   .public_tokens = shape.public_tokens,
-                  .copy_rounds   = family_copy_rounds(shape.family)} {}
+                  .copy_rounds   = family_copy_rounds(shape.family),
+                  .side_drafts   = family_side_drafts(shape.family)} {}
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
 
@@ -680,7 +682,8 @@ void test_attention_width() {
             const std::string name = std::string(kv_cache_storage_name(storage)) + " sm_" +
                                      std::to_string(arch) + ": the attention's width rule";
             check(family_attention_ignores_width(StateFamily::Qwen35, storage, arch) ==
-                      (storage == KvCacheStorage::Int8Group64 && arch >= 80),
+                      (arch >= 80 && storage != KvCacheStorage::Nvfp4Group16 &&
+                       storage != KvCacheStorage::Fp8KeyNvfp4Value),
                   name + " (Qwen 3.5)");
             for (const auto family : {StateFamily::Gemma4, StateFamily::DenseDecoder})
                 check(family_attention_ignores_width(family, storage, arch),
@@ -769,11 +772,52 @@ void test_bytes(const std::vector<Subject>& all) {
     }
 }
 
+// A round's frame holds the columns of the launch that verifies the most of them, whichever
+// window it runs in: depth 5 of every row, with ten side drafts at one row, the copies' tree of up
+// to four rows, or one row's copy alone.
+void test_frame_columns() {
+    for (const auto& [rows, chains, copies] : {std::tuple{1U, 16U, 64U},
+                                               {2U, 16U, 64U},
+                                               {3U, 18U, 64U},
+                                               {4U, 24U, 64U},
+                                               {8U, 48U, 64U}}) {
+        for (const auto backend : {SpeculativeBackend::Mtp, SpeculativeBackend::DFlash2}) {
+            for (const std::uint32_t copied : {0U, 63U}) {
+                EngineOptions options;
+                options.max_context                    = 8192;
+                options.max_concurrency                = rows;
+                options.speculative.backend            = backend;
+                options.speculative.draft_tokens       = 5;
+                options.speculative.ngram_draft_tokens = copied;
+                options.speculative.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}};
+                const auto inputs = detail::sequence_planning_inputs(options, true, 0, false, true);
+                const auto plan   = detail::sequence_plan_shell(inputs, 128);
+                const std::uint32_t columns = detail::frame_columns(*plan);
+                check(columns == (copied == 0 ? chains : copies),
+                      std::to_string(rows) + " rows, copies of " + std::to_string(copied) +
+                          ": the frame holds " + std::to_string(columns) + " columns");
+                for (std::size_t w = 0; w < plan->launch_windows.size(); ++w) {
+                    const auto most =
+                        static_cast<std::uint32_t>(std::bit_width(plan->launch_window_batches[w]));
+                    check(most * (plan->launch_windows[w] + 1U) <= columns,
+                          "the frame holds every window's rows");
+                    for (std::uint32_t ended = 1; ended <= most; ++ended) {
+                        check(std::ranges::count(detail::launched_widths(*plan, ended),
+                                                 plan->launch_windows[w] + 1U) != 0,
+                              "the rows of a launch that end append its width");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The copy window a server's default options leave automatic (ngram_draft_tokens
-// kCopyWindowAuto, copy rounds on): a start plans MTP on a family whose round runs copy rounds
-// with the 15-draft window (its 16-column round logits, replay width, MTP pages and graphs), and
-// the dry run now plans the same (the round-2 review's M1: it planned the depth's window alone).
-// Under none and DFlash, and with the window off, no copy window.
+// kCopyWindowAuto): a start plans MTP on a family whose rounds verify copies, and DFlash2 on one
+// whose rounds verify side drafts too, with the 15-draft window and one row's copy alone of 63 (a
+// round's logits, replay width, drafter pages and graphs), and the dry run plans the same (the
+// round-2 review's M1: it planned the depth's window alone). Under none and DFlash, and with the
+// window off, no copy window.
 void test_default_copy_window(const std::vector<Subject>& all) {
     std::size_t windows = 0;
     bool regions        = false; // the planner's prefill regions, checked on the first start
@@ -807,8 +851,10 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                 o.speculative.request_draft_tokens = shaped.speculative.request_draft_tokens;
                 EngineOptions off                  = o;
                 off.speculative.ngram_draft_tokens = 0;
-                const bool copies =
-                    spec == SpeculativeBackend::Mtp && detail::family_copy_rounds(s.family.family);
+                const bool copies                  = detail::family_copy_rounds(s.family.family) &&
+                                    (spec == SpeculativeBackend::Mtp ||
+                                     (spec == SpeculativeBackend::DFlash2 &&
+                                      detail::family_side_drafts(s.family.family)));
                 for (const std::uint32_t cached : {0U, 2U}) {
                     const std::uint32_t logical = rt::plan_context_pages(32768);
                     const std::uint32_t low     = std::max(logical, concurrency);
@@ -845,17 +891,18 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                           where + ": copy window off: dry run " +
                               std::to_string(dry_off.total() - dry_off.workspace) + " != start " +
                               std::to_string(start_off.bytes));
-                    check(start.copy_window == (copies ? 15U : 0U) && start_off.copy_window == 0,
+                    check(start.copy_window == (copies ? 63U : 0U) && start_off.copy_window == 0,
                           where + ": the start resolves the copy window by the family's rule");
                     if (copies) {
                         ++windows;
-                        check(start.draft_window == 15 && start_off.draft_window == 3,
-                              where + ": the start's widest window is the copy window");
+                        check(start.draft_window == 15 &&
+                                  start_off.draft_window == o.speculative.draft_tokens,
+                              where + ": the widest window of any batch is the tree's");
                         check(start.bytes > start_off.bytes && dry.workspace > dry_off.workspace,
                               where + ": the copy window's bytes and round logits are planned");
                     } else {
                         check(start.bytes == start_off.bytes && dry.workspace == dry_off.workspace,
-                              where + ": no copy window outside MTP on a copy-round family");
+                              where + ": no copy window where no round verifies copies");
                     }
                     // An explicit copy window deeper than the draft (validate_program_options
                     // requires one): the start and the dry run plan the same bytes, and the axes'
@@ -874,7 +921,7 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                               " != start " + std::to_string(start_explicit.bytes));
                     check(!copies || start_explicit.copy_window == 8U,
                           where + ": an explicit copy window is the start's");
-                    const rt::PlanAxes axes = rt::plan_axes(planned_explicit, 262144, false, 0);
+                    const rt::PlanAxes axes = rt::plan_axes(planned_explicit, 262144, false, 0, 0);
                     check(axes.round_tokens ==
                                   rt::plan_round_tokens(planned_explicit.speculative) &&
                               axes.round_tokens ==
@@ -1026,8 +1073,8 @@ void test_proposal_bytes_per_quant() {
     q4.model.mtp_bytes     = 0;
     q4.shape.builtin_mtp   = false; // no MTP layers (the MTP case below has them)
     pr::DryRunInputs inputs;
-    inputs.proposal_planned       = true;
-    inputs.proposal_drafter_bytes = 1372703744.0;
+    inputs.proposal_planned = true;
+    inputs.proposal_drafter = {1372703744.0};
     // Q5_K_M: larger layers, the same Q6_K head (its header read).
     pr::PlanSourceFacts q5 = q4;
     q5.model.weight_bytes  = 6033000000 + 572129280ULL;
@@ -1037,25 +1084,26 @@ void test_proposal_bytes_per_quant() {
     row_q5.head_bytes = 834355200;
     const std::uint64_t at_q4 = pr::proposal_bytes_at(q4, pr::inputs_for(inputs, row_q4));
     const std::uint64_t at_q5 = pr::proposal_bytes_at(q5, pr::inputs_for(inputs, row_q5));
-    check(at_q4 == 147456ULL * 3360 + 147456ULL * 4, "Q4_K_M: 147,456 rows of its Q6_K head");
-    check(at_q5 % (3360 + 4) == 0 && at_q5 / (3360 + 4) >= 147456,
-          "Q5_K_M: rows of the same 3,360-byte Q6_K head (a smaller share: no fewer rows)");
+    check(at_q4 == 163840ULL * 2176 + 163840ULL * 4,
+          "Q4_K_M: 163,840 rows of its Q6_K head, in Q4");
+    check(at_q5 % (2176 + 4) == 0 && at_q5 / (2176 + 4) >= 163840,
+          "Q5_K_M: rows of the same head (a smaller share: no fewer rows)");
     // A row whose header was not read: the parsed head as it is, not scaled by the weights.
     pr::QuantListing unread{.quant = "Q8_0", .format = "gguf", .bytes = 2 * q4.model.weight_bytes};
     pr::PlanSourceFacts q8 = q4;
     q8.model.weight_bytes  = unread.bytes;
     const std::uint64_t at_q8 = pr::proposal_bytes_at(q8, pr::inputs_for(inputs, unread));
-    check(at_q8 % (3360 + 4) == 0, "an unread row's rows are the parsed head's 3,360 bytes each");
+    check(at_q8 % (2176 + 4) == 0, "an unread row's rows are the parsed head's, 2,176 bytes each");
     pr::DryRunInputs none = inputs;
-    none.proposal_drafter_bytes = 0;
+    none.proposal_drafter = {};
     check(pr::proposal_bytes_at(q4, none) == 0, "no companion and no MTP layers: no head");
-    // MTP layers alone: the rows MTP 3 asks for (57,344 on the 9B).
+    // MTP layers alone: the rows MTP 3 asks for (73,728 on the 9B).
     pr::PlanSourceFacts mtp = q4;
     mtp.model.mtp_bytes     = 167757824; // blk.32, the MTP layer (it shares the head)
     mtp.model.weight_bytes  = 5857857536; // the whole table
     mtp.shape.builtin_mtp   = true;
-    check(pr::proposal_bytes_at(mtp, none) == 57344ULL * 3360 + 57344ULL * 4,
-          "MTP layers alone: 57,344 rows and ids");
+    check(pr::proposal_bytes_at(mtp, none) == 73728ULL * 2176 + 73728ULL * 4,
+          "MTP layers alone: 73,728 rows and ids");
     // The plan loads it under MTP and leaves it off plain decode (review on the MTP branch: it
     // went into the attached drafters' bytes, which built-in MTP never takes).
     pr::DryRunInputs at   = none;
@@ -1071,7 +1119,7 @@ void test_proposal_bytes_per_quant() {
         return pr::plan_model(mtp, ask).plan.weight_bytes;
     };
     check(weights(SpeculativeBackend::Mtp, true) - weights(SpeculativeBackend::Mtp, false) ==
-              57344ULL * 3360 + 57344ULL * 4,
+              73728ULL * 2176 + 73728ULL * 4,
           "an MTP plan loads the head");
     check(weights(SpeculativeBackend::None, true) == weights(SpeculativeBackend::None, false),
           "a plain plan not");
@@ -1079,7 +1127,7 @@ void test_proposal_bytes_per_quant() {
     // pre-conversion MTP plan sized the full head's logits), never with a separate drafter.
     {
         rt::PlanModelFacts held     = mtp.model;
-        held.proposal_bytes         = 57344ULL * 3364;
+        held.proposal_bytes         = 73728ULL * 2180;
         held.proposal_serves_mtp    = true;
         held.proposal_serves_dflash = false;
         ninferno::SpeculativeOptions s;
@@ -1088,7 +1136,10 @@ void test_proposal_bytes_per_quant() {
         s.backend = SpeculativeBackend::DFlash;
         check(pr::planned_proposal_head(held, s) == ProposalHead::Full, "DFlash it does not serve");
         s.backend = SpeculativeBackend::DFlash2;
-        check(pr::planned_proposal_head(held, s) == ProposalHead::Full, "DFlash2: full");
+        check(pr::planned_proposal_head(held, s) == ProposalHead::Full, "nor DFlash2");
+        held.proposal_serves_dflash2 = true;
+        check(pr::planned_proposal_head(held, s) == ProposalHead::Optimized,
+              "DFlash2 it serves: the head");
         s.backend = SpeculativeBackend::Mtp;
         s.drafter = "/models/drafter.ninferno";
         check(pr::planned_proposal_head(held, s) == ProposalHead::Full, "a separate drafter: full");
@@ -1133,9 +1184,9 @@ void test_proposal_bytes_per_quant() {
     verify.bytes        = stored - verify.expert_bytes;
     verify.experts      = 256;
     verify.experts_used = 8;
-    const auto priced = ninferno::convert::planned_proposal(
+    const auto priced   = ninferno::convert::planned_proposal(
         static_cast<double>(moe.model.head_bytes), static_cast<double>(moe.model.weight_bytes),
-        static_cast<double>(moe.model.mtp_bytes), 0, moe.model.vocab, moe.model.hidden, true, read,
+        static_cast<double>(moe.model.mtp_bytes), {}, moe.model.vocab, moe.model.hidden, true, read,
         &verify);
     pr::PlanSourceFacts dense_all  = moe;
     dense_all.shape.experts        = 0;
@@ -1393,8 +1444,8 @@ void test_proposal_bytes_per_quant() {
               "a split part's head: no bank or head formats (a sample of the banks sizes short)");
     }
     // The 9B's verify as the converter reads it (the embedding out): the rows its conversions
-    // logged (147,456 with DFlash, 57,344 for MTP alone), from the whole tensor table.
-    check(pr::proposal_bytes_at(mtp, none) == 57344ULL * 3364, "the 9B's MTP rows from its table");
+    // log (163,840 with DFlash, 73,728 for MTP alone), from the whole tensor table.
+    check(pr::proposal_bytes_at(mtp, none) == 73728ULL * 2180, "the 9B's MTP rows from its table");
     // Without the embedding's bytes known (a checkpoint's facts), the vocabulary's rows at the
     // weights' bytes per parameter come out of the verify too: a MoE target reads less a round.
     pr::PlanSourceFacts moe_unknown = moe;
@@ -1909,6 +1960,7 @@ int main() {
     test_shapes(all);
     test_bytes(all);
     test_kv_rows_int8(all);
+    test_frame_columns();
     test_default_copy_window(all);
     test_estimate_rings_copy_round(all);
     test_what_the_estimate_missed();

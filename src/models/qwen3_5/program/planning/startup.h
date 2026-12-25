@@ -39,12 +39,12 @@ struct ModelTraits;
 
 // The Engine options any family's Program checks: the context against the model's position
 // capacity, the chunk, the concurrency, the KV capacity policy and the speculative depths (MTP up
-// to the family's `maximum_mtp_draft_tokens`, masked drafts up to 15). Copy rounds
-// (SpeculativeOptions::ngram_draft_tokens) need a family whose MTP round runs the copy window
-// (`mtp_copy_rounds`), side drafts asked for by their count (SpeculativeOptions::
+// to the family's `maximum_mtp_draft_tokens`, masked drafts up to 15). A copy window asked for by
+// its drafts (SpeculativeOptions::ngram_draft_tokens) needs a family whose rounds verify copies
+// (`copy_rounds`, copies_run), side drafts asked for by their count (SpeculativeOptions::
 // side_draft_tokens) one whose verify runs them (`side_drafts`).
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
-                              std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds = false,
+                              std::uint32_t maximum_mtp_draft_tokens, bool copy_rounds = false,
                               bool side_drafts = false);
 
 // Whether `steps` (SpeculativeOptions::step_down) descend strictly below `depth`, each at least 1,

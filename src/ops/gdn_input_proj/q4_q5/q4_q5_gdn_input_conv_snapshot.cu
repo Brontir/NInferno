@@ -308,23 +308,4 @@ void q4_q5_gdn_input_conv_snapshot_launch(const Tensor& x, const Weight& qk_weig
     }
 }
 
-void q4_q5_gdn_input_conv_record_launch(const Tensor& x, const Weight& qk_weight,
-                                        const Weight& value_z_weight, const Tensor& conv_weight,
-                                        const Tensor& conv_states, const Tensor& valid_columns,
-                                        const Tensor& initial_slot, Tensor& conv_record,
-                                        Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-                                        cudaStream_t stream) {
-    const RecordColumnPublish publish{static_cast<__nv_bfloat16*>(conv_record.data), kChannels,
-                                      x.ne[1]};
-    if (x.ne[1] == 2) {
-        launch_conv<PdlOrder::Q4ThenQ5>(x, qk_weight, value_z_weight, conv_weight, conv_states,
-                                        valid_columns, initial_slot, query, key, value, z, publish,
-                                        stream);
-    } else {
-        launch_conv<PdlOrder::Q5ThenQ4>(x, qk_weight, value_z_weight, conv_weight, conv_states,
-                                        valid_columns, initial_slot, query, key, value, z, publish,
-                                        stream);
-    }
-}
-
 } // namespace ninferno::ops::detail

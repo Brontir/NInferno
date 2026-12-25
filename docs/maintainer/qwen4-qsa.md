@@ -174,8 +174,7 @@ rows' selections nearly independent, 0.1 strongly overlapping):
 | path | spread 1.0 | 0.3 | 0.1 |
 |---|---|---|---|
 | indexer (prepare + score + select) | 7.2 ms | 7.2 | 7.2 |
-| INT8 KV (shape rule: the row kernel, the dense prompt kernel + key mask on the first chunks) | 19.3 | 19.4 | 19.5 |
-| INT8 KV forced to the dense prompt kernel + key mask | 47.3 | 47.3* | 47.3* |
+| INT8 KV (by a row's place: the dense prompt kernel to key 2051, the row kernel past it; with the cheaper of the two for a chunk, before DECISIONS 163, 19.3 to 19.5) | 20.4 | 20.6 | 20.6 |
 | masked attention, BF16 KV (dense kernels + key mask) | 86.0 | 86.0 | 86.0 |
 | masked attention, FP8 KV (shape rule: the dense prompt kernel + key mask on every chunk) | 61.9 | 61.9* | 61.9* |
 | FP8 KV forced to the union-sparse kernel (8-row groups) | 86.6 | 55.0 | |
@@ -209,20 +208,18 @@ follows neither the context nor the overlap.
   serves each: INT8 from sm_80 on the row kernel (`row_attention.cuh`), the others the union-sparse
   kernel (`sparse_attention.cu`; for W > 16 in one launch over groups of 8 rows, each group reading
   the union of its rows' blocks once). `qwen4_qsa_masked_attention` may run the dense kernels with
-  the bitmap as a key mask instead: BFloat16 always, FP8 (the MXFP8 tiled kernel and its merge) and
-  INT8 (`int8/prompt_fast.cuh`) by the rule below.
-- The FP8 / INT8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
+  the bitmap as a key mask instead: BFloat16 always, FP8 (the MXFP8 tiled kernel and its merge) by
+  the rule below.
+- The FP8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
   `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
-  profile. With N the envelope's max visible keys, INT8 takes the dense kernel while
-  2.8 x S x (N - W / 2) < W / SMs x min(N, 2052), S the makespan of its launch in sweeps of a full
-  CTA (`int8_prompt_fast_layout`): a prompt's wide chunks up to about 6K keys
-  ([decision 142](decisions.md)). FP8 takes it for W >= 64 unless
+  profile. With N the envelope's max visible keys it takes the dense kernel for W >= 64 unless
   2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the union-sparse kernel's cost for rows
-  choosing independently against the dense kernel's; from N of about 30K on with W = 2048). Rows
-  with r + 1 <= 2051 may use the plain `causal_softmax_attention` with any storage.
+  choosing independently against the dense kernel's; from N of about 30K on with W = 2048).
+- Rows with r + 1 <= 2051 select every key, and the plain `causal_softmax_attention` serves them
+  with any storage. Over INT8 keys a prompt's call that passes that length is cut there in the
+  attention alone (`TextContext::qwen4_dense_rows`): a row's kernel follows its place in the
+  context, not the call that carries it ([decision 163](decisions.md)).
 - The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
-- With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same
-  result; the QSA path may be skipped there.
 - `qwen4_qsa_masked_attention` with BFloat16 storage refuses the invariant route profile.
 - Under the invariant route profile (`--activations exact`) FP8 and INT8 take their sparse kernel
   at every width and context: the dense kernels' envelope is the call's. The row kernel reads every

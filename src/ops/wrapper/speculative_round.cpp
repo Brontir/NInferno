@@ -252,15 +252,15 @@ void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& prob
                                        const Tensor& base_positions, const Tensor& current_extents,
                                        const Tensor& room, const Tensor& whole_chains,
                                        SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
-                                       cudaStream_t stream) {
+                                       cudaStream_t stream, const SpeculativeCopies* copies) {
     constexpr const char* op   = "speculative_prepare_draft_columns";
     const std::int32_t ranks   = choices.ne[0];
     const std::int32_t k       = drafts.ne[0];
     const std::int32_t batch   = drafts.ne[1];
     const std::int32_t columns = out.verify_ids.ne[0];
-    if (ranks < 2 || ranks > 16 || k < 1 || k > 15 || batch < 1 || columns < 2 || columns > 16) {
+    if (ranks < 2 || ranks > 16 || k < 1 || k > 15 || batch < 1 || columns < 2 || columns > 32) {
         throw std::invalid_argument("speculative_prepare_draft_columns: choices [2..16,K,B], "
-                                    "drafts [K,B], K 1..15 and 2..16 columns expected");
+                                    "drafts [K,B], K 1..15 and 2..32 columns expected");
     }
     if (!(law.sharpness > 0.0F && law.sharpness <= 4.0F && law.cover > 0.0F && law.cover <= 1.0F)) {
         throw std::invalid_argument(
@@ -282,9 +282,19 @@ void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& prob
     require_vector(out.valid_columns, DType::I32, batch, op, "valid_columns");
     require_vector(out.chain_extents, DType::I32, batch, op, "chain_extents");
     require_vector(out.chain_columns, DType::I32, batch, op, "chain_columns");
+    require_vector(out.copied_drafts, DType::I32, batch, op, "copied_drafts");
+    if (copies != nullptr) {
+        require_matrix(copies->tokens, DType::I32, columns - 1, batch, op, "copies' tokens");
+        require_matrix(copies->misses, DType::FP32, columns - 1, batch, op, "copies' misses");
+        require_vector(copies->counts, DType::I32, batch, op, "copies' counts");
+        if (!(copies->odds > 0.0F)) {
+            throw std::invalid_argument(
+                "speculative_prepare_draft_columns: positive odds of the copies expected");
+        }
+    }
     detail::speculative_draft_columns_launch(choices, probabilities, anchors, drafts,
                                              base_positions, current_extents, room, whole_chains,
-                                             law, out, stream);
+                                             law, out, stream, copies);
 }
 
 void speculative_select_accepted_hidden(const Tensor& hidden, const Tensor& selectors, Tensor& out,

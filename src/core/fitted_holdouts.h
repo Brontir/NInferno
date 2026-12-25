@@ -54,8 +54,8 @@ inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide
 inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.h";
 // Kernels' and dispatch's own fitted launch constants (no tag in their files; the test checks each
 // key is a definition there, it does not audit the files' other definitions).
-inline constexpr std::string_view kInt8PromptCost =
-    "src/ops/softmax_attention/dense/causal_cache/int8/prompt_fast_cost.h";
+inline constexpr std::string_view kPromptSchedule =
+    "src/ops/softmax_attention/dense/causal_cache/prompt/schedule.h";
 inline constexpr std::string_view kGemma4Attention = "src/ops/softmax_attention/gemma4/launch.cu";
 inline constexpr std::string_view kQ5LinearAdd     = "src/ops/linear_add/q5/q5_linear_add_plan.cpp";
 inline constexpr std::string_view kGdnConv         = "src/ops/gdn_input_proj/gdn_projected_conv.cu";
@@ -239,10 +239,23 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
     {kRouteCost, "kMmqSliceSeconds", h_a8_refit},
 };
 
-// The prompt attention's tile costs, three tables of one script: its --holdout line.
-inline constexpr std::string_view kAttentionTilesHeldOut = "rms int8 13.2 %, fp8 5.9 %, bf16 4.7 %";
-inline constexpr std::string_view kAttentionTilesFit =
-    "tools/fits/prefill/fit_attention_tiles.py (DECISIONS 140)";
+// The prompt attention's schedule and its price, three codecs of one script: its --holdout line.
+inline constexpr std::string_view kPromptAttentionHeldOut =
+    "rms bf16 6.6 % and 0.1, fp8 7.6 % and 0.2, int8 9.3 % and 0.2";
+inline constexpr std::string_view kPromptAttentionFit =
+    "tools/fits/prefill/fit_prompt_attention.py (DECISIONS 146)";
+inline constexpr Holdout h_prompt_schedule = Holdout::checked(
+    "one layer's calls of 1 to 4096 tokens after 0 to 24K under forced schedules, BF16, FP8 and "
+    "INT8 keys on eight boards, the figure one for all",
+    "each board by the fit of the others",
+    "the error of a call's time, and what the schedules so chosen take over the fastest measured",
+    kPromptAttentionHeldOut, kPromptAttentionFit,
+    "it picks one of the schedules that give the same bytes");
+inline constexpr Holdout h_prompt_half = Holdout::none(
+    "`half`: a sweep of CTAs of half the height against one of full ones: 65 and 66 % of a CTA's "
+    "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
+    "one figure for every board: none left out", "prompt/schedule.h at CausalPromptCtas",
+    "it picks one of the schedules that give the same bytes");
 
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kDramEta", h_decode_model},
@@ -387,39 +400,13 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "one board: none left out; a Volta part under the bound (the Titan V's 653 GB/s) keeps "
          "the tile without a measurement of its own",
          "generic_gemm.cpp at kVoltaCopyMinDramGbps (the same bound, the device side)")},
-    {kChoice, "kAttentionTileCost",
-     Holdout::checked(
-         "the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
-         "generation's boards together",
-         "each board by the fit of its generation's others",
-         "the error of a call's time, the three codecs' costs by one script",
-         kAttentionTilesHeldOut, kAttentionTilesFit,
-         "three costs a generation: two boards do not tell a CTA's own from its keys'")},
-    {kChoice, "kFp8AttentionTileCost",
-     Holdout::checked("the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
-                      "generation's boards together",
-                      "each board by the fit of its generation's others",
-                      "the error of a call's time, the three codecs' costs by one script",
-                      kAttentionTilesHeldOut, kAttentionTilesFit)},
-    {kChoice, "kBf16AttentionTileCost",
-     Holdout::checked("the op's calls of 1024 tokens after 0 to 20K tokens on seven boards, a "
-                      "generation's boards together",
-                      "each board by the fit of its generation's others",
-                      "the error of a call's time, the three codecs' costs by one script",
-                      kAttentionTilesHeldOut, kAttentionTilesFit)},
-    {kChoice, "kAttentionMergeDramShare",
-     Holdout::none("the 21K census's merge kernels where their bytes outgrow the L2: 0.85 .. 1.04 "
-                   "of the DRAM "
-                   "rate (RTX 4060 Ti 0.86, 4070 Ti 0.85, 3060 0.92, 5070 Ti 1.03)",
-                   "the value is read off the four cards; none left out",
-                   "choice_constants.h at the merge")},
-    {kChoice, "kAttentionMergeL2Share",
-     Holdout::none(
-         "the same census where the L2 holds the bytes: 2.4 .. 4.7 of the DRAM rate (RTX 5090 2.4 "
-         "-3.2 at 7K, 1.6 in the late chunks of 21K; the 4070 Ti's and 5070 Ti's first chunk "
-         "4.7 / 3.2)",
-         "a spread of 1.6 .. 4.7: the value 3.0 is a middle of it, none left out",
-         "choice_constants.h at the merge")},
+    {kChoice, "kAttentionPromptCost",
+     Holdout::checked("one layer's calls of 1 to 4096 tokens after 0 to 24K under forced "
+                      "schedules on eight boards; the clocks by the generation",
+                      "each board by the fit of the others, its clocks by its generation's",
+                      "the error of a call's time, and what the schedules so chosen take over the "
+                      "fastest measured",
+                      kPromptAttentionHeldOut, kPromptAttentionFit)},
     {kChoice, "kGemmaAttentionCost",
      Holdout::none(
          "Gemma 4 12B Q4_K_M's 7K and 21K prompts (nsys, a layer's median a 1024-token chunk): RTX "
@@ -430,15 +417,22 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "DECISIONS 68")},
     {kChoice, "kGemmaPromptCost",
      Holdout::checked(
-         "160 calls of Gemma 4's prompt kernel over FP8 rows: 32 sets of layer, tokens and prefix "
-         "on "
-         "the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards together",
+         "190 calls of Gemma 4's prompt kernel over FP8 rows: 38 sets of layer, tokens and prefix "
+         "on the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards "
+         "together",
          "each board by the fit of its generation's others", "relative error of a call's time",
-         "6.3 % rms, -17 .. +24 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 155)")},
+         "7.3 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 170)")},
     {kChoice, "kGemmaPromptLaunchSeconds",
      Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
                    "3 and 5 give the smallest error of both generations together; none left out",
                    "choice_constants.h at GemmaPromptCost")},
+    {kChoice, "kGemmaPromptDramShare",
+     Holdout::none(
+         "not fitted: the share a merge's reads reach (kAttentionMergeDramShare)",
+         "none left out; 1,164 other calls of 1 to 16 tokens after 1,000 and more on the RTX 4060 "
+         "Ti, 4070 Ti SUPER and 5070 Ti are off by 13, 11 and 12 % rms with it, by 29, 17 and 15 % "
+         "without",
+         "choice_constants.h at GemmaPromptCost (DECISIONS 170)")},
     {kChoice, "kPrefillAttentionEta",
      Holdout::none(
          "fit_prefill.py's points (the same 82 as kPrefillEta); Turing's row the census of the RTX "
@@ -707,18 +701,11 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
 
 // --- Kernels' own launch constants, fitted on lab boards.
 inline constexpr FittedHoldout kKernelHoldouts[] = {
-    {kInt8PromptCost, "kInt8PromptHalfCtaPercent",
-     Holdout::none(
-         "one RTX 5090 timing at 64K context: a four-warp CTA, or an eight-warp CTA of 64 "
-         "rows, sweeps in about 0.72 of a full eight-warp CTA's time",
-         "one card: none left out; every board takes the figure", "int8/prompt_fast_cost.h",
-         "the one definition: the kernel's layout (prompt_fast_layout.h) and the choice's estimate "
-         "(choice.cpp, choice_constants.h kAttentionHalfCta) read it")},
-    {kInt8PromptCost, "kInt8PromptScheduleCost",
-     Holdout::none("calls of 1 to 300 columns over 1K to 33K keys at 16/4, 24/4 and 16/2 heads on "
-                   "the RTX 3090, the RTX 4070 Ti and the RTX 5070 Ti",
-                   "fitted on the three boards: none left out; every board takes the figures",
-                   "int8/prompt_fast_cost.h", "it picks one of two schedules with the same bytes")},
+    {kPromptSchedule, "kCausalPromptLaunchPercent", h_prompt_schedule},
+    {kPromptSchedule, "kCausalPromptParallelPercent", h_prompt_schedule},
+    {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},
+    {kPromptSchedule, "kFp8PromptCtas", h_prompt_half},
+    {kPromptSchedule, "kInt8PromptCtas", h_prompt_half},
     {kRope, "kLargeBlockMaxTokens",
      Holdout::none("the RTX 5090 (its wave, 170 SMs x six CTAs: 1020) and the RTX 5080 (the "
                    "256-thread block equal or faster through 1020 tokens)",
@@ -868,6 +855,22 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
          "tools/fits/moe/expert_slots.py, DECISIONS 136",
          "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
+    {kMoeInternal, "kMoeWideReadBytes",
+     Holdout::checked(
+         "moe_bench, a call on the streaming tiles against the ones of 64 slots at T = 64..512, "
+         "2310 cells of 39 layers in 15 formats, E 32 to 256: RTX 3060, 3090, 4060 Ti, 4090, "
+         "5070 Ti, 5090; 1428 of them were predicted first",
+         "each board in turn: the pair of least mean loss on the other five that leaves no call "
+         "there behind the wide tiles",
+         "a call kept on the streaming tiles over the wide ones, at most",
+         "a board left out loses 0.0 to 12.6 %", "tools/fits/moe/wide_slots.py, DECISIONS 184",
+         "five boards find the shipped pair without themselves; without the RTX 4060 Ti the "
+         "streaming tiles run on to 10.5 slots, too far for its gpt-oss")},
+    {kMoeInternal, "kMoeStreamReadBytes",
+     Holdout::checked("the same cells", "the same pairs",
+                      "a call kept on the streaming tiles over the wide ones, at most",
+                      "a board left out loses 0.0 to 12.6 %",
+                      "tools/fits/moe/wide_slots.py, DECISIONS 184")},
     {kMoeInternal, "kDownWarpSteps",
      Holdout::checked(
          "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "
