@@ -123,17 +123,18 @@ ninferno::EngineOptions small_server(std::uint32_t lanes, std::uint32_t states,
 // A server, and what a turn on it computes of its prompt.
 class Server {
 public:
-    explicit Server(std::string name, ninferno::EngineOptions options)
-        : name_(std::move(name)), engine_(std::move(options)) {}
+    explicit Server(std::string name, ninferno::EngineOptions options,
+                    std::uint32_t answer = kAnswer)
+        : name_(std::move(name)), answer_(answer), engine_(std::move(options)) {}
 
     // Asks the chat's last question; `known` tokens of its prompt at least need no computing.
     void ask(Chat& chat, std::uint32_t known, const char* what) {
-        check(chat, engine_.run(render(chat), kAnswer), known, what);
+        check(chat, engine_.run(render(chat), answer_), known, what);
     }
 
     // The tokens it computes of the chat's prompt.
     std::uint32_t computed(Chat& chat, const char* what) {
-        const ninferno::GenerationResult answer = engine_.run(render(chat), kAnswer);
+        const ninferno::GenerationResult answer = engine_.run(render(chat), answer_);
         check(chat, answer, 0, what);
         return chat.prompt - answer.reused_prompt_tokens;
     }
@@ -158,8 +159,8 @@ public:
         const std::uint32_t known = one.before, other_known = other.before;
         one.question_of(tokens);
         other.question_of(other_tokens);
-        auto first  = engine_.submit(render(one), kAnswer);
-        auto second = engine_.submit(render(other), kAnswer);
+        auto first  = engine_.submit(render(one), answer_);
+        auto second = engine_.submit(render(other), answer_);
         check(one, first.wait(nullptr, {}), known, "a next turn");
         check(other, second.wait(nullptr, {}), other_known, "a next turn beside it");
     }
@@ -187,6 +188,7 @@ private:
     }
 
     std::string name_;
+    std::uint32_t answer_;
     Served engine_;
     int turn_ = 0;
 };
@@ -265,7 +267,7 @@ void test_people_in_turns(bool keyed) {
         for (const std::uint32_t system : {300U, 1500U}) {
             const std::string name = std::to_string(people) + " people in turns behind " +
                                      std::to_string(system) + " tokens";
-            Server server(with(name.c_str(), keyed), small_server(1, 2));
+            Server server(with(name.c_str(), keyed), small_server(1, 2), 16);
             std::vector<Chat> chats;
             for (std::uint32_t person = 0; person < people; ++person) {
                 chats.push_back({.id = person + 1, .keyed = keyed, .system = system});

@@ -3728,6 +3728,45 @@ void test_a_capture_counts_by_all_the_turns() {
             "a person who asks at once goes on without a state, for one who has fallen silent");
 }
 
+// Two people take turns, and there is a place for the state of one. The one who speaks is a turn
+// ahead, as the other will be after the next turn: the other's state stays, if that turn adds what
+// the last one did.
+void test_an_idle_conversation_counts_its_next_turn() {
+    const auto gives_way = [](std::uint32_t last_turn) {
+        FakeManager manager = make_manager(1, 4);
+        FakeProgram program;
+        std::uint64_t request = 0;
+        const auto begin      = [&](std::uint32_t session, std::uint32_t question) {
+            FakeRequestBasePlan base =
+                make_base(session, FakeCacheSessionKey{session}, RetentionClass::LiveSession);
+            base.question = question;
+            return start_active(manager, program, session, base, ++request);
+        };
+        for (int turn = 0; turn < 8; ++turn) {
+            for (const std::uint32_t session : {1U, 2U}) {
+                (void)finish_active(manager, program, begin(session, 1000 - last_turn), 1000);
+            }
+        }
+        (void)finish_active(manager, program, begin(1, 1000), 1000);
+        const ActiveRequest running                   = begin(2, 1200);
+        program.required_pressure_actions             = 1;
+        program.require_evictions                     = true;
+        program.pressure_checkpoint_recovery_ns       = 100000;
+        program.pressure_target_immediate_ns_override = 0;
+        program.capture_assessment                    = {
+                               .shortlist_key          = {.digest = 2, .frontier = 1200},
+                               .protected_rebuild_work = {.tokens = 1200},
+                               .publishes_private      = true,
+                               .physically_feasible    = false,
+        };
+        return manager.reserve_active_capture(program, running.lane, FakeCaptureOffer{.id = 1}, 0,
+                                              0, {}) ==
+               FakeManager::ActiveCaptureReserveResult::Reserved;
+    };
+    require(!gives_way(400), "the state of the one whose turn is next gave way to a newer one");
+    require(gives_way(50), "a turn to come of 50 tokens kept 1,000 before 1,200");
+}
+
 // What a system prompt is worth: one use for each conversation begun with it lately, and the next
 // turns of those that are idle, as many as are expected. Not more for a conversation of many turns,
 // and nothing for the one that runs.
@@ -5565,6 +5604,7 @@ int main() {
     run_test("where turns begin", test_turns_tell_where_they_begin);
     run_test("a session starts over", test_the_branch_a_session_leaves_goes_first);
     run_test("turns of a capture", test_a_capture_counts_by_all_the_turns);
+    run_test("next turn of an idle one", test_an_idle_conversation_counts_its_next_turn);
     run_test("way of a capture", test_a_capture_saves_the_way_from_the_shared_beginning);
     run_test("prompt end", test_a_prompt_end_is_published_in_spare_room);
     run_test("beginnings", test_a_beginning_counts_by_the_conversations_behind_it);
