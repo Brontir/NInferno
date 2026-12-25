@@ -364,6 +364,7 @@ EXCLUDED = [
     ("**/*.cuh", "device code, as .cu"),
     ("src/core/cyclic_kv_cache.cpp", "KV cache state"), ("src/core/paged_kv_cache.cpp", "KV cache state"),
     ("src/core/host_kv_arena.cpp", "KV cache state"), ("src/core/linear_attention_state.cpp", "state"),
+    ("src/core/board_heat.cpp", "the driver's thermal slowdown, for the rests of spec-tune"),
     ("src/core/host_memory.cpp", "host memory"), ("src/core/host_worker_pool.cpp", "host threads"),
     ("src/core/decode_graph.cpp", "CUDA graph capture"), ("src/core/debug_poison.cpp", "debug"),
     ("src/core/kernel_recording.cpp", "CUDA graph capture, for the kernel warm-up"),
