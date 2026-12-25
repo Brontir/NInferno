@@ -24,7 +24,8 @@
 // - Qwen4 (#1386, qwen4() below): a converted Qwen4-35B-A3B artifact's dry run sizes the workspace
 //   by the start's planner, equal to prepared_workspace_plan to the byte at three contexts, plain
 //   and under mtp:2+head; the same model from a hub GGUF's header adds Qwen4's context-dependent
-//   terms to the formula, growing exactly as the start's above the crossover.
+//   terms to the formula, growing exactly as the start's above the crossover; the projections its
+//   MTP block runs over a prompt chunk have the workspace their routes take (#1764).
 // - the planning memo (#1505, rt::ScopedPlanWorkspaceMemo): every member of the sequence plan its
 //   key leaves out moves no arena, every member it holds changes the key, a capacity query's key
 //   follows the route profile, a layout that throws midway leaves the memo's next layout equal to
@@ -43,6 +44,7 @@
 #include "models/load_options.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/execution/parameter_types.h"
+#include "models/qwen3_5/execution/workspace.h"
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/program/planning/described_start.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
@@ -53,6 +55,7 @@
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/weight_input.h"
+#include "ops/generic/route_query.h"
 #include "ops/generic/scratch_lifetime.h"
 #include "ops/route_pins.h"
 #include "product/plan/plan_facts.h"
@@ -69,6 +72,7 @@
 #include <deque>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -169,6 +173,8 @@ struct Layout {
     QType expert_up   = QType::Q8_G32_FP16;
     QType expert_down = QType::Q8_G32_FP16;
     QType head        = QType::Q8_G32_FP16;
+    // The format of Qwen4's MTP block where it is not the trunk's.
+    std::optional<QType> mtp = std::nullopt;
 };
 
 // The forms a load prepares (execution/parameters.cpp, Prepare), over described weights.
@@ -546,6 +552,7 @@ public:
         for (std::uint64_t i = 0; i < kLayers; ++i) {
             block("text/layers/" + std::to_string(i) + "/", (i + 1) % 4 == 0, i == 1);
         }
+        if (f_.mtp) { f_.linear = *f_.mtp; } // nothing of the trunk's follows
         object(f_.linear, 2 * h, {{"mtp/input_projection", h, {"mtp/stem_input"}}});
         direct("mtp/embedding_norm", {h}, QType::FP32);
         direct("mtp/hidden_norm", {hc}, QType::FP32);
@@ -1458,6 +1465,96 @@ void every_board(const std::vector<Case>& cases) {
     std::cout << boards.size() << " boards x " << cases.size() << " cases planned\n";
 }
 
+// What Qwen4's MTP block runs over a prompt chunk has the scratch it takes, by its own weights
+// (#1764). Its projections run the routes the selector gives them at every width to the widest a
+// call has: the stem's had 8 MiB at any chunk, its 2048 x 4096 int8 call takes 5 KiB a column, and
+// past 1638 columns, 409 tokens, it ran a slower A16 route with a warning. Its first mixer had what
+// the trunk's head mixer takes, a call of another form where the block is of another format. And
+// the drafter's calls fit the arena that the text's layers take.
+void append_scratch(const DeviceClass& device, const detail::WorkspacePlan& plan,
+                    const ex::Qwen4MtpParameters& mtp, std::int32_t hidden, std::int32_t streams,
+                    std::int32_t chunk, const std::string& at) {
+    namespace gen       = ninferno::ops::detail::generic;
+    const auto room_for = [&](const std::string& op) {
+        std::size_t room = 0;
+        for (const WorkspaceRegion& r : plan.mtp_chunk_regions) {
+            if (r.scratch && r.op == op) { room = std::max(room, r.bytes); }
+        }
+        return room;
+    };
+    const auto check_route = [&](const std::string& op, const ex::LinearParameters& p,
+                                 std::int32_t widest) {
+        const std::size_t room = room_for(op);
+        int described          = 0;
+        int demoted            = 0;
+        std::string first;
+        for (std::int32_t columns = 1; columns <= widest;) {
+            const auto route =
+                gen::resolved_route_query(device, p.weight.qtype, p.policy, gen::Epilogue::Store,
+                                          p.weight.n, p.weight.k, columns, room);
+            described += route ? 1 : 0;
+            if (route && (route->reason == gen::Demotion::Workspace ||
+                          route->reason == gen::Demotion::GgmlWorkspace)) {
+                if (demoted++ == 0) {
+                    first = "; first " + gen::route_name(route->asked) + " at " +
+                            std::to_string(columns) + " columns, which runs " +
+                            gen::route_name(route->executed);
+                }
+            }
+            // Each of the narrow widths, then every 64th and the widest.
+            columns += columns < 256 || columns == widest ? 1 : std::min(64, widest - columns);
+        }
+        check(described != 0 && demoted == 0, at + ": " + op + " (" + std::to_string(p.weight.n) +
+                                                  " x " + std::to_string(p.weight.k) + ") has " +
+                                                  std::to_string(room) + " bytes, short for " +
+                                                  std::to_string(demoted) + " of " +
+                                                  std::to_string(described) + " widths" + first);
+    };
+    const std::int32_t part = std::min(chunk, ex::workspace::kQwen4StemTokens);
+    check_route("mtp.projection", mtp.input_projection, streams * part);
+    if (mtp.block.indexer) { check_route("mtp.indexer", mtp.block.indexer->key, chunk); }
+    const auto& mixer = mtp.block.hc_attention;
+    const std::size_t mix =
+        ops::qwen4_hc_mix_workspace_bytes(hidden, mixer.weights, mixer.policy, part);
+    check(room_for("mtp.mix") >= mix, at + ": the block's first mixer has " +
+                                          std::to_string(room_for("mtp.mix")) + " bytes of the " +
+                                          std::to_string(mix) + " its own weights take");
+    check(plan.mtp_prefill <= plan.text_prefill,
+          at + ": the drafter's prompt calls, " + std::to_string(plan.mtp_prefill) +
+              " bytes, fit the text's arena of " + std::to_string(plan.text_prefill));
+}
+
+// A prompt with images gives the block its columns embedded, and the embeddings and the places of
+// the images in them are held to the end of the chunk (TextContext::prefill): every call of the
+// block, the last column's and the drafts' too, is laid out behind them.
+void images_held(const std::string& at, const detail::WorkspaceInputs& view,
+                 detail::SequencePlanImpl plan, std::int32_t hidden, std::int32_t chunk) {
+    const auto held_to = [&](bool vision) {
+        plan.features.vision             = vision;
+        const detail::WorkspacePlan laid = detail::build_workspace_plan(view, plan);
+        std::size_t begin = std::numeric_limits<std::size_t>::max(), end = 0, first_call = begin;
+        for (const WorkspaceRegion& r : laid.mtp_chunk_regions) {
+            if (r.op == "mtp.chunk" && first_call == std::numeric_limits<std::size_t>::max()) {
+                begin = std::min(begin, r.offset);
+                end   = std::max(end, r.offset + r.bytes);
+            } else {
+                first_call = std::min(first_call, r.offset);
+            }
+        }
+        check(end > begin && first_call >= end,
+              at + (vision ? ", images" : "") + ": the block's calls begin at " +
+                  std::to_string(first_call) + ", what the chunk holds ends at " +
+                  std::to_string(end));
+        return end - begin;
+    };
+    const std::size_t embeddings =
+        static_cast<std::size_t>(hidden) * static_cast<std::size_t>(chunk) * 2;
+    const std::size_t text = held_to(false), images = held_to(true);
+    check(images >= text + embeddings,
+          at + ": a chunk with images holds " + std::to_string(images - text) +
+              " bytes more, its embeddings alone take " + std::to_string(embeddings));
+}
+
 // Qwen4 (#1386). A converted Qwen4-35B-A3B artifact's directory (Qwen4DirectoryOf): its facts keep
 // the directory (binds_directory), the start describes it with the engram mapped (the options'
 // automatic placement binds it Mapped, load/qwen4.cpp), and the dry run's rung sizes the workspace
@@ -1548,14 +1645,27 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
                 const detail::WorkspaceInputs view = detail::workspace_inputs(
                     config, static_cast<std::int32_t>(kPublicTokens), described->forms.text,
                     described->forms.mtp, described->forms.proposal, described->forms.draft,
-                    described->forms.qwen4);
+                    described->forms.qwen4, described->forms.qwen4_mtp);
                 const detail::WorkspacePlan laid = detail::build_workspace_plan(view, plan);
                 unread_members(at, view, plan, laid);
                 keyed_members(at, plan);
                 throw_mid_layout(at, view, plan, laid);
+                if (mtp) {
+                    images_held(at, view, plan, static_cast<std::int32_t>(config.text.hidden_size),
+                                static_cast<std::int32_t>(kChunk));
+                }
                 EngineOptions streams   = options;
                 streams.max_concurrency = 4;
                 memo_answers(at, facts, streams, rung, device, &plan);
+            }
+            check(start.mtp_chunk_regions.empty() == !mtp,
+                  at + ": the MTP block's prompt chunk is laid out under MTP alone");
+            if (mtp) {
+                check(described->forms.qwen4_mtp.has_value(), at + ": the start binds the block");
+                append_scratch(device, start, described->forms.qwen4_mtp.value(),
+                               static_cast<std::int32_t>(config.text.hidden_size),
+                               static_cast<std::int32_t>(config.text.qwen4->hc.count),
+                               static_cast<std::int32_t>(kChunk), at);
             }
             check(dry.workspace_basis.rfind("start", 0) == 0,
                   at + ": the dry run sizes the workspace by the start's planner (" +
@@ -1574,17 +1684,12 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
             start_at[context] = start.capacity;
             hub_at[context]   = from_hub.workspace;
         }
-        // Plain: the text prefill's QSA call is the widest arena's peak stage in both, and its
-        // bitmap and attention terms grow with the keys (the scores no longer do past
-        // kQwen4QsaScoreBudgetBytes, #1577). Under mtp:2+head the start's peak is the MTP block's
-        // prefill call, whose terms at these contexts stay within the scores' budget: it does not
-        // shrink, and the formula's (the text prefill's) stays at or above it, below.
-        const bool plain = !mtp;
-        check(plain ? start_at[370688] > start_at[262144] && start_at[262144] > start_at[32768]
-                    : start_at[370688] >= start_at[262144] && start_at[262144] >= start_at[32768],
-              spec + (plain ? ": the start's arena grows with the context"
-                            : ": the start's arena does not shrink with the context"));
-        check(!plain || hub_at[370688] - hub_at[262144] == start_at[370688] - start_at[262144],
+        // The text prefill's QSA call is the widest arena's peak stage in both, with the MTP block
+        // and without it, and its bitmap and attention terms grow with the keys (the scores no
+        // longer do past kQwen4QsaScoreBudgetBytes, #1577).
+        check(start_at[370688] > start_at[262144] && start_at[262144] > start_at[32768],
+              spec + ": the start's arena grows with the context");
+        check(hub_at[370688] - hub_at[262144] == start_at[370688] - start_at[262144],
               spec + ": the hub header's workspace grows by the start's from 262,144 to 370,688 (" +
                   std::to_string(hub_at[370688] - hub_at[262144]) + " against " +
                   std::to_string(start_at[370688] - start_at[262144]) + ")");
@@ -1659,6 +1764,10 @@ int main() {
         const DeviceClass rtx4090 = board(0x2684, 8, 9, 128, 72);
         qwen4(rtx4090, converter_q8, "Qwen4-35B-A3B Q8, RTX 4090");
         qwen4(rtx4090, gguf, "Qwen4-35B-A3B GGUF, RTX 4090");
+        // unsloth's files keep the whole MTP block in Q4_K under a trunk of Q8_0 mixers.
+        Layout q4_block = gguf;
+        q4_block.mtp    = QType::GGML_Q4_K;
+        qwen4(rtx4090, q4_block, "Qwen4-35B-A3B GGUF, MTP block in Q4_K, RTX 4090");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
