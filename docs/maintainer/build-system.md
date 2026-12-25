@@ -182,6 +182,15 @@ route grids and fits again.
 Every CUDA library (the archives above, `ninferno_ggml_mmq` and the model families) compiles with
 `-lineinfo` where `NINFERNO_CUDA_LINEINFO` is on.
 
+Device images are stored compressed: `-compress-all` for `fatbinary` is in `CMAKE_CUDA_FLAGS`, so
+compilations and device links both take it. nvcc by itself leaves a whole-program image under 10 MB
+raw, and most of the engine's are smaller. A tree built to ship (`NINFERNO_SOURCE_TREE_PATHS=OFF`:
+the release scripts, the Dockerfile) also takes `-compress-mode=size`, a quarter to a third smaller
+again. That costs the build about a third of a second a megabyte, up to a minute in a device link.
+The runtime unpacks a source file's image at the first launch of one of its kernels, in about half a
+millisecond a megabyte of code: the first request takes 62 ms in place of 59 on an RTX 50, and on an
+RTX 3060 the difference does not show.
+
 Source-list maintenance must preserve language, architecture, RDC mode, device-link ownership
 and numerical compiler options. Splitting a manifest does not reduce kernel instantiation work
 or justify combining shape translation units or enabling unity builds.
@@ -189,14 +198,15 @@ or justify combining shape translation units or enabling unity builds.
 ## The shared test tree
 
 Without options every test executable links the CUDA archives statically, so each one carries the
-whole engine's device code (about 600 MB per test on `120a`), and a test tree is mostly copies of
-it. `NINFERNO_SHARED_OP_TESTS=ON` (Linux, `BUILD_TESTING=ON`) puts the member archives
+whole engine's device code, and a test tree is mostly copies of it: about 600 MB per test on `120a`
+in the measurement below, made before the images were stored compressed.
+`NINFERNO_SHARED_OP_TESTS=ON` (Linux, `BUILD_TESTING=ON`) puts the member archives
 `ninferno_core_host`, `ninferno_core`, `ninferno_ops`, `ninferno_ops_non_rdc` and
 `ninferno_ggml_mmq` whole into one shared library, `ninferno_ops_shared`
 (`cmake/SharedTestLibrary.cmake`), and every test with device code links it and the shared CUDA
 runtime instead. On `120a` (CUDA 13.4) this took a full test tree from 107 GB to 14 GB (the tests
-from 97 GB to 2.9 GB, the library 1.1 GB once) at the same build time, which compilation
-dominates either way.
+from 97 GB to 2.9 GB, the library 1.1 GB once) at the same build time, which compilation dominates
+either way.
 
 - Every library outside the members links a member by its redirect, `ninferno::core`,
   `ninferno::ops`, ... (`cmake/NInfernoTargets.cmake`). Without the option a redirect is an alias of
