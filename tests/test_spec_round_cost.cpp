@@ -457,11 +457,14 @@ int main() {
         art::Directory dir;
         dir.components["text"].config = {{"moe", {{"num_experts", 4}, {"num_experts_per_tok", 2}}}};
         dir.components["mtp"].target  = "text";
-        dir.objects                   = {
-            tensor("q", {8, 16}, "q8_g32_fp16", 128), tensor("experts", {32, 16}, "ggml_q4_k", 512),
-            tensor("head", {32, 16}, "ggml_q6_k", 256), tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64),
-            tensor("gdn_out", {4, 24}, "q8_g32_fp16", 96),
-            tensor("gdn_in", {12, 24}, "ggml_q5_k", 144)};
+        dir.objects                   = {tensor("q", {8, 16}, "q8_g32_fp16", 128),
+                                         tensor("experts", {32, 16}, "ggml_q4_k", 512),
+                                         tensor("head", {32, 16}, "ggml_q6_k", 256),
+                                         tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64),
+                                         tensor("gdn_out", {4, 24}, "q8_g32_fp16", 96),
+                                         tensor("gdn_in", {12, 24}, "ggml_q5_k", 144),
+                                         tensor("attention", {12, 24}, "ggml_q3_k", 144),
+                                         tensor("swiglu", {12, 16}, "ggml_iq4_xs", 96)};
         dir.bindings["text/layers/0/attn/q"]         = whole(0);
         dir.uses[{"text/layers/0/attn/q", "text/x"}] = {.parameter = "text/layers/0/attn/q",
                                                         .input     = "text/x"};
@@ -482,15 +485,27 @@ int main() {
         dir.bindings["text/layers/1/gdn/output"]             = whole(4);
         dir.uses[{"text/layers/1/gdn/output", "text/gated"}] = {
             .parameter = "text/layers/1/gdn/output", .input = "text/gated"};
-        // A gated delta net's queries and values, slices of one stored matrix.
-        for (const std::uint64_t i : {std::uint64_t(0), std::uint64_t(1)}) {
-            const std::string p = "text/layers/1/gdn/" + std::string(i == 0 ? "q" : "v");
-            art::Binding b;
-            b.parts.push_back(
-                {.object = {.index = 5}, .begin = i * 192, .end = i == 0 ? 192U : 288U});
-            dir.bindings[p]         = b;
-            dir.uses[{p, "text/x"}] = {.parameter = p, .input = "text/x"};
-        }
+        // Slices of one object: a gated delta net's three of one published matrix, a gated
+        // attention's queries and gates of another with its keys between them, and a SwiGLU's two,
+        // published apart.
+        const auto sliced = [&](std::size_t object, std::uint64_t elements,
+                                const std::vector<std::string>& parameters) {
+            for (std::uint64_t i = 0; i < parameters.size(); ++i) {
+                art::Binding b;
+                b.parts.push_back({.object = {.index = object},
+                                   .begin  = i * elements,
+                                   .end    = (i + 1) * elements});
+                dir.bindings[parameters[i]]         = b;
+                dir.uses[{parameters[i], "text/x"}] = {.parameter = parameters[i],
+                                                       .input     = "text/x"};
+            }
+        };
+        sliced(5, 96,
+               {"text/layers/1/gdn/query", "text/layers/1/gdn/key", "text/layers/1/gdn/value"});
+        sliced(6, 96,
+               {"text/layers/0/attention/query", "text/layers/0/attention/key",
+                "text/layers/0/attention/gate"});
+        sliced(7, 96, {"text/layers/0/mlp/gate", "text/layers/0/mlp/up"});
         dir.bindings["mtp/layers/0/q"]               = whole(3);
         dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
 
@@ -516,18 +531,34 @@ int main() {
         expect(facts.has_value(), "an artifact's round facts read");
         if (facts) {
             const sp::PassFacts& t = facts->target;
-            expect(t.bytes == 624 && t.params == 1024 && t.recurrent == 24 &&
+            expect(t.bytes == 864 && t.params == 1504 && t.recurrent == 24 &&
                        t.expert_bytes == 512 && t.expert_params == 512 && t.experts == 4 &&
                        t.experts_used == 2,
                    "the target: its matrices once, the head in, a recurrent layer's columns, the "
                    "experts apart by the config");
-            // One launch computes them, as the registry's facts list the stored matrix: the start
+            // The matrices are the published ones, as the registry's facts list them: a start
             // priced a plain step of Qwen3.8 27B at 19.3 ms by its slices, 17.7 by its matrices.
-            const auto gdn = std::find_if(t.linears.begin(), t.linears.end(), [](const auto& g) {
-                return g.format == "gguf:Q5_K";
-            });
-            expect(gdn != t.linears.end() && gdn->n == 12 && gdn->k == 24 && gdn->count == 1,
-                   "the slices of a stored matrix are one matrix");
+            const auto held = [](const sp::PassFacts& pass, const char* format) {
+                std::vector<std::pair<std::int64_t, int>> rows; // rows, matrices
+                for (const auto& g : pass.linears) {
+                    if (g.format == format) { rows.emplace_back(g.n, g.count); }
+                }
+                std::sort(rows.begin(), rows.end());
+                return rows;
+            };
+            using Rows = std::vector<std::pair<std::int64_t, int>>;
+            expect(held(t, "gguf:Q5_K") == Rows{{12, 1}},
+                   "a gated delta net's queries, keys and values are one matrix");
+            expect(held(t, "gguf:Q3_K") == Rows{{4, 1}, {8, 1}},
+                   "a gated attention's queries and gates are one matrix, its keys another");
+            expect(held(t, "gguf:IQ4_XS") == Rows{{6, 2}}, "a SwiGLU's two matrices are two");
+            auto dense = dir;
+            for (const char* p : {"query", "key", "value"}) {
+                dense.bindings.erase("text/layers/1/gdn/" + std::string(p));
+            }
+            const auto apart = sp::artifact_round_facts(dense, separate);
+            expect(apart && held(apart->target, "gguf:Q3_K") == Rows{{4, 3}},
+                   "without delta nets the queries and the gates are published apart");
             // Every matrix a group (#1526: the verify curve prices them), the head one of them.
             std::vector<sp::LinearGroup> heads;
             for (const auto& g : t.linears) {

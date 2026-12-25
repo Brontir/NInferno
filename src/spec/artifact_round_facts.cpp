@@ -30,6 +30,27 @@ bool is_recurrent_output(std::string_view parameter) {
     return parameter.ends_with("/gdn/output") || parameter.ends_with("/mamba/out_proj");
 }
 
+// The published matrix a parameter is a slice of, "" for one of its own. A gated delta net's
+// queries, keys and values are one projection (in_proj_qkv, a GGUF's attn_qkv), and so are the
+// queries and gates of the attention between such nets (q_proj, attn_q). The converter lays other
+// matrices side by side in one object as well (a SwiGLU's two, an attention's three): those are
+// published apart, and the registry's facts list them so (tools/spec/round_facts.py).
+std::string published_matrix(std::string_view parameter, bool delta_nets) {
+    constexpr std::pair<std::string_view, std::string_view> kSlices[] = {
+        {"/gdn/query", "/gdn/qkv"},
+        {"/gdn/key", "/gdn/qkv"},
+        {"/gdn/value", "/gdn/qkv"},
+        {"/attention/query", "/attention/gated_query"},
+        {"/attention/gate", "/attention/gated_query"}};
+    for (const auto& [slice, whole] : kSlices) {
+        if (delta_nets && parameter.ends_with(slice)) {
+            return std::string(parameter.substr(0, parameter.size() - slice.size())) +
+                   std::string(whole);
+        }
+    }
+    return {};
+}
+
 // ".../experts/<digits>/...": one routed expert's matrix.
 bool is_routed_expert(std::string_view parameter) {
     constexpr std::string_view mark = "/experts/";
@@ -58,14 +79,16 @@ struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
     double recurrent = 0;             // PassFacts::recurrent
     std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
-    // The matrix of `linears` each stored tensor went to, by its index and its activations.
-    std::map<std::pair<std::size_t, bool>, std::size_t> stored;
+    // The matrix of `linears` the slices of a published one went to (published_matrix, its format
+    // and activations).
+    std::map<std::tuple<std::string, std::string, bool>, std::size_t> published;
 };
 
 // Adds the slices `binding` holds that `seen` has not counted; `a16`: read with BF16 activations.
-// The columns of its matrix, 0 where every slice was counted before.
+// `published`: the matrix it is a slice of (published_matrix). The columns of its matrix, 0 where
+// every slice was counted before.
 std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
-                  std::set<Slice>& seen, Sums& sums) {
+                  const std::string& published, std::set<Slice>& seen, Sums& sums) {
     std::uint64_t columns = 0;
     for (const auto& part : binding.parts) {
         const TensorObject& t     = dir.tensor(part.object);
@@ -86,16 +109,14 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
         }
         // Every matrix a linear group (#1526: the joint verify's curve prices the target's dense
         // linears by their shapes, as the registry's facts list them), the head marked; a 1-D
-        // tensor (a norm, a bias) is none. The slices of one stored matrix (a gated delta net's
-        // queries, keys, values and gate) are one, as one launch computes them; a bank's are its
-        // experts.
+        // tensor (a norm, a bias) is none.
         if (!t.shape.empty() && (head || t.shape.size() >= 2)) {
             const auto k = std::int64_t(t.shape.back());
             const auto n = k > 0 ? std::int64_t(values) / k : 0;
             columns      = t.shape.back();
-            if (!expert) {
+            if (!published.empty()) {
                 const auto [at, first] =
-                    sums.stored.try_emplace({part.object.index, a16}, sums.linears.size());
+                    sums.published.try_emplace({published, t.format, a16}, sums.linears.size());
                 if (!first) {
                     sums.linears[at->second].n += n;
                     continue;
@@ -171,6 +192,9 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
 void collect(const Directory& dir, std::map<std::string, Sums>& sums, Sums& head) {
     std::map<std::string, std::set<Slice>> seen;
     std::set<Slice> head_seen;
+    const bool delta_nets =
+        std::any_of(dir.bindings.begin(), dir.bindings.end(),
+                    [](const auto& b) { return b.first.ends_with("/gdn/query"); });
     for (const auto& [key, use] : dir.uses) {
         const auto& parameter = use.parameter;
         const auto binding    = dir.bindings.find(parameter);
@@ -178,10 +202,10 @@ void collect(const Directory& dir, std::map<std::string, Sums>& sums, Sums& head
         const std::string reader(component_of(use.input));
         const bool output_head = is_output_head(parameter);
         const bool a16         = use.activation_policy == artifact::ActivationPolicy::A16Only;
-        if (output_head) { add(dir, binding->second, false, true, a16, head_seen, head); }
+        if (output_head) { add(dir, binding->second, false, true, a16, {}, head_seen, head); }
         Sums& own          = sums[reader];
         const auto columns = add(dir, binding->second, is_routed_expert(parameter), output_head,
-                                 a16, seen[reader], own);
+                                 a16, published_matrix(parameter, delta_nets), seen[reader], own);
         if (is_recurrent_output(parameter)) { own.recurrent += double(columns); }
     }
 }
