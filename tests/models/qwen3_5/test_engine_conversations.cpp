@@ -10,7 +10,6 @@
 #include "state_only_engine.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
