@@ -1897,15 +1897,25 @@ UpFn up_kernel_for(Fmt f, int tb) {
 
 std::size_t round256(std::size_t b) { return (b + 255) / 256 * 256; }
 
-// A CTA an SM: they share the units of the call.
+// The CTAs of up_wide_kernel, which share the call's units, `passes` of each of `groups`. An even
+// share over the SMs leaves the busiest the fewest units, but gives it units of two groups, whose
+// weights it loads one after another. Where whole groups go to a CTA, or whole parts of one, it
+// loads once. A load counts as half a unit.
+int up_wide_ctas(int groups, int passes, int sms) {
+    const auto ceil_div = [](int a, int b) { return (a + b - 1) / b; };
+    const int even = std::min(groups * passes, sms), parts = std::min(passes, sms / groups);
+    if (parts == 0) { return even; }
+    return ceil_div(passes, parts) <= ceil_div(groups * passes, even) ? groups * parts : even;
+}
+
 template <Fmt F>
 void launch_up_wide(const UpParams& p, cudaStream_t stream) {
     constexpr int kChannels = 4 * kUwWarps;
     static PerDevice<bool> raised;
     allow_dynamic_smem(raised, up_wide_kernel<F>, sizeof(UpWideShared<F>));
-    const int units =
-        ((p.hidden + kChannels - 1) / kChannels) * ((p.tokens + kUwColumns - 1) / kUwColumns);
-    const auto ctas = static_cast<unsigned>(std::min(units, device_class().sms));
+    const int groups = (p.hidden + kChannels - 1) / kChannels,
+              passes = (p.tokens + kUwColumns - 1) / kUwColumns;
+    const auto ctas  = static_cast<unsigned>(up_wide_ctas(groups, passes, device_class().sms));
     CUDA_CHECK(pdl::launch_dependent(
         {dim3(ctas), dim3(32 * kUwWarps), sizeof(UpWideShared<F>), stream}, up_wide_kernel<F>, p));
 }
