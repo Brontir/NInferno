@@ -1860,6 +1860,68 @@ void test_launch_ceiling() {
               << " behind a drafter, " << promised << " promised\n";
 }
 
+// Its rule by itself: four requests that hold 16,384 tokens each of their own.
+void test_launch_takes_ceiling() {
+    const rt::QuantAsk ask{.concurrency = 4, .native = 262144};
+    const auto plan = [](std::uint32_t kv_tokens, bool drafts, bool survival = false) {
+        pr::PlannedSpeculation out;
+        out.plan.fits   = true;
+        out.plan.probed = rt::DryRunRung{
+            .rung = {.max_context = kv_tokens, .kv_pages = kv_tokens / 64, .survival = survival}};
+        out.speculation.engine.backend =
+            drafts ? ninferno::SpeculativeBackend::Mtp : ninferno::SpeculativeBackend::None;
+        return out;
+    };
+    const auto takes = [&](const pr::PlannedSpeculation& pool, const pr::PlannedSpeculation& capped,
+                           std::uint32_t context = 16384) {
+        return pr::launch_takes_ceiling(pool, capped, context, ask);
+    };
+    check(!takes(plan(65536, false), plan(65536, false)), "a pool that holds as much has none");
+    check(!takes(plan(65536, true), plan(65536, true)), "nor one beside a drafter");
+    check(takes(plan(131072, true), plan(131072, true), 32768), "the promise keeps its ceiling");
+    check(takes(plan(65472, false), plan(65536, false)), "a pool that holds less keeps it");
+    check(!takes(plan(40960, true), plan(40960, true)),
+          "less than the plan under it, not than all");
+    check(takes(plan(65536, false), plan(65536, true)), "a pool without the drafter keeps it");
+    check(!takes(plan(65536, true), plan(65536, false)), "one that has it alone does not");
+    check(takes(plan(65536, false, true), plan(65536, false)),
+          "a pool on a survival rung keeps it");
+    check(takes({}, plan(65536, false)), "as does one that does not fit");
+}
+
+// The rule's line names a larger quantization where it was passed over for a longer pool, not one
+// that holds the step too and decodes plainly.
+void test_rule_line_names_longer_pools() {
+    const auto line = [](std::uint32_t larger_context) {
+        pr::QuantPlan plan;
+        for (const std::uint32_t context : {larger_context, 40960U}) {
+            pr::QuantRow row;
+            row.listing.quant             = plan.rows.empty() ? "Q6_K" : "Q5_K_M";
+            row.candidate.label           = row.listing.quant;
+            row.candidate.bits_per_weight = plan.rows.empty() ? 6.6 : 5.8;
+            row.fit = {.state = rt::QuantFitState::Shared, .context = context};
+            plan.rows.push_back(row);
+        }
+        plan.ask = {.concurrency = 8, .native = 262144};
+        plan.pick =
+            rt::QuantPick{.index = 1, .tier = rt::QuantPickTier::Shared, .target_context = 32768};
+        plan.plain_largest_index = 0;
+        pr::DryRunInputs inputs;
+        inputs.device                 = card(24, 89);
+        const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = 8});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        const std::string text        = pr::quant_rule_line(plan, inputs);
+        return std::pair{text, plan.rule_params.value("larger", std::string())};
+    };
+    const auto [shorter, named] = line(10240);
+    check(named == "Q6_K" && shorter.find("the larger Q6_K would hold 10,240") != std::string::npos,
+          "a pool too short is named: " + shorter);
+    const auto [as_long, none] = line(36864);
+    check(none.empty() && as_long.find("the larger") == std::string::npos,
+          "one that holds the step too is not: " + as_long);
+}
+
 // DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
 // on the 15.44 it measured there. Where the choice narrowed the chunk for the drafter, the start
 // has the context and the pool it had at the narrowed chunk, whatever the memory: a pinned pool the
@@ -1877,7 +1939,7 @@ void test_start_widens_a_narrowed_chunk() {
     const auto device = pr::plan_device_of_board("RTX 5070 Ti", &error);
     check(device.has_value(), "RTX 5070 Ti: " + error);
     if (!device) { return; }
-    std::vector<Start> starts = {{kIq4, 1, 39936}, {kIq4, 1, 43008}, {kIq4, 1, 46080}};
+    std::vector<Start> starts = {{kIq4, 1, 43008}, {kIq4, 1, 44544}, {kIq4, 1, 46080}};
     for (const std::uint32_t lanes : {4U, 2U, 1U}) { starts.push_back({13000000000ULL, lanes, 0}); }
     for (std::size_t i = 0; i < starts.size(); ++i) {
         const Start s          = starts[i];
@@ -3922,6 +3984,8 @@ int main() {
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
     test_launch_ceiling();
+    test_launch_takes_ceiling();
+    test_rule_line_names_longer_pools();
     test_start_widens_a_narrowed_chunk();
     test_properties();
     test_rows_at_choice();

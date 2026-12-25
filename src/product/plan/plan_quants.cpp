@@ -119,14 +119,12 @@ bool own_plan(const runtime::DryRunPlan& plan) {
     return chosen != nullptr && !chosen->rung.survival && plan.private_contexts();
 }
 
-// Whether a launch of several requests under an automatic context takes a ceiling at `context`,
-// what each of them holds of its own. `pool` is the plan without one, whose streams share its KV
-// pool, `capped` the plan under it. The ceiling keeps what every request is promised (the first of
-// quant_own_targets, 32,768 tokens): out of a pool one long request would take it from the others.
-// Below that it promises nothing. Where the pool holds as much for all of them at once as the plan
-// under the ceiling (`context` each; beside a drafter that plan may hold less), one may be longer
-// too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no room
-// for the drafter.
+std::string reserve_name(runtime::PlanReserve reserve) {
+    return std::string(runtime::plan_reserve_name(reserve));
+}
+
+} // namespace
+
 bool launch_takes_ceiling(const PlannedSpeculation& pool, const PlannedSpeculation& capped,
                           std::uint32_t context, const runtime::QuantAsk& ask) {
     if (context >= runtime::quant_own_targets(ask).front()) { return true; }
@@ -141,12 +139,6 @@ bool launch_takes_ceiling(const PlannedSpeculation& pool, const PlannedSpeculati
         each * ask.concurrency, under == nullptr ? 0U : under->rung.kv_pages);
     return shared->rung.kv_pages < held || (drafts(capped) && !drafts(pool));
 }
-
-std::string reserve_name(runtime::PlanReserve reserve) {
-    return std::string(runtime::plan_reserve_name(reserve));
-}
-
-} // namespace
 
 LaunchPlanOptions launch_options(const LaunchAsk& launch) {
     LaunchPlanOptions out;
