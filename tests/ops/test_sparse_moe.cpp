@@ -1,6 +1,7 @@
 #include "core/weight.h"
 #include "ninferno/ops/sparse_moe.h"
 
+#include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
@@ -51,11 +52,12 @@ constexpr ReductionCriterion kSparseMoeA16Tolerance{
     /*gross_relative_to_max_reference*/ 0.0,
 };
 
-// NVFP4 below its prefill frontier reads represented BF16 activations, and its weights decode into
-// exactly the values the oracle is built from, so the remaining error is the BF16 rounding of the
-// destination plus the FP32 accumulation of the dot product. Both terms are relative: the absolute
-// term above is a number from the row-split fixture, whose references peak near 0.3 where these
-// peak near 1154, so it bounds a different quantity.
+// NVFP4 weights decode into exactly the values the oracle is built from, and the activations are
+// the oracle's too: represented BF16 below the prefill frontier, their four-bit image from there on
+// (kNvfp4QuantizedFrom). So the remaining error is the BF16 rounding of the destination plus the
+// FP32 accumulation of the dot product. Both terms are relative: the absolute term above is a
+// number from the row-split fixture, whose references peak near 0.3 where these peak near 1154, so
+// it bounds a different quantity.
 //
 // The two terms are bounded differently, and the second is why the gross bound is not the same
 // number as the L2 one. Over a whole vector the roundings are independent and average down, which
@@ -73,29 +75,17 @@ constexpr ReductionCriterion kSparseMoeA16Tolerance{
 // BF16 there, the grid stepping by 4 - for an error of 1.70. The destination was right and the
 // bound was not.
 //
-// Measured over the represented cases: rel-L2 2.09e-3 against 2.5e-3, worst element 1.79 against
-// the 2.66 this bound allows. The L2 term is the binding one and stays where it was.
+// Measured: rel-L2 1.72e-3 up to twelve tokens and 2.33e-3 on the prompt route, which rounds every
+// expert's output to BF16 as well, against 2.5e-3; the worst element 0.86 against the 0.88 this
+// bound allows.
 constexpr ReductionCriterion kSparseMoeNvfp4Tolerance{
     /*relative_l2*/ 2.5e-3,
     /*gross_absolute*/ 0.0,
     /*gross_relative_to_max_reference*/ 4.0e-3,
 };
 
-// The NVFP4 prefill route quantises activations as well as weights, so the A16 bound above does
-// not apply to it. Against an oracle built from the same represented weights the remaining error
-// is the four-bit activation plane, and a dot product does not average it away: the sum of K terms
-// carries the same cancellation as the error does, so the output keeps the per-element relative
-// error of e2m1 rather than that error over the square root of K. Both terms are relative for the
-// same reason -- an absolute bound would mean nothing across cases whose references differ by an
-// order of magnitude. It also depends on how far the experts spread in magnitude, which is a
-// property of the fixture rather than of the route: every source matrix here carries its own
-// divisor over a fourfold range, narrower than the 3.3x to 11.9x a real plane spans. Measured
-// maximum over the prefill cases is 1.011e-1, and the worst element is half the gross bound.
-constexpr ReductionCriterion kSparseMoeA4Tolerance{
-    /*relative_l2*/ 1.8e-1,
-    /*gross_absolute*/ 0.0,
-    /*gross_relative_to_max_reference*/ 2.4e-1,
-};
+// The first width of the NVFP4 prompt route, whose activations are rounded to four bits.
+constexpr std::int32_t kNvfp4QuantizedFrom = 13;
 
 // Graph replays of the decode (T=1) and small-T (T=2) routes, whose kernels are chained with
 // programmatic dependent launch, each on a NaN-filled workspace.
@@ -554,14 +544,16 @@ double swiglu(double gate, double up, bool swapped) {
     return (a / (1.0 + std::exp(-a))) * b;
 }
 
-std::vector<double> sparse_moe_oracle(const std::vector<float>& input,
-                                      const std::vector<float>& residual,
-                                      const std::vector<float>& router,
-                                      const std::vector<HostExpert>& experts,
-                                      const quantized_weight::PackedWeight& shared_gate,
-                                      const quantized_weight::PackedWeight& shared_up,
-                                      const quantized_weight::PackedWeight& shared_down,
-                                      const RoutePattern& intended_route, bool swapped = false) {
+// `four_bits`: the arithmetic of the NVFP4 prompt route, which rounds an expert's input to four
+// bits for gate and up, stores both and their product in BF16, and rounds the product to four bits
+// for down. An oracle over the exact activations is 18 % off it.
+std::vector<double>
+sparse_moe_oracle(const std::vector<float>& input, const std::vector<float>& residual,
+                  const std::vector<float>& router, const std::vector<HostExpert>& experts,
+                  const quantized_weight::PackedWeight& shared_gate,
+                  const quantized_weight::PackedWeight& shared_up,
+                  const quantized_weight::PackedWeight& shared_down,
+                  const RoutePattern& intended_route, bool swapped, bool four_bits) {
     const std::vector<double> x(input.begin(), input.end());
     std::vector<double> scores(kExperts + 1);
     parallel_rows(kExperts + 1,
@@ -587,23 +579,34 @@ std::vector<double> sparse_moe_oracle(const std::vector<float>& input,
     }
     const double shared_scale = 1.0 / (1.0 + std::exp(-scores[kExperts]));
 
+    const auto seen_by = [&](const quantized_weight::PackedWeight& matrix,
+                             std::vector<double> activation) {
+        return four_bits ? nvfp4_a4_activation(activation, matrix.weight.input_scale_divisor)
+                         : std::move(activation);
+    };
+    const auto stored = [&](double value) {
+        return four_bits ? static_cast<double>(bf16_to_f32(f32_to_bf16(static_cast<float>(value))))
+                         : value;
+    };
+    // What down sees of the expert's activation.
+    const auto activation = [&](const quantized_weight::PackedWeight& gate,
+                                const quantized_weight::PackedWeight& up,
+                                const quantized_weight::PackedWeight& down) {
+        const std::vector<double> gate_input = seen_by(gate, x), up_input = seen_by(up, x);
+        std::vector<double> out(kIntermediate);
+        parallel_rows(kIntermediate, [&](std::int32_t row) {
+            out[row] =
+                stored(swiglu(stored(dot_fp64(gate.dequant, row, kHidden, gate_input)),
+                              stored(dot_fp64(up.dequant, row, kHidden, up_input)), swapped));
+        });
+        return seen_by(down, std::move(out));
+    };
     std::array<std::vector<double>, kTopK> routed_activation;
     for (int route = 0; route < kTopK; ++route) {
-        routed_activation[route].resize(kIntermediate);
         const HostExpert& expert = find_expert(experts, selected[route]);
-        parallel_rows(kIntermediate, [&](std::int32_t row) {
-            const double gate             = dot_fp64(expert.gate.dequant, row, kHidden, x);
-            const double up               = dot_fp64(expert.up.dequant, row, kHidden, x);
-            routed_activation[route][row] = swiglu(gate, up, swapped);
-        });
+        routed_activation[route] = activation(expert.gate, expert.up, expert.down);
     }
-
-    std::vector<double> shared_activation(kIntermediate);
-    parallel_rows(kIntermediate, [&](std::int32_t row) {
-        const double gate      = dot_fp64(shared_gate.dequant, row, kHidden, x);
-        const double up        = dot_fp64(shared_up.dequant, row, kHidden, x);
-        shared_activation[row] = swiglu(gate, up, swapped);
-    });
+    const std::vector<double> shared_activation = activation(shared_gate, shared_up, shared_down);
 
     std::vector<double> output(kHidden);
     parallel_rows(kHidden, [&](std::int32_t row) {
@@ -626,18 +629,11 @@ struct CodecProfile {
     QType routed_down;
     QType shared;
     const ReductionCriterion* tolerance;
-    // The bound from the token count at which this profile starts quantising its activations, and
-    // that token count. Zero where no route of the profile does.
-    const ReductionCriterion* quantized_activation_tolerance;
+    // The token count at which this profile starts quantising its activations; zero where no route
+    // of the profile does.
     std::int32_t quantized_activation_from;
     std::span<const std::int32_t> token_cases;
     bool verify_graph_replay;
-
-    [[nodiscard]] const ReductionCriterion& criterion(std::int32_t tokens) const {
-        return quantized_activation_from != 0 && tokens >= quantized_activation_from
-                   ? *quantized_activation_tolerance
-                   : *tolerance;
-    }
 };
 
 // The four expert matrices take whichever storage the profile names; nothing else in the
@@ -802,12 +798,17 @@ public:
         shared_down_device_.copy_rows(shared_down_host_, 0);
 
         for (int pattern = 0; pattern < static_cast<int>(kRoutePatterns.size()); ++pattern) {
-            references_.push_back(sparse_moe_oracle(inputs_[pattern], residuals_[pattern], router_,
-                                                    experts_, shared_gate_host_, shared_up_host_,
-                                                    shared_down_host_, kRoutePatterns[pattern]));
-            swapped_.push_back(sparse_moe_oracle(inputs_[pattern], residuals_[pattern], router_,
-                                                 experts_, shared_gate_host_, shared_up_host_,
-                                                 shared_down_host_, kRoutePatterns[pattern], true));
+            const auto oracle = [&](bool swapped, bool four_bits) {
+                return sparse_moe_oracle(inputs_[pattern], residuals_[pattern], router_, experts_,
+                                         shared_gate_host_, shared_up_host_, shared_down_host_,
+                                         kRoutePatterns[pattern], swapped, four_bits);
+            };
+            exact_.references.push_back(oracle(false, false));
+            exact_.swapped.push_back(oracle(true, false));
+            if (profile.quantized_activation_from != 0) {
+                four_bits_.references.push_back(oracle(false, true));
+                four_bits_.swapped.push_back(oracle(true, true));
+            }
         }
     }
 
@@ -818,15 +819,19 @@ public:
         std::vector<float> residual(static_cast<std::size_t>(kHidden) * tokens);
         std::vector<double> reference(static_cast<std::size_t>(kHidden) * tokens);
         std::vector<double> swapped(reference.size());
+        const Oracles& oracles =
+            profile_.quantized_activation_from != 0 && tokens >= profile_.quantized_activation_from
+                ? four_bits_
+                : exact_;
         for (std::int32_t token = 0; token < tokens; ++token) {
             const int pattern = (first_pattern + token) % static_cast<int>(kRoutePatterns.size());
             std::copy(inputs_[pattern].begin(), inputs_[pattern].end(),
                       input.begin() + static_cast<std::size_t>(token) * kHidden);
             std::copy(residuals_[pattern].begin(), residuals_[pattern].end(),
                       residual.begin() + static_cast<std::size_t>(token) * kHidden);
-            std::copy(references_[pattern].begin(), references_[pattern].end(),
+            std::copy(oracles.references[pattern].begin(), oracles.references[pattern].end(),
                       reference.begin() + static_cast<std::size_t>(token) * kHidden);
-            std::copy(swapped_[pattern].begin(), swapped_[pattern].end(),
+            std::copy(oracles.swapped[pattern].begin(), oracles.swapped[pattern].end(),
                       swapped.begin() + static_cast<std::size_t>(token) * kHidden);
         }
 
@@ -917,17 +922,17 @@ public:
         }
 
         const std::vector<double> got = destination_storage.values();
-        int failures = verify_reduction(label, got, reference, profile_.criterion(tokens));
+        int failures = verify_reduction(label, got, reference, *profile_.tolerance);
         failures += wrong_replays != 0 ? 1 : 0;
         // The control: the output against silu(up) * gate must fail the same bound, or the case
         // cannot tell the two halves of the gate/up plane apart.
         const ReductionStats control = compute_reduction_stats(
             got.data(), swapped.data(), static_cast<std::int64_t>(got.size()));
-        const bool control_passes = reduction_passes(control, static_cast<std::int64_t>(got.size()),
-                                                     profile_.criterion(tokens));
+        const bool control_passes =
+            reduction_passes(control, static_cast<std::int64_t>(got.size()), *profile_.tolerance);
         std::printf(
             "  CONTROL %s silu(up)*gate: rel_l2 vs output=%.4e (%.1fx limit) %s\n", label.c_str(),
-            control.relative_l2, control.relative_l2 / profile_.criterion(tokens).relative_l2,
+            control.relative_l2, control.relative_l2 / profile_.tolerance->relative_l2,
             control_passes ? "PASSED - the bound cannot see a swapped plane" : "fails as it must");
         failures += control_passes ? 1 : 0;
         failures += destination_storage.verify_guards(label);
@@ -1096,6 +1101,11 @@ public:
     }
 
 private:
+    struct Oracles { // one a route pattern
+        std::vector<std::vector<double>> references;
+        std::vector<std::vector<double>> swapped;
+    };
+
     const CodecProfile& profile_;
     std::vector<float> router_;
     std::vector<std::uint16_t> router_bits_;
@@ -1110,8 +1120,7 @@ private:
     quantized_weight::PackedWeight shared_gate_host_;
     quantized_weight::PackedWeight shared_up_host_;
     quantized_weight::PackedWeight shared_down_host_;
-    std::vector<std::vector<double>> references_;
-    std::vector<std::vector<double>> swapped_;
+    Oracles exact_, four_bits_;
 };
 
 // `streams`: also the two-stream check (SparseMoeFixture::run_streams), whose tickets do not
@@ -1165,13 +1174,13 @@ int main() {
     constexpr std::array<std::int32_t, 7> kNvfp4Tokens{{1, 2, 12, 13, 64, 768, 4097}};
     const std::array<CodecProfile, 4> profiles{{
         {"sparse_moe q4+q5 a16", QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q8_G32_FP16,
-         &kSparseMoeA16Tolerance, nullptr, 0, kQ4Q5Tokens, true},
+         &kSparseMoeA16Tolerance, 0, kQ4Q5Tokens, true},
         {"sparse_moe q4+q6 a16", QType::Q4_G64_FP16, QType::Q6_G64_FP16, QType::Q8_G32_FP16,
-         &kSparseMoeA16Tolerance, nullptr, 0, kQ4Q6Tokens, true},
+         &kSparseMoeA16Tolerance, 0, kQ4Q6Tokens, true},
         {"sparse_moe q8+q8 a16", QType::Q8_G32_FP16, QType::Q8_G32_FP16, QType::Q8_G32_FP16,
-         &kSparseMoeA16Tolerance, nullptr, 0, kQ8Q8Tokens, true},
+         &kSparseMoeA16Tolerance, 0, kQ8Q8Tokens, true},
         {"sparse_moe nvfp4", QType::NVFP4, QType::NVFP4, QType::NVFP4, &kSparseMoeNvfp4Tolerance,
-         &kSparseMoeA4Tolerance, 13, kNvfp4Tokens, true},
+         kNvfp4QuantizedFrom, kNvfp4Tokens, true},
     }};
 
     DeviceContext context;
