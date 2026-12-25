@@ -22,7 +22,7 @@ constexpr std::size_t kScratchSlack = 512;
 
 std::atomic<int> g_slots{0}; // gemma4_prompt_set_slots
 
-// How many CTAs of heads of 512 run at a time.
+// How many SMs a schedule counts on.
 int prompt_slots() {
     const int slots = g_slots.load(std::memory_order_relaxed);
     return slots > 0 ? slots : device_class().sms;
@@ -32,30 +32,26 @@ template <int D, int R, bool Sweep>
 void launch(const Gemma4AttentionArgs& args, const Gemma4PromptWork& work, int ctas,
             cudaStream_t stream) {
     using Tile        = Gemma4PromptTile<D, R>;
-    const auto kernel = gemma4_prompt_kernel<D, R, Sweep>;
+    const auto kernel = [] {
+        if constexpr (Tile::Line) {
+            return gemma4_prompt_line_kernel<D>;
+        } else {
+            return gemma4_prompt_kernel<D, Sweep>;
+        }
+    }();
     static ::ninferno::PerDevice<bool> raised;
     ::ninferno::allow_dynamic_smem(raised, kernel, Tile::Bytes);
     kernel<<<ctas, Tile::Threads, Tile::Bytes, stream>>>(args, work);
     CUDA_CHECK(cudaGetLastError());
 }
 
-// A call of heads of 256.
-void launch_sliding(const Gemma4AttentionArgs& args, std::int32_t batch, cudaStream_t stream) {
-    constexpr int D = 256, R = kGemma4PromptItemRows;
-    Gemma4PromptWork work{};
-    work.row_blocks = gemma4_prompt_row_blocks(args.tokens, args.q_heads / args.kv_heads);
-    for (std::int32_t b = 0; b < batch; ++b) {
-        launch<D, R, false>(gemma4_batch_row_args(args, b, D), work,
-                            work.row_blocks * args.kv_heads, stream);
-    }
-}
-
-// A full layer's, in items of R rows (prompt_cut.h).
-template <int R>
-void launch_full(const Gemma4AttentionArgs& args, std::int32_t batch,
-                 const Gemma4PromptSchedule& schedule, bool cut, WorkspaceArena& workspace,
+// A call in items of R rows, as `schedule` deals them (prompt_cut.h).
+template <int D, int R>
+void launch_call(const Gemma4AttentionArgs& args, std::int32_t batch,
+                 const Gemma4PromptSchedule& schedule, WorkspaceArena& workspace,
                  cudaStream_t stream) {
-    constexpr int D = kGemma4PromptCutHeadDim;
+    using Shape    = Gemma4PromptShape<D, R>;
+    const bool cut = Shape::Cuts && schedule.sweeps + schedule.parts > 0;
     Gemma4PromptWork work{};
     work.row_blocks = schedule.items / args.kv_heads;
     work.swept      = schedule.sweeps;
@@ -75,23 +71,25 @@ void launch_full(const Gemma4AttentionArgs& args, std::int32_t batch,
             launch<D, R, false>(row, work, schedule.items, stream);
             continue;
         }
-        work.part = 0;
-        do {
-            work.sweeps = work.part == 0 ? work.swept : 0;
-            work.parts  = std::min(schedule.a_launch, schedule.parts - work.part);
-            work.last   = work.part + work.parts == schedule.parts ? 1 : 0;
-            if (work.sweeps == 0) {
-                launch<D, R, false>(row, work, work.parts, stream);
-            } else if constexpr (R == kGemma4PromptItemRows) {
-                launch<D, R, true>(row, work, work.sweeps + work.parts, stream);
-            }
-            if (work.parts > 0) {
-                gemma4_prompt_merge_kernel<D, R>
-                    <<<work.tail * Gemma4PromptShape<D, R>::Folders, 32, 0, stream>>>(row, work);
-                CUDA_CHECK(cudaGetLastError());
-            }
-            work.part += work.parts;
-        } while (work.part < schedule.parts);
+        if constexpr (Shape::Cuts) {
+            work.part = 0;
+            do {
+                work.sweeps = work.part == 0 ? work.swept : 0;
+                work.parts  = std::min(schedule.a_launch, schedule.parts - work.part);
+                work.last   = work.part + work.parts == schedule.parts ? 1 : 0;
+                if (work.sweeps == 0) {
+                    launch<D, R, false>(row, work, work.parts, stream);
+                } else if constexpr (!Shape::Line) {
+                    launch<D, R, true>(row, work, work.sweeps + work.parts, stream);
+                }
+                if (work.parts > 0) {
+                    gemma4_prompt_merge_kernel<D, R>
+                        <<<work.tail * Shape::Folders, 32, 0, stream>>>(row, work);
+                    CUDA_CHECK(cudaGetLastError());
+                }
+                work.part += work.parts;
+            } while (work.part < schedule.parts);
+        }
     }
 }
 
@@ -126,17 +124,19 @@ void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch,
                           WorkspaceArena& workspace, cudaStream_t stream) {
     if constexpr (built(kGemma4BuildArch)) {
         const Gemma4AttentionArgs args = gemma4_attention_args(call);
-        if (call.q.ne[0] == 256) {
-            launch_sliding(args, batch, stream);
-            return;
-        }
-        const auto schedule = gemma4_prompt_schedule(args.tokens, args.q_heads / args.kv_heads,
-                                                     args.kv_heads, keys, prompt_slots());
-        const bool cut      = gemma4_prompt_blocks(keys) > 1;
-        if (schedule.rows == kGemma4PromptNarrowRows) {
-            launch_full<kGemma4PromptNarrowRows>(args, batch, schedule, cut, workspace, stream);
+        const auto launch_in           = [&]<int D>() {
+            const auto schedule = gemma4_prompt_schedule(
+                D, args.tokens, args.q_heads / args.kv_heads, args.kv_heads, keys, prompt_slots());
+            if (schedule.rows == kGemma4PromptNarrowRows) {
+                launch_call<D, kGemma4PromptNarrowRows>(args, batch, schedule, workspace, stream);
+            } else {
+                launch_call<D, kGemma4PromptItemRows>(args, batch, schedule, workspace, stream);
+            }
+        };
+        if (call.q.ne[0] == kGemma4PromptCutHeadDim) {
+            launch_in.template operator()<kGemma4PromptCutHeadDim>();
         } else {
-            launch_full<kGemma4PromptItemRows>(args, batch, schedule, cut, workspace, stream);
+            launch_in.template operator()<256>();
         }
     }
 }

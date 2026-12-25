@@ -1,0 +1,98 @@
+#pragma once
+
+// The launches of the prompt kernel (prompt/kernel.cuh), sm_80 and later.
+
+#include "core/device.h"
+#include "core/per_device.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace ninferno::ops::detail {
+
+template <class Shape, class G>
+void invoke_causal_prompt(const CausalAttentionOperands& p, typename Shape::Codec::Cache cache,
+                          const CausalPromptMetadata& metadata, dim3 grid,
+                          const CausalPromptBlocks& blocks, cudaStream_t stream) {
+    static constexpr auto kernel = causal_prompt_kernel<Shape, G>;
+    static ::ninferno::PerDevice<bool> status;
+    ::ninferno::allow_dynamic_smem(status, kernel, Shape::kSharedBytes);
+    kernel<<<grid, Shape::kThreads, Shape::kSharedBytes, stream>>>(
+        p.q, cache, metadata, p.positions, p.scale, p.out, p.width, blocks);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+// One row's call. `workspace` holds the state of the rows that sweeps take between two blocks, then
+// the partials of the others' (causal_prompt_workspace_bytes); the schedule is in no byte.
+template <class Codec, class G>
+void launch_causal_prompt(const CausalAttentionOperands& p, typename Codec::Cache cache,
+                          CausalPromptMetadata metadata, int multiprocessors,
+                          WorkspaceArena& workspace, cudaStream_t stream) {
+    if (p.batch != 1 || p.query_heads != G::QHeads || p.kv_heads != G::KVHeads || !p.q ||
+        !p.positions || !p.out || p.width < 1 || p.visible_capacity < 1)
+        throw std::invalid_argument("prompt attention: one row of queries over its cache");
+    constexpr CausalPromptCtas kCtas = Codec::kCtas;
+    using Sweep =
+        CausalPromptShape<Codec, kCtas.rows / kCausalPromptWarpRows, Codec::kSweepStages, false>;
+    using Parallel =
+        CausalPromptShape<Codec, kCausalPromptParallelRows / kCausalPromptWarpRows, 1, true>;
+    static_assert(Parallel::kMinBlocks == kCtas.paired);
+    CausalPromptBlocks blocks;
+    blocks.cuts     = kCausalPromptCuts;
+    const int count = blocks.cuts.count(p.visible_capacity, G::KVHeads);
+    auto scope      = workspace.scope();
+    DeviceSpan scratch;
+    if (count > 1) {
+        scratch = workspace.alloc_bytes(
+            std::min(causal_prompt_workspace_bytes(G::QHeads, G::KVHeads, p.width,
+                                                   p.visible_capacity, multiprocessors),
+                     workspace.capacity() - workspace.used()));
+    }
+    const auto schedule = causal_prompt_schedule(
+        kCtas, G::QHeads, G::KVHeads, p.width, p.visible_capacity, multiprocessors, scratch.bytes);
+    const int rest = p.width - schedule.swept;
+    if (schedule.swept == 0 && schedule.at_once == 0)
+        throw std::invalid_argument("prompt attention: the workspace holds no block");
+    if (schedule.swept > 0) {
+        auto first        = p;
+        first.width       = schedule.swept;
+        blocks.state      = static_cast<uint4*>(scratch.data);
+        blocks.half_slots = schedule.half_slots;
+        const int full =
+            div_up(std::max(first.width - schedule.half_slots * Sweep::kQueryRows / 2, 0),
+                   Sweep::kQueryRows);
+        invoke_causal_prompt<Sweep, G>(first, cache, metadata,
+                                       dim3(schedule.half_slots + full, G::QHeads), blocks, stream);
+        blocks.state      = nullptr;
+        blocks.half_slots = 0;
+    }
+    if (rest == 0) return;
+    auto last          = p;
+    const auto skipped = static_cast<std::int64_t>(schedule.swept) * G::QHeads * G::kHeadDim;
+    last.width         = rest;
+    last.q += skipped;
+    last.out += skipped;
+    metadata.first_token = schedule.swept;
+    if (count > 1) {
+        // The rows' state between two launches is a partial after theirs.
+        const int held         = schedule.at_once + (schedule.at_once < count ? 1 : 0);
+        const std::size_t rows = std::size_t(G::QHeads) * rest * held;
+        auto* const values     = static_cast<std::byte*>(scratch.data);
+        blocks.partial         = {reinterpret_cast<__half*>(values),
+                                  reinterpret_cast<float2*>(values + rows * kCausalPromptPartialValues)};
+    }
+    const int ctas = causal_prompt_parallel_ctas(G::QHeads, G::KVHeads, rest);
+    for (; blocks.first < count; blocks.first += schedule.at_once) {
+        const int part = std::min(schedule.at_once, count - blocks.first);
+        invoke_causal_prompt<Parallel, G>(last, cache, metadata, dim3(ctas, G::KVHeads, part),
+                                          blocks, stream);
+        if (count == 1) continue;
+        causal_prompt_merge_kernel<G><<<div_up(rest * G::QHeads, 8), 256, 0, stream>>>(
+            blocks.partial, metadata, rest, part, schedule.at_once, blocks.first == 0,
+            blocks.first + part == count, p.scale, last.out);
+        CUDA_CHECK(cudaGetLastError());
+    }
+}
+
+} // namespace ninferno::ops::detail

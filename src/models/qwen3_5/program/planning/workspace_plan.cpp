@@ -444,8 +444,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             std::size_t mix_bytes  = 0;
             const auto mix_scratch = [&](const execution::Qwen4HcMixParameters& m) {
                 mix_bytes = std::max(mix_bytes, remembered(kHcMix, &m, h, last, 0, [&] {
-                                         return ops::qwen4_hc_mix_workspace_bytes(
-                                             h, m.weights.down, m.weights.up, m.policy, last);
+                                         return ops::qwen4_hc_mix_workspace_bytes(h, m.weights,
+                                                                                  m.policy, last);
                                      }));
             };
             mix_scratch(inputs.qwen4->head);
@@ -673,8 +673,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             matrix(causal_score, DType::BF16, dimension(config.hidden_size), tile);
             const auto& head = inputs.qwen4->head;
             (void)causal_score.alloc_bytes(
-                ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size), head.weights.down,
-                                                  head.weights.up, head.policy, tile) +
+                ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size), head.weights,
+                                                  head.policy, tile) +
                 (std::size_t(4) << 20));
         }
         linear_scratch(causal_score, inputs.text.output_head, 1, kCausalScoreTile);

@@ -355,7 +355,8 @@ resolve_ranking(const std::string& name, const std::filesystem::path& repository
 // takes there, from its published BF16 checkpoint's `published_bytes`, as the converter stores it:
 // - a declared quantization (`declared_quant`, the registry drafter's "quant": convert.cpp
 //   quantize_drafter) replaces every plain projection: q8 Q8_G32_FP16 (8.5 bits per weight), q4
-//   Q4_G64_FP16 (4.25), nvfp4 (4.5 with its FP8 scales);
+//   Q4_G64_FP16 (4.25), nvfp4 (4.5 with its FP8 scales). `tables` of the bytes, those a draft
+//   gathers rows of, stay BF16 (dflash2_codebook_bytes);
 // - else a Qwen 3.5 / 3.6 target's DFlash and DFlash2 projections take Q8 in every recipe
 //   (qwen3_5.cpp companion_drafter_q8), DFlash2's dynamic-convolution kernel projections and
 //   candidate selector keeping BF16 (10.1 % of z-lab/Qwen3.8-27B-DFlash2's bytes: 0.362 of 3.584
@@ -364,7 +365,12 @@ resolve_ranking(const std::string& name, const std::filesystem::path& repository
 [[nodiscard]] std::uint64_t companion_drafter_bytes(std::string_view target_model_type,
                                                     std::string_view kind,
                                                     std::string_view declared_quant,
-                                                    std::uint64_t published_bytes) noexcept;
+                                                    std::uint64_t published_bytes,
+                                                    std::uint64_t tables = 0) noexcept;
+
+// The bytes of the two codebooks [vocabulary, rank] of a DFlash2 checkpoint's candidate selector
+// (BF16), from its config.json; 0 for another drafter or a config without their sizes.
+[[nodiscard]] std::uint64_t dflash2_codebook_bytes(const nlohmann::json& config);
 
 // The formats quantize_drafter (convert.cpp) may store a plain drafter projection in under a
 // declared quantization `mode`: q8 Q8_G32_FP16; q4 Q4_G64_FP16; nvfp4 NVFP4, or Q8_G32_FP16 for a
