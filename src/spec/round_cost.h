@@ -150,7 +150,7 @@ struct RoundFacts {
 // matrices is off as a whole is the analyzer's to mend, not theirs): tests/test_spec_step_exam.cpp
 // --fit prints the fit, its errors and each board's at the fit without it, and holds these to it.
 inline constexpr double kLaunches     = 3.6;    // b: empty graph nodes a matrix
-inline constexpr double kRowWork      = 3.2e-4; // a: SM clocks a weight and row
+inline constexpr double kRowWork      = 3.4e-4; // a: SM clocks a weight and row
 inline constexpr double kExpertRow    = 0.015;  // e: SM clocks a routed weight and row
 inline constexpr double kRecurrentRow = 80;     // r: SM clocks a recurrent column and row
 
