@@ -118,7 +118,6 @@ CompletionTimings outcome_timings(const GenerationOutcome& outcome) {
             {"final_draft_window", outcome.metrics.speculative_final_draft_window},
             {"plain_steps", outcome.metrics.speculative_plain_steps},
             {"wide_rounds", outcome.metrics.speculative_wide_rounds},
-            {"ungraphed_rounds", outcome.metrics.speculative_ungraphed},
             {"capped_rounds", outcome.metrics.speculative_capped_rounds},
             {"copy_rounds", outcome.metrics.speculative_copy_rounds},
             {"copy_accepted_tokens", outcome.metrics.speculative_copy_accepted},

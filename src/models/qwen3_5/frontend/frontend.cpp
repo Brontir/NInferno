@@ -1137,6 +1137,10 @@ const PreparedPromptData& FrontendTestAccess::inspect(const PreparedPrompt& prom
     return PreparedPromptAccess::view(prompt);
 }
 
+PreparedPrompt FrontendTestAccess::make(PreparedPromptData data) {
+    return PreparedPrompt(std::make_unique<PreparedPromptData>(std::move(data)));
+}
+
 PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& control) const {
     fi::check_preparation_control(control);
     const auto start              = Clock::now();

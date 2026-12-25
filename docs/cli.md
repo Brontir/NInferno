@@ -152,9 +152,9 @@ for the lab restrictions. A plan with `--no-load` cannot verify that a table loa
 | `--spec auto\|none\|mtp\|dflash\|dflash2` | `auto` | Backend (`off` is `none`). `auto` follows the speculation profile that came with the model for this GPU; when that does not fit the context it gives way as the server does (the profile's fit fallback, a shallower draft, the model's MTP head, plain decode), with a warning. `none` decodes plainly. |
 | `--draft-tokens N` | unset | `1..15`, within the model's own ceiling ([Speculative decoding](#speculative-decoding)). Required with an explicit `--spec mtp\|dflash\|dflash2`, refused under `auto` (the server takes the profile's depth instead). |
 | `--lm-head-draft` | off | Use the optimized proposal head. Needs an explicit `--spec mtp\|dflash\|dflash2`; Qwen models only. |
-| `--ngram-draft-tokens N` | auto (`15` where the family runs copy rounds) | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. |
-| `--ngram-min-match M` | `12` | Tokens that must recur before a copy round runs, at least 1. |
-| `--side-drafts auto\|off\|N` | `auto` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. Greedy output unchanged, sampled output from the same distribution. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. |
+| `--ngram-draft-tokens N` | auto (`63` where rounds verify copies) | Copies from the context beside an MTP drafter (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4) or a DFlash2 one with side drafts: the tokens that followed an earlier occurrence of a request's last tokens are a second set of drafts, and a round verifies the likeliest of both. Where they promise more than the drafter's depth, a round of up to four requests verifies up to 15 of them, and where one request decodes and they promise much more, up to `N` (at most 63) of them alone, without the drafter: a file written again with a new name in it comes out two to five times as fast, a chat as fast as without. How far they are believed follows what the request's own copies did. The model decides every token as without them: under `--activations exact` the text is the same (behind DFlash2 there are none then), in the default mode a round of another width may settle a near tie otherwise. `0` turns them off; a nonzero value is refused where no round verifies them. |
+| `--ngram-min-match M` | `3` | Tokens that must recur before what followed them is a copy, at least 1. |
+| `--side-drafts auto\|off\|N` | `auto` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. The model decides every token as without them, and sampled output keeps its distribution; in the default mode a round of another width may settle a near tie otherwise. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. |
 | `--acceptance-floor TOKENS_PER_ROUND` | profile's, or off without a profile | Watchdog floor, `0..1000`. |
 
 ### Thinking and templates
@@ -363,7 +363,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   - `int8` for Qwen 3.5/3.6/3.8;
   - `fp8` for the dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) on GPUs that
     convert FP8 in hardware (`sm_89` and up: Ada, Hopper, Blackwell); `bf16` below that;
-  - `fp8` for Gemma 4's full-attention layers on `sm_89` and up, `bf16` below that;
+  - `fp8` for Gemma 4 on `sm_80` and up (on RTX 30 under `fast` only; `exact` keeps `bf16` there), `bf16`
+    below that;
   - `bf16` for Nemotron-H.
 - The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
   (a prompt of the context asked less the 512-token answer, at most 24K tokens); at a
@@ -376,8 +377,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   two builds alternated A B B A, mean of each side's two runs)
   ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
   narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
-  decoders and, on `sm_89` and up, Gemma 4 (on `sm_75` to `sm_88` Gemma 4's `fp8` is int8 codes that
-  save memory but can run slower, below). The `choice |` line names what `auto` took and why.
+  decoders and, on `sm_80` and up, Gemma 4 (on `sm_75` Gemma 4's `fp8` is int8 codes that save memory
+  but can run slower, below). The `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
   (E4M3; int8 on `sm_75` to `sm_88`, below)
   with an FP32 scale per position and KV head (any head size). The sliding-window rings follow the
@@ -385,10 +386,12 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
 - On `sm_75` to `sm_88` (Turing, Ampere), which have no FP8 conversion in hardware, `fp8` stores the
   Gemma 4 and dense decoders' rows as int8 codes in the same layout (one byte per value and an FP32
   scale per row; reports name it `int8-row256`). It halves their KV bytes, so a longer context or
-  more slots fit, and its speed depends on the card: on an RTX 3090, gpt-oss-20b decodes 6-16 %
-  faster at 32K-88K and prefills 1-2 % slower, Gemma 4 12B decodes 0-2 % faster and prefills
-  2.5-4.6 % slower; on an RTX 2080 Ti, Gemma 4 12B decodes 1.7-4.5 % and prefills 3.5-6.8 % slower.
-  So `auto` keeps `bf16` there: choose `fp8` for the memory. The Qwen models' `fp8` pool keeps E4M3
+  more slots fit. Gemma 4 takes them by default on RTX 30 under `fast`: the attention multiplies the
+  codes as they lie, about three times as fast as over `bf16` for a prompt and up to 2.6 times for an
+  answer. Elsewhere the speed
+  depends on the card: on an RTX 3090, gpt-oss-20b decodes 6-16 % faster at 32K-88K and prefills 1-2 %
+  slower; on an RTX 2080 Ti, Gemma 4 12B decodes 1.7-4.5 % and prefills 3.5-6.8 % slower. So `auto`
+  keeps `bf16` for those: choose `fp8` for the memory. The Qwen models' `fp8` pool keeps E4M3
   codes on every GPU (converted in software below `sm_89`).
 - Accuracy of `fp8` on the full layers alone against BF16 keys and values, on chat answers: top-1
   agreement 0.98-0.99, ΔNLL within 0.004 (Gemma 4 12B QAT, and 26B-A4B with BF16 activations). With
@@ -409,8 +412,9 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   warning (the one-request CLI keeps no cached states); the rungs come
   from the model, the options and the planner's bytes for the whole enabled runtime layout:
   selected speculative backend, fixed sequence state, unified workspace and CUDA Graph allowance).
-  Beside a rung it keeps 32 MiB for the CUDA driver's own allocations (streams, events, kernel code
-  loaded on first launch) and 64 MiB for the kernel warm-up; under WDDM (native Windows and WSL 2),
+  Beside a rung it keeps 32 MiB for the CUDA driver's own allocations (streams, events) and what the
+  kernels take: 64 MiB for their code and the card's stack (21 MiB on an RTX 3060, 128 on an RTX
+  5090); under WDDM (native Windows and WSL 2),
   where Windows shares the card and pages it out to Host memory when full, a class reserve of a
   32nd of it, at most 1 GiB (an eighth, at most 4 GiB, on a card that also drives the display). On
   GPUs that share memory with the host (GB10, Jetson) the reserve is an eighth, at least 4 GiB, and

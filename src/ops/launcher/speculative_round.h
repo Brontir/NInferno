@@ -37,7 +37,7 @@ void speculative_draft_columns_launch(const Tensor& choices, const Tensor& proba
                                       const Tensor& base_positions, const Tensor& current_extents,
                                       const Tensor& room, const Tensor& whole_chains,
                                       SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
-                                      cudaStream_t stream);
+                                      cudaStream_t stream, const SpeculativeCopies* copies);
 
 void speculative_select_accepted_hidden_launch(const Tensor& hidden, const Tensor& selectors,
                                                Tensor& out, cudaStream_t stream);

@@ -7,7 +7,7 @@
 namespace ninferno::spec {
 
 DraftHeadRows draft_head_rows(std::span<const std::int64_t> counts, double share,
-                              std::int32_t depth) {
+                              std::int32_t depth, double row) {
     DraftHeadRows best;
     const auto vocab = static_cast<std::uint64_t>(counts.size());
     if (vocab <= kDraftHeadRowStep || depth < 1 || !(share > 0.0 && share < 1.0)) { return best; }
@@ -30,7 +30,7 @@ DraftHeadRows draft_head_rows(std::span<const std::int64_t> counts, double share
         }
         tokens /= static_cast<double>(depth + 1);
         const double cost =
-            1.0 - (1.0 - static_cast<double>(rows) / static_cast<double>(vocab)) * share;
+            1.0 - (1.0 - row * static_cast<double>(rows) / static_cast<double>(vocab)) * share;
         const double gain = tokens / cost - 1.0;
         if (gain > best.gain) { best = {rows, c, gain}; }
     }

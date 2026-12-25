@@ -70,6 +70,7 @@ ninferno_add_op_bench(ninferno_context_softmax_attention_bench
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/context_softmax_attention_bench.cu")
 ninferno_add_op_bench(ninferno_sliding_window_attention_bench
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/sliding_window_attention_bench.cu")
+ninferno_add_op_bench(ninferno_gemma4_qkv_bench SOURCES "${CMAKE_CURRENT_LIST_DIR}/gemma4_qkv_bench.cu")
 ninferno_add_op_bench(ninferno_gemma4_attention_bench
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/gemma4_attention_bench.cu")
 ninferno_add_op_bench(ninferno_kv_cache_append_bench SOURCES "${CMAKE_CURRENT_LIST_DIR}/kv_cache_append_bench.cu")

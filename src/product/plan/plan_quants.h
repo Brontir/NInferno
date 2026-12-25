@@ -114,18 +114,18 @@ struct QuantListing {
 // size from the target's own `listing`, a drafter repository's from its listing at the declared
 // revision (the hub's default branch may move) as the converter stores it beside a target of
 // `target_model_type` (convert::companion_drafter_bytes: a Qwen DFlash companion's projections at
-// Q8), a DFlash drafter's state from that revision's config.json.
+// Q8, or as the registry declares), a DFlash drafter's state from that revision's config.json.
 // One code for every plan of a model not converted yet: ninferno-serve --plan --no-load and its
 // start's memory check, ninferno-ui's /api/plan. `fetch` nullptr (offline): only the target's
 // listing is read. What is not known stays 0 / nullopt.
 struct AttachedDrafterMemory {
     std::uint64_t bytes = 0;
     std::optional<models::DrafterStateShape> state;
-    // Whether the target takes the converter's default proposal head (a Qwen target), and its
-    // DFlash companion's bytes as converted (0: none): what the head is priced on, per
-    // quantization with the row's MTP layers (DryRunInputs::proposal_drafter_bytes).
-    bool proposal_planned         = false;
-    double proposal_drafter_bytes = 0;
+    // Whether the target takes the converter's default proposal head (a Qwen target), and what a
+    // pass of its DFlash or DFlash2 companion reads as converted: what the head is priced on, per
+    // quantization with the row's MTP layers (DryRunInputs::proposal_drafter).
+    bool proposal_planned = false;
+    convert::BlockDrafter proposal_drafter;
     // A Gemma 4 assistant's geometry and formats, what its pass's workspace is sized on: a
     // converted artifact's bound ones (supplied_drafter_memory), an attached repository's from its
     // config with the formats its conversion may store it in (none for a published encoding).
@@ -173,11 +173,11 @@ struct DryRunInputs {
     // nullptr from it: `subject` for every quantization.
     std::function<const SpeculationSubject*(const QuantListing&)> subject_of;
     std::uint64_t drafter_bytes       = 0; // a separate drafter's weights, when known
-    // The default proposal head a Qwen conversion with MTP layers or a DFlash companion adds,
-    // priced for each quantization (proposal_bytes_at): whether one is planned and the
-    // companion's bytes (0: none).
-    bool proposal_planned         = false;
-    double proposal_drafter_bytes = 0;
+    // The default proposal head a Qwen conversion with MTP layers or a DFlash or DFlash2
+    // companion adds, priced for each quantization (proposal_bytes_at): whether one is planned and
+    // what the companion's pass reads.
+    bool proposal_planned = false;
+    convert::BlockDrafter proposal_drafter;
     // The row's own head (QuantListing::head_bytes, inputs_for); 0: the facts' head stands.
     std::uint64_t proposal_row_head_bytes = 0;
     // A DFlash drafter's state read from its config before it is downloaded (nullopt: unknown).
@@ -266,7 +266,10 @@ struct QuantRow {
     // an own fit the streams would otherwise share, the own context; the asked one when pinned;
     // 0 (automatic) otherwise.
     std::uint32_t launch_context = 0;
-    bool largest                 = false; // the rule's pick
+    // The own context of each stream beside the drafter the pick's start keeps, where shorter than
+    // what plain decode alone holds (choice::Choice::plain_context, DECISIONS 188); 0: not shorter.
+    std::uint32_t drafter_context = 0;
+    bool largest                  = false; // the rule's pick
     // The choice model's speed at the plan's storages (product/choice/choice.h): one stream of the
     // asked ones decoding at `estimate_depth` tokens in its window (a quarter of the asked context,
     // under Auto of its first step min(native, 32K); the same for every row, so the rows compare;
@@ -412,6 +415,11 @@ using PlanAt = std::function<PlannedSpeculation(const DryRunInputs&)>;
 [[nodiscard]] std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                            const PlannedSpeculation& served,
                                            const PlanAt& plan_at = {});
+
+// Whether the streams share a pool the user pinned beside an automatic context (--kv-capacity): it
+// is theirs whatever context each takes, so no shorter context makes room for a candidate and none
+// is a stream's own (DECISIONS 188).
+[[nodiscard]] bool shares_pinned_pool(const EngineOptions& options) noexcept;
 
 // Whether every stream of `inputs` holds `context` of its own (the plan at that pinned context).
 [[nodiscard]] bool holds_own_context(const PlanSourceFacts& facts, const DryRunInputs& inputs,

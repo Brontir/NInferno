@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 176;
+constexpr std::size_t kExpectedRecords = 177;
 
 int failures = 0;
 
@@ -319,6 +319,7 @@ const std::vector<Spec>& specs() {
              "kMoeChunkVerified",        // the generations a sweep verified the carried curve on
              "kDefaultChunk",
              "kMoeChunks",
+             "kNarrowChunks",
              // the kernels' own geometry and thresholds, read off their source
              "kW4a8KquantTokens",
              "kW4a8KquantRows",
@@ -407,7 +408,6 @@ const std::vector<Spec>& specs() {
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
         {fit::kWideShape, Mode::RecordedOnly, {}},
         {fit::kPromptSchedule, Mode::RecordedOnly, {}},
-        {fit::kMaskedSweeps, Mode::RecordedOnly, {}},
         {fit::kRope, Mode::RecordedOnly, {}},
         {fit::kRmsNorm, Mode::RecordedOnly, {}},
         {fit::kMoePrefill, Mode::RecordedOnly, {}},

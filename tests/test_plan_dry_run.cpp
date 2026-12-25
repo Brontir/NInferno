@@ -317,9 +317,11 @@ void test_seams() {
                 options.context_cache.host_state_slots, 2U * std::max(2U * streams, streams + 8U));
             const bool host_states =
                 rt::resolve_host_tier_spec(options.context_cache, streams, false).slots != 0;
+            const ninferno::DeviceClass board = rt::plan_device_class(device);
             const rt::PlanAxes axes =
                 rt::plan_axes(options, model.native_context, host_states,
-                              rt::plan_class_reserve(device.total_bytes, false, false, false));
+                              rt::plan_class_reserve(device.total_bytes, false, false, false),
+                              rt::plan_warm_up_allowance(board, model.experts != 0));
             check(axes.context_ceiling == dry.axes.context_ceiling &&
                       axes.states_minimum == dry.axes.states_minimum &&
                       axes.states_pinned == dry.axes.states_pinned &&
@@ -359,7 +361,7 @@ void test_seams() {
         o.speculative.backend            = ninferno::SpeculativeBackend::Mtp;
         o.speculative.draft_tokens       = 3;
         o.speculative.ngram_draft_tokens = 8;
-        const rt::PlanAxes a             = rt::plan_axes(o, 262144, true, 0);
+        const rt::PlanAxes a             = rt::plan_axes(o, 262144, true, 0, 0);
         check(a.round_tokens == 4 && a.round_tokens == rt::plan_round_tokens(o.speculative),
               "an explicit copy window leaves the axes' round at the draft window + 1");
         const rt::DryRunPlan d = rt::dry_run_plan(make(15 * kGiB), device, o);
@@ -473,26 +475,35 @@ void test_choice_chunk() {
 }
 
 // Every family the Engine serves (family_registry.cpp) has its storages in the one table the dry
-// run reads, and FP8 rows stand exactly where the chip has E4M3 instructions (sm_89 on).
+// run reads, and FP8 rows stand where the chip has E4M3 instructions (sm_89 on), Gemma 4's from
+// sm_80 on but in the exact mode.
 void test_family_table() {
     for (const auto& family : rt::families()) {
         for (const int cc : {0, 70, 72, 75, 80, 86, 87, 89, 90, 100, 110, 120, 121, 130}) {
-            const auto storage = rt::plan_family_storage(family.model_type, cc);
+            constexpr auto kFast = ninferno::ActivationMode::Fast;
+            const auto storage   = rt::plan_family_storage(family.model_type, cc, kFast);
             check(storage.has_value(), std::string(family.model_type) + " has storage");
             if (!storage) { continue; }
             const auto own = rt::family_storage(family.model_type);
             if (!own) { continue; }
             const bool fp8 = own->kv == KvCacheStorage::Fp8E4M3Row256;
-            check(storage->kv == (fp8 && cc < 89 ? KvCacheStorage::BFloat16 : own->kv),
-                  std::string(family.model_type) + " FP8 rows from sm_89 at cc " +
+            const int from = family.model_type == "gemma4_text" ? 80 : 89;
+            check(storage->kv == (fp8 && cc < from ? KvCacheStorage::BFloat16 : own->kv),
+                  std::string(family.model_type) + " FP8 rows from sm_" + std::to_string(from) +
+                      " at cc " + std::to_string(cc));
+            const auto exact =
+                rt::plan_family_storage(family.model_type, cc, ninferno::ActivationMode::Exact);
+            check(exact->kv == (fp8 && cc < 89 ? KvCacheStorage::BFloat16 : own->kv),
+                  std::string(family.model_type) + " exact, FP8 rows from sm_89 at cc " +
                       std::to_string(cc));
-            check(storage->kv == rt::automatic_kv_cache(family.model_type, cc),
+            check(storage->kv == rt::automatic_kv_cache(family.model_type, cc, kFast),
                   std::string(family.model_type) + " KV codec at cc " + std::to_string(cc));
             check(storage->recurrent == rt::automatic_recurrent_state(family.model_type),
                   std::string(family.model_type) + " state");
         }
     }
-    check(!rt::plan_family_storage("llama", 89).has_value(), "no family for llama");
+    check(!rt::plan_family_storage("llama", 89, ninferno::ActivationMode::Fast).has_value(),
+          "no family for llama");
     // The families kept at their configured chunk (#1483) are named as the registry names them: a
     // renamed family would otherwise widen again unchecked.
     for (const std::string_view name : rt::kPlanUnwidenedFamilies) {
@@ -654,30 +665,44 @@ void test_properties() {
                                 " GiB on " + device.name + " cc" + std::to_string(cc) +
                                 (wddm ? " wddm" : "") + " ctx " + std::to_string(context) + " x " +
                                 std::to_string(streams);
-                            // #304: the plan level (B1) reads the memory, the compute capability
-                            // and the discrete facts alone. Another board of the same memory and
-                            // generation (an SM count, a PCI id and a name of its own) plans alike,
-                            // on an idle card's free memory and on a measured one.
+                            // #304: the plan level (B1) reads the memory, the compute capability,
+                            // the discrete facts and, for the stack its kernels take, the SMs.
+                            // Another board of the same memory, generation and SMs (a PCI id and a
+                            // name of its own) plans alike, on an idle card's free memory and on a
+                            // measured one; one of other SMs does with their stack's difference
+                            // more or less free.
                             if (streams == 1 || streams == 4) {
                                 rt::PlanDeviceFacts measured = device;
                                 measured.free_bytes          = device.total_bytes / 10 * 9;
                                 const rt::DryRunPlan live =
                                     rt::dry_run_plan(facts, measured, options);
-                                for (const auto& [sms, pci] :
-                                     {std::pair{24, 0x2786U}, std::pair{170, 0x2B85U}}) {
-                                    for (const rt::PlanDeviceFacts* base :
-                                         {&device, static_cast<const rt::PlanDeviceFacts*>(&measured)}) {
-                                        rt::PlanDeviceFacts other = *base;
-                                        other.sms                 = sms;
-                                        other.pci_device_id       = pci;
-                                        other.name                = "another board";
-                                        other.source              = "named board";
-                                        check(same_plan(base == &device ? plan : live,
-                                                        rt::dry_run_plan(facts, other, options)),
-                                              what + (base == &device ? "" : " (measured free)") +
-                                                  ": another board's SMs and id plan alike");
-                                    }
+                                rt::PlanDeviceFacts other;
+                                for (const rt::PlanDeviceFacts* base :
+                                     {&device,
+                                      static_cast<const rt::PlanDeviceFacts*>(&measured)}) {
+                                    other               = *base;
+                                    other.pci_device_id = 0x2B85U;
+                                    other.name          = "another board";
+                                    other.source        = "named board";
+                                    check(same_plan(base == &device ? plan : live,
+                                                    rt::dry_run_plan(facts, other, options)),
+                                          what + (base == &device ? "" : " (measured free)") +
+                                              ": another board's id plans alike");
                                 }
+                                other.sms = 170;
+                                other.free_bytes =
+                                    *measured.free_bytes +
+                                    rt::dry_run_plan(facts, other, options).margins.allowance -
+                                    live.margins.allowance;
+                                const rt::DryRunPlan wider =
+                                    rt::dry_run_plan(facts, other, options);
+                                // A rung taken on its held bytes keeps no stack.
+                                check(live.reserve == rt::PlanReserve::WarmUp ||
+                                          wider.reserve == rt::PlanReserve::WarmUp ||
+                                          (wider.fits == live.fits && wider.rung == live.rung &&
+                                           wider.reserve == live.reserve &&
+                                           wider.weight_bytes == live.weight_bytes),
+                                      what + ": another board's SMs move the stack alone");
                             }
                             // Total: a rung, or a refusal with a reason.
                             check(plan.planned && !plan.ladder.empty(), what + ": planned");
@@ -1457,6 +1482,122 @@ void test_start_attaches_only_drafters_it_runs() {
     }
 }
 
+// What an automatic start serves beside a drafter (DECISIONS 188), on real plans of Qwen3.8-27B
+// GGUF. One request on a 16 GB board: at the usual prefill chunk MTP leaves a third of plain
+// decode's context, at a narrower one more than half, and the start is given that chunk. A pool
+// pinned beside an automatic context: whatever its size, the start comes up where one with a named
+// KV codec does.
+void test_automatic_start_keeps_the_drafter() {
+    const auto start_of = [](const char* board, const char* quant, std::uint64_t weights,
+                             std::uint32_t streams, std::optional<std::uint32_t> pool) {
+        struct Start {
+            std::optional<pr::ServedChoice> served;
+            pr::PlannedSpeculation planned;
+            pr::StartAxes axes;
+            // Whether plain decode over a KV codec the user names fits beside the pool.
+            bool comes_up_named = false;
+        } out;
+        std::string error;
+        const auto device = pr::plan_device_of_board(board, &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        if (!device) { return out; }
+        pr::PlanSourceFacts facts;
+        facts.model                          = qwen27b(weights);
+        facts.shape.hidden_size              = 5120;
+        facts.shape.num_hidden_layers        = 64;
+        facts.shape.vocab_size               = 248320;
+        facts.shape.builtin_mtp              = true;
+        facts.shape.active_params            = 27e9;
+        ninferno::spec::GpuKey gpu           = pr::gpu_key_of(*device);
+        gpu.streams                          = streams;
+        const pr::SpeculationSubject subject = pr::planned_subject(
+            pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                              .facts  = facts,
+                              .gguf   = true,
+                              .quant  = quant,
+                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+            gpu);
+        pr::DryRunInputs inputs;
+        inputs.device           = *device;
+        inputs.gpu              = gpu;
+        pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = streams});
+        if (pool) { o.options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(*pool); }
+        inputs.options = o.options;
+        inputs.ask     = o.ask;
+        inputs.subject = &subject;
+        out.served     = pr::choose_at_weights(facts, inputs, inputs.pins, quant);
+        for (const char* kv : {"int8", "k8v4", "nvfp4"}) {
+            if (!pool || out.comes_up_named) { break; }
+            pr::DryRunInputs named = inputs;
+            const pr::LaunchPlanOptions by_name =
+                pr::launch_options({.max_concurrency = streams, .kv_dtype = kv, .spec = "none"});
+            named.options             = by_name.options;
+            named.options.kv_capacity = o.options.kv_capacity;
+            named.ask                 = by_name.ask;
+            named.pins.kv             = true;
+            out.comes_up_named        = pr::plan_model(facts, named).plan.fits;
+        }
+        check(out.served.has_value(), std::string(board) + ": a choice");
+        if (!out.served) { return out; }
+        out.axes                  = pr::start_axes(*out.served, inputs.pins);
+        const pr::DryRunInputs at = pr::inputs_at_choice(inputs, *out.served, inputs.pins);
+        out.planned =
+            pr::plan_at_choice(facts, at, *out.served, inputs.pins, pr::plan_model(facts, at));
+        return out;
+    };
+    const auto drafts = [](const pr::PlannedSpeculation& planned) {
+        return planned.speculation.engine.backend != ninferno::SpeculativeBackend::None;
+    };
+    // One request beside weights that leave MTP its context and beside ones that hardly do: it
+    // holds 32K or half of what plain decode does, at the widest prefill chunk that leaves it so.
+    bool wide = false, narrow = false;
+    for (const double gib : {12.0, 13.5, 14.0}) {
+        const auto start       = start_of("RTX 4070 Ti SUPER", "UD-IQ4_XS",
+                                          static_cast<std::uint64_t>(gib * kGiB), 1, std::nullopt);
+        const std::string what = "one request beside " + std::to_string(gib) + " GiB: ";
+        if (!start.served || !start.served->choice.chosen) {
+            check(false, what + "a chosen candidate");
+            continue;
+        }
+        const auto& choice         = start.served->choice;
+        const rt::DryRunRung* rung = start.planned.plan.chosen();
+        std::uint32_t plain        = 0;
+        for (const auto& s : choice.scored) {
+            if (s.candidate.drafter == 0 && s.candidate.kv == KvCacheStorage::Int8Group64) {
+                plain = std::max(plain, s.own_context);
+            }
+        }
+        const std::uint32_t room = std::min(32768U, plain / 2);
+        std::cout << what << (drafts(start.planned) ? "mtp" : "plain") << " at "
+                  << (rung != nullptr ? rung->rung.max_context : 0) << " of " << plain << ", chunk "
+                  << (rung != nullptr ? rung->rung.prefill_chunk : 0) << '\n';
+        check(drafts(start.planned), what + "a drafter");
+        (*start.axes.chunk < 1024 ? narrow : wide) = true;
+        check(plain != 0 && rung != nullptr && !rung->rung.survival &&
+                  rung->rung.max_context >= room && rung->rung.prefill_chunk == *start.axes.chunk,
+              what + "the drafter with its room, at the chunk the start is given");
+    }
+    check(wide && narrow, "a drafter at the usual chunk and at a narrower one");
+    bool drafted = false, plain = false, refused = false;
+    for (const std::uint32_t streams : {4U, 8U}) {
+        for (const std::uint32_t pool : {65536U, 155648U, 204800U, 221184U, 237568U, 262144U}) {
+            const auto start = start_of("RTX 5070 Ti", "UD-IQ3_XXS", 10934860704ULL, streams, pool);
+            if (!start.served) { continue; }
+            const std::string what = "a pool of " + std::to_string(pool) + " for " +
+                                     std::to_string(streams) + " requests: ";
+            check(!start.comes_up_named || (start.served->choice.chosen && start.planned.plan.fits),
+                  what + "the automatic start comes up where one with a named KV codec does");
+            if (start.planned.plan.fits) {
+                (drafts(start.planned) ? drafted : plain) = true;
+            } else {
+                refused = true;
+            }
+        }
+    }
+    check(drafted && refused, "pools beside a drafter and pools too large for any candidate");
+    std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -2103,14 +2244,27 @@ void test_speculation_order() {
               "a Qwen DFlash companion at Q8: " + std::to_string(stored));
         check(ninferno::convert::companion_drafter_bytes("gemma4_text", "dflash", "", published) == published,
               "another family's drafter as published");
-        // A declared quantization (the 27B's DFlash2 declares q8) replaces every projection,
-        // the kernel projections and selector too.
+        // A declared quantization (the 27B's DFlash2 declares q4) replaces every projection, the
+        // kernel projections and the selector's too, and leaves its codebooks BF16: as converted,
+        // its Q8 and Q4 files are 954,654,720 bytes apart.
         const std::uint64_t dflash2 = 3848744960ULL; // z-lab/Qwen3.8-27B-DFlash2, 3.584 GiB
         check(ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "q8", dflash2) ==
                       static_cast<std::uint64_t>(static_cast<double>(dflash2) * 8.5 / 16.0) &&
                   ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "", dflash2) >
                       ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "q8", dflash2),
               "a declared q8 quantizes the whole drafter; the recipe keeps DFlash2's kernels BF16");
+        const auto config = nlohmann::json::parse(
+            R"({"vocab_size": 248320, "dflash_config": {"selector_rank": 256}})");
+        const std::uint64_t tables = ninferno::convert::dflash2_codebook_bytes(config);
+        const auto at              = [&](const char* quant) {
+            return ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", quant,
+                                                                           dflash2, tables);
+        };
+        const std::uint64_t apart = at("q8") - at("q4");
+        check(tables == 254279680ULL && apart > 954'000'000 && apart < 955'000'000,
+              "the codebooks stay as published: " + std::to_string(apart));
+        check(ninferno::convert::dflash2_codebook_bytes(nlohmann::json::object()) == 0,
+              "a config without them has none");
     }
 }
 
@@ -3377,6 +3531,7 @@ int main() {
     test_qwen4_speculation_subject();
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
+    test_automatic_start_keeps_the_drafter();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();
