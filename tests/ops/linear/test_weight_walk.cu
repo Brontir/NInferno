@@ -371,15 +371,17 @@ void check_trial(const DeviceContext& device) {
     Crowd crowd(device, kTrial, 1, 3, kEveryWarp, 0, [](Crowd& c) { c.two_calls(); });
     const WeightWalk& walk = crowd.walk;
     std::uint64_t two      = 0;
-    int met                = 0;
     for (int replay = 0; replay < kTrial + kAfter; ++replay) {
         if (replay == 2) two = walk.totals().pieces;
         if (replay == kTrial) expect(walk.verdicts().empty(), "no verdict within the trial");
-        met += crowd.meets() ? 1 : 0;
+        const int of_eight = replay % 8;
+        const bool with    = replay < kTrial && (of_eight < 2 || of_eight >= 6);
+        expect(crowd.meets() == !with,
+               "of eight replays two with a companion, which takes a light "
+               "kernel's SMs, four without, two with; none after the trial");
     }
     const auto totals = walk.totals();
-    expect(totals.launches == kTrial / 2, "a companion for half of the trial, none after");
-    expect(met == kTrial / 2 + kAfter, "which takes a light kernel's SMs");
+    expect(totals.launches == kTrial / 2, "a companion for half of the trial");
     expect(two > 0 && totals.pieces == kTrial / 4 * two,
            "it reads as much after the replays without one as before them");
     const auto verdicts = walk.verdicts();
@@ -608,6 +610,13 @@ void check_trials_apart(const DeviceContext& device) {
     expect(walk.verdicts().size() == 2, "a graph of more tokens has not that trial's verdict");
     replay(second);
     expect(walk.verdicts().size() == 3, "but one of its own");
+    // The steps of one round are launched one right behind the other.
+    DecodeGraphDefinition steps;
+    capture(steps, 3, 40);
+    second.update(steps);
+    for (int i = 0; i <= kTrial; ++i) { second.launch(device.stream); }
+    CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    expect(walk.verdicts().size() == 4, "replays under way as the next begins are timed too");
 }
 
 // A companion that comes after its graph, as where kernels run one after another, does not wait.

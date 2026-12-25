@@ -19,6 +19,7 @@
 #include "core/ggml_frag.h"
 #include "core/weight.h"
 #include "core/weight_view.h"
+#include "core/weight_walk.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -1696,6 +1697,32 @@ int check_expected_bytes() {
     return failures;
 }
 
+// A layer tells the companion of the graph it is captured in as much.
+int check_told_bytes() {
+    if (filtering()) return 0;
+    Case c;
+    c.label   = "told bytes";
+    c.experts = 32;
+    c.top_k   = 4;
+    c.hidden  = 256;
+    c.inter   = 256;
+    c.gate_up = c.down = QType::GGML_Q4_K;
+    c.shared_inter     = 0;
+    c.config.top_k     = c.top_k;
+    c.router_bias = c.selection_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
+    c.epilogue    = ops::MoeEpilogue::Store;
+    const Layer l = make_layer(c, 20261225U);
+    const auto x  = random_bf16(static_cast<std::size_t>(3) * c.hidden, 7, -1.0, 1.0);
+    WeightWalk walk(WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1});
+    walk.begin(nullptr);
+    (void)run_op(c, l, x, 0, 3, {});
+    const std::uint64_t told = WeightWalk::passed(nullptr);
+    walk.abandon();
+    if (told == ops::moe_expected_bytes(l.weights, c.config, 3) && told > 0) return 0;
+    std::cerr << "a layer told " << told << " bytes\n";
+    return 1;
+}
+
 // The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
 // select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
 // weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
@@ -2867,6 +2894,7 @@ int main(int argc, char** argv) {
     std::mt19937 rng(20260925U);
     try {
         if (runs("layers")) failures += check_expected_bytes();
+        if (runs("layers")) failures += check_told_bytes();
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.

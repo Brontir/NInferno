@@ -8,6 +8,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -365,15 +366,18 @@ thread_local WeightWalk::Impl* WeightWalk::Impl::following = nullptr;
 class WalkTrial {
 public:
     explicit WalkTrial(int replays) : replays_(replays) {
-        if (replays_ > 0) {
-            CUDA_CHECK(cudaEventCreate(&from_));
-            CUDA_CHECK(cudaEventCreate(&to_));
+        if (replays_ <= 0) return;
+        for (Times& times : eight_) {
+            CUDA_CHECK(cudaEventCreate(&times.from));
+            CUDA_CHECK(cudaEventCreate(&times.to));
         }
     }
 
     ~WalkTrial() {
-        if (from_ != nullptr) (void)cudaEventDestroy(from_);
-        if (to_ != nullptr) (void)cudaEventDestroy(to_);
+        for (const Times& times : eight_) {
+            if (times.from != nullptr) (void)cudaEventDestroy(times.from);
+            if (times.to != nullptr) (void)cudaEventDestroy(times.to);
+        }
     }
 
     WalkTrial(const WalkTrial&)            = delete;
@@ -382,20 +386,19 @@ public:
     // Before a replay on `stream`: whether it runs with the companion.
     bool begin(cudaStream_t stream) {
         if (replays_ <= 0) return true;
-        if (timed_) take();
         const int replay = next_;
         next_            = (next_ + 1) % kWalkTrialEvery;
-        if (replay % kGroup == 0) close_group();
+        if (replay > 0 && replay <= replays_ && replay % kEight == 0) take_eight();
         if (replay == replays_) decide();
-        timed_ = replay < replays_;
-        with_  = timed_ ? (replay / 2 + 1) / 2 % 2 == 0 : verdict_.stays;
-        if (timed_) CUDA_CHECK(cudaEventRecord(from_, stream));
-        return with_;
+        timed_ = replay < replays_ ? &eight_[replay % kEight] : nullptr;
+        if (timed_ == nullptr) return verdict_.stays;
+        CUDA_CHECK(cudaEventRecord(timed_->from, stream));
+        return with(replay);
     }
 
     // After it.
     void end(cudaStream_t stream) {
-        if (timed_) CUDA_CHECK(cudaEventRecord(to_, stream));
+        if (timed_ != nullptr) CUDA_CHECK(cudaEventRecord(timed_->to, stream));
     }
 
     [[nodiscard]] std::optional<WeightWalk::Verdict> verdict() const {
@@ -408,25 +411,25 @@ public:
     }
 
 private:
-    // The replay before: a round's tokens are read before the next round, so it has ended. One
-    // that has not is left out.
-    void take() {
-        const cudaError_t ended = cudaEventQuery(to_);
-        if (ended == cudaErrorNotReady) {
-            (void)cudaGetLastError();
-            return;
-        }
-        CUDA_CHECK(ended);
-        float ms = 0;
-        CUDA_CHECK(cudaEventElapsedTime(&ms, from_, to_));
-        (with_ ? group_.with_ms : group_.without_ms) += ms / (kGroup / 2);
-        ++taken_;
-    }
+    static constexpr int kEight = 8;
 
-    void close_group() {
-        if (taken_ == kGroup) groups_.push_back(group_);
-        group_ = {};
-        taken_ = 0;
+    struct Times {
+        cudaEvent_t from = nullptr, to = nullptr;
+    };
+
+    static constexpr bool with(int replay) { return (replay / 2 + 1) / 2 % 2 == 0; }
+
+    // The eight replays before this one. A round's tokens are read before the next round, so they
+    // have ended; only a round of several steps waits here.
+    void take_eight() {
+        CUDA_CHECK(cudaEventSynchronize(eight_.back().to));
+        WeightWalk::Group group;
+        for (int replay = 0; replay < kEight; ++replay) {
+            float ms = 0;
+            CUDA_CHECK(cudaEventElapsedTime(&ms, eight_[replay].from, eight_[replay].to));
+            (with(replay) ? group.with_ms : group.without_ms) += ms / (kEight / 2);
+        }
+        groups_.push_back(group);
     }
 
     void decide() {
@@ -437,14 +440,11 @@ private:
         tried_            = true;
     }
 
-    static constexpr int kGroup = 8; // replays
-
     const int replays_;
-    int next_   = 0; // the replay to come, of kWalkTrialEvery
-    bool timed_ = false, with_ = true, tried_ = false, news_ = false;
-    cudaEvent_t from_ = nullptr, to_ = nullptr;
-    int taken_ = 0; // the replays of `group_`
-    WeightWalk::Group group_;
+    int next_ = 0; // the replay to come, of kWalkTrialEvery
+    std::array<Times, kEight> eight_;
+    Times* timed_ = nullptr; // of the replay under way
+    bool tried_ = false, news_ = false;
     std::vector<WeightWalk::Group> groups_;
     WeightWalk::Verdict verdict_;
 };
@@ -454,9 +454,8 @@ WeightWalk::Verdict WeightWalk::judge(const std::vector<Group>& groups) {
     const auto median           = [&](const auto& of) {
         std::vector<double> all;
         for (const Group& group : groups) all.push_back(of(group));
-        const auto middle = all.begin() + static_cast<std::ptrdiff_t>(all.size() / 2);
-        std::nth_element(all.begin(), middle, all.end());
-        return *middle;
+        std::ranges::sort(all);
+        return (all[(all.size() - 1) / 2] + all[all.size() / 2]) / 2;
     };
     const auto saves    = [](const Group& group) { return group.without_ms - group.with_ms; };
     const double saved  = median(saves);
@@ -622,6 +621,10 @@ WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room
 
 void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
     if (follows(stream)) { Impl::following->others += static_cast<float>(bytes); }
+}
+
+std::uint64_t WeightWalk::passed(cudaStream_t stream) noexcept {
+    return follows(stream) ? static_cast<std::uint64_t>(Impl::following->others) : 0;
 }
 
 int WeightWalk::sms_held(cudaStream_t stream, int most) noexcept {
