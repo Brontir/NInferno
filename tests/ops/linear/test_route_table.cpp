@@ -713,7 +713,7 @@ int main(int argc, char** argv) {
                     "hidden": 2880, "inter": 2880, "prefill": "rmma.m1.n1.w1x8|rmma.m1.n8.w4x1"})")));
         } catch (const std::runtime_error&) { refused_moe = true; }
         failures += check(refused_moe, "a moe prefill plan that splits K is refused");
-        // R8 bands: only on a format the R8 kernel reads and only up to kR8Tokens = 63 (its widest
+        // R8 bands: only on a format the R8 kernel reads and only up to kR8Tokens (its widest
         // call).
         const auto r8_entry = [](const char* format, int t_max) {
             return std::string(R"({"format": ")") + format +
@@ -729,9 +729,11 @@ int main(int argc, char** argv) {
         failures +=
             check(loads("moe_r8_ok", r8_entry("iq2s", 4)), "an iq2s R8 band to T = 4 loads");
         failures +=
-            check(loads("moe_r8_widest", r8_entry("iq2s", 63)), "an iq2s R8 band to T = 63 loads");
-        failures += check(!loads("moe_r8_wide", r8_entry("iq2s", 64)),
-                          "an R8 band beyond T = 63 is refused");
+            check(loads("moe_r8_widest", r8_entry("iq2s", ninferno::ops::detail::moe::kR8Tokens)),
+                  "an iq2s R8 band to T = kR8Tokens loads");
+        failures += check(
+            !loads("moe_r8_wide", r8_entry("iq2s", ninferno::ops::detail::moe::kR8Tokens + 1)),
+            "an R8 band beyond T = kR8Tokens is refused");
         failures += check(!loads("moe_r8_fp8", r8_entry("fp8", 4)),
                           "an R8 band on a format without the R8 kernel is refused");
         (void)ninferno::ops::load_route_table(write_file("good", good));
