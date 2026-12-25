@@ -1531,8 +1531,8 @@ private:
         };
         // Requests not yet admitted: they take the next Device StateImages (the rule is in the
         // Program's storage/state_store.h).
-        // The decision's host time is telemetry for the capture search's declared costs
-        // (CapturePlanner::kWorstTargetUs); it decides nothing.
+        // The decision's host time is telemetry for the declared work units of a search
+        // (materialization_budget.h); it decides nothing.
         const auto decision_started = std::chrono::steady_clock::now();
         const auto reserved         = resources_.reserve_active_capture(
             *instance_.program, *request->lane, std::move(offer), saturate(blocked),

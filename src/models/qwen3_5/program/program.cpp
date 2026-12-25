@@ -129,14 +129,6 @@ PressurePlanningSession::operator=(PressurePlanningSession&&) noexcept = default
 
 PressurePlanningSession::~PressurePlanningSession() = default;
 
-CapturePressurePlanningSession::CapturePressurePlanningSession(
-    CapturePressurePlanningSession&&) noexcept = default;
-
-CapturePressurePlanningSession&
-CapturePressurePlanningSession::operator=(CapturePressurePlanningSession&&) noexcept = default;
-
-CapturePressurePlanningSession::~CapturePressurePlanningSession() = default;
-
 PressureTargetHandle
 PressurePlanningSession::identity_target(runtime::PlanningCandidateId candidate) const {
     if (impl_ == nullptr) { throw std::logic_error("pressure planning session is empty"); }
@@ -225,40 +217,6 @@ PressurePlanningSession::seal_capture(AssessedPressureTarget&& assessed) {
     std::optional<CapturePressureCandidate> sealed = impl_->seal_capture(std::move(assessed));
     if (!sealed) { return std::nullopt; }
     return CapturePressurePlan(std::move(*sealed), impl_->resource_revision);
-}
-
-PressureTargetHandle CapturePressurePlanningSession::identity_target() const {
-    if (!candidate_.impl_) { throw std::logic_error("capture pressure candidate is empty"); }
-    return session_.identity_target(candidate_id());
-}
-
-runtime::PressureTargetGuidance
-CapturePressurePlanningSession::guidance(PressureTargetHandle target) {
-    return session_.guidance(target);
-}
-
-AssessedPressureTarget CapturePressurePlanningSession::assess(PressureTargetHandle target) {
-    return session_.assess(target);
-}
-
-PreparedPressureExpansion
-CapturePressurePlanningSession::prepare_expansion(PressureTargetHandle parent) {
-    return session_.prepare_expansion(parent);
-}
-
-PressureExpansionView
-CapturePressurePlanningSession::commit_expansion(PreparedPressureExpansion&& prepared) {
-    return session_.commit_expansion(std::move(prepared));
-}
-
-void CapturePressurePlanningSession::discard_expansion(
-    PreparedPressureExpansion&& prepared) noexcept {
-    session_.discard_expansion(std::move(prepared));
-}
-
-std::optional<CapturePressurePlan>
-CapturePressurePlanningSession::seal(AssessedPressureTarget&& assessed) {
-    return session_.seal_capture(std::move(assessed));
 }
 
 Program::Program(std::unique_ptr<detail::ProgramImpl> impl) noexcept : impl_(std::move(impl)) {}
@@ -409,22 +367,22 @@ Program::checkpoint_recovery_work(const ContinuationHandle& owner,
     return impl_->checkpoint_recovery_work(owner, checkpoint);
 }
 
-CapturePressurePlanningSession Program::begin_capture_pressure_planning(
+PressurePlanningSession Program::begin_capture_pressure_planning(
     const CaptureAssessment& assessment, std::span<const ContinuationHandle* const> private_owners,
     std::span<const runtime::PlanningOwnerId> private_owner_ids,
     std::span<const SharedPrefixHandle* const> shared_owners,
     std::span<const runtime::PlanningOwnerId> shared_owner_ids) {
-    CapturePressureCandidate candidate(impl_->make_capture_physical_candidate(assessment));
+    std::unique_ptr<const detail::CapturePressureCandidateImpl> capture =
+        impl_->make_capture_physical_candidate(assessment);
     using SessionImpl = detail::PressurePlanningSessionImpl;
-    const std::array physical_candidates{SessionImpl::PhysicalCandidateBinding{
-        .state   = candidate.impl_.get(),
-        .capture = candidate.impl_.get(),
-    }};
-    const std::array candidate_ids{CapturePressurePlanningSession::candidate_id()};
-    PressurePlanningSession session(std::make_unique<detail::PressurePlanningSessionImpl>(
-        *impl_, physical_candidates, candidate_ids, private_owners, private_owner_ids,
-        shared_owners, shared_owner_ids));
-    return CapturePressurePlanningSession(std::move(candidate), std::move(session));
+    const std::array physical_candidates{
+        SessionImpl::PhysicalCandidateBinding{.state = capture.get(), .capture = capture.get()}};
+    constexpr std::array candidate_ids{runtime::PlanningCandidateId{.value = 0}};
+    auto session =
+        std::make_unique<SessionImpl>(*impl_, physical_candidates, candidate_ids, private_owners,
+                                      private_owner_ids, shared_owners, shared_owner_ids);
+    session->own_capture = std::move(capture);
+    return PressurePlanningSession(std::move(session));
 }
 
 std::vector<runtime::CheckpointRecoveryAlternativeWork>

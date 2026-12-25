@@ -765,7 +765,7 @@ they are gone, the turns ask for it; and their own loss is the private loss alon
 32 (`conversation_pace.h`):
 
 \[
-u_o=\frac{32}{\max(g_o,\ n_o)}\cdot\frac{a_o+a}{r_o+1}
+u_o=\frac{32\,s(r_o)}{\max(g_o,\ n_o)}\cdot\frac{a_o+a}{r_o+1}
 \]
 
 The first factor is the number of turns expected (`expected_turns`), the second the share of them that go on from a state that has waited while
@@ -773,20 +773,23 @@ others were served:
 
 - \(n_o\) is its silence: the requests admitted since its last turn.
 - \(g_o\) is its usual pause, in requests as well: the mean of its own pauses and of one to begin with. That one is what the server is used
-  to, measured on the conversations that come back (a running mean, a sixteenth of the way to each pause); four times that for an owner
-  without a session key (RecentPrivate). The mean starts at 8, which is soon forgotten: started at 2 or at 32, the streams below change by
-  2 % at most.
+  to, measured on the conversations that come back (a running mean, a sixteenth of the way to each pause). The mean starts at 8, which is
+  soon forgotten: started at 2 or at 32, the streams below change by 2 % at most.
+- \(s(r)\) is the share of the conversations on this server that have come back after \(r\) returns: a one-time request looks like the first turn
+  of a conversation, and a chat that is over like one that pauses. It is counted after one, two and three turns and after four or more, over the last 32 to 64 of each, for owners with
+  a session key and for those without (`ReturnShares`). Each count begins with four that came back, but after the first turn without a key
+  with one of four. That quarter was once a constant, and after a second turn nothing was in doubt: a new chat then gave way to longer ones that were over.
 - \(r_o\) counts the turns after its first, \(a_o\) those of them that others were admitted before, and \(a\) is their share on this server. A turn that
   follows the last one at once goes on from what that one has just left. A person who asks ten questions in a row and then begins another chat has needed no
   state to wait; counted by all the ten turns, the old chat pushed the system prompt out, and every new chat read it again. A private checkpoint that is
   about to be captured counts by all the turns, the next one included.
 
 A conversation that comes back every other request counts 16 times, one that has been silent for 64 requests half a time. Until it is late
-it counts in full, however long its pauses are. Three owners do not follow their own pace:
+it counts the same, however long its pauses are. Three owners do not follow their own pace:
 
 - of a Disposable one nothing is expected, whatever it did before: 1/65536 of a use, which tells only between two of them;
 - a session a router keeps (`CacheRetentionHint::Kept`) is never late: until it is released, \(n_o\) does not count;
-- the branch a conversation has left begins again, as an owner that never came back: RecentPrivate, or Disposable without a session key.
+- the branch a conversation has left begins again, as an owner that has had one turn: RecentPrivate, or Disposable without a session key.
 
 A pace belongs to a conversation, not to an entry of the catalog. A request is the next turn of its session's conversation or, without a key, of the one
 in the window with the latest question that its prompt begins with (`earlier_turns_of`), whatever state it goes on from and even if none is left. Known by
@@ -816,13 +819,35 @@ conversations take turns and all but one fit, the one silent for longest is the 
 
 | | before | the search alone | now |
 |---|---:|---:|---:|
-| a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −17.4 % |
+| a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −17.5 % |
 | six conversations in strict turn where five fit | 4,557,123 | −0.5 % | −0.5 % |
-| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −21.6 % |
-| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.4 % |
+| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −22.9 % |
+| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −21.6 % |
 
-A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at 0.00, +0.24
-(±0.15, one standard error), −14.0 and 0.00 %, over its first 64 at −0.13, −0.05 (±0.13), −28.6 and −0.04 %.
+Most clients name no session. The same streams without names, one more, and the third of the above, which has none either, against
+two other rules: the constant quarter, and no price at all, the owner that nobody has asked for the longest giving way
+(`Rule::Oldest`; what is computed may never be more than by that):
+
+| | the silence alone | with a constant quarter | now |
+|---|---:|---:|---:|
+| the mix, no session named | 7,494,172 | −6.5 % | −3.9 % |
+| the forty, no session named | 1,437,285 | +3.0 % | −12.2 % |
+| bursts of long one-time requests over four conversations | 11,696,014 | −22.8 % | −22.5 % |
+| six people with a chat after another | 3,729,244 | +4.3 % | −0.6 % |
+
+And 120 chats of a few turns, several at once, nobody names a session, with the states a conversation leaves in the engine: 33 of them in all, 12
+conversations. The later turns that go on from the one before, and the prompt tokens computed against the silence alone:
+
+| | the silence alone | with a constant quarter | now |
+|---|---:|---:|---:|
+| two turns, four at once | 120 of 120 | 97, +5.2 % | 120, 0.0 % |
+| two turns, twelve at once | 120 of 120 | 43, +61.6 % | 117, +0.7 % |
+| three turns, eight at once | 240 of 240 | 165, +22.5 % | 239, +0.2 % |
+| three turns, twelve at once | 120 of 240 | 144, −17.8 % | 234, −48.5 % |
+| five turns, eight at once | 375 of 480 | 406, −34.8 % | 450, −41.9 % |
+
+A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at 0.00, −0.87
+(±0.17, one standard error), −14.4 and 0.00 % against the class alone, over its first 64 at −0.14, −0.40 (±0.07), −30.0 and −0.05 %.
 
 Those streams have one state a conversation. What several states of one are worth beside each other shows in simulated people: one, two and three of
 them on one lane with two cached images and no Host tier, with session keys and without, with edited questions, behind a system prompt of 4,000 tokens or
@@ -911,8 +936,8 @@ a lane, or an open transaction blocks it, the result is temporarily blocked.
 
 ### 8.7 Bounded Heuristic Search
 
-Materialization and shared capture use two typed entrypoints. The incumbent of materialization is the verified
-identity or the root maximal; the incumbent of shared capture is Skip, replaced only by an exact `NetGain>0`.
+Materialization and capture use two typed entrypoints to one search. The incumbent of materialization is the verified
+identity or the root maximal; that of a capture is Skip, replaced only by an exact `NetGain>0`.
 
 Within one planning problem:
 
@@ -955,9 +980,8 @@ The planner predicts the next operation's cost from the units the previous ones 
 wall time but these units, so an assessment and an expansion are charged at the worst host cost expected of one (about
 200 µs, against a typical 20 µs): at 200 µs an assessment, a busy boundary still ends within about 10 ms and an idle one
 within 50 ms. A construction option is charged 1 unit and assumed to take at most 1 µs. Beside an RTX 4070 Ti, over 512
-searches of 64 conversations, a unit took 0.23 µs on average and 0.55 µs in the slowest. A
-capture decision assesses at most 50 targets over all its scenarios and its private fallback (`kDecisionTargets`: 10 ms at
-a worst 200 µs a target), whatever the economic grant. Every unit cost and boundary size is a declared estimate awaiting calibration on lab hosts against the
+searches of 64 conversations, a unit took 0.23 µs on average and 0.55 µs in the slowest. A capture decision has the 10 000
+units of a busy boundary over all its scenarios and its private fallback (`kDecisionWork`). Every unit cost and boundary size is a declared estimate awaiting calibration on lab hosts against the
 request log's `search_elapsed_ns` against `search_units` and `planning_elapsed_ns` against `planning_units`; a wrong one changes
 only how much optional planning a boundary does.
 
@@ -977,14 +1001,17 @@ checked between Program operations against each operation's predicted cost; the 
 therefore affects only cache quality, does not change mandatory readiness, and does not promise that the whole planning call
 can be interrupted at an arbitrary moment.
 
-Shared capture keeps an independent fixed target budget and a Skip incumbent. Its search may assess, once a target is
-selectable, a twentieth of the capture's predicted rebuild saving shared by the waiting requests at a nominal 10 µs a target,
-between 20 and 50 targets. A whole capture decision (every scenario and the private fallback) assesses at most 50 targets,
-10 ms at a worst 200 µs a target; while no target is selectable that count alone bounds the search. Uncapped it walked up to
-4096 targets in 39-43 ms (Qwen3.6-35B, concurrency 8, RTX 5090), about 10 µs a target. The request log's interval record
-reports `context_cache.capture_search` (decisions, targets, elapsed_ns, and the longest decision since start) to calibrate
-both costs. When the scenarios outnumber the shared targets, each still gets one target in slot order, so the late ones get
-none: the outcome is deterministic but biased to the low slots.
+A capture is searched the same way (`CapturePublicationPlanner`): to the search it is a request with nothing to compute that needs the
+place of its checkpoint, and every idle owner may give one. What the checkpoint is worth with nobody giving way is known before the search, so there is
+none where that is nothing, and the plan found is taken only if it costs less (8.3): Skip is the incumbent. Because the search goes by price
+from the cheapest owner, a full cache of any size takes a new checkpoint in whenever something worth less is there. A search of its own had
+walked the targets of all owners from the first slot on, and given up at once where they were more than 50. A server with its
+default places has more than that as soon as they are taken, and from then on it kept no conversation that began
+(Gemma 4 26B on an RTX 3060: 13 of 40 second turns found their first one).
+
+A shared checkpoint with every place taken has one scenario for each prefix it could replace. They come in the order of what those are worth, each
+with half of the work that is left, and leave half of the decision to the private fallback. The request log's interval record
+reports `context_cache.capture_search` (decisions, targets, elapsed_ns, and the longest decision since start).
 
 ### 8.8 Objective Function and Determinism
 

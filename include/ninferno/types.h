@@ -1933,7 +1933,8 @@ struct RuntimeStats {
     std::uint64_t active_captures_completed = 0;
     std::uint64_t active_captures_aborted   = 0;
     // Capture decisions that assessed a target, the targets they assessed, their host time and
-    // the longest one (since start): what kWorstTargetUs and kNominalTargetNs calibrate against.
+    // the longest one (since start): what the work units of a search are held against
+    // (materialization_budget.h).
     std::uint64_t capture_searches         = 0;
     std::uint64_t capture_targets_assessed = 0;
     std::uint64_t capture_search_ns        = 0;

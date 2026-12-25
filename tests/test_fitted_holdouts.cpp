@@ -421,7 +421,6 @@ const std::vector<Spec>& specs() {
         {fit::kGemma4Kernel, Mode::RecordedOnly, {}, 1},
         {fit::kBf16Vector, Mode::RecordedOnly, {}, 1},
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}, 2},
-        {fit::kCapturePlanner, Mode::RecordedOnly, {}, 1},
         {fit::kMoeInternal, Mode::RecordedOnly, {}, 11},
         {fit::kQwen4HcCut, Mode::Definitions, {}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}, 1},

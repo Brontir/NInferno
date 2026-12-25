@@ -10,6 +10,7 @@
 #include "state_only_engine.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
@@ -302,6 +303,26 @@ void test_two_lanes(bool keyed) {
     }
 }
 
+// Forty chats of two turns, the first of four and then their second ones, on a server with the
+// places that one of four requests gets. After some twenty requests all are taken; the states of
+// each new chat then take those of a chat that is over, and no second turn is read from the start.
+void test_forty_chats(bool keyed) {
+    ninferno::EngineOptions options                 = small_server(4, 5, 24);
+    options.context_cache.max_private_continuations = 12;
+    options.context_cache.max_shared_prefixes       = 32;
+    Server server(with("forty chats", keyed), options, 16);
+    constexpr std::array<std::uint32_t, 3> kFirst{520, 1700, 3390};
+    for (std::uint32_t begun = 0; begun < 40; begun += 4) {
+        std::vector<Chat> chats;
+        for (std::uint32_t id = begun; id < begun + 4; ++id) {
+            chats.push_back({.id = id + 1, .keyed = keyed});
+            chats.back().question_of(kFirst[id % 3]);
+            server.ask(chats.back(), 0, "a first turn");
+        }
+        for (Chat& chat : chats) { server.next(chat, 40); }
+    }
+}
+
 // A text fills the KV memory, and nearly all of it is a shared prefix too. The next text leaves it
 // early and has room only without that prefix. The pages of both are free when both have let go, no
 // sooner: the plan has to count them, or the engine stops at what it did not expect.
@@ -539,6 +560,7 @@ int main() {
     test(test_shared_prompt);
     test(test_people_in_turns);
     test(test_two_lanes);
+    test(test_forty_chats);
     test(test_both_let_go);
     test(test_page_on_the_host);
     test(test_mark_on_the_anchor);
