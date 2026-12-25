@@ -268,13 +268,14 @@ public:
 
     [[nodiscard]] models::LoadOptions load_options() const override {
         const ExpertOffloadLoad& offload = model_.expert_offload();
-        return {.purpose          = purpose_,
-                .vision           = encoder_.has_value(),
-                .speculative      = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
-                .activations      = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
-                .experts_mapped   = offload.mapped,
-                .expert_cache_mib = offload.cache_mib,
-                .expert_cpu       = offload.cpu};
+        return {.purpose            = purpose_,
+                .vision             = encoder_.has_value(),
+                .speculative        = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+                .activations        = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
+                .experts_mapped     = offload.mapped,
+                .expert_cache_mib   = offload.cache_mib,
+                .expert_file_layers = offload.file_layers,
+                .expert_cpu         = offload.cpu};
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {
