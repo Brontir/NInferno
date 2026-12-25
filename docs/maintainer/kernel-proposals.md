@@ -2289,7 +2289,10 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Prediction** (25.12, before the last three formats): 70 to 80 ms for the round of eight requests.
 - **Acceptance.** A token's bytes the same at every width, cut and form (`linear_generic_test`, windows of
   1 to 71 of 128 columns, every format); no cell of 1 to 8 requests slower than before.
-- **Measured.** @@AQ@@
+- **Measured.** Rounds with three drafts, ms, before and after, from a board of 60 °C: Qwen3.8 27B
+  UD-IQ2_XXS 36.8 → 32.1 for one request, 66.9 → 34.1 for two, 121 → 45.2 for four, 451 → 73.0 for eight;
+  Qwen3.5 9B Q4_K_M 15.7 → 15.5, 20.4 → 17.4, 30.7 → 21.6, 49.3 → 32.6. Plain decode of the 27B 25.0 → 21.8
+  and 68.3 → 35.9 for one and eight.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
