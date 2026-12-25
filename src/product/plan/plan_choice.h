@@ -208,9 +208,9 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
                                 const SpeculativeOptions& given);
 
-// What a start refuses of the pins (inputs.pins: --activations, --kv-dtype) and of an explicit
-// --spec for this model: {code, words}, code "" when it runs them. Codes: spec_not_run,
-// activations_not_run, kv_not_run.
+// What a start refuses of the pins (inputs.pins: --activations, --kv-dtype), of an explicit --spec
+// and of --expert-offload for this model: {code, words}, code "" when it runs them. Codes:
+// spec_not_run, activations_not_run, kv_not_run, expert_offload_not_run.
 struct PinRefusal {
     std::string code;
     std::string why;

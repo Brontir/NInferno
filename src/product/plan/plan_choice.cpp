@@ -526,6 +526,17 @@ bool a8_input(QType q) noexcept {
            convert::encoded_matrix_format(q) != convert::MatrixFormat::Auto;
 }
 
+// Why a start refuses --expert-offload for the model: "" when its loader keeps the experts in host
+// memory, or the option is off.
+std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& options) {
+    const std::string& type = facts.model.model_type;
+    if (options.expert_offload == ExpertOffload::Off || type.empty() ||
+        runtime::expert_offload_family(type)) {
+        return "";
+    }
+    return runtime::expert_offload_refusal(type);
+}
+
 } // namespace
 
 std::function<std::optional<double>(std::uint32_t chunk)>
@@ -819,6 +830,12 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             return out;
         }
     }
+    // --expert-offload for a model that stays on the GPU: the start refuses it, likewise.
+    if (std::string why = offload_refusal(facts, inputs.options); !why.empty()) {
+        out.choice.why      = std::move(why);
+        out.choice.why_code = "expert_offload_not_run";
+        return out;
+    }
     out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
@@ -1013,6 +1030,9 @@ PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs)
         if (std::string why = kv_refusal(facts, inputs.options.kv_cache); !why.empty()) {
             return {"kv_not_run", std::move(why)};
         }
+    }
+    if (std::string why = offload_refusal(facts, inputs.options); !why.empty()) {
+        return {"expert_offload_not_run", std::move(why)};
     }
     return {};
 }

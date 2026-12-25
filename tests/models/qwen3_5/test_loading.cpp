@@ -203,6 +203,16 @@ void logical_data_and_instances() {
                     described->weight(described->weights().text.output_head).view.shape ==
                         std::vector<std::uint64_t>{272, 128},
                 "the directory-only binding differs from plan_load's");
+        // Of this program only Qwen4 binds its experts in host memory: the load itself refuses
+        // --expert-offload for any other, with the words of the plan and the Engine.
+        std::string refused;
+        try {
+            (void)qwen::describe_model(divisorless, {.experts_mapped = true}, 265);
+        } catch (const std::invalid_argument& e) { refused = e.what(); }
+        require(refused == runtime::expert_offload_refusal("Qwen3_5ForCausalLM") &&
+                    !runtime::expert_offload_family("qwen3_5_text") &&
+                    !runtime::expert_offload_family("qwen3_5_moe_text"),
+                "a Qwen 3.5 load accepted --expert-offload");
     }
     {
         // A binding of a loaded component the model never binds: plan_load refuses the artifact,

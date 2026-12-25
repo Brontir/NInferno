@@ -2,6 +2,7 @@
 
 #include "artifact/reader.h"
 #include "models/qwen3_5/load/bindings.h"
+#include "runtime/contract/expert_offload.h"
 
 #include <stdexcept>
 #include <utility>
@@ -61,12 +62,10 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
         out.text.output_head     = qwen4->text.output_head;
         out.qwen4                = std::move(qwen4);
     } else {
-        // Expert offload binds Qwen4's routed experts only (load/qwen4.cpp): a Qwen 3.5/3.6 MoE
-        // would load its experts into the Device the plan left to the cache, and the cache would
-        // refuse its banks after the weights had loaded.
+        // Of this program only Qwen4 binds its routed experts in host memory (load/qwen4.cpp).
         if (options.experts_mapped) {
-            throw std::invalid_argument("--expert-offload is for Qwen4 models; Qwen 3.5/3.6 keep "
-                                        "their experts in device memory: drop it");
+            throw std::invalid_argument(
+                runtime::expert_offload_refusal(architecture_name(text.architecture)));
         }
         out.text = loading::bind_text(bindings, text, options);
     }

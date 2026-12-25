@@ -2936,6 +2936,41 @@ void test_spec_not_run() {
           "--spec mtp --draft-tokens 3 on Qwen plans");
 }
 
+// --expert-offload over every family the Engine serves: the plan refuses it where a start does,
+// with a refusal that names the families of the one list both decide by, and every family of the
+// list is served. The plan of a Qwen 3.6 MoE placed its experts in host memory, and the start
+// refused it after the download.
+void test_expert_offload_not_run() {
+    pr::DryRunInputs inputs;
+    inputs.options.expert_offload = ninferno::ExpertOffload::Auto;
+    std::size_t offloaded         = 0;
+    for (const rt::FamilyEntry& family : rt::families()) {
+        const std::string type(family.model_type);
+        pr::PlanSourceFacts facts;
+        facts.model                  = moe35b(16 * kGiB);
+        facts.model.model_type       = type;
+        const pr::PinRefusal refusal = pr::pin_refusal(facts, inputs);
+        if (rt::expert_offload_family(type)) {
+            ++offloaded;
+            check(refusal.code.empty(), type + " offloads its experts, and the plan refuses it");
+            continue;
+        }
+        bool named = refusal.why.find("(" + type + ")") != std::string::npos;
+        for (const rt::ExpertOffloadFamily& listed : rt::kExpertOffloadFamilies) {
+            named = named && refusal.why.find(listed.name) != std::string::npos;
+        }
+        check(refusal.code == "expert_offload_not_run" && named,
+              type + " keeps its experts on the GPU: refused, the families named (" + refusal.why +
+                  ")");
+    }
+    check(offloaded == rt::kExpertOffloadFamilies.size(),
+          "a family of the expert offload list is not served");
+    pr::PlanSourceFacts qwen;
+    qwen.model            = moe35b(16 * kGiB);
+    qwen.model.model_type = "qwen3_5_moe_text";
+    check(pr::pin_refusal(qwen, {}).code.empty(), "without --expert-offload nothing is refused");
+}
+
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):
 // the chosen GGUF row's table is read when unknown and the table planned again with it, so the
 // bytes it shows are the ones its start uploads; a row with no table keeps its file size.
@@ -3546,6 +3581,7 @@ int main() {
     test_cached_quants();
     test_kv_options();
     test_spec_not_run();
+    test_expert_offload_not_run();
     test_plan_now();
     test_moe_routes();
     test_speed_why_json();

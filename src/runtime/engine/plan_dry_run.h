@@ -33,6 +33,7 @@
 #include "core/layout.h"
 #include "models/qwen3_5/program/planning/state_shape.h"
 #include "ninferno/types.h"
+#include "runtime/contract/expert_offload.h"
 #include "runtime/engine/plan_ladder.h"
 
 #include <cstdint>
@@ -297,14 +298,6 @@ struct PlanQwen4Geometry {
 inline bool hf_decoder_family(std::string_view model_type) {
     return model_type == "dense_decoder" || model_type == "moe_decoder" ||
            model_type == "nemotron_h" || model_type == "nemochonk";
-}
-
-// The families whose loader binds the routed experts in mapped host memory under --expert-offload
-// (Qwen 3.5/3.6/3.8 MoE and Qwen4: models/qwen3_5/load; Gemma 4: models/gemma4); Nemotron-H and
-// Inkling 2 keep them in device memory and refuse it (refuse_expert_offload, #1593).
-inline bool expert_offload_family(std::string_view model_type) {
-    return model_type == "qwen3_5_moe_text" || model_type == "qwen4_moe_text" ||
-           model_type == "gemma4_text" || model_type == "nemochonk";
 }
 
 struct PlanModelFacts {

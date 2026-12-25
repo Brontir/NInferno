@@ -609,6 +609,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         }
     }
+    if (options.expert_offload != ExpertOffload::Off) {
+        const std::string type = artifact_model_type(options.artifact_path);
+        if (!expert_offload_family(type)) {
+            throw std::invalid_argument(expert_offload_refusal(type));
+        }
+    }
     // An exact engine leaves the winners of a fast one beside it alone.
     const bool route_duels = takes_route_duels(options);
     const auto model_identity =
