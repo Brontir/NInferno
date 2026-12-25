@@ -46,6 +46,9 @@ struct GgufTensorTable {
     std::optional<std::uint64_t> routed_expert_bytes;
     std::optional<std::uint64_t> mtp_routed_expert_bytes;
     std::optional<std::uint64_t> token_table_bytes;
+    // Qwen4's engram inside the file (PlanModelFacts::host_table_bytes). Unset: a split file's
+    // last part, else as large as the smallest file's (row_host_table).
+    std::optional<std::uint64_t> host_table_bytes;
     // Its linears by their tensors' formats (plan_facts split_linears_by_format); empty: none named.
     // Another row's are not this one's: a row without its own keeps the label's.
     std::vector<runtime::PlanLinear> linears;
@@ -91,6 +94,11 @@ struct GgufTensorTable {
 // sample of the file's); nullopt without either.
 [[nodiscard]] std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts);
 
+// The table of a hub file's header as its row takes it: empty where it tells no more than the file
+// size does, refused where the file holds no layers of a model.
+[[nodiscard]] GgufTensorTable table_of_gguf_header(const convert::GgufFile& head,
+                                                   std::uint64_t file_bytes);
+
 // One file group of a repository listing (convert::RepoQuant's fields the plan reads).
 struct QuantListing {
     std::string quant;  // as --quant takes it ("" for safetensors weights)
@@ -110,7 +118,7 @@ struct QuantListing {
     // A GGUF's own tensor table when its header was read (nullopt: the file size stands).
     std::optional<GgufTensorTable> table;
     // A split GGUF's last part's bytes (0: one file): Qwen4's per-layer token table where the
-    // model has one (with_host_table).
+    // model has one (row_host_table).
     std::uint64_t last_part_bytes = 0;
 };
 
@@ -200,14 +208,6 @@ struct DryRunInputs {
 // The default proposal head's bytes (convert::planned_proposal_bytes) at `facts`' weights: the
 // row's own head where its header was read, else the facts' head as it is (a head's format is
 // the file's, not a share of the weights); 0 when the inputs plan none.
-// A split Qwen GGUF's head, where its parsed part 0 did not hold it (Codex on #199): the later
-// parts' headers read (convert::gguf_quants_head_bytes) for `quant`'s output.weight, else the
-// tied token table every part was read without; the head's bytes, the tie, and an untied model's
-// embedding (its part 0's token_embd.weight) set in `facts`. Nothing for a whole table or a head
-// known.
-void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
-                              const convert::FetchOptions& fetch, const std::string& quant);
-
 [[nodiscard]] std::uint64_t proposal_bytes_at(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs);
 // That head whole: its bytes, the drafters it serves and the rows each reads.
@@ -274,6 +274,7 @@ struct QuantRow {
     runtime::WeightBasis basis = runtime::WeightBasis::FileSize;
     bool converted             = false; // planned at a checkpoint's converted size
     std::uint64_t weight_bytes = 0;     // what the plan counts (the converted size when converted)
+    std::uint64_t host_table_bytes = 0; // of them, a table a start keeps in RAM (row_host_table)
     std::optional<std::uint64_t> mtp_bytes; // its own NextN share (a tensor table), else the shape's
     std::string unsupported_code;       // "" | drafter_file | converted_size_unknown | above_8_bits
                                         // | nvfp4_card
@@ -357,6 +358,10 @@ struct QuantPlan {
 [[nodiscard]] QuantPlan plan_quants(const PlanSourceFacts& shape,
                                     const std::vector<QuantListing>& listing,
                                     const DryRunInputs& inputs);
+
+// The bytes of the table a start of the row places in host memory (PlanModelFacts::
+// host_table_bytes): Qwen4's engram, inside the file or alone in a split one's last part.
+[[nodiscard]] std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row);
 
 // The facts a row is planned at: the shape at the row's bytes and basis, its own NextN share when
 // its tensor table was read. One code for every plan of a row (the table, the pick, now).

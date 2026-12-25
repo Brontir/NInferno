@@ -212,8 +212,11 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         const double trunk = static_cast<double>(
             m.weight_bytes > 2 * m.head_bytes ? m.weight_bytes - 2 * m.head_bytes : m.weight_bytes);
         const double hidden     = static_cast<double>(m.hidden);
-        const double projection = 2 * hidden * hidden *
-                                  m.bits_per_weight(static_cast<double>(m.weight_bytes)) / 8;
+        const double projection =
+            2 * hidden * hidden *
+            m.bits_per_weight(static_cast<double>(m.weight_bytes -
+                                                  std::min(m.host_table_bytes, m.weight_bytes))) /
+            8;
         mtp_bytes = trunk / static_cast<double>(facts.shape.num_hidden_layers) + projection;
     }
     // A MoE MTP layer's routed experts are read as its one row routes them (the converter's
@@ -273,33 +276,6 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
     return convert::planned_proposal(
         head, static_cast<double>(m.weight_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
         m.hidden, facts.shape.experts > 0, mtp_read, target ? &*target : nullptr);
-}
-
-void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
-                              const convert::FetchOptions& fetch, const std::string& quant) {
-    auto& m = facts.model;
-    if (m.head_bytes != 0 || m.gguf_data_offset == 0 || m.hidden == 0 || m.vocab == 0 ||
-        !spec::engine_support(m.model_type).proposal_head) {
-        return;
-    }
-    std::set<std::string> tied;
-    const auto heads = convert::gguf_quants_head_bytes(spec, fetch, {quant}, m.gguf_data_offset,
-                                                       m.hidden, m.vocab, false, &tied);
-    const auto it = heads.find(quant);
-    if (it == heads.end() || it->second == 0) { return; }
-    m.head_bytes = it->second;
-    const bool tie = tied.contains(quant);
-    if (tie) {
-        facts.shape.tied_embeddings = true;
-        m.embedding_bytes           = 0;
-    } else {
-        // Untied: the parsed part's token table is the embedding a verify never reads.
-        m.embedding_bytes = m.token_table_bytes;
-    }
-    // The parameter count the part's table left out while the tie was unknown (plan_facts_of_gguf):
-    // the geometry's, its token table once more when untied (Opus on #202: a split MoE's routed
-    // share prices its verify and MTP passes by it).
-    if (m.params == 0) { m.params = params_of_geometry(facts, tie); }
 }
 
 std::uint64_t proposal_bytes_at(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
@@ -962,12 +938,13 @@ QuantPlan plan_rows(const PlanSourceFacts& shape, const std::vector<QuantListing
         row.candidate.label      = q.quant;
         row.candidate.bytes      = row.weight_bytes;
         row.candidate.label_bits = q.bits;
-        // The bits of the target alone (an artifact table's own drafter left out, as the choice's
-        // quant_option_of prices it).
-        const std::uint64_t own_drafter =
-            row.mtp_bytes && q.table ? std::min(q.table->own_drafter_bytes, row.weight_bytes) : 0;
-        row.candidate.bits_per_weight =
-            shape.model.bits_per_weight(static_cast<double>(row.weight_bytes - own_drafter));
+        // The bits of the target alone (an artifact table's own drafter and a host table left out,
+        // as the choice's quant_option_of prices it).
+        row.host_table_bytes = row_host_table(shape, row);
+        const std::uint64_t aside =
+            (row.mtp_bytes && q.table ? q.table->own_drafter_bytes : 0) + row.host_table_bytes;
+        row.candidate.bits_per_weight = shape.model.bits_per_weight(
+            static_cast<double>(row.weight_bytes - std::min(aside, row.weight_bytes)));
         const Unsupported why   = unsupported(q, row.candidate.bits_per_weight, inputs.device);
         row.unsupported_code    = why.code;
         row.why_unsupported     = why.text;
@@ -1579,6 +1556,7 @@ Json quant_plan_json(const QuantPlan& plan) {
             {"bits", row.listing.bits},
             {"bits_per_weight", round_to(row.candidate.bits_per_weight, 0.01)},
             {"weights_bytes", row.weight_bytes},
+            {"host_table_bytes", row.host_table_bytes},
             {"weights_basis", row.converted ? std::string("converted")
                                             : std::string(runtime::weight_basis_name(row.basis))},
             {"supported", row.candidate.supported},
@@ -1733,8 +1711,11 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
             }
             out << " ("
                 << (row->converted ? std::string_view("converted")
-                                   : runtime::weight_basis_name(row->basis))
-                << ")\n";
+                                   : runtime::weight_basis_name(row->basis));
+            if (row->host_table_bytes != 0) {
+                out << "; " << gib(row->host_table_bytes) << " of it a table kept in RAM";
+            }
+            out << ")\n";
         }
         out << "quant  | " << quants->rule << "\n";
     }
@@ -1843,7 +1824,8 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
                           .own_drafter_bytes       = facts.model.own_drafter_bytes,
                           .routed_expert_bytes     = facts.model.routed_expert_bytes,
                           .mtp_routed_expert_bytes = facts.model.mtp_routed_expert_bytes,
-                          .token_table_bytes       = facts.model.token_table_bytes};
+                          .token_table_bytes       = facts.model.token_table_bytes,
+                          .host_table_bytes        = facts.model.host_table_bytes};
     const bool named = std::any_of(facts.model.linears.begin(), facts.model.linears.end(),
                                    [](const runtime::PlanLinear& l) { return !l.format.empty(); });
     if (named) { table.linears = facts.model.linears; }
@@ -1862,9 +1844,30 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
     return table;
 }
 
+GgufTensorTable table_of_gguf_header(const convert::GgufFile& head, std::uint64_t file_bytes) {
+    const PlanSourceFacts facts = plan_facts_of_gguf(head, file_bytes);
+    if (facts.model.known()) { return gguf_tensor_table(facts).value_or(GgufTensorTable{}); }
+    GgufTensorTable none;
+    none.refused = "holds no layers of a model";
+    return none;
+}
+
+std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row) {
+    const auto& m = shape.model;
+    if (!has_host_table(m)) { return 0; }
+    if (row.listing.table && row.listing.table->host_table_bytes) {
+        return *row.listing.table->host_table_bytes;
+    }
+    // A split file keeps it alone in its last part. Where the last part is smaller than the table
+    // of the smallest file, whose header the shape is, it holds the last layers of a file cut by
+    // size; that file, and one in one piece, holds a table at least as large as the smallest's.
+    const std::uint64_t bytes = std::max(row.listing.last_part_bytes, m.host_table_bytes);
+    return bytes < row.weight_bytes ? bytes : 0;
+}
+
 PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row) {
-    PlanSourceFacts out = with_host_table(with_weights(shape, row.weight_bytes, row.basis),
-                                          row.listing.last_part_bytes);
+    PlanSourceFacts out        = with_weights(shape, row.weight_bytes, row.basis);
+    out.model.host_table_bytes = row_host_table(shape, row);
     // The source artifact's directory (the start's forms) only for the row that is that file:
     // equal bytes do not make another packing's or quantization's bindings this file's (codex on
     // #832). Identity is the files' digests; unknown on either side, the row has no directory.

@@ -90,22 +90,6 @@ std::uint64_t local_gguf_bytes(const fs::path& path) {
     return total;
 }
 
-// The last part of a split GGUF beside `path` (its -0000N-of-0000N), 0 for a file alone.
-std::uint64_t local_gguf_last_part_bytes(const fs::path& path) {
-    static const std::regex split(R"((.*)-(\d{5})-of-(\d{5})\.gguf)", std::regex::icase);
-    std::smatch match;
-    const std::string name = utf8(path.filename());
-    if (!std::regex_match(name, match, split)) { return 0; }
-    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
-        std::smatch other;
-        const std::string n = utf8(entry.path().filename());
-        if (std::regex_match(n, other, split) && other[1] == match[1] && other[2] == match[3]) {
-            return entry.file_size();
-        }
-    }
-    return 0;
-}
-
 // The GGUF quantizations of a hub repository already in the local hub cache, each with its file:
 // a downloaded GGUF (the first part of a split one) in the revision's snapshot; where the snapshot
 // was removed, the artifact a start serves in its place (convert::kept_artifact: the conversion in
@@ -186,7 +170,7 @@ std::map<std::string, fs::path> cached_quants(const fs::path& hub_root, const st
     return out;
 }
 
-// A quantization here: its own tensor table (nullopt: unreadable, a split part). A GGUF's from
+// A quantization here: its own tensor table (nullopt: unreadable, a part missing). A GGUF's from
 // its header; a converted artifact kept in its place (its GGUF removed) from its tensors with its
 // own drafter and MTP layers, as the artifact's own plan counts them (the hub's attached drafter
 // may be unknown offline: the artifact's own copy is the one a start loads).
@@ -195,9 +179,9 @@ namespace {
 std::optional<GgufTensorTable> read_tensor_table(const fs::path& path) {
     try {
         if (ascii_lower(path.extension().string()) == ".gguf") {
-            return gguf_tensor_table(
-                plan_facts_of_gguf(convert::read_gguf_header(path, convert::GgufArrays::Short),
-                                   local_gguf_bytes(path)));
+            return gguf_tensor_table(plan_facts_of_gguf(
+                convert::read_gguf_model_header(path, convert::GgufArrays::Short),
+                local_gguf_bytes(path)));
         }
         return tensor_table_of_artifact(plan_facts_of_artifact(path));
     } catch (const std::exception&) { return std::nullopt; }
@@ -214,6 +198,7 @@ std::optional<GgufTensorTable> tensor_table_of_artifact(const PlanSourceFacts& f
                            .mtp_bytes              = facts.model.mtp_bytes,
                            .own_drafter_bytes      = facts.model.own_drafter_bytes,
                            .basis                  = runtime::WeightBasis::Artifact,
+                           .host_table_bytes       = facts.model.host_table_bytes,
                            .expert_layers          = facts.model.expert_layers,
                            .routed_layer_bytes     = facts.model.routed_layer_bytes,
                            .expert_prefill         = facts.model.expert_prefill,

@@ -116,6 +116,11 @@ struct GgufHeaderEnds {
 [[nodiscard]] GgufFile read_gguf_header(const std::filesystem::path& file,
                                         GgufArrays arrays = GgufArrays::All);
 
+// The same of a whole model: the parts of a split one beside `file` as one (join_gguf_parts; one
+// that is missing leaves its split.count).
+[[nodiscard]] GgufFile read_gguf_model_header(const std::filesystem::path& file,
+                                              GgufArrays arrays = GgufArrays::All);
+
 // The headers of one commit's files.
 class GgufHeaders {
 public:

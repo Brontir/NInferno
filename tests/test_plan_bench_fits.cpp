@@ -17,10 +17,9 @@
 // Those facts leave out the family's state shape and the speculation, vision and workspace-query
 // shares, so this plan sizes the rungs by the approximate estimate (estimate_basis approximate),
 // not by the family planner serve's own plan uses: near the edge the two differ by tenths of a GiB.
-// A split Qwen4 GGUF's facts also carry host_table_bytes, its engram in the last part
-// (product::with_host_table, as read_hub reads it): the dry run places that table on the Device or
-// in pinned host memory (runtime::dry_run_plan); without it the plan counts the table as Device
-// weights. Absent: 0, every other model.
+// A Qwen4 GGUF's facts also carry host_table_bytes, its engram: the dry run places that table on
+// the Device or in pinned host memory (runtime::dry_run_plan); without it the plan counts the table
+// as Device weights. Absent: 0, every other model.
 //
 // A row that does not fit is a failure unless it is a known exception below (each names why);
 // an exception that fits now fails too, so the list only shrinks. CPU, no network, no GPU.
