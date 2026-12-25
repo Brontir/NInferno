@@ -463,7 +463,7 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
     if (regions != nullptr) { regions->clear(); }
     if (signals != nullptr) { *signals = 0; }
     std::string why;
-    std::uint64_t added = 0; // the family's own terms beside the formula (PlanWorkspaceAnswer)
+    std::uint64_t added = 0, at_least = 0; // the family's own terms (PlanWorkspaceAnswer)
     if (const PlanWorkspaceQuery& query = workspace_query(); query) {
         PlanWorkspaceAnswer answer = query(model, rung, options, concurrency, plan);
         if (signals != nullptr) { *signals = answer.signals; }
@@ -472,18 +472,23 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
             if (regions != nullptr) { *regions = std::move(answer.regions); }
             return *answer.bytes;
         }
-        why   = std::move(answer.why);
-        added = answer.added;
+        why      = std::move(answer.why);
+        added    = answer.added;
+        at_least = answer.at_least;
     }
     if (basis != nullptr) { *basis = why.empty() ? "formula" : "formula: " + why; }
     const std::uint64_t chunk = std::min(rung.prefill_chunk, rung.max_context);
     const std::uint64_t round = workspace_round_columns(options.speculative, concurrency);
-    if (model.hidden == 0) { return (std::uint64_t{256} << 20) + added; }
     // About twelve hidden-wide BF16 rows a token (norms, residual, attention projections) and
     // three of the widest feed-forward it runs (catalog.h's estimate, checked on the RTX 4090
-    // log of Qwen3.6 35B: 79 MiB at chunk 1024), and FP32 logits of every decode column.
-    return chunk * (12ULL * model.hidden + 3ULL * model.ffn_active) * 2ULL +
-           round * model.vocab * 4ULL + added;
+    // log of Qwen3.6 35B: 79 MiB at chunk 1024), and FP32 logits of a decode column. A prompt's
+    // chunk, whose last token alone has logits, and a round share the arena.
+    const std::uint64_t column = (12ULL * model.hidden + 3ULL * model.ffn_active) * 2ULL;
+    const std::uint64_t logits = model.vocab * 4ULL;
+    const std::uint64_t scratch =
+        model.hidden == 0 ? std::uint64_t{256} << 20
+                          : std::max(chunk * column + logits, round * (column + logits));
+    return std::max(scratch + added, at_least);
 }
 
 PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,

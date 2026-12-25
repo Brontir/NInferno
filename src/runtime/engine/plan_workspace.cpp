@@ -630,7 +630,7 @@ PlanWorkspaceAnswer qwen3_5_start_workspace(const PlanModelFacts& m, const Engin
 }
 
 // Qwen4's text geometry from the facts (a GGUF header's, a text config's): what its
-// context-dependent workspace terms read (detail::qwen4_context_workspace_bytes): the residual
+// context-dependent workspace terms read (detail::qwen4_context_workspace): the residual
 // width and the hyper-connection streams, the attention layers' count, heads and head width, the
 // PLE gather, the MTP block. nullopt with why where the facts lack it.
 std::optional<models::qwen3_5::TextConfig> qwen4_text_of(const PlanModelFacts& m,
@@ -707,7 +707,9 @@ PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptio
         }
     }
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
-    answer.added = detail::qwen4_context_workspace_bytes(*config, planned);
+    const auto terms = detail::qwen4_context_workspace(*config, planned);
+    answer.added     = terms.with_layers;
+    answer.at_least  = terms.mtp_prefill;
     answer.why += "; Qwen4's context-dependent terms (QSA selection and attention, roots, PLE, the "
                   "MTP call) added by the start's own functions";
     return answer;

@@ -61,7 +61,7 @@ void alloc_scratch(WorkspaceLayoutBuilder& layout, std::size_t bytes) {
 }
 
 // ---- Qwen4's arena terms that read no weight (#1386): the start's planner lays them out with
-// these, and the dry run's estimate of a model no artifact binds (qwen4_context_workspace_bytes)
+// these, and the dry run's estimate of a model no artifact binds (qwen4_context_workspace)
 // with the same, so the two cannot drift.
 
 // The call's roots (TextContext::qwen4_forward): the residual pair, the injects, the mixer's
@@ -225,9 +225,10 @@ void qwen4_mtp_append_call(WorkspaceLayoutBuilder& layout, const TextConfig& con
 
 } // namespace
 
-std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const SequencePlanImpl& plan) {
+Qwen4ContextWorkspace qwen4_context_workspace(const TextConfig& config,
+                                              const SequencePlanImpl& plan) {
     if (!config.qwen4 || !config.attention) {
-        throw std::invalid_argument("qwen4_context_workspace_bytes: not a Qwen4 text config");
+        throw std::invalid_argument("qwen4_context_workspace: not a Qwen4 text config");
     }
     const std::uint32_t chunk_u32 = std::min(plan.prefill_chunk, plan.capacity);
     if (chunk_u32 == 0 ||
@@ -253,18 +254,18 @@ std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const Sequen
                        text_envelope, device_execution);
     };
     const auto finish = [](const WorkspaceLayoutBuilder& layout) { return layout.peak_bytes(1); };
-    std::size_t out   = 0;
+    Qwen4ContextWorkspace out;
     {
         WorkspaceLayoutBuilder prefill;
         trunk(prefill, chunk, true, 1, chunk);
-        out = finish(prefill);
+        out.with_layers = finish(prefill);
     }
     if (!plan.causal_scoring) {
         for (std::int32_t batch = 1; batch <= static_cast<std::int32_t>(plan.max_concurrency);
              ++batch) {
             WorkspaceLayoutBuilder ordinary;
             trunk(ordinary, batch, false, batch, 1);
-            out = std::max(out, finish(ordinary));
+            out.with_layers = std::max(out.with_layers, finish(ordinary));
         }
     }
     if (plan.features.mtp()) {
@@ -279,7 +280,7 @@ std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const Sequen
             alloc_matrix(mtp_prefill, DType::I32, 1, chunk);
             qwen4_mtp_append_call(mtp_prefill, config, chunk, nothing, nothing);
             mtp_call(mtp_prefill, 1, 1, 1);
-            out = std::max(out, finish(mtp_prefill));
+            out.mtp_prefill = finish(mtp_prefill);
         }
         for (std::int32_t batch = 1;
              batch <= static_cast<std::int32_t>(speculative_round_batches(plan)); ++batch) {
@@ -292,11 +293,11 @@ std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const Sequen
             trunk(target, aggregate, false, batch, round_verify);
             WorkspaceLayoutBuilder alignment;
             mtp_call(alignment, aggregate, batch, round_verify);
-            out = std::max({out, finish(target), finish(alignment)});
+            out.with_layers = std::max({out.with_layers, finish(target), finish(alignment)});
         }
         WorkspaceLayoutBuilder single;
         mtp_call(single, 1, 1, 1);
-        out = std::max(out, finish(single));
+        out.with_layers = std::max(out.with_layers, finish(single));
     }
     return out;
 }
