@@ -897,6 +897,8 @@ const std::vector<NotRule>& not_rules() {
         {"generic_volta_hmma.cuh", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
         {"route_analyzer.cpp", "kVoltaCtaRows", 1,
          "the Volta HMMA kernel's rows per CTA (generic_volta_hmma.cuh kCtaRows, a tile shape)"},
+        {"route_analyzer.cpp", "kRowPageBytes", 1,
+         "a price input: the consecutive bytes of an open DRAM row (no call is compared to it)"},
         {"route_analyzer.cpp", "kL1MinKib", 1,
          "a price input: the L1 an SM keeps beside its shared memory (no call is compared to it)"},
         {"generic_volta_hmma.cuh", "kCtaRows", 1, "a kernel's rows per CTA (a tile shape)"},
@@ -971,6 +973,9 @@ const std::vector<NotRule>& not_rules() {
         {"round_timer.cpp", "kLargeBytes", 1,
          "the weight from which a timed row holds fewer launches, of a millisecond each; no route "
          "is chosen by it"},
+        {"route_duel.cpp", "kLevelRows", 1,
+         "the rows a quarter of the pace's last 50 ms holds before the timer calls a board "
+         "settled; no route is chosen by it"},
         {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
          "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
          "copies"},

@@ -7,6 +7,7 @@
 #include "core/device.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/qwen4_ple.h"
+#include "ops/cooperative_nodes.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
@@ -826,6 +827,24 @@ double graph_us(const std::function<void(cudaStream_t)>& body, int chain = 20, i
 
 // The published table's size (160003584 rows, IQ4_NL GgmlPlanes, 11.5 GB) in mapped pinned host
 // memory, with the published hash: what one embed call costs read in place over PCIe.
+// A decode graph's companion keeps its SMs until the graph ends, and a wide window's grid must not
+// wait for them.
+int post_beside_companion() {
+    constexpr int kRows = 64;
+    const PostWeights w = make_post_weights(113);
+    DeviceBuffer kv(std::size_t(kRows) * 5 * kHidden * 2), res(std::size_t(kRows) * kChannels * 4),
+        state(std::size_t(kHistory) * kChannels * 4),
+        work(ops::qwen4_ple_post_workspace_bytes(kRows, kHidden));
+    const Tensor all(kv.p, DType::BF16, {5 * kHidden, kRows});
+    Tensor residual(res.p, DType::FP32, {kHidden, 4, kRows});
+    return check_cooperative_grids("qwen4_ple_post", [&](const DeviceContext& device) {
+        ops::qwen4_ple_post(all.slice(0, 0, kChannels), all.slice(0, kChannels, kHidden), residual,
+                            residual, w.op, {static_cast<float*>(state.p), 0, nullptr}, {}, kRows,
+                            1, Tensor(work.p, DType::FP32, {std::int32_t(work.bytes / 4)}),
+                            device.stream);
+    });
+}
+
 void time_host_table() {
     const std::int64_t rows = 160003584;
     const std::size_t codes = std::size_t(rows) * 64, scales_at = (codes + 255) / 256 * 256;
@@ -964,6 +983,7 @@ int main(int argc, char** argv) {
     failures += post_round_case(3, 3, true, 101u);
     failures += linear_case(1, 103u);
     failures += linear_case(8, 107u);
+    failures += post_beside_companion();
     // Qwen3.8-Flash-Next: H 2560 (10 chunks a stream), 160-value table rows (a second pass of 8
     // lanes).
     kHidden   = 2560;

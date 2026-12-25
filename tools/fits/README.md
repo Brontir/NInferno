@@ -4,8 +4,6 @@ Each constant the configuration choice could not derive from chip facts alone co
 
 | Script | Constant | Inputs |
 |---|---|---|
-| `round_cost/fit_eta.py` | `kSmallTEta`, the share of the int8 peak small-T kernels reach (`src/spec/round_cost.h`) | the shipped drafter registry, `src/core/data/gpu_facts.json` |
-| `round_cost/eta_facts.py` | checks `kSmallTEta` against two fact hypotheses (decision 54) | the same, through `fit_eta.py` |
 | `speed_model/fit_decode.py` | decode rows per generation (`src/product/choice/choice_constants.h`) | `tests/fixtures/choice/decode_measured.json`, `decode_census.json` |
 | `speed_model/fit_moe_decode.py` | the routed-expert share of an MoE decode step (decision 65) | `tests/fixtures/choice/speed_measured.json` |
 | `prefill/fit_prefill.py` | prefill linears and attention per generation (needs NumPy) | `data/prefill/rows.json` |
@@ -20,4 +18,4 @@ Each constant the configuration choice could not derive from chip facts alone co
 | `qwen4_hc/fit_cut.py` | `kDownStart`, `kSliceLoad`, `kUpStart`, `kRead`, `kReadAgain`, `kLateStart`, how a call of Qwen4's int8 mix is cut into CTAs (`src/ops/qwen4_hc/int8_cut.h`, decision 207) | `data/qwen4_hc/cuts.csv`, `src/core/data/gpu_facts.json` |
 | `volta_hmma/fit_form.py` | `kVoltaAloneSteps`, `kVoltaAroundSteps`, `kVoltaConvertSteps`, the form in which Volta's tile runs a call of up to eight columns (`src/ops/generic/volta_hmma_form.cpp`, decision 217) | `data/volta_hmma/forms.csv`, `src/ops/generic/data/kernel_facts/sm_70.txt` |
 
-Run each from the repository root, for example `python tools/fits/round_cost/fit_eta.py`. A script whose constant has a **Checked** holdout record (`src/core/fitted_holdouts.h`) also takes `--holdout`: it then prints the held-out score on its last line as `holdout: <the record's error>`, rounded to the record's own digits (the test compares the text), on stdout, and `ninferno_fitted_holdouts_test` runs it with the Python CMake found and compares (#715). They need Python 3 and the repository, no GPU; `prefill/fit_prefill.py` also needs NumPy (`pip install numpy`).
+Run each from the repository root, for example `python tools/fits/speed_model/fit_decode.py`. A script whose constant has a **Checked** holdout record (`src/core/fitted_holdouts.h`) also takes `--holdout`: it then prints the held-out score on its last line as `holdout: <the record's error>`, rounded to the record's own digits (the test compares the text), on stdout, and `ninferno_fitted_holdouts_test` runs it with the Python CMake found and compares (#715). They need Python 3 and the repository, no GPU; `prefill/fit_prefill.py` also needs NumPy (`pip install numpy`).

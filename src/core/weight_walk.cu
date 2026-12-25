@@ -8,6 +8,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <stdexcept>
 #include <utility>
@@ -22,6 +23,8 @@ namespace {
 constexpr int kEndsWord = kWalkMostShares, kQuietWord = kEndsWord + 1, kSinkWord = kEndsWord + 2,
               kBegunWord = kEndsWord + 3, kSmWords = 1024, kMostSms = 512;
 constexpr int kWords     = kSmWords + kMostSms;
+// Words that say which companion of a plan gave up: plans that far apart share one.
+constexpr std::size_t kGaveUpWords = 1024;
 constexpr int kShareDone = 0xffff;
 // The longest a companion stays, 70 to 100 ms. One that is still there most likely waits for a
 // graph that waits for it: something runs the kernels one after another (CUDA_LAUNCH_BLOCKING, a
@@ -89,6 +92,7 @@ struct Follower {
     std::int32_t* words;
     int graph;
     float ahead;
+    std::uint32_t* gave_up;
     unsigned sink             = 0;
     unsigned long long pieces = 0;
 
@@ -101,6 +105,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
     const auto given_up   = [&] {
         if (clock64() - start <= kMostCycles) return false;
         words[kQuietWord] = 2 * graph + 16;
+        *gave_up          = static_cast<std::uint32_t>(graph) + 1;
         return true;
     };
     const auto ended = [&] { return mark_at(words + kEndsWord) > graph || given_up(); };
@@ -259,7 +264,8 @@ __device__ __forceinline__ int take_place(std::int32_t* words, Counters* counter
 }
 
 __global__ void weight_walk_kernel(const Followed* calls, int count, std::int32_t* words, int graph,
-                                   int blocks, int sms, float ahead, Counters* counters) {
+                                   int blocks, int sms, float ahead, Counters* counters,
+                                   std::uint32_t* gave_up) {
     __shared__ int place;
     if (threadIdx.x == 0) {
         place = take_place(words, counters, graph, blocks, sms);
@@ -268,7 +274,7 @@ __global__ void weight_walk_kernel(const Followed* calls, int count, std::int32_
     __syncthreads();
     if (place >= blocks) return;
     const int warps = blockDim.x / 32;
-    Follower f{calls, count, words, graph, ahead};
+    Follower f{calls, count, words, graph, ahead, gave_up};
     f.run(place * warps + threadIdx.x / 32, blocks * warps);
     if (f.sink == 0x12345678U) words[kSinkWord] = 1;
     if (threadIdx.x % 32 == 0) atomicAdd(&counters->pieces, f.pieces);
@@ -322,8 +328,14 @@ struct WeightWalk::Impl {
     std::uint64_t replays  = 0; // of the graphs with a plan, which count their ends (kEndsWord)
     std::uint64_t launches = 0; // of a companion beside one
 
+    // A word a plan, in the host's memory: one more than the replay whose companion gave up last.
+    std::uint32_t* gave_up_at = nullptr;
+    std::size_t plans_made    = 0;
+    std::atomic<std::uint64_t> gave_up_replays{0}, gave_up_graphs{0};
+
     cudaStream_t captured = nullptr;  // between begin and close
     bool ended            = false;    // the companion, at this point of the capture
+    int held              = 0;        // the SMs it takes beside the captured graph
     std::vector<Followed> calls;      // of the capture
     std::vector<std::int32_t> tokens; // of each of them
     float bytes = 0, others = 0;      // they read so far, and the kernels between them
@@ -428,8 +440,10 @@ private:
 class WeightWalk::Plan {
 public:
     Plan(const std::vector<Followed>& followed, const std::vector<std::int32_t>& followed_tokens,
-         std::uint32_t graph_kernels, cudaStream_t companions, int trial_replays)
-        : calls(followed), tokens(followed_tokens), kernels(graph_kernels), stream(companions),
+         std::uint32_t graph_kernels, int sms, cudaStream_t companions, int trial_replays,
+         std::uint32_t* gave_up_word)
+        : calls(followed), tokens(followed_tokens), kernels(graph_kernels), blocks(sms),
+          stream(companions), gave_up_at(gave_up_word), gave_up_seen(*gave_up_word),
           trial(trial_replays) {
         const std::size_t bytes = calls.size() * sizeof(Followed);
         CUDA_CHECK(cudaMalloc(&table, bytes));
@@ -452,8 +466,12 @@ public:
     const std::vector<Followed> calls;
     const std::vector<std::int32_t> tokens; // of each of them
     const std::uint32_t kernels;            // of the graph
+    const int blocks;                       // the companion's CTAs, one an SM
     const cudaStream_t stream;              // the companions'
     void* table = nullptr;                  // the calls on the device
+    volatile std::uint32_t* const gave_up_at;
+    mutable std::uint32_t gave_up_seen; // of that word
+    mutable bool gave_up = false;       // ever
     mutable WalkTrial trial;
 };
 
@@ -475,6 +493,9 @@ WeightWalk::WeightWalk(const WeightWalkShape& shape) : impl_(std::make_unique<Im
     }
     CUDA_CHECK(cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking));
     CUDA_CHECK(cudaEventCreateWithFlags(&impl_->turn, cudaEventDisableTiming));
+    CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&impl_->gave_up_at),
+                              kGaveUpWords * sizeof(std::uint32_t)));
+    std::fill_n(impl_->gave_up_at, kGaveUpWords, 0U);
     std::vector<std::int32_t> words(kWords, -1);
     words[kEndsWord] = words[kBegunWord] = 0;
     constexpr std::size_t kWordBytes = kWords * sizeof(std::int32_t);
@@ -494,6 +515,7 @@ WeightWalk::~WeightWalk() {
     }
     if (impl_->turn != nullptr) (void)cudaEventDestroy(impl_->turn);
     (void)cudaFree(impl_->words);
+    if (impl_->gave_up_at != nullptr) (void)cudaFreeHost(impl_->gave_up_at);
 }
 
 void WeightWalk::begin(cudaStream_t stream) {
@@ -502,6 +524,7 @@ void WeightWalk::begin(cudaStream_t stream) {
     impl_->tokens.clear();
     impl_->bytes = impl_->others = 0;
     impl_->ended                 = false;
+    impl_->held                  = impl_->shape.blocks;
     Impl::following              = impl_.get();
 }
 
@@ -515,14 +538,15 @@ std::shared_ptr<const WeightWalk::Plan> WeightWalk::plan(std::uint32_t kernels) 
     std::erase_if(impl_->plans, [](const auto& held) { return held.expired(); });
     for (const auto& held : impl_->plans) {
         const auto made = held.lock();
-        if (made->kernels == kernels && made->tokens == impl_->tokens &&
-            made->calls == impl_->calls) {
+        if (made->kernels == kernels && made->blocks == impl_->held &&
+            made->tokens == impl_->tokens && made->calls == impl_->calls) {
             plan = made;
         }
     }
     if (plan == nullptr && !impl_->calls.empty()) {
-        plan = std::make_shared<const Plan>(impl_->calls, impl_->tokens, kernels, impl_->stream,
-                                            impl_->shape.trial);
+        plan = std::make_shared<const Plan>(impl_->calls, impl_->tokens, kernels, impl_->held,
+                                            impl_->stream, impl_->shape.trial,
+                                            impl_->gave_up_at + impl_->plans_made++ % kGaveUpWords);
         impl_->plans.push_back(plan);
     }
     abandon();
@@ -565,7 +589,22 @@ void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
     if (follows(stream)) { Impl::following->others += static_cast<float>(bytes); }
 }
 
+int WeightWalk::sms_held(cudaStream_t stream, int most) noexcept {
+    if (!follows(stream) || Impl::following->ended) return 0;
+    int& held   = Impl::following->held;
+    return held = std::max(std::min(held, most), 1);
+}
+
+WeightWalk::GaveUp WeightWalk::gave_up() const noexcept {
+    return {impl_->gave_up_replays, impl_->gave_up_graphs};
+}
+
 void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
+    if (const std::uint32_t last = *plan.gave_up_at; last != plan.gave_up_seen) {
+        plan.gave_up_seen = last;
+        ++impl_->gave_up_replays;
+        if (!std::exchange(plan.gave_up, true)) ++impl_->gave_up_graphs;
+    }
     const auto graph = static_cast<int>(impl_->replays++);
     if (!plan.trial.begin(stream)) return;
     // Not beside what was launched there before the graph, a prompt's chunk: its kernels need whole
@@ -576,8 +615,8 @@ void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
     const auto grid = static_cast<unsigned>(std::max(impl_->shape.blocks, impl_->sms));
     weight_walk_kernel<<<grid, static_cast<unsigned>(32 * impl_->shape.warps), 0, impl_->stream>>>(
         static_cast<const Followed*>(plan.table), static_cast<int>(plan.calls.size()), impl_->words,
-        graph, impl_->shape.blocks, impl_->sms, static_cast<float>(impl_->shape.ahead_bytes),
-        impl_->counters);
+        graph, plan.blocks, impl_->sms, static_cast<float>(impl_->shape.ahead_bytes),
+        impl_->counters, const_cast<std::uint32_t*>(plan.gave_up_at));
     CUDA_CHECK(cudaGetLastError());
     const auto begun = static_cast<std::int32_t>(++impl_->launches * grid);
     weight_walk_wait_kernel<<<1, 1, 0, stream>>>(impl_->words, begun, impl_->counters);

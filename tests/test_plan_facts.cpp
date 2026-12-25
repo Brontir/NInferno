@@ -1208,20 +1208,20 @@ int boards() {
     // board has no mma.sync tiles, a Turing RTX board has them.
     if (tu116) {
         const auto key = pr::gpu_key_of(*tu116);
-        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).mma_tiles,
-                          "a GTX 16 board's key: mma_slow, no mma.sync tiles");
+        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).known(),
+                          "a GTX 16 board's key: mma_slow, no kernel's price its own");
     }
     if (const auto gtx = pr::plan_device_of_board("0x2182", &error)) {
         const auto key = pr::gpu_key_of(*gtx);
-        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).mma_tiles,
-                          "the GTX 1660 Ti's key: mma_slow, no mma.sync tiles");
+        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).known(),
+                          "the GTX 1660 Ti's key: mma_slow, no kernel's price its own");
     } else {
         failures += check(false, "the GTX 1660 Ti by its PCI id: " + error);
     }
     if (const auto rtx = pr::plan_device_of_board("2080 ti", &error)) {
         const auto key = pr::gpu_key_of(*rtx);
-        failures += check(!key.mma_slow && ninferno::spec::card_rates(key).mma_tiles,
-                          "the RTX 2080 Ti's key: mma.sync tiles");
+        failures += check(!key.mma_slow && ninferno::spec::card_rates(key).known(),
+                          "the RTX 2080 Ti's key: its rates known");
     } else {
         failures += check(false, "the RTX 2080 Ti by name: " + error);
     }

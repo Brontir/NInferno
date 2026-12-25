@@ -407,6 +407,7 @@ std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::
 }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
+    if (!ring_on_device()) return false;
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;

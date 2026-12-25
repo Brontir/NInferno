@@ -206,6 +206,19 @@ void wide_grids() {
                               g.column_units * g.columns >= tokens &&
                               (g.column_units - 1) * g.columns < tokens,
                           what + ": the units cover the call");
+                    // What the tile reads of its activation the preparation has written.
+                    const int read = g.column_units * g.columns;
+                    std::vector<int> written(static_cast<std::size_t>(read), 0);
+                    bool inside = gen::wide_unit_tokens(tokens, g.columns) == read;
+                    for (int cta = 0; inside && cta < gen::wide_prepare_ctas(read); ++cta) {
+                        const int token = gen::wide_prepared_token(cta);
+                        inside          = token + 8 < read;
+                        if (!inside) break;
+                        ++written[static_cast<std::size_t>(token)];
+                        ++written[static_cast<std::size_t>(token + 8)];
+                    }
+                    check(inside && std::ranges::all_of(written, [](int n) { return n == 1; }),
+                          what + ": every token of the units is prepared, once");
                     std::vector<int> summed(static_cast<std::size_t>(g.units() * g.parts), 0);
                     std::vector<int> handed(static_cast<std::size_t>(g.handed()), 0);
                     bool own_place = true;

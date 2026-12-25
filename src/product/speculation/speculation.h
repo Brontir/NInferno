@@ -99,7 +99,15 @@ struct SpeculationSubject {
     // (uploaded beside the target, or embedded in the artifact as a component: either way their
     // weights are not the target's and are counted); empty for an artifact.
     std::vector<spec::DrafterDecl> attached_drafters;
+    // The same subject resolved for another activation mode (subject_at): set by what made it.
+    std::function<SpeculationSubject(ActivationMode)> at_activations;
 };
+
+// The subject for the activation mode its matrices will run in. A round is priced in one mode
+// (spec::GpuKey::activations), and the drafter and its depth follow the price: a start that takes
+// another mode than was asked for resolves its subject in that one, and so does the plan of it. The
+// subject as it is where nothing made it anew (a test's own).
+[[nodiscard]] SpeculationSubject subject_at(const SpeculationSubject& subject, ActivationMode mode);
 
 [[nodiscard]] SpeculationSubject
 speculation_subject(const std::filesystem::path& artifact, int device,

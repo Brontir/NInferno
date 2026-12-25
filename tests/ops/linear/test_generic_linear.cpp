@@ -1674,7 +1674,11 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
             call.segment_rows[s]   = segments[s];
             begin += segments[s];
         }
-        DeviceArena workspace(generic::wide_workspace_bytes(k, out_rows, epilogue, count));
+        // The workspace full of a NaN that no activation holds, and 256 bytes more of it behind.
+        const std::size_t room = generic::wide_workspace_bytes(k, out_rows, epilogue, count);
+        DeviceBuffer memory(room + 256);
+        cuda_check(cudaMemset(memory.p, 0xff, memory.bytes), "mark");
+        DeviceArena workspace(DeviceSpan{memory.p, room});
         const std::uint64_t demotions = generic::route_demotion_count();
         bool ended                    = true;
         {
@@ -1687,6 +1691,20 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
         if (generic::route_demotion_count() != demotions) throw std::runtime_error("wide demoted");
         std::vector<std::uint16_t> rows;
         if (!ended) return rows;
+        // The units' activation is prepared whole, the tokens past the call's last one too: the
+        // tile asks for all of it, and what nobody wrote it would wait for the DRAM for.
+        const generic::WideGrid grid = generic::wide_launch_grid(k, out_rows, epilogue, count);
+        const auto prepared = static_cast<std::ptrdiff_t>(grid.column_units) * grid.superblocks *
+                              16 * generic::wide_step_bytes(grid.columns) / 2;
+        const auto marks = download_bf16(memory.p, memory.bytes / 2);
+        if (std::find(marks.begin(), marks.begin() + prepared, 0xffffU) !=
+            marks.begin() + prepared) {
+            throw std::runtime_error("wide left tokens of its units unprepared");
+        }
+        if (!std::all_of(marks.end() - 128, marks.end(),
+                         [](std::uint16_t v) { return v == 0xffffU; })) {
+            throw std::runtime_error("wide wrote past its workspace");
+        }
         const auto bits = download_bf16(out.p, host.size());
         for (std::int32_t token = 0; token < count; ++token) {
             const auto at = bits.begin() + static_cast<std::ptrdiff_t>(token) * ld;

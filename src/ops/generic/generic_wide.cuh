@@ -86,9 +86,6 @@ inline constexpr int kPrepareMost  = 99 * 1024;
 inline constexpr int kCarveout   = 12;
 inline constexpr int kAskedUnder = 2;
 
-// The CTAs that prepare a call's tokens: one takes tokens q and q + 8 of a sixteen.
-__device__ __forceinline__ int prepared_token(int cta) { return cta / 8 * 16 + cta % 8; }
-
 // A flag of the sums a warp leaves another CTA. Relaxed, not weak: ptxas takes weak memory for
 // unchanged within a kernel and drops a loop that waits for it.
 __device__ __forceinline__ void raise(unsigned* flag) {
@@ -122,8 +119,8 @@ __device__ __forceinline__ float second_value(unsigned pair) {
     return __uint_as_float(pair & 0xffff0000U);
 }
 
-// The activation of a call for units of `columns` tokens, in wide_prepare_ctas CTAs (`ctas`), and
-// its `flags` flags at zero.
+// The activation of a call for units of `columns` tokens, all of theirs (wide_unit_tokens), in
+// `ctas` CTAs, and its `flags` flags at zero.
 template <WideOrder Order>
 __global__ void __launch_bounds__(kPrepareThreads)
     wide_prepare_kernel(const __nv_bfloat16* x, int ldx, int k, int tokens, int columns,
@@ -134,7 +131,7 @@ __global__ void __launch_bounds__(kPrepareThreads)
     for (int i = blockIdx.x * kPrepareThreads + thread; i < flags; i += ctas * kPrepareThreads) {
         out.flags[i] = 0U;
     }
-    const int first = prepared_token(blockIdx.x);
+    const int first = wide_prepared_token(static_cast<int>(blockIdx.x));
     // Its tokens' factors; past the call's last token, zeros.
     const float half     = 0.5F * wide_activation_bound(k);
     auto* const of_warps = reinterpret_cast<float*>(wide_smem);

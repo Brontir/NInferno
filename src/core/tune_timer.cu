@@ -83,6 +83,8 @@ __global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, 
     }
 }
 
+constexpr int kProjectionCtas = 2, kProjectionThreads = 256; // CTAs an SM
+
 int multiprocessors() {
     int device = 0, sms = 0;
     CUDA_CHECK(cudaGetDevice(&device));
@@ -128,11 +130,17 @@ void TuneTimer::flush() {
     if (flush_.bytes > 0) { read_bytes(flush_.p, flush_.bytes, multiprocessors(), stream_); }
 }
 
-void TuneTimer::evict(int i) {
+FillerStep TuneTimer::filler(std::size_t projection, int i) const {
+    // A thread of the projection reads four words at a time, and no part of four.
+    const std::size_t turn = sizeof(uint4) * 4 * kProjectionThreads * kProjectionCtas *
+                             static_cast<std::size_t>(multiprocessors());
+    return filler_step(flush_.bytes, projection, turn, i);
+}
+
+void TuneTimer::evict(int i, std::size_t projection) {
     const int sms = multiprocessors();
-    // Two regions in turn: neither is in the L2 when it is read, whatever ran between.
-    if (const std::size_t half = flush_.bytes / 2; half > 0) {
-        read_bytes(static_cast<const std::byte*>(flush_.p) + (i % 2) * half, half, sms, stream_);
+    if (const BufferPart part = filler(projection, i).evicted; part.bytes > 0) {
+        read_bytes(static_cast<const std::byte*>(flush_.p) + part.at, part.bytes, sms, stream_);
     }
     foreign_code_kernel<0><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
     foreign_code_kernel<1><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
@@ -141,15 +149,15 @@ void TuneTimer::evict(int i) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i, bool release) {
+void TuneTimer::project(void* x, std::size_t bytes, std::size_t projection, int i, bool release) {
     CUDA_CHECK(cudaFuncSetAttribute(projection_kernel,
                                     cudaFuncAttributePreferredSharedMemoryCarveout, 100));
-    const std::size_t half = flush_.bytes / 2;
-    const auto* weight     = static_cast<const std::byte*>(flush_.p) + ((i + 1) % 2) * half;
-    CUDA_CHECK(pdl::launch_dependent({dim3(2 * multiprocessors()), dim3(256), 0, stream_},
-                                     projection_kernel, static_cast<uint4*>(x), bytes / 16,
-                                     reinterpret_cast<const uint4*>(weight),
-                                     std::min(read, half) / 16, release));
+    const BufferPart part = filler(projection, i).projected;
+    const auto* weight    = static_cast<const std::byte*>(flush_.p) + part.at;
+    CUDA_CHECK(pdl::launch_dependent(
+        {dim3(kProjectionCtas * multiprocessors()), dim3(kProjectionThreads), 0, stream_},
+        projection_kernel, static_cast<uint4*>(x), bytes / 16,
+        reinterpret_cast<const uint4*>(weight), part.bytes / 16, release));
 }
 
 void TuneTimer::lead() {

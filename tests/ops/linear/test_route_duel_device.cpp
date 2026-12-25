@@ -131,8 +131,9 @@ private:
 // `companion`: its rounds run beside one.
 void start(const std::filesystem::path& directory, std::string_view driver,
            bool companion = false) {
-    set_route_duel(TuneMode::Off, {}, "");
-    set_route_duel(TuneMode::On, directory, driver, companion);
+    set_route_duel({}, {}, "");
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::Auto, .companion = companion},
+                   directory, driver);
 }
 
 // The duels of a start that has the board to itself. One that does not keeps no winner, and the
@@ -143,7 +144,10 @@ DuelReport quiet_start(std::span<const RecordedCall> calls, cudaStream_t stream)
         std::this_thread::sleep_for(std::chrono::seconds(1));
         report = hold_duels(calls, kEnough, stream);
     }
-    std::cout << report.lengthened << " of " << report.rows << " rows lengthened\n";
+    std::cout << report.lengthened << " of " << report.rows << " rows lengthened, "
+              << report.retaken << " turns taken again, " << report.unsettled
+              << " waits without a pace, " << report.unpaced
+              << " calls whose duel the board left its pace in\n";
     return report;
 }
 
@@ -218,7 +222,46 @@ void check_own(cudaStream_t stream) {
     check(calls.size() == 1 && static_cast<bool>(calls[0].own) != moved && report.known == 1 &&
               report.known_changed == moved && report.held == 0,
           "and the next start launches it there, says so and times nothing");
-    set_route_duel(TuneMode::Off, {}, "");
+    set_route_duel({}, {}, "");
+}
+
+// A start's line names the calls whose timing the board left its pace in.
+void check_line() {
+    DuelReport report;
+    report.held    = 20;
+    report.changed = 3;
+    report.unpaced = 1;
+    report.seconds = 0.6;
+    check(report.text() == "route duel: 20 calls timed in 0.6 s, 3 took another route; the board "
+                           "left its pace in the timing of 1 call, left to the next start",
+          "a start says how many calls a board that left its pace took from its duels");
+    report.held    = 0;
+    report.unpaced = 2;
+    check(
+        report.text() ==
+            "route duel: the board left its pace in the timing of 2 calls, left to the next start",
+        "and says so where it timed nothing else");
+    report.busy          = true;
+    report.rows          = 420;
+    report.lengthened    = 65;
+    report.duels         = 21;
+    report.duels_unpaced = 18;
+    report.seconds       = 2.4;
+    check(report.text() == "route duel: the GPU kept no pace, hot or busy with other work, and "
+                           "2.4 s of timing decided nothing; every route stays, and the next "
+                           "start times again",
+          "a start that lost the pace in most duels says that it kept no winner");
+    report.lengthened = 120;
+    check(report.text().starts_with("route duel: the GPU was busy with other work, and 2.4 s"),
+          "and one whose rows other work lengthened says that");
+    DuelReport none;
+    none.left = none.not_worth = 48;
+    check(none.text() == "route duel: no call timed: the 48 calls with another kernel to try "
+                         "would save too little together",
+          "a start whose calls are not worth a duel says why it timed none");
+    none.not_worth = 0;
+    check(none.text() == "route duel: no call timed",
+          "and one that had no time for them says only that");
 }
 
 } // namespace
@@ -230,6 +273,8 @@ int main() {
     const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
     const Problem problem{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, kRows, kValues,
                           Epilogue::Store};
+    const TempDir directory("ninferno-route-duel");
+    start(directory.path(), "1.0");
     if (duel_menu_query(device, problem, kTokens, 1, false, 0).routes.size() < 2) {
         std::cout << "the ranking scores nothing on this board: no duel to test\n";
         return 77;
@@ -257,7 +302,6 @@ int main() {
         });
     };
 
-    const TempDir directory("ninferno-route-duel");
     std::vector<RecordedCall> calls;
     std::vector<TileRound> rounds;
     start(directory.path(), "1.0", true); // for the rounds: a companion beside them
@@ -304,7 +348,9 @@ int main() {
         const OtherWork work(current_device_ordinal_or_none());
         report = hold_duels(calls, kEnough, stream);
     }
-    std::cout << report.lengthened << " of " << report.rows << " rows lengthened by other work\n";
+    std::cout << report.lengthened << " of " << report.rows << " rows lengthened by other work, "
+              << report.duels_unpaced << " of " << report.duels
+              << " duels off the board's pace beside it\n";
     check(report.busy && kept(), "a start beside other work keeps every route");
     if (failures != 0) {
         if (const auto times = duel_result({problem, kTokens})) {
@@ -363,19 +409,25 @@ int main() {
         };
         check(timed(90, 0).rounds == 0 && kept(), "no round is timed past the seconds");
         report = quiet_start(calls, stream);
-        check(report.held == 1 && report.on_tile == 0, "a call no round has judged is dueled");
+        check(report.held == 1, "a call no round has judged is dueled");
         start(directory.path(), "3.0", true);
-        report = hold_duels(calls, kEnough, stream, timed(90, 1));
-        check(report.tiles.rounds == 1 && report.held == 0 && report.on_tile == 1 &&
-                  selected().route == one.calls[0].tile,
+        auto tiles = timed(90, 1);
+        close_tiles(tiles, rounds);
+        report = hold_duels(calls, kEnough, stream);
+        check(tiles.rounds == 1 && tiles.on_tile >= 1 && tiles.unwritten.empty() &&
+                  report.held == 0 && report.known == 0 && selected().route == one.calls[0].tile &&
+                  selected().evidence.source == "round-tiles",
               "one on the rounds' tile is not");
         start(directory.path(), "3.0", true);
         check(selected().route == one.calls[0].tile && timed(100, 1).rounds == 0,
               "the next start finds it there and times no round");
         start(directory.path(), "4.0", true);
-        report           = hold_duels(calls, kEnough, stream, timed(100, 1));
-        const auto stays = duel_result({problem, kTokens});
-        check(report.busy || (report.held == 1 && stays && stays->round && !stays->round->tile),
+        tiles = timed(100, 1);
+        close_tiles(tiles, rounds);
+        report           = hold_duels(calls, kEnough, stream);
+        const auto words = round_verdicts("test");
+        check(report.busy || (report.held == 1 && duel_result({problem, kTokens}) &&
+                              !words.empty() && words[0].ends_with("it stays without")),
               "where the tile does not help the duel times the call, and the round's word stays");
     }
     start(directory.path() / "route_duel.json", "2.0"); // no directory
@@ -385,8 +437,9 @@ int main() {
               selected().route == unwritten->route,
           "where the file cannot be written the winner serves this start");
 
-    set_route_duel(TuneMode::Off, {}, "");
+    set_route_duel({}, {}, "");
     check_own_workspace();
+    check_line();
     check_own(stream);
     cuda_check(cudaStreamDestroy(stream), "destroy stream");
     if (failures == 0) std::cout << "route duel on a device: ok\n";
