@@ -17,8 +17,8 @@
 #include "ops/common/memory.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/kernel/rmsnorm.cuh"
+#include "ops/linear_attention/gated_delta_net/lanes.cuh"
 #include "ops/linear_attention/gated_delta_net/mixer.h"
-#include "ops/linear_attention/gated_delta_net/recurrent.cuh"
 
 #include <cuda_bf16.h>
 
@@ -29,9 +29,6 @@ namespace ninferno::ops::detail::gated_delta_net {
 namespace mixer {
 
 static_assert(kVector == kStateDim && kWarps * kDvPerWarp == kRows && kThreads == 32 * kWarps);
-
-inline constexpr int kLaneRows    = kDvPerWarp / 2; // of the state in a lane
-inline constexpr int kLaneColumns = 2 * kQkPerLane; // and columns: two parts of kQkPerLane
 
 } // namespace mixer
 
@@ -109,15 +106,6 @@ struct MixCall {
     }
 };
 
-struct Float4 {
-    float at[4];
-};
-
-__device__ __forceinline__ Float4 floats_of(uint2 bits) {
-    const float2 lo = bf16x2_bits_to_float2(bits.x), hi = bf16x2_bits_to_float2(bits.y);
-    return {{lo.x, lo.y, hi.x, hi.y}};
-}
-
 __device__ __forceinline__ unsigned bf16x2_bits(float a, float b) {
     const __nv_bfloat162 pair = __floats2bfloat162_rn(a, b);
     return load_vec<unsigned>(&pair);
@@ -177,9 +165,8 @@ __device__ __forceinline__ void mix_vectors(const MixCall<StateT>& c, int index)
 #pragma unroll
             for (int k = 0; k < kQkPerLane; ++k) { squares += v.at[k] * v.at[k]; }
             const float inverse = rsqrtf(warp_sum(squares) + kQkL2NormEps);
-            // Lane j of a row takes parts j and j + 16.
             store_vec(c.vectors[kind] + static_cast<std::int64_t>(vector >> 1) * kStateDim +
-                          (lane & 15) * mixer::kLaneColumns + (lane >> 4) * kQkPerLane,
+                          lane_place(lane),
                       bits);
             if (lane == 0) { c.inverses[vector] = kind == 0 ? inverse * c.scale : inverse; }
             if (kind == 1) {
@@ -275,23 +262,6 @@ __device__ __forceinline__ float mix_sum(const float (&value)[4], int lane) {
     return one;
 }
 
-using LaneState  = float[mixer::kLaneRows][mixer::kLaneColumns];
-using LaneVector = float[mixer::kLaneColumns];
-
-// A lane's rows of the state times its columns of a vector.
-__device__ __forceinline__ void mix_products(const LaneState& state, const LaneVector& vector,
-                                             float* out) {
-#pragma unroll
-    for (int r = 0; r < mixer::kLaneRows; ++r) {
-        float part[2] = {0.0f, 0.0f};
-#pragma unroll
-        for (int k = 0; k < mixer::kLaneColumns; ++k) {
-            part[k / kQkPerLane] += state[r][k] * vector[k];
-        }
-        out[r] = part[0] + part[1];
-    }
-}
-
 // The recurrence over the staged tokens, in recurrent.cuh's arithmetic. A token's output and the
 // next token's product read the same state, so one reduction gives both.
 template <bool Sides, class StateT>
@@ -302,29 +272,14 @@ struct MixRecurrence {
     const int lane, row; // its lane and its row of the output
 
     __device__ __forceinline__ void load(LaneVector& out, int token, int kind) const {
-        const uint4 bits =
-            load_vec<uint4>(stage.vector(token, kind) + (lane & 15) * mixer::kLaneColumns);
-        const Float4 lo = floats_of(make_uint2(bits.x, bits.y)),
-                     hi = floats_of(make_uint2(bits.z, bits.w));
-#pragma unroll
-        for (int k = 0; k < kQkPerLane; ++k) { out[k] = lo.at[k], out[kQkPerLane + k] = hi.at[k]; }
+        load_lane_vector(out, stage.vector(token, kind), lane);
     }
 
     // `to`: `from` past the transition of `token`, whose product with its key `mine` holds.
     __device__ __forceinline__ void step(LaneState& to, const LaneState& from,
                                          const LaneVector& key, int token, float mine) const {
-        const float4 s    = load_vec<float4>(stage.scalars(token));
-        const float v     = __bfloat162float(stage.values(token)[row - t.rows]);
-        const float delta = s.y * (v - s.x * (mine * s.z));
-        const float own   = delta * s.z;
-#pragma unroll
-        for (int r = 0; r < mixer::kLaneRows; ++r) {
-            const float by = __shfl_sync(kFullWarpMask, own, (lane & 16) + 8 + 4 * r);
-#pragma unroll
-            for (int k = 0; k < mixer::kLaneColumns; ++k) {
-                to[r][k] = s.x * from[r][k] + by * key[k];
-            }
-        }
+        lane_transition(to, from, key, load_vec<float4>(stage.scalars(token)), mine,
+                        __bfloat162float(stage.values(token)[row - t.rows]), lane, 8, 4);
     }
 
     __device__ __forceinline__ void publish(int token, float mine) const {
@@ -342,10 +297,10 @@ struct MixRecurrence {
             LaneState own;
             float sums[4]{};
             load(vector, side, 1);
-            mix_products(state, vector, sums + 2);
+            lane_products(state, vector, sums + 2);
             step(own, state, vector, side, mix_sum(sums, lane));
             load(vector, side, 0);
-            mix_products(own, vector, sums);
+            lane_products(own, vector, sums);
             publish(side, mix_sum(sums, lane));
         }
     }
@@ -355,15 +310,15 @@ struct MixRecurrence {
         LaneVector key, query;
         float sums[4]{};
         load(key, 0, 1);
-        mix_products(state, key, sums + 2);
+        lane_products(state, key, sums + 2);
         float mine = mix_sum(sums, lane);
         for (int token = 0; token < chain; ++token) {
             step(state, state, key, token, mine);
             load(query, token, 0);
-            mix_products(state, query, sums);
+            lane_products(state, query, sums);
             if (token + 1 < chain) {
                 load(key, token + 1, 1);
-                mix_products(state, key, sums + 2);
+                lane_products(state, key, sums + 2);
             }
             mine = mix_sum(sums, lane);
             publish(token, mine);
@@ -462,22 +417,11 @@ __global__ void __launch_bounds__(mixer::kThreads)
     t.slot    = c.initial_slots[t.batch];
     // The state is the last fold's: its loads go out before the wait.
     LaneState state;
-    const int row0     = t.rows + warp * kDvPerWarp; // the warp's four
-    const StateT* rows = c.states +
-                         ((static_cast<std::int64_t>(t.slot) * c.heads.H_v + t.head) * kStateDim +
-                          row0 + (lane >> 4) * 2) *
-                             kStateDim +
-                         (lane & 15) * kQkPerLane;
-#pragma unroll
-    for (int r = 0; r < mixer::kLaneRows; ++r) {
-#pragma unroll
-        for (int part = 0; part < 2; ++part) {
-            float four[kQkPerLane];
-            load_qk_lane(four, rows + r * kStateDim, part * (kStateDim / 2));
-#pragma unroll
-            for (int k = 0; k < kQkPerLane; ++k) { state[r][part * kQkPerLane + k] = four[k]; }
-        }
-    }
+    const int row0 = t.rows + warp * kDvPerWarp; // the warp's four
+    load_lanes(state,
+               c.states + (static_cast<std::int64_t>(t.slot) * c.heads.H_v + t.head) * kStateDim *
+                              kStateDim,
+               row0, lane);
     pdl::wait_for_dependencies();
     mix_values<Sides>(stage, c, t);
     mix_fetch(stage, c, t, convolvers);
