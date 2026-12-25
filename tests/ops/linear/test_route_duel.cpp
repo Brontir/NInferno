@@ -145,8 +145,8 @@ void check_pace() {
     });
     check(step >= 36 + 40 && step <= 36 + 52 && std::abs(pace.us() - 836) < 3,
           "a board that had rested has settled once its rows lay level for the wait's length");
-    check(pace.keeps(840) && pace.keeps(828) && !pace.keeps(870) && !pace.keeps(975),
-          "a row within 3 % keeps the pace");
+    check(pace.keeps(840) && pace.keeps(828) && pace.keeps(880) && !pace.keeps(975),
+          "a row within what a board's clocks move it by keeps the pace");
 
     // A window: 10 ms at 1.6 times the pace, 30 ms of anything, 12 ms at 1.05, the pace again.
     const auto window = [](int t) {
@@ -158,11 +158,11 @@ void check_pace() {
     };
     Pace slow;
     (void)settles(slow, 60, [](int) { return 37.4; });
-    check(slow.settled() && !slow.keeps(1.59 * 37.4) && !slow.keeps(1.05 * 37.4),
-          "neither a slow window's rows nor those of its end keep the pace");
+    check(slow.settled() && !slow.keeps(1.59 * 37.4) && !slow.keeps(1.19 * 37.4),
+          "a slow window's rows do not keep the pace, those of its edge neither");
     const int back = settles(slow, 300, window);
     check(back >= 52 + 40 && back <= 52 + 52 && std::abs(slow.us() - 37.45) < 0.2,
-          "and the wait outlasts the window, the level 10 ms in it too");
+          "and the wait outlasts the window, the level 10 ms in it and its end, 5 % over, too");
 
     // One long row in a level wait, a frame of a desktop's, does not hold the wait up.
     Pace frame;

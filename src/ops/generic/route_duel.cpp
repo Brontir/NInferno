@@ -64,13 +64,16 @@ constexpr double kBusy       = 0.20;
 // A board's pace has settled when the timer's row took the same for this long: each quarter of
 // the time lies within kLevel of the whole, by the median of its rows, kLevelRows of them at
 // least. A slow window of an RTX 2080 Ti holds one pace for 10 ms at most. A row within kOffPace
-// of the settled pace keeps it (the rows of a quiet board repeat to 0.3 %; the last 15 ms of a
-// slow window are 4 to 7 % over) and moves it by kFollow of the difference.
+// of the settled pace keeps it, and moves it by kFollow of the difference: a quiet board's rows
+// wander by what its clocks do under the calls' different loads (an RTX 3090's 166 to 181 us
+// about 170 over the 290 turns of a start, an RTX 4090's and an RTX 2080 Ti's within 3 %), and a
+// slow window's are 19 % over at its edge and 40 to 85 % inside. Its last 15 ms, 4 to 7 % over,
+// pass in the wait that the window's first turn begins.
 constexpr double kSettledMs      = 50.0;
 constexpr std::size_t kQuarters  = 4;
 constexpr std::size_t kLevelRows = 2;
 constexpr double kLevel          = 0.01;
-constexpr double kOffPace        = 0.03;
+constexpr double kOffPace        = 0.12;
 constexpr double kFollow         = 0.25;
 // The share of a call's time a duel saves: this much where the ranking's first two scores are
 // equal, and less by this rate over their gap; and this much a point of score the route it takes

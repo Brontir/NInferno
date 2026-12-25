@@ -133,8 +133,8 @@ public:
 
     [[nodiscard]] double us() const noexcept { return us_; }
 
-    // Whether a row of `us` keeps the settled pace. One that does moves it a little: a board's
-    // clocks drift.
+    // Whether a row of `us` keeps the settled pace, within what a quiet board's clocks move it by.
+    // One that does moves the pace a little.
     [[nodiscard]] bool keeps(double us);
 
 private:

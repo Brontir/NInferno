@@ -9,10 +9,11 @@
 // A turn's rows count at the board's settled pace only (route_duel.h, Pace). The timer has a row of
 // its own, the same for every call: it launches that row and the call's in turn until the board has
 // settled (82 ms on an RTX 2080 Ti, whose rows are 14 % longer for the first 36), times it ahead of
-// every turn, and takes a turn again when that row was off the pace: at once where the next ones
-// are back on it (a desktop's frame), after another wait where they are not. A wait ends after
-// 0.3 s whatever the board does, and a timer whose waits have taken a second, and a fifth of its
-// life, times the board as it comes: a start does not hang on a board that other work loads.
+// every turn, and takes a turn again when that row was off the pace, by more than a board's clocks
+// move it: at once where the next ones are back on it (a desktop's frame), after another wait
+// where they are not. A wait ends after 0.3 s whatever the board does, and a timer whose waits
+// have taken a second, and a fifth of its life, times the board as it comes: a start does not hang
+// on a board that other work loads.
 //
 // The kernel before counts on the boards that let a launch start under it (sm_90 and up): a
 // projection of two launches, a quantizer and the product, hides both under a long one and one
