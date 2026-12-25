@@ -35,9 +35,9 @@ def assistant_config(source: dict) -> dict:
         ["Gemma4UnifiedAssistantForCausalLM"],
     ):
         raise ValueError("expected a Gemma4AssistantForCausalLM checkpoint")
-    if source.get("use_ordered_embeddings", False):
-        # The centroid-ordered head needs a token ordering table these checkpoints do not ship.
-        raise ValueError("assistant: the ordered-embedding head is not implemented")
+    # `use_ordered_embeddings` (E2B's and E4B's): a phone scores the tokens of the head's 32 best
+    # clusters of 2048 instead of the vocabulary. The head is the tied embedding in both and is
+    # read whole or as a shortlist here, so the two tensors of clusters are left out.
     raw = source.get("text_config")
     if not isinstance(raw, dict):
         raise ValueError("assistant: text_config is missing")
@@ -61,7 +61,13 @@ def assistant_config(source: dict) -> dict:
         ),
         "full_attention": (
             _positive(raw.get("global_head_dim"), "assistant.global_head_dim"),
-            _positive(raw.get("num_global_key_value_heads"), "assistant.num_global_key_value_heads"),
+            # Without a number of their own the full layers have the sliding ones' (E2B, E4B).
+            _positive(
+                raw.get("num_key_value_heads")
+                if raw.get("num_global_key_value_heads") is None
+                else raw["num_global_key_value_heads"],
+                "assistant.num_global_key_value_heads",
+            ),
         ),
     }
     result = {
