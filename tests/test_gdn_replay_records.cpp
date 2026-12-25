@@ -120,6 +120,19 @@ int main() {
     failures += expect_throw([&] { (void)records.layer(0, 0); }, "zero active rows");
     failures += expect_throw([&] { (void)records.layer(0, 6); }, "excess active rows");
 
+    // A launch window's rows in the same storage: as many columns as all the rows had.
+    const auto wide = records.laid_out(1, 20);
+    failures += expect_shape(wide.value, 128, 6, 20, 3, "one row's value plane");
+    failures += expect(wide.spec.width == 20 && wide.spec.record_capacity == 1 &&
+                           wide.gate.data == records.gate.data &&
+                           wide.value.bytes() == records.value.bytes(),
+                       "one row does not take the rows' storage");
+    const auto rows = wide.laid_out(5, 4);
+    failures += expect_shape(rows.key, 128, 2, 4, 15, "five rows' key plane");
+    failures += expect_throw([&] { (void)records.laid_out(2, 11); }, "rows past the columns");
+    failures += expect_throw([&] { (void)records.laid_out(1, 1); }, "a round of one column");
+    failures += expect_throw([&] { (void)records.laid_out(0, 4); }, "a window of no rows");
+
     failures += expect_size(record_bytes({.layers          = 48,
                                           .record_capacity = 8,
                                           .width           = 6,

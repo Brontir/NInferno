@@ -146,10 +146,12 @@ void test_decoder_layout() {
 void test_round_layout() {
     ninferno::LayoutBuilder builder;
     q36::RoundStateLayout round = q36::begin_round_state_layout(
-        builder, q36::RoundStateSpec{.hidden       = 32,
-                                     .output_rows  = 128,
-                                     .draft_window = 5,
-                                     .backend      = ninferno::SpeculativeBackend::Mtp});
+        builder, q36::RoundStateSpec{.hidden         = 32,
+                                     .output_rows    = 128,
+                                     .batch_capacity = 2,
+                                     .draft_window   = 5,
+                                     .columns        = 12,
+                                     .backend        = ninferno::SpeculativeBackend::Mtp});
     const ninferno::TensorRegion exact_prefill =
         builder.add_tensor(ninferno::DType::BF16, {32, 16}, 256, "exact prefill hidden");
     q36::complete_round_state_layout(builder, round);
@@ -164,8 +166,8 @@ void test_round_layout() {
            "exact prefill extension retains established round-region order");
     expect(round.mtp.has_value() && round.mtp->position.shape[0] == 1,
            "MTP prefill scratch is explicit");
-    expect(round.mtp_decode.has_value() && round.mtp_decode->alignment_ids.shape[0] == 6 &&
-               round.mtp_decode->alignment_ids.shape[1] == 1,
+    expect(round.mtp_decode.has_value() && round.mtp_decode->alignment_ids.shape[0] == 12 &&
+               round.mtp_decode->target_logits.shape[1] == 12,
            "MTP decode frame is explicit");
 
     ninferno::LayoutBuilder speculative_builder;
@@ -173,13 +175,14 @@ void test_round_layout() {
         speculative_builder, q36::RoundStateSpec{.hidden       = 32,
                                                  .output_rows  = 128,
                                                  .draft_window = 15,
+                                                 .columns      = 16,
                                                  .backend = ninferno::SpeculativeBackend::DFlash});
     q36::complete_round_state_layout(speculative_builder, dflash);
     (void)speculative_builder.finish(256);
     expect(dflash.logits.shape[1] == 1 && dflash.dflash_prefill.has_value() &&
                dflash.dflash_prefill->local_append_count.shape[0] == 1 &&
                dflash.dflash_decode.has_value() &&
-               dflash.dflash_decode->draft_tokens.shape[0] == 15,
+               dflash.dflash_decode->draft_tokens.shape[0] == 16,
            "K=15 DFlash storage is backend-owned");
     expect(!dflash.mtp.has_value() && !dflash.mtp_decode.has_value(),
            "DFlash layout does not allocate MTP storage");
@@ -696,14 +699,19 @@ void test_neutral_cache_opportunities() {
 // DFlash graph profiles of one topology class share one executable, switched by
 // cudaGraphExecUpdate: the drafter's sliding attention must take the same route (direct, or split
 // with its reduce kernel) at every profile of a class. The Qwen3.6 drafter queries k + 1 columns,
-// the dense drafter its whole 16-column block; its local envelope is [0, the profile's max].
-void test_dflash_graph_classes_follow_sliding_routes() {
+// the dense drafter its whole 16-column block; its local envelope is [0, the profile's max]. The
+// ranges of a DFlash2 round are one class.
+void test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend backend) {
     namespace ops = ninferno::ops::detail;
     for (const std::uint32_t capacity : {2048U, 8192U}) {
         for (std::uint32_t batch = 1; batch <= 8; ++batch) {
             for (const std::uint32_t k : {1U, 3U, 7U, 8U, 15U}) {
-                const auto profiles = q36::detail::dflash_graph_profiles(
-                    ninferno::SpeculativeBackend::DFlash, capacity, k, batch);
+                const auto profiles =
+                    q36::detail::dflash_graph_profiles(backend, capacity, k, batch);
+                expect(backend != ninferno::SpeculativeBackend::DFlash2 ||
+                           std::ranges::all_of(profiles,
+                                               [](const auto& p) { return p.topology_class == 0; }),
+                       "a DFlash2 round's ranges share one topology");
                 for (const std::uint32_t window : {2048U, 4096U}) {
                     for (const std::int32_t tokens : {static_cast<std::int32_t>(k + 1), 16}) {
                         const auto route = [&](const auto& profile) {
@@ -809,7 +817,8 @@ void test_truncated_reuse_frontier() {
 }
 
 int main() {
-    test_dflash_graph_classes_follow_sliding_routes();
+    test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend::DFlash);
+    test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend::DFlash2);
     test_decoder_layout();
     test_round_layout();
     test_mtp_alignment();

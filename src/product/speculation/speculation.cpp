@@ -440,12 +440,13 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
-    if (picked.backend == SpeculativeBackend::Mtp) { // copy rounds ride MTP
-        picked.ngram_draft_tokens = given.ngram_draft_tokens;
-        picked.ngram_min_match    = given.ngram_min_match;
-    }
     if (drafts_beside_chains(picked.backend)) {
         picked.side_draft_tokens = given.side_draft_tokens;
+        // DFlash2 verifies copies only where it verifies side drafts.
+        if (picked.backend == SpeculativeBackend::Mtp || given.side_draft_tokens != 0) {
+            picked.ngram_draft_tokens = given.ngram_draft_tokens;
+            picked.ngram_min_match    = given.ngram_min_match;
+        }
     }
     return picked;
 }

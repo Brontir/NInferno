@@ -192,31 +192,37 @@ void speculative_draft_columns_launch(const Tensor& choices, const Tensor& proba
                                       const Tensor& base_positions, const Tensor& current_extents,
                                       const Tensor& room, const Tensor& whole_chains,
                                       SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
-                                      cudaStream_t stream) {
+                                      cudaStream_t stream, const SpeculativeCopies* copies) {
     const auto ints = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
     const auto made = [](Tensor& t) { return static_cast<std::int32_t*>(t.data); };
-    const SpeculativeDraftColumnsArgs args{.choices = ints(choices),
-                                           .probabilities =
-                                               static_cast<const float*>(probabilities.data),
-                                           .anchors        = ints(anchors),
-                                           .drafts         = ints(drafts),
-                                           .base_positions = ints(base_positions),
-                                           .extents        = ints(current_extents),
-                                           .room           = ints(room),
-                                           .whole_chains   = ints(whole_chains),
-                                           .verify_ids     = made(out.verify_ids),
-                                           .verify_drafts  = made(out.verify_drafts),
-                                           .positions      = made(out.positions),
-                                           .places         = made(out.places),
-                                           .rope_positions = made(out.rope_positions),
-                                           .valid_columns  = made(out.valid_columns),
-                                           .chain_extents  = made(out.chain_extents),
-                                           .chain_columns  = made(out.chain_columns),
-                                           .sharpness      = law.sharpness,
-                                           .cover          = law.cover,
-                                           .ranks          = choices.ne[0],
-                                           .k              = drafts.ne[0],
-                                           .cols           = out.verify_ids.ne[0]};
+    const Tensor none{};
+    const SpeculativeDraftColumnsArgs args{
+        .choices        = ints(choices),
+        .probabilities  = static_cast<const float*>(probabilities.data),
+        .anchors        = ints(anchors),
+        .drafts         = ints(drafts),
+        .base_positions = ints(base_positions),
+        .extents        = ints(current_extents),
+        .room           = ints(room),
+        .whole_chains   = ints(whole_chains),
+        .copies         = ints(copies ? copies->tokens : none),
+        .copy_misses    = static_cast<const float*>((copies ? copies->misses : none).data),
+        .copy_counts    = ints(copies ? copies->counts : none),
+        .verify_ids     = made(out.verify_ids),
+        .verify_drafts  = made(out.verify_drafts),
+        .positions      = made(out.positions),
+        .places         = made(out.places),
+        .rope_positions = made(out.rope_positions),
+        .valid_columns  = made(out.valid_columns),
+        .chain_extents  = made(out.chain_extents),
+        .chain_columns  = made(out.chain_columns),
+        .copied_drafts  = made(out.copied_drafts),
+        .sharpness      = law.sharpness,
+        .cover          = law.cover,
+        .copy_odds      = copies ? copies->odds : 1.0F,
+        .ranks          = choices.ne[0],
+        .k              = drafts.ne[0],
+        .cols           = out.verify_ids.ne[0]};
     speculative_draft_columns_kernel<<<drafts.ne[1], 32, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }

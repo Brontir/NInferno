@@ -52,8 +52,8 @@ namespace ninferno::product {
 
 // A choice a product took from the profile (or one of its fallbacks) with the settings the
 // operator gives every configuration: the watchdog's window, minimum rounds and shared trip floor,
-// and the copy rounds that ride MTP (--ngram-*). The profile picks what drafts and how deep; these
-// stay as given, in the CLI as in the server.
+// the side drafts and the copies (--ngram-*) where its rounds verify them. The profile picks what
+// drafts and how deep; these stay as given, in the CLI as in the server.
 [[nodiscard]] SpeculativeOptions with_given_settings(SpeculativeOptions picked,
                                                      const SpeculativeOptions& given);
 
