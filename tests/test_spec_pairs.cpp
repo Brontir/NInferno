@@ -323,6 +323,10 @@ int main() {
             expect(sp::columns_served(alone, best, 1).yield == 1 &&
                        sp::columns_served(alone, best, 1).over == 1,
                    "the chains alone where the Engine's rounds have none");
+            expect(std::abs(sp::profile_round_costs(served).at(best.label()) /
+                                sp::profile_round_costs(alone).at(best.label()) -
+                            1) < 1e-9,
+                   "a plan's round cost is the chains' alone, as a tune times it");
             const auto cost = [&](std::int32_t streams, const sp::ColumnsServed& columns) {
                 return *prices.round_cost(best, {}, streams) * columns.over / columns.yield;
             };

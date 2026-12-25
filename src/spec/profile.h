@@ -240,9 +240,11 @@ struct Profile {
     // nobody priced it: the one-request gain then stands as a ceiling.
     std::map<std::string, std::map<std::int32_t, double>> joint_scale;
     // One request's round price at each configuration and depth joint_scale prices (R_1), by
-    // label. Only the ratio of two depths is read: a depth the profile did not measure is priced
-    // from a deeper one it did
-    // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
+    // label, in plain steps; with columns (draft_columns) the served round's over what they add to
+    // the chain's tokens, so that it is a price of those. A depth the profile did not measure is
+    // priced from a deeper one it did by the ratio of the two (priced_gain, #1486), and the
+    // expert offload adds its misses (price_expert_offload). Not written to a profile file; empty
+    // where nobody priced it.
     std::map<std::string, double> round_price_one;
     // What side drafts do to a round's price (SpeculativeOptions::side_draft_tokens), by
     // configuration label (MTP's) and number of streams, 1..kPricedStreams: entry m - 1 is the

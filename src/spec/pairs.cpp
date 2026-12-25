@@ -548,7 +548,11 @@ std::map<std::string, double> round_costs(const Profile& tune) {
 } // namespace
 
 std::map<std::string, double> profile_round_costs(const Profile& profile) {
-    return round_costs(profile);
+    auto costs = round_costs(profile);
+    for (auto& [label, cost] : costs) {
+        cost /= columns_served(profile, SpecConfig::parse(label), 1).over;
+    }
+    return costs;
 }
 
 namespace {

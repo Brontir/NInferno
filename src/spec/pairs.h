@@ -97,8 +97,9 @@ struct MeasuredPair {
 // What a round costs in a profile's measurements, by configuration label: per corpus section the
 // seconds a round over plain decode's seconds a token, the mean over the sections both measured
 // (plain decode steps a round). Of a priced profile it is the price's R(k); of a measured one, the
-// measuring card's. The plan reports it (its speculation's "round_cost") so
-// that a user's spec-tune can be held to it (tools/kit/validate.py).
+// measuring card's. Of the chain's round alone, without the columns a server fills beside it
+// (Profile::draft_columns), as spec-tune times it: the plan reports it (its speculation's
+// "round_cost") so that a user's spec-tune can be held to it (tools/kit/validate.py).
 [[nodiscard]] std::map<std::string, double> profile_round_costs(const Profile& profile);
 
 // A load table from the depth in force at 2, 3, ... streams, as the Engine reads one (the last
