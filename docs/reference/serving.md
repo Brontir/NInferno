@@ -57,7 +57,10 @@ searched.
   (401, 404) is never covered by it. A commit's answer is kept for good. `--refetch` and
   ninferno-ui's moved-branch check ask the hub past a kept answer.
 - The served model id is the hub id.
-- `--prepare-only` fetches and converts, then exits (no GPU).
+- `--prepare-only` fetches and converts what a start with the same options takes on this machine's
+  GPU (for a GGUF repository without `--quant` the same quantization, with the same drafters), then
+  exits. It holds nothing on the card while it does. On a machine without a GPU it takes the fetch's
+  default file, and drafters only with `--with-drafters`: name the quantization there.
 - A GGUF hub model's separate drafters (a separate download: Gemma 4's assistant, a Qwen DFlash
   drafter) are an axis of the configuration choice: a start attaches them when the speculation on
   this GPU rests on one (the plan before the download): the choice drafts with it, or the profile
@@ -1915,7 +1918,7 @@ contract.
 |---|---|---:|
 | `--recipe NAME` | conversion recipe of a hub model or checkpoint | the official one |
 | `--quant LABEL` | the GGUF quantization of a hub model | NVFP4, MXFP4, Q8_0, BF16, ... in that order |
-| `--prepare-only` | fetch and convert, then exit | off |
+| `--prepare-only` | fetch and convert what a start takes, then exit | off |
 | `--build-manifest` | as the first argument: print what this binary holds of the generic GEMM kernels and the compilers that built it as JSON, then exit, no GPU and no model ([build manifest](#build-manifest)) | off |
 | `--plan` | print the plan ladder, the rung the free memory picks now and the advice, then exit without serving ([automatic context selection](#automatic-context-selection)) | off |
 | `--json` | with `--plan`: print it as JSON | off |
