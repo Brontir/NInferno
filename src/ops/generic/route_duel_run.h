@@ -2,9 +2,9 @@
 
 // A start's duels and its rounds' word on the tile (route_duel.h), with a device: the dense calls
 // its round graphs launch are recorded while a Program captures them. Beside a companion the
-// kinds of round no earlier start has settled are replayed with the tile and without it, and on a
-// board the ranking's fit has no race of the calls no earlier start has settled are timed on the
-// model's own weights (round_timer.h), both before the served Program captures its graphs.
+// kinds of round no earlier start has settled are replayed with the tile and without it, and the
+// calls no earlier start has settled are timed on the model's own weights (round_timer.h), both
+// before the served Program captures its graphs.
 
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/round_timer.h"
