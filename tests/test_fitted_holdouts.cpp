@@ -440,6 +440,8 @@ const std::vector<Spec>& specs() {
         {fit::kQ4Q5AttnInput, Mode::Definitions, {"kMeasured"}}, // chip -> recorded table
         {fit::kBf16CausalPlan, Mode::RecordedOnly, {}},
         {fit::kInt8CausalPlan, Mode::RecordedOnly, {}},
+        {fit::kBf16CausalSplit, Mode::RecordedOnly, {}},
+        {fit::kInt8CausalSplit, Mode::RecordedOnly, {}},
         {fit::kNvfp4AttnInput, Mode::RecordedOnly, {}},
         {fit::kNvfp4LinearAdd, Mode::RecordedOnly, {}},
         {fit::kNvfp4LinearSwiglu, Mode::RecordedOnly, {}},
