@@ -46,7 +46,7 @@
   "key": {
    "artifact_id": "794326c9afe248d28c129fe5598ad3c6",
    "drafters": "",
-   "engine": "ninferno-spec-1",
+   "engine": "ninferno-spec-2",
    "gpu": "gb203:70sm"
   },
   "measurements": [

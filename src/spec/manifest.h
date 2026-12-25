@@ -28,6 +28,7 @@
 
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -125,10 +126,11 @@ struct ResolvedSpeculation {
     // configuration choice to weigh every drafter (product::subject_of_mode). Empty for a local
     // tune and where the profile drafts with every kind carried.
     std::vector<ResolvedSpeculation> other_kinds;
-    // A planned target's round facts (resolve_planned_speculation): the registry record its
-    // profile came from, else the nearest pair of a drafter kind it carries. The plan prices the
-    // load table with them before the artifact exists (spec::price_load); a start reads the
-    // artifact's own instead. nullopt for a resolved artifact.
+    // A planned target's round facts (resolve_planned_speculation): its source file's own weights
+    // where the plan knows them, with the drafters of the registry record its profile came from,
+    // else of the nearest pair of a drafter kind it carries, or that record's alone. The plan
+    // prices the load table with them before the artifact exists (spec::price_load); a start reads
+    // the artifact's own instead. nullopt for a resolved artifact.
     std::optional<RoundFacts> planned_facts;
     // The draft head rows the planned target's conversion will keep (resolve_planned_speculation's
     // `rows`): the load table's price reads them with planned_facts.
@@ -169,14 +171,15 @@ struct ModelEntry;
 // The lab's pairs answer first (spec/pairs.h): by `weights` (the planned files' identity, "":
 // unknown), the drafters the manifest attaches or the components carry, `quant`'s bit class and
 // the `engine` family, and `repo` (org/name@commit: its sibling quantizations, spec::pair_choice);
-// then the published profiles as above. Their rounds are priced at `rows`, the draft head rows the
-// conversion will keep (convert::planned_proposal), as a start prices the artifact's own; absent:
-// the lab artifact's.
+// then the published profiles as above. Their rounds are priced from `facts`, the source file's own
+// weights (null: the lab artifact's), at `rows`, the draft head rows the conversion will keep
+// (convert::planned_proposal; absent: the lab artifact's), as a start prices the artifact's own.
 [[nodiscard]] ResolvedSpeculation resolve_planned_speculation(
     const std::optional<SpeculationManifest>& manifest, const ModelEntry* entry,
     const std::set<std::string>& components, const GpuKey& gpu, const std::filesystem::path& label,
     std::string_view weights = {}, std::string_view quant = {}, std::string_view engine = {},
-    std::string_view repo = {}, const std::optional<ProposalRows>& rows = {});
+    std::string_view repo = {}, const std::optional<ProposalRows>& rows = {},
+    std::shared_ptr<const RoundFacts> facts = {});
 
 // Why the tune at `tune` would not serve the artifact `artifact_id` on GPU class `gpu_class` (the
 // device's full class id, as resolve_speculation checks it; empty: the GPU is not checked, for a

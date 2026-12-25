@@ -4,9 +4,11 @@
 
 #include "core/quant_label.h"
 #include "core/hub_revision.h"
+#include "spec/engine_support.h"
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
+#include "spec/round_cost.h"
 
 #include <nlohmann/json.hpp>
 
@@ -18,6 +20,8 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,10 +38,13 @@ void expect(bool ok, const std::string& what) {
     }
 }
 
+// A fixture as a record of this build's engine, whatever version measured it.
 sp::MeasuredPair load(const std::string& name) {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/spec_pairs/" + name +
                      ".json");
-    return sp::parse_pair(nlohmann::json::parse(in));
+    auto pair            = sp::parse_pair(nlohmann::json::parse(in));
+    pair.tune.key.engine = sp::kSpecEngineVersion;
+    return pair;
 }
 
 } // namespace
@@ -60,55 +67,30 @@ int main() {
                    again.tune.measurements.size() == ada_q4.tune.measurements.size(),
                "a pair round-trips through its JSON");
     }
-    // Deep drafts and load are a generation's: taken where two cards of the generation measured the
-    // pair and chose alike. Ada verifies deep DFlash blocks cheaply (dflash:15 thinking on the
-    // RTX 4070 Ti); one card is not two, so alone it gives the portable choice.
+    // Nothing prices a step (no card asked, or no facts of the weights): the rounds are the lab
+    // cards' own, in plain steps, so no choice drafts deeper than such a round carries to another
+    // card (kPortableDepth) nor for a second request, however many cards agree on a deeper one (Ada
+    // verifies the 9B's dflash:15 cheaply).
     {
-        const auto one = sp::profile_for_target({&ada_q4}, "sm89");
+        const auto one = sp::profile_for_target({&ada_q4});
         expect(one.thinking.config.enabled() && one.thinking.config.k <= sp::kPortableDepth,
-               "one card of the generation: the portable depth: " + one.thinking.config.label());
-        auto second = ada_q4; // the same measurement on a second Ada card
+               "one lab card: the portable depth: " + one.thinking.config.label());
+        auto second         = ada_q4; // the same measurement on a second Ada card
         second.tune.key.gpu = "ad102:128sm";
-        const auto two = sp::profile_for_target({&ada_q4, &second}, "sm89");
-        expect(two.thinking.config.label() == "dflash:15",
-               "two cards of the generation that agree: the measured best depth: " +
+        const auto two      = sp::profile_for_target({&ada_q4, &second});
+        expect(two.thinking.config.enabled() && two.thinking.config.k <= sp::kPortableDepth,
+               "two lab cards that agree: still the portable depth: " +
                    two.thinking.config.label());
         expect(two.load.size() == 1 && two.load[0].lanes == 2 && two.load[0].depth == 0,
-               "no load bounds measured: one request at a time");
-        auto slower = second; // a second card on which depth 15 loses its thinking lead
-        for (auto& m : slower.tune.measurements) {
-            if (m.config.k == 15) { m.seconds *= 2; }
-        }
-        // A second card whose plain decode is 2 % faster: every round costs more plain steps (a
-        // higher break-even), the order of the configurations and so the choice unchanged.
-        auto costlier = second;
-        for (auto& m : costlier.tune.measurements) {
-            if (!m.config.enabled()) { m.seconds *= 0.98; }
-        }
-        const auto ab = sp::profile_for_target({&ada_q4, &costlier}, "sm89");
-        const auto ba = sp::profile_for_target({&costlier, &ada_q4}, "sm89");
-        expect(ab.thinking.config.label() == "dflash:15" &&
-                   ab.thinking.floor_tokens_per_round == ba.thinking.floor_tokens_per_round &&
-                   ab.thinking.floor_tokens_per_round > two.thinking.floor_tokens_per_round,
-               "agreeing cards: the highest break-even, whatever their order");
-        const auto twice = sp::profile_for_target({&ada_q4, &ada_q4}, "sm89");
-        expect(twice.thinking.config.k <= sp::kPortableDepth,
-               "one card's measurement twice is one card: " + twice.thinking.config.label());
-        const auto split = sp::profile_for_target({&ada_q4, &slower}, "sm89");
-        expect(split.thinking.config.k <= sp::kPortableDepth,
-               "two cards that disagree: the portable depth: " + split.thinking.config.label());
-        const auto away = sp::profile_for_target({&ada_q4, &second}, "sm120");
-        expect(away.thinking.config.enabled() && away.thinking.config.k <= sp::kPortableDepth,
-               "another generation takes no deeper than the portable depth: " +
-                   away.thinking.config.label());
-        expect(away.load.size() == 1 && away.load[0].lanes == 2 && away.load[0].depth == 0,
-               "another generation speculates for one request only");
-        expect(away.thinking.floor_tokens_per_round > 1.0,
+               "one request at a time");
+        expect(two.thinking.floor_tokens_per_round > 1.0,
                "a choice carries its break-even for the watchdog");
+        expect(two.in_plain_steps && two.load_basis == "none",
+               "its seconds count plain steps, its load bounds are nobody's price");
     }
-    // Another generation's measurements, no facts for this one: the median round cost per
-    // configuration of every lab card that measured the target, whatever the records' order,
-    // said as a transfer (tokens a round are the pair's on any card).
+    // The rounds nothing prices: per configuration the median of the lab cards that measured it
+    // (two records of one card one card), whatever the records' order, and said so. The tokens a
+    // round are every record's, pooled.
     {
         const auto on = [](sp::MeasuredPair p, const char* gpu, const char* gen, double scale) {
             p.tune.key.gpu = gpu;
@@ -118,61 +100,297 @@ int main() {
             }
             return p;
         };
-        const auto a = on(ada_q4, "ad104:60sm", "sm89", 1.0);
-        const auto b = on(ada_q4, "ad102:128sm", "sm89", 1.0);
-        const auto c = on(ada_q4, "ga106:28sm", "sm86", 1.2);
-        const auto d = on(ada_q4, "gb203:70sm", "sm120", 1.1);
-        const auto e = on(ada_q4, "gv100:80sm", "sm70", 1.3);
+        const auto a    = on(ada_q4, "ad104:60sm", "sm89", 1.0);
+        const auto b    = on(ada_q4, "ad102:128sm", "sm89", 1.0);
+        const auto c    = on(ada_q4, "ga106:28sm", "sm86", 1.2);
+        const auto d    = on(ada_q4, "gb203:70sm", "sm120", 1.1);
+        const auto e    = on(ada_q4, "gv100:80sm", "sm70", 1.3);
         const auto base = sp::profile_round_costs(a.tune);
         std::string note;
-        const auto turing = sp::profile_for_target({&a, &b, &c, &d, &e}, "sm75", {}, nullptr, &note);
-        const auto cost   = sp::profile_round_costs(turing);
-        bool median = !cost.empty();
+        const auto all  = sp::profile_for_target({&a, &b, &c, &d, &e}, {}, nullptr, &note);
+        const auto cost = sp::profile_round_costs(all);
+        bool median     = !cost.empty();
         for (const auto& [label, r] : cost) {
             median = median && std::abs(r / base.at(label) - 1.1) < 1e-9; // 1, 1, 1.1, 1.2, 1.3
         }
-        expect(median, "no facts and no lab card of the generation: the median of every lab card's R");
-        expect(note == "transferred: median of 5 lab cards of other generations (no card rates)",
-               "the transfer is said: " + note);
-        expect(turing.thinking.config.k <= sp::kPortableDepth && turing.load.size() == 1,
-               "a transfer takes the portable depths, one request at a time");
-        // Every order of the records gives the same profile.
+        expect(median, "no price: the median of every lab card's R");
+        expect(note == "rounds: the median of 5 lab card(s) (no card rates)", "said so: " + note);
+        const auto repeated = sp::profile_round_costs(sp::profile_for_target({&a, &a, &e}));
+        expect(!repeated.empty() &&
+                   std::abs(repeated.begin()->second / base.at(repeated.begin()->first) - 1.15) <
+                       1e-9,
+               "one card's record twice is one card (1, 1.3)");
         const std::vector<const sp::MeasuredPair*> records = {&a, &b, &c, &d, &e};
-        std::vector<std::size_t> idx = {0, 1, 2, 3, 4};
-        const auto json = sp::to_json(turing).dump();
-        bool same = true;
+        std::vector<std::size_t> idx                       = {0, 1, 2, 3, 4};
+        const auto json                                    = sp::to_json(all).dump();
+        bool same                                          = true;
         do {
             std::vector<const sp::MeasuredPair*> shuffled;
             for (const auto i : idx) { shuffled.push_back(records[i]); }
             std::string n;
-            same = same && sp::to_json(sp::profile_for_target(shuffled, "sm75", {}, nullptr, &n))
-                                   .dump() == json && n == note;
+            same = same &&
+                   sp::to_json(sp::profile_for_target(shuffled, {}, nullptr, &n)).dump() == json &&
+                   n == note;
         } while (same && std::next_permutation(idx.begin(), idx.end()));
         expect(same, "the records' order never moves the profile or its source");
-        // A configuration only some cards measured: the median of those that did.
-        auto partial = c;
-        std::erase_if(partial.tune.measurements, [](const auto& m) { return m.config.label() == "dflash:7"; });
-        const auto some = sp::profile_round_costs(sp::profile_for_target({&a, &partial, &e}, "sm75"));
-        expect(some.contains("dflash:7") && std::abs(some.at("dflash:7") / base.at("dflash:7") - 1.15) < 1e-9,
-               "a configuration's median over the cards that measured it (1, 1.3)");
-        // The base is the record that measured the most configurations: a card that measured only
-        // part of the menu (and sorts first by class id) does not drop the others' configurations.
-        auto first_part = on(ada_q4, "aa000:1sm", "sm86", 1.0);
-        std::erase_if(first_part.tune.measurements,
+        // A configuration only some cards measured: the median of those that did, and it stays
+        // whichever record sorts first.
+        auto partial = on(ada_q4, "aa000:1sm", "sm86", 1.2);
+        std::erase_if(partial.tune.measurements,
                       [](const auto& m) { return m.config.label() == "dflash:7"; });
-        const auto kept = sp::profile_round_costs(sp::profile_for_target({&first_part, &e}, "sm75"));
-        expect(kept.contains("dflash:7"), "a configuration the first card did not measure stays");
-        // Two lab cards of the generation: their median, on the first by GPU class id; their
-        // order never matters either.
-        std::string home_note;
-        const auto f  = on(ada_q4, "ga104:48sm", "sm86", 1.4);
-        const auto ab = sp::profile_for_target({&c, &f}, "sm86", {}, nullptr, &home_note);
-        const auto ba = sp::profile_for_target({&f, &c}, "sm86");
-        const auto r2 = sp::profile_round_costs(ab);
-        expect(!r2.empty() && std::abs(r2.begin()->second / base.at(r2.begin()->first) - 1.3) < 1e-9 &&
-                   sp::to_json(ab).dump() == sp::to_json(ba).dump() &&
-                   home_note == "rounds: the median of 2 lab cards of ampere",
-               "two lab cards of the generation: their median R, whatever their order: " + home_note);
+        const auto some = sp::profile_round_costs(sp::profile_for_target({&a, &partial, &e}));
+        expect(some.contains("dflash:7") &&
+                   std::abs(some.at("dflash:7") / base.at("dflash:7") - 1.15) < 1e-9,
+               "a configuration's median over the cards that measured it (1, 1.3)");
+        // The tokens a round: a second card's record that accepted more moves the pair's.
+        auto lucky = b;
+        for (auto& m : lucky.tune.measurements) {
+            if (m.config.label() == "dflash:7") { m.tokens *= 2; }
+        }
+        const auto tokens = [](const sp::Profile& p) {
+            double n = 0, rounds = 0;
+            for (const auto& m : p.measurements) {
+                if (m.config.label() == "dflash:7") {
+                    n += double(m.tokens);
+                    rounds += double(m.rounds);
+                }
+            }
+            return n / rounds;
+        };
+        expect(std::abs(tokens(sp::profile_for_target({&a, &lucky})) /
+                            tokens(sp::profile_for_target({&a})) -
+                        1.5) < 1e-9,
+               "the tokens a round of every card's record, pooled");
+    }
+    // The rounds priced on the card asked from the facts of the weights (spec/round_cost.h), here
+    // by a price of made-up numbers: the measured seconds do not matter, a deeper draft than
+    // kPortableDepth may be chosen, and the load table is the joint rounds'.
+    {
+        auto pair = ada_q4;
+        std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/src/spec/data/drafter_registry.json");
+        const auto registry = nlohmann::json::parse(in);
+        for (const auto& pj : registry.at("pairs")) {
+            const auto p = sp::parse_pair(pj);
+            if (p.round_facts && p.round_facts->drafters.contains("dflash") &&
+                p.target_repo.find("Qwen3.5-9B") != std::string::npos) {
+                pair.round_facts = p.round_facts;
+                break;
+            }
+        }
+        expect(pair.round_facts.has_value(),
+               "the registry has a Qwen3.5-9B pair with DFlash's facts");
+        sp::GpuKey gpu;
+        gpu.compute_capability = 89;
+        gpu.sms                = 60;
+        gpu.sm_clock_khz       = 2610000;
+        gpu.dram_gbps          = 504;
+        // Every row a hundredth of the matrix more: a deep verify costs next to nothing.
+        sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
+            return 1e-3 * double(g.n) * double(g.k) * (1 + 0.01 * rows);
+        });
+        std::string note;
+        const auto cheap = sp::profile_for_target({&pair}, {}, &gpu, &note);
+        expect(cheap.overall.config.k > sp::kPortableDepth && !cheap.in_plain_steps &&
+                   cheap.load_basis == "facts" && note.starts_with("a plain step priced "),
+               "priced: the deep draft where a verify's row is cheap: " +
+                   cheap.overall.config.label() + " (" + note + ")");
+        auto slower = pair; // what the lab card took is not read
+        for (auto& m : slower.tune.measurements) { m.seconds *= m.config.enabled() ? 3 : 1; }
+        expect(sp::to_json(sp::profile_for_target({&slower}, {}, &gpu)).dump() ==
+                   sp::to_json(cheap).dump(),
+               "priced: the measured seconds of a record do not matter");
+        // The file that runs is priced by its own weights, the record's by the record's: here one
+        // of matrices over eight times the rows, whose drafter is the record's.
+        {
+            sp::SelectOptions running;
+            auto own = *pair.round_facts;
+            own.drafters.clear();
+            for (auto& g : own.target.linears) { g.n *= 8; }
+            running.facts = std::make_shared<const sp::RoundFacts>(own);
+            const auto mine =
+                sp::profile_round_costs(sp::profile_for_target({&pair}, running, &gpu));
+            const sp::StepPrices by_own(sp::facts_beside(own, *pair.round_facts),
+                                        sp::card_rates(gpu)),
+                by_record(*pair.round_facts, sp::card_rates(gpu));
+            bool priced = !mine.empty();
+            for (const auto& [label, cost] : mine) {
+                const auto config = sp::SpecConfig::parse(label);
+                const auto at = by_own.round_cost(config), record = by_record.round_cost(config);
+                priced = priced && at && record && std::abs(cost / *at - 1) < 1e-9 &&
+                         *record > 1.02 * cost;
+            }
+            expect(priced, "a file's rounds priced by its own weights, not by the record's");
+        }
+        // Two cards that measured one target, one of them through a proposal head: a start drafts
+        // through its own artifact's, so it is one configuration, of both cards' tokens.
+        {
+            auto headed = pair;
+            for (auto& m : headed.tune.measurements) {
+                m.config.proposal_head = m.config.enabled();
+                m.tokens += m.config.enabled() ? m.rounds : 0;
+            }
+            headed.tune.proposal_rows.rows["dflash"] = 32768;
+            headed.tune.key.gpu                      = "gb203:70sm";
+            const auto tokens                        = [](const sp::Profile& p, bool head) {
+                double n = 0, rounds = 0;
+                for (const auto& m : p.measurements) {
+                    if (!m.config.enabled()) { continue; }
+                    if (m.config.proposal_head != head) { return 0.0; }
+                    n += double(m.tokens);
+                    rounds += double(m.rounds);
+                }
+                return n / rounds;
+            };
+            sp::SelectOptions started;
+            started.proposal_rows   = headed.tune.proposal_rows;
+            const auto through_head = sp::profile_for_target({&pair, &headed}, started, &gpu);
+            started.proposal_rows   = sp::ProposalRows{};
+            const auto with_full    = sp::profile_for_target({&pair, &headed}, started, &gpu);
+            const double alone      = tokens(sp::profile_for_target({&pair}, {}, &gpu), false);
+            expect(std::abs(tokens(through_head, true) - alone - 0.5) < 1e-9 &&
+                       through_head.overall.config.proposal_head &&
+                       std::abs(tokens(with_full, false) - alone - 0.5) < 1e-9 &&
+                       with_full.overall.config.enabled() &&
+                       !with_full.overall.config.proposal_head,
+                   "one configuration, through the head of the artifact that starts");
+            // So the fit fallback of a target, and the choice of a group nobody measured.
+            auto falls = headed;
+            for (const auto& m : falls.tune.measurements) {
+                if (m.config.enabled() && m.config.k == 3) {
+                    falls.tune.fit_fallback         = sp::Choice{};
+                    falls.tune.fit_fallback->config = m.config;
+                }
+            }
+            for (const bool head : {true, false}) {
+                const auto rows       = head ? headed.tune.proposal_rows : sp::ProposalRows{};
+                started.proposal_rows = rows;
+                const auto fallback = sp::profile_for_target({&falls}, started, &gpu).fit_fallback;
+                expect(fallback && fallback->config.k == 3 &&
+                           fallback->config.proposal_head == head,
+                       "the fit fallback through the head of the artifact that starts");
+                const sp::StepPrices prices(*pair.round_facts, sp::card_rates(gpu));
+                const auto group =
+                    sp::profile_for_group({&pair, &headed}, "dflash", nullptr, &prices, &rows);
+                expect(group && group->overall.config.enabled() &&
+                           group->overall.config.proposal_head == head,
+                       "a group's choice through the head of the artifact that starts");
+            }
+        }
+        // The side drafts of a drafter that takes them: what each count of columns adds to the
+        // round, at every count of requests.
+        {
+            auto mtp        = mtp_q4;
+            mtp.round_facts = pair.round_facts;
+            mtp.round_facts->drafters.clear();
+            sp::DraftFacts layer;
+            layer.pass.bytes = layer.pass.params = 1e6;
+            layer.pass.linears = {{.format = "gguf:Q4_K", .n = 1000, .k = 1000, .count = 1}};
+            mtp.round_facts->drafters["mtp"] = layer;
+            const auto profile               = sp::profile_for_target({&mtp}, {}, &gpu);
+            const sp::StepPrices prices(*mtp.round_facts, sp::card_rates(gpu));
+            const auto config = profile.overall.config;
+            const auto at     = profile.side_price.find(config.label());
+            expect(config.enabled() && at != profile.side_price.end() &&
+                       at->second.size() == std::size_t(sp::kPricedStreams),
+                   "side drafts priced at every count of requests");
+            if (at != profile.side_price.end() && at->second.contains(2)) {
+                const auto& two = at->second.at(2);
+                expect(std::ssize(two) == 15 - config.k &&
+                           std::abs(two[2] / (*prices.round(config, {}, 2, 3) /
+                                              *prices.round(config, {}, 2)) -
+                                    1) < 1e-9,
+                       "three side drafts a row over the chains' round alone");
+            }
+            expect(sp::profile_for_target({&pair}, {}, &gpu).side_price.empty(),
+                   "none of a drafter that drafts a block");
+
+            // Where the Engine's rounds choose their columns, a configuration is weighed as the
+            // round a server runs: the chains' time and tokens with those of its side drafts, each
+            // count of requests with its own (DECISIONS 232).
+            sp::SelectOptions qwen;
+            qwen.served         = sp::engine_support("qwen3_5_text");
+            const auto served   = sp::profile_for_target({&mtp}, qwen, &gpu);
+            const auto alone    = sp::profile_for_target({&mtp}, {}, &gpu);
+            const auto best     = served.overall.config;
+            const auto gain     = sp::measured_gain(served, best, std::nullopt),
+                       chains   = sp::measured_gain(alone, best, std::nullopt);
+            const auto at_one   = sp::columns_served(served, best, 1),
+                       at_eight = sp::columns_served(served, best, 8);
+            expect(served.draft_columns && !alone.draft_columns && at_one.yield > 1.05 &&
+                       at_one.over > 1 && at_one.over < at_one.yield && gain && chains &&
+                       std::abs(*gain / (*chains * at_one.yield / at_one.over) - 1) < 0.02,
+                   "a round with its side drafts yields more for its time");
+            expect(sp::columns_served(alone, best, 1).yield == 1 &&
+                       sp::columns_served(alone, best, 1).over == 1,
+                   "the chains alone where the Engine's rounds have none");
+            expect(std::abs(sp::profile_round_costs(served).at(best.label()) /
+                                sp::profile_round_costs(alone).at(best.label()) -
+                            1) < 1e-9,
+                   "a plan's round cost is the chains' alone, as a tune times it");
+            const auto cost = [&](std::int32_t streams, const sp::ColumnsServed& columns) {
+                return *prices.round_cost(best, {}, streams) * columns.over / columns.yield;
+            };
+            expect(std::abs(served.joint_scale.at(best.label()).at(8) /
+                                (cost(1, at_one) / cost(8, at_eight)) -
+                            1) < 1e-9,
+                   "under load each count's round has its own columns");
+            sp::GpuKey exact  = gpu;
+            exact.activations = ninferno::ActivationMode::Exact;
+            expect(sp::to_json(sp::profile_for_target({&mtp}, qwen, &exact)).dump() ==
+                       sp::to_json(sp::profile_for_target({&mtp}, {}, &exact)).dump(),
+                   "no side drafts under exact activations");
+
+            // Two drafters of one price a round: the one whose chains hold 2 % more tokens drafts
+            // no columns beside them, and gives way where the other's are counted.
+            auto two                            = mtp;
+            two.round_facts->drafters["dflash"] = layer;
+            std::erase_if(two.tune.measurements, [](const sp::Measurement& m) {
+                return m.config.enabled() && m.config.k != 3;
+            });
+            auto rival = two.tune.measurements;
+            std::erase_if(rival, [](const sp::Measurement& m) { return !m.config.enabled(); });
+            for (auto& m : rival) {
+                m.config.mode = sp::Mode::DFlash;
+                m.tokens += m.tokens / 50;
+                m.accepted += m.tokens / 50;
+            }
+            two.tune.measurements.insert(two.tune.measurements.end(), rival.begin(), rival.end());
+            two.tune.drafters.push_back({.name = "dflash", .kind = "dflash"});
+            expect(
+                sp::profile_for_target({&two}, {}, &gpu).overall.config.mode == sp::Mode::DFlash &&
+                    sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode == sp::Mode::Mtp,
+                "the choice between drafters counts the side drafts");
+
+            // A model nobody measured: one card's records are its group where its own rounds are
+            // priced, two cards' or more where they are not.
+            const std::vector<sp::MeasuredPair> one = {mtp};
+            sp::SelectOptions file;
+            file.facts        = std::make_shared<const sp::RoundFacts>(*mtp.round_facts);
+            const auto priced = sp::pair_choice(one, "", "qwen3_5", {"mtp"}, 4.9, file, {},
+                                                "somebody/another-model@1", &gpu);
+            expect(priced && priced->step == sp::PairStep::Group &&
+                       priced->profile.overall.config.enabled(),
+                   "a group of one card where the rounds are priced");
+            expect(!sp::pair_choice(one, "", "qwen3_5", {"mtp"}, 4.9, file, {},
+                                    "somebody/another-model@1", nullptr),
+                   "no group of one card where nothing prices a round");
+        }
+        // A row as dear as the pass: no draft pays.
+        sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
+            return 1e-3 * double(g.n) * double(g.k) * rows;
+        });
+        const auto dear = sp::profile_for_target({&pair}, {}, &gpu);
+        expect(!dear.overall.config.enabled(),
+               "priced: plain decode where a row costs a pass: " + dear.overall.config.label());
+        // A price that does not know the matrices is no price.
+        sp::set_linear_price(
+            [](const sp::CardRates&, const sp::LinearGroup&, std::int32_t) { return 0.0; });
+        std::string none;
+        const auto unpriced = sp::profile_for_target({&pair}, {}, &gpu, &none);
+        expect(unpriced.in_plain_steps && unpriced.overall.config.k <= sp::kPortableDepth &&
+                   none.find("no price of its matrices on this card") != std::string::npos,
+               "no price of the matrices: the lab card's rounds: " + none);
+        sp::set_linear_price({});
     }
     // The identity of weights: sorted digests, so the listing's order does not matter.
     expect(sp::weights_identity({"bb", "aa"}) == "aa,bb", "weights identity is order-free");
@@ -256,8 +474,7 @@ int main() {
         {
             const std::vector<sp::MeasuredPair> lite = {named(0x2503, "ga106:28sm", "sm86"),
                                                         named(0x2504, "ga106:28sm", "sm86")};
-            const auto twin =
-                sp::pair_choice(lite, lite[0].target, "qwen3_5", {"mtp"}, 4.9, "sm86");
+            const auto twin = sp::pair_choice(lite, lite[0].target, "qwen3_5", {"mtp"}, 4.9);
             expect(twin && twin->source.find("(1 lab card(s))") != std::string::npos,
                    "a target's records under two board names of one chip are one lab card");
         }
@@ -355,24 +572,40 @@ int main() {
         mtp_ada.generation   = "sm89";
         const std::vector<sp::MeasuredPair> all = {ada_q4, bw_q4,  bw_q8,  bw_iq2,
                                                    hauhau, oss_bw, mtp_q4, mtp_ada};
-        const auto own = sp::pair_choice(all, bw_q4.target, "qwen3_5", {"dflash"}, 4.9, "sm120");
+        const auto own = sp::pair_choice(all, bw_q4.target, "qwen3_5", {"dflash"}, 4.9);
         expect(own && own->basis == "measured" && own->profile.thinking.config.label() == "dflash:7",
                "a measured target takes its own measurement");
-        const auto unknown =
-            sp::pair_choice(all, "sha:not-measured", "qwen3_5", {"dflash"}, 4.9, "sm120");
+        const auto unknown = sp::pair_choice(all, "sha:not-measured", "qwen3_5", {"dflash"}, 4.9);
         expect(unknown && unknown->basis == "preliminary" &&
                    unknown->profile.thinking.config.mode == sp::Mode::DFlash,
                "an unmeasured target takes its group's");
         // Measured with DFlash, carrying only its MTP layers: unmeasured for those.
-        const auto other = sp::pair_choice(all, bw_q4.target, "qwen3_5", {"mtp"}, 4.9, "sm120");
+        const auto other = sp::pair_choice(all, bw_q4.target, "qwen3_5", {"mtp"}, 4.9);
         expect(other && other->basis == "preliminary" &&
                    other->profile.thinking.config.mode != sp::Mode::DFlash,
                "measured with another drafter: the carried drafter's group");
-        expect(!sp::pair_choice(all, "sha:x", "gemma4", {"gemma4_assistant"}, 4.5, "sm120"),
+        expect(!sp::pair_choice(all, "sha:x", "gemma4", {"gemma4_assistant"}, 4.5),
                "no measurement and no group: nothing");
     }
-    // Not measured, but a sibling quantization of its repository was (DECISIONS 48): the
-    // sibling nearest in bits within its bit class, not the group's fine-tune guard.
+    // A repository's model by its name: the owner, a quantizer's prefix and the words that say how
+    // the weights are stored aside; a fine-tune names its own.
+    {
+        for (const auto& [repo, model] : {
+                 std::pair<const char*, const char*>{"unsloth/Qwen3.8-27B-GGUF", "qwen3.8-27b"},
+                 {"unsloth/Qwen3.8-27B-GGUF@4ca720788d1e UD-IQ3_XXS", "qwen3.8-27b"},
+                 {"bartowski/Qwen_Qwen3.8-27B-GGUF", "qwen3.8-27b"},
+                 {"Qwen/Qwen3.8-27B", "qwen3.8-27b"},
+                 {"unsloth/Qwen3.5-9B-MTP-GGUF", "qwen3.5-9b"},
+                 {"AxionML/Qwen3.5-9B-NVFP4", "qwen3.5-9b"},
+                 {"mradermacher/Huihui-Qwen3.8-27B-abliterated-i1-GGUF",
+                  "huihui-qwen3.8-27b-abliterated"},
+             }) {
+            expect(sp::repo_model(repo) == model,
+                   std::string(repo) + " holds " + model + " (" + sp::repo_model(repo) + ")");
+        }
+    }
+    // Not measured, but another quantization of its model was: the nearest in bits, whoever stored
+    // it and at whatever commit, not the group's fine-tune guard.
     {
         auto q4        = mtp_q4;
         q4.target      = "sha:q4";
@@ -389,32 +622,40 @@ int main() {
         const std::vector<sp::MeasuredPair> all = {q4, q8, bw_iq2, mtp_iq2};
         // The nearest of one card's siblings, not its first (one card's records are pooled).
         const std::vector<sp::MeasuredPair> three = {q4, q5xl, q8};
-        const auto q5m = sp::pair_choice(three, "sha:q5m", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
-                                         "org/m-GGUF@c0ffee");
-        const auto q8x = sp::pair_choice(three, "sha:q8x", "qwen3_5", {"mtp"}, 8, "sm120", {}, {},
-                                         "org/m-GGUF@c0ffee");
+        const auto q5m =
+            sp::pair_choice(three, "sha:q5m", "qwen3_5", {"mtp"}, 5, {}, {}, "org/m-GGUF@c0ffee");
+        const auto q8x =
+            sp::pair_choice(three, "sha:q8x", "qwen3_5", {"mtp"}, 8, {}, {}, "org/m-GGUF@c0ffee");
         expect(q5m && q5m->source.find("sibling org/m-GGUF UD-Q5_K_XL (") != std::string::npos &&
                    q8x && q8x->source.find("sibling org/m-GGUF Q8_0 (") != std::string::npos,
                "the sibling of the same bits among one card's siblings");
-        const auto q5 = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
-                                        "org/m-GGUF@c0ffee");
+        const auto q5 =
+            sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, {}, {}, "org/m-GGUF@c0ffee");
         expect(q5 && q5->basis == "preliminary" &&
                    q5->source.find("registry sibling org/m-GGUF Q4_K_M (") == 0 &&
                    q5->profile.overall.config.label() ==
-                       sp::pair_choice(all, "sha:q4", "qwen3_5", {"mtp"}, 4, "sm120")
+                       sp::pair_choice(all, "sha:q4", "qwen3_5", {"mtp"}, 4)
                            ->profile.overall.config.label(),
                "an unmeasured quantization takes its nearest measured sibling's choice");
-        const auto q6 = sp::pair_choice(all, "sha:q6", "qwen3_5", {"mtp"}, 6, "sm120", {}, {},
-                                        "org/m-GGUF@c0ffee");
-        expect(q6 && q6->source.find("Q4_K_M, Q8_0") != std::string::npos,
+        const auto q6 =
+            sp::pair_choice(all, "sha:q6", "qwen3_5", {"mtp"}, 6, {}, {}, "org/m-GGUF@c0ffee");
+        expect(q6 && q6->source.find("org/m-GGUF Q4_K_M, org/m-GGUF Q8_0") != std::string::npos,
                "two siblings equally near: both");
-        const auto q2 = sp::pair_choice(all, "sha:q2", "qwen3_5", {"mtp"}, 2, "sm120", {}, {},
-                                        "org/m-GGUF@c0ffee");
-        const auto other = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
-                                           "org/other-GGUF@c0ffee");
-        expect((!q2 || q2->source.find("sibling") == std::string::npos) &&
-                   (!other || other->source.find("sibling") == std::string::npos),
-               "no sibling of its bit class, or of another repository: the group");
+        // Of the other bit class, at another commit or at one not known, by another quantizer.
+        for (const auto& [repo, bits] : {std::pair<const char*, double>{"org/m-GGUF@c0ffee", 2},
+                                         {"org/m-GGUF@beef", 5},
+                                         {"org/m-GGUF", 5},
+                                         {"other/org_M-i1-GGUF@f00d", 5}}) {
+            const auto near = sp::pair_choice(all, "sha:x", "qwen3_5", {"mtp"}, bits, {}, {}, repo);
+            expect(near && near->step == sp::PairStep::Sibling &&
+                       near->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos,
+                   std::string(repo) + ": the model's nearest quantization (" +
+                       (near ? near->source : std::string("none")) + ")");
+        }
+        const auto other =
+            sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, {}, {}, "org/other-GGUF@c0ffee");
+        expect(!other || other->source.find("sibling") == std::string::npos,
+               "another model: the group, never a sibling");
         // The nearest sibling measured with another drafter than the one attached gives way to
         // the next one measured with it, not to the group.
         auto old_q5      = q5xl;
@@ -422,56 +663,53 @@ int main() {
         auto with_q8     = q8;
         with_q8.drafters = {{"mtp", "org/m-GGUF@c0ffee"}};
         const std::vector<sp::MeasuredPair> drafted = {old_q5, with_q8};
-        const auto q6x = sp::pair_choice(drafted, "sha:q6x", "qwen3_5", {"mtp"}, 6, "sm120", {},
+        const auto q6x = sp::pair_choice(drafted, "sha:q6x", "qwen3_5", {"mtp"}, 6, {},
                                          {{"mtp", "org/m-GGUF@c0ffee"}}, "org/m-GGUF@c0ffee");
         expect(q6x && q6x->source.find("sibling org/m-GGUF Q8_0 (") != std::string::npos,
                "a nearer sibling of another drafter: the next one of the attached drafter");
-        // Another commit of the repository is the same model (DECISIONS 118, #1471: a commit
-        // changes the repository's files, a fine-tune is another repository): its siblings
-        // answer where the target's own commit measured none, said so, never the group's
-        // fine-tune guard. Where the target's commit is not known: no sibling.
-        const auto moved = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
-                                           "org/m-GGUF@beef");
-        const auto unknown_commit = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120",
-                                                    {}, {}, "org/m-GGUF");
-        const auto prefix = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
-                                            "Org/M-GGUF@c0ffee0123");
-        expect(moved && moved->step == sp::PairStep::Sibling &&
-                   moved->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos &&
-                   moved->source.find("at the repository's commit c0ffee") != std::string::npos &&
-                   moved->profile.overall.config.label() == q5->profile.overall.config.label(),
-               "a sibling of another commit of the repository, said so: " +
-                   (moved ? moved->source : std::string("none")));
-        expect(!unknown_commit || unknown_commit->source.find("sibling") == std::string::npos,
-               "no sibling without the target's commit");
-        // The target's own commit first; among other commits the one measured last.
-        {
-            auto newer                                  = q8;
-            newer.target                                = "sha:q8new";
-            newer.target_repo                           = "org/m-GGUF@beef Q8_0";
-            newer.tune.created                          = "2099-01-01T00:00:00Z";
-            auto older                                  = q8;
-            older.target                                = "sha:q8old";
-            older.target_repo                           = "org/m-GGUF@dead Q8_0";
-            older.tune.created                          = "2000-01-01T00:00:00Z";
-            const std::vector<sp::MeasuredPair> commits = {older, q4, newer};
-            const auto at_own = sp::pair_choice(commits, "sha:q7", "qwen3_5", {"mtp"}, 7, "sm120",
-                                                {}, {}, "org/m-GGUF@c0ffee");
-            const auto at_new = sp::pair_choice(commits, "sha:q7", "qwen3_5", {"mtp"}, 7, "sm120",
-                                                {}, {}, "org/m-GGUF@f00d");
-            expect(at_own &&
-                       at_own->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos &&
-                       at_own->source.find("at the repository's commit") == std::string::npos,
-                   "the target's own commit's sibling before a nearer one of another commit");
-            expect(at_new &&
-                       at_new->source.find("sibling org/m-GGUF Q8_0 (1 lab card(s)") !=
-                           std::string::npos &&
-                       at_new->source.find("at the repository's commit beef") != std::string::npos,
-                   "among other commits the one measured last: " +
-                       (at_new ? at_new->source : std::string("none")));
-        }
-        expect(prefix && prefix->source.find("sibling Org/M-GGUF Q4_K_M (") != std::string::npos,
-               "the same commit spelled in full, the repository's case aside");
+    }
+    // A record of another engine version answers nothing, neither its target nor a sibling.
+    {
+        auto q4             = mtp_q4;
+        q4.target           = "sha:q4";
+        q4.target_repo      = "org/m-GGUF@c0ffee Q4_K_M";
+        q4.target_bits      = 4;
+        auto old            = q4;
+        old.tune.key.engine = "ninferno-spec-2";
+        auto q8             = q4;
+        q8.target           = "sha:q8";
+        q8.target_repo      = "org/m-GGUF@c0ffee Q8_0";
+        q8.target_bits      = 8;
+        const auto source   = [&](const std::vector<sp::MeasuredPair>& pairs) {
+            const auto choice = sp::pair_choice(pairs, "sha:q4", "qwen3_5", {"mtp"}, 4, {}, {},
+                                                  "org/m-GGUF@c0ffee");
+            return choice ? choice->source : std::string("none");
+        };
+        expect(source({q4}).starts_with("registry pair org/m-GGUF@c0ffee Q4_K_M (1 lab card(s))"),
+               "a target's own record: " + source({q4}));
+        expect(source({old, q8}).starts_with("registry sibling org/m-GGUF Q8_0 (1 lab"),
+               "its record of another version gives way to a sibling's");
+        expect(source({old}) == "none", "a record of another version answers nothing");
+    }
+    // A group's records with the very drafter attached before its other ones.
+    {
+        const auto drafted = [&](const char* model, const char* card, const char* drafter) {
+            auto pair         = mtp_q4;
+            pair.target       = std::string("sha:") + model + card;
+            pair.target_repo  = std::string("org/") + model + "-GGUF@c0ffee Q4_K_M";
+            pair.tune.key.gpu = card;
+            pair.drafters     = {{"mtp", drafter}};
+            return pair;
+        };
+        const std::vector<sp::MeasuredPair> all = {
+            drafted("a", "ad104:60sm", "org/one@1"), drafted("b", "ad102:128sm", "org/one@1"),
+            drafted("c", "ad104:60sm", "org/two@1"), drafted("d", "ad102:128sm", "org/two@1")};
+        const auto named   = sp::pair_group(all, "qwen3_5", "mtp", 4, "org/two@2");
+        const auto unnamed = sp::pair_group(all, "qwen3_5", "mtp", 4);
+        expect(named.size() == 2 && unnamed.size() == 4 &&
+                   named.front()->drafters.at("mtp") == "org/two@1",
+               "the group of the drafter attached (" + std::to_string(named.size()) + " of " +
+                   std::to_string(unnamed.size()) + ")");
     }
     // One card's tunes of one target, a drafter each (MTP, then DFlash): one measurement of the
     // pair over both drafters, in either order.
@@ -481,7 +719,7 @@ int main() {
         for (const auto& pairs : {std::vector<sp::MeasuredPair>{mtp, bw_q4},
                                   std::vector<sp::MeasuredPair>{bw_q4, mtp}}) {
             const auto both =
-                sp::pair_choice(pairs, bw_q4.target, "qwen3_5", {"mtp", "dflash"}, 4.9, "sm120");
+                sp::pair_choice(pairs, bw_q4.target, "qwen3_5", {"mtp", "dflash"}, 4.9);
             expect(both && both->basis == "measured" &&
                        both->profile.thinking.config.label() == "dflash:7" &&
                        both->source.find("(1 lab card(s))") != std::string::npos,
@@ -525,9 +763,10 @@ int main() {
         for (auto& m : stale.tune.measurements) {
             if (m.config.enabled()) { m.seconds *= 0.25; } // it would win were it pooled
         }
-        const auto alone = sp::pair_choice({bw_q4}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9, "sm120");
-        const auto first = sp::pair_choice({stale, bw_q4}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9, "sm120");
-        const auto last  = sp::pair_choice({bw_q4, stale}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9, "sm120");
+        const auto alone = sp::pair_choice({bw_q4}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9);
+        const auto first =
+            sp::pair_choice({stale, bw_q4}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9);
+        const auto last = sp::pair_choice({bw_q4, stale}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9);
         expect(alone && first && last && first->basis == "measured" && last->basis == "measured" &&
                    first->profile.thinking.config == alone->profile.thinking.config &&
                    last->profile.thinking.config == alone->profile.thinking.config &&
@@ -545,7 +784,7 @@ int main() {
                 m.seconds *= 0.5;
             }
         }
-        const auto choice = sp::pair_choice({deep}, deep.target, "qwen3_5", {"mtp"}, 4.9, "sm120");
+        const auto choice = sp::pair_choice({deep}, deep.target, "qwen3_5", {"mtp"}, 4.9);
         const auto runs   = [](const sp::Choice& c) { return !c.config.enabled() || c.config.k <= 5; };
         expect(choice && choice->profile.served &&
                    runs(choice->profile.served->overall) && runs(choice->profile.served->thinking) &&
@@ -557,9 +796,9 @@ int main() {
     {
         auto with = bw_q4;
         with.drafters = {{"dflash", "z-lab/Qwen3.5-9B-DFlash@5fc3b3d4"}};
-        const auto same = sp::pair_choice({with}, with.target, "qwen3_5", {"dflash"}, 4.9, "sm120", {},
-                                          {{"dflash", "z-lab/Qwen3.5-9B-DFlash@5fc3b3d474760f18"}});
-        const auto other = sp::pair_choice({with}, with.target, "qwen3_5", {"dflash"}, 4.9, "sm120", {},
+        const auto same  = sp::pair_choice({with}, with.target, "qwen3_5", {"dflash"}, 4.9, {},
+                                           {{"dflash", "z-lab/Qwen3.5-9B-DFlash@5fc3b3d474760f18"}});
+        const auto other = sp::pair_choice({with}, with.target, "qwen3_5", {"dflash"}, 4.9, {},
                                            {{"dflash", "z-lab/Qwen3.5-9B-DFlash@0123abcd"}});
         expect(same && same->basis == "measured", "the drafter measured: measured");
         expect(!other || other->basis != "measured", "another revision of the drafter: not measured");

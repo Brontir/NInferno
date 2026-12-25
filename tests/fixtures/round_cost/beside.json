@@ -1,0 +1,19 @@
+{
+"note": "A plain decode step of one request as its kernels ran (nsys, every node of the captured graph; tools/bench/step_kernels.py, DECISIONS 193), by card and model: the median step, the time its matrices run (where two overlap, once), and how many kernels are matrices and how many stand beside them. Servers of 2026-12-25; the capture itself makes a step up to 12 % longer where experts are read ahead of their use.",
+"rows": [
+{"host": "l2080", "board": "0x1E07", "repo": "unsloth/Qwen3.5-9B-MTP-GGUF", "quant": "Q4_K_M", "step_ms": 10.455, "matrices_ms": 9.663, "matrices": 145, "beside": 184},
+{"host": "l2080", "board": "0x1E07", "repo": "unsloth/Qwen3.5-4B-MTP-GGUF", "quant": "Q4_K_M", "step_ms": 6.522, "matrices_ms": 5.819, "matrices": 145, "beside": 168},
+{"host": "l5090", "board": "0x2B85", "repo": "unsloth/Qwen3.5-9B-MTP-GGUF", "quant": "Q4_K_M", "step_ms": 3.829, "matrices_ms": 3.551, "matrices": 145, "beside": 168},
+{"host": "l5090", "board": "0x2B85", "repo": "unsloth/gemma-4-31B-it-GGUF", "quant": "UD-Q4_K_XL", "step_ms": 13.021, "matrices_ms": 12.638, "matrices": 291, "beside": 310},
+{"host": "l3060", "board": "0x2504", "repo": "unsloth/Qwen3.5-9B-MTP-GGUF", "quant": "Q4_K_M", "step_ms": 16.081, "matrices_ms": 15.556, "matrices": 145, "beside": 168},
+{"host": "l3060", "board": "0x2504", "repo": "unsloth/gemma-4-12b-it-GGUF", "quant": "Q4_K_M", "step_ms": 22.45, "matrices_ms": 21.584, "matrices": 213, "beside": 250},
+{"host": "l4060", "board": "0x2805", "repo": "unsloth/Qwen3.5-9B-MTP-GGUF", "quant": "Q4_K_M", "step_ms": 19.905, "matrices_ms": 19.357, "matrices": 145, "beside": 168},
+{"host": "l3090", "board": "0x2204", "repo": "unsloth/Qwen3.8-27B-GGUF", "quant": "UD-Q4_K_S", "step_ms": 19.224, "matrices_ms": 17.976, "matrices": 352, "beside": 445},
+{"host": "l4070s", "board": "0x2705", "repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "quant": "UD-IQ3_XXS", "step_ms": 4.505, "matrices_ms": 3.781, "matrices": 281, "beside": 288},
+{"host": "l4090", "board": "0x2684", "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "quant": "UD-Q4_K_XL", "step_ms": 17.552, "matrices_ms": 16.721, "matrices": 209, "beside": 322},
+{"host": "l5070", "board": "0x2C05", "repo": "unsloth/Qwen3.8-27B-GGUF", "quant": "UD-IQ3_XXS", "step_ms": 14.775, "matrices_ms": 13.941, "matrices": 365, "beside": 478},
+{"host": "l4070", "board": "0x2782", "repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "quant": "UD-IQ2_XXS", "step_ms": 4.822, "matrices_ms": 4.122, "matrices": 281, "beside": 288},
+{"host": "lgv100", "board": "0x1DBA", "repo": "unsloth/Qwen3.5-9B-MTP-GGUF", "quant": "Q4_K_M", "step_ms": 11.547, "matrices_ms": 10.189, "matrices": 153, "beside": 168},
+{"host": "lgv100", "board": "0x1DBA", "repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "quant": "UD-IQ3_XXS", "step_ms": 8.918, "matrices_ms": 6.295, "matrices": 291, "beside": 318}
+]
+}

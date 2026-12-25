@@ -122,6 +122,7 @@ Json maintainer_record(const ninferno::MaintainerOptions& m,
                 {"moe_path", ninferno::moe_path_name(m.moe_path)},
                 {"route_policy", ninferno::route_policy_name(m.route_policy)},
                 {"weight_walk", ninferno::weight_walk_name(m.weight_walk)},
+                {"round_tiles", ninferno::round_tiles_name(m.round_tiles)},
                 {"artifact_io", ninferno::artifact_io_name(m.artifact_io)},
                 {"drafter_registry", ninferno::utf8_path(drafter_registry)}};
 }

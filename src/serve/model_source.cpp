@@ -219,6 +219,9 @@ ModelSource resolve_model_source(const ServeOptions& options,
                                             "(config.json beside safetensors weights) nor a GGUF "
                                             "model");
         }
+        if (log) {
+            if (const auto line = convert::full_head_warning(name); !line.empty()) { log(line); }
+        }
         out.artifact_path = name;
         return out;
     }

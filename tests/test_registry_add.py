@@ -433,6 +433,39 @@ class PairTest(unittest.TestCase):
         self.assertIn("org/m@def Q4_K_M", [p["target_repo"] for p in pairs])
 
 
+class OutdatedRecords(unittest.TestCase):
+    """A tune of today's engine takes out another version's records of its model."""
+
+    @staticmethod
+    def pair(repo: str, modes: list[str], today: bool, gpu: str = "ad104:60sm") -> dict:
+        engine = registry_add.spec_engine() if today else "ninferno-spec-0"
+        return {"target": repo, "engine": "qwen3_5", "target_repo": repo,
+                "tune": {"key": {"engine": engine, "gpu": gpu},
+                         "measurements": [{"config": c} for c in ["plain"] + modes]}}
+
+    def test_the_model_of_a_repository(self):
+        for repo, model in {"unsloth/Qwen3.8-27B-GGUF@4ca72078 UD-IQ3_XXS": "qwen3.8-27b",
+                            "nvidia/Qwen3.8-27B-NVFP4@1 bf16": "qwen3.8-27b",
+                            "bartowski/Qwen_Qwen3.8-27B-GGUF@2 Q4_K_M": "qwen3.8-27b",
+                            "unsloth/Qwen3.5-9B-MTP-GGUF@3 Q4_K_M": "qwen3.5-9b",
+                            "cyankiwi/Qwen3.5-9B-AWQ-4bit@4 int4": "qwen3.5-9b",
+                            "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive@5 Q4_K_M":
+                                "qwen3.5-9b-uncensored-hauhaucs-aggressive"}.items():
+            self.assertEqual(registry_add.repo_model(repo), model, repo)
+
+    def test_another_versions_records_of_the_model_go(self):
+        old = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3"], False, "ga102:82sm")
+        deeper = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3", "dflash2:7"], False, "ad102:128sm")
+        other = self.pair("a/Qwen3.5-9B-GGUF@1 Q4_K_M", ["mtp:3"], False)
+        new = self.pair("b/Qwen3.8-27B-NVFP4@1 bf16", ["mtp:2", "mtp:3"], True)
+        self.assertEqual(registry_add.put_pair([old, deeper, other], new), [other, new])
+
+    def test_an_outdated_tune_takes_nothing_out(self):
+        old = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3"], False)
+        late = self.pair("a/Qwen3.8-27B-GGUF@1 Q5_K_M", ["mtp:3"], False)
+        self.assertEqual(registry_add.put_pair([old], late), [old, late])
+
+
 class RoundFactsTest(unittest.TestCase):
     """tools/spec/round_facts.py: what each pass of a round reads, from a tensor table."""
 
@@ -457,12 +490,15 @@ class RoundFactsTest(unittest.TestCase):
         self.assertEqual(facts["target"], {"bytes": 200, "params": 800})
         self.assertEqual(facts["drafters"]["mtp"], {"bytes": 10, "params": 40, "rows": 1, "per_draft": True,
                                                     "head": {"bytes": 100, "params": 400}})
-        self.assertEqual(facts["drafters"]["dflash"],
-                         {"bytes": 30, "params": 15, "rows": 16, "per_draft": False,
-                          "head": {"bytes": 100, "params": 400}})
+        block = {"bytes": 30, "params": 15, "rows": 0, "per_draft": False,
+                 "head": {"bytes": 100, "params": 400}}
+        self.assertEqual(facts["drafters"]["dflash"], block)  # the anchor and the k drafts
+        # The dense family drafts the whole block for one request (spec/engine_support.h).
+        dense = dict(self.pair(["dflash:7"], {"dflash": "z/d@2"}), engine="dense")
+        facts = round_facts.round_facts(dense, tables, {})
+        self.assertEqual(facts["drafters"]["dflash"], dict(block, rows=16))
         drafter["meta"] = {}
-        facts = round_facts.round_facts(self.pair(["dflash:7"], {"dflash": "z/d@2"}), tables, {})
-        self.assertIsNone(facts)  # no block_size: no DFlash facts
+        self.assertIsNone(round_facts.round_facts(dense, tables, {}))  # no block_size: no DFlash facts
 
     def test_nemotron_sidecar_counts_its_nextn_layer(self):
         meta = {"general.architecture": "nemotron_h_moe", "nemotron_h_moe.expert_count": 8,
@@ -477,8 +513,10 @@ class RoundFactsTest(unittest.TestCase):
         tables = {"org/t@1 Q4_K_M": target, "drafter:b/g@3:mtp-Q4_0.gguf": side}
         facts = round_facts.round_facts(self.pair(["mtp:2"], {"nemotron_h_mtp": "b/g@3"}, ("nemotron_h_mtp",)),
                                         tables, registry)
-        self.assertEqual(facts["drafters"]["mtp"], {"bytes": 13, "params": 52, "expert_bytes": 16,
+        # The head it carries is the target's, which the converter does not take from it.
+        self.assertEqual(facts["drafters"]["mtp"], {"bytes": 3, "params": 12, "expert_bytes": 16,
                                                     "expert_params": 64, "experts": 8, "experts_used": 2,
+                                                    "head": {"bytes": 10, "params": 40},
                                                     "rows": 1, "per_draft": True})
 
     def test_packed_safetensors_count_logical_parameters(self):
@@ -573,6 +611,16 @@ class RoundFactsTest(unittest.TestCase):
                  "elems": {"model.layers.0.mlp.up_proj.qweight": 4096 * 4096}}
         got = round_facts.linears(table, ("body",))
         self.assertEqual([(g["n"], g["k"]) for g in got], [(4096, 4096)])
+
+    def test_four_bit_integers_as_the_converter_keeps_them(self):
+        # By the published group, which the scales' shape tells: 32, 128, one a row.
+        shapes = {"a.weight_scale": ["bf16", [512, 80]], "b.scales": ["f16", [20, 512]],
+                  "c.weight_scale": ["bf16", [512, 1]], "d.weight_scale": ["bf16", [512, 40]]}
+        kept = [round_facts.kept_int4(name, 512, 2560, shapes)
+                for name in ("a.weight_packed", "b.qweight", "c.weight_packed", "d.weight_packed", "e.qweight")]
+        self.assertEqual(kept, ["u4_g32_zp_fp16", "u4_g128_zp_fp16", "u4_g128_zp_fp16", "u4_g64_zp_fp16", "int4"])
+        self.assertEqual(round_facts.kept_int4("a.weight_packed", 512, 2592, {"a.weight_scale": ["bf16", [512, 81]]}),
+                         "u4_g32_zp_fp16")
 
     def test_nested_quantization_and_newer_ggml_types(self):
         meta, bits = round_facts._config_meta({"text_config": {"quantization_config": {"quant_method": "gptq",
@@ -672,17 +720,19 @@ class RoundFactsTest(unittest.TestCase):
         self.assertEqual((dflash2["bytes"], dflash2["params"]), (262144, 131072))
         self.assertEqual(len(dflash2["linears"]), 1)
 
-    def test_a_sidecar_without_a_head_runs_the_targets(self):
+    def test_a_sidecar_runs_the_targets_head(self):
         meta = {"general.architecture": "nemotron_h_moe", "nemotron_h_moe.block_count": 1,
                 "nemotron_h_moe.nextn_predict_layers": 1}
         target = self.shaped({"output.weight": ["gguf:Q6_K", [256, 1000], 256000],
                               "blk.0.attn_q.weight": ["gguf:Q4_0", [256, 256], 65536]})
-        side = self.shaped({"blk.0.attn_q.weight": ["gguf:Q4_0", [256, 512], 131072]}, meta)
+        side = self.shaped({"blk.0.attn_q.weight": ["gguf:Q4_0", [256, 512], 131072],
+                            "output.weight": ["gguf:Q4_0", [256, 1000], 256000]}, meta)
         registry = {"models": [{"drafters": [{"kind": "nemotron_h_mtp", "repo": "b/g", "gguf": "m"}]}]}
         facts = round_facts.round_facts(self.pair(["mtp:2"], {"nemotron_h_mtp": "b/g@3"}, ("nemotron_h_mtp",)),
                                         {"org/t@1 Q4_K_M": target, "drafter:b/g@3:m.gguf": side}, registry)
         self.assertEqual(facts["drafters"]["mtp"]["linears"], [
-            {"format": "gguf:Q4_0", "n": 512, "k": 256, "count": 1, "head": False, "expert": False},
+            {"format": "gguf:Q4_0", "n": 512, "k": 256, "count": 1, "head": False, "expert": False}])
+        self.assertEqual(facts["drafters"]["mtp"]["head"]["linears"], [
             {"format": "gguf:Q6_K", "n": 1000, "k": 256, "count": 1, "head": True, "expert": False}])
 
     def test_embeddings_by_role_and_the_sidecar_first(self):
@@ -696,7 +746,8 @@ class RoundFactsTest(unittest.TestCase):
         facts = round_facts.round_facts(self.pair(["mtp:2"], {"nemotron_h_mtp": "b/g@3"}, ("nemotron_h_mtp",)),
                                         tables, registry)
         self.assertEqual(facts["target"], {"bytes": 15, "params": 60})  # no embedding table read
-        self.assertEqual(facts["drafters"]["mtp"]["bytes"], 13)  # the sidecar, not mtp.* (90)
+        mtp = facts["drafters"]["mtp"]
+        self.assertEqual((mtp["bytes"], mtp["head"]["bytes"]), (3, 10))  # the sidecar, not mtp.* (90)
 
     def test_a_drafter_as_its_kind_attaches_it(self):
         assistant = self.table({"model.layers.0.mlp.up_proj.weight": (2 * 65536, 65536),
@@ -707,8 +758,8 @@ class RoundFactsTest(unittest.TestCase):
         target = self.table({"output.weight": (10, 40), "blk.0.attn_q.weight": (5, 20)})
         facts = round_facts.round_facts(self.pair(["mtp:3"], {"gemma4_assistant": "g/a@1"}, ("gemma4_assistant",)),
                                         {"org/t@1 Q4_K_M": target, "drafter:g/a@1": assistant}, registry)
-        # q8 projection (65536 x 34/32), the norm kept (64), the head's 100 of 400 rows in BF16.
-        self.assertEqual(facts["drafters"]["mtp"], {"bytes": 69632 + 64 + 2 * 100 * 256,
+        # q8 projection (65536 x 34/32), the norm kept (64), the head's 100 of 400 rows in Q8 too.
+        self.assertEqual(facts["drafters"]["mtp"], {"bytes": 69632 + 64 + 100 * 256 * 34 // 32,
                                                     "params": 65536 + 32 + 100 * 256, "rows": 1, "per_draft": True})
 
     def test_assistant_linears_converted_and_its_head_over_proposal_rows(self):
@@ -723,7 +774,7 @@ class RoundFactsTest(unittest.TestCase):
                                         {"org/t@1 Q4_K_M": target, "drafter:g/a@1": assistant}, registry)
         self.assertEqual(facts["drafters"]["mtp"]["linears"], [
             {"format": "conv:q8", "n": 256, "k": 256, "count": 1, "head": False, "expert": False},
-            {"format": "bf16", "n": 100, "k": 256, "count": 1, "head": True, "expert": False}])
+            {"format": "conv:q8", "n": 100, "k": 256, "count": 1, "head": True, "expert": False}])
         self.assertNotIn("linears", facts["target"])  # a table without shapes lists none
 
     def test_stale_facts_are_not_kept(self):

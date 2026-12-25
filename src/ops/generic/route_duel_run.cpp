@@ -148,12 +148,14 @@ struct Held {
     std::vector<std::optional<Route>> routes; // none: the shape's own kernel
     int launches;                             // a row's
     Duel duel;
+    // Whether the board kept one pace through the duel's turns (round_timer.h). The rows of a
+    // duel it left its pace in decide nothing: some were timed off it, or at another.
+    bool paced = true;
 
     [[nodiscard]] int lengthened() const { return duel.sound() ? duel.lengthened() : duel.rows(); }
 
     [[nodiscard]] DuelResult result() const {
-        const auto known = duel_result(group->key());
-        DuelResult result{routes[duel.winner()], {}, known ? known->round : std::nullopt};
+        DuelResult result{routes[duel.winner()], {}};
         for (std::size_t r = 0; duel.rows() > 0 && r < routes.size(); ++r) {
             result.times_us.emplace_back(routes[r] ? route_name(*routes[r])
                                                    : std::string(kOwnKernel),
@@ -181,11 +183,17 @@ std::optional<Held> hold(const Group& g, RoundTimer& timer) {
         }
     }
     Duel duel(routes.size());
+    bool paced = true;
     if (routes.size() > 1) { // else the layout takes no other
-        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn())
+        const int off = timer.off_pace();
+        std::optional<int> paces; // the board's, behind the duel's first turn
+        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
             duel.add(turn, race.time(turn));
+            if (!paces) paces = timer.moved();
+        }
+        paced = timer.off_pace() == off && paces.value_or(timer.moved()) == timer.moved();
     }
-    return Held{&g, std::move(routes), launches, std::move(duel)};
+    return Held{&g, std::move(routes), launches, std::move(duel), paced};
 }
 
 } // namespace
@@ -261,7 +269,7 @@ std::vector<TileRound> tile_rounds(const DenseCallRecorder& recorder) {
     constexpr double kSaves = 0.1;
     // Rounds that would save less than this share of them all together are not asked.
     constexpr double kWorth = 0.0025;
-    if (!duels_for_companion()) return {};
+    if (round_tiles() != RoundTiles::Auto) return {};
     // A Program's graphs of one round for contexts of several lengths launch the same calls.
     std::map<std::pair<int, int>, const DenseCallRecorder::Graph*> kinds;
     int full = 1;
@@ -322,13 +330,12 @@ void time_tiles(TileReport& report, std::span<const TileRound> rounds, std::stri
 }
 
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
-                      cudaStream_t stream, TileReport tiles) {
+                      cudaStream_t stream) {
     using Clock        = std::chrono::steady_clock;
     const auto started = Clock::now();
     DuelReport report;
-    report.tiles     = std::move(tiles);
     const auto write = [&] {
-        if (report.busy || report.held + report.tiles.rounds == 0) return;
+        if (report.busy || report.held == 0) return;
         try {
             save_duel_results();
         } catch (const std::exception& error) { report.unwritten = error.what(); }
@@ -343,13 +350,16 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         rounds_us[g.width] += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        const auto known = answering_duel(g.key());
-        if (known && known->round && known->round->tile) {
-            ++report.on_tile;
-        } else if (known && !known->undueled()) {
+        // Without another kernel to beat the call's there is no duel, and none of a call its
+        // rounds gave the tile.
+        if (g.menu.routes.size() <= (g.own() ? 0U : 1U) ||
+            given_tile(resolve_ask(g.width, false), g.call->problem, g.call->weights.front(),
+                       g.own()))
+            continue;
+        if (const auto known = answering_duel(g.key())) {
             ++report.known;
             report.known_changed += g.moved_by(*known);
-        } else if (g.menu.routes.size() > (g.own() ? 0U : 1U)) {
+        } else {
             bids.push_back(bid_of(g, device_class()));
             groups.push_back(std::move(g));
         }
@@ -357,6 +367,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     const auto order = duel_order(bids, rounds_us);
     report.left      = static_cast<int>(groups.size() - order.size());
     if (order.empty()) {
+        report.not_worth = report.left;
         write();
         return report;
     }
@@ -368,6 +379,8 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         try {
             duel = hold(g, timer);
             if (!duel) ++report.left;
+            if (duel) ++report.duels;
+            if (duel && !duel->paced) ++report.duels_unpaced;
         } catch (const std::exception& error) {
             if (report.failed++ == 0) report.error = error.what();
         }
@@ -379,7 +392,8 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
             report.rows += h.duel.rows();
             report.lengthened += h.lengthened();
         }
-        return board_busy(report.rows, report.lengthened);
+        return board_busy(report.rows, report.lengthened) ||
+               board_unpaced(report.duels, report.duels_unpaced);
     };
     for (const std::size_t i : order) {
         const Group& g = groups[i];
@@ -402,12 +416,15 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         held_so_far += std::ssize(duels);
         std::erase_if(duels, [&](Held& h) {
             if (seconds() >= limits.seconds) return false;
-            const auto again = held(*h.group);
-            if (again) h.duel.add(again->duel);
+            auto again = held(*h.group);
+            if (again && again->paced && h.paced) h.duel.add(again->duel);
+            if (again && again->paced && !h.paced) h = std::move(*again);
             return !again;
         });
     }
+    // Other work shows in every row timed, those of the duels the board left its pace in too.
     report.busy = busy();
+    report.unpaced = static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.paced; }));
     // Nor does a duel count whose times mean nothing.
     report.left +=
         static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.duel.sound(); }));
@@ -417,7 +434,9 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         if (!report.busy) keep_duel_result(h.group->key(), h.result());
     }
     write();
-    report.seconds = seconds();
+    report.retaken   = timer.retaken();
+    report.unsettled = timer.unsettled();
+    report.seconds   = seconds();
     return report;
 }
 
@@ -434,14 +453,12 @@ std::string DuelReport::text() const {
     const auto say = [&](const std::string& part) {
         line += (line.empty() ? "route duel: " : "; ") + part;
     };
-    if (tiles.rounds > 0) {
-        say(count(tiles.rounds, "round") + " timed in " + took(tiles.seconds) +
-            (tiles.given > 0 ? " gave " + count(tiles.given, "call") : " gave no call") +
-            " the tile a companion reads ahead for");
-    }
-    if (!tiles.error.empty()) say("the rounds' timing ended early (" + tiles.error + ")");
     if (busy) {
-        say("the GPU was busy with other work, and " + took(seconds) +
+        // By the rows other work lengthened, or by the duels the board left its pace in.
+        const bool by_pace = !board_busy(rows, lengthened);
+        say(std::string(by_pace ? "the GPU kept no pace, hot or busy with other work"
+                                : "the GPU was busy with other work") +
+            ", and " + took(seconds) +
             " of timing decided nothing; every route stays, and the next start times again");
         return line;
     }
@@ -453,9 +470,19 @@ std::string DuelReport::text() const {
         say(count(known, "call") + " timed by an earlier start, " + std::to_string(known_changed) +
             " on another route");
     }
-    if (on_tile > tiles.given)
-        say(std::to_string(on_tile - tiles.given) + " on the tile its rounds chose");
-    if (line.empty()) say("no call timed");
+    // A start with nothing to time against says nothing: its calls all have the tile of their
+    // rounds, or one kernel each. One whose calls with a rival would save too little says so.
+    if (line.empty() && left > 0) {
+        say(not_worth == left ? "no call timed: the " + count(not_worth, "call") +
+                                    " with another kernel to try would save too little together"
+                              : "no call timed");
+    }
+    // A board that is hot, at the limit of its power or under other work: what it timed while
+    // its pace changed decides nothing.
+    if (unpaced > 0) {
+        say("the board left its pace in the timing of " + count(unpaced, "call") +
+            ", left to the next start");
+    }
     if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
     if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");
     if (!unwritten.empty()) say("not kept for the next start: " + unwritten);

@@ -1518,6 +1518,9 @@ public:
         if constexpr (requires { program.report_expert_cache(out); }) {
             program.report_expert_cache(out);
         }
+        if constexpr (requires { program.report_weight_walk(out); }) {
+            program.report_weight_walk(out);
+        }
         if constexpr (requires { program.report_copies_ahead(out); }) {
             program.report_copies_ahead(out);
         }

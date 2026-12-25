@@ -1,24 +1,15 @@
 #pragma once
 
-// Chip facts both speed models read: the configuration choice's step model
-// (product/choice/choice_constants.h) and the speculation round cost (spec/round_cost.h). One
-// definition each, so the two models cannot drift apart. Fitted calibrations do not live here (the
-// MoE routed share: spec/moe_routed_share.h), except the launch node below, whose provenance the
-// route cost registry records.
+// The cost of a kernel's launch in a captured graph, one definition for every model that reads it.
+// Its provenance is recorded in the route cost model's registry.
 
 #include <string_view>
 
 namespace ninferno {
 
-// dp4a's int8 rate a SM-clock: a generation without an int8 MMA (Volta) runs its int8 route at it.
-// Derived from the CUDA C++ Programming Guide's arithmetic throughput table, compute capability
-// 7.0: 64 32-bit integer multiply-adds a SM-clock, each dp4a 4 int8 multiply-adds (2 operations
-// each).
-inline constexpr double kDp4aOpsPerSmClock = 512;
-
 // The cost of a kernel launch node inside graph replay: the one place a launch is priced (#617
-// step B). Readers: the speculation round cost (spec/round_cost.cpp, launch_node_seconds) and,
-// through its `launch_seconds` argument, the chain pricing (ops/common/projection_chain.h). Other
+// step B). Reader: through its `launch_seconds` argument, the chain pricing
+// (ops/common/projection_chain.h). Other
 // launch-like numbers are different facts and keep their own names, all pinned in
 // tests/test_launch_node.cpp:
 //   - route_cost::kQuantLaunchSeconds (1.7e-6, Fitted): the A8 activation quantizer kernel, its

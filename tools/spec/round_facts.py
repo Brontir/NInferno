@@ -22,9 +22,11 @@ priced by the measured ratios (spec/pairs.h).
 
 Each pass lists its linears too (round_cost.h LinearGroup), from the shapes: the matrices it
 computes, grouped as {format, n output rows, k input columns, count, head, expert}. A format is the
-published one ("gguf:Q4_K", a checkpoint's "bf16", "nvfp4", "mxfp4", "int4", "fp8"), or "conv:q8"
-where the converter re-encodes a drafter's projections; an expert bank counts each expert; the head
-is the output head (a tied one: the input table's; Gemma 4's assistant's over its proposal_rows).
+published one ("gguf:Q4_K", a checkpoint's "bf16", "nvfp4", "mxfp4", "fp8"; a four-bit integer
+weight's by its group, as the converter keeps it: "u4_g32_zp_fp16"), or the
+converter's own where it re-encodes a drafter's projections (CONVERTED); an expert bank counts each
+expert; the head is the output head (a tied one: the input table's; Gemma 4's assistant's over its
+proposal_rows).
 They are the shapes a verify's routes are asked for (ops/generic/route_query.h).
 
 What a pass reads (round_cost.h PassFacts / DraftFacts):
@@ -32,20 +34,26 @@ What a pass reads (round_cost.h PassFacts / DraftFacts):
           vision / audio towers, the token embedding and MTP layers excluded.
   mtp     the target's own MTP layers and, apart ("head", per draft), its output head (per draft,
           one row: a proposal head reads its rows' share of it); a separate MTP
-          drafter (Nemotron's GGUF sidecar) its layers (NextN ones included), its experts and its
-          head (the target's when it has none); Gemma 4's assistant its layers and its head over
-          its kind's proposal_rows (98 304; BF16, gathered).
-  A drafter is priced as the converter attaches it: its kind's rule ("quant": q8 re-encodes the
-  plain BF16 projections of Gemma 4 assistants and DFlash drafters; a published encoding is kept).
-  dflash  the drafter's layers over its block (config block_size) and, once a round, the target's
-          output head over the k drafted rows (models/speculation/dflash.cpp: the head runs on the
-          drafted rows only); DFlash2's selector codebooks are row tables (ROW_TABLES), no pass's.
+          drafter (Nemotron's GGUF sidecar) its layers (NextN ones included), its experts and the
+          target's head (the copy it carries is not converted); Gemma 4's assistant its layers and
+          its head over its kind's proposal_rows (98 304), in its kind's encoding as its layers are.
+  A drafter is priced as the converter attaches it: its entry's or its kind's rule ("quant": q8, q4
+  or nvfp4 re-encodes the plain BF16 projections of a checkpoint's drafter; a published encoding is
+  kept). Priced by a rule of another day a round is wrong by what the drafter weighs: DFlash2 of
+  Qwen3.8 27B counted in BF16 where the engine keeps it in Q4 made a round 1.63 plain steps of a
+  measured 1.24 (DECISIONS 193). A start reads its artifact's own (src/spec/artifact_round_facts.h).
+  dflash  the drafter's layers over the anchor and the k drafts, or over its block (config
+          block_size, "rows") for one request where the family drafts it whole then
+          (WHOLE_BLOCK_ENGINES), and, once a round, the target's output head over the k drafted rows
+          (models/speculation/dflash.cpp: the head runs on the drafted rows only); DFlash2's
+          selector codebooks are row tables (ROW_TABLES), no pass's.
 """
 from __future__ import annotations
 
 import argparse
 import copy
 import json
+import math
 import os
 import re
 import struct
@@ -66,6 +74,13 @@ NOT_PARAMS = re.compile(r"(scale|zero|g_idx|_scales$)")
 # ops/candidate_selector/bf16/candidate_selector_path.cu: < 0.1 MB a round against the drafter's GBs).
 # Resident, never a pass.
 ROW_TABLES = re.compile(r"(_codebook$|^selector_(predecessor|successor)\.)")
+# The engine families whose DFlash round drafts the drafter's whole block for one request
+# (spec/engine_support.h engine_family_support().dflash_block_width).
+WHOLE_BLOCK_ENGINES = {"dense"}
+# What the converter keeps of a drafter artifact of its own (the dense family's DFlash) whatever its
+# rule: the projection of the tapped features, which the engine splits by tap
+# (convert/convert.cpp quantize_drafter).
+KEPT_APART = re.compile(r"(^|\.)fc\.weight$")
 
 
 def is_gguf(table: dict) -> bool:
@@ -193,6 +208,20 @@ def linear_shape(name: str, fmt: str, dims: list[int], elems: int, method: str) 
     return n, k, count
 
 
+def kept_int4(name: str, n: int, k: int, shapes: dict) -> str:
+    """The format the converter keeps a published four-bit integer weight in (src/convert/formats.cpp):
+    u4_g<G>_zp_fp16, G the largest of 128, 64 and 32 that divides the row and the published group,
+    which the shape of its scales tells; "int4" where it keeps none."""
+    stem = name.rsplit(".", 1)[0]
+    for scale in (".weight_scale", ".scales"):
+        groups = math.prod(shapes.get(stem + scale, ("", [0]))[1]) // n  # a row's
+        if groups and k % groups == 0:
+            for size in (128, 64, 32):
+                if k % size == 0 and (k // groups) % size == 0:
+                    return f"u4_g{size}_zp_fp16"
+    return "int4"
+
+
 def qweight_method(meta: dict) -> str:
     """The qweight layout a checkpoint stores, as src/convert/formats.cpp normalizes it: AutoRound
     ("auto-round", "intel/auto-round") names it in packing_format (awq in it: AWQ's words, else GPTQ's)."""
@@ -202,16 +231,27 @@ def qweight_method(meta: dict) -> str:
     return method
 
 
-def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: int = 0) -> list[dict]:
-    """The linears of a table's classes in `wanted` grouped as {format, n, k, count, head, expert}:
-    a pass's matrices as published (a tied head: the input table's), "conv:q8" where the converter
-    re-encodes them (as_converted), a head over at most `head_rows` rows. Empty without shapes."""
+# The converter's own encodings of a drafter's projections: the bytes a value takes, the name its
+# linears carry, and whether they keep BF16 activations ("a16": the uses record A16Only, which the
+# engine lifts for its Q8 alone, ops::drafter_linear_policy). Q8_0 34 bytes a 32 values, Q4_G64_FP16
+# 34 a 64, NVFP4 9 a 16.
+CONVERTED = {"q8": (34 / 32, "conv:q8", False), "q4": (34 / 64, "conv:q4_g64", True),
+             "nvfp4": (9 / 16, "nvfp4", True)}
+
+
+def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: int = 0,
+            kept: re.Pattern | None = None) -> list[dict]:
+    """The linears of a table's classes in `wanted` grouped as {format, n, k, count, head, expert},
+    and "a16" where they keep BF16 activations (an output head always does): a pass's matrices as
+    published (a tied head: the input table's), in the converter's encoding where it re-encodes them
+    (as_converted; `kept`: the names it leaves), a head over at most `head_rows` rows. Empty
+    without shapes."""
     shapes = table.get("shapes")
     if not shapes:
         return []
     gguf, nextn, blocks, _, _ = _layout(table)
     method = qweight_method(table.get("meta", {}))
-    convert = quant == "q8" and not gguf
+    convert = None if gguf else CONVERTED.get(quant)
     has_head = any(tensor_class(t, gguf, nextn, blocks) == "head" for t in shapes)
     groups: dict[tuple, int] = {}
     for name, (fmt, dims) in shapes.items():
@@ -225,14 +265,29 @@ def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: in
         if shape is None:
             continue
         n, k, count = shape
-        if convert and e >= 65536 and table["tensors"][name] >= 1.9 * e:
-            fmt = "conv:q8"
+        a16 = False
+        if fmt == "int4":
+            fmt = kept_int4(name, n, k, shapes)
+        if convert and e >= 65536 and table["tensors"][name] >= 1.9 * e and not (kept and kept.search(name)):
+            fmt, a16 = convert[1], convert[2] and c != "head"
         if c == "head" and head_rows:
             n = min(n, head_rows)
-        key = (fmt, n, k, c == "head", c in ("experts", "mtp_experts"))
+        key = (fmt, n, k, c == "head", c in ("experts", "mtp_experts"), a16)
         groups[key] = groups.get(key, 0) + count
-    return [dict(format=f, n=n, k=k, count=count, head=h, expert=x)
-            for (f, n, k, h, x), count in sorted(groups.items(), key=lambda g: (g[0][3], g[0][4], g[0]))]
+    return [dict(format=f, n=n, k=k, count=count, head=h, expert=x, **({"a16": True} if a else {}))
+            for (f, n, k, h, x, a), count in sorted(groups.items(), key=lambda g: (g[0][3], g[0][4], g[0]))]
+
+
+# The output projection of a recurrent layer (gated delta net, Mamba2), whose input columns are the
+# layer's (round_cost.h PassFacts::recurrent).
+RECURRENT_OUT = re.compile(r"(\.ssm_out|\.linear_attn\.out_proj|\.mixer\.out_proj)\.weight$")
+
+
+def recurrent(table: dict, wanted: tuple[str, ...]) -> int:
+    """The columns of the recurrent layers of a table's classes in `wanted`, summed over them."""
+    gguf, nextn, blocks, _, _ = _layout(table)
+    return sum(int(dims[0] if gguf else dims[-1]) for name, (_, dims) in (table.get("shapes") or {}).items()
+               if RECURRENT_OUT.search(name) and tensor_class(name, gguf, nextn, blocks) in wanted)
 
 
 def pass_of(b, n, dense, routed, experts, used) -> dict:
@@ -269,24 +324,26 @@ def drafter_rule(registry: dict, pair: dict, kind: str) -> tuple[str, int]:
     return rule.get("quant", ""), int(rule.get("proposal_rows", 0) or 0)
 
 
-def as_converted(table: dict, quant: str) -> dict:
-    """The table as the converter attaches the drafter: q8 re-encodes its plain BF16 / F16
-    projections (Q8_0, 34 bytes a 32 values); a published encoding (a GGUF, a quantized tensor)
-    and small vectors (norms, biases) are kept."""
-    if quant != "q8" or any(n.startswith("blk.") for n in table["tensors"]):
+def as_converted(table: dict, quant: str, kept: re.Pattern | None = None) -> dict:
+    """The table as the converter attaches the drafter: its rule re-encodes the plain BF16 / F16
+    projections (CONVERTED); a published encoding (a GGUF, a quantized tensor), small vectors
+    (norms, biases) and the names `kept` matches are kept."""
+    if quant not in CONVERTED or any(n.startswith("blk.") for n in table["tensors"]):
         return table
     out = dict(table, tensors=dict(table["tensors"]))
     for name, size in table["tensors"].items():
         e = table["elems"][name]
-        if e >= 65536 and size >= 1.9 * e:
-            out["tensors"][name] = e * 34 // 32
+        if e >= 65536 and size >= 1.9 * e and not (kept and kept.search(name)):
+            out["tensors"][name] = int(e * CONVERTED[quant][0])
     return out
 
 
-def with_linears(d: dict, groups: list[dict]) -> dict:
-    """The pass with its linears, when its tables carry shapes."""
+def with_linears(d: dict, groups: list[dict], columns: int = 0) -> dict:
+    """The pass with its linears, when its tables carry shapes, and its recurrent layers' columns."""
     if groups:
         d["linears"] = groups
+    if columns:
+        d["recurrent"] = columns
     return d
 
 
@@ -296,7 +353,8 @@ def round_facts(pair: dict, tables: dict, registry: dict) -> dict | None:
         return None
     b, n, experts, used = classes(target)
     out = {"target": with_linears(pass_of(b, n, ["body", "head"], ["experts"], experts, used),
-                                  linears(target, ("body", "head", "experts"))), "drafters": {}}
+                                  linears(target, ("body", "head", "experts")),
+                                  recurrent(target, ("body",))), "drafters": {}}
     target_head = linears(target, ("head",))
     modes = {m["config"].split(":")[0] for m in pair["tune"]["measurements"] if m["config"] != "plain"}
     kinds = {d.get("kind") for d in pair["tune"].get("drafters", [])}
@@ -312,24 +370,25 @@ def round_facts(pair: dict, tables: dict, registry: dict) -> dict | None:
                 quant, head_rows = drafter_rule(registry, pair, kind)
                 qb, qn, qe, qu = classes(as_converted(table, quant))
                 if kind == "nemotron_h_mtp":
-                    if not qb.get("head"):
-                        qb["head"], qn["head"] = b["head"], n["head"]
-                    # A sidecar's layers are its NextN layers: all of them, and their experts.
-                    d = pass_of(qb, qn, ["body", "mtp", "head"], ["experts", "mtp_experts"],
-                                qe or experts, qu or used)
-                    own = linears(table, ("body", "mtp", "head", "experts", "mtp_experts"), quant)
-                    if own and not any(g["head"] for g in own):
-                        own += target_head
-                    with_linears(d, own)
+                    # A sidecar's layers are its NextN layers: all of them, and their experts. The
+                    # head it carries is the target's and is not converted
+                    # (convert/gguf_model.cpp map_nemotron_h_mtp): the target's own, per draft.
+                    d = with_linears(pass_of(qb, qn, ["body", "mtp"], ["experts", "mtp_experts"],
+                                             qe or experts, qu or used),
+                                     linears(table, ("body", "mtp", "experts", "mtp_experts"), quant))
+                    d["head"] = with_linears({"bytes": int(b["head"]), "params": int(n["head"])},
+                                             target_head)
                 else:
-                    # Its own head over the shortlist's rows, gathered as published (BF16): the
-                    # kind's proposal_rows (the full vocabulary when none).
+                    # Its own head over the shortlist's rows (the kind's proposal_rows; the full
+                    # vocabulary when none), stored as its layers are.
                     vocab = max(1, int(table.get("meta", {}).get("vocab_size", 262144)))
                     rows = min(head_rows or vocab, vocab)
                     head_params = qn.get("head", 0) * rows / vocab
-                    d = with_linears({"bytes": int(qb.get("body", 0) + 2 * head_params),
+                    value = CONVERTED[quant][0] if quant in CONVERTED else 2
+                    d = with_linears({"bytes": int(qb.get("body", 0) + value * head_params),
                                       "params": int(qn.get("body", 0) + head_params)},
-                                     linears(table, ("body",), quant) + linears(table, ("head",), "", rows))
+                                     linears(table, ("body",), quant)
+                                     + linears(table, ("head",), quant, rows))
             elif b.get("mtp") or b.get("mtp_experts"):
                 # Its layers per draft, and the target's output head per draft apart: a proposal
                 # head (spec/round_cost.h ProposalRows) reads a restricted share of its rows.
@@ -343,19 +402,24 @@ def round_facts(pair: dict, tables: dict, registry: dict) -> dict | None:
             table = tables.get(drafter_key(registry, pair, mode))
             if table is None:
                 continue
-            meta = table.get("meta", {})
-            arch = meta.get("general.architecture", "")
-            block = int(meta.get("block_size", 0) or meta.get(f"{arch}.block_size", 0) or 0)
-            if not 1 <= block <= 16:
-                print(f"{pair['target_repo']}: {mode} drafter without a block_size", file=sys.stderr)
-                continue
+            # One request's pass is the whole block in the families that draft it whole then
+            # (spec/engine_support.h dflash_block_width), the anchor and the k drafts elsewhere (0).
+            block, kept = 0, None
+            if pair.get("engine") in WHOLE_BLOCK_ENGINES:
+                kept = KEPT_APART
+                meta = table.get("meta", {})
+                arch = meta.get("general.architecture", "")
+                block = int(meta.get("block_size", 0) or meta.get(f"{arch}.block_size", 0) or 0)
+                if not 1 <= block <= 16:
+                    print(f"{pair['target_repo']}: {mode} drafter without a block_size", file=sys.stderr)
+                    continue
             quant = drafter_rule(registry, pair, mode)[0]
-            qb, qn, _, _ = classes(as_converted(table, quant))
+            qb, qn, _, _ = classes(as_converted(table, quant, kept))
             d = with_linears({"bytes": int(qb.get("body", 0)), "params": int(qn.get("body", 0)),
                               "rows": block, "per_draft": False,
                               "head": with_linears({"bytes": int(b["head"]), "params": int(n["head"])},
                                                    target_head)},
-                             linears(table, ("body",), quant))
+                             linears(table, ("body",), quant, kept=kept))
         if d["bytes"] > 0 and d["params"] > 0:
             out["drafters"][mode] = d
     return out if out["drafters"] and out["target"]["bytes"] > 0 else None
@@ -541,7 +605,10 @@ def fetch(repo_at: str, files: list[str] | None = None, shas: list[str] | None =
     for f in files:
         if f.endswith(".gguf"):
             m, t, e, s = _gguf(base + f)
-            meta.update(m)
+            # A model whose MTP layers are a file of their own: the counts of the file that has them.
+            for key, value in m.items():
+                counts = key.endswith((".block_count", ".nextn_predict_layers"))
+                meta[key] = max(meta.get(key, 0), value) if counts else value
         else:
             n = struct.unpack("<Q", _range(base + f, 0, 7))[0]
             t, e, s = parse_safetensors_header(json.loads(_range(base + f, 8, 8 + n - 1)), bits)

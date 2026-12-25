@@ -556,6 +556,13 @@ void Program::report_expert_cache(RuntimeStats& out) const noexcept {
     impl_->model.report_expert_cache(out);
 }
 
+void Program::report_weight_walk(RuntimeStats& out) const noexcept {
+    if (impl_->weight_walk == nullptr) { return; }
+    const WeightWalk::GaveUp gave_up = impl_->weight_walk->gave_up();
+    out.weight_walk_gave_up          = gave_up.replays;
+    out.weight_walk_gave_up_graphs   = gave_up.graphs;
+}
+
 MemorySummary Program::memory_summary() const noexcept { return impl_->memory_summary(); }
 
 void Program::reset_memory_peaks() noexcept { impl_->reset_memory_peaks(); }
