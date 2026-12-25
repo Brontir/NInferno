@@ -159,6 +159,7 @@ struct PreparedPromptData {
     bool reasoning_open_allowed = false;
     bool reasoning_declined     = false;
     bool thinking_budget_control = false;
+    std::optional<ReasoningEffort> effort_taken;
     // The tokens a tool_choice none request must not sample (empty: none): the tool-call and
     // tool-result markers.
     std::vector<TokenId> banned_tokens;

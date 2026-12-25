@@ -393,6 +393,22 @@ int main() {
         check(default_thinking_start.find("thinking template default") != std::string::npos &&
                   default_thinking_start.find("unresolved") == std::string::npos,
               "default thinking state leaks an internal resolution detail");
+    // An effort the chat template refused: the level the prompt was written with, no warning.
+    RequestLogContext moved             = context;
+    moved.requested_reasoning_effort    = ninferno::ReasoningEffort::Max;
+    moved.effort_taken                  = ninferno::ReasoningEffort::XHigh;
+    const OperationalRecord moved_start = render_request_start(moved);
+    const Json moved_json = Json::parse(format_request_start_json("serve-test", 2000, moved));
+    failures += check(moved_start.message.find("| thinking max (runs as xhigh), budget 256 |") !=
+                              std::string::npos &&
+                          moved_start.severity == OperationalSeverity::Info &&
+                          moved_json.at("request").at("requested_reasoning_effort") == "max" &&
+                          moved_json.at("request").at("effort_taken") == "xhigh" &&
+                          Json::parse(format_request_start_json("serve-test", 2000, context))
+                              .at("request")
+                              .at("effort_taken")
+                              .is_null(),
+                      "the level a refused effort ran at is missing from the request's records");
     RequestLogContext noted = context;
     noted.notes             = {"reasoning Item rs_1 without reasoning_text left out of the prompt"};
     const OperationalRecord noted_start = render_request_start(noted);

@@ -1714,6 +1714,18 @@ int test_reasoning_effort_levels() {
             check(level(qwen4, effort) == levels.first && level(mistral, effort) == levels.second,
                   "an effort was not rendered at the level the template takes for it");
     }
+    // What the log names: the level taken in place of a refused one, nothing for one the template
+    // takes or for a switch that did what "none" asks.
+    const auto taken = [&](const fi::CompiledChatTemplate& chat, ReasoningEffort effort) {
+        fi::ChatRenderOptions options{.reasoning_effort = effort};
+        options.enable_thinking = effort != ReasoningEffort::None;
+        return chat.render(question, options).effort_taken;
+    };
+    failures +=
+        check(taken(qwen4, ReasoningEffort::Max) == ReasoningEffort::XHigh &&
+                  taken(mistral, ReasoningEffort::None) == ReasoningEffort::Low &&
+                  !taken(qwen4, ReasoningEffort::None) && !taken(qwen4, ReasoningEffort::High),
+              "the level taken for a refused effort is not reported");
     return failures;
 }
 

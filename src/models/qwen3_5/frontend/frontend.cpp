@@ -1032,6 +1032,7 @@ PromptSummary PreparedPrompt::summary() const {
                          .prompt_tokens           = checked_token_count(data_->token_ids.size()),
                          .has_media               = data_->has_media(),
                          .thinking_budget_control = data_->thinking_budget_control,
+                         .effort_taken            = data_->effort_taken,
                          .banned_tokens           = data_->banned_tokens,
                          .refusal_tag             = data_->refusal_tag};
 }
@@ -1198,6 +1199,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         result.starts_in_reasoning    = processed.starts_in_reasoning;
         result.reasoning_open_allowed = processed.reasoning_open_allowed;
         result.reasoning_declined     = processed.reasoning_declined;
+        result.effort_taken           = processed.effort_taken;
         result.thinking_budget_control =
             impl_->thinking_control_tokens && !impl_->thinking_control_tokens->empty();
         result.token_types         = std::move(processed.token_types);
@@ -1234,6 +1236,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         result.starts_in_reasoning    = rendered.starts_in_reasoning;
         result.reasoning_open_allowed = rendered.reasoning_open_allowed;
         result.reasoning_declined     = rendered.reasoning_declined;
+        result.effort_taken           = rendered.effort_taken;
         result.thinking_budget_control =
             impl_->thinking_control_tokens && !impl_->thinking_control_tokens->empty();
         const auto tokenize_started = Clock::now();

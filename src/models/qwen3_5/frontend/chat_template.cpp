@@ -379,7 +379,9 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
             for (const auto& level : levels) {
                 taken.reasoning_effort = level;
                 try {
-                    return render_once(retried, taken, control);
+                    RenderedChat rendered = render_once(retried, taken, control);
+                    rendered.effort_taken = level;
+                    return rendered;
                 } catch (const std::invalid_argument&) {}
             }
         }

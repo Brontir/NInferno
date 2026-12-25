@@ -1169,9 +1169,10 @@ the share of responses in schema order and near-empty objects that stopped early
   `medium` and `xhigh`: `minimal` runs as `low`, `high` as `xhigh`), or at its strongest where it
   has none stronger (`max` runs as `xhigh`). `none` turns the thinking off where the template can
   (Qwen4 calls it `off`); a template that cannot, and refuses the word, runs at its weakest level
-  (Muse Glimmer 1.5 and Mistral 5 Nano: `low`). An effort passed in `chat_template_kwargs` is the
-  template's own input and is not changed. Conflicting explicit `enable_thinking` and effort values
-  return `conflicting_template_option`.
+  (Muse Glimmer 1.5 and Mistral 5 Nano: `low`). The request's log line names the level it ran at
+  (`thinking max (runs as xhigh)`); the response does not. An effort passed in
+  `chat_template_kwargs` is the template's own input and is not changed. Conflicting explicit
+  `enable_thinking` and effort values return `conflicting_template_option`.
 - **Preserve.** `preserve_thinking` controls reasoning retention according to the selected
   template. Request options override server defaults set with `--no-thinking` and
   `--preserve-thinking`. Unspecified thinking, effort and preservation options use the template's
@@ -2149,7 +2150,8 @@ rung's `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `ste
 | `throughput` | interval token/decode/context-cache pressure counter deltas, authoritative worker Host-work deltas, current scheduler/resource gauges, and decode-round batch statistics |
 
 `requested_reasoning_effort` and `preserve_thinking` record the explicit options, or `null` when
-unspecified. `enable_thinking` records whether the request thinks: its prompt starts the reasoning
+unspecified; `effort_taken` is the level the prompt was written with where the chat template refused
+the requested one, else `null`. `enable_thinking` records whether the request thinks: its prompt starts the reasoning
 (Qwen), or leaves the model to open it (Gemma 4 with thinking on, gpt-oss). A thinking request takes
 the thinking sampler preset and, under `--spec-select thinking`, the thinking speculation.
 
