@@ -442,7 +442,10 @@ verdicts of the model's calls (`sources.route_duel`, `sources.round_tiles`).
 
 The start's log has a line on each: `round tiles: 4 rounds timed in 0.1 s gave 44 calls the tile a
 companion reads ahead for` and `route duel: 7 calls timed in 0.3 s, 5 took another route`. A start
-with nothing to time says nothing.
+with nothing to time says nothing, and one whose calls with another kernel to try are not worth
+their timing says that: `route duel: no call timed: the 48 calls with another kernel to try would
+save too little together` (Qwen3.8-27B with its drafter on an RTX 5090, whose rounds gave 145 calls
+the tile).
 What can go wrong leaves the calls with the routes they had, and never stops a start:
 
 - *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows

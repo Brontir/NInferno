@@ -360,6 +360,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     const auto order = duel_order(bids, rounds_us);
     report.left      = static_cast<int>(groups.size() - order.size());
     if (order.empty()) {
+        report.not_worth = report.left;
         write();
         return report;
     }
@@ -463,8 +464,12 @@ std::string DuelReport::text() const {
             " on another route");
     }
     // A start with nothing to time against says nothing: its calls all have the tile of their
-    // rounds, or one kernel each.
-    if (line.empty() && left > 0) say("no call timed");
+    // rounds, or one kernel each. One whose calls with a rival would save too little says so.
+    if (line.empty() && left > 0) {
+        say(not_worth == left ? "no call timed: the " + count(not_worth, "call") +
+                                    " with another kernel to try would save too little together"
+                              : "no call timed");
+    }
     // A board that is hot, at the limit of its power or under other work: what it timed while
     // its pace changed decides nothing.
     if (unpaced > 0) {

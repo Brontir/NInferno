@@ -86,6 +86,7 @@ struct DuelReport {
     int known         = 0; // calls an earlier start timed
     int known_changed = 0; // of them, those on another route than they would take
     int left          = 0; // calls not worth a duel, past the seconds, or without a sound one
+    int not_worth     = 0; // of them, where none was timed: all that would save too little together
     int no_room       = 0; // calls worth one whose rows need more than the bytes
     int failed        = 0; // duels that threw
     int rows          = 0; // timed over all duels

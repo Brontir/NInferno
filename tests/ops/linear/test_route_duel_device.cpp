@@ -254,6 +254,14 @@ void check_line() {
     report.lengthened = 120;
     check(report.text().starts_with("route duel: the GPU was busy with other work, and 2.4 s"),
           "and one whose rows other work lengthened says that");
+    DuelReport none;
+    none.left = none.not_worth = 48;
+    check(none.text() == "route duel: no call timed: the 48 calls with another kernel to try "
+                         "would save too little together",
+          "a start whose calls are not worth a duel says why it timed none");
+    none.not_worth = 0;
+    check(none.text() == "route duel: no call timed",
+          "and one that had no time for them says only that");
 }
 
 } // namespace
