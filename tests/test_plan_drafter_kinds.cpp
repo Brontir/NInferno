@@ -6,12 +6,14 @@
 
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
+#include "product/plan/plan_quants.h"
 #include "product/plan/plan_speculation.h"
 #include "product/speculation/speculation.h"
 #include "spec/analyzer_price.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
+#include "spec/round_cost.h"
 
 #include <nlohmann/json.hpp>
 
@@ -21,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -960,6 +963,155 @@ void test_named_and_fine_tune_provenance() {
           "a quantization of the base model is no fine-tune:" + notes_of(quant));
 }
 
+// What a file's rounds cost is known from its own tensor table, and the tables of a repository are
+// read one by one. A fine-tune of Muse Glimmer 1.5 nobody measured drafts only by that price: its
+// largest file on an RTX 4090 leaves no room for the drafter, and the next one down, not read, was
+// taken for a file without a drafter, so the plan kept the largest at a quarter of the speed.
+void test_drafting_file_is_read() {
+    pr::PlanSourceFacts facts = pr::plan_facts_of_json(nlohmann::json::parse(R"({
+        "architecture": "muse-glimmer", "model_type": "dense_decoder", "ffn_active": 19968,
+        "full_key_dim": 128, "full_kv_heads_total": 26, "full_layers": 13, "full_value_dim": 128,
+        "hidden": 6656, "native_context": 1048576, "params": 26435715072.0,
+        "recurrent_conv_bytes": 0, "recurrent_layers": 0, "recurrent_state_elements": 0,
+        "sliding_key_dim": 128, "sliding_kv_heads_total": 78, "sliding_layers": 39,
+        "sliding_value_dim": 128, "vocab": 202048, "window": 2048,
+        "weight_basis": "gguf_tensors", "weight_bytes": 7192107520,
+        "shape": {"active_params": 25090883584.0, "base_model": "meta-models/Muse-Glimmer-1.5-30B",
+                  "builtin_mtp": false, "experts": 0, "experts_per_token": 0, "hidden_size": 6656,
+                  "kquant": true, "num_hidden_layers": 52, "routed_expert_params": 0.0,
+                  "vocab_size": 202048, "weight_formats": ["ggml_q5_k"]}})"));
+    // The layers of a file of this model, as its measured pair keeps them.
+    const auto& pairs   = spec::Registry::builtin().pairs();
+    const auto measured = std::find_if(pairs.begin(), pairs.end(), [](const auto& p) {
+        return p.target_repo.starts_with("unsloth/Muse-Glimmer-1.5-30B-GGUF") && p.round_facts;
+    });
+    check(measured != pairs.end(), "Muse Glimmer 1.5 was measured with its drafter");
+    if (measured == pairs.end()) { return; }
+    spec::RoundFacts file;
+    file.target           = measured->round_facts->target;
+    file.head             = measured->round_facts->head;
+    const auto read_facts = std::make_shared<const spec::RoundFacts>(file);
+    const auto table_of   = [&](std::uint64_t bytes) {
+        pr::GgufTensorTable table{.tensor_bytes = bytes};
+        table.round_facts = read_facts;
+        return table;
+    };
+    std::string error;
+    const auto board = pr::plan_device_of_board("RTX 4090", &error);
+    check(board.has_value(), "the RTX 4090 board: " + error);
+    if (!board) { return; }
+    pr::DryRunInputs inputs;
+    inputs.device                 = *board;
+    inputs.gpu                    = pr::gpu_key_of(*board);
+    const pr::LaunchPlanOptions o = pr::launch_options({});
+    inputs.options                = o.options;
+    inputs.ask                    = o.ask;
+    inputs.drafter_bytes          = 1700ULL << 20;
+    facts.round_facts             = read_facts; // the smallest file's, read for the model's shape
+    pr::PlannedSubjects subjects(
+        pr::PlannedTarget{
+            .repo = "someone/Muse-Glimmer-1.5-30B-fine-tuned-GGUF", .facts = facts, .gguf = true},
+        inputs.gpu, {});
+    inputs.subject_of = subjects.lookup();
+    const auto listed = [&] {
+        std::vector<pr::QuantListing> out = {
+            {.quant = "Q6_K", .format = "gguf", .bytes = 22870000000, .bits = 6},
+            {.quant = "Q5_K_M", .format = "gguf", .bytes = 19810000000, .bits = 5},
+            {.quant = "Q4_K_M", .format = "gguf", .bytes = 16930000000, .bits = 4},
+            {.quant = "IQ2_XXS", .format = "gguf", .bytes = 7192107520, .bits = 2}};
+        out.back().table = table_of(out.back().bytes);
+        return out;
+    };
+    const auto row_of = [](const pr::QuantPlan& plan, const std::string& quant) {
+        return std::find_if(plan.rows.begin(), plan.rows.end(),
+                            [&](const pr::QuantRow& r) { return r.listing.quant == quant; });
+    };
+    std::vector<pr::QuantListing> listing = listed();
+    const pr::QuantPlan unread            = pr::plan_quants(facts, listing, inputs);
+    check(unread.pick && unread.rows[unread.pick->index].listing.quant == "Q6_K",
+          "no table read: the largest file");
+    const auto five = row_of(unread, "Q5_K_M");
+    check(five->drafter_unread && !pr::quant_row_drafts(*five) &&
+              pr::quant_row_plain_unknown(*five),
+          "a file not read has a drafter without a price: unknown, not plain");
+    check(!row_of(unread, "IQ2_XXS")->drafter_unread, "the file read is priced");
+
+    std::vector<std::string> reads;
+    const pr::QuantPlan plan =
+        pr::plan_quants_read(facts, listing, inputs, [&](const std::string& quant) {
+            reads.push_back(quant);
+            const auto q = std::find_if(listing.begin(), listing.end(),
+                                        [&](const auto& l) { return l.quant == quant; });
+            return std::optional<pr::GgufTensorTable>(table_of(q->bytes));
+        });
+    check(reads == std::vector<std::string>{"Q6_K", "Q5_K_M"},
+          "the pick and the next file down are read, none below one that drafts");
+    const auto six = row_of(plan, "Q6_K");
+    check(!pr::quant_row_drafts(*six) && !pr::quant_row_plain_unknown(*six),
+          "the largest leaves no room for the drafter: plain, and known to be");
+    check(plan.pick && plan.rows[plan.pick->index].listing.quant == "Q5_K_M" &&
+              pr::quant_row_drafts(plan.rows[plan.pick->index]) && plan.plain_largest_index &&
+              *plan.plain_largest_index == std::size_t(six - plan.rows.begin()),
+          "the next file down drafts and is the pick: " + plan.rule);
+    check(plan.rows[plan.pick->index].planned.speculation.engine.backend ==
+              ninferno::SpeculativeBackend::DFlash2,
+          "with the drafter its base model names");
+
+    // On 16 GB the next file down has room for the drafter, but not for the context every request
+    // is promised beside it: the one after it is read. On 12 GB the next ones have less than three
+    // bits a weight, which no drafter is worth, and are not read.
+    const auto reads_on = [&](const char* name, std::vector<pr::QuantListing> files) {
+        const auto smaller = pr::plan_device_of_board(name, &error);
+        check(smaller.has_value(), std::string("the board ") + name + ": " + error);
+        std::pair<pr::QuantPlan, std::vector<std::string>> out;
+        if (!smaller) { return out; }
+        pr::DryRunInputs at = inputs;
+        at.device           = *smaller;
+        at.gpu              = pr::gpu_key_of(*smaller);
+        pr::PlannedSubjects own(
+            pr::PlannedTarget{.repo  = "someone/Muse-Glimmer-1.5-30B-fine-tuned-GGUF",
+                              .facts = facts,
+                              .gguf  = true},
+            at.gpu, {});
+        at.subject_of = own.lookup();
+        out.first     = pr::plan_quants_read(facts, files, at, [&](const std::string& quant) {
+            out.second.push_back(quant);
+            const auto q = std::find_if(files.begin(), files.end(),
+                                            [&](const auto& l) { return l.quant == quant; });
+            return std::optional<pr::GgufTensorTable>(table_of(q->bytes));
+        });
+        return out;
+    };
+    const auto [on_16, read_16] =
+        reads_on("RTX 4070 Ti SUPER",
+                 {{.quant = "IQ4_XS", .format = "gguf", .bytes = 15214000000, .bits = 4},
+                  {.quant = "Q3_K_M", .format = "gguf", .bytes = 13679000000, .bits = 3},
+                  {.quant = "IQ3_S", .format = "gguf", .bytes = 12520000000, .bits = 3},
+                  {.quant = "IQ3_XXS", .format = "gguf", .bytes = 11145000000, .bits = 3}});
+    check(on_16.pick && on_16.rows[on_16.pick->index].listing.quant == "IQ3_S" &&
+              read_16 == std::vector<std::string>{"IQ4_XS", "Q3_K_M", "IQ3_S"},
+          "the largest that holds the context beside its drafter: " + on_16.rule);
+    const auto [on_12, read_12] = reads_on(
+        "RTX 3060", {{.quant = "Q2_K", .format = "gguf", .bytes = 10683731000, .bits = 2},
+                     {.quant = "IQ2_M", .format = "gguf", .bytes = 9845178816, .bits = 2},
+                     {.quant = "IQ2_S", .format = "gguf", .bytes = 9130803648, .bits = 2}});
+    check(on_12.pick && on_12.rows[on_12.pick->index].listing.quant == "Q2_K" &&
+              read_12 == std::vector<std::string>{"Q2_K"},
+          "nothing under three bits for a drafter: " + on_12.rule);
+
+    // Without speculation nothing below the pick is read.
+    listing                       = listed();
+    const pr::LaunchPlanOptions n = pr::launch_options({.spec = "none"});
+    inputs.options                = n.options;
+    inputs.ask                    = n.ask;
+    reads.clear();
+    (void)pr::plan_quants_read(facts, listing, inputs, [&](const std::string& quant) {
+        reads.push_back(quant);
+        return std::optional<pr::GgufTensorTable>(table_of(22870000000));
+    });
+    check(reads == std::vector<std::string>{"Q6_K"}, "--spec none: the pick alone is read");
+}
+
 } // namespace
 
 // The shipped registry with the Qwen3.8-27B's pairs measured with their MTP layers alone, so that
@@ -1010,6 +1162,7 @@ int main() {
     test_planned_draft_head();
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
+    test_drafting_file_is_read();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

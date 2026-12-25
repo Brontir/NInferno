@@ -558,22 +558,6 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
             return it == read->end() ? std::nullopt : it->second;
         };
     }
-    // What a round of each quantization's own file reads, of those whose tensor table was read: the
-    // facts are the one file's (model.quant), another's the registry's.
-    product::PlannedSubjects::RoundFactsOf round_facts_of;
-    if (model.gguf && !model.listing.empty()) {
-        std::map<std::string, std::shared_ptr<const spec::RoundFacts>> tables;
-        for (const auto& q : model.listing) {
-            if (!q.drafter && q.table && q.table->round_facts) {
-                tables.emplace(q.quant, q.table->round_facts);
-            }
-        }
-        round_facts_of = [tables = std::move(tables)](
-                             const std::string& quant) -> std::shared_ptr<const spec::RoundFacts> {
-            const auto it = tables.find(quant);
-            return it == tables.end() ? nullptr : it->second;
-        };
-    }
     try {
         out.named = named_check(options, model);
         if (out.named) {
@@ -589,9 +573,9 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
             .drafter_downloads = options.drafter_download != DrafterDownload::Off,
             .commit            = model.commit,
             .named_drafter     = out.named && out.named->compatible ? out.named : std::nullopt},
-        gpu, std::move(conversion_of), options.spec_profile, std::move(mtp_of),
-        std::move(round_facts_of));
-    out.subject = out.subjects->of(quant_label_of(model), model.weights);
+        gpu, std::move(conversion_of), options.spec_profile, std::move(mtp_of));
+    // The model's facts are the file's of that label.
+    out.subject = out.subjects->of(quant_label_of(model), model.weights, model.facts.round_facts);
     // The separate drafters' weights and a DFlash drafter's state, uploaded beside the target
     // where the speculation served drafts with one: a drafter file given (--drafter), which
     // drafts in place of the model's own, else the model's.
