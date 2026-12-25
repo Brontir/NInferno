@@ -716,7 +716,7 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     {kQwen4HcCut, "kRead", h_qwen4_hc_cut},
     {kQwen4HcCut, "kReadAgain", h_qwen4_hc_cut},
     {kQwen4HcCut, "kLateStart",
-     Holdout::none("the same calls on the RTX 5070 Ti and 5090: any cost from 0.8 to 2 gives the "
+     Holdout::none("the same calls on the RTX 5070 Ti and 5090: any cost from 0.8 to 1.9 gives the "
                    "same cuts",
                    "only an RTX 50 has the term, both boards are in the fit: none left out",
                    "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)")},
