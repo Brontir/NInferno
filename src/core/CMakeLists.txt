@@ -72,6 +72,7 @@ endif()
 add_library(ninferno_core STATIC
   arena.cu
   device.cu
+  kernel_recording.cpp
   device_class.cpp
   per_device.cpp
   device_traits.cpp

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The costs of Gemma 4's prompt kernel (src/product/choice/choice_constants.h: kGemmaPromptCost) from
-tools/fits/data/prefill/gemma_prompt.json: the time of one layer's attention call over FP8 rows, by card,
-layer geometry, tokens of the call and tokens before it.
+"""The costs of Gemma 4's prompt kernels (src/product/choice/choice_constants.h: kGemmaPromptCost) from
+tools/fits/data/prefill/gemma_prompt.json: the time of one layer's attention call over one-byte rows (int8 codes on
+RTX 30, E4M3 from sm_89 on), by card, layer geometry, tokens of the call and tokens before it.
 
     python tools/fits/prefill/fit_gemma_prompt.py [--holdout]
 
@@ -43,13 +43,14 @@ def items_of(geometry, tokens, rows):
     return math.ceil(tokens * geometry["group"] / rows) * geometry["kv_heads"]
 
 
-def schedule(geometry, tokens, keys, sms):
+def schedule(geometry, tokens, keys, sms, int8):
     """prompt_cut.h gemma4_prompt_schedule: the rows of an item, how many are swept, whether the call is cut."""
     blocks = math.ceil(keys / BLOCK) if geometry["head_dim"] == 512 else 1
     wide, narrow = items_of(geometry, tokens, WIDE), items_of(geometry, tokens, NARROW)
     whole = (keys + BLOCK // 2) // BLOCK if blocks > 1 else 1
     beside = 1 if geometry["head_dim"] == 512 else 2
-    if 2 * math.ceil(narrow * whole / sms) < 5 * math.ceil(wide * whole / (beside * sms)):
+    fifths = 3 if int8 and geometry["head_dim"] == 512 else 2
+    if fifths * math.ceil(narrow * whole / sms) < 5 * math.ceil(wide * whole / (beside * sms)):
         return NARROW, 0, blocks > 1
     if blocks == 1:
         return WIDE, 0, False
@@ -70,10 +71,10 @@ def keys_of(geometry, tokens, prefix, rows):
     return out * geometry["kv_heads"]
 
 
-def launches(geometry, tokens, prefix, sms):
+def launches(geometry, tokens, prefix, sms, int8):
     """Whether the items have 16 rows, and each launch's CTAs: the keys of one and its turns, None for a CTA that
     finds no key in its block."""
-    rows, sweeps, cut = schedule(geometry, tokens, prefix + tokens, sms)
+    rows, sweeps, cut = schedule(geometry, tokens, prefix + tokens, sms, int8)
     keys = keys_of(geometry, tokens, prefix, rows)
     if not cut:
         return rows == NARROW, [[(k, 0) for k in keys]]
@@ -133,7 +134,7 @@ def main():
     for card, calls in data["us"].items():
         for (layer, tokens, prefix), us in zip(data["calls"], calls):
             geometry = data["layers"][layer]
-            narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"])
+            narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"], cards[card]["cc"] < 89)
             rows.append({"card": card, "layer": layer, "tokens": tokens, "prefix": prefix, "us": us,
                          "head": geometry["head_dim"], "narrow": narrow, "launches": ctas,
                          "read_us": read_us(geometry, tokens, prefix, cards[card])})

@@ -120,7 +120,9 @@ The same slow tests hold the hot loops of the kernel families named in
 `src/ops/generic/data/frame_reads/families.txt` (the ring's tiles) to no read or write of a
 thread's frame, which the compiler adds once a thread's registers are all taken and only the
 loop's SASS shows (`ninferno_frame_reads_test`, on the architectures that keep a list
-`sm_<arch>.txt` beside the families; under another nvcc than the list's it skips, its last line
-`FRAME READS NOT CHECKED: ...`). A kernel that has such reads is listed there by name with the
-most it may have and why. After an edit of such a kernel, `ninja ninferno_frame_reads_update`
+`sm_<arch>.txt` beside the families). A kernel that has such reads is listed there by name with
+the most it may have and why. After an edit of such a kernel, `ninja ninferno_frame_reads_update`
 rewrites the build's list; a new line has to be given its reason by hand before the check passes.
+Under another nvcc than the list's the test holds a family to the mean its line allows any compiler:
+over it it fails, and the family's code has to be looked at under that nvcc; within it it skips, its
+last line `FRAME READS NOT CHECKED: ...`.

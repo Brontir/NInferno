@@ -1723,18 +1723,71 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
     return failures;
 }
 
+// Every ring tile of the format and schedule as the compiler made it: a thread has no more
+// registers than the law says it has (ring_registers), and the CTAs an SM of this board runs leave
+// the companion its own where the tile promises it (ring_marks). The launch counts an SM's CTAs by
+// that law and asks no kernel. `kernels`: how many it looked at.
+int check_ring_registers(const Format& f, generic::Route ring, int& kernels) {
+    const DeviceClass own   = current_device_class();
+    const auto board_of_own = generic::ring_board(own);
+    int failures            = 0;
+    // A K of either form of the 16-bit tiles (RingExactForm::k).
+    for (const std::int32_t k : {512, 12544}) {
+        const Weight& weight         = cached_weight(f.qtype, 256, k, 5U).device->weight;
+        const generic::RingWork work = generic::ring_work(generic::codec_of(weight));
+        const int planes             = generic::ring_planes_of(ring.schedule);
+        for (int columns = 8; columns <= generic::ring_max_columns(ring.schedule); columns += 8) {
+            const std::int32_t t = columns / planes;
+            if (!generic::ring_schedule_runs(ring.schedule, f.qtype, t)) continue;
+            // An int8 tile of eight columns has two kernels, and the board's memory says which one
+            // runs (RingLaunch::direct): a slow one hides the tile's own quantizer, a fast one not.
+            for (const double share : {1.0 / 16, 16.0}) {
+                DeviceClass board = own;
+                board.facts.memory_share *= share;
+                const ScopedDeviceClass substitute(board);
+                for (const auto epilogue : {generic::Epilogue::Store, generic::Epilogue::SwiGlu}) {
+                    const int rows     = epilogue == generic::Epilogue::SwiGlu ? 128 : 256;
+                    const auto planned = generic::ring_launch(
+                        ring.schedule, generic::codec_of(weight), k, rows, epilogue, t);
+                    const auto made  = generic::route_resources(ring, weight, epilogue, t);
+                    const int most   = generic::ring_registers(planned.codec, work, planned.tile);
+                    const int each   = made ? (made->registers + 7) / 8 * 8 : 256;
+                    const int beside = generic::ring_marks(planned.codec, work, planned.tile)
+                                           ? generic::kRingCompanionRegisters
+                                           : 0;
+                    const int taken  = generic::ring_running_ctas(planned.codec, work, planned.tile,
+                                                                  board_of_own) *
+                                      planned.tile.threads() * each;
+                    ++kernels;
+                    if (made && made->registers <= most &&
+                        taken + beside <= static_cast<int>(own.registers_per_sm)) {
+                        continue;
+                    }
+                    std::cerr << f.name << " " << generic::route_name(ring) << " K=" << k
+                              << " T=" << t << (planned.direct ? " own" : " launched") << ": "
+                              << (made ? made->registers : 0) << " registers of " << most
+                              << " a thread, " << taken << " of an SM's with " << beside
+                              << " beside them\n";
+                    ++failures;
+                }
+            }
+        }
+    }
+    return failures;
+}
+
 // The int8 ring tile (Family::RingMma) cut at other places. A launch cuts its units evenly over the
 // CTAs the board holds (ring_grid), so a substituted class of a few SMs of one CTA each moves the
 // cuts: tiles left whole, cut once, and cut into CTAs of one unit. Each cut launches the CTAs it
 // says, gives the same bytes twice (a tile's sums are added in K order, whichever CTA ended first)
-// and in two output segments, and the whole tiles' outputs: to the bit of 16-bit activations, whose
-// superblocks add up as integers, a neighbour of theirs of int8, where a cut groups the FP32 sum
-// otherwise. With other kernels on every SM but one the CTAs run one after another, or as many at a
-// time as that SM holds, and the grid still ends, on the same bytes: a CTA waits for ones that
-// started before it alone. (Waiting for the next one, the tiles of which an SM holds one stop
-// there.) A tile that quantizes its activation itself, in an arena with the
-// signals for it, gives the bytes of the one that does not, takes no workspace and leaves the
-// signals as it found them.
+// and in two, three and four output segments, and the whole tiles' outputs: to the bit of 16-bit
+// activations, whose superblocks add up as integers, a neighbour of theirs of int8, where a cut
+// groups the FP32 sum otherwise. With other kernels on every SM but one the CTAs run one after
+// another, or as many at a time as that SM holds, and the grid still ends, on the same bytes: a CTA
+// waits for ones that started before it alone. (Waiting for the next one, the tiles of which an SM
+// holds one stop there.) A tile that quantizes its activation itself, in an arena with the signals
+// for it, gives the bytes of the one that does not, takes no workspace and leaves the signals as it
+// found them.
 int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t out_rows,
                     std::int32_t k, std::int32_t t, std::uint32_t seed) {
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
@@ -1857,8 +1910,9 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
         const ScopedDeviceClass substitute(board);
         const generic::RingWork work   = generic::ring_work(generic::codec_of(weight));
         const generic::RingBoard taken = generic::ring_board(board);
-        const int running =
-            of.slice ? generic::ring_running_ctas(planned.codec, work, planned.tile, taken) : 1;
+        const int running = of.slice ? generic::ring_running_ctas(planned.codec, work, planned.tile,
+                                                                  taken, planned.grid.tiles)
+                                     : 1;
         const int most = std::min(units, of.sms * running);
         const int ctas =
             generic::ring_launch(ring.schedule, generic::codec_of(weight), k, out_rows, epilogue, t)
@@ -1894,13 +1948,12 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
                           << each << "\n";
                 ++failures;
             }
-            // Twelve warps and more on a board that runs fewer CTAs than its SMs hold leave the
-            // registers of a kernel beside the tile (kRingCompanionRegisters): the driver gives a
-            // thread its registers in whole eights.
+            // The CTAs that run leave the registers of a kernel beside the tile where it has the
+            // marks for one (ring_companion_registers): the driver gives a thread its registers in
+            // whole eights.
             const int registers = running * launched->threads * ((launched->registers + 7) / 8 * 8);
-            if (taken.bytes_a_clock > 0.0 && taken.bytes_a_clock <= generic::kRingRichBytes &&
-                running * launched->threads >= 12 * 32 &&
-                registers > board.registers_per_sm - generic::kRingCompanionRegisters) {
+            const int beside = generic::ring_companion_registers(planned.codec, work, planned.tile);
+            if (registers > board.registers_per_sm - beside) {
                 std::cerr << label << ": " << running << " CTAs of " << launched->registers
                           << " registers leave a kernel beside them "
                           << board.registers_per_sm - registers << " of an SM's\n";
@@ -1918,8 +1971,15 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
             }
         }
         const auto got = run({out_rows});
-        if (run({out_rows}) != got || run({out_rows / 3, out_rows - out_rows / 3}) != got) {
-            std::cerr << label << ": two runs or two output segments give other bytes\n";
+        // The third and the fourth segment begin inside a warp's rows.
+        const std::int32_t third = out_rows / 3;
+        for (const std::vector<std::int32_t>& segments : {std::vector<std::int32_t>{out_rows},
+                                                          {third, out_rows - third},
+                                                          {third, 5, out_rows - third - 5},
+                                                          {third, 5, 9, out_rows - third - 14}}) {
+            if (run(segments) == got) continue;
+            std::cerr << label << ": another run, of " << segments.size()
+                      << " output segments, gives other bytes\n";
             ++failures;
         }
         if (const auto crowded = run({out_rows}, true); crowded != got) {
@@ -3251,7 +3311,7 @@ int main() {
     // its int8 schedules on W4A8's int8 activation, the 16-bit one in A16. Every width of tile,
     // whole and short of its last columns, and a call of three passes; rows that fill no tile, K of
     // odd and even superblocks. Every epilogue on one of the shapes.
-    int ring_calls = 0;
+    int ring_calls = 0, ring_kernels = 0;
     for (const Format& f : kFormats) {
         if (!on_build(f) || !generic::ring_supports(f.qtype)) continue;
         for (int schedule = 0; schedule < generic::ring_schedule_count(); ++schedule) {
@@ -3286,6 +3346,7 @@ int main() {
                     check(op, 196, 2816, t);
                 }
             }
+            failures += check_ring_registers(f, ring, ring_kernels);
             for (const std::int32_t columns : {5, 8, 13, 16, 24, 40, 48, 56, 72, 88, 96}) {
                 // Past kRingMaxColumns the 16-bit tiles alone.
                 if (columns > generic::kRingMaxColumns && !exact) continue;
@@ -3322,7 +3383,8 @@ int main() {
             }
         }
     }
-    std::cout << "ring tile: " << ring_calls << " calls against the oracle\n";
+    std::cout << "ring tile: " << ring_calls << " calls against the oracle, " << ring_kernels
+              << " kernels within their registers\n";
     // A start's rounds may give the int8 tile a call its rule leaves to R8.
     int ring_against_r8 = 0;
     for (const Format& f : kFormats) {

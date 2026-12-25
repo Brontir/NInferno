@@ -33,6 +33,17 @@ inline constexpr std::size_t kTargetWorkspaceReserve = std::size_t(64) << 20;
 [[nodiscard]] std::size_t target_activation_bytes(const Config& c, std::int32_t columns,
                                                   std::int32_t head_columns);
 
+// Which layers' rows of keys and values are one-byte codes (Gemma4AttentionEnvelope::coded_rows):
+// the full ones' by the KV cache's storage, the sliding ones' by their rings'.
+struct CodedRows {
+    bool full    = true;
+    bool sliding = true;
+};
+
+[[nodiscard]] constexpr CodedRows coded_rows(KvCacheStorage kv, KvCacheStorage rings) noexcept {
+    return {kv != KvCacheStorage::BFloat16, rings != KvCacheStorage::BFloat16};
+}
+
 // The widest Op's transient capacity in a call of up to `columns` tokens: the projections given,
 // the attention of either kind over `max_context`, the Gemma MoE kernel, the head (its policy and
 // A16 for the exact logits) and the sampler. `routed_experts`: a generic MoE layer's own capacity
@@ -42,7 +53,8 @@ inline constexpr std::size_t kTargetWorkspaceReserve = std::size_t(64) << 20;
 [[nodiscard]] std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
                                           const WorkspaceLinear& head, std::int32_t max_context,
                                           std::int32_t columns, std::int32_t head_columns,
-                                          std::size_t routed_experts, std::int32_t ring_call);
+                                          std::size_t routed_experts, std::int32_t ring_call,
+                                          CodedRows coded);
 
 // The signals (ArenaPage::signals) of the attention of either kind in rounds of `batch` rows of up
 // to `tokens` columns each over `max_context`: 0 outside the invariant route profile.
@@ -57,6 +69,6 @@ inline constexpr std::size_t kTargetWorkspaceReserve = std::size_t(64) << 20;
 [[nodiscard]] std::size_t drafter_pass_bytes(const DrafterConfig& dc,
                                              std::span<const WorkspaceLinear> projections,
                                              const WorkspaceLinear& head, std::int32_t max_context,
-                                             std::int32_t batch, bool choices);
+                                             std::int32_t batch, bool choices, CodedRows coded);
 
 } // namespace ninferno::models::gemma4
