@@ -427,9 +427,9 @@ By the rows the head's winner would save 0.16 % of a step, and it saves 0.08 %. 
 would save 2.3 % of one over `r8.w4r1` and 1.8 % over `rmma.m1.n1.w1x4` in the model's 48 layers,
 and saves 0.65 % and 0.14 %. Of a lead in the rows service kept a half at best there and under a
 tenth at worst. The clock is not what the rows miss: with a turn's rows launched back to back for
-3 or 8 ms before each turn the board stayed at its limit (253 to 267 W, 1,830 to 1,890 MHz, the
-memory at 6,800 MHz for 7,000), and the routes of the SwiGLU call took under 1 % longer
-(`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0).
+3 or 8 ms before each turn the board stayed at its limit (247 to 267 W, the limit named in every
+sample of the driver, 1,850 MHz at the median for 1,935), and the routes of the SwiGLU call took
+under 1 % longer (`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0).
 
 #### What a start keeps
 
