@@ -13,16 +13,16 @@ bool launch_moe_w4a8_codebook(generic::WeightCodec codec, Stage stage, const Gem
         moe_w4a8_launch_codec<generic::W4a8Iq3Xxs>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq3S:
-        moe_w4a8_launch_codec<generic::W4a8Iq3S>(stage, args, act, grid, stream);
+        moe_w4a8_launch_codec<W4a8Iq3SHeld>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xxs:
-        moe_w4a8_launch_codec<generic::W4a8Iq2Xxs>(stage, args, act, grid, stream);
+        moe_w4a8_launch_codec<W4a8Iq2XxsLevels>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xs:
-        moe_w4a8_launch_codec<generic::W4a8Iq2Xs>(stage, args, act, grid, stream);
+        moe_w4a8_launch_codec<W4a8Iq2XsLevels>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2S:
-        moe_w4a8_launch_codec<generic::W4a8Iq2S>(stage, args, act, grid, stream);
+        moe_w4a8_launch_codec<W4a8Iq2SLevels>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq1S:
         moe_w4a8_launch_codec<generic::W4a8Iq1S>(stage, args, act, grid, stream);
