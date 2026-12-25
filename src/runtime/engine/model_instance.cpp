@@ -308,8 +308,8 @@ EngineOptions normalize_engine_options(EngineOptions options) {
         // class cannot be read is an error here, not a guessed capability that picks another KV
         // codec (the load would fail on it anyway).
         const int compute_capability = device_class(options.device).compute_capability();
-        options.kv_cache =
-            automatic_kv_cache(artifact_model_type(options.artifact_path), compute_capability);
+        options.kv_cache           = automatic_kv_cache(artifact_model_type(options.artifact_path),
+                                                        compute_capability, options.activations);
         options.kv_cache_automatic = false;
     }
     switch (options.purpose) {

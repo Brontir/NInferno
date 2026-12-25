@@ -1972,7 +1972,7 @@ contract.
 |---|---|---|
 | Qwen 3.5/3.6/3.8 | `int8` | `bf16`, `int8`, `fp8`, `nvfp4`, `k8v4` |
 | dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) | `fp8` on GPUs that convert FP8 in hardware (sm_89 on: Ada, Hopper, Blackwell); `bf16` below | `bf16`, `fp8` |
-| Gemma 4 | `fp8` for the full layers on sm_89 on, `bf16` below; sliding rings `bf16` | `bf16`, `fp8` |
+| Gemma 4 | `fp8` on sm_80 on (on RTX 30 int8 codes, and under `exact` `bf16`), `bf16` below; the sliding rings follow | `bf16`, `fp8` |
 | Nemotron-H | `bf16` | `bf16`, `fp8` |
 
 `int8`, `nvfp4` and `k8v4` are Qwen 3.5/3.6/3.8 formats. Other families refuse the formats they do

@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/per_device.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
@@ -227,8 +228,8 @@ namespace {
 
 // The families' automatic storages: the one table (family_registry.cpp's Engine reads it through
 // family_storage too). Qwen 3.5 / 3.6 keep INT8 K/V groups and an FP16 recurrent state under
-// --activations fast; Gemma 4 keeps its full layers' pool in FP8 rows (the sliding rings stay
-// BF16: RTX 5090 long1 26B at 218K decodes 173 -> 221 t/s, 31B at 98K 55 -> 63); the dense
+// --activations fast; Gemma 4 keeps its full layers' pool in FP8 rows (RTX 5090 long1 26B at
+// 218K decodes 173 -> 221 t/s, 31B at 98K 55 -> 63), int8 codes on RTX 30; the dense
 // decoders keep FP8 rows (E4M3 and a scale per row): half the K/V a long decode step reads
 // (gpt-oss ~24.6 KB a context token in BF16). Nemotron-H keeps the defaults.
 struct FamilyStorageRow {
@@ -240,7 +241,8 @@ struct FamilyStorageRow {
 constexpr FamilyStorageRow kFamilyStorage[] = {
     {"qwen3_5_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
     {"qwen3_5_moe_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
-    {"gemma4_text", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
+    {"gemma4_text",
+     {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32, /*int8_prompt=*/true}},
     {"dense_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"moe_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"nemotron_h", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
@@ -259,21 +261,25 @@ std::optional<PlanFamilyStorage> family_storage(std::string_view model_type) {
     return std::nullopt;
 }
 
-KvCacheStorage kv_storage_on(KvCacheStorage family_kv, int compute_capability) {
+KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
+                             ActivationMode activations) {
     // FP8 rows halve the K/V bytes a long step reads only where the GPU converts E4M3 in hardware
     // (the codec's cvt, ops/common/fp8_e4m3.cuh: sm_89 on, the same instruction set as the E4M3
     // mma.sync, so DeviceFeatures::mma_fp8 stands for both); below it the attention widens
     // every code in software and the step slows down (RTX 3090, gpt-oss-20b at 88K: 136 -> 91
     // t/s, short requests 233 -> 208).
     const bool e4m3 = device_features_for(compute_capability / 10, compute_capability % 10).mma_fp8;
-    return family_kv == KvCacheStorage::Fp8E4M3Row256 && !e4m3 ? KvCacheStorage::BFloat16
-                                                               : family_kv;
+    const bool int8 = family.int8_prompt && activations != ActivationMode::Exact &&
+                      ops::gemma4_rows_turned_on(compute_capability);
+    return family.kv == KvCacheStorage::Fp8E4M3Row256 && !e4m3 && !int8 ? KvCacheStorage::BFloat16
+                                                                        : family.kv;
 }
 
 std::optional<PlanFamilyStorage> plan_family_storage(std::string_view model_type,
-                                                     int compute_capability) {
+                                                     int compute_capability,
+                                                     ActivationMode activations) {
     std::optional<PlanFamilyStorage> out = family_storage(model_type);
-    if (out) { out->kv = kv_storage_on(out->kv, compute_capability); }
+    if (out) { out->kv = kv_storage_on(*out, compute_capability, activations); }
     return out;
 }
 
@@ -584,7 +590,7 @@ EngineOptions normalized_for_plan(EngineOptions options, const PlanModelFacts& m
         throw std::invalid_argument("prefill chunk must be nonzero");
     }
     const std::optional<PlanFamilyStorage> family =
-        plan_family_storage(model.model_type, compute_capability);
+        plan_family_storage(model.model_type, compute_capability, options.activations);
     if (options.recurrent_state_automatic) {
         options.recurrent_state           = options.activations == ActivationMode::Exact || !family
                                                 ? RecurrentStateStorage::FP32

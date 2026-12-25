@@ -177,6 +177,7 @@ struct PlanFitsInstead {
 struct PlanFamilyStorage {
     KvCacheStorage kv               = KvCacheStorage::BFloat16;
     RecurrentStateStorage recurrent = RecurrentStateStorage::FP32;
+    bool int8_prompt = false; // a prompt kernel multiplies its rows' int8 codes (kv_storage_on)
 };
 
 // The family's own, whatever the GPU. nullopt: no family declares the model_type.
@@ -184,12 +185,16 @@ struct PlanFamilyStorage {
 
 // A family's KV codec on a GPU of `compute_capability` (major * 10 + minor): FP8 rows fall back to
 // BF16 where the chip has no E4M3 instructions (the cvt the codec decodes with; DeviceFeatures::
-// mma_fp8 marks the same sm_89 instruction set, a fact of the chip).
-[[nodiscard]] KvCacheStorage kv_storage_on(KvCacheStorage family_kv, int compute_capability);
+// mma_fp8 marks the same sm_89 instruction set, a fact of the chip). They stay where the card's
+// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_80 on;
+// DECISIONS 144): not in the exact mode, which reads them through BF16.
+[[nodiscard]] KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
+                                           ActivationMode activations);
 
 // family_storage with its KV codec on a GPU of `compute_capability` (kv_storage_on).
 [[nodiscard]] std::optional<PlanFamilyStorage> plan_family_storage(std::string_view model_type,
-                                                                   int compute_capability);
+                                                                   int compute_capability,
+                                                                   ActivationMode activations);
 
 // ---- Facts.
 
