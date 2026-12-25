@@ -548,7 +548,9 @@ The following constraints belong to the Engine architecture, while the concrete 
   launch (including the host preparation of a speculative launch), and lag counts only late wake-ups from the wait: blocking is usually better, because spinning exhausts the CPU quota; under extremely heavy load
   a blocked host may wake too late, and spinning is better;
 - on boards with a large L2 (32 MiB or more: Ada, Blackwell) a decode graph runs beside a companion (`core/weight_walk.h`): one kernel per replay, on its own stream, that reads the weights of the next
-  dense calls into the L2 while the light kernels of the round leave the DRAM idle. The int8 ring tile's CTAs mark how far they are, the companion reads ahead of them, and a node of the graph ends it:
+  dense calls into the L2 while the light kernels of the round leave the DRAM idle. The graph waits until all of the companion's CTAs stand on their SMs, a microsecond for a kernel of one thread ahead of
+  it: an SM keeps the split of its memory that the first CTA on it brings, and behind the graph's first kernel the companion would hold one that leaves the dense tiles no room (DECISIONS 204).
+  The int8 ring tile's CTAs mark how far they are, the companion reads ahead of them, and a node of the graph ends it:
   the last one, or one before the first call whose CTAs leave it no place on their SMs. It leaves the graph's last call alone, and it does not read past keys and values that would push the weights out of the L2 again.
   It writes only its own state, so a result cannot depend on it, and its size is a rule over board facts (`weight_walk_rule`). Whether it stays is each graph's own matter: its first 96 replays are a
   trial, half of them without the companion, and it stays where the median replay is at least 0.5 % shorter with it (a new trial every 4096 replays);
