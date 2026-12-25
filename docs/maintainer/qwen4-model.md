@@ -52,6 +52,8 @@ gammas, `[hc x hidden]`), then one QSA attention block (its own hyper-connection
 and its own head mixer (`mtp/hc_head`). A prompt's columns before the last leave it their keys and
 values and their indexer keys (`TextContext::qwen4_mtp_append`: `eh_proj`, the first mixer and the
 key slices of the projections); the last one goes through all of it, as a decode step's token does.
+`eh_proj` sees four columns a token, so a chunk goes through it and the first mixer in parts of 512
+tokens (`kQwen4StemTokens`): 55 MB of workspace and not the 436 MB of a whole chunk of 4096.
 
 ## Files and conversion
 
@@ -155,7 +157,8 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
   every slot copy, snapshot and Host image like the GDN convolution state.
 - **HC residual**: FP32 `[hc x hidden, widest call, 2]` (a ping-pong pair; widest call = the
   prefill chunk or every lane's round), in the workspace arena (workspace_plan.cpp), not a
-  persistent buffer.
+  persistent buffer. What a Qwen4 projection or mixer takes there for scratch is asked of its own
+  weight, never a constant (#1764).
 - **Program hidden**: the whole residual, `hc x hidden` = 8192 BF16 a column (prefill and round
   hidden buffers, the StateImage continuation hidden: the MTP head reads every stream);
   StateShape::hidden is that width in the plan and at the start.
