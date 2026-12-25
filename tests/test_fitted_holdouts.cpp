@@ -425,6 +425,7 @@ const std::vector<Spec>& specs() {
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}},
         {fit::kCapturePlanner, Mode::RecordedOnly, {}},
         {fit::kMoeInternal, Mode::RecordedOnly, {}},
+        {fit::kQwen4HcCut, Mode::Definitions, {}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}},
         // The plans' measured thresholds and per-chip band tables (#718). Deny by default where
         // every definition is a fit or listed here; the others hold their recorded keys only.
