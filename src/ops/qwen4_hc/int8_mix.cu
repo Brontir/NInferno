@@ -824,11 +824,12 @@ struct Cut {
 };
 
 // What the kernels cost beside the products, in steps of cut_of: the start of a CTA of either, the
-// load of a slice's weights by a down CTA of all rows, and a pass over weights that have left the
-// L2. A down CTA that asks for all its weights before its input is there (kWholeSlice) loads them
-// for nothing and starts sooner.
-constexpr float kUpStart = 1.0F, kDownStart = 2.0F, kSliceLoad = kEarly ? 2.0F : 0.75F,
-                kReadAgain = 2.0F, kWholeStart = 1.0F;
+// load of a slice's weights by a down CTA, and a pass over weights that have left the L2. Where a
+// call's kernels start before their input is there (kEarly), a CTA of all rows loads its slices
+// behind the products, and one of a band of rows starts with its weights loaded (kWholeSlice).
+constexpr float kUpStart = 1.0F, kDownStart = kEarly ? 4.0F : 2.0F,
+                kBandStart = kEarly ? 1.0F : kDownStart, kSliceLoad = kEarly ? 0.0F : 0.75F,
+                kReadAgain = 2.0F;
 
 // The cut whose busiest SM has the fewest steps. A step is eight columns through a CTA: all rows of
 // down by a slice, or the channels of an up CTA. Tiles that do not run side by side read the
@@ -858,8 +859,7 @@ Cut cut_of(const Int8Mix& mix, int most_eights) {
         const auto offer = [&](int in_turn, int bands) {
             const int side    = slices / in_turn * bands;
             const float share = static_cast<float>(in_turn) / static_cast<float>(bands);
-            const float cta   = kEarly && bands > 1 ? kWholeStart + share * width
-                                                    : kDownStart + share * (kSliceLoad + width);
+            const float cta = (bands > 1 ? kBandStart : kDownStart) + share * (kSliceLoad + width);
             const float steps = busiest(side * tiles, cta) + again(mix.down, mix.rows, side, tiles);
             if (steps < down) { down = steps, cut.slices = in_turn, cut.bands = bands; }
         };
