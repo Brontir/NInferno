@@ -72,10 +72,13 @@ std::size_t projection_op_bytes(std::span<const WorkspaceLinear> linears, std::i
 std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
                             const WorkspaceLinear& head, std::int32_t max_context,
                             std::int32_t columns, std::int32_t head_columns, std::size_t beside,
-                            std::int32_t ring_call) {
+                            std::int32_t ring_call, CodedRows coded) {
     std::size_t op = std::max(beside, projection_op_bytes(linears, columns));
     for (const auto* g : {&c.sliding, &c.full}) {
-        const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), columns};
+        const ops::Gemma4AttentionEnvelope envelope{
+            .max_visible_keys = static_cast<std::uint32_t>(max_context),
+            .max_tokens       = columns,
+            .coded_rows       = g == &c.sliding ? coded.sliding : coded.full};
         const std::int32_t window = g == &c.sliding ? c.sliding_window : 0;
         std::size_t attention     = ops::gemma4_attention_workspace_bytes(
             g->head_dim, c.query_heads, g->kv_heads, envelope, window);
@@ -111,7 +114,7 @@ std::size_t target_signal_bytes(const Config& c, std::int32_t max_context, std::
 std::size_t drafter_pass_bytes(const DrafterConfig& dc,
                                std::span<const WorkspaceLinear> projections,
                                const WorkspaceLinear& head, std::int32_t max_context,
-                               std::int32_t batch, bool choices) {
+                               std::int32_t batch, bool choices, CodedRows coded) {
     const std::int64_t n = batch;
     std::size_t bytes    = 0;
     const auto add       = [&](std::int64_t elements) { bytes += bf16_row_bytes(elements); };
@@ -135,10 +138,13 @@ std::size_t drafter_pass_bytes(const DrafterConfig& dc,
                                   256);
         }
     }
-    op = std::max(op, ops::linear_workspace_capacity_bytes(head.qtype, head.n, head.k, head.policy, 1,
-                                                           batch));
-    const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), 1};
+    op = std::max(op, ops::linear_workspace_capacity_bytes(head.qtype, head.n, head.k, head.policy,
+                                                           1, batch));
     for (const auto* g : {&dc.sliding, &dc.full}) {
+        const ops::Gemma4AttentionEnvelope envelope{
+            .max_visible_keys = static_cast<std::uint32_t>(max_context),
+            .max_tokens       = 1,
+            .coded_rows       = g == &dc.sliding ? coded.sliding : coded.full};
         op = std::max(op, ops::gemma4_attention_workspace_bytes(g->head_dim, dc.query_heads,
                                                                 g->kv_heads, envelope));
     }

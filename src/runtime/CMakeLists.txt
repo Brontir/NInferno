@@ -52,7 +52,6 @@ add_library(ninferno_engine STATIC
   engine/plan_moe_routes.cpp
   engine/plan_prefill_routes.cpp
   engine/model_instance.cpp
-  engine/warmup_cache.cpp
   engine/warmup_widths.cpp
   contract/sampling.cpp
   engine/decision_routes.cpp

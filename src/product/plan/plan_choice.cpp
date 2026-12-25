@@ -555,7 +555,8 @@ choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
     choice::Candidate c;
     c.activations     = options.activations;
     c.ring            = options.sliding_kv_cache;
-    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability);
+    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability,
+                                                     options.activations);
     c.kv              = options.kv_cache_automatic && family ? family->kv : options.kv_cache;
     c.state           = !options.recurrent_state_automatic ? options.recurrent_state
                         : options.activations == ActivationMode::Exact || !family
@@ -788,7 +789,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // The family's automatic KV codec on this card (the default where the generation's constants
     // do not decide).
     const auto storage =
-        runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability);
+        runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability,
+                                     p.activations.value_or(ActivationMode::Fast));
     const choice::Allowed allowed =
         choice::allowed_axes(model, storage ? storage->kv : KvCacheStorage::BFloat16);
     out.task.contexts       = steps;
@@ -871,12 +873,12 @@ std::vector<KvOption> kv_options(const PlanSourceFacts& facts, int compute_capab
         o.codec        = kv;
         // The Gemma 4 / dense one-byte rows hold int8 codes on the cards whose release engine
         // writes them so (ops/softmax_attention/gemma4/row_codec.h gemma4_rows_int8_on, #619
-        // steps 9-10): widened natively, not slow. They trade prefill for half the KV bytes
-        // (RTX 3090: gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2
-        // %; Gemma 4 12B decode +0..+1.6 %, prefill -2.5..-4.6 %; RTX 2080 Ti Gemma 4 decode
-        // -1.7..-4.5 %, prefill -3.5..-6.8 %), so they are an option, not the automatic KV
-        // (kv_storage_on keeps BF16 below sm_89). The Qwen paged pool's E4M3 rows are another
-        // kernel (causal_softmax_attention) and stay software E4M3 below sm_89.
+        // steps 9-10): widened natively, not slow. From sm_80 on Gemma 4 takes them by default
+        // (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX 3090:
+        // gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %; RTX 2080
+        // Ti Gemma 4 decode -1.7..-4.5 %, prefill -3.5..-6.8 %), an option, not the automatic KV.
+        // The Qwen paged pool's E4M3 rows are another kernel (causal_softmax_attention) and stay
+        // software E4M3 below sm_89.
         const bool int8_rows = !paged && ops::gemma4_rows_int8_on(compute_capability);
         o.slow_on_card       = !e4m3 && ((kv == KvCacheStorage::Fp8E4M3Row256 && !int8_rows) ||
                                    kv == KvCacheStorage::Fp8KeyNvfp4Value);

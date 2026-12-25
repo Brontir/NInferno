@@ -11,6 +11,7 @@
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
 #include "ops/softmax_attention/gemma4/prompt_cut.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1498,7 +1499,8 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
     const int keys = prefix + n; // of the call's last row
     const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
     const Gemma4PromptSchedule plan =
-        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms);
+        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms,
+                               gemma4_rows_turned_on(card.major * 10 + card.minor));
     const bool narrow    = plan.rows == kGemma4PromptNarrowRows;
     const double share   = !narrow ? 1.0 : layer.sliding ? cost.sliding_narrow : cost.full_narrow;
     const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);
@@ -1786,8 +1788,11 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     double kv_factor        = 0;
     const KvSmRate* sm_rate = kv_sm_rate(model, gen, candidate.kv);
     if (sm_rate != nullptr && card.sms > 0 && card.clock_hz > 0) {
-        kv_factor = std::max(1.0, dram_eta(gen) * card.dram_bytes_per_s /
-                                      (card.sms * card.clock_hz * sm_rate->bytes_per_sm_clock));
+        const double rate = candidate.activations == ActivationMode::Exact && sm_rate->exact > 0
+                                ? sm_rate->exact
+                                : sm_rate->bytes_per_sm_clock;
+        kv_factor         = std::max(1.0, dram_eta(gen) * card.dram_bytes_per_s /
+                                              (card.sms * card.clock_hz * rate));
         if (sm_rate->cards < 2) { transferred = true; }
     } else {
         kv_factor = kv_read_factor(gen, candidate.kv, transferred);

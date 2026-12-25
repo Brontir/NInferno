@@ -54,6 +54,9 @@ private:
     std::size_t last_bytes_ = 0; // of the last graph's last call's weight
 };
 
+// Whether the calling thread records its calls: a start does, before its duels.
+[[nodiscard]] bool records_dense_calls() noexcept;
+
 // The dispatchers' hooks: nothing on a thread without a recorder. A call of the generic path
 // (generic::run), and one a registered shape's own kernel runs (run_registered).
 void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);

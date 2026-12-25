@@ -136,7 +136,7 @@ class FamiliesTest(unittest.TestCase):
         self.assertEqual(family.key(match), "Q6K 128x1 64 columns 16 bits launch plain")
 
     def test_a_family_is_a_line_of_the_file(self):
-        more = "wide | 1 | wide_kernelILi(?P<columns>\\d+)E | {columns} columns | LDS\n"
+        more = "wide | 1 | 0.5 | wide_kernelILi(?P<columns>\\d+)E | {columns} columns | LDS\n"
         run = Run(self, None, families_text(more=more))
         families = fr.read_families(run.data)
         self.assertEqual([f.name for f in families], ["ring", "wide"])
@@ -145,11 +145,12 @@ class FamiliesTest(unittest.TestCase):
                          ("wide", "96 columns", ["LDS"]))
 
     def test_a_line_that_says_no_family_is_refused(self):
-        for line in ("ring | 2 | ring_kernel | {columns}\n",              # four fields
-                     "ring | two | ring_kernel | a tile | LDGSTS\n",      # the least is a count
-                     "ring | 2 | ring_kernel | {columns} | LDGSTS\n",     # no such group
-                     "ring | 2 | ring_(kernel | a tile | LDGSTS\n",       # not a pattern
-                     "ring | 2 | ring_kernel | a tile | LDGSTS when 1\n",  # not a condition
+        for line in ("ring | 2 | 0.5 | ring_kernel | {columns}\n",              # five fields
+                     "ring | two | 0.5 | ring_kernel | a tile | LDGSTS\n",      # not a count
+                     "ring | 2 | few | ring_kernel | a tile | LDGSTS\n",        # not a mean
+                     "ring | 2 | 0.5 | ring_kernel | {columns} | LDGSTS\n",     # no such group
+                     "ring | 2 | 0.5 | ring_(kernel | a tile | LDGSTS\n",       # not a pattern
+                     "ring | 2 | 0.5 | ring_kernel | a tile | LDGSTS when 1\n",  # not a condition
                      "# nothing\n"):
             run = Run(self, None, line)
             out = io.StringIO()
@@ -222,17 +223,27 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("ring | a tile: its line says no reason", out)
 
-    def test_another_compiler_is_not_checked(self):
-        code, out = Run(self, self.LIST).call(fr.check, {A: 5, B: 3}, nvcc="13.2.51")
-        self.assertEqual(code, 77, out)
-        self.assertTrue(out.strip().splitlines()[-1].startswith(
-            "FRAME READS NOT CHECKED: build nvcc 13.2.51, list nvcc 13.4.92 (sm_89)"), out)
+    def test_another_compiler_is_held_to_the_mean_alone(self):
+        many = {("ring", f"tile {i}"): 0 for i in range(18)}
+        # Five in twenty kernels, whichever have them: 0.25 a kernel. The list is not asked.
+        for found in ({**many, A: 5, B: 0}, {**many, A: 1, B: 4}):
+            code, out = Run(self, self.LIST).call(fr.check, found, nvcc="13.2.51")
+            self.assertEqual(code, 77, out)
+            self.assertTrue(out.strip().splitlines()[-1].startswith(
+                "FRAME READS NOT CHECKED: build nvcc 13.2.51, list nvcc 13.4.92 (sm_89)"), out)
+        code, out = Run(self, self.LIST).call(fr.check, {**many, A: 5, B: 1}, nvcc="13.2.51")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL: ring: 6 reads and writes of the frame an iteration in 20 kernels, "
+                      "0.30 a kernel for the 0.25 allowed any compiler", out)
+        code, out = Run(self, self.LIST).call(fr.check, {**many, A: None}, nvcc="13.2.51")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL: ring | a tile: the hot loop is not found", out)
 
     def test_a_family_is_held_to_its_least_where_the_binary_has_it(self):
         code, out = Run(self, self.LIST).call(fr.check, {A: 2}, held={"ring": 1})
         self.assertEqual(code, 1, out)
         self.assertIn("ring: 1 kernels, fewer than its least 2", out)
-        more = "wide | 1 | wide_kernel | a wide one | LDS\n"
+        more = "wide | 1 | 0.5 | wide_kernel | a wide one | LDS\n"
         run = Run(self, self.LIST + ["wide | gone | 3 | was there"], families_text(more=more))
         code, out = run.call(fr.check, {A: 2, B: 0}, held={"ring": 2, "wide": 0})
         self.assertEqual(code, 0, out)
