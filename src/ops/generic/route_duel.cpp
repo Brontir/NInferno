@@ -583,4 +583,10 @@ bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weigh
         .has_value();
 }
 
+bool own_won_duel(const Ask& ask, const Problem& problem) {
+    if (!takes_duels(ask)) return false;
+    const auto duel = duel_result({problem, duel_width(ask.tokens), true});
+    return duel && !duel->route && !duel->undueled();
+}
+
 } // namespace ninferno::ops::detail::generic

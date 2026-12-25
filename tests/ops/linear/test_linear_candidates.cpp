@@ -7,6 +7,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/linear/linear_registry.h"
 #include "ops/generic/route_duel.h"
+#include "ops/generic/route_duel_run.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 #include "ops/linear/bf16/bf16_dispatch.h"
@@ -138,9 +139,10 @@ void call(std::int32_t n, std::int32_t k, std::int32_t t, ops::LinearPolicy poli
 }
 
 // Who takes the decode and verify calls of a registered Q8_G32 shape: without a BF16 MMA the
-// generic path, all of them; elsewhere the ring tile its band (ring_verify_route) and the shape's
-// own kernel the widths below, until a route beats it on the board. A prefill call keeps its rule,
-// and so does the format's weight in every other claim.
+// generic path, all of them; elsewhere the ring tile its band (ring_verify_route), the ranking what
+// the tile leaves of it (ranked_over_own), and the shape's own kernel the widths below, until a
+// route beats it on the board. A prefill call keeps its rule, and so does the format's weight in
+// every other claim.
 void claims(const std::string& directory) {
     using ops::detail::LinearClaim;
     namespace generic = ops::detail::generic;
@@ -187,6 +189,27 @@ void claims(const std::string& directory) {
         ops::set_route_pins({.decode = ninferno::DecodeRoute::A16});
         check(claim(4) == LinearClaim::Owned, "a decode pin keeps the shape's own kernel");
         ops::set_route_pins({});
+        // A shape and a width of too little work for the tile on every board.
+        const Described little(1024, 2048);
+        const generic::Problem q{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 1024, 2048,
+                                 generic::Epilogue::Store};
+        const auto left = [&] {
+            return ops::detail::linear_decision(little.weight, ops::LinearPolicy::A16Only, 16)
+                .claim;
+        };
+        const auto ranked =
+            generic::route_answer_query(native, q.qtype, q.policy, q.epilogue, q.n, q.k, 16);
+        check(left() == LinearClaim::RingBand && ranked &&
+                  ranked->route.family != generic::Family::RingMma,
+              "what the ring tile leaves of its band is the ranking's");
+        {
+            const generic::DenseCallRecorder start;
+            check(left() == LinearClaim::Owned, "a start records it with the shape's own kernel");
+        }
+        generic::keep_duel_result({q, 16, true}, {std::nullopt, {{"own", 9.0}}});
+        check(left() == LinearClaim::Owned, "and the own kernel has it where it won the duel");
+        generic::keep_duel_result({q, 16, true}, {ranked->route, {}});
+        check(left() == LinearClaim::Duel, "or the route that did");
     } else {
         std::cerr << "no ranked menu on this build: the duel's claim is not checked\n";
     }

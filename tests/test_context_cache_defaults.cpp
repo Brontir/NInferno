@@ -88,6 +88,7 @@ int main() {
     // FP8 rows in the dense decoders and Gemma 4, BF16 for the families that keep BF16 keys and
     // values.
     {
+        using ninferno::ActivationMode;
         using ninferno::KvCacheStorage;
         using ninferno::runtime::automatic_kv_cache;
         failures += check(automatic_kv_cache("qwen3_5_text") == KvCacheStorage::Int8Group64 &&
@@ -103,16 +104,25 @@ int main() {
                               "a BF16-only family takes a non-BF16 automatic KV storage");
         }
         // Below sm_89 (no E4M3 conversion in hardware) FP8 rows fall back to BF16; INT8 does not.
-        failures += check(automatic_kv_cache("dense_decoder", 86) == KvCacheStorage::BFloat16 &&
-                              automatic_kv_cache("moe_decoder", 75) == KvCacheStorage::BFloat16 &&
-                              automatic_kv_cache("moe_decoder", 70) == KvCacheStorage::BFloat16,
+        // Gemma 4's stay from sm_80 on, int8 codes there, but in the exact mode.
+        const auto on = [](std::string_view type, int cc,
+                           ActivationMode activations = ActivationMode::Fast) {
+            return automatic_kv_cache(type, cc, activations);
+        };
+        failures += check(on("dense_decoder", 86) == KvCacheStorage::BFloat16 &&
+                              on("moe_decoder", 75) == KvCacheStorage::BFloat16 &&
+                              on("moe_decoder", 70) == KvCacheStorage::BFloat16 &&
+                              on("gemma4_text", 75) == KvCacheStorage::BFloat16,
                           "FP8 rows are automatic on a GPU without FP8 conversion");
         failures +=
-            check(automatic_kv_cache("dense_decoder", 89) == KvCacheStorage::Fp8E4M3Row256 &&
-                      automatic_kv_cache("moe_decoder", 100) == KvCacheStorage::Fp8E4M3Row256 &&
-                      automatic_kv_cache("dense_decoder", 120) == KvCacheStorage::Fp8E4M3Row256,
-                  "FP8 rows are not automatic on a GPU with FP8 conversion");
-        failures += check(automatic_kv_cache("qwen3_5_text", 75) == KvCacheStorage::Int8Group64,
+            check(on("gemma4_text", 86) == KvCacheStorage::Fp8E4M3Row256 &&
+                      on("gemma4_text", 86, ActivationMode::Exact) == KvCacheStorage::BFloat16,
+                  "Gemma 4 on RTX 30: one-byte rows by default, BF16 in the exact mode");
+        failures += check(on("dense_decoder", 89) == KvCacheStorage::Fp8E4M3Row256 &&
+                              on("moe_decoder", 100) == KvCacheStorage::Fp8E4M3Row256 &&
+                              on("dense_decoder", 120) == KvCacheStorage::Fp8E4M3Row256,
+                          "FP8 rows are not automatic on a GPU with FP8 conversion");
+        failures += check(on("qwen3_5_text", 75) == KvCacheStorage::Int8Group64,
                           "INT8 keys and values depend on the GPU's FP8 conversion");
         // Explicit storage is kept, and without the flag the artifact is never read.
         EngineOptions options;

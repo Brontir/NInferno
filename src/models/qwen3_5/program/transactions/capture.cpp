@@ -681,9 +681,9 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
             const detail::PhysicalResources removed = release_shared_prefix_state_strict(
                 *transaction.shared_index, SharedPrefixSlotRole::ReservedReplacement,
                 transaction.lane, &transaction.deferred_kv_transfer);
-            if (removed != transaction.capacity_preparation_removed) {
-                throw std::logic_error("shared capture preparation release changed");
-            }
+            // What the prefix held alone, as the plan counts it, and what it shared with a victim
+            // of this capture alone, which is gone by now.
+            (void)checked_resource_difference(removed, transaction.capacity_preparation_removed);
             transaction.replacement_removed    = true;
             transaction.replacement_generation = slot.generation;
             slot.role                          = SharedPrefixSlotRole::ReservedCapture;

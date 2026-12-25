@@ -133,13 +133,35 @@ double row_code_value(std::uint8_t code) {
     return sign ? -v : v;
 }
 
+// Rows of `d` values in the Walsh-Hadamard basis over sqrt(d) (Gemma4KvLayer::turned), and how far
+// half a BF16 step of every value takes one of a row's.
+void turn_rows(std::vector<double>& rows, int d, std::vector<double>& moved) {
+    const double norm = 1.0 / std::sqrt(static_cast<double>(d));
+    for (std::size_t row = 0; row * d < rows.size(); ++row) {
+        double* const x = rows.data() + row * d;
+        double sizes    = 0.0;
+        for (int i = 0; i < d; ++i) { sizes += std::fabs(x[i]); }
+        moved[row] = sizes * norm / 256.0;
+        for (int h = 1; h < d; h *= 2) {
+            for (int i = 0; i < d; ++i) {
+                if ((i & h) != 0) { continue; }
+                const double a = x[i], b = x[i + h];
+                x[i]     = a + b;
+                x[i + h] = a - b;
+            }
+        }
+        for (int i = 0; i < d; ++i) { x[i] *= norm; }
+    }
+}
+
 // The cache-writing form into one-byte rows (the build's codec, a row scale each) against the
 // dense form on the same positions: every slot a token addresses holds that token's dense K/V row
 // as scale * code, the scale its row's absolute maximum over the codec's largest code, each value
 // within half a code step (int8) or the E4M3 rounding; every other slot keeps its prior bytes.
+// `turned`: the cache is in the Walsh-Hadamard basis, so Q and K are the dense form's in it.
 template <class Dense, class Cached>
 int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_heads, int t_count,
-                       Dense dense, Cached cached) {
+                       Dense dense, Cached cached, bool turned = false) {
     const int capacity = t_count + 3;
     std::vector<std::int32_t> ring(t_count);
     for (int t = 0; t < t_count; ++t) { ring[t] = capacity - 2 + t; }
@@ -170,17 +192,35 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
     cache.v       = Tensor(d_cv.data(), ops::kGemma4RowDtype, {d, capacity, kv_heads});
     cache.k_scale = Tensor(d_sk.data(), DType::FP32, {capacity, kv_heads});
     cache.v_scale = Tensor(d_sv.data(), DType::FP32, {capacity, kv_heads});
+    cache.turned  = turned;
     dense(pos, q1, k, v);
     cached(pos, q2, cache);
     cuda_synchronize();
     int failures       = 0;
     const auto q_count = std::size_t(q_heads) * d * t_count;
-    if (q_heads > 0 && from_device<std::uint16_t>(d_q1.data(), q_count) !=
-                           from_device<std::uint16_t>(d_q2.data(), q_count)) {
+    if (!turned && q_heads > 0 &&
+        from_device<std::uint16_t>(d_q1.data(), q_count) !=
+            from_device<std::uint16_t>(d_q2.data(), q_count)) {
         std::cerr << label << " rows: queries differ from the dense form\n";
         ++failures;
     }
-    const auto dk = download_bf16(d_k, std::size_t(kv_heads) * d * t_count);
+    auto dk = download_bf16(d_k, std::size_t(kv_heads) * d * t_count);
+    // How far the dense rows' own rounding, half a BF16 step a value, moves a turned one.
+    std::vector<double> moved(turned ? dk.size() / d : 0);
+    if (turned) {
+        turn_rows(dk, d, moved);
+        auto want = download_bf16(d_q1, q_count);
+        std::vector<double> off(q_count / d);
+        turn_rows(want, d, off);
+        const auto got = download_bf16(d_q2, q_count);
+        for (std::size_t i = 0; i < q_count && failures == 0; ++i) {
+            if (!(std::fabs(got[i] - want[i]) <= off[i / d] + std::fabs(want[i]) / 256.0 + 1e-6)) {
+                std::cerr << label << " turned rows: query value " << i << " is " << got[i]
+                          << ", want " << want[i] << '\n';
+                ++failures;
+            }
+        }
+    }
     const auto dv = download_bf16(d_v, std::size_t(kv_heads) * d * t_count);
     const auto ck = from_device<std::uint8_t>(d_ck.data(), plane);
     const auto cv = from_device<std::uint8_t>(d_cv.data(), plane);
@@ -190,8 +230,8 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
     double worst         = 0.0;
     const auto check_row = [&](const std::vector<double>& dense_rows, std::size_t src,
                                const std::vector<std::uint8_t>& codes,
-                               const std::vector<float>& scales, std::size_t row,
-                               const char* what) {
+                               const std::vector<float>& scales, std::size_t row, const char* what,
+                               double slack = 0.0) {
         double absmax = 0.0;
         for (int i = 0; i < d; ++i) { absmax = std::max(absmax, std::fabs(dense_rows[src + i])); }
         const double scale = scales[row];
@@ -210,7 +250,7 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
             // Half a code step, the dense row's BF16 rounding, and for E4M3 its relative rounding.
             const double bound =
                 (ops::kGemma4RowInt8 ? 0.5 * scale : std::fabs(x) / 16.0 + scale / 512.0) +
-                std::fabs(x) / 128.0 + 1e-6;
+                std::fabs(x) / 128.0 + 1e-6 + slack;
             worst = std::max(worst, std::fabs(got - x) / (bound > 0 ? bound : 1.0));
             if (!(std::fabs(got - x) <= (absmax > 0.0 ? bound : 0.0))) {
                 std::cerr << label << " rows: " << what << " row " << row << " dim " << i << " got "
@@ -226,7 +266,7 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
             const auto src = (std::size_t(t) * kv_heads + g) * d;
             const auto row = std::size_t(g) * capacity + slot;
             written[row]   = 1;
-            check_row(dk, src, ck, sk, row, "k");
+            check_row(dk, src, ck, sk, row, "k", turned ? moved[src / d] : 0.0);
             check_row(dv, src, cv, sv, row, "v");
         }
     }
@@ -242,8 +282,9 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
             break;
         }
     }
-    std::cout << label << " one-byte rows (" << (ops::kGemma4RowInt8 ? "int8" : "e4m3")
-              << "): worst error " << worst << " of the bound\n";
+    std::cout << label << (turned ? " turned" : "") << " one-byte rows ("
+              << (ops::kGemma4RowInt8 ? "int8" : "e4m3") << "): worst error " << worst
+              << " of the bound\n";
     for (auto* buffer : {&d_ck, &d_cv, &d_sk, &d_sv, &d_q2}) {
         failures += buffer->verify_guards(label + " rows guards");
     }
@@ -383,17 +424,32 @@ int run_qkv(const QkvCase& c, bool report_controls) {
             },
             beside);
     }
-    // The same writer into one-byte rows, in the build's codec (#619 steps 9-10, #991).
-    failures += verify_cached_rows(
-        c.label, d, c.q_heads, c.kv_heads, t_count,
-        [&](const Tensor& p, Tensor& q, Tensor& k, Tensor& v) {
-            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p, float(c.theta),
-                                    c.rotary_pairs, q, k, v, nullptr);
-        },
-        [&](const Tensor& p, Tensor& q, const ops::Gemma4KvLayer& cache) {
-            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p, float(c.theta),
-                                    c.rotary_pairs, q, cache, nullptr, true);
-        });
+    // The same writer into one-byte rows, in the build's codec (#619 steps 9-10, #991), plain and
+    // turned.
+    for (const bool turned : {false, true}) {
+        failures += verify_cached_rows(
+            c.label, d, c.q_heads, c.kv_heads, t_count,
+            [&](const Tensor& p, Tensor& q, Tensor& k, Tensor& v) {
+                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p,
+                                        float(c.theta), c.rotary_pairs, q, k, v, nullptr);
+            },
+            [&](const Tensor& p, Tensor& q, const ops::Gemma4KvLayer& cache) {
+                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p,
+                                        float(c.theta), c.rotary_pairs, q, cache, nullptr, true);
+                // The queries alone, of a layer that reads another's keys, in the same basis.
+                GuardedDeviceBuffer alone(std::size_t(q_width) * t_count * 2);
+                Tensor q_only(alone.data(), DType::BF16, {d, c.q_heads, t_count});
+                ops::gemma4_q_prepare(q_src, d, q_w, float(eps), p, float(c.theta), c.rotary_pairs,
+                                      q_only, nullptr, cache.turned);
+                cuda_synchronize();
+                if (from_device<std::uint16_t>(q.data, ref_q.size()) !=
+                    from_device<std::uint16_t>(q_only.data, ref_q.size())) {
+                    std::cerr << c.label << " rows: query-only preparation differs\n";
+                    ++failures;
+                }
+            },
+            turned);
+    }
     failures += d_q.verify_guards(c.label + " q guards");
     failures += d_k.verify_guards(c.label + " k guards");
     failures += d_v.verify_guards(c.label + " v guards");

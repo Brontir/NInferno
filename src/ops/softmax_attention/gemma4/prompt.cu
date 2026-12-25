@@ -6,16 +6,40 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
 #include "ops/softmax_attention/gemma4/prompt.cuh"
+#include "ops/softmax_attention/gemma4/prompt_int8.cuh"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 namespace {
 
-// The architectures whose rows are E4M3 (row_codec.h) and whose MMAs take them.
-constexpr bool built(int arch) { return arch >= 89; }
+// The architectures whose MMAs take the codes of their rows (row_codec.h): int8, from sm_89 on
+// E4M3.
+constexpr bool built(int arch) { return arch >= 80; }
+
+template <int D, int R, bool Sweep>
+struct PromptKernel {
+    using Tile =
+        std::conditional_t<kGemma4RowInt8, Gemma4Int8PromptTile<D, R>, Gemma4PromptTile<D, R>>;
+
+    static constexpr auto run() {
+        if constexpr (kGemma4RowInt8) {
+            if constexpr (Tile::Line) {
+                return gemma4_int8_prompt_line_kernel<D, false>;
+            } else {
+                return gemma4_int8_prompt_kernel<D, Sweep>;
+            }
+        } else if constexpr (Tile::Line) {
+            return gemma4_prompt_line_kernel<D>;
+        } else {
+            return gemma4_prompt_kernel<D, Sweep>;
+        }
+    }
+};
 
 // The alignment of a call's two buffers.
 constexpr std::size_t kScratchSlack = 512;
@@ -31,14 +55,9 @@ int prompt_slots() {
 template <int D, int R, bool Sweep>
 void launch(const Gemma4AttentionArgs& args, const Gemma4PromptWork& work, int ctas,
             cudaStream_t stream) {
-    using Tile        = Gemma4PromptTile<D, R>;
-    const auto kernel = [] {
-        if constexpr (Tile::Line) {
-            return gemma4_prompt_line_kernel<D>;
-        } else {
-            return gemma4_prompt_kernel<D, Sweep>;
-        }
-    }();
+    using Kernel      = PromptKernel<D, R, Sweep>;
+    using Tile        = typename Kernel::Tile;
+    const auto kernel = Kernel::run();
     static ::ninferno::PerDevice<bool> raised;
     ::ninferno::allow_dynamic_smem(raised, kernel, Tile::Bytes);
     kernel<<<ctas, Tile::Threads, Tile::Bytes, stream>>>(args, work);
@@ -99,9 +118,9 @@ void gemma4_prompt_set_slots(int slots) { g_slots.store(slots, std::memory_order
 
 bool gemma4_prompt_takes(int arch, std::int32_t head_dim, std::int32_t q_heads,
                          std::int32_t kv_heads, std::int32_t window, std::int32_t tokens,
-                         bool unit_codes, bool sinks) {
+                         bool coded, bool sinks) {
     const std::int32_t group = q_heads / kv_heads;
-    return built(arch) && unit_codes && !sinks &&
+    return built(arch) && coded && !sinks &&
            (tokens > kGemma4DecodeMaxTokens || prefill_routes_active()) &&
            (head_dim == 256 || (head_dim == kGemma4PromptCutHeadDim && window == 0)) &&
            (group & (group - 1)) == 0 && !invariant_routes_active();
@@ -120,13 +139,19 @@ std::size_t gemma4_prompt_scratch(std::int32_t head_dim, std::int32_t q_heads,
            kScratchSlack;
 }
 
-void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch, std::int32_t keys,
-                          WorkspaceArena& workspace, cudaStream_t stream) {
-    if constexpr (built(kGemma4BuildArch)) {
+namespace {
+
+// The launches are templates of the build's architecture: an untaken `if constexpr` of a plain
+// function still compiles its kernels.
+template <int Arch>
+void prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch, std::int32_t keys,
+                   WorkspaceArena& workspace, cudaStream_t stream) {
+    if constexpr (built(Arch)) {
         const Gemma4AttentionArgs args = gemma4_attention_args(call);
         const auto launch_in           = [&]<int D>() {
-            const auto schedule = gemma4_prompt_schedule(
-                D, args.tokens, args.q_heads / args.kv_heads, args.kv_heads, keys, prompt_slots());
+            const auto schedule =
+                gemma4_prompt_schedule(D, args.tokens, args.q_heads / args.kv_heads, args.kv_heads,
+                                                 keys, prompt_slots(), kGemma4RowInt8);
             if (schedule.rows == kGemma4PromptNarrowRows) {
                 launch_call<D, kGemma4PromptNarrowRows>(args, batch, schedule, workspace, stream);
             } else {
@@ -139,6 +164,63 @@ void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch,
             launch_in.template operator()<256>();
         }
     }
+}
+
+} // namespace
+
+void gemma4_prompt_launch(const Gemma4AttentionLaunch& call, std::int32_t batch, std::int32_t keys,
+                          WorkspaceArena& workspace, cudaStream_t stream) {
+    prompt_launch<kGemma4BuildArch>(call, batch, keys, workspace, stream);
+}
+
+bool gemma4_step_takes(int arch, std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
+                       std::int32_t window, bool coded, bool sinks) {
+    const std::int32_t group = q_heads / kv_heads;
+    return gemma4_rows_turned_on(arch) && coded && !sinks && !prefill_routes_active() &&
+           !invariant_routes_active() &&
+           (head_dim == 256 || (head_dim == kGemma4PromptCutHeadDim && window == 0)) &&
+           (group & (group - 1)) == 0;
+}
+
+Gemma4DecodePlan gemma4_step_plan(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t window,
+                                  std::int32_t tokens, std::int32_t batch) {
+    Gemma4DecodePlan plan;
+    plan.line       = true;
+    plan.rows       = tokens * (q_heads / kv_heads);
+    plan.warp_rows  = 1;
+    plan.row_groups = div_up(plan.rows, kGemma4PromptNarrowRows);
+    plan.splits =
+        gemma4_step_splits(plan.row_groups, kv_heads * batch, window, tokens, prompt_slots());
+    return plan;
+}
+
+namespace {
+
+template <int Arch>
+void step_launch(const Gemma4AttentionArgs& args, std::int32_t head_dim, dim3 grid,
+                 cudaStream_t stream) {
+    if constexpr (gemma4_rows_turned_on(Arch)) {
+        const auto launch_in = [&]<int D>() {
+            using Tile        = Gemma4Int8PromptTile<D, kGemma4PromptNarrowRows>;
+            const auto kernel = gemma4_int8_prompt_line_kernel<D, true>;
+            static ::ninferno::PerDevice<bool> raised;
+            ::ninferno::allow_dynamic_smem(raised, kernel, Tile::Bytes);
+            kernel<<<grid, Tile::Threads, Tile::Bytes, stream>>>(args, Gemma4PromptWork{});
+            CUDA_CHECK(cudaGetLastError());
+        };
+        if (head_dim == kGemma4PromptCutHeadDim) {
+            launch_in.template operator()<kGemma4PromptCutHeadDim>();
+        } else {
+            launch_in.template operator()<256>();
+        }
+    }
+}
+
+} // namespace
+
+void gemma4_step_launch(const Gemma4AttentionArgs& args, std::int32_t head_dim, dim3 grid,
+                        cudaStream_t stream) {
+    step_launch<kGemma4BuildArch>(args, head_dim, grid, stream);
 }
 
 } // namespace ninferno::ops::detail
