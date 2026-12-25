@@ -5,16 +5,14 @@ explicit options. Nothing may be measured on the user's machine, with one except
 happen in the lab and reach the runtime only as facts or as constants.
 
 The exception is a start's own timing, at a model's first start on a board. [The
-duel](route-regret.md#the-duel) times the kernels of a decode or verify call that the ranking's fit
-has no races of: on a board outside the fit the few the ranking finds equally good, and on every
-board the ring tile and the own kernel of a weight's shape against the ranking's route. Where a
-kernel reads the weights ahead of a decode graph, [whole
+duel](route-regret.md#the-duel) times the few kernels the ranking finds equally good for a decode
+or verify call, and where a kernel reads the weights ahead of a decode graph, [whole
 rounds](route-regret.md#the-companions-tile-is-for-whole-rounds) are timed with the ring tile and
-without it. The starts after it read the winners and the verdicts; `--start-timing off` and
-`--round-tiles off` take the two out. Both choose among the kernels the artifact's activations
-allow the call, never the activations, the plan or the speculation. Without the duel a board
-outside the fit loses about 2 % of a round's dense time to the best kernels on average and 8 % at
-worst, with it 1 and 3 %.
+without it. The starts after it read the winners and the verdicts; `--start-timing off` takes both
+out (`--round-tiles off` the rounds' alone). Both choose among the kernels the artifact's
+activations allow the call, never the activations, the plan or the speculation. Without the duel a
+board of an architecture the lab has raced loses 1 to 2 % of a round's dense time to the best
+kernels, a board of another about 5 %.
 
 Decisions are deterministic per commit, not per binary. The register-MMA price on sm_86 and sm_120
 reads the registers and spill the compiler made of the kernels (nvcc 12.8 and 13.x differ, #556),
@@ -735,7 +733,7 @@ logged or exported only; (b) moves only scheduling or latency, not the bytes of 
 | Mask fill order, constrained DFlash drafting | `src/runtime/contract/token_mask.h` → `src/models/qwen3_5/program/decode.cpp` | declared mask time by constraint class, reasoning gate and draft shape, no clock |
 | Device mask-release wait bound | `src/ops/kernel/sampling_device.cuh` | (c), open: ends a request |
 | Load-time MoE and dense tuners | `src/ops/moe/moe_tune.cpp`, `src/ops/generic/generic_tune.cpp` | (c), maintainer tools only (`ninferno-perplexity`, `ninferno-dense`, `ninferno-gemma4`: `--dense-tune`, `--moe-tune`), off by default; `ninferno` and `ninferno-serve` refuse them. Off still reads the shipped measurements `routes/tuner/dense_tune.json` (DECISIONS 55) |
-| A start's own timing: the duel and the rounds' word on the companion's tile | `src/ops/generic/route_duel_run.cpp`, `src/ops/generic/round_timer.cpp` | (c), the one measurement a release makes on the user's machine (above): times kernels and rounds at a model's first start on a board and keeps the winners and the verdicts in the cache directory for the starts after it. They enter the fingerprint (`sources.route_duel`, `sources.round_tiles`), and `--start-timing` or `--round-tiles` given otherwise than `auto` is taint |
+| A start's own timing: the duel and the rounds' word on the companion's tile | `src/ops/generic/route_duel_run.cpp`, `src/ops/generic/round_timer.cpp` | (c), the one measurement a release makes on the user's machine (above): times kernels and rounds at a model's first start on a board and keeps the winners and the verdicts in the cache directory for the starts after it. They enter the fingerprint (`sources.route_duel`, `sources.round_tiles`), and `--start-timing off` or `retune`, or `--round-tiles` given otherwise than `auto`, is taint |
 | Local speculation tune (`ninferno spec-tune`, `ninferno-ui`'s calibrate action) | `src/spec/manifest.cpp` (`resolve_speculation`), `src/ui/app.cpp` (`make_launch`) | (c), opt-in: read only when named (`--spec-profile`; `ninferno-ui` names it only for a start that asks, `spec_profile`, never by itself), taint `local_spec_tune` |
 | Free memory after warm-up | `src/runtime/engine/model_instance.cpp` | (c), open (gaps above) |
 | Acceptance watchdog | `src/spec/watchdog.h` | counts of the request's own drafts, not a timing |

@@ -189,26 +189,11 @@ and clears the cache on a device change.
 ### The duel
 
 The ranking leaves the slow kernels out well and orders its first few less well: they lie a
-few percent apart. So a start times kernels against each other on its own board and its own
-weights, once (`--start-timing`). Which ones depends on what the fit has of the board:
-
-- A board the fit has no races of duels the ranking's first routes of a call. The fit knows
-  their order from other boards only.
-- A board the fit has races of keeps the ranking's order of those routes: a start's rows would
-  time again what the races timed, with [an error of their own](#what-a-starts-rows-repeat-to).
-  Two kernels are in no race of any board, and their duels stay: the ring tile to eight tokens,
-  and the own kernel of a weight's shape. Each is timed against the one route the ranking gives
-  the call.
-- `--start-timing on` duels the ranking's first routes on every board, and `off` holds no duel.
-
-Whether the fit has races of a board is read from the fit: the stored model names the boards of
-its archives by the inputs the trees read of them (`relative_fit_holds`), and no list of names
-is kept beside it.
-
-The recorded rounds of four models say what the duel of the first routes is worth: the duels are
-played with the races of eight boards. The table gives the loss of a round's dense time to the
-best routes in %, the mean of the models at one and at eight streams, for the calls no rule gives
-to the ring tile. An unseen board's own races are out of the fit that ranks it.
+few percent apart. So a start times those few against each other on its own board and its own
+weights, once (`--start-timing`). The recorded rounds of four models say what that is worth: the
+duels are played with the races of eight boards. The table gives the loss of a round's dense time
+to the best routes in %, the mean of the models at one and at eight streams, for the calls no rule
+gives to the ring tile. An unseen board's own races are out of the fit that ranks it.
 
 | Kernels from | RTX 3090 | 3060 | 4090 | 4070 Ti S | 4070 Ti | 5090 | 5070 Ti | 2080 Ti |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -228,12 +213,9 @@ A start under `--route-policy relative` captures its rounds once into graphs tha
 and records the dense calls they launch, with the weights of the first layers that make them.
 The duels are held before the served graphs are captured:
 
-- *What is timed.* On a board outside the fit, and under `--start-timing on`: for a call, the
-  route it takes without a duel, the ranking's first six
+- *What is timed.* For a call, the route it takes without a duel, the ranking's first six
   within three points of score, and the evidence walk's. A board the fit is not carried to
-  takes the first eight within six: the ranking knows its kernels from other boards only. On a
-  board of the fit: the route the call takes without a duel and the ring tile, where the tile is
-  one of those routes, and nothing for a call without it. Up
+  takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
   matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
@@ -249,9 +231,6 @@ The duels are held before the served graphs are captured:
   leaves goes to the ranking, unless the shape's kernel won the duel. On a board without a BF16
   MMA (Turing) there is nothing to time: past one token these kernels take 2 to 5 times the
   best route's time there, and the generic path has their decode and verify calls outright.
-  No race has timed such a kernel, so a board of the fit duels it too, against the one route
-  the ranking gives the call: a register MMA took the 2816x2112 Q8_G32 calls of a drafter from
-  it at half its time and less on an RTX 4090 and an RTX 5090.
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.
@@ -280,8 +259,9 @@ others wait for its places on the SMs ([DECISIONS 137](decisions.md)). The row o
 neither. So on a board that has it no duel sets the tile against another kernel. Where the tile's
 rule gives it a call it keeps the call, and for the other calls of up to eight tokens the rounds
 decide before the duels are held (`--round-tiles auto`, the default; `on` gives every such round
-the tile and `off` none, without timing). This is no duel and `--start-timing` does not switch
-it: a board of the fit times its rounds too, since the fit's races are of single calls.
+the tile and `off` none, without timing). This is no duel, and it has its own key, file and
+authority. A start that times nothing (`--start-timing off`) times no round either and reads no
+verdict: one key gives the same kernels on every board of a class.
 
 1. The recorded graphs say which kinds of round have such calls, by the sequences and the tokens of
    each. The rounds with the most to save come first: a tenth of the time of those calls, by how
@@ -330,10 +310,22 @@ replaced, and the share of the time all winners save by the mean of the six star
 | 2 % | 28.3, none wrong, 96 % | 5.5, none wrong, 89 % |
 | 3 % | 20.3, none wrong, 82 % | 4.2, none wrong, 75 % |
 
-A winner has to lead by 2 %. The fit was grown on races of the board itself, eight launches a
-row and the median of three turns, so a duel of the ranked routes there times again what the fit
-has seen, less well. Its duels are left to the kernels the races do not hold. Where the ranking
-does not follow the races of its own board, the fit is what to mend, not the start.
+A winner has to lead by 2 %. On real steps the lead between 1 and 2 % does not tell (the same
+RTX 3090 and model, the winners of one start kept at each lead, three servers an arm in turn:
+58.8, 58.7 and 58.4 tokens a second for one request at 1, 2 and 3 %, 57.9 with no winner): 2 %
+buys the same routes from one start to the next, not speed.
+
+A board the fit has races of holds its duels like any other, though they time again what those
+races timed. Qwen3.8-27B UD-Q4_K_S on an RTX 3090, three servers an arm in turn, ms a decode step:
+
+| The start duels | One request | Four requests |
+| --- | --- | --- |
+| nothing | 19.470 | 21.905 |
+| the ring tile alone, against the ranking's route (48 calls, 19 on the tile) | 19.475 (+0.0 %) | 21.387 (-2.4 %) |
+| the ranking's first routes (76 calls, 28 on another route) | 19.215 (-1.3 %) | 21.475 (-2.0 %) |
+
+The ranking alone loses 1.3 % of one request there. Where it does not follow the races of its
+own board the fit is what to mend, and until it is, the start's duels stand in for it.
 
 #### The board's pace
 
@@ -392,8 +384,7 @@ it:
   the other program's, and two of them had another winner than on the quiet board. The hot board
   alone lost the pace in two duels of 21 at most.
 
-Six first starts of Gemma 4 12B on the hot RTX 2080 Ti, each on a cache of its own, with every
-route timed (`--start-timing on`):
+Six first starts of Gemma 4 12B on the hot RTX 2080 Ti, each on a cache of its own:
 
 | | Route times over 10 % from their median | Calls not on one route in all six | Two starts differ in | A start's duels |
 | --- | --- | --- | --- | --- |

@@ -101,12 +101,12 @@ route pins below ([maintainer options](maintainer/environment.md)). No environme
 them. The lab tuners (`--dense-tune`, `--moe-tune`, `--tune-cache`) time kernels on the machine,
 so `ninferno` refuses them; they run in `ninferno-perplexity` (and the dense tuner in
 `ninferno-dense` and `ninferno-gemma4`). The first start of a model on a GPU times some kernels
-too, for four seconds at most, and keeps the faster ones for later starts: the kernels the ranking
-has no measurement of on that board ([the duel](maintainer/route-regret.md#the-duel),
-`--start-timing auto|on|off`), and whole rounds with the ring tile and without it where a kernel
-reads the weights ahead ([the companion's
-tile](maintainer/route-regret.md#the-companions-tile-is-for-whole-rounds),
-`--round-tiles auto|on|off`). `off` leaves either out. These options and `--cuda-sync` are
+too, for four seconds at most, and keeps the faster ones for later starts: the few kernels of a
+call that the ranking cannot tell apart ([the duel](maintainer/route-regret.md#the-duel)), and
+whole rounds with the ring tile and without it where a kernel reads the weights ahead ([the
+companion's tile](maintainer/route-regret.md#the-companions-tile-is-for-whole-rounds),
+`--round-tiles auto|on|off`). `--start-timing off` leaves both out, `retune` times them again.
+These options and `--cuda-sync` are
 process-wide: an Engine built while another of the process is alive must ask for the same values, or
 it is refused.
 
