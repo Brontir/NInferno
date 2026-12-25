@@ -632,9 +632,9 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         // to the cursor, the prefix publishes as any endpoint, and a resend (an agent's retry
         // after an interrupt) continues from it instead of prefilling the prompt again. So it does
         // right after a capture, whose fork the next chunk would have settled: the captured image
-        // is the lane's own and stands at the cursor. A capture offer in flight, a fork of an image
-        // the lane borrowed, or a cursor inside an image's tokens (whose features a later turn
-        // could not resume) keeps the abort path.
+        // stands at the cursor. A capture offer in flight, a fork of an image the lane borrowed, or
+        // a cursor inside an image's tokens (whose features a later turn could not resume) keeps
+        // the abort path.
         if (request.lifecycle == Lifecycle::Prefilling) {
             if (!request.prefill || request.prefill->pending_capture_offer != 0 ||
                 (state.state.fork_pending && state.state.borrows_read()) || !state.kv) {
@@ -713,7 +713,13 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         }
         return true;
     }();
-    const bool without_endpoint = request.plain || drop_endpoint;
+    // An endpoint holds its image by no checkpoint reference, so it stays only in an image that is
+    // the sequence's alone. A lane that ends right after a capture stands in the captured image,
+    // and a shared prefix published there would free it, once evicted, under the endpoint. The
+    // prefix stands at this very token: the same prompt goes on from it.
+    const bool image_of_others =
+        !state.state.borrows_read() && !state_exclusive_to_sequence(state, state.state.read);
+    const bool without_endpoint = request.plain || drop_endpoint || image_of_others;
     if (!request.publish_continuation || (without_endpoint && !plain_checkpoints)) {
         if (!clear_lane_strict(state, request)) { return out; }
         out.disposition = runtime::FinishDisposition::Released;

@@ -149,6 +149,16 @@ set_tests_properties(
   ninferno_qwen3_5_engine_ahead_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+# Requests dropped at any moment, right behind a capture above all, beside others that go on: who
+# holds which state, the answers, and what a prompt sent again finds. No artifact.
+ninferno_add_test(ninferno_qwen3_5_engine_drops_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_dropped_requests.cpp"
+  LIBRARIES ninferno_engine ninferno_core)
+
+set_tests_properties(
+  ninferno_qwen3_5_engine_drops_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_prefix_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_prefix_real.cpp"
   LIBRARIES ninferno_engine ninferno_artifact)

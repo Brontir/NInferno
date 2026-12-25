@@ -1071,6 +1071,7 @@ private:
     explicit Program(std::unique_ptr<detail::ProgramImpl> impl) noexcept;
     std::unique_ptr<detail::ProgramImpl> impl_;
 
+    friend class ProgramTestAccess;
     friend std::unique_ptr<Program> create_program(const detail::ModelExecution&, SequencePlan&&,
                                                    DeviceContext&, const StartupObserver&,
                                                    HostTierPins, const RoundTrial&);
