@@ -73,15 +73,15 @@ inline bool finds_room(const std::function<bool(cudaStream_t)>& launch) {
 // board's SMs, as the engine has them, and one that leaves two of them, and returns the failures.
 // Every cooperative grid has to stand at once beside it, and the graph has to hold the kernels that
 // it holds without one: no call falls back to another form for want of places. There is one at
-// least, with a companion and without, or none where the form finds no room on this board at all
-// (`room`, finds_room).
+// least, with a companion and without, or none where the form finds no room on this board at all or
+// is not taken there (`room`, finds_room).
 inline int check_cooperative_grids(const std::string& what,
                                    const std::function<void(const DeviceContext&)>& body,
                                    bool room = true) {
     const DeviceContext device(0);
     const int sms = device.multiprocessor_count();
     if (!room) {
-        std::cout << what << ": no room for its cooperative form on " << sms
+        std::cout << what << ": no cooperative form on this board of " << sms
                   << " SMs, another one is expected\n";
     }
     std::set<const void*> alone;
