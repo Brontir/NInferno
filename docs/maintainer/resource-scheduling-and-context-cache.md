@@ -542,6 +542,9 @@ candidate takes the conversation over (`ConsumeToActive`), and the branch is the
 retained. On a server of one lane and two cached images all three belong to one conversation, and beside a retained source there is never room:
 without the second candidate every second turn of a person alone began at the root.
 
+A conversation taken over keeps no point past the anchor, not even the turn closure that the prompt reads up to again: its keys are cut at the
+anchor, and a request that ends on the way there would leave the closure without them. The request captures it anew when it comes to it.
+
 Root always exists. It does not reuse continuation state and represents normal prefill from the start of the prompt.
 
 ### 7.2 Shared Publication Candidate

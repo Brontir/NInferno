@@ -44,7 +44,7 @@ using ninferno::SharedCandidateEvidence;
 using ninferno::SpeculativeBackend;
 using ninferno::TokenId;
 
-// ---- Who holds which StateImage, between two calls of the model.
+// ---- Who holds which StateImage, and the keys below it, between two calls of the model.
 void check_images(const detail::ProgramImpl& program) {
     using Role                           = detail::ContinuationSlotRole;
     const detail::StateImageStore& store = *program.state_store;
@@ -74,13 +74,24 @@ void check_images(const detail::ProgramImpl& program) {
         const detail::SequenceState& sequence = program.continuation_states[slot];
         const auto& [read, write]             = std::tie(sequence.state.read, sequence.state.write);
         std::uint32_t own                     = 0;
+        const std::uint32_t keys =
+            sequence.kv ? program.text_kv_addresses->committed_frontier(sequence.kv->text) : 0U;
+        const auto point = [&](detail::StateImageHandle state, std::uint32_t frontier,
+                               const std::string& name) {
+            ++at(state, name).references;
+            own += state == read;
+            if (frontier > keys) {
+                throw std::logic_error(name + " at " + std::to_string(frontier) +
+                                       " of a conversation with " + std::to_string(keys) +
+                                       " tokens in its keys");
+            }
+        };
         if (sequence.rewrite_state) {
-            ++at(*sequence.rewrite_state, "a rewrite checkpoint").references;
-            own += *sequence.rewrite_state == read;
+            point(*sequence.rewrite_state, sequence.rewrite_checkpoint.frontier,
+                  "a rewrite checkpoint");
         }
         for (const detail::LongAnchorCheckpoint& anchor : sequence.long_anchors) {
-            ++at(anchor.state, "a long anchor").references;
-            own += anchor.state == read;
+            point(anchor.state, anchor.frontier, "a long anchor");
         }
         if (role == Role::Active) {
             ++at(write, "a running request").owners;
