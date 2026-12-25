@@ -148,6 +148,11 @@ set_tests_properties(ninferno_chat_templates_test PROPERTIES SKIP_RETURN_CODE 77
 add_test(NAME ninferno_legacy_stream_audit_test
   COMMAND bash ${PROJECT_SOURCE_DIR}/tools/audit/legacy_stream_calls.sh ${PROJECT_SOURCE_DIR})
 ninferno_label_tests(ninferno_legacy_stream_audit_test LABELS host)
+# Grids whose CTAs wait for one another are launched in one place, which leaves a decode graph's
+# companion its SMs.
+add_test(NAME ninferno_cooperative_launch_audit_test
+  COMMAND bash ${PROJECT_SOURCE_DIR}/tools/audit/cooperative_launches.sh ${PROJECT_SOURCE_DIR})
+ninferno_label_tests(ninferno_cooperative_launch_audit_test LABELS host)
 # Code that asks whether its stream is captured is reviewed too: the kernel warm-up records there.
 add_test(NAME ninferno_capture_branches_audit_test
   COMMAND bash ${PROJECT_SOURCE_DIR}/tools/audit/capture_branches.sh ${PROJECT_SOURCE_DIR})
