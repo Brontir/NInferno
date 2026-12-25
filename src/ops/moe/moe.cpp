@@ -1675,14 +1675,14 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
                 CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
                 // The kernel warm-up records an eager call: its kernels are that call's.
-                const bool wide =
-                    (capture == cudaStreamCaptureStatusNone || KernelRecording::on(stream)) &&
-                    a >= pre->min_assignments_per_expert * g.experts;
+                const bool recording = KernelRecording::on(stream);
+                const bool wide      = (capture == cudaStreamCaptureStatusNone || recording) &&
+                                  a >= pre->min_assignments_per_expert * g.experts;
                 if (pre->pending != nullptr) {
                     // Copies into the bank (this call's or, never taken, another layer's): no
                     // staging writes it before they have landed.
-                    CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0));
-                    if (wide && pre->pending == &w) {
+                    if (!pre->recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0)); }
+                    if (wide && pre->pending == &w && pre->recorded == recording) {
                         s.prestage         = pre->bank;
                         s.prestage_slot_of = pre->slot_of;
                     }
@@ -1934,7 +1934,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
         launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
         CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
-        pre.pending = &n;
+        pre.pending  = &n;
+        pre.recorded = KernelRecording::on(stream);
+        // A recording ends only with the copy stream joined, and a prompt's chunk may end before
+        // the next layer's call.
+        if (pre.recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre.join, 0)); }
     }
 }
 

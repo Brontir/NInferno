@@ -1,3 +1,4 @@
+#include "ops/softmax_attention/common/causal_geometry.h"
 #include "core/device_traits.h"
 #include "product/plan/plan_facts.h"
 
@@ -271,6 +272,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
     s.hidden        = static_cast<std::int32_t>(g.hidden);
     s.output_rows   = static_cast<std::int32_t>(g.vocab);
     s.public_tokens = static_cast<std::int32_t>(g.vocab);
+    s.layers        = g.layers;
+    s.query_heads   = static_cast<std::int32_t>(g.query_heads);
+    s.experts       = g.experts > 1 && g.experts_used > 0;
+    s.layer_inputs  = g.ple_width > 0 && s.family == models::StateFamily::Gemma4;
     s.full_layers   = g.full_layers;
     s.kv_heads      = per_layer(g.full_kv_total, g.full_layers);
     s.head_dim      = static_cast<std::int32_t>(g.full_key);
@@ -315,6 +320,7 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "an Inkling 2 model without sliding visits or convolution channels";
         }
         s.recurrent_layers = s.full_layers + s.sliding_layers;
+        s.layers           = s.recurrent_layers;
         s.conv_channels    = g.conv_channels;
         return {};
     }
@@ -330,6 +336,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "the hyper-connection or QSA indexer geometry is unknown";
         }
         s.indexer_width = static_cast<std::int32_t>(g.indexer_key / g.indexer_ratio);
+        if (s.head_dim == ops::detail::kCausalHeadDim &&
+            ops::detail::causal_geometry_supported(s.query_heads, s.kv_heads)) {
+            s.indexer_dense_keys = g.indexer_top_k + g.indexer_ratio - 1;
+        }
         s.hc_streams    = static_cast<std::int32_t>(g.hc_streams);
         // The program's hidden is the whole residual (streams x hidden: the prefill and round
         // hidden buffers and the continuation hidden, which the MTP head reads), as the start's
@@ -347,6 +357,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "the recurrent mixers' geometry is unknown";
         }
         s.recurrent_layers = g.recurrent_layers;
+        s.layers           = s.full_layers + s.recurrent_layers;
+        if (g.nemochonk_index_key != 0) { s.indexer_dense_keys = g.indexer_top_k; }
         s.value_heads      = static_cast<std::int32_t>(heads);
         s.value_dim = static_cast<std::int32_t>(static_cast<std::uint64_t>(g.ssm_inner) / heads);
         s.key_heads = static_cast<std::int32_t>(g.ssm_groups);

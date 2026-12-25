@@ -42,10 +42,11 @@ inline constexpr std::int32_t kQwen4QsaMaxSparseRows = 16;
  * pooled: BF16 [128, 16, Nphysical]. Physical KV page g holds the pooled keys of its 16 pools:
  * pool j of the sequence whose block table maps logical page j / 16 to g is row j % 16.
  * block_tables: I32 [Nlogical, rows], the attention KV's tables.
- * tail_keys: BF16 [128, 4, rows]. For table row t whose sequence has L committed tokens, slots
- * m < L % 4 hold the raw indexer keys of ranks 4 floor(L / 4) + m; other slots are unspecified.
- * tail_positions: I32 [A, rows], the RoPE position of rank 4 floor(L / 4) (unspecified when
- * L % 4 == 0).
+ * tail_keys: BF16 [128, 4, rows]. For table row t whose sequence has L > 0 committed tokens, the
+ * members of the pool its last token is in: with h = 4 floor((L - 1) / 4), slots m < L - h hold the
+ * raw indexer keys of ranks h + m; other slots are unspecified. A whole pool stays there until the
+ * next token, for a call may begin at rank L - 1 and make the last token's row again.
+ * tail_positions: I32 [A, rows], the RoPE position of rank h.
  */
 struct Qwen4QsaIndexCache {
     Tensor pooled;
@@ -205,10 +206,10 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
 
 /**
  * Op: commit after acceptance, every QSA layer in one launch. committed is device I32 [B], the
- * number c_b <= V_b of the call's rows that become committed (L'_b = L_b + c_b). For each layer
- * and sequence the tail becomes that of L'_b: slots m < L'_b % 4 hold the raw keys of ranks
- * 4 floor(L'_b / 4) + m (from index_k[layer] for ranks >= L_b) and tail_positions the RoPE position
- * of rank 4 floor(L'_b / 4). index_k[layer] is the layer's BF16 [128, W, B] raw keys of the call.
+ * number c_b <= V_b of the call's rows that become committed (L'_b = L_b + c_b, L_b the call's
+ * first rank). For each layer and sequence the tail becomes that of L'_b (Qwen4QsaIndexCache), the
+ * keys of ranks >= L_b from index_k[layer], the layer's BF16 [128, W, B] raw keys of the call. A
+ * sequence with c_b = 0 keeps the tail it has.
  */
 void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaIndexCache> caches,
                       const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream);

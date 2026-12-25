@@ -616,8 +616,8 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     }
     if (memory.kernel_warm_up) {
         logger_->info(
-            "kernel warm-up | prefill widths {} | decode graphs {} {} | {:.1f}s | kept {} (kernel "
-            "code, stack, graphs) | stack {} B per thread of {} planned (driver "
+            "kernel warm-up | prefill widths {} | decode graphs {} {} | {:.1f}s | kept {} of {} "
+            "planned (kernel code, stack, graphs) | stack {} B per thread of {} planned (driver "
             "default {} B{}) | Host tier pinning takes {} | graphs given back {}",
             warm_up_widths_summary(memory.kernel_warm_up_widths_run,
                                    memory.kernel_warm_up_prefill_widths),
@@ -625,12 +625,19 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             memory.kernel_warm_up_graph_passes == 1 ? "pass" : "passes",
             memory.kernel_warm_up_seconds,
             product::format_pretty_bytes(memory.kernel_warm_up_lasting_bytes),
+            product::format_pretty_bytes(memory.kernel_warm_up_planned_bytes),
             memory.stack_limit_bytes, memory.stack_limit_planned_bytes,
             memory.stack_limit_before_bytes,
             memory.stack_limit_source.empty() ? std::string()
                                               : "; raised last by " + memory.stack_limit_source,
             product::format_pretty_bytes(memory.host_pin_device_bytes),
             product::format_pretty_bytes(memory.graph_returned_bytes));
+    } else if (memory.available_after_startup_bytes < memory.kernel_memory_allowance_bytes) {
+        logger_->warn("capacity | with every size given nothing is kept for the kernels' code and "
+                      "stack: {} are free, and their first launches may take {}; a smaller "
+                      "--kv-capacity or --max-context leaves more",
+                      product::format_pretty_bytes(memory.available_after_startup_bytes),
+                      product::format_pretty_bytes(memory.kernel_memory_allowance_bytes));
     }
 
     {
@@ -780,16 +787,17 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     const auto unplanned = static_cast<std::int64_t>(memory.planned_slack_bytes) +
                            static_cast<std::int64_t>(memory.cuda_graph_allowance_bytes) -
                            static_cast<std::int64_t>(memory.available_after_startup_bytes);
-    logger_->debug("memory ledger | after weights {} | after startup {} | headroom {} | slack {} | "
-                   "CUDA graphs {} planned, {}{} taken with the driver's",
-                   product::format_pretty_bytes(memory.available_after_weights_bytes),
-                   product::format_pretty_bytes(memory.available_after_startup_bytes),
-                   product::format_pretty_bytes(memory.kv_capacity_headroom_bytes),
-                   product::format_pretty_bytes(memory.planned_slack_bytes),
-                   product::format_pretty_bytes(memory.cuda_graph_allowance_bytes),
-                   unplanned < 0 ? "-" : "",
-                   product::format_pretty_bytes(static_cast<std::size_t>(
-                       unplanned < 0 ? -unplanned : unplanned)));
+    logger_->debug(
+        "memory ledger | after weights {} | after startup {} | headroom {} | slack {} | "
+        "CUDA graphs: {} of {} planned shapes, {} reserved, {}{} taken with the driver's",
+        product::format_pretty_bytes(memory.available_after_weights_bytes),
+        product::format_pretty_bytes(memory.available_after_startup_bytes),
+        product::format_pretty_bytes(memory.kv_capacity_headroom_bytes),
+        product::format_pretty_bytes(memory.planned_slack_bytes), memory.cuda_graphs,
+        memory.cuda_graphs_planned, product::format_pretty_bytes(memory.cuda_graph_allowance_bytes),
+        unplanned < 0 ? "-" : "",
+        product::format_pretty_bytes(
+            static_cast<std::size_t>(unplanned < 0 ? -unplanned : unplanned)));
     // Under WSL 2 Windows shares the card and WDDM pages Device memory out to Host memory when it
     // fills: a pool left this close to full prefilled 4x slower (runtime/engine/kv_capacity.h).
     if (std::error_code error; std::filesystem::exists("/dev/dxg", error) &&

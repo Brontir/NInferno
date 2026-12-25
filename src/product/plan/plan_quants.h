@@ -250,6 +250,18 @@ struct LaunchPlanOptions {
 
 [[nodiscard]] LaunchPlanOptions launch_options(const LaunchAsk& launch);
 
+// Whether a launch of several requests under an automatic context takes a ceiling at `context`,
+// what each of them holds of its own. `pool` is the plan without one, whose streams share its KV
+// pool, `capped` the plan under it. The ceiling keeps what every request is promised (the first of
+// quant_own_targets, 32,768 tokens): out of a pool one long request would take it from the others.
+// Below that it promises nothing. Where the pool holds as much for all of them at once as the plan
+// under the ceiling (`context` each; beside a drafter that plan may hold less), one may be longer
+// too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no room
+// for the drafter.
+[[nodiscard]] bool launch_takes_ceiling(const PlannedSpeculation& pool,
+                                        const PlannedSpeculation& capped, std::uint32_t context,
+                                        const runtime::QuantAsk& ask);
+
 struct QuantRow {
     QuantListing listing;
     runtime::QuantCandidate candidate;
@@ -264,7 +276,8 @@ struct QuantRow {
     runtime::QuantFit fit;
     // What a launch passes as --max-context: under an automatic context with several streams and
     // an own fit the streams would otherwise share, the own context; the asked one when pinned;
-    // 0 (automatic) otherwise.
+    // 0 (automatic) otherwise, and where the pool they share holds an own context shorter than
+    // 32,768 tokens for each of them at once (one may then be longer, DECISIONS 187).
     std::uint32_t launch_context = 0;
     // The own context of each stream beside the drafter the pick's start keeps, where shorter than
     // what plain decode alone holds (choice::Choice::plain_context, DECISIONS 188); 0: not shorter.
@@ -293,6 +306,7 @@ struct QuantRow {
 };
 
 struct QuantPlan {
+    runtime::QuantAsk ask;      // what the rule was asked
     std::vector<QuantRow> rows; // the listing's order (drafters and sidecars left out)
     std::optional<std::size_t> chosen;
     std::optional<runtime::QuantPick> pick;
@@ -372,9 +386,9 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 [[nodiscard]] bool quant_row_plain_unknown(const QuantRow& row);
 
 // The cached quantization a start without --quant keeps (other flags never download another file
-// silently): the largest cached one that runs at the ask (own or shared), and, where the pick
-// passed a plain largest over for one that drafts (#1437), the largest cached one that drafts
-// before any that would decode plainly. nullptr: none cached runs here.
+// silently): the rule's among the cached ones that run at the ask (own or shared), and, where the
+// pick passed a plain largest over for one that drafts (#1437), among those that draft before any
+// that would decode plainly. nullptr: none cached runs here.
 [[nodiscard]] const QuantRow*
 cached_quant_to_keep(const QuantPlan& plan, const std::function<bool(const std::string&)>& cached);
 

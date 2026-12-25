@@ -293,6 +293,18 @@ for (const tier of H.RULE_TIERS) {
     if (name === "RU") ok(cyr(text), `RU rule, tier ${tier}: Russian`);
   }
 }
+// A pool without a ceiling: what all have at once, and what one may take.
+const pooledDoc = {...tierDoc("own_stepped"), rule_params: {...tierDoc("own_stepped").rule_params, longest_context: 131072}};
+ok(H.ruleText(pooledDoc, aCtx, EN).endsWith("room for 16K for each request at once, up to 128K for one; 32K each fits no quantization"),
+   "EN rule: a pool without a ceiling: " + H.ruleText(pooledDoc, aCtx, EN));
+whole(H.ruleText(pooledDoc, aCtx, RU), "RU rule: a pool without a ceiling");
+ok(cyr(H.ruleText(pooledDoc, aCtx, RU)), "RU rule: a pool without a ceiling: Russian");
+// A shared pool the rule kept long: the larger quantization it passed over, and what that one holds.
+const passedDoc = {...tierDoc("shared"), rule_params: {...tierDoc("shared").rule_params, larger: "Q6_K", larger_context: 1024}};
+ok(H.ruleText(passedDoc, aCtx, EN).endsWith("no quantization gives each request its own 32K; the larger Q6_K would hold only 1K"),
+   "EN rule: a larger one passed over: " + H.ruleText(passedDoc, aCtx, EN));
+whole(H.ruleText(passedDoc, aCtx, RU), "RU rule: a larger one passed over");
+ok(cyr(H.ruleText(passedDoc, aCtx, RU).split(";").pop()), "RU rule: a larger one passed over: Russian");
 const noneDoc = {...doc, pick: null, rule_code: "none_fits",
   rule_params: {context: 0, concurrency: 4, card_gb: 24, automatic: true, smallest: "UD-Q8_K_XL", reason_code: "smallest_plan_short", fits_instead: []}};
 for (const [name, W] of [["EN", EN], ["RU", RU]]) {
@@ -409,13 +421,13 @@ for (const b of H.SPEC_BASES) {
 ok(T.en.specAutoRuns === "Auto runs this" && T.ru.specAutoRuns === "Запустится в Авто", "the served-kind badge words");
 
 // My models → Run: the model's own saved settings, with defaults.
-eq(H.launchSettingsOf(null), {ctx: 0, cap: 0, par: 1, kv: "", spec: "auto", act: ""}, "defaults");
-eq(H.launchSettingsOf({ctx: 49152, par: 4, kv: "fp8", spec: "none"}), {ctx: 49152, cap: 0, par: 4, kv: "fp8", spec: "none", act: ""}, "saved");
-eq(H.launchSettingsOf({ctx: -1, par: 99, kv: 5, spec: ""}), {ctx: 0, cap: 0, par: 8, kv: "", spec: "auto", act: ""}, "bad saved values");
+eq(H.launchSettingsOf(null), {ctx: 0, cap: 0, par: 1, kv: "", spec: "auto", act: "", drafter: ""}, "defaults");
+eq(H.launchSettingsOf({ctx: 49152, par: 4, kv: "fp8", spec: "none"}), {ctx: 49152, cap: 0, par: 4, kv: "fp8", spec: "none", act: "", drafter: ""}, "saved");
+eq(H.launchSettingsOf({ctx: -1, par: 99, kv: 5, spec: ""}), {ctx: 0, cap: 0, par: 8, kv: "", spec: "auto", act: "", drafter: ""}, "bad saved values");
 // A saved Auto x 4 launch runs again with its planned context as the ceiling (max_context_cap),
 // never as a pool the streams silently share; a typed context wins over a stale cap.
-eq(H.launchSettingsOf({ctx: 0, cap: 49152, par: 4, kv: "", spec: "auto"}), {ctx: 0, cap: 49152, par: 4, kv: "", spec: "auto", act: ""}, "saved Auto x 4 keeps its cap");
-eq(H.launchSettingsOf({ctx: 65536, cap: 49152, par: 4}), {ctx: 65536, cap: 0, par: 4, kv: "", spec: "auto", act: ""}, "a typed context drops the cap");
+eq(H.launchSettingsOf({ctx: 0, cap: 49152, par: 4, kv: "", spec: "auto"}), {ctx: 0, cap: 49152, par: 4, kv: "", spec: "auto", act: "", drafter: ""}, "saved Auto x 4 keeps its cap");
+eq(H.launchSettingsOf({ctx: 65536, cap: 49152, par: 4}), {ctx: 65536, cap: 0, par: 4, kv: "", spec: "auto", act: "", drafter: ""}, "a typed context drops the cap");
 
 // The page no longer decides speculation itself (P7): no autoVerdict, no spec=none from it.
 ok(!/autoVerdict/.test(html), "autoVerdict is gone");

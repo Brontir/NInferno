@@ -33,6 +33,7 @@
 #include "core/layout.h"
 #include "models/qwen3_5/program/planning/state_shape.h"
 #include "ninferno/types.h"
+#include "runtime/contract/expert_offload.h"
 #include "runtime/engine/plan_ladder.h"
 
 #include <cstdint>
@@ -308,14 +309,6 @@ struct PlanQwen4Geometry {
 inline bool hf_decoder_family(std::string_view model_type) {
     return model_type == "dense_decoder" || model_type == "moe_decoder" ||
            model_type == "nemotron_h" || model_type == "nemochonk";
-}
-
-// The families whose loader binds the routed experts in mapped host memory under --expert-offload
-// (Qwen 3.5/3.6/3.8 MoE and Qwen4: models/qwen3_5/load; Gemma 4: models/gemma4); Nemotron-H and
-// Inkling 2 keep them in device memory and refuse it (refuse_expert_offload, #1593).
-inline bool expert_offload_family(std::string_view model_type) {
-    return model_type == "qwen3_5_moe_text" || model_type == "qwen4_moe_text" ||
-           model_type == "gemma4_text" || model_type == "nemochonk";
 }
 
 struct PlanModelFacts {
@@ -738,8 +731,9 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 // A rung's bytes by the family planner's byte functions (model.offline_bytes): the persistent
 // layout and the CUDA graph allowance a start plans for `options` (normalized) at the rung's
 // context, cached states, chunk and `concurrency`, its pages clamped to the plan's range as a
-// start clamps an automatic pool's (`kv_explicit`: kept), and plan_workspace_estimate. Throws
-// std::invalid_argument (or std::overflow_error) for a plan the family cannot lay out.
+// start clamps an automatic pool's (`kv_explicit`: kept), and plan_workspace_estimate. The graphs
+// are this thread's device_class()'s. Throws std::invalid_argument (or std::overflow_error) for a
+// plan the family cannot lay out.
 [[nodiscard]] PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
                                             const EngineOptions& options, std::uint32_t concurrency,
                                             bool kv_explicit);

@@ -1347,6 +1347,13 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 .timing  = timing.finish(),
             };
         }
+        // The bridge writes the heads' state: in the sequence's own image, which has to be there.
+        if (staged.mtp_bridge != MtpBridgeMode::None && model.traits().heads_write_image &&
+            sequence.state.fork_pending) {
+            const StateImageSelectors fork = state_selectors(sequence);
+            state_images->copy_slot(fork.source, fork.destination, device.stream);
+            settle_state_fork(sequence);
+        }
         StateImageSelectors selectors = state_selectors(sequence);
         Tensor rewrite_capture_hidden;
         Tensor* rewrite_capture_hidden_ptr = nullptr;

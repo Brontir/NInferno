@@ -73,8 +73,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
       use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
       kv_payload_bytes(plan.persistent.kv_payload_bytes),
-      graph_allowance_bytes(plan.graph_allowance_bytes), workspace_plan(plan.workspace),
-      weight_walk_mode(plan.weight_walk), persistent(plan.persistent.bytes),
+      graph_allowance_bytes(plan.graph_allowance_bytes), graph_rules(detail::graph_rules(plan)),
+      workspace_plan(plan.workspace), weight_walk_mode(plan.weight_walk),
+      persistent(plan.persistent.bytes),
       workspace_storage(plan.workspace.capacity, plan.workspace.signals),
       work(DeviceSpan{workspace_storage.base(), plan.workspace.general_capacity,
                       workspace_storage.page()}),
@@ -362,7 +363,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         LaunchWindow& window = launch_windows.emplace_back();
         window.drafts        = drafts;
         window.sides         = shape.sides;
-        window.depth         = window_chain(shape);
+        window.depth         = launch_window_depth(plan.launch_window_shapes, w);
         window.append        = window.depth + 1U;
         if (shape.copies) {
             if (w == 0 || drafts > copy_window_drafts) {
@@ -370,7 +371,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             }
             window.copy   = true;
             window.alone  = shape.alone;
-            window.depth  = shape.alone ? 1U : window_chain(plan.launch_window_shapes[w - 1]);
+            if (shape.alone) { window.depth = 1U; }
             window.append = drafts + 1U;
         }
         window.min_batch = shape.min_batch;
@@ -848,6 +849,8 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
     }
     out.workspace_logical_peak_bytes = workspace_logical_peak_bytes;
     out.cuda_graph_allowance_bytes   = graph_allowance_bytes;
+    out.cuda_graphs                  = graph_shapes;
+    out.cuda_graphs_planned          = graph_shapes_planned;
     for (const LaunchWindow& window : launch_windows) {
         // The first and last batch its graphs cover (0 and 0: none).
         std::uint32_t first = 0;

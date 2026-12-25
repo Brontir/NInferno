@@ -134,6 +134,13 @@ template <class Window>
     return window.drafts - window.sides;
 }
 
+// The steps the drafter of window `w` takes a round: its chain; in a copy window the deepest chain
+// below it.
+template <class Windows>
+[[nodiscard]] std::uint32_t launch_window_depth(const Windows& windows, std::size_t w) {
+    return window_chain(windows[windows[w].copies && w != 0 ? w - 1 : w]);
+}
+
 // The launch windows an engine captures for `speculative` at `max_concurrency`, ascending by chain:
 // every menu depth (draft_tokens and request_draft_tokens) from one row, and every depth only a
 // load bound asks from the fewest lanes of the bounds that ask it (a smaller speculative batch
