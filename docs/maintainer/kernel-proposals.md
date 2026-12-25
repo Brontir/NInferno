@@ -2244,8 +2244,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.
 
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
-- **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, `qwen4_hc_mix` of rank 256, down in Q8_0 and
-  up in an integer format, boards whose tensor cores take int8 (RTX 20 to 50).
+- **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
+  `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores
+  take int8 (RTX 20 to 50).
 - **Weight.** 83 mixes a call: 90 of the 292 ms of a chunk of 4 096 tokens on an RTX 4090.
 - **Law.** Past the L2 the chain of five kernels lasts as long as its bytes take the memory: 790 MB at
   4 096 tokens. The residual is read twice and written once, its normalized copy and the gate are written
@@ -2261,5 +2262,12 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Measured.** At 4 096 tokens 389, 580, 770, 897 and 1 946 us: 78 to 93 % of the forecast gain. What is
   left over the bytes' time has no name yet. Narrow calls gain too, 1.1 to 6 times from 4 tokens on.
   DECISIONS 162 has nine boards.
-- **Decision.** Kept for every prompt call under `fast`. Volta keeps the choice by width: without tensor
+- **Rounds** (25.12, DECISIONS 194). At one to four columns the first shape lost to the FP32 kernels on an
+  RTX 5090 (7.8 us against 6.5 at one) and on an RTX 4090 (11.1 against 10.5): three launches, and weights
+  asked for four chunks at a time. With programmatic dependent launch a down CTA now asks for its whole
+  slice before it waits for its input; without it the up CTAs add the slices of up to four columns up
+  themselves, two launches a mix; the rows go in four bands where the board has 64 SMs. One column: 6.6 us on
+  an RTX 5090, 10.0 on a 4090, 14.7 on a 4070 Ti (15.5 in FP32), 15.8 on a 2080 Ti (21.1). Four columns: 6.5
+  (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
+- **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.

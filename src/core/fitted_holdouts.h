@@ -72,6 +72,7 @@ inline constexpr std::string_view kQ8LinearAdd  = "src/ops/linear_add/q8/q8_line
 inline constexpr std::string_view kCapturePlanner =
     "src/runtime/engine/context_cache/capture_planner.h";
 inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
+inline constexpr std::string_view kQwen4HcCut  = "src/ops/qwen4_hc/int8_cut.h";
 inline constexpr std::string_view kQ4LinearSwiglu =
     "src/ops/linear_swiglu/q4/q4_linear_swiglu_gemm_mma.cu";
 inline constexpr std::string_view kRope    = "src/ops/launcher/rope.cu";
@@ -93,6 +94,10 @@ inline constexpr std::string_view kBf16CausalPlan =
     "src/ops/softmax_attention/dense/causal_cache/bf16/plan.cpp";
 inline constexpr std::string_view kInt8CausalPlan =
     "src/ops/softmax_attention/dense/causal_cache/int8/plan.cpp";
+inline constexpr std::string_view kBf16CausalSplit =
+    "src/ops/softmax_attention/dense/causal_cache/bf16/plan.h";
+inline constexpr std::string_view kInt8CausalSplit =
+    "src/ops/softmax_attention/dense/causal_cache/int8/plan.h";
 inline constexpr std::string_view kNvfp4AttnInput =
     "src/ops/attn_input_proj/nvfp4/nvfp4_attn_input_plan.cpp";
 inline constexpr std::string_view kNvfp4LinearAdd =
@@ -256,6 +261,14 @@ inline constexpr Holdout h_prompt_half = Holdout::none(
     "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
     "one figure for every board: none left out", "prompt/schedule.h at CausalPromptCtas",
     "it picks one of the schedules that give the same bytes");
+
+inline constexpr Holdout h_qwen4_hc_cut = Holdout::checked(
+    "the int8 mix of 9 to 4096 columns in every cut, up in Q8_0 and Q4_K, on eight boards, one set "
+    "of costs for all",
+    "the RTX 3090",
+    "how much slower the cut the law takes is than the call's best one, the mean of the calls",
+    "1.9 %", "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)",
+    "it picks one of the cuts that give the same bytes");
 
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kDramEta", h_decode_model},
@@ -722,6 +735,16 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
 
 // --- Kernels' own launch constants, fitted on lab boards.
 inline constexpr FittedHoldout kKernelHoldouts[] = {
+    {kQwen4HcCut, "kDownStart", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kSliceLoad", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kUpStart", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kRead", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kReadAgain", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kLateStart",
+     Holdout::none("the same calls on the RTX 5070 Ti and 5090: any cost from 0.8 to 1.9 gives the "
+                   "same cuts",
+                   "only an RTX 50 has the term, both boards are in the fit: none left out",
+                   "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)")},
     {kPromptSchedule, "kCausalPromptLaunchPercent", h_prompt_schedule},
     {kPromptSchedule, "kCausalPromptParallelPercent", h_prompt_schedule},
     {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},
@@ -892,6 +915,50 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                       "a call kept on the streaming tiles over the wide ones, at most",
                       "a board left out loses 0.0 to 12.6 %",
                       "tools/fits/moe/wide_slots.py, DECISIONS 184")},
+    {kMoeInternal, "kMoeNarrowTileSlots",
+     Holdout::checked(
+         "moe_bench, 1997 calls on the int8 tiles of 16, 32 and 64 slots at 1 to 64 slots an "
+         "expert (RTX 2080 Ti to 256), 18 layers in 15 formats, E 32 to 256: RTX 2080 Ti, 3060, "
+         "3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti, 5090; the RTX 4070 Ti, IQ4_NL and "
+         "Q5_1 were predicted first",
+         "each board in turn: the pair of least mean loss on the other eight (12 and 34)",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195")},
+    {kMoeInternal, "kMoeMiddleTileSlots",
+     Holdout::checked(
+         "the same runs", "the same pairs",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195",
+         "for boards whose SM holds two CTAs of the 64-slot tile; an RTX 2080 Ti's holds one and "
+         "has no such limit (moe_w4a8_wide_pays)")},
+    {kMoeInternal, "kMoeLightReadClocks",
+     Holdout::checked(
+         "the same runs, the tiles of 16 and 32 slots with 3 or 4 CTAs an SM and as many as fit",
+         "each board in turn: the pair of least mean loss on the other eight (0.083 or 0.108, and "
+         "0.14)",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195",
+         "0.082 loses 0.1 % more on average, 0.084 too (the RTX 3090's Q4, 9 to 13 % by as many as "
+         "fit)")},
+    {kMoeInternal, "kMoeHeavyReadClocks",
+     Holdout::checked(
+         "the same runs", "the same pairs",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195")},
+    {kMoeInternal, "kMoeFewBanks",
+     Holdout::none(
+         "the same runs: three CTAs of 16 slots over four where both banks of a layer are heavy, "
+         "-8.6 % of the time on the RTX 4090 (3.0 DRAM banks an SM), -4.3 % on the 4070 Ti (3.2), "
+         "+1.9 % on the 4060 Ti (3.8), +1.7 % on the 4070 Ti SUPER (3.9), +5.4 % on the 5090 (6.0)",
+         "placed between 3.2 and 3.8: no measured board lies there; the RTX 4080 (3.37) and 4070 "
+         "SUPER (3.43) do, on the side of three CTAs, where an error costs less: 1.9 % of the "
+         "experts' time on average and 4.2 % at most, as on the 4060 Ti; four would cost the 4070 "
+         "Ti 4.8 and 13.7 %",
+         "moe_internal.h at moe_w4a8_ctas; DECISIONS 195")},
     {kMoeInternal, "kDownWarpSteps",
      Holdout::checked(
          "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "
@@ -1072,13 +1139,13 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
      Holdout::none("the same measurement of the 128-row tiles (Qwen3.5 group 8)",
                    "the comment names no board or timing: none left out",
                    "causal_cache/bf16/plan.cpp at kTiled128MinWidth")},
-    {kBf16CausalPlan, "kNarrowSplitMaxTurns",
+    {kBf16CausalSplit, "kBf16NarrowSplitMaxTurns",
      Holdout::none(
          "four boards of sm_89, four geometries, 3 to 16 tokens, windows of 1 to 28K keys, "
          "one to eight sequences (the causal attention bench)",
          "the RTX 4060 Ti alone needs it, so none left out: 7 % without, 3 % with it; four "
          "boards of sm_86 and sm_120 take no limit",
-         "causal_cache/bf16/plan.cpp at kNarrowSplitMaxTurns")},
+         "causal_cache/bf16/plan.h at kBf16NarrowSplitMaxTurns")},
     {kBf16CausalPlan, "kLongCtaSmDivisor",
      Holdout::none("upstream's tuning on the RTX 5090: 85 CTAs per tile on 170 SMs",
                    "one board: none left out; every board takes half its SMs",
@@ -1098,14 +1165,14 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "both boards of sm_86 at hand fitted it: none left out; the turns they gave are "
                    "beside it",
                    "causal_cache/int8/plan.cpp at kOneCtaKeyTiles")},
-    {kInt8CausalPlan, "kNarrowSplitHalfTurns",
+    {kInt8CausalSplit, "kInt8NarrowSplitHalfTurns",
      Holdout::none(
          "eight boards of sm_86, sm_89 and sm_120, four geometries, 3 to 16 tokens, "
          "windows of 1 to 28K keys (the causal attention bench)",
          "each board left out in turn gives the same value, but 5 for 4.5 without the RTX "
          "4070 Ti SUPER, one call of which is then 6 % slower than with the other tile; "
          "on the rest 3 % at most (decision 145); the calls are not in the repository",
-         "causal_cache/int8/plan.cpp at kNarrowSplitHalfTurns")},
+         "causal_cache/int8/plan.h at kInt8NarrowSplitHalfTurns")},
     {kInt8CausalPlan, "kUnevenWaveKeyTiles",
      Holdout::none("the RTX 5070 Ti, 24/4 heads, eight tokens of 2, 4 and 8 sequences, windows of "
                    "512 to 28K keys each (the causal attention bench)",

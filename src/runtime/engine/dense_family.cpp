@@ -31,7 +31,6 @@ public:
 
 FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "the dense decoder");
-    refuse_expert_offload(options, "the dense decoder");
     // A DFlash drafter, or a DFlash2 one (dynamic convolutions and a candidate selector: Muse
     // Glimmer 1.5's assistant, #1617).
     const bool dflash = options.speculative.backend == SpeculativeBackend::DFlash ||

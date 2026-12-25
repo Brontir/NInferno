@@ -24,6 +24,26 @@ inline constexpr int kGemma4PromptTileKeys   = 32;
 inline constexpr int kGemma4PromptBlockTiles = 64;
 inline constexpr int kGemma4PromptBlockKeys  = kGemma4PromptBlockTiles * kGemma4PromptTileKeys;
 inline constexpr int kGemma4PromptCutHeadDim = 512; // of the full layers
+inline constexpr int kGemma4PromptCapability = 80;  // the first build with the kernel
+
+// The most columns of the decode kernels' calls: outside a prefill a wider one is the prompt
+// kernel's, or the prefill's where that does not serve the layer.
+inline constexpr int kGemma4DecodeColumns = 16;
+// The keys up to which one sequence's narrow call of the invariant route profile takes the prefill
+// kernel (narrow.cu).
+inline constexpr int kGemma4NarrowFewKeys = 128;
+// The keys over which a launch of theirs is sure to take every row of a round: past them it may
+// lack room in the arena.
+inline constexpr int kGemma4NarrowSureKeys = 32768;
+
+// Whether the kernel serves a layer's heads: 256 wide, or 512 on a full layer, a power of two of
+// them a KV head.
+[[nodiscard]] constexpr bool gemma4_prompt_geometry(int head_dim, int q_heads, int kv_heads,
+                                                    int window) {
+    const int group = kv_heads > 0 ? q_heads / kv_heads : 0;
+    return (head_dim == 256 || (head_dim == kGemma4PromptCutHeadDim && window == 0)) && group > 0 &&
+           (group & (group - 1)) == 0;
+}
 
 [[nodiscard]] constexpr int gemma4_prompt_blocks(int keys) {
     return div_up(std::max(keys, 1), kGemma4PromptBlockKeys);
@@ -112,6 +132,12 @@ inline constexpr int kGemma4StepFill = 3;
         ++splits;
     }
     return splits;
+}
+
+// The kernels a batch row of the call launches: one that sweeps, or whose keys are one block; else
+// one for every `a_launch` parts, the first with the sweeps, and the merge behind each.
+[[nodiscard]] constexpr int gemma4_prompt_launches(const Gemma4PromptSchedule& schedule) {
+    return schedule.parts > 0 ? 2 * div_up(schedule.parts, schedule.a_launch) : 1;
 }
 
 // The sums of an item in memory: 17 vectors a lane, its rows' `head_dim` values in FP16 and, of

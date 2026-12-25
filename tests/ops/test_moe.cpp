@@ -14,6 +14,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/kernel_recording.h"
 #include "core/sha256.h"
 #include "core/ggml_frag.h"
 #include "core/weight.h"
@@ -940,10 +941,10 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
 
 const char* qname(QType q);
 
-// The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tile,
+// The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tier,
 // against the oracle with both stages' activations quantized per 32 values, and each token's bytes
-// those of the widest call at any T and position (no K split; a slot's sums do not depend on its
-// job). The widths cross a job (64 slots) and leave partial W4A8 tiles.
+// those of the widest call at any T and position and on every tile the layer admits (no K split; a
+// slot's sums do not depend on its job). The widths cross a job (64 slots) and leave partial tiles.
 int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths) {
     if (filtered_out(base.label)) return 0;
     namespace moe           = ops::detail::moe;
@@ -958,29 +959,34 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
     // (the generic path) are token-invariant only under it.
     const ops::ScopedPrefillRoutes profile(true);
     int failures      = 0;
-    const auto forced = [&](std::int32_t t) {
+    const auto forced = [&](std::int32_t t, int columns) {
         auto p = moe::select_plan(l.weights, c.config, t, true);
         p.w4a8_gate_up = p.w4a8_down = true;
         p.volta_hmma   = false; // the forced stages, not Volta's HMMA plan
+        p.job_columns                = columns;
         return p;
     };
-    const auto wide_plan = forced(wide);
+    const auto wide_plan = forced(wide, moe::kJobColumns);
     const Run wide_run   = run_op(c, l, x, 0, wide, residual, &wide_plan);
     failures += compare_run(c, l, x, residual, 0, wide, wide_run, a8,
                             c.label + " W4A8 T=" + std::to_string(wide));
-    for (const std::int32_t t : widths) {
-        if (t == wide) continue;
-        const std::int32_t offset = wide - t;
-        const auto p              = forced(t);
-        const Run run             = run_op(c, l, x, offset, t, residual, &p);
-        const std::string label =
-            c.label + " W4A8 T=" + std::to_string(t) + "+" + std::to_string(offset);
-        failures += compare_run(c, l, x, residual, offset, t, run, a8, label);
-        if (std::memcmp(run.out.data(),
-                        wide_run.out.data() + static_cast<std::size_t>(offset) * c.hidden,
-                        run.out.size() * 2) != 0) {
-            std::cerr << label << ": bytes differ from the T=" << wide << " call\n";
-            ++failures;
+    for (const int columns : {16, 32, moe::kJobColumns}) {
+        if (!moe::w4a8_tile_admitted(l.weights, columns)) continue;
+        for (const std::int32_t t : widths) {
+            if (t == wide && columns == moe::kJobColumns) continue;
+            const std::int32_t offset = wide - t;
+            const auto p              = forced(t, columns);
+            const Run run             = run_op(c, l, x, offset, t, residual, &p);
+            const std::string label   = c.label + " W4A8 T=" + std::to_string(t) + "+" +
+                                      std::to_string(offset) + " on tiles of " +
+                                      std::to_string(columns);
+            failures += compare_run(c, l, x, residual, offset, t, run, a8, label);
+            if (std::memcmp(run.out.data(),
+                            wide_run.out.data() + static_cast<std::size_t>(offset) * c.hidden,
+                            run.out.size() * 2) != 0) {
+                std::cerr << label << ": bytes differ from the T=" << wide << " call\n";
+                ++failures;
+            }
         }
     }
     // Each stage alone on the tier (#311: a layer whose other bank the tier does not read), the
@@ -1006,6 +1012,7 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
         auto p            = moe::select_plan(la.weights, a16.config, widths.front(), true);
         p.w4a8_gate_up    = p.w4a8_down = true;
         p.volta_hmma      = false;
+        p.job_columns                   = moe::kJobColumns;
         bool refused      = false;
         try {
             (void)run_op(a16, la, x, 0, widths.front(), residual, &p);
@@ -2023,6 +2030,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
         if (call.w4a8) {
             p.w4a8_gate_up = p.w4a8_down = true;
             p.volta_hmma                 = false;
+            p.job_columns                = moe::kJobColumns; // the tile relocated experts have
         }
         return p;
     };
@@ -2046,6 +2054,14 @@ int check_relocation(const Case& base, std::uint32_t seed,
     l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
         static_cast<const char*>(tables.p) + 3 * experts * sizeof(void*));
     int failures = 0;
+    for (const std::int32_t t : widths) {
+        const auto p = moe::select_plan(l.weights, c.config, t, true);
+        if (p.w4a8() && p.job_columns != moe::kJobColumns) {
+            std::cerr << c.label << " relocated T=" << t << ": a prompt's plan has jobs of "
+                      << p.job_columns << " slots\n";
+            ++failures;
+        }
+    }
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);
@@ -2182,14 +2198,40 @@ int check_relocation(const Case& base, std::uint32_t seed,
             l.weights.prestage_next   = &second.weights;
             const Call call{wide, false};
             const ops::ScopedPrefillRoutes profile(false);
-            const auto p = plan_of(call);
-            (void)run_op(c, l, x, 0, call.t, residual, &p);
-            const bool queued = pre.pending == &second.weights;
-            const Run run     = run_op(c, second, x, 0, call.t, residual, &p);
-            std::size_t want  = 0;
+            const auto p     = plan_of(call);
+            std::size_t want = 0;
             for (std::size_t i = 0; i < calls.size(); ++i) {
                 if (calls[i].t == wide && !calls[i].w4a8) want = i;
             }
+            // The kernel warm-up records the first's call, and a prompt's chunk may end there: the
+            // recording ends all the same, twice, and the second's call takes none of its copies.
+            {
+                const std::size_t bytes = static_cast<std::size_t>(wide) * c.hidden * 2;
+                DeviceBuffer in(bytes), out(bytes);
+                DeviceArena workspace(std::max<std::size_t>(
+                    ops::moe_workspace_bytes(l.weights, c.config, wide, wide), 256));
+                const Tensor tx(in.p, DType::BF16, {c.hidden, wide});
+                Tensor tout(out.p, DType::BF16, {c.hidden, wide});
+                const DeviceContext device;
+                for (int time = 0; time < 2; ++time) {
+                    KernelRecording recording(device);
+                    ops::detail::moe::moe_with_plan(tx, l.weights, c.config, c.epilogue, tout,
+                                                    workspace, device.stream, p);
+                    RecordedKernels found;
+                    recording.finish(found);
+                }
+                check(cudaMemset(staging.p, 0xff, staging.bytes), "nothing copied");
+                const Run run = run_op(c, second, x, 0, call.t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[want].out.data(), run.out.size() * 2) !=
+                    0) {
+                    std::cerr << c.label << " after a recording T=" << wide
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+            (void)run_op(c, l, x, 0, call.t, residual, &p);
+            const bool queued = pre.pending == &second.weights;
+            const Run run     = run_op(c, second, x, 0, call.t, residual, &p);
             if (!queued || pre.pending != nullptr ||
                 std::memcmp(run.out.data(), reference[want].out.data(), run.out.size() * 2) != 0) {
                 std::cerr << c.label << " prestaged T=" << wide
@@ -3236,6 +3278,7 @@ int main(int argc, char** argv) {
                     }
                     p.w4a8_gate_up = p.w4a8_down = true;
                     p.volta_hmma   = false;
+                    p.job_columns                = moe::kJobColumns;
                     const auto x =
                         random_bf16(static_cast<std::size_t>(96) * c.hidden, 118U, -1.0, 1.0);
                     const auto residual = random_bf16(x.size(), 119U, -2.0, 2.0);

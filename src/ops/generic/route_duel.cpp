@@ -16,9 +16,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <ranges>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -52,8 +54,13 @@ constexpr std::size_t kTurns = 4;
 // first board, and 0.17 of 7.3, none of 5.5 and none of 4.2 on the second. Of the time the
 // winners save by the mean of all six starts 2 % keeps 96 and 89 %, 3 % keeps 82 and 75.
 constexpr double kLead = 0.02;
-// What the companion's tile has to gain on a round to stay. Two timings of one differ by less.
-constexpr double kTileLead = 0.005;
+// What the companion's tile has to gain on a round to stay. A round of one token waits for the
+// memory with the tile too, and gains in service what a start's replays say. One of more needs the
+// clock, which a board at its power limit holds 1.5 % higher while it is cool, as in a start, and
+// gains up to 2.2 % less in service (an RTX 4070 Ti SUPER and an RTX 5070 Ti). More replays do not
+// tell: on the latter ninety took what the first did.
+constexpr double kTileLead         = 0.02;
+constexpr double kTileLeadOneToken = 0.01;
 // A row this far over the fastest of its kind was lengthened by other work on the board: on a
 // quiet RTX 4070 Ti SUPER none of 6,000 rows was. Of the rows of a start's duels, desktop frames
 // of 0.4 and 1.7 ms lengthened 5 to 13 % and another program's 24 ms bursts 15 %, and the winners
@@ -94,12 +101,17 @@ constexpr double kOwnGain = 0.05;
 // however far apart the ranking's first two were. Without it a call the ranking is sure of would
 // never meet the ring tile.
 constexpr double kRingGain = 0.02;
-// Calls whose duels would save less than this share of the rounds together keep their routes.
+// Calls of one width whose duels would save less than this share of its rounds together keep their
+// routes. A share of the rounds of all widths fell on few of them: where three and four sequences
+// had the companion's tile, the calls left out were those of one and two, whose rounds took 0.4 %
+// longer (Qwen3.8 27B UD-IQ3_XXS, RTX 5070 Ti).
 constexpr double kWorth = 0.0025;
 
-// The file of the winners, and that of the rounds' verdicts on the tile. Their entries were one
-// file's until schema 3: a file of an older build is read by neither.
-constexpr std::string_view kSchema      = "ninferno-route-duel/3";
+// The file of the winners, and that of the rounds' verdicts on the tile. The number stands for
+// the rules that judged the entries of a file: a build that would judge the same times otherwise
+// raises it, and its first start times them again. The two kinds of entry were one file's until
+// schema 3, whose winners led by 1 %: a file of an older build is read by neither.
+constexpr std::string_view kSchema      = "ninferno-route-duel/4";
 constexpr const char* kSection          = "duels";
 constexpr std::string_view kRoundSchema = "ninferno-round-tiles/1";
 constexpr const char* kRoundSection     = "rounds";
@@ -402,7 +414,8 @@ bool Pace::keeps(double us) {
     return kept;
 }
 
-std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us) {
+std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
+                                    const std::map<std::int32_t, double>& rounds_us) {
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
@@ -415,12 +428,20 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };
     std::ranges::stable_sort(order,
                              [&](std::size_t a, std::size_t b) { return rate(a) > rate(b); });
-    double left = 0;
-    while (!order.empty() && left + saved(order.back()) < kWorth * rounds_us) {
-        left += saved(order.back());
-        order.pop_back();
-    }
-    return order;
+    double even_us = 0;
+    for (const auto& [width, us] : rounds_us) even_us += us / static_cast<double>(rounds_us.size());
+    std::map<std::int32_t, double> left;
+    const auto worth_it = [&](std::size_t i) {
+        double& lost = left[bids[i].width];
+        if (lost + saved(i) >= kWorth * std::max(rounds_us.at(bids[i].width), even_us)) return true;
+        lost += saved(i);
+        return false;
+    };
+    // From the least time back for a microsecond on.
+    std::vector<std::size_t> worth;
+    std::ranges::copy_if(order | std::views::reverse, std::back_inserter(worth), worth_it);
+    std::ranges::reverse(worth);
+    return worth;
 }
 
 void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directory,
@@ -630,7 +651,8 @@ RoundVerdict heard(const TileRound& round, std::string_view model,
         }
         throw;
     }
-    verdict.tile = verdict.with_us < verdict.without_us * (1 - kTileLead);
+    const double lead = round.lanes * round.tokens == 1 ? kTileLeadOneToken : kTileLead;
+    verdict.tile      = verdict.with_us < verdict.without_us * (1 - lead);
     put();
     return verdict;
 }

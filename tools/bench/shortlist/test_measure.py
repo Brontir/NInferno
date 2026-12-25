@@ -59,8 +59,8 @@ def request_record(task, fixed):
     return row
 
 
-def launch(route, *, phase='decode', lanes=4, tokens=4, rows=2048, table=True):
-    source = '.table' if table else ''
+def launch(route, *, phase='decode', lanes=4, tokens=4, rows=2048, form='', table=True):
+    source = form + ('.table' if table else '')
     return f'generic.q4k.a8.store.{phase}.l{lanes}{source} {route} {tokens} {rows} 4096'
 
 
@@ -239,6 +239,8 @@ class TraceTests(unittest.TestCase):
                    'attn_nvfp4_input a16 4 2048 4096']
         self.assertEqual(measure.routes_seen(ignored, cal), {})
         self.assertEqual(measure.routes_seen(ignored+[launch(PICK), launch(PICK)], cal), {key: PICK})
+        # A gated pair's launch stands for either half's call.
+        self.assertEqual(measure.routes_seen([launch(PICK, form='.pair')], cal), {key: PICK})
         with self.assertRaises(ValueError):
             measure.routes_seen([launch(PICK), launch(STOCK)], cal)
 

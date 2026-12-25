@@ -33,6 +33,7 @@
 #include "core/layout.h"
 #include "models/qwen3_5/program/planning/state_shape.h"
 #include "ninferno/types.h"
+#include "runtime/contract/expert_offload.h"
 #include "runtime/engine/plan_ladder.h"
 
 #include <cstdint>
@@ -310,14 +311,6 @@ inline bool hf_decoder_family(std::string_view model_type) {
            model_type == "nemotron_h" || model_type == "nemochonk";
 }
 
-// The families whose loader binds the routed experts in mapped host memory under --expert-offload
-// (Qwen 3.5/3.6/3.8 MoE and Qwen4: models/qwen3_5/load; Gemma 4: models/gemma4); Nemotron-H and
-// Inkling 2 keep them in device memory and refuse it (refuse_expert_offload, #1593).
-inline bool expert_offload_family(std::string_view model_type) {
-    return model_type == "qwen3_5_moe_text" || model_type == "qwen4_moe_text" ||
-           model_type == "gemma4_text" || model_type == "nemochonk";
-}
-
 struct PlanModelFacts {
     std::string model_type;   // the family (qwen3_5_text, gemma4_text, dense_decoder, ...); ""
     std::string architecture; // as the source names it (GGUF general.architecture, HF class)
@@ -577,8 +570,8 @@ struct PlanRungBytes {
 // The workspace of a rung (both bases: a start sizes it over the bound weights' routes): the
 // family's own query where one is registered and answers (set_plan_workspace_query: the same Op
 // capacity queries a start sizes its arena with, over the facts), else about twelve hidden-wide
-// BF16 rows a prefill token and three of the widest feed-forward it runs, and FP32 logits of every
-// decode column.
+// BF16 rows a token and three of the widest feed-forward it runs, and FP32 logits of a decode
+// column: the wider of a prompt's chunk and a round.
 // `plan`: the sequence plan the rung lays out (plan_rung_bytes'; nullptr on the approximate path).
 // `basis` (when given): PlanRungBytes::workspace_basis. `signals`: PlanWorkspaceAnswer::signals.
 [[nodiscard]] std::uint64_t plan_workspace_estimate(
@@ -595,13 +588,15 @@ struct PlanRungBytes {
 // unset, the formula stands everywhere.
 // Without bytes, `added` is what the family's start takes beside the formula's route scratch and
 // activations, sized by the start's own functions where the facts carry the geometry they read
-// (Qwen4: its context-dependent terms, models/qwen3_5 qwen4_context_workspace_bytes, #1386); the
-// estimate is then the formula plus it, and `why` says so. 0: none.
+// (Qwen4: its context-dependent terms, models/qwen3_5 qwen4_context_workspace, #1386); the
+// estimate is then the formula plus it, and `why` says so. 0: none. `at_least` is a stage of the
+// arena the formula's scratch does not stand beside, whole: the estimate is not below it.
 struct PlanWorkspaceAnswer {
     std::optional<std::uint64_t> bytes;
     std::string why;
     std::vector<WorkspaceRegion> regions; // the prefill arena's, where the planner records them
-    std::uint64_t added = 0;
+    std::uint64_t added    = 0;
+    std::uint64_t at_least = 0;
     // What the start allocates beside the arena, whether the query sizes that or not: the arena's
     // page of signals (core/arena.h ArenaPage::signals, ops::linear_signal_bytes).
     std::uint64_t signals = 0;
@@ -736,8 +731,9 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 // A rung's bytes by the family planner's byte functions (model.offline_bytes): the persistent
 // layout and the CUDA graph allowance a start plans for `options` (normalized) at the rung's
 // context, cached states, chunk and `concurrency`, its pages clamped to the plan's range as a
-// start clamps an automatic pool's (`kv_explicit`: kept), and plan_workspace_estimate. Throws
-// std::invalid_argument (or std::overflow_error) for a plan the family cannot lay out.
+// start clamps an automatic pool's (`kv_explicit`: kept), and plan_workspace_estimate. The graphs
+// are this thread's device_class()'s. Throws std::invalid_argument (or std::overflow_error) for a
+// plan the family cannot lay out.
 [[nodiscard]] PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
                                             const EngineOptions& options, std::uint32_t concurrency,
                                             bool kv_explicit);

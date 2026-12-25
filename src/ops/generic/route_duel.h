@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -161,6 +162,7 @@ private:
 
 // What a duel is worth to the start's budget, before any timing.
 struct DuelBid {
+    std::int32_t width = 0;     // DuelCall::width
     double round_us  = 0;     // what the call takes of the model's rounds: its launches x its time
     double timing_us = 0;     // what its duel takes
     float gap        = 0;     // DuelMenu::gap
@@ -170,9 +172,11 @@ struct DuelBid {
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
-// microsecond of timing first, until all that are left would save next to nothing of the rounds,
-// whose dense calls take `rounds_us` together.
-[[nodiscard]] std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us);
+// microsecond of timing first. Those left out would together save next to nothing of the rounds of
+// their width, whose dense calls take `rounds_us` of it, or of an even share of all the rounds
+// where that is more: a width that few rounds run is not worth the start's time.
+[[nodiscard]] std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
+                                                  const std::map<std::int32_t, double>& rounds_us);
 
 // The call a result is kept for: its problem at a duel_width. `own`: the call of an op with kernels
 // of its own for the weight's shape, which the shape's kernel runs without a duel

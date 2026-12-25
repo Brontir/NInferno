@@ -458,7 +458,7 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     if (places != nullptr) {
         require_positions(*places, tokens, binding.batch, op);
         if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active() ||
-            mask != Gemma4AttentionMask::Causal ||
+            prefill_routes_active() || mask != Gemma4AttentionMask::Causal ||
             profile->head_dim < detail::kGemma4PlacesHeadDim) {
             fail(op, "columns beside the chain need a causal decode call of heads 256 or 512 wide");
         }

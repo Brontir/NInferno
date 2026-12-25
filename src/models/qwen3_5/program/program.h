@@ -71,6 +71,7 @@ struct GraphExecutionProfile {
     std::uint32_t min            = 0;
     std::uint32_t max            = 0;
     std::uint32_t topology_class = 0;
+    std::uint32_t nodes          = 0; // the most its graph has
 };
 
 // Program-minted shortlist metadata. It only narrows catalog inspection; Program still performs
@@ -1032,9 +1033,9 @@ public:
            runtime::ExecutionTiming* failed_timing = nullptr);
     [[nodiscard]] DiscardResult abort_pending(PendingBatch&& pending) noexcept;
     [[nodiscard]] FinishResult finish(SequenceHandle sequence) noexcept;
-    // A cancelled request at a decode boundary, catalogued at its committed frontier like a
-    // finished one so the conversation it consumed stays reusable. Not Consumed when the sequence
-    // cannot publish there (mid-prefill, a plain request, frontiers out of step): abort it then.
+    // A cancelled request between two calls, catalogued at its committed frontier like a finished
+    // one so the conversation it consumed stays reusable. Not Consumed when the sequence cannot
+    // publish there (nothing read yet, a borrowed image, inside an image's tokens): abort it then.
     [[nodiscard]] FinishResult finish_cancelled(SequenceHandle sequence) noexcept;
     [[nodiscard]] AbortResult abort(SequenceHandle sequence) noexcept;
     // KV lease (EngineOptions::kv_lease_window). An active sequence extends its entitlement at a

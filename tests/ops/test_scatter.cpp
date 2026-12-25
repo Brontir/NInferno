@@ -109,6 +109,40 @@ int extract_case(std::int32_t source_rows, std::int32_t destination_rows,
     return failures;
 }
 
+// Rows [offset, offset + rows) of a wider tensor into dense storage and back into another's.
+int copy_rows_case(std::int32_t wide, std::int32_t rows, std::int32_t offset, std::int32_t tokens) {
+    const std::size_t count = static_cast<std::size_t>(wide) * tokens;
+    const auto source       = bit_pattern(count, 0x5a5a'1234u);
+    std::vector<std::uint16_t> dense(static_cast<std::size_t>(rows) * tokens), back(count, 0xcdcd);
+    for (std::int32_t t = 0; t < tokens; ++t) {
+        const auto from = source.begin() + static_cast<std::size_t>(t) * wide + offset;
+        std::copy_n(from, rows, dense.begin() + static_cast<std::size_t>(t) * rows);
+        std::copy_n(from, rows, back.begin() + static_cast<std::size_t>(t) * wide + offset);
+    }
+    GuardedDeviceBuffer device_source(count * 2), device_dense(dense.size() * 2),
+        device_back(count * 2);
+    device_source.copy_from_host(source.data(), count * 2);
+    device_dense.fill(0xcd);
+    device_back.fill(0xcd);
+    const Tensor from(device_source.data(), DType::BF16, {wide, tokens});
+    const Tensor middle(device_dense.data(), DType::BF16, {rows, tokens});
+    const Tensor to(device_back.data(), DType::BF16, {wide, tokens});
+    ops::copy_bf16_rows(from.slice(0, offset, rows), middle, nullptr);
+    ops::copy_bf16_rows(middle, to.slice(0, offset, rows), nullptr);
+    cuda_synchronize();
+    const std::string label = "copy_bf16_rows " + std::to_string(rows) + " of " +
+                              std::to_string(wide) + " from " + std::to_string(offset) +
+                              " T=" + std::to_string(tokens);
+    int failures = 0;
+    failures += verify_exact(label.c_str(),
+                             from_device<std::uint16_t>(device_dense.data(), dense.size()), dense);
+    failures += verify_exact((label + " back").c_str(),
+                             from_device<std::uint16_t>(device_back.data(), count), back);
+    failures += device_dense.verify_guards((label + " dense").c_str());
+    failures += device_back.verify_guards((label + " back").c_str());
+    return failures;
+}
+
 int regroup_case(std::int32_t dim, std::int32_t groups, std::int32_t per, std::int32_t tokens) {
     const std::int32_t heads = groups * per;
     const auto source =
@@ -207,6 +241,10 @@ int main() {
     failures += continuation_case(5, 3);
     failures += scatter_case(5120, {4, 0, 7, 2}, 9);
     failures += scatter_case(2048, {5, 1, 3}, 7);
+    failures += copy_rows_case(33'280, 6'656, 13'312, 8);
+    failures += copy_rows_case(53'248, 46'592, 6'656, 2);
+    failures += copy_rows_case(24, 24, 0, 5);
+    failures += copy_rows_case(100, 30, 7, 3); // not whole vectors
     failures += extract_case(10240, 6144, 4096, 6);
     failures += extract_case(8192, 2048, 2048, 1);
     failures += regroup_case(128, 16, 2, 1);

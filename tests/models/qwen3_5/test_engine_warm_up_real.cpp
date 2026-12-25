@@ -2,7 +2,8 @@
 // without running them (core/kernel_recording.h): once the Engine stands, a prompt of every width
 // class the warm-up covered, with its rounds, takes no more Device memory and leaves the stack
 // limit, which is within the plan's (plan_frame_bytes). The start selects the dry run's rung,
-// serves it or a higher one, and launches every graph it uploads. Prints what the prompts took.
+// serves it or a higher one, launches every graph it uploads and keeps no more memory than the plan
+// had for it, in graphs of the plan's shapes. Prints what the prompts took.
 // Env: NINFERNO_TEST_ARTIFACT (else skip 77); NINFERNO_TEST_SPEC ("mtp:5", "dflash2:7", "dflash:3";
 // unset: plain decode), NINFERNO_TEST_DRAFTER (a drafter in a file of its own) and
 // NINFERNO_TEST_EXPERT_CACHE (the routed experts stay on the host, with a Device cache of so many
@@ -92,6 +93,10 @@ int main() {
         const ninferno::MemorySummary memory = engine.memory_summary();
         expect(memory.plan.selected_rung == planned && memory.plan.rung <= planned,
                "the start selects the dry run's rung and serves it or a higher one");
+        expect(memory.cuda_graphs <= memory.cuda_graphs_planned,
+               "every graph is of a shape the plan has");
+        expect(memory.kernel_warm_up_lasting_bytes <= memory.kernel_warm_up_planned_bytes,
+               "the plan keeps what the warm-up takes");
         expect(ninferno::graph_launches() != 0 && ninferno::graph_uploads_unlaunched() == 0,
                "the start launches every graph it uploads");
         const std::vector<ninferno::TokenId> text =

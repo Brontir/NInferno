@@ -207,8 +207,8 @@ private:
 // ---- The model.
 class StateOnly final : public detail::ModelExecution {
 public:
-    // With a DFlash drafter of one full and one sliding layer, or without any.
-    explicit StateOnly(bool drafter) : drafter_(drafter) {
+    // With a DFlash drafter of one full and one sliding layer, with MTP heads, or without either.
+    explicit StateOnly(ninferno::SpeculativeBackend drafter) : drafter_(drafter) {
         shape_  = {.family           = ninferno::models::StateFamily::Qwen35,
                    .full_layers      = 1,
                    .kv_heads         = 1,
@@ -222,12 +222,13 @@ public:
                    .hidden           = kHidden,
                    .output_rows      = kTokens,
                    .public_tokens    = kTokens};
-        traits_ = {.hidden         = kHidden,
-                   .output_rows    = kTokens,
-                   .public_tokens  = kTokens,
-                   .max_positions  = 1U << 20U,
-                   .joined_prefill = ninferno::models::family_joins_prefill(shape_.family)};
-        if (drafter_) {
+        traits_ = {.hidden            = kHidden,
+                   .output_rows       = kTokens,
+                   .public_tokens     = kTokens,
+                   .max_positions     = 1U << 20U,
+                   .joined_prefill    = ninferno::models::family_joins_prefill(shape_.family),
+                   .heads_write_image = drafter_ == ninferno::SpeculativeBackend::Mtp};
+        if (drafter_ == ninferno::SpeculativeBackend::DFlash) {
             shape_.drafter             = {.full_layers          = 1,
                                           .local_layers         = 1,
                                           .window               = kWindow,
@@ -249,15 +250,13 @@ public:
     [[nodiscard]] const detail::ModelTraits& traits() const noexcept override { return traits_; }
 
     [[nodiscard]] ninferno::models::LoadOptions load_options() const override {
-        return {.speculative = drafter_ ? ninferno::SpeculativeBackend::DFlash
-                                        : ninferno::SpeculativeBackend::None,
-                .activations = ninferno::ActivationMode::Exact};
+        return {.speculative = drafter_, .activations = ninferno::ActivationMode::Exact};
     }
 
     void validate_options(ninferno::DeviceContext&,
                           const ninferno::EngineOptions& options) const override {
         detail::validate_state_storage(shape_, options);
-        detail::validate_program_options(options, traits_.max_positions, 0);
+        detail::validate_program_options(options, traits_.max_positions, 3);
     }
 
     [[nodiscard]] detail::PersistentLayout
@@ -270,6 +269,8 @@ public:
         constexpr std::size_t kBytes = std::size_t{8} << 20U;
         return {.text_prefill        = kBytes,
                 .ordinary_round      = kBytes,
+                .mtp_prefill         = kBytes,
+                .mtp_round           = kBytes,
                 .dflash_context      = kBytes,
                 .dflash_round        = kBytes,
                 .dflash_round_append = kBytes,
@@ -337,6 +338,23 @@ public:
         exec::finish_prefill_text(
             state, call, split_frontier, columns.slice(1, call.t - 1, 1), kTokens,
             [&](auto&, const Tensor& last, Tensor& logits) { head(last, logits, stream); });
+        if (state.mtp_kv.valid()) {
+            // The MTP heads' row of a token is of the text up to the token after it: the target's
+            // next row, or what the prompt or its answer goes on with.
+            const std::size_t end = std::size_t{call.base} + call.len;
+            const TokenId next =
+                end < ids.size() ? ids[end] : read<TokenId>(core.io.token, stream).front();
+            const Rows heads(state.mtp_kv.layer_view(0), stream);
+            std::vector<Text> ahead = rows.range(0, end);
+            ahead.erase(ahead.begin());
+            ahead.push_back(texts.after(text, next));
+            const std::span<const Text> all(ahead);
+            const std::vector<Text> before = heads.range(0, call.base);
+            if (!std::equal(before.begin(), before.end(), all.begin())) {
+                texts.wrong(where + ": the MTP heads' rows before it are another text's");
+            }
+            heads.put(call.base, all.subspan(call.base));
+        }
         core.device.synchronize();
         core.work.reset();
         if (after_call) {
@@ -379,6 +397,29 @@ public:
         append(Rows(state.dflash->local_layer(0), state.state_destination_slot, stream),
                std::min<std::size_t>(first, kWindow), "sliding");
         ++contexts;
+    }
+
+    // A prompt that goes on from a kept place brings the token after it, and the heads' row there
+    // is made again from the hidden state kept of its last token. Heads that keep state in the
+    // image find it there, in the sequence's own.
+    void mtp_bridge_and_propose(exec::PrefillContext& state, const Tensor& next_token,
+                                const Tensor& previous_hidden, std::int32_t position,
+                                std::span<const std::int32_t>, bool build_proposal) const override {
+        if (build_proposal) { throw std::logic_error("the state-only model does not draft"); }
+        const cudaStream_t stream = state.execution.device.stream;
+        const Text text           = of_hidden(read<std::uint16_t>(previous_hidden, stream).data());
+        const auto row            = static_cast<std::size_t>(position);
+        if (Rows(state.text_kv.layer_view(0), stream).range(row, 1).front() != text) {
+            texts.wrong("the hidden state kept of token " + std::to_string(row) +
+                        " is another token's");
+        }
+        if (load(state.execution.state_images.linear(), state.state_destination_slot, stream) !=
+            text) {
+            texts.wrong("the heads' row of token " + std::to_string(row) +
+                        " is made again in an image that is not there yet");
+        }
+        const Text next = texts.after(text, read<TokenId>(next_token, stream).front());
+        Rows(state.mtp_kv.layer_view(0), stream).put(row, std::span<const Text>(&next, 1));
     }
 
     // A state of a single text has nothing to fold, and no test of this file drafts.
@@ -467,7 +508,7 @@ private:
         write(logits.data, narrow.data(), narrow.size() * sizeof(std::uint16_t), stream);
     }
 
-    bool drafter_;
+    ninferno::SpeculativeBackend drafter_;
     ninferno::models::StateShape shape_;
     detail::ModelTraits traits_;
 };
@@ -547,8 +588,7 @@ public:
 
     explicit Served(ninferno::EngineOptions options)
         : options_(rt::normalize_engine_options(std::move(options))) {
-        auto model = std::make_unique<StateOnly>(options_.speculative.backend !=
-                                                 ninferno::SpeculativeBackend::None);
+        auto model = std::make_unique<StateOnly>(options_.speculative.backend);
         model_     = model.get();
         model->validate_options(device_, options_);
         instance_ = std::make_unique<rt::ModelInstance>(

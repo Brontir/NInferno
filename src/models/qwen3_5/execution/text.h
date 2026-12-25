@@ -232,8 +232,12 @@ private:
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
                        Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+    void qwen4_mtp_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                        ops::Qwen4HcMixOutputs& out);
     void qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                            Tensor& mtp_hidden);
+    void qwen4_mtp_append(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                          const Tensor& positions, const Tensor& rope_positions);
     // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,

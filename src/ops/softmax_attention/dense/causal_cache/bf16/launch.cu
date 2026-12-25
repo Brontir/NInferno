@@ -149,8 +149,7 @@ bool bf16_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               Tensor& out, DeviceExecutionView execution, const Tensor* gate,
                               const Tensor* places) {
     const cudaStream_t stream = execution.stream;
-    if (places == nullptr &&
-        causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2], kBf16KvGroupedMaxWidth)) {
+    if (causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2], kBf16KvGroupedMaxWidth)) {
         kv_cache_append_batch_launch(k, v, positions, valid_columns, table_rows, cache, stream);
         bf16_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                             cache.num_kv_heads),

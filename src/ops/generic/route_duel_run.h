@@ -27,6 +27,7 @@ namespace ninferno::ops::detail::generic {
 struct RecordedCall : TimedCall {
     int lanes    = 1; // the sequences of the round
     int launches = 0; // over every graph recorded
+    int paired   = 0; // of them, those another call's launch did the work of
 };
 
 // Records the calls the calling thread captures into graphs while it lives. One a thread at a time.
@@ -50,7 +51,7 @@ public:
 
 private:
     friend void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
-                            cudaStream_t stream);
+                            bool paired, cudaStream_t stream);
     std::vector<RecordedCall> calls_;
     std::vector<Graph> graphs_;
     std::size_t last_bytes_ = 0; // of the last graph's last call's weight
@@ -62,6 +63,9 @@ private:
 // The dispatchers' hooks: nothing on a thread without a recorder. A call of the generic path
 // (generic::run), and one a registered shape's own kernel runs (run_registered).
 void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
+// A half of a gated pair of one launch: the rounds time the tile for it, and no duel, which would
+// time it alone.
+void record_paired_call(const Problem& problem, const Call& call, cudaStream_t stream);
 void record_own_call(const Call& call, LinearPolicy policy, const OwnLaunch& own,
                      cudaStream_t stream);
 

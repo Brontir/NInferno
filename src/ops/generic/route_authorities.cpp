@@ -16,6 +16,7 @@
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -754,9 +755,8 @@ RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& we
     return under_policy(std::move(answer), asked, demoted ? &*demoted : nullptr);
 }
 
-// A gated pair has no isolated projection price. Its admission also reads the dense
-// tuner's shared cache, whose key has no policy or shortlist identity. Keep both that
-// decision and the widths written to the cache independent of isolated overrides.
+// The dense tuner's cache has no policy or shortlist in its key: the widths written to it do not
+// depend on them.
 static Ask without_isolated_overrides(Ask ask) {
     if (ask.policy == RoutePolicy::Relative || ask.policy == RoutePolicy::Shortlist) {
         ask.policy = RoutePolicy::Evidence;
@@ -827,12 +827,6 @@ Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weigh
     return select_for_ask(without_isolated_overrides(ask), problem, weight).route;
 }
 
-Route select_gated_pair_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
-                              bool prefill) {
-    const Ask ask = without_isolated_overrides(resolve_ask(tokens, prefill));
-    return select_for_ask(ask, problem, weight).route;
-}
-
 static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
                                   std::optional<std::size_t> workspace_free) {
     return {.ldx            = problem.k,
@@ -881,6 +875,41 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, s
                                  bool prefill, std::optional<std::size_t> workspace_free) {
     return select_launch_answer(problem, weight, prefill,
                                 ordinary_layout(problem, tokens, workspace_free));
+}
+
+static Launch launched(const RouteAnswer& answer, const Problem& problem, const Weight& weight,
+                       bool prefill, const CallLayout& call) {
+    const Route route = workspace_free_route(answer.route, problem, weight, call.tokens, prefill,
+                                             call.workspace_free.has_value());
+    return {answer, resolve_route(route, weight, call).executed};
+}
+
+Launch launch_answer(const Problem& problem, const Weight& weight, bool prefill,
+                     const CallLayout& call) {
+    return launched(select_launch_answer(problem, weight, prefill, call), problem, weight, prefill,
+                    call);
+}
+
+std::optional<std::array<Launch, 2>> gated_pair_launches(Family family, const PairHalf& gate,
+                                                         const PairHalf& up, bool prefill,
+                                                         CallLayout call) {
+    std::array<Launch, 2> halves;
+    for (std::size_t i = 0; i < halves.size(); ++i) {
+        const PairHalf& h = i == 0 ? gate : up;
+        if (!route_admits({family, 0}, *h.weight, h.policy)) return std::nullopt;
+        const Problem alone{h.weight->qtype, h.policy, call.rows, h.weight->k, Epilogue::Store};
+        call.row_begin      = h.row;
+        call.workspace_free = workspace_capacity_bytes(alone, h.weight, call.tokens, call.tokens);
+        halves[i]           = launch_answer(alone, *h.weight, prefill, call);
+        if (halves[i].executed.family == family) continue;
+        // Rounds were timed with the tile for the pair's halves.
+        if (halves[i].executed.family == Family::RingMma && beside_companion()) return std::nullopt;
+        const Ask walk = without_isolated_overrides(resolve_ask(call.tokens, prefill));
+        halves[i] =
+            launched(select_for_ask(walk, alone, *h.weight), alone, *h.weight, prefill, call);
+        if (halves[i].executed.family != family) return std::nullopt;
+    }
+    return halves;
 }
 
 Route select_route(const Problem& problem, const Weight& weight, std::int32_t tokens,

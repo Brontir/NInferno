@@ -146,6 +146,11 @@ set_tests_properties(ninferno_route_cost_constants_test PROPERTIES LABELS host)
 ninferno_add_test(ninferno_fitted_holdouts_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_fitted_holdouts.cpp")
 
+# The law that cuts a call of Qwen4's int8 hyper-connection mix (ops/qwen4_hc/int8_cut.h), held to
+# the fit that scored it (tools/fits/qwen4_hc/fit_cut.py). No GPU.
+ninferno_add_test(ninferno_qwen4_hc_cut_test LABELS host NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_qwen4_hc_cut.cpp")
+
 # The generic path's literal rules (ops/generic/route_rules.h: boards, cards, tolerance), held to
 # the sources they describe; `--list` prints them. No GPU.
 ninferno_add_test(ninferno_route_rules_test LABELS host NEEDS_SOURCE_DIR

@@ -7,6 +7,7 @@
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/moe.h"
 #include "ops/route_pins.h"
+#include "runtime/contract/expert_offload.h"
 
 #include <cuda_runtime.h>
 
@@ -152,8 +153,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
     const auto& c    = model->config_;
     const auto h     = static_cast<std::uint64_t>(c.hidden_size);
     if (offload.mapped && !c.moe()) {
-        throw std::invalid_argument(
-            "--expert-offload: this Gemma 4 model has no routed experts: drop it");
+        throw std::invalid_argument(std::string(runtime::kNoRoutedExperts));
     }
     model->offload_ = offload;
 

@@ -278,6 +278,8 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
         .sliding_head_dim = config.head_dim,
         .window           = static_cast<std::uint32_t>(config.sliding_window),
         .conv_channels    = config.conv_channels(),
+        .query_heads      = config.query_heads,
+        .experts          = true,
         .hidden           = config.hidden_size,
         .output_rows      = config.vocab_rows,
         .public_tokens    = public_tokens,
@@ -285,6 +287,7 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
     for (const LayerKind kind : slot_kinds(config)) {
         ++(kind == LayerKind::Full ? out.full_layers : out.sliding_layers);
         ++out.recurrent_layers;
+        ++out.layers;
     }
     return out;
 }

@@ -2,6 +2,7 @@
 
 #include "ops/kernel/scatter.cuh"
 #include "ops/common/arch_limits.h"
+#include "ops/common/math.h"
 #include "core/device.h"
 
 #include <cstdint>
@@ -31,6 +32,25 @@ void scatter_launch(const Tensor& src, const Tensor& indices, Tensor& dst, cudaS
             static_cast<const std::int32_t*>(indices.data), static_cast<__nv_bfloat16*>(dst.data),
             d);
     }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void copy_bf16_rows_launch(const Tensor& source, const Tensor& destination, cudaStream_t stream) {
+    const std::size_t row = static_cast<std::size_t>(source.ne[0]) * sizeof(__nv_bfloat16);
+    const auto whole      = reinterpret_cast<std::uintptr_t>(source.data) |
+                       reinterpret_cast<std::uintptr_t>(destination.data) | source.nb[1] |
+                       destination.nb[1] | row;
+    if (whole % sizeof(uint4) != 0) {
+        CUDA_CHECK(cudaMemcpy2DAsync(destination.data, destination.nb[1], source.data, source.nb[1],
+                                     row, static_cast<std::size_t>(source.ne[1]),
+                                     cudaMemcpyDeviceToDevice, stream));
+        return;
+    }
+    const auto vectors = static_cast<std::int32_t>(row / sizeof(uint4));
+    copy_bf16_rows_kernel<<<dim3(source.ne[1], div_up(vectors, kCopyRowsTile)), 128, 0, stream>>>(
+        static_cast<const uint4*>(source.data), static_cast<uint4*>(destination.data),
+        static_cast<std::int64_t>(source.nb[1] / sizeof(uint4)),
+        static_cast<std::int64_t>(destination.nb[1] / sizeof(uint4)), vectors);
     CUDA_CHECK(cudaGetLastError());
 }
 

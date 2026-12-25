@@ -665,7 +665,7 @@ PlanWorkspaceAnswer qwen3_5_start_workspace(const PlanModelFacts& m, const Engin
 }
 
 // Qwen4's text geometry from the facts (a GGUF header's, a text config's): what its
-// context-dependent workspace terms read (detail::qwen4_context_workspace_bytes): the residual
+// context-dependent workspace terms read (detail::qwen4_context_workspace): the residual
 // width and the hyper-connection streams, the attention layers' count, heads and head width, the
 // PLE gather, the MTP block. nullopt with why where the facts lack it.
 std::optional<models::qwen3_5::TextConfig> qwen4_text_of(const PlanModelFacts& m,
@@ -742,7 +742,9 @@ PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptio
         }
     }
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
-    answer.added = detail::qwen4_context_workspace_bytes(*config, planned);
+    const auto terms = detail::qwen4_context_workspace(*config, planned);
+    answer.added     = terms.with_layers;
+    answer.at_least  = terms.mtp_prefill;
     answer.why += "; Qwen4's context-dependent terms (QSA selection and attention, roots, PLE, the "
                   "MTP call) added by the start's own functions";
     return answer;
@@ -801,10 +803,9 @@ described_model(const std::shared_ptr<const artifact::Directory>& directory, Pro
 // read, no sequence plan is laid out, under a --moe-path pin on a model that routes experts, under
 // speculation with a drafter of its own (the DFlash drafter, Nemotron 3.5's MTP sidecar: not in
 // these facts; NemoChonk's MTP head is the artifact's own and sized here), under an option the
-// start refuses for these families (refuse_qwen_only_options; expert offload on the dense
-// decoder), where the tokenizer names more ids than the embedding has rows (the
-// start refuses), where load would refuse the weights or a binding needs the payload, and where no
-// device class is known.
+// start refuses for these families (refuse_qwen_only_options), where the tokenizer names more ids
+// than the embedding has rows (the start refuses), where load would refuse the weights or a binding
+// needs the payload, and where no device class is known.
 PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptions& options,
                                       const detail::SequencePlanImpl* plan) {
     if (!hf_decoder_family(m.model_type)) { return {}; }
@@ -823,9 +824,6 @@ PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptio
     // anything else.
     try {
         refuse_qwen_only_options(options, dense ? "the dense decoder" : "Nemotron-H");
-        // NemotronH binds its routed experts in mapped host memory under expert offload
-        // (nemotron_h_family.cpp); the dense decoder refuses it.
-        if (dense) { refuse_expert_offload(options, "the dense decoder"); }
     } catch (const std::invalid_argument& error) {
         return {std::nullopt, std::string("the start refuses it: ") + error.what()};
     }
@@ -923,7 +921,6 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     if (plan == nullptr) { return {std::nullopt, "no sequence plan laid out for the rung"}; }
     try {
         refuse_qwen_only_options(options, "Inkling 2");
-        refuse_expert_offload(options, "Inkling 2");
     } catch (const std::invalid_argument& error) {
         return {std::nullopt, std::string("the start refuses it: ") + error.what()};
     }

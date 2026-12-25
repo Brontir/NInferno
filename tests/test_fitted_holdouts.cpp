@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 177;
+constexpr std::size_t kExpectedRecords = 188;
 
 int failures = 0;
 
@@ -426,6 +426,7 @@ const std::vector<Spec>& specs() {
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}},
         {fit::kCapturePlanner, Mode::RecordedOnly, {}},
         {fit::kMoeInternal, Mode::RecordedOnly, {}},
+        {fit::kQwen4HcCut, Mode::Definitions, {}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}},
         // The plans' measured thresholds and per-chip band tables (#718). Deny by default where
         // every definition is a fit or listed here; the others hold their recorded keys only.
@@ -440,6 +441,8 @@ const std::vector<Spec>& specs() {
         {fit::kQ4Q5AttnInput, Mode::Definitions, {"kMeasured"}}, // chip -> recorded table
         {fit::kBf16CausalPlan, Mode::RecordedOnly, {}},
         {fit::kInt8CausalPlan, Mode::RecordedOnly, {}},
+        {fit::kBf16CausalSplit, Mode::RecordedOnly, {}},
+        {fit::kInt8CausalSplit, Mode::RecordedOnly, {}},
         {fit::kNvfp4AttnInput, Mode::RecordedOnly, {}},
         {fit::kNvfp4LinearAdd, Mode::RecordedOnly, {}},
         {fit::kNvfp4LinearSwiglu, Mode::RecordedOnly, {}},

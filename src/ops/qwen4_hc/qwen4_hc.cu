@@ -103,6 +103,7 @@ struct DownParams {
     float* ss_part             = nullptr; // [rg][split][TB]
     int* tickets               = nullptr; // [rg]
     float* lo                  = nullptr; // [T][256]
+    float* lo_sums             = nullptr; // [T][8], a wide call's: of each 32 values of lo
     float* inject              = nullptr; // [T][4]
     float* rstd                = nullptr; // [T][4]
 
@@ -334,11 +335,12 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams call) {
 struct UpParams {
     WRef w;
     int hidden = 0, tokens = 0;
-    const float* lo    = nullptr;
-    const float* rstd  = nullptr;
-    const float* res   = nullptr;
-    const float* gamma = nullptr;
-    __nv_bfloat16* out = nullptr;
+    const float* lo      = nullptr;
+    const float* lo_sums = nullptr; // [T][L / 32], a wide call's: of each 32 values of lo
+    const float* rstd    = nullptr;
+    const float* res     = nullptr;
+    const float* gamma   = nullptr;
+    __nv_bfloat16* out   = nullptr;
 
     template <int TB>
     __device__ __forceinline__ UpParams pass() const { // DownParams::pass
@@ -1098,7 +1100,7 @@ __global__ void __launch_bounds__(kThreads) down_reduce_kernel(DownParams p) {
         p.rstd[t * S + tid] = rs[tid];
     }
     __syncthreads();
-    for (int n = tid; n < p.n; n += kThreads) {
+    const auto row = [&](int n) {
         const float* part = p.part + static_cast<long long>(t) * splits * p.n + n;
         float y           = 0.0F;
         for (int j = 0; j < splits; j += 4) { // H is a multiple of 512: four streams' slices
@@ -1108,19 +1110,23 @@ __global__ void __launch_bounds__(kThreads) down_reduce_kernel(DownParams p) {
 #pragma unroll
             for (int i = 0; i < 4; ++i) { y = fmaf(rs[(j + i) / per_stream], v[i], y); }
         }
-        y *= 1.0F / S;
-        if (n < L) {
-            p.lo[static_cast<long long>(t) * L + n] = y * sigmoidf_(y);
-        } else {
-            p.inject[t * S + (n - L)] = y;
-        }
-    }
+        return y * (1.0F / S);
+    };
+    static_assert(kThreads == L, "a thread a value of the low rank");
+    const float y = row(tid), lo = y * sigmoidf_(y);
+    p.lo[static_cast<long long>(t) * L + tid] = lo;
+    if (L + tid < p.n) { p.inject[t * S + tid] = row(L + tid); }
+    // A warp's 32 values added up in stage_pair's order: a pair, then the pairs 8, 4, 2, 1 apart.
+    float sum = lo + __shfl_xor_sync(0xffffffffU, lo, 1);
+#pragma unroll
+    for (int o = 16; o > 1; o >>= 1) { sum += __shfl_xor_sync(0xffffffffU, sum, o); }
+    if ((tid & 31) == 0) { p.lo_sums[t * (L / 32) + (tid >> 5)] = sum; }
 }
 
-constexpr int kUpWarps = 4; // a decode call's CTA and a banded one's: a warp's tile is 4 channels
-constexpr int kWideUpWarps = 16; // a wide call's, its columns staged for four times the channels
-constexpr int kUpPitch   = L + 16;
-constexpr int kUpChunks  = L / 32;
+constexpr int kUpWarps     = 4;  // a warp's tile is 4 channels
+constexpr int kTileUpWarps = 16; // of a call of one wide tile (up_in_a_tile)
+constexpr int kUpPitch     = L + 16;
+constexpr int kUpChunks    = L / 32;
 
 // The up projection on tensor cores. A warp: one m16 tile, rows s * H + c for 4 channels c and
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
@@ -1209,6 +1215,234 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
             }
         }
     }
+}
+
+// The up projection of a wide call. A warp has the m16 tile of up_mma_kernel, four channels by four
+// streams, a CTA sixteen warps, and it keeps the weights of its 64 channels decoded in registers
+// while it takes units of sixteen columns one after another. What the next unit needs is loaded and
+// staged while this one is multiplied. The CTAs, one an SM, share the units of the call evenly, so
+// one reads its weights once or twice and not once every 32 columns.
+constexpr int kUwWarps = 16, kUwTiles = 2, kUwColumns = 8 * kUwTiles;
+
+template <Fmt F>
+struct UpWideSet {
+    __nv_bfloat16 los[2][kUwColumns][kUpPitch];
+    float x[kUwColumns][S][4 * kUwWarps]; // the residual over its stream's rms
+    float sums[has_min(F) ? kUwColumns : 1][kUpChunks];
+};
+
+template <Fmt F>
+struct UpWideShared {
+    UpWideSet<F> set[2];
+    float half[kUwWarps][2 * kUwTiles][32]; // two streams' part of the mean, a lane's columns
+    // a chunk's scale, with its min or the scale of its second sixteen
+    float2 factor[F == Fmt::Bf16 ? 1 : kUwWarps][16][kUpChunks];
+};
+
+template <Fmt F>
+__global__ void __launch_bounds__(32 * kUwWarps, 1) up_wide_kernel(UpParams p) {
+    extern __shared__ __align__(16) char shared[];
+    auto& sh      = *reinterpret_cast<UpWideShared<F>*>(shared);
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
+    const int sa = g >> 2, sb = sa + 2;
+    const unsigned groups = (p.hidden + 4 * kUwWarps - 1) / (4 * kUwWarps);
+    const unsigned passes = (p.tokens + kUwColumns - 1) / kUwColumns, units = groups * passes;
+    unsigned u         = units * blockIdx.x / gridDim.x;
+    const unsigned end = units * (blockIdx.x + 1) / gridDim.x;
+    if (u >= end) { return; }
+    unsigned group = u / passes, pass = u - group * passes;
+
+    struct Rows { // the lane's part of its two rows' weights, as they are stored
+        MHead<F> ha, hb;
+        MChunk<F> ca[kUpChunks], cb[kUpChunks];
+    };
+
+    unsigned a[2 * kUpChunks][4]; // the A words of the two rows
+    float ga, gb;                 // their gamma
+    const auto channel = [&]() { return static_cast<int>(group * kUwWarps + warp) * 4 + (g & 3); };
+    const auto load_rows = [&]() {
+        const int ra = sa * p.hidden + channel(), rb = sb * p.hidden + channel();
+        Rows r{};
+        if constexpr (F == Fmt::Bf16) {
+            // A load a word: two words of one load do not lie as the product wants them, and the
+            // compiler then copied four registers before every product.
+#pragma unroll
+            for (int i = 0; i < 2 * kUpChunks; ++i) {
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    a[i][j] = __ldg(reinterpret_cast<const unsigned*>(
+                                        p.w.codes + (j & 1 ? rb : ra) * p.w.row_stride) +
+                                    8 * i + 2 * q + (j >> 1));
+                }
+            }
+        } else {
+            r.ha = load_mhead<F>(p.w, ra, 0);
+            r.hb = load_mhead<F>(p.w, rb, 0);
+#pragma unroll
+            for (int i = 0; i < kUpChunks; ++i) {
+                r.ca[i] = load_mchunk<F>(p.w, ra, i * 32, q);
+                r.cb[i] = load_mchunk<F>(p.w, rb, i * 32, q);
+            }
+        }
+        return r;
+    };
+    const auto decode_rows = [&](const Rows& r) {
+        ga = __ldg(p.gamma + sa * p.hidden + channel());
+        gb = __ldg(p.gamma + sb * p.hidden + channel());
+        if constexpr (F != Fmt::Bf16) {
+#pragma unroll
+            for (int i = 0; i < kUpChunks; ++i) {
+                const MDec d = mdecode<F>(r.ha, r.hb, r.ca[i], r.cb[i], i * 32);
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) { a[2 * i + h][j] = d.a[h][j]; }
+                }
+                if (q == 0) {
+                    sh.factor[warp][g][i]     = make_float2(d.sa[0], has_min(F) ? d.ma : d.sa[1]);
+                    sh.factor[warp][g + 8][i] = make_float2(d.sb[0], has_min(F) ? d.mb : d.sb[1]);
+                }
+            }
+        }
+    };
+
+    // The next unit's columns: a warp loads 128 values of lo a column, and two streams' channels.
+    float4 lv[kUwTiles], rv[kUwTiles];
+    float nv[kUwTiles], sv = 0.0F;
+    const auto column = [&](unsigned ps, int i) {
+        return min(static_cast<int>(ps) * kUwColumns + i, p.tokens - 1);
+    };
+    const auto ask = [&](unsigned gr, unsigned ps) {
+        const int tr = column(ps, warp);
+#pragma unroll
+        for (int i = 0; i < kUwTiles; ++i) {
+            const int s = 2 * i + (lane >> 4);
+            lv[i]       = __ldcg(reinterpret_cast<const float4*>(
+                p.lo + static_cast<long long>(column(ps, 8 * i + (warp >> 1))) * L +
+                128 * (warp & 1) + 4 * lane));
+            rv[i]       = __ldcg(reinterpret_cast<const float4*>(
+                p.res + (static_cast<long long>(tr) * S + s) * p.hidden + gr * 4 * kUwWarps +
+                4 * (lane & 15)));
+            nv[i]       = __ldcg(p.rstd + tr * S + s);
+        }
+        if constexpr (has_min(F)) {
+            if (tid < kUwColumns * kUpChunks) {
+                sv = __ldcg(p.lo_sums + column(ps, tid / kUpChunks) * kUpChunks + tid % kUpChunks);
+            }
+        }
+    };
+    const auto stage = [&](UpWideSet<F>& to) {
+#pragma unroll
+        for (int i = 0; i < kUwTiles; ++i) {
+            const float v[4] = {lv[i].x, lv[i].y, lv[i].z, lv[i].w};
+            float h[4];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) { h[j] = __bfloat162float(__float2bfloat16(v[j])); }
+            const int col = 8 * i + (warp >> 1), at = 128 * (warp & 1) + 4 * lane;
+            *reinterpret_cast<uint2*>(&to.los[0][col][at]) =
+                make_uint2(bf16_pair(h[0], h[1]), bf16_pair(h[2], h[3]));
+            *reinterpret_cast<uint2*>(&to.los[1][col][at]) = make_uint2(
+                bf16_pair(v[0] - h[0], v[1] - h[1]), bf16_pair(v[2] - h[2], v[3] - h[3]));
+            *reinterpret_cast<float4*>(&to.x[warp][2 * i + (lane >> 4)][4 * (lane & 15)]) =
+                make_float4(rv[i].x * nv[i], rv[i].y * nv[i], rv[i].z * nv[i], rv[i].w * nv[i]);
+        }
+        if constexpr (has_min(F)) {
+            if (tid < kUwColumns * kUpChunks) { to.sums[tid / kUpChunks][tid % kUpChunks] = sv; }
+        }
+    };
+
+    const Rows rows = load_rows();
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    ask(group, pass);
+    decode_rows(rows);
+    stage(sh.set[0]);
+    __syncthreads();
+    const int phase = warp >> 2; // of the four warps on a register file
+    bool owes       = false;     // the outputs of the unit before
+    int row = 0, first = 0;
+    const auto store = [&]() {
+#pragma unroll
+        for (int e = 0; e < kUwTiles; ++e) {
+            const int col = (lane >> 4) * kUwTiles + e,
+                      t   = first + (col >> 1) * 8 + 2 * q + (col & 1);
+            const float m = sh.half[warp][col][lane] + sh.half[warp][col][lane ^ 16];
+            if (t < p.tokens) {
+                p.out[static_cast<long long>(t) * p.hidden + row] =
+                    __float2bfloat16(m * (1.0F / S));
+            }
+        }
+    };
+    for (int i = 0;; ++i) {
+        const UpWideSet<F>& now = sh.set[i & 1];
+        const bool more         = u + 1 < end;
+        const unsigned next     = pass + 1 < passes ? pass + 1 : 0;
+        if (more) { ask(next == 0 ? group + 1 : group, next); }
+        float acc[kUwTiles][4];
+        const auto finish = [&](int nt) {
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const auto& x  = now.x[nt * 8 + 2 * q + j];
+                const float xa = x[sa][4 * warp + (g & 3)] * ga,
+                            xb = x[sb][4 * warp + (g & 3)] * gb;
+                sh.half[warp][2 * nt + j][lane] =
+                    xa * sigmoidf_(acc[nt][j]) + xb * sigmoidf_(acc[nt][2 + j]);
+            }
+        };
+#pragma unroll
+        for (int step = 0; step < kUwTiles * kUpChunks; ++step) {
+            const int nt = step / kUpChunks, k = step % kUpChunks;
+            if (k == 0) { acc[nt][0] = acc[nt][1] = acc[nt][2] = acc[nt][3] = 0.0F; }
+            float c[2][4] = {};
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const unsigned* w = a[2 * k + h];
+                float* s          = c[split_scale(F) ? h : 0];
+#pragma unroll
+                for (int half = 0; half < 2; ++half) {
+                    const uint2 b = *reinterpret_cast<const uint2*>(
+                        &now.los[half][nt * 8 + g][32 * k + 16 * h + 4 * q]);
+                    mma_bf16_full_range(s[0], s[1], s[2], s[3], w[0], w[1], w[2], w[3], b.x, b.y);
+                }
+            }
+            if constexpr (F == Fmt::Bf16) {
+#pragma unroll
+                for (int e = 0; e < 4; ++e) { acc[nt][e] = fmaf(1.0F, c[0][e], acc[nt][e]); }
+            } else {
+                const float2 f[2] = {sh.factor[warp][g][k], sh.factor[warp][g + 8][k]};
+#pragma unroll
+                for (int e = 0; e < 4; ++e) {
+                    acc[nt][e] = fmaf(f[e >> 1].x, c[0][e], acc[nt][e]);
+                    if constexpr (split_scale(F)) {
+                        acc[nt][e] = fmaf(f[e >> 1].y, c[1][e], acc[nt][e]);
+                    }
+                    if constexpr (has_min(F)) {
+                        acc[nt][e] -= f[e >> 1].y * now.sums[nt * 8 + 2 * q + (e & 1)][k];
+                    }
+                }
+            }
+            // The work beside the products, one warp of a register file at a time: the others keep
+            // its tensor core busy.
+            if (phase == step % 4) {
+                if (step / 4 == 0 && owes) { store(); }
+                if (step / 4 == 2) { finish(0); }
+                if (step / 4 == 3 && more) { stage(sh.set[(i & 1) ^ 1]); }
+            }
+        }
+        finish(1);
+        row   = channel();
+        first = pass * kUwColumns;
+        if (more && next == 0) { // the next channels
+            ++group;
+            decode_rows(load_rows());
+        }
+        __syncthreads();
+        owes = true;
+        if (!more) { break; }
+        ++u;
+        pass = next;
+    }
+    store();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1480,7 +1714,7 @@ DownFn down_mma_fn(int tb) {
 }
 
 template <Fmt F>
-UpFn up_mma_fn(int tb, bool bands) {
+UpFn up_mma_fn(int tb) {
     switch (tb) {
     case 1:
         return up_mma_kernel<F, 1>;
@@ -1493,8 +1727,7 @@ UpFn up_mma_fn(int tb, bool bands) {
     case 16:
         return up_mma_kernel<F, 16>;
     default:
-        return bands ? up_mma_kernel<F, kWideColumns, kUpWarps>
-                     : up_mma_kernel<F, kWideColumns, kWideUpWarps>;
+        return up_mma_kernel<F, kWideColumns, kTileUpWarps>;
     }
 }
 
@@ -1515,18 +1748,18 @@ DownFn down_mma_for(Fmt f, int tb) {
 }
 
 template <bool>
-UpFn up_mma_for(Fmt f, int tb, bool bands) {
+UpFn up_mma_for(Fmt f, int tb) {
     switch (f) {
     case Fmt::Q8:
-        return up_mma_fn<Fmt::Q8>(tb, bands);
+        return up_mma_fn<Fmt::Q8>(tb);
     case Fmt::Bf16:
-        return up_mma_fn<Fmt::Bf16>(tb, bands);
+        return up_mma_fn<Fmt::Bf16>(tb);
     case Fmt::Q4K:
-        return up_mma_fn<Fmt::Q4K>(tb, bands);
+        return up_mma_fn<Fmt::Q4K>(tb);
     case Fmt::Q5K:
-        return up_mma_fn<Fmt::Q5K>(tb, bands);
+        return up_mma_fn<Fmt::Q5K>(tb);
     default:
-        return up_mma_fn<Fmt::Q6K>(tb, bands);
+        return up_mma_fn<Fmt::Q6K>(tb);
     }
 }
 
@@ -1667,6 +1900,54 @@ UpFn up_kernel_for(Fmt f, int tb) {
 
 std::size_t round256(std::size_t b) { return (b + 255) / 256 * 256; }
 
+// The CTAs of up_wide_kernel, which share the call's units, `passes` of each of `groups`. An even
+// share over the SMs leaves the busiest the fewest units, but gives it units of two groups, whose
+// weights it loads one after another. Where whole groups go to a CTA, or whole parts of one, it
+// loads once. A load counts as half a unit.
+int up_wide_ctas(int groups, int passes, int sms) {
+    const auto ceil_div = [](int a, int b) { return (a + b - 1) / b; };
+    const int even = std::min(groups * passes, sms), parts = std::min(passes, sms / groups);
+    if (parts == 0) { return even; }
+    return ceil_div(passes, parts) <= ceil_div(groups * passes, even) ? groups * parts : even;
+}
+
+// Whether a wide call goes to up_mma_kernel: one tile, with an SM for each group of channels but
+// not two. A CTA of that kernel multiplies while its weights arrive. up_wide_kernel's waits for all
+// of them and has two units to multiply then. On an RTX 4060 Ti (34 SMs) a mix of 24 columns takes
+// 50 us, 53 with up_wide_kernel.
+bool up_in_a_tile(int hidden, int tokens) {
+    const int groups = hidden / (4 * kTileUpWarps), sms = device_class().sms;
+    return tokens <= kWideColumns && sms >= groups && sms < 2 * groups;
+}
+
+template <Fmt F>
+void launch_up_wide(const UpParams& p, cudaStream_t stream) {
+    constexpr int kChannels = 4 * kUwWarps;
+    static PerDevice<bool> raised;
+    allow_dynamic_smem(raised, up_wide_kernel<F>, sizeof(UpWideShared<F>));
+    const int groups = (p.hidden + kChannels - 1) / kChannels,
+              passes = (p.tokens + kUwColumns - 1) / kUwColumns;
+    const auto ctas  = static_cast<unsigned>(up_wide_ctas(groups, passes, device_class().sms));
+    CUDA_CHECK(pdl::launch_dependent(
+        {dim3(ctas), dim3(32 * kUwWarps), sizeof(UpWideShared<F>), stream}, up_wide_kernel<F>, p));
+}
+
+template <bool>
+void launch_up_wide(Fmt f, const UpParams& p, cudaStream_t stream) {
+    switch (f) {
+    case Fmt::Q8:
+        return launch_up_wide<Fmt::Q8>(p, stream);
+    case Fmt::Bf16:
+        return launch_up_wide<Fmt::Bf16>(p, stream);
+    case Fmt::Q4K:
+        return launch_up_wide<Fmt::Q4K>(p, stream);
+    case Fmt::Q5K:
+        return launch_up_wide<Fmt::Q5K>(p, stream);
+    default:
+        return launch_up_wide<Fmt::Q6K>(p, stream);
+    }
+}
+
 struct DecodeSizes {
     std::size_t part, ss, lo, rstd, tickets;
 };
@@ -1686,7 +1967,8 @@ DecodeSizes decode_sizes(int hidden, int n, int tokens) {
 DecodeSizes wide_sizes(int hidden, int n, int tokens) {
     const std::size_t columns = tokens, splits = S * hidden / kMSlice;
     return {round256(sizeof(float) * n * splits * columns),
-            round256(sizeof(float) * splits * columns), round256(sizeof(float) * L * columns),
+            round256(sizeof(float) * splits * columns),
+            round256(sizeof(float) * (L + L / 32) * columns), // the values, then their sums
             round256(sizeof(float) * S * columns), 0};
 }
 
@@ -1783,7 +2065,9 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
     d.ss_part           = static_cast<float*>(workspace.alloc_bytes(z.ss).data);
     d.lo                = static_cast<float*>(workspace.alloc_bytes(z.lo).data);
     d.rstd              = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
+    d.lo_sums           = wide ? d.lo + static_cast<std::size_t>(L) * tokens : nullptr;
     u.lo                = d.lo;
+    u.lo_sums           = d.lo_sums;
     u.rstd              = d.rstd;
     if (!wide) {
         if (int* page = workspace.ticket_page(); page != nullptr && passes == 1) {
@@ -1798,6 +2082,12 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             launch_down_wide<Mma>(fd, d, dim3(splits, passes, bands), stream);
             CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kThreads), 0, stream},
                                              down_reduce_kernel, d));
+            if (up_in_a_tile(hidden, tokens)) {
+                launch_decode(up_mma_for<Mma>(fu, kWideColumns), dim3(hidden / (4 * kTileUpWarps)),
+                              dim3(32 * kTileUpWarps), 0, stream, u);
+            } else {
+                launch_up_wide<Mma>(fu, u, stream);
+            }
         } else {
             const int mrgs = (n + kMRows - 1) / kMRows;
             DownFn fn      = down_mma_for<true, Mma>(fd, tb);
@@ -1805,11 +2095,10 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
                 device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
             if (!cl) { fn = down_mma_for<false, Mma>(fd, tb); }
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
+            launch_decode(up_mma_for<Mma>(fu, tb),
+                          dim3((hidden + 4 * kUpWarps - 1) / (4 * kUpWarps)), dim3(32 * kUpWarps),
+                          0, stream, u);
         }
-        const int warps = wide && bands == 1 ? kWideUpWarps : kUpWarps;
-        launch_decode(up_mma_for<Mma>(fu, tb, bands > 1),
-                      dim3((hidden + 4 * warps - 1) / (4 * warps), 1, passes), dim3(32 * warps), 0,
-                      stream, u);
     } else {
         launch_decode(down_kernel_for<Mma>(fd, tb),
                       dim3((n + kDownRows - 1) / kDownRows, splits, passes), dim3(kThreads), 0,
@@ -1982,15 +2271,18 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // 3060's row.
 //
 // The forms round differently: the unfused one passes BF16 between its steps, the int8 one int8. A
-// profile under which a token's bytes must not follow the call that carries it takes one form at
-// every width.
+// token's bytes must not follow the call that carries it, so a profile takes one form at every
+// width where it can.
 //
-// The prefill profile: the int8 form where it runs, faster than the better of the others from 4
-// columns on (1.05 to 2 times, decision 162 has the boards) and level with it at one; for weights
-// it does not take, BF16, the fused one where the tensor cores have BF16. Quadro GV100 has neither,
-// and one form would cost its narrow calls or its wide ones two to fifteen times the other's time:
-// fused to 32 columns (18 / 59 / 124 us at 1 / 8 / 16 against 270 to 296, linear() being planned as
-// a wide call's), unfused above.
+// A policy that admits int8 activations: the int8 form where it runs, in a prompt and in a round,
+// so that an answer's tokens have the bytes a prompt would give them. It is level with the better
+// of the others at one column and 1.05 to 2 times as fast from two on (decisions 162 and 194 have
+// the boards).
+//
+// A prompt's calls over weights it does not take, BF16: the fused form where the tensor cores have
+// BF16. Quadro GV100 has neither, and one form would cost its narrow calls or its wide ones two to
+// fifteen times the other's time: fused to 32 columns (18 / 59 / 124 us at 1 / 8 / 16 against 270
+// to 296, linear() being planned as a wide call's), unfused above.
 //
 // The invariant profile, by its times fused / unfused at 1, 8 and 1024 columns:
 // - RTX 5090 6.9 / 12.5, 9.7 / 13.4, 208 / 281; RTX 4090 the last 293 / 406 (the unfused form took
@@ -2009,12 +2301,10 @@ detail::Qwen4HcForm detail::qwen4_hc_form(const Qwen4HcMixWeights& weights, Line
             dc.features.mma_tensor && !dc.features.mma_slow && !dc.features.mma_bf16_native;
         return linear_alone ? Qwen4HcForm::Unfused : Qwen4HcForm::Fused;
     }
-    if (prefill_routes_active()) {
-        if (allows_a8(policy) && qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
-            return Qwen4HcForm::Int8;
-        }
-        if (dc.features.mma_bf16_native) { return Qwen4HcForm::Fused; }
+    if (allows_a8(policy) && qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
+        return Qwen4HcForm::Int8;
     }
+    if (prefill_routes_active() && dc.features.mma_bf16_native) { return Qwen4HcForm::Fused; }
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
     int fused_max           = kQwen4HcFusedMaxTokens;
     if (!dc.features.pdl) { fused_max = kDownCtas > 2 * dc.sms ? 4 : 8; }

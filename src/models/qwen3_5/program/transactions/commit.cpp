@@ -615,26 +615,25 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
     RequestControl& request                = requests[lane];
     SequenceState& state                   = active_sequence(lane);
     const std::uint32_t continuation_index = active_continuations[lane];
-    // A drafting DFlash lane's context trails its frontier by the last round's accepted tokens
-    // (the next round appends them), so a cancel between rounds publishes it as a plain lane:
-    // its checkpoints (the turn closure at the prompt's end above all) and not its endpoint.
-    bool drop_endpoint = false;
+    // A lane whose drafter stands behind its frontier has no endpoint a later prompt could go on
+    // from: it publishes its checkpoints alone, the turn closure at the prompt's end above all. A
+    // request that finished plainly in a speculative engine left the drafter where it stopped
+    // speculating.
+    bool drafter_behind = request.plain;
     if (cancelled) {
         // A cancellation at a decode boundary leaves the lane as a finished request leaves it:
         // every committed token is in KV, recurrent state and drafter context, so it publishes
         // the same continuation, and the conversation it consumed as its source stays reusable
-        // (otherwise a cancelled agent turn re-prefills its whole prompt). Frontiers
-        // out of step cannot publish an endpoint and stay with abort, except a DFlash context
-        // a round behind (drop_endpoint).
+        // (otherwise a cancelled agent turn re-prefills its whole prompt).
         // Mid-prefill, the lane holds the prompt up to its cursor, the end of the last chunk
-        // executed: KV, recurrent state and drafter context all stand there, and only the
-        // execution frontier and rebuild work still stand at the materialization base. Brought
-        // to the cursor, the prefix publishes as any endpoint, and a resend (an agent's retry
-        // after an interrupt) continues from it instead of prefilling the prompt again. So it does
-        // right after a capture, whose fork the next chunk would have settled: the captured image
-        // stands at the cursor. A capture offer in flight, a fork of an image the lane borrowed, or
-        // a cursor inside an image's tokens (whose features a later turn could not resume) keeps
-        // the abort path.
+        // executed: KV, recurrent state and the drafter's (whether the request drafts or not) all
+        // stand there, and only the execution frontier and rebuild work still stand at the
+        // materialization base. Brought to the cursor, the prefix publishes as any endpoint, and a
+        // resend (an agent's retry after an interrupt) continues from it instead of prefilling the
+        // prompt again. So it does right after a capture, whose fork the next chunk would have
+        // settled: the captured image stands at the cursor. A capture offer in flight, a fork of an
+        // image the lane borrowed, or a cursor inside an image's tokens (whose features a later
+        // turn could not resume) keeps the abort path.
         if (request.lifecycle == Lifecycle::Prefilling) {
             if (!request.prefill || request.prefill->pending_capture_offer != 0 ||
                 (state.state.fork_pending && state.state.borrows_read()) || !state.kv) {
@@ -668,14 +667,13 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         }
         const std::uint32_t frontier = state.execution_frontier;
         if (state.text_kv_valid != frontier) { return out; }
-        if (speculative_backend == SpeculativeBackend::Mtp &&
-            (state.mtp_kv_valid + 1U < frontier || !state.tail_hidden_valid)) {
-            return out;
-        }
-        if (is_masked_draft_backend(speculative_backend) &&
-            state.dflash_context_frontier < frontier) {
-            drop_endpoint = true;
-        }
+        // The drafter's own frontier tells here: MTP heads one token behind with the hidden of
+        // that token go on (MtpBridgeMode); a DFlash context trails a drafting lane by the last
+        // round's accepted tokens, which the next round would have appended.
+        drafter_behind = speculative_backend == SpeculativeBackend::Mtp
+                             ? state.mtp_kv_valid + 1U < frontier || !state.tail_hidden_valid
+                             : is_masked_draft_backend(speculative_backend) &&
+                                   state.dflash_context_frontier < frontier;
         // As abort: the lane's last launches may still be queued.
         try {
             device.synchronize();
@@ -687,12 +685,9 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
     // a cancelled or diverging turn resumes from the nearest): each one holds a full recurrent
     // state image, and the 16-24 GB cards this targets have none to spare for them. A request's
     // reusable points stay the prompt's end, the long anchors and this endpoint.
-    // A request that finished plainly in a speculative engine has no drafter state past its
-    // switch, so its endpoint is not a reusable continuation; its checkpoints from before the
-    // switch (the turn closure at the prompt's end, long anchors) are, and keep it published.
-    // They count only when the drafter state reached them (a request that decoded plainly from its
-    // start may not have prepared it), as a later materialization requires.
-    const bool plain_checkpoints = [&] {
+    // The checkpoints of a lane without an endpoint count only where the drafter state reached
+    // them, as a later materialization requires.
+    const bool reached_checkpoints = [&] {
         std::uint32_t frontier = 0;
         bool any               = false;
         if (state.rewrite_state && *state.rewrite_state != state.state.read) {
@@ -719,8 +714,8 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
     // prefix stands at this very token: the same prompt goes on from it.
     const bool image_of_others =
         !state.state.borrows_read() && !state_exclusive_to_sequence(state, state.state.read);
-    const bool without_endpoint = request.plain || drop_endpoint || image_of_others;
-    if (!request.publish_continuation || (without_endpoint && !plain_checkpoints)) {
+    const bool without_endpoint = drafter_behind || image_of_others;
+    if (!request.publish_continuation || (without_endpoint && !reached_checkpoints)) {
         if (!clear_lane_strict(state, request)) { return out; }
         out.disposition = runtime::FinishDisposition::Released;
         out.timings     = request.timings;
