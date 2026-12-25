@@ -216,19 +216,13 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             std::to_string(host_pins.kv ? host_pins.kv->size() : 0) + " B, planned " +
             std::to_string(host_kv_total) + " B");
     }
-    const std::uint64_t to_pin =
-        (host_pins.states ? 0 : host_state_total) + (host_pins.kv ? 0 : host_kv_total);
-    if (to_pin != 0) {
+    const HostTierBytes to_pin{.state_slots =
+                                   host_pins.states ? 0 : plan.context_cache.host_state_slots,
+                               .states = host_pins.states ? 0 : host_state_total,
+                               .kv     = host_pins.kv ? 0 : host_kv_total};
+    if (to_pin.states + to_pin.kv != 0) {
         if (const std::optional<HostMemory> memory = read_host_memory()) {
-            require_pinned_host_fits(
-                to_pin, *memory,
-                "the context cache's Host tier (" +
-                    std::to_string(plan.context_cache.host_state_slots) + " Host StateImages x " +
-                    format_gib(host_image_bytes) + " + Host KV " +
-                    format_gib(plan.context_cache.host_kv_capacity_bytes) + ")",
-                "Ask for fewer Host StateImages or less Host KV (ContextCacheOptions "
-                "host_state_slots / host_kv_capacity_bytes; ninferno-serve --host-state-slots, "
-                "--host-kv-mib), or disable the context cache.");
+            require_host_tier_fits(to_pin, *memory);
         }
     }
     if (plan.context_cache.host_state_slots != 0) {

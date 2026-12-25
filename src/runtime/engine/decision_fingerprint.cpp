@@ -70,12 +70,13 @@ constexpr std::array<std::string_view, 27> kNonDecisionVariables{
 
 // The maintainer options' keys in the options section with their release values: one given
 // otherwise is taint.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 14> kMaintainerDefaults{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 15> kMaintainerDefaults{{
     {"route_table", "unset"},
     {"route_dir", "unset"},
     {"dense_tune", "off"},
     {"moe_tune", "off"},
     {"start_timing", "on"},
+    {"round_tiles", "auto"},
     {"tune_cache", "unset"},
     {"debug_prefill_cuts", ""},
     {"debug_poison", "unset"},
@@ -475,8 +476,10 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.dense_tune"]           = tune_mode_name(m.dense_tune);
     out["maintainer.moe_tune"]             = tune_mode_name(m.moe_tune);
     out["maintainer.start_timing"]         = tune_mode_name(m.start_timing);
+    out["maintainer.round_tiles"]          = round_tiles_name(m.round_tiles);
     // --tune-cache is read only while a tuner is on: alone it decides nothing and is not hashed.
-    // What the route duel reads there enters by content (sources.route_duel).
+    // What the route duel and the rounds read there enters by content (sources.route_duel,
+    // sources.round_tiles).
     const bool tuner_on          = m.dense_tune != TuneMode::Off || m.moe_tune != TuneMode::Off;
     out["maintainer.tune_cache"] = given(tuner_on ? m.tune_cache : std::filesystem::path());
     std::vector<std::string> cuts;

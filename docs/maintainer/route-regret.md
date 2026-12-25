@@ -247,8 +247,10 @@ The duels are held before the served graphs are captured:
   it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
   5 % of the best and the route the call takes without a duel, each turn with another route
   first.
-- *Who wins.* The route with the least time, if it gains at least 1 % on the one the call takes
-  without a duel. A route's time is the mean of its rows within 2 us of the fastest: the events
+- *Who wins.* The route with the least time, if it gains at least 2 % on the one the call takes
+  without a duel: more than its lead moves between two starts
+  ([below](#what-a-starts-rows-repeat-to)). A route's time is the mean of its rows within 2 us
+  of the fastest: the events
   of the device tick every 1.024 us, and a row of four launches is a few dozen ticks. The call then
   answers with the authority `duel`.
 
@@ -259,7 +261,10 @@ follows all the large calls of a round. Where it follows a few it costs more tha
 others wait for its places on the SMs ([DECISIONS 137](decisions.md)). The row of one call shows
 neither. So on a board that has it no duel sets the tile against another kernel. Where the tile's
 rule gives it a call it keeps the call, and for the other calls of up to eight tokens the rounds
-decide before the duels are held:
+decide before the duels are held (`--round-tiles auto`, the default; `on` gives every such round
+the tile and `off` none, without timing). This is no duel, and it has its own key, file and
+authority. A start that times nothing (`--start-timing off`) times no round either and reads no
+verdict: one key gives the same kernels on every board of a class.
 
 1. The recorded graphs say which kinds of round have such calls, by the sequences and the tokens of
    each. The rounds with the most to save come first: a tenth of the time of those calls, by how
@@ -277,28 +282,203 @@ decide before the duels are held:
 4. A second is the bound, and what it leaves out the next start times. A call that no timed round has
    takes the word on its matrix at the nearest width.
 
-The verdicts are kept with the winners, and `--plan` prints them:
+The verdicts are kept in a file of their own, and `--plan` prints them:
 
 ```
-route duel: a round of 1 x 1 takes 2436 us with the companion's tile for 11 calls, 2813 without
+round tiles: a round of 1 x 1 takes 2436 us with the companion's tile for 11 calls, 2813 without
 ```
+
+A call that has the tile from its rounds answers with the authority `round-tiles`.
 
 A call on the tile needs no duel. A first start of Gemma 4 E4B, whose rounds have eleven such
 matrices, spends 0.1 s on four rounds and 0.3 s on duels on an RTX 5090, where the duels of all its
 calls took 1.0 s.
 
+#### What a start's rows repeat to
+
+Six starts of one build timed every call again, each with a cache of its own, on two boards of the
+fit. The lead of a rival over the route the call takes without a duel, in one start against the
+same lead in another:
+
+| Board, model, calls with a rival | Median | 95 of 100 pairs under |
+| --- | ---: | ---: |
+| RTX 3090, Qwen3.8-27B UD-Q4_K_S, 76 | 0.6 % | 2.5 % |
+| RTX 4070 Ti, Qwen3.8-9B Q4_K_M without the companion, 27 | 0.3 % | 1.6 % |
+
+A rival that leads by less in one start can trail in the next. What the lead asked of a winner
+leaves, a start: the winners, those of them that the other five starts put behind the route they
+replaced, and the share of the time all winners save by the mean of the six starts.
+
+| Lead | RTX 3090 | RTX 4070 Ti |
+| --- | --- | --- |
+| 1 % | 33.5 winners, 0.33 of them wrong, 100 % | 7.3, 0.17 wrong, 100 % |
+| 1.5 % | 30.8, 0.17 wrong, 99 % | 6.0, none wrong, 94 % |
+| 2 % | 28.3, none wrong, 96 % | 5.5, none wrong, 89 % |
+| 3 % | 20.3, none wrong, 82 % | 4.2, none wrong, 75 % |
+
+A winner has to lead by 2 %. On real steps the lead between 1 and 2 % does not tell (the same
+RTX 3090 and model, the winners of one start kept at each lead, three servers an arm in turn:
+58.8, 58.7 and 58.4 tokens a second for one request at 1, 2 and 3 %, 57.9 with no winner): 2 %
+buys the same routes from one start to the next, not speed.
+
+A board the fit has races of holds its duels like any other, though they time again what those
+races timed. Qwen3.8-27B UD-Q4_K_S on an RTX 3090, three servers an arm in turn, ms a decode step:
+
+| The start duels | One request | Four requests |
+| --- | --- | --- |
+| nothing | 19.470 | 21.905 |
+| the ring tile alone, against the ranking's route (48 calls, 19 on the tile) | 19.475 (+0.0 %) | 21.387 (-2.4 %) |
+| the ranking's first routes (76 calls, 28 on another route) | 19.215 (-1.3 %) | 21.475 (-2.0 %) |
+
+The ranking alone loses 1.3 % of one request there. Where it does not follow the races of its
+own board the fit is what to mend, and until it is, the start's duels stand in for it.
+
+#### The board's pace
+
+A board does not run at one pace, and a row timed while the pace changes says nothing of its
+kernel.
+
+- *It raises its clocks.* An RTX 2080 Ti runs the same row of launches 14 % shorter from its 36th
+  millisecond of work on (975 us, then 835, in one step); an RTX 4090 202, 187 and then 184 us
+  within 20 ms.
+- *A hot one slows down.* A model's first start takes 48 s of measures on the RTX 2080 Ti of the
+  lab, at the limit of the board's power (255 W of 260; the driver names the power cap as its
+  reason for lowering the clocks through all of the start). In the duels behind them the board
+  fell into its hardware's thermal slowdown, at 80 degrees by the driver's reading: the driver's
+  count of it (`clocks_event_reasons_counters.hw_thermal_slowdown` of `nvidia-smi`) rose by 0.13 to
+  0.40 s a start, in stretches of 2 to 50 ms. In a stretch a row takes 1.5 times as long, one
+  kernel more than another, and a sixth to a third of a start's turns met one. The same board
+  counted 0.017 s of it in 12 s of serving one request, and none in a start that found the
+  measures of an earlier one (11 to 20 s).
+- *Its clocks move under the limit of its power*: between 1,350 and 1,965 MHz by the driver's
+  samples in such a start's duels. One start timed its first five calls before the limit let go:
+  the timer's row took 25 % longer there than later, and the routes of those calls 1 to 21 %
+  longer than in other starts, one more than another.
+
+With a timer that knew none of this, six such starts of Gemma 4 12B put 26 of 109 route times more
+than 10 % from their median over the six, at worst 50 to 80 % over, or under the time the weights
+take on the bus where the filler's rows fell into a stretch and a route's last row did not. Seven
+of the 21 calls did not get the same route in every start. A route's fastest row does not mend
+that: the stretches outlast every turn of a call, or take the same route's row in two.
+
+So the timer knows the pace (`round_timer.h`, `Pace` in `route_duel.h`). A row of its own, the same
+for every call (what a round leaves of a kernel's traces, as many of them as last 200 us), tells
+it:
+
+- Before a call's first turn, and after 50 ms of rest, the timer launches that row and the call's
+  in turn until the row has taken the same for 50 ms, each quarter of them within 1 % of the
+  whole: 82 ms on the RTX 2080 Ti and 52 to 63 on an RTX 4090 and an RTX 5090, where it launched
+  for 150 before.
+- In a turn the row goes before each of the turn's rows and behind the last, and the turn counts
+  when all of them kept the pace within 12 %. The row itself wanders by 5 % on a quiet RTX 3090,
+  with the calls timed between (their rows do not move with it: 0.3 % where it rose by 5.4), and
+  it is 19 % over at the edge of a slow stretch.
+- Behind a turn that does not count the timer waits for the pace to come back, three of its rows
+  in a row, and takes the turn again, four times at most. Where the row lies level at another
+  pace instead (the limit of the power has let go), that is the pace from then on.
+- A wait ends after 0.3 s whatever the board does, and a timer whose waits have taken a second,
+  and a fifth of its life, times the board as it comes: a start does not hang on a board that
+  other work loads.
+- A duel in which a turn stayed off the pace, or the pace changed behind its first turn, decides
+  nothing: the call keeps its route, no winner is kept for it, and the next start times it again.
+  The start's line says how many (`the board left its pace in the timing of 2 calls, left to the
+  next start`).
+- A start that lost the pace in more than a fifth of its duels keeps no winner at all, as one
+  whose rows other work lengthened. Beside another program's copies that took half of the RTX
+  2080 Ti's time, 14 to 18 of a start's 21 duels lost the pace, and the three or four that kept
+  one were timed 1.4 to 1.9 times too long, one route more than another: the pace they kept was
+  the other program's, and two of them had another winner than on the quiet board. The hot board
+  alone lost the pace in two duels of 21 at most.
+
+Six first starts of Gemma 4 12B on the hot RTX 2080 Ti, each on a cache of its own:
+
+| | Route times over 10 % from their median | Calls not on one route in all six | Two starts differ in | A start's duels |
+| --- | --- | --- | --- | --- |
+| before | 26 of 109 | 7 of 21 | 3.4 calls, 5 at most | 0.4 s |
+| with the pace | none of 75 | 5 of 15 | 2.7 calls, 4 at most | 0.7 to 1.0 s, with 14 to 39 waits of 0.16 to 0.35 s together |
+
+A start left none to two calls to the next one (eight in the six starts), so 15 calls were timed
+in all six. The calls that still differ are no errors of the timer. Two starts on the quiet board
+(the measures kept, 0.4 s of duels, no wait) differ in four of the 21 calls as well: their routes
+lie within 1 to 2 % of each other, and a lead of 2 % over the call's own route does not order
+rivals among themselves. The two routes of the model's head are such a pair: 2 % apart in a
+start's rows, and no different under a load (below).
+
+On an RTX 3090 the pace costs 0.3 s (76 calls of Qwen3.8-27B in 1.1 s, 0.8 before; one turn of 288
+taken again in two starts of four, no call left), on an RTX 4090 and an RTX 5090 no turn was taken
+again.
+
+The races the fit is grown on are timed by the same timer (`--round 1`), each turn between rows
+that kept the pace as well; a turn that stayed off it is one sample of a race's median there.
+
+What the timer does not choose is the clocks. A board at the limit of its power serves at lower
+ones than a start's duels run at, whose rows draw less: the RTX 2080 Ti at 1,680 to 1,725 MHz
+under a steady load and 1,875 to 1,965 in its duels, an RTX 3090 at 1,725 to 1,755 and 1,950 to
+1,995. On the RTX 3090 the rows took the same at either: 17 calls that a first start timed at
+1,710 MHz, before the limit let go, lie within 2 % of the same calls at 1,965, most within 0.5.
+
+On the RTX 2080 Ti the winners of the duels won under the load in a first check, by less than
+their rows say. Gemma 4 12B Q4_K_M, the winners of two calls replaced in the file by hand, three servers an
+arm in turn, ms a decode step (the three arms that differ at four tokens alone agree within
+0.05 % at one request):
+
+| The head, 262144x3840 | SwiGLU 15360x3840 at four tokens, once a layer | One request | Four requests |
+| --- | --- | --- | --- |
+| `rmma.m1.n1.w1x8`, 2.5 % ahead in the rows | `ggml_vec`, the winner | 15.167 | 18.148 |
+| `rmma.m1.n1.w1x4` | `ggml_vec` | 15.179 (+0.08 %) | 18.139 (-0.05 %) |
+| `rmma.m1.n1.w1x4` | `rmma.m1.n1.w1x4`, 5 % behind in the rows | 15.181 | 18.164 (+0.14 % on the line above) |
+| `rmma.m1.n1.w1x4` | `r8.w4r1`, the call's route without a duel, 6 % behind | 15.174 | 18.256 (+0.65 %) |
+
+By the rows the head's winner would save 0.16 % of a step, and it saves 0.08 %. The SwiGLU call's
+would save 2.3 % of one over `r8.w4r1` and 1.8 % over `rmma.m1.n1.w1x4` in the model's 48 layers,
+and saves 0.65 % and 0.14 %. Of a lead in the rows service kept a half at best there and under a
+tenth at worst.
+
+The clock is what takes it. The SwiGLU call timed inside the graph it runs in (two events of the
+graph around its launches, in a duel's rows and in the served rounds, 85,000 launches a server),
+us a call:
+
+| Where the call runs | Clock, MHz | `ggml_vec` | `rmma.m1.n1.w1x4` | `r8.w4r1` |
+| --- | --- | ---: | ---: | ---: |
+| a duel's row | 1,800 to 1,965 | 129.9 | 137.4 | 138.9 |
+| one round of service on an idle board | 1,950 | 131.0 | 135.9 | 136.4 |
+| service under a steady load of four requests | 1,725 | 135.6 | 137.6 | 139.6 |
+| | 1,695 | 138.0 | 138.2 | 140.9 |
+| | 1,680 | 139.1 | 138.6 | 141.4 |
+
+At four tokens the vector kernel waits for its arithmetic below about 1,790 MHz and follows the
+clock one to one (18 + 104 x 1950 / f us), where the register MMA has 31 us that follow it and
+`r8.w4r1` 55. So the rows' winner leads the register MMA by 7.5 us a call in the rows, by 2.0 at
+1,725 MHz under the load, by nothing at 1,695, and trails it by 0.5 at 1,680, where the board's
+heat puts its clock. A third of the rows' lead at most is the round's other kernels (4.9 us of
+the 7.5 are left in a round on an idle board). At one token, a quarter of the dot products for
+the same bytes, the rows' lead arrives whole: `r8.w4r1` is 3.7 to 4.3 us ahead of `ggml_vec` in
+the rows and 3.7 us a call in service (1.18 % of a step).
+
+A load of the duel's own rows does not show this: launched back to back for 3 or 8 ms before each
+turn they hold the board at its limit (247 to 267 W, the limit named in every sample of the
+driver) at 1,850 MHz, where the routes of the SwiGLU call take under 1 % longer than at 1,935
+(`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0) and the vector kernel still
+waits for the memory. A start does not time at the clock of service; for a kernel that waits for
+its arithmetic there, the lead of its rows is not the lead service keeps.
+
 #### What a start keeps
 
-The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
-display driver and the build's projection kernels, for every model the board runs. The file's
-`schema` stands for the rules that judged them: a build that would judge the same times otherwise
-raises it, and its first start times every call again. A later start takes the winners from there
-and times only what is still worth it: nothing, unless the three seconds ended before the list did.
-`--start-timing retune` times all of them again. The decision fingerprint names the winners of the
-model's calls (`sources.route_duel`).
+The winners are kept in `route_duel.json` and the rounds' verdicts in `round_tiles.json` of
+NInferno's cache directory, under the board, the display driver and the build's projection
+kernels, for every model the board runs. A file's `schema` stands for the rules that judged its
+entries: a build that would judge the same times otherwise raises it, and its first start times
+them again. A later start takes them from there and times only what is still worth it: nothing,
+unless the seconds ended before the list did. `--start-timing retune` times all of them again,
+calls and rounds. The decision fingerprint names the winners and the verdicts of the model's
+calls (`sources.route_duel`, `sources.round_tiles`).
 
-The start's log has a line on it: `route duel: 4 rounds timed in 0.1 s gave 44 calls the tile a
-companion reads ahead for; 7 calls timed in 0.3 s, 5 took another route`.
+The start's log has a line on each: `round tiles: 4 rounds timed in 0.1 s gave 44 calls the tile a
+companion reads ahead for` and `route duel: 7 calls timed in 0.3 s, 5 took another route`. A start
+with nothing to time says nothing, and one whose calls with another kernel to try are not worth
+their timing says that: `route duel: no call timed: the 48 calls with another kernel to try would
+save too little together` (Qwen3.8-27B with its drafter on an RTX 5090, whose rounds gave 145 calls
+the tile).
 What can go wrong leaves the calls with the routes they had, and never stops a start:
 
 - *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows
@@ -315,6 +495,11 @@ What can go wrong leaves the calls with the routes they had, and never stops a s
   took about half of the board's time, 36 to 96 % of the rows of such starts were lengthened, and
   without them 13 % at most (RTX 2080 Ti, RTX 3060, RTX 5070 Ti). A call with a row no longer than
   the filler's alone keeps its route, and all its rows count as lengthened.
+- *A board that leaves its pace*, hot or at the limit of its power, lengthens whole stretches of
+  rows, a call's every turn among them. [The timer knows the pace](#the-boards-pace): it takes
+  such turns again, and a call whose duel it could not time at one pace keeps its route, is not
+  written, and is counted in the line (`the board left its pace in the timing of 2 calls, left to
+  the next start`).
 - *Too little memory.* The duels run while the memory of the sequences is still free. A call
   whose rows need more than that is left out and counted in the line. The code of the routes
   that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's

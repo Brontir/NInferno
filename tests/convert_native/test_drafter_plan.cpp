@@ -1291,6 +1291,42 @@ void keeps_earlier_drafter() {
     lines.clear();
     cv::check_attached_drafters(plan, acquire);
     expect(lines.empty(), "nothing is said of it", lines.empty() ? "" : lines[0]);
+    // One that has its full output head because its ranking was not found, planned again by a start
+    // that finds the ranking and cannot have the checkpoint: kept, and still one to mend.
+    {
+        auto ranked          = declared;
+        ranked.ranking       = "gemma4_ranking2.i64";
+        ranked.proposal_rows = 98304;
+        (void)start(ranked, ranked); // its file, as a start leaves it
+        auto doc                     = Json::parse(read_text(manifest_path));
+        doc["drafters"][0]["checks"] = Json::array({"note ranking gemma4_ranking2.i64 not found "
+                                                    "(tools/spec/rankings, "
+                                                    "share/ninferno/rankings): full drafter head"});
+        std::ofstream(manifest_path) << doc.dump();
+        expect(cv::drafters_incomplete(target.entry), "a start that finds the ranking plans it");
+        cv::DrafterPlan again;
+        again.target.engine               = "gemma4";
+        again.target.geometry.hidden_size = 256;
+        cv::PlannedDrafter d;
+        d.decl      = ranked;
+        d.supported = true;
+        again.drafters.push_back(d);
+        const auto kept = cv::attach_drafters(again, target.entry, options);
+        entry           = manifest();
+        expect(entry.value("status", "") == "cached" && entry.value("artifact", "") == file,
+               "it keeps the one it has", entry.dump());
+        lines.clear();
+        cv::check_attached_drafters(kept, acquire);
+        expect(lines.size() == 1 && line_starts_warning(lines[0]) &&
+                   lines[0].find("org/assistant in nvfp4 failed") != std::string::npos,
+               "and says why it has no better one", lines.empty() ? "" : lines[0]);
+        expect(cv::drafters_incomplete(target.entry), "and a later start tries again",
+               entry.dump());
+        cv::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
+        expect(cv::full_head_warnings(target.entry, scratch.path()).size() == 1,
+               "and one without the ranking still says what it costs", entry.dump());
+        cv::ranking_dirs_for_test(std::nullopt);
+    }
     // Downloads off: kept without a retry until a start may download.
     options.download = false;
     plan             = start(earlier, declared);
@@ -1656,6 +1692,51 @@ void named_placement() {
            "a dense target's DFlash drafter is its own artifact", block.reason);
 }
 
+// A separate drafter converted with its full output head because its ranking was not found: a start
+// that finds the ranking attaches it anew, one that does not says so and serves it.
+void drafter_without_ranking() {
+    const TempDir scratch("ninferno_drafter_plan_ranking");
+    const auto& dir     = scratch.path();
+    const auto artifact = dir / "target.ninferno";
+    Json assistant      = {{"name", "assistant"},
+                           {"kind", "gemma4_assistant"},
+                           {"status", "converted"},
+                           {"ranking", "gemma4_ranking2.i64"},
+                           {"proposal_rows", 98304},
+                           {"checks", Json::array({"ok architecture Gemma4AssistantForCausalLM"})}};
+    const auto write    = [&](const char* check) {
+        auto entry = assistant;
+        entry["checks"].push_back(check);
+        std::ofstream(ninferno::spec::manifest_path(artifact)) << Json{
+               {"registry_sha256", ninferno::spec::Registry::builtin().source_sha256()},
+               {"target", {{"gguf_source", true}}},
+               {"drafters", Json::array({entry})}}.dump();
+        return cv::read_manifest_state(artifact);
+    };
+    const auto action = [](const cv::ManifestState& state) {
+        return cv::decide_drafters(cv::Drafters::Default, true, true, state, false).kind;
+    };
+    const char* lost = "note ranking gemma4_ranking2.i64 not found (tools/spec/rankings, "
+                       "share/ninferno/rankings): full drafter head";
+    auto state       = write(lost);
+    expect(!state.registry_current && action(state) == cv::DrafterActionKind::CompanionsThenAttach,
+           "a start that finds the ranking attaches the drafter again");
+    expect(cv::full_head_warnings(artifact, dir).empty(), "and has nothing to warn of");
+    cv::ranking_dirs_for_test(std::vector<std::filesystem::path>{dir});
+    state            = write(lost);
+    const auto lines = cv::full_head_warnings(artifact, dir);
+    expect(state.registry_current && action(state) == cv::DrafterActionKind::Nothing,
+           "one that does not find it serves the drafter as it is");
+    expect(lines.size() == 1 && lines.front().starts_with("warning: drafter assistant ") &&
+               lines.front().find("gemma4_ranking2.i64") != std::string::npos &&
+               lines.front().find(dir.string()) != std::string::npos,
+           "after one warning that says where it looked", lines.empty() ? "" : lines.front());
+    cv::ranking_dirs_for_test(std::nullopt);
+    state = write("ok ranking gemma4_ranking2.i64 sha256:00 from /somewhere");
+    expect(state.registry_current && cv::full_head_warnings(artifact, dir).empty(),
+           "a drafter with its short head is attached once");
+}
+
 void base_model_of_fine_tunes() {
     // A safetensors fine-tune whose card names the base: its drafters, a fine-tune's.
     cv::DrafterTarget ft = qwen9b();
@@ -1714,6 +1795,7 @@ int main() {
     named_refusals();
     named_placement();
     base_model_of_fine_tunes();
+    drafter_without_ranking();
     if (failures == 0) { std::cout << "drafter plan: ok\n"; }
     return failures == 0 ? 0 : 1;
 }

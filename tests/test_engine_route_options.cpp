@@ -3,6 +3,7 @@
 // process-options lease and the device, and admission checks them (ops/route_options.h).
 // Read as no table, they would run the heuristic routes. CPU-only.
 
+#include "core/device_class.h"
 #include "runtime/engine/model_instance.h"
 #include "support/temp_dir.h"
 
@@ -80,10 +81,55 @@ int main() {
     {
         // One kernel a problem at every width: neither the duels of a start nor the rounds timed
         // before them may give an exact engine another, or a file of theirs a fast one left.
+        using ninferno::RoundTiles;
+        using ninferno::runtime::round_tiles_of;
+        using ninferno::runtime::takes_route_duels;
         auto o = options;
-        check(ninferno::runtime::takes_route_duels(o), "a fast engine held no duels");
+        check(takes_route_duels(o), "a fast engine held no duels");
+        o.maintainer.start_timing = ninferno::TuneMode::Retune;
+        check(takes_route_duels(o), "--start-timing retune held no duels");
+        o.maintainer.start_timing = ninferno::TuneMode::Off;
+        check(!takes_route_duels(o), "--start-timing off held duels");
+        o             = options;
         o.activations = ninferno::ActivationMode::Exact;
-        check(!ninferno::runtime::takes_route_duels(o), "an exact engine took a duel's winners");
+        check(!takes_route_duels(o), "an exact engine took a duel's winners");
+
+        // The rounds give the companion's tile where a companion runs beside them (an RTX 4090's
+        // class, and not an RTX 3090's). A start that times nothing times no round either: one key
+        // for the same kernels on every board of a class.
+        const auto board_of = [](int major, int minor, int pci, int sms) {
+            ninferno::BoardClassSpec spec;
+            spec.major         = major;
+            spec.minor         = minor;
+            spec.pci_device_id = pci;
+            spec.sms           = sms;
+            return ninferno::board_class(spec);
+        };
+        const auto ada = board_of(8, 9, 0x2684, 128), ampere = board_of(8, 6, 0x2204, 82);
+        o = options;
+        check(round_tiles_of(o, ada) == RoundTiles::Auto &&
+                  round_tiles_of(o, ampere) == RoundTiles::Off,
+              "the rounds time the tile where a companion runs, and nowhere else");
+        o.maintainer.start_timing = ninferno::TuneMode::Retune;
+        check(round_tiles_of(o, ada) == RoundTiles::Auto, "--start-timing retune timed no round");
+        o.maintainer.start_timing = ninferno::TuneMode::Off;
+        check(round_tiles_of(o, ada) == RoundTiles::Off,
+              "--start-timing off left the rounds their timing");
+        // The maintainer's pin times nothing, and stays.
+        o.maintainer.round_tiles = RoundTiles::On;
+        check(round_tiles_of(o, ada) == RoundTiles::On &&
+                  round_tiles_of(o, ampere) == RoundTiles::Off,
+              "--round-tiles on did not reach the rounds beside a companion alone");
+        o.maintainer.start_timing = ninferno::TuneMode::On;
+        o.maintainer.round_tiles  = RoundTiles::Off;
+        check(round_tiles_of(o, ada) == RoundTiles::Off,
+              "--round-tiles off left the rounds a tile");
+        o.maintainer.round_tiles = RoundTiles::On;
+        o.maintainer.weight_walk = ninferno::WeightWalkMode::Off;
+        check(round_tiles_of(o, ada) == RoundTiles::Off, "no companion, and still a tile");
+        o             = options;
+        o.activations = ninferno::ActivationMode::Exact;
+        check(round_tiles_of(o, ada) == RoundTiles::Off, "an exact engine took the rounds' tile");
     }
     std::cout << (failures ? "FAIL" : "OK") << " engine_route_options\n";
     return failures ? 1 : 0;
