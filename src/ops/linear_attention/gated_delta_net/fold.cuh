@@ -283,7 +283,6 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps)
     LaneState state;
     load_lanes(state, access.state_read_base(coord), row, lane);
     stage_transitions(stage, access, coord, count);
-    access.publish_final_conv_history(coord, count);
     __syncthreads();
     // The lane's row of the CTA's values: the one whose sum it holds.
     const int own = coord.warp * kDvPerWarp + (lane >> 4) * 2 + ((lane >> 3) & 1);
@@ -297,6 +296,9 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps)
                         __bfloat162float(stage.values(token)[own]), lane, 0, 8);
     }
     store_lanes(state, access.state_write_base(coord), row, lane);
+    // Not while the states are read: writes among the reads cost an RTX 2080 Ti 1 to 2 % of the
+    // step.
+    access.publish_final_conv_history(coord, count);
 }
 
 } // namespace ninferno::ops::detail::gated_delta_net
