@@ -796,6 +796,7 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                                  static_cast<const unsigned char*>(frame.ingress.data) +
                                      offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
                                  sizeof(std::uint32_t), s);
+        DecodeGraphDefinition::seam(s);
 
         // The target's verify under the policy plain decode runs: each row's anchor and first
         // extent drafts (the padding columns repeat its last real position and write no keys or

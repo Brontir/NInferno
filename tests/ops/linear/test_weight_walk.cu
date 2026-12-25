@@ -467,6 +467,55 @@ void check_crowded(const DeviceContext& device) {
     expect(first.kernel_nodes() == 1, "a graph without a companion gets no end node");
 }
 
+// At a seam the graph is cut: what follows has a companion of its own, whatever became of the one
+// before. Without a walk it stays whole.
+void check_seam(const DeviceContext& device) {
+    Crowd crowd(device, 0, 1, 3, kEveryWarp, 0, [](Crowd& c) {
+        (void)WeightWalk::marks(c.stream, c.small.call, false);
+        DecodeGraphDefinition::seam(nullptr); // not this capture's stream
+        expect(WeightWalk::marks(c.stream, c.small.call).words == nullptr, "no marks ahead of it");
+        DecodeGraphDefinition::seam(c.stream);
+        c.two_calls();
+    });
+    expect(crowd.definition.graphs() == 2, "cut at the seam");
+    expect(crowd.definition.kernel_nodes() == 3, "one end node, the second graph's");
+    for (int replay = 0; replay < 8; ++replay) {
+        expect(!crowd.meets(), "a companion beside the calls behind the seam");
+    }
+    const auto totals = crowd.walk.totals();
+    expect(totals.launches == 8 && totals.pieces > 0, "one a replay, and it reads");
+
+    DecodeGraphDefinition whole;
+    whole.capture(device.stream, [&] {
+        light_kernel<<<1, 32, 0, device.stream>>>(1);
+        DecodeGraphDefinition::seam(device.stream);
+        light_kernel<<<1, 32, 0, device.stream>>>(1);
+    });
+    expect(whole.graphs() == 1 && whole.kernel_nodes() == 2, "one graph without a walk");
+    DecodeGraphDefinition half;
+    half.capture(device.stream, [&] {
+        opening_kernel<<<1, 32, 0, device.stream>>>(static_cast<Meeting*>(crowd.meeting.p));
+    });
+    expect(!crowd.graph.try_update(half), "its first graph alone is another topology");
+    expect(crowd.graph.try_update(crowd.definition), "the same graphs are not");
+
+    bool threw = false;
+    try {
+        whole.capture(
+            device.stream,
+            [&] {
+                light_kernel<<<1, 32, 0, device.stream>>>(1);
+                DecodeGraphDefinition::seam(device.stream);
+                throw std::runtime_error("a body that fails behind the seam");
+            },
+            &crowd.walk);
+    } catch (const std::runtime_error&) { threw = true; }
+    cudaStreamCaptureStatus capturing{};
+    CUDA_CHECK(cudaStreamIsCapturing(device.stream, &capturing));
+    expect(threw && !whole.ready() && capturing == cudaStreamCaptureStatusNone,
+           "leaves no graph and no capture");
+}
+
 // The SM of each CTA. With all of an SM's shared memory it finds no room beside a companion.
 __global__ void where_kernel(int* sms) {
     extern __shared__ int whole[];
@@ -719,6 +768,7 @@ int main() {
         check_trials_apart(device);
         check_last(device);
         check_crowded(device);
+        check_seam(device);
         check_passed(device);
         check_late(device);
         check_gives_up(device);

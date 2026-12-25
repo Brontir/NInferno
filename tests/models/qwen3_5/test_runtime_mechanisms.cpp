@@ -773,6 +773,18 @@ void test_graph_classes_follow_launches() {
     expect(q36::detail::graph_bytes(gemma, q36::detail::graph_profiles(gemma, {})) ==
                3 * (2112U << 10),
            "651 nodes take three steps of the driver's");
+    // Beside a companion a round of a masked drafter is two graphs.
+    auto drafted          = rules_of(m::StateFamily::DenseDecoder, 8192);
+    drafted.backend       = ninferno::SpeculativeBackend::DFlash2;
+    drafted.model.drafter = m::DrafterStateShape{.local_layers = 8, .window = 4096};
+    const auto bytes      = [&](bool companion) {
+        drafted.companion = companion;
+        return q36::detail::graph_bytes(
+            drafted, q36::detail::graph_profiles(
+                         drafted, {.batch = 4, .drafts = 7, .chain = 7, .steps = 1}));
+    };
+    expect(bytes(false) == 4 * (2112U << 10) && bytes(true) == 5 * (2112U << 10),
+           "the 130 nodes of its drafts take a step of their own");
 }
 
 // The plan keeps memory for the nodes a start captures, its kernels and up to two copies, and not
