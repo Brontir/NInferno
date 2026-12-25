@@ -1736,10 +1736,12 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // its own tensors, so the listed file sizes stand for the rest.
     const double splits      = number(head.metadata, "split.count");
     const bool whole         = splits <= 1 && !head.tensors.empty();
+    // The MTP block joined from a sidecar is whole beside a split part too, and in no listed size.
+    const bool mtp_whole = whole || head.joined_bytes != 0;
     // Tied embeddings only from a whole tensor table: a split part may hold output.weight in a
     // later file (unknown: the parameter count is left out, the label's bits rank it).
     g.tied                   = whole && !has_output;
-    auto out                 = finish(g, whole ? tensor_bytes : file_bytes,
+    auto out                 = finish(g, whole ? tensor_bytes : file_bytes + head.joined_bytes,
                       whole ? runtime::WeightBasis::GgufTensors : runtime::WeightBasis::FileSize);
     out.shape.weight_formats = std::vector<std::string>(formats.begin(), formats.end());
     out.shape.layer_formats  = std::vector<std::string>(layer_formats.begin(), layer_formats.end());
@@ -1756,7 +1758,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     if (auto base = convert::gguf_metadata_base_repository(head.metadata)) {
         out.shape.base_models = {std::move(*base)};
     }
-    out.model.mtp_bytes      = whole ? mtp_bytes : 0;
+    out.model.mtp_bytes        = mtp_whole ? mtp_bytes : 0;
     out.model.host_table_bytes = whole ? host_table_bytes : 0;
     // The input table apart from the output head (a part that lists output.weight says so).
     out.shape.input_table_bytes = has_output ? input_table_bytes : 0;
@@ -1779,7 +1781,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         out.model.expert_layers      = expert_routes.layers(g.ffn_matrices != 2);
         out.model.routed_layer_bytes = expert_routes.ordered_bytes();
     }
-    out.model.mtp_routed_expert_bytes = whole ? mtp_routed : 0;
+    out.model.mtp_routed_expert_bytes = mtp_whole ? mtp_routed : 0;
     out.model.gguf_data_offset = head.data_offset;
     // A split part's table lists its own tensors only: the elements of the whole are not known.
     out.model.weight_elements = whole ? elements : 0;

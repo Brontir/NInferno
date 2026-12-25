@@ -14,6 +14,7 @@
 
 #include "convert/ggml_quants.h"
 #include "convert/gguf.h"
+#include "convert/mtp_sidecar.h"
 #include "runtime/engine/plan_dry_run.h"
 #include "artifact/formats.h"
 #include "artifact/schema.h"
@@ -434,6 +435,74 @@ int gguf_qwen35() {
     failures += same(w.model.weight_bytes, 12345, "with_weights bytes");
     failures += check(w.model.weight_basis == rt::WeightBasis::FileSize, "with_weights basis");
     failures += same(w.model.full_layers, 16, "with_weights shape");
+    return failures;
+}
+
+// A quantization whose file dropped the MTP block (unsloth's Qwen3.8-27B UD-IQ2_XXS) with the
+// sidecar the conversion reads beside it: the plan's facts are the one file's that holds both.
+int gguf_mtp_sidecar() {
+    namespace ggml           = ninferno::convert::ggml;
+    int failures             = 0;
+    const GgufTensor block[] = {
+        tensor("blk.64.nextn.eh_proj.weight", {10240, 5120}, ggml::Q4_K, 300),
+        tensor("blk.64.attn_norm.weight", {5120}, ggml::F32, 20)};
+    GgufFile whole;
+    whole.metadata = qwen35_metadata();
+    whole.tensors  = {tensor("token_embd.weight", {5120, 248320}, ggml::Q6_K, 1000),
+                      tensor("output.weight", {5120, 248320}, ggml::Q6_K, 1000),
+                      tensor("blk.0.attn_qkv.weight", {5120, 10240}, ggml::Q4_K, 500)};
+    GgufFile model = whole;
+    model.metadata["qwen35.block_count"]          = 64;
+    model.metadata["qwen35.nextn_predict_layers"] = 0;
+    whole.tensors.insert(whole.tensors.end(), std::begin(block), std::end(block));
+    // The sidecar: the block, and its own copies of the model's embedding and output.
+    GgufFile sidecar;
+    sidecar.metadata = qwen35_metadata();
+    sidecar.tensors  = {tensor("token_embd.weight", {5120, 248320}, ggml::Q4_K, 700), block[0],
+                        tensor("output.weight", {5120, 248320}, ggml::Q4_K, 700), block[1]};
+
+    const auto alone = pr::plan_facts_of_gguf(model, 999999);
+    failures += check(!alone.shape.builtin_mtp && alone.model.mtp_bytes == 0 &&
+                          alone.model.weight_bytes == 2500,
+                      "a file without the block plans without it");
+    GgufFile joined = model;
+    failures += same(ninferno::convert::join_mtp_sidecar(joined, sidecar), std::string(),
+                     "the sidecar completes the model");
+    const auto both = pr::plan_facts_of_gguf(joined, 999999);
+    failures += check(both.shape.builtin_mtp && both.model.mtp_bytes == 320 &&
+                          both.model.weight_bytes == 2820 && joined.joined_bytes == 320,
+                      "the block's bytes counted, the copies not");
+    failures += check(pr::plan_facts_json(both) ==
+                          pr::plan_facts_json(pr::plan_facts_of_gguf(whole, 999999)),
+                      "with its sidecar a model plans as the one file that holds both");
+    // Beside a split part, whose listed size does not hold the block.
+    GgufFile split                = joined;
+    split.metadata["split.count"] = 3;
+    const auto parts              = pr::plan_facts_of_gguf(split, 17000000000ULL);
+    failures += check(parts.shape.builtin_mtp && parts.model.mtp_bytes == 320 &&
+                          parts.model.weight_bytes == 17000000320ULL,
+                      "a split model's sidecar counted beside its listed size");
+
+    // One that does not complete the model leaves it as it was.
+    const auto refused = [&](const GgufFile& beside, GgufFile of, const std::string& what) {
+        const auto before = pr::plan_facts_json(pr::plan_facts_of_gguf(of, 1));
+        const bool named  = !ninferno::convert::join_mtp_sidecar(of, beside).empty();
+        return check(named && of.joined_bytes == 0 &&
+                         pr::plan_facts_json(pr::plan_facts_of_gguf(of, 1)) == before,
+                     "not joined: " + what);
+    };
+    GgufFile wide                            = sidecar;
+    wide.metadata["qwen35.embedding_length"] = 4096;
+    GgufFile other                           = sidecar;
+    other.metadata["general.architecture"]   = "llama";
+    GgufFile longer                          = sidecar;
+    longer.metadata["qwen35.block_count"]    = 49;
+    failures += refused(wide, model, "another width") + refused(other, model, "another model") +
+                refused(longer, model, "another trunk") +
+                refused(sidecar, whole, "the model has its own block");
+    failures += check(ninferno::convert::converts_mtp_block("qwen35moe") &&
+                          !ninferno::convert::converts_mtp_block("nemotron_h_moe"),
+                      "Nemotron-H's block is a drafter's file of its own");
     return failures;
 }
 
@@ -1964,11 +2033,12 @@ int qwen4() {
 }
 
 int main() {
-    const int failures = gguf_qwen35() + config_qwen35() + qwen35_moe() + gemma4() + gpt_oss() +
-                         nemotron_h() + inkling2() + llama() + model_types() + boards() +
-                         artifact_errors() + artifact_expert_layers() + artifact_prefill_policy() +
-                         gguf_linear_formats() + artifact_tensor_table() + table_counting() +
-                         plan_device_error() + artifact_bank_formats() + qwen4();
+    const int failures = gguf_qwen35() + gguf_mtp_sidecar() + config_qwen35() + qwen35_moe() +
+                         gemma4() + gpt_oss() + nemotron_h() + inkling2() + llama() +
+                         model_types() + boards() + artifact_errors() + artifact_expert_layers() +
+                         artifact_prefill_policy() + gguf_linear_formats() +
+                         artifact_tensor_table() + table_counting() + plan_device_error() +
+                         artifact_bank_formats() + qwen4();
     if (failures == 0) { std::cout << "plan facts OK\n"; }
     return failures == 0 ? 0 : 1;
 }

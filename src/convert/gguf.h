@@ -66,6 +66,9 @@ struct GgufFile {
 
     std::map<std::string, LeftOut> left_out;
     std::vector<GgufTensor> tensors;
+    // Of `tensors`, the bytes of those joined from the model's MTP sidecar (join_mtp_sidecar): not
+    // in this file.
+    std::uint64_t joined_bytes = 0;
 
     [[nodiscard]] bool has(const std::string& key) const { return metadata.contains(key); }
 

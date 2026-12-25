@@ -3285,7 +3285,7 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
     if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
     const std::string spec = at_commit(repo, commit);
     try {
-        const auto header = convert::fetch_gguf_header(spec, fetch, 0, convert::GgufArrays::Short);
+        const auto header = convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
         // A split part's head: read, no whole table (kept too: its file size stands and the rows
         // above it are still read), at most its banks' prefill route and its tensors' formats.
         const product::GgufTensorTable table =
@@ -3445,7 +3445,7 @@ Json App::kv_json(const std::string& repo, const Json& listing, const std::strin
     fetch.quant = quant;
     bool read   = false;
     try {
-        auto facts = product::plan_facts_of_gguf(convert::fetch_gguf_header(at, fetch).file,
+        auto facts = product::plan_facts_of_gguf(convert::fetch_model_header(at, fetch).file,
                                                  static_cast<std::uint64_t>(smallest));
         // A split model's head from the part that holds it (as the server's plan reads it).
         product::complete_split_gguf_head(facts, at, fetch, quant);

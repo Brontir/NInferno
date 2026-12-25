@@ -10,6 +10,8 @@
 
 #include "convert/gguf.h"
 #include "convert/gguf_headers.h"
+#include "convert/mtp_sidecar.h"
+#include "convert/safetensors.h"
 
 #include "core/sys.h"
 #include "core/units.h"
@@ -1858,7 +1860,7 @@ std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions
                 reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(), head.path);
             if (const auto carries = gguf_metadata_carries_mtp(prefix)) {
                 // A file without the block that the repository's MTP sidecar completes (#1588).
-                return *carries || (with_sidecar && head.mtp_sidecar);
+                return *carries || (with_sidecar && !head.mtp_sidecar.empty());
             }
             if (head.bytes.size() >= head.size) { return std::nullopt; } // the whole file read
         } catch (const std::exception&) { return std::nullopt; }
@@ -2609,6 +2611,10 @@ GgufHead gguf_head(const std::string& spec, const FetchOptions& options, std::ui
             throw_as(error, no_gguf(" in the cached snapshot " + snapshot.string()).what());
         }
         out.path = model.lexically_relative(snapshot).generic_string();
+        if (const auto sidecar = gguf_mtp_sidecar(model)) {
+            const auto beside = sidecar->lexically_relative(snapshot).generic_string();
+            if (!beside.starts_with("..")) { out.mtp_sidecar = beside; }
+        }
         read_local(model);
         return out;
     }
@@ -2617,7 +2623,7 @@ GgufHead gguf_head(const std::string& spec, const FetchOptions& options, std::ui
         chosen_gguf(listing, options, repo, part, [&] { return no_gguf(""); });
     const RemoteFile* first = &chosen.file;
     out.parts               = chosen.parts;
-    out.mtp_sidecar         = !mtp_sidecars(listing).empty();
+    if (const auto* sidecar = mtp_sidecar_to_fetch(listing)) { out.mtp_sidecar = sidecar->path; }
     out.commit              = listing.commit;
     out.path                = first->path;
     const auto kept         = kept_headers(*hub, root, repo, listing.commit);
@@ -2683,12 +2689,33 @@ GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& option
     if (head.bytes.size() == kMostHeaderBytes) {
         throw GgufTruncated(spec + ": the GGUF metadata of " + head.path + " runs past 128 MiB");
     }
-    return {.file       = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                          head.bytes.size(), head.size, head.path, arrays),
-            .file_bytes = head.size,
-            .path       = head.path,
-            .commit     = head.commit,
-            .parts      = head.parts};
+    return {.file        = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
+                                           head.bytes.size(), head.size, head.path, arrays),
+            .file_bytes  = head.size,
+            .path        = head.path,
+            .commit      = head.commit,
+            .parts       = head.parts,
+            .mtp_sidecar = head.mtp_sidecar};
+}
+
+GgufHeader fetch_model_header(const std::string& spec, const FetchOptions& options,
+                              GgufArrays arrays) {
+    GgufHeader out  = fetch_gguf_header(spec, options, 0, arrays);
+    const auto arch = out.file.metadata.value("general.architecture", std::string());
+    if (out.mtp_sidecar.empty() || !converts_mtp_block(arch) ||
+        out.file.metadata.value(arch + ".nextn_predict_layers", 0) > 0) {
+        return out;
+    }
+    FetchOptions beside = options;
+    beside.quant.clear();
+    beside.include  = {out.mtp_sidecar};
+    const auto head = gguf_head(spec, beside, kMostHeaderBytes, 0, 0, true);
+    try {
+        (void)join_mtp_sidecar(
+            out.file, parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
+                                      head.bytes.size(), head.size, head.path, GgufArrays::Short));
+    } catch (const std::exception&) {} // the conversion leaves out one that does not read, too
+    return out;
 }
 
 std::map<std::string, std::uint64_t>

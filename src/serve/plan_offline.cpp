@@ -7,6 +7,7 @@
 #include "convert/fetch.h"
 #include "convert/gguf_headers.h"
 #include "convert/gguf_model.h"
+#include "convert/mtp_sidecar.h"
 #include "convert/support.h"
 #include "core/quant_label.h"
 #include "product/plan/plan_cached.h"
@@ -159,7 +160,7 @@ std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec
     convert::FetchOptions fetch = fetch_options();
     fetch.quant                 = quant;
     try {
-        const auto header = convert::fetch_gguf_header(spec, fetch, 0, convert::GgufArrays::Short);
+        const auto header = convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
         // A split part's head: read, no whole table (no tensor bytes: the rows above are read), at
         // most its banks' prefill route and its tensors' formats.
         return product::gguf_tensor_table(
@@ -285,7 +286,7 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
             };
             fetch.quant = q.quant;
             try {
-                const auto file  = convert::fetch_gguf_header(spec, fetch).file;
+                const auto file  = convert::fetch_model_header(spec, fetch).file;
                 const auto facts = product::with_host_table(
                     product::plan_facts_of_gguf(file, q.bytes), last_part_bytes(q));
                 if (header == nullptr || facts.model.known()) {
@@ -407,7 +408,7 @@ ModelRead read_model(const ServeOptions& options) {
             // A split Qwen4 quantization's engram in its last part, as a hub row's
             // (last_part_bytes).
             out.facts = product::with_host_table(
-                product::plan_facts_of_gguf(convert::read_gguf_header(path),
+                product::plan_facts_of_gguf(convert::read_model_header(path),
                                             local_gguf_bytes(path)),
                 product::local_gguf_last_part_bytes(path));
             return out;
@@ -1081,8 +1082,8 @@ largest_fitting_hub_quant(const ServeOptions& options,
                     if (ascii_lower(path.extension().string()) == ".gguf") {
                         bytes = local_gguf_bytes(path);
                         if (!shaped) {
-                            local.facts =
-                                product::plan_facts_of_gguf(convert::read_gguf_header(path), bytes);
+                            local.facts = product::plan_facts_of_gguf(
+                                convert::read_model_header(path), bytes);
                             shaped      = local.facts.model.known();
                         }
                     } else {
