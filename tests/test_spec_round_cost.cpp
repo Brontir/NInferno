@@ -17,11 +17,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace sp = ninferno::spec;
@@ -151,6 +154,19 @@ int main() {
         expect(pair && near(pair->matrices,
                             ms(layer, 16) + ms(output, 16) + ms(block_layer, 16) + ms(output, 14)),
                "from two requests on it drafts the columns the round verifies");
+        // A family that never drafts the whole block (Qwen's): the anchor and the k drafts, however
+        // wide the drafter's block is.
+        sp::RoundFacts narrow          = facts;
+        narrow.drafters["dflash"].rows = 0;
+        const sp::StepPrices own(narrow, card);
+        const auto three = own.terms(config("dflash:3")), wide = own.terms(config("dflash:15"));
+        expect(three &&
+                   near(three->matrices,
+                        ms(layer, 4) + ms(output, 4) + ms(block_layer, 4) + ms(output, 3)) &&
+                   wide &&
+                   near(wide->matrices,
+                        ms(layer, 16) + ms(output, 16) + ms(block_layer, 16) + ms(output, 15)),
+               "a drafter of k + 1 columns, for one request too");
         const auto sides = prices.terms(config("mtp:3"), {}, 2, 2);
         expect(sides && near(sides->matrices, joint->matrices + ms(layer, 12) + ms(output, 12) -
                                                   ms(layer, 8) - ms(output, 8)),
@@ -164,6 +180,24 @@ int main() {
         expect(near(*prices.round_cost(config("mtp:3"), {}, 2),
                     *prices.round(config("mtp:3"), {}, 2) / *prices.plain(2)),
                "a round's cost: over a plain step of the same requests");
+    }
+    // The facts of the file that runs beside a record's: its own drafter stays as it holds it, one
+    // it does not hold is the record's, over the output head of the file.
+    {
+        sp::RoundFacts own = facts, record = facts;
+        own.drafters.erase("dflash");
+        own.head->bytes             = 9000;
+        record.target.bytes         = 1;
+        record.drafters["mtp"].pass = record.drafters["dflash"].pass;
+        record.drafters["mtp"].rows = 2;
+        const auto beside           = sp::facts_beside(own, record);
+        expect(beside.target == own.target && beside.drafters.size() == 2 &&
+                   beside.drafters.at("mtp") == own.drafters.at("mtp"),
+               "the file's target and the drafter it holds");
+        const auto& given = beside.drafters.at("dflash");
+        expect(given.pass == record.drafters.at("dflash").pass && given.rows == 16 &&
+                   given.head == own.head && !(given.head == record.drafters.at("dflash").head),
+               "the record's other drafter, over the file's own output head");
     }
     // The head over the rows an artifact's proposal head keeps: a GGUF target's converted before in
     // its own format, one stored in NInferno's Q4 so.
@@ -455,16 +489,19 @@ int main() {
             return b;
         };
         art::Directory dir;
-        dir.components["text"].config = {{"moe", {{"num_experts", 4}, {"num_experts_per_tok", 2}}}};
+        dir.components["text"].config                = {{"model_type", "qwen3_5_moe_text"},
+                                                        {"moe", {{"num_experts", 4}, {"num_experts_per_tok", 2}}}};
         dir.components["mtp"].target  = "text";
-        dir.objects                   = {tensor("q", {8, 16}, "q8_g32_fp16", 128),
-                                         tensor("experts", {32, 16}, "ggml_q4_k", 512),
-                                         tensor("head", {32, 16}, "ggml_q6_k", 256),
-                                         tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64),
-                                         tensor("gdn_out", {4, 24}, "q8_g32_fp16", 96),
-                                         tensor("gdn_in", {12, 24}, "ggml_q5_k", 144),
-                                         tensor("attention", {12, 24}, "ggml_q3_k", 144),
-                                         tensor("swiglu", {12, 16}, "ggml_iq4_xs", 96)};
+        dir.objects                                  = {tensor("q", {8, 16}, "q8_g32_fp16", 128),
+                                                        tensor("experts", {32, 16}, "ggml_q4_k", 512),
+                                                        tensor("head", {32, 16}, "ggml_q6_k", 256),
+                                                        tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64),
+                                                        tensor("gdn_out", {4, 24}, "q8_g32_fp16", 96),
+                                                        tensor("gdn_in", {12, 24}, "ggml_q5_k", 144),
+                                                        tensor("attention", {12, 24}, "ggml_q3_k", 144),
+                                                        tensor("swiglu", {12, 16}, "ggml_iq4_xs", 96),
+                                                        tensor("rates", {8, 24}, "ggml_iq3_s", 72),
+                                                        tensor("shared_score", {1, 24}, "bf16", 48)};
         dir.bindings["text/layers/0/attn/q"]         = whole(0);
         dir.uses[{"text/layers/0/attn/q", "text/x"}] = {.parameter = "text/layers/0/attn/q",
                                                         .input     = "text/x"};
@@ -506,6 +543,8 @@ int main() {
                {"text/layers/0/attention/query", "text/layers/0/attention/key",
                 "text/layers/0/attention/gate"});
         sliced(7, 96, {"text/layers/0/mlp/gate", "text/layers/0/mlp/up"});
+        sliced(8, 96, {"text/layers/1/gdn/a_projection", "text/layers/1/gdn/b_projection"});
+        sliced(9, 24, {"text/layers/0/moe/shared_score"});
         dir.bindings["mtp/layers/0/q"]               = whole(3);
         dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
 
@@ -531,7 +570,7 @@ int main() {
         expect(facts.has_value(), "an artifact's round facts read");
         if (facts) {
             const sp::PassFacts& t = facts->target;
-            expect(t.bytes == 864 && t.params == 1504 && t.recurrent == 24 &&
+            expect(t.bytes == 984 && t.params == 1720 && t.recurrent == 24 &&
                        t.expert_bytes == 512 && t.expert_params == 512 && t.experts == 4 &&
                        t.experts_used == 2,
                    "the target: its matrices once, the head in, a recurrent layer's columns, the "
@@ -541,7 +580,7 @@ int main() {
             const auto held = [](const sp::PassFacts& pass, const char* format) {
                 std::vector<std::pair<std::int64_t, int>> rows; // rows, matrices
                 for (const auto& g : pass.linears) {
-                    if (g.format == format) { rows.emplace_back(g.n, g.count); }
+                    if (!g.expert && g.format == format) { rows.emplace_back(g.n, g.count); }
                 }
                 std::sort(rows.begin(), rows.end());
                 return rows;
@@ -552,13 +591,19 @@ int main() {
             expect(held(t, "gguf:Q3_K") == Rows{{4, 1}, {8, 1}},
                    "a gated attention's queries and gates are one matrix, its keys another");
             expect(held(t, "gguf:IQ4_XS") == Rows{{6, 2}}, "a SwiGLU's two matrices are two");
-            auto dense = dir;
-            for (const char* p : {"query", "key", "value"}) {
-                dense.bindings.erase("text/layers/1/gdn/" + std::string(p));
-            }
-            const auto apart = sp::artifact_round_facts(dense, separate);
+            expect(held(t, "gguf:IQ3_S") == Rows{{4, 2}}, "a delta net's two rates are two");
+            expect(held(t, "bf16").empty(), "the one row that scores a shared expert is a vector");
+            auto other                                    = dir;
+            other.components["text"].config["model_type"] = "qwen4_moe_text";
+            const auto qwen4 = sp::artifact_round_facts(other, separate);
+            expect(qwen4 && held(qwen4->target, "gguf:IQ3_S") == Rows{{8, 1}},
+                   "Qwen4 publishes the two rates as one matrix");
+            other.components["text"].config["model_type"] = "moe_decoder";
+            const auto apart = sp::artifact_round_facts(other, separate);
             expect(apart && held(apart->target, "gguf:Q3_K") == Rows{{4, 3}},
-                   "without delta nets the queries and the gates are published apart");
+                   "another family publishes the queries and the gates apart");
+            expect(apart && apart->drafters.at("dflash").rows == 8,
+                   "a family that drafts the whole block for one request: the drafter's block");
             // Every matrix a group (#1526: the verify curve prices them), the head one of them.
             std::vector<sp::LinearGroup> heads;
             for (const auto& g : t.linears) {
@@ -580,9 +625,9 @@ int main() {
                    "the built-in MTP: its own matrices per draft, the target's head apart");
             const auto df = facts->drafters.find("dflash");
             expect(df != facts->drafters.end() && df->second.pass.bytes == 190 &&
-                       df->second.rows == 8 && !df->second.per_draft && df->second.head &&
+                       df->second.rows == 0 && !df->second.per_draft && df->second.head &&
                        df->second.head->bytes == 256,
-                   "a separate DFlash drafter: its block's rows a round, the target's head");
+                   "a separate DFlash drafter: the round's columns, the target's head");
             // The engine gives a drafter's Q8 projections eight-bit activations whatever their uses
             // record (ops::drafter_linear_policy), and its Q4 ones none.
             expect(df != facts->drafters.end() && df->second.pass.linears.size() == 3 &&
@@ -603,6 +648,107 @@ int main() {
         // No target to read: nothing.
         art::Directory empty;
         expect(!sp::artifact_round_facts(empty).has_value(), "no target component: no facts");
+    }
+    // The matrices a start counts off its file are those the registry's facts list for the same
+    // weights (tests/fixtures/round_cost/artifacts.json): a plan is priced by the one, the server
+    // by the other.
+    {
+        namespace art = ninferno::artifact;
+        std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                         "/tests/fixtures/round_cost/artifacts.json");
+        const auto fixture   = nlohmann::json::parse(in);
+        const auto directory = [](const nlohmann::json& row) {
+            art::Directory dir;
+            for (const auto& [name, c] : row.at("components").items()) {
+                dir.components[name].config = c.at("config");
+                if (c.contains("target")) { dir.components[name].target = c.at("target"); }
+            }
+            for (const auto& stored : row.at("tensors")) {
+                art::TensorObject tensor;
+                tensor.format = stored.at(0);
+                tensor.shape  = stored.at(1).get<art::Shape>();
+                tensor.bytes  = stored.at(2);
+                dir.objects.push_back(tensor);
+            }
+            for (const auto& use : row.at("uses")) {
+                const auto parameter = use.at(0).get<std::string>(),
+                           input     = use.at(1).get<std::string>();
+                art::Binding binding;
+                for (const auto& part : use.at(3)) {
+                    binding.whole_object = part.size() == 1;
+                    binding.parts.push_back({.object = {.index = part.at(0).get<std::size_t>()}});
+                    if (binding.whole_object) { continue; }
+                    binding.parts.back().begin = part.at(1);
+                    binding.parts.back().end   = part.at(2);
+                }
+                dir.bindings[parameter]      = std::move(binding);
+                dir.uses[{parameter, input}] = {
+                    .parameter         = parameter,
+                    .input             = input,
+                    .activation_policy = use.at(2) == 1 ? art::ActivationPolicy::A16Only
+                                                        : art::ActivationPolicy::AllowA8};
+            }
+            return dir;
+        };
+        // How many of each: format, rows, columns, a head. The routed experts are not in the file.
+        using Matrix       = std::tuple<int, std::int64_t, std::int64_t, bool>;
+        const auto counted = [](const sp::PassFacts& pass) {
+            std::map<Matrix, int> out;
+            for (const auto& g : pass.linears) {
+                const auto format = sp::format_of_facts(g.format);
+                if (!g.expert) { out[{format ? int(*format) : -1, g.n, g.k, g.head}] += g.count; }
+            }
+            return out;
+        };
+        const auto same = [&](const sp::PassFacts& own, const sp::PassFacts& listed,
+                              const std::string& what) {
+            auto a = counted(own), b = counted(listed);
+            std::string differ;
+            for (const auto& [matrix, n] : a) { b[matrix] -= n; }
+            for (const auto& [m, n] : b) {
+                if (n == 0) { continue; }
+                differ += " " + std::to_string(-n) + " of " + std::to_string(std::get<1>(m)) + "x" +
+                          std::to_string(std::get<2>(m)) + " in format " +
+                          std::to_string(std::get<0>(m));
+            }
+            expect(!a.empty() && differ.empty(),
+                   what + ": the start's matrices are the registry's:" + differ);
+            expect(own.recurrent == listed.recurrent, what + ": the recurrent columns");
+        };
+        for (const auto& row : fixture.at("rows")) {
+            const auto dir = directory(row);
+            std::vector<art::Directory> own;
+            for (const auto& d : row.value("drafters", nlohmann::json::array())) {
+                own.push_back(directory(d));
+            }
+            std::vector<const art::Directory*> separate;
+            for (const auto& d : own) { separate.push_back(&d); }
+            const auto facts = sp::artifact_round_facts(dir, separate);
+            const auto name  = row.at("repo").get<std::string>() + "@" +
+                              row.at("commit").get<std::string>(),
+                       quant               = " " + row.at("quant").get<std::string>();
+            const sp::MeasuredPair* record = nullptr;
+            for (const auto& p : sp::Registry::builtin().pairs()) {
+                if (p.round_facts && p.target_repo.starts_with(name) &&
+                    p.target_repo.ends_with(quant) &&
+                    (record == nullptr ||
+                     p.round_facts->drafters.size() > record->round_facts->drafters.size())) {
+                    record = &p;
+                }
+            }
+            expect(facts && record != nullptr, name + quant + ": its facts and a record of it");
+            if (!facts || record == nullptr) { continue; }
+            same(facts->target, record->round_facts->target, name + quant);
+            for (const auto& [mode, listed] : record->round_facts->drafters) {
+                const auto at = facts->drafters.find(mode);
+                expect(at != facts->drafters.end(), name + quant + ": its " + mode + " drafter");
+                if (at == facts->drafters.end()) { continue; }
+                same(at->second.pass, listed.pass, name + quant + " " + mode);
+                expect(at->second.rows == listed.rows && at->second.per_draft == listed.per_draft &&
+                           at->second.head.has_value() == listed.head.has_value(),
+                       name + quant + " " + mode + ": the rows and the head it reads");
+            }
+        }
     }
     std::cout << "spec round cost: " << (failures == 0 ? "PASS" : "FAILED") << '\n';
     return failures == 0 ? 0 : 1;

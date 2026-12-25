@@ -51,7 +51,7 @@ ninferno_add_test(ninferno_spec_pairs_test LABELS host NEEDS_SOURCE_DIR
 
 # The price of a decode step from facts (spec/round_cost.h): its passes and rows on made-up prices,
 # the facts as an artifact states them. No GPU.
-ninferno_add_test(ninferno_spec_round_cost_test LABELS host
+ninferno_add_test(ninferno_spec_round_cost_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_round_cost.cpp"
   LIBRARIES ninferno_spec)
 

@@ -28,6 +28,7 @@
 // No GPU.
 #include "core/ascii.h"
 #include "core/fitted_holdouts.h"
+#include "core/format_facts.h"
 #include "core/machine_facts.h"
 #include "spec/analyzer_price.h"
 #include "spec/pairs.h"
@@ -67,9 +68,11 @@ void expect(bool ok, const std::string& what) {
     }
 }
 
-// What the exam allows, percent.
-constexpr double kRefitGain    = 0.3;
-constexpr double kHoldoutDrift = 0.5; // of the score its record states
+// What the exam allows, percent: what it finds and little more, so that a part of the law that
+// stops working shows.
+constexpr double kRefitGain    = 0.1;                    // three times it of the level
+constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
+constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
 
 struct Allowed {
     const char* source;
@@ -78,15 +81,13 @@ struct Allowed {
 };
 
 constexpr Allowed kAllowed[] = {
-    {"tune", 4.0, 12.0, 28.0, 0.5, 3.0},
-    // The levels here are the analyzer's: Qwen4's IQ1_S experts on an RTX 3060 take a third longer
-    // than their matrices are priced. So are the choices that lose more than 4 %: it prices the
-    // register tile alike at 12 and at 32 columns, where a DFlash drafter's take longer.
-    {"steady", 5.0, 15.0, 36.0, 1.5, 9.0},
-    {"start", 4.0, 14.0, 26.0, 0.5, 5.0},
+    {"tune", 2.7, 5.6, 23.0, 0.3, 2.0},
+    {"steady", 4.1, 6.7, 27.0, 0.4, 6.0},
+    {"start exact", 3.1, 7.3, 18.0, 0.27, 4.5},
+    {"start", 2.7, 8.1, 20.0, 0.42, 4.0},
 };
-constexpr double kStartMeanLoss = 1.0, kStartWorstLoss = 6.0;   // of a start's choice
-constexpr double kUnseenMeanLoss = 1.0, kUnseenWorstLoss = 9.0; // on a board left out of the fit
+constexpr double kStartMeanLoss = 0.2, kStartWorstLoss = 2.5;   // of a start's choice
+constexpr double kUnseenMeanLoss = 0.4, kUnseenWorstLoss = 6.0; // on a board left out of the fit
 // Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
 constexpr double kLaunchesDrift = 0.05, kLaunchesNear = 0.25;
 
@@ -775,6 +776,89 @@ void exam_launches(bool full) {
            "core/fitted_holdouts.h)");
 }
 
+// Every model's steps have a price on a board of every architecture, at 16-bit activations too: a
+// round without one decodes plainly from two requests on. (Gemma 4 26B's experts of 704 and 2,112
+// columns had none under the exact profile, whose ring tile takes whole superblocks alone.)
+void exam_priced() {
+    std::set<std::string> without;
+    for (const std::uint32_t board : {0x1E07U, 0x2504U, 0x2782U, 0x2C05U}) {
+        for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
+            for (const auto& p : sp::Registry::builtin().pairs()) {
+                if (!p.round_facts) { continue; }
+                const auto ask = [&](const std::string& label) {
+                    if (!terms_of(p, board, label, 4, mode)) {
+                        without.insert(board_name(board) + ", " + p.target_repo + ", " + label +
+                                       (mode == ninferno::ActivationMode::Exact ? ", exact" : ""));
+                    }
+                };
+                ask("plain");
+                for (const auto& [drafter, facts] : p.round_facts->drafters) {
+                    ask(drafter + ":3");
+                }
+            }
+        }
+    }
+    for (const auto& what : without) { expect(false, "no price of a step: " + what); }
+}
+
+// The price of one matrix over `rows` rows on `board`, ns; 0: none.
+double matrix_ns(const sp::LinearGroup& matrix, std::uint32_t board, ninferno::ActivationMode mode,
+                 std::int32_t rows) {
+    sp::RoundFacts one;
+    one.target.bytes = one.target.params = double(matrix.n) * double(matrix.k);
+    one.target.linears                   = {matrix};
+    auto card                            = sp::card_rates_of_board(board);
+    card.activations                     = mode;
+    const auto terms                     = sp::StepPrices(one, card).terms({}, {}, rows);
+    return terms ? terms->matrices * 1e9 : 0.0;
+}
+
+// One matrix at the activations its use records and the run keeps: 16-bit ones cost a wide verify
+// the tile's eight-bit kernels, under --activations int8 none stays at 16 bits, under exact all do.
+void exam_activations() {
+    using ninferno::ActivationMode;
+    const auto ns = [](bool a16, ActivationMode mode) {
+        return matrix_ns({.format = "gguf:Q4_K", .n = 4096, .k = 4096, .count = 1, .a16 = a16},
+                         0x2504, mode, 24); // RTX 3060
+    };
+    const double fast = ns(false, ActivationMode::Fast), kept = ns(true, ActivationMode::Fast);
+    expect(fast > 0 && kept > 1.2 * fast,
+           "24 rows at 16-bit activations take longer: " + std::to_string(kept) + " ns to " +
+               std::to_string(fast));
+    expect(ns(true, ActivationMode::Int8) == fast, "int8 lifts a use's 16-bit activations");
+    expect(ns(false, ActivationMode::Exact) == ns(true, ActivationMode::Exact) &&
+               ns(false, ActivationMode::Exact) > 1.2 * fast,
+           "exact keeps every matrix at 16 bits");
+}
+
+// Every format the engine multiplies has a price, one without kernel facts by its nearest: a
+// four-bit integer weight with a zero point a 32 values reads 13 % more than one with a zero point
+// a 128 and takes as much longer.
+void exam_formats() {
+    using ninferno::ActivationMode;
+    for (const auto& f : ninferno::kFormatFacts) {
+        if (!f.codec) { continue; }
+        for (const std::uint32_t board : {0x1E07U, 0x2504U, 0x2684U, 0x2B85U}) {
+            for (const auto mode : {ActivationMode::Fast, ActivationMode::Exact}) {
+                const sp::LinearGroup matrix{
+                    .format = std::string(f.name), .n = 4096, .k = 4096, .count = 1};
+                const double narrow = matrix_ns(matrix, board, mode, 1),
+                             wide   = matrix_ns(matrix, board, mode, 32);
+                expect(narrow > 0 && wide > 0.95 * narrow,
+                       "a price of " + matrix.format + " on " + board_name(board) + ": " +
+                           std::to_string(narrow) + ", " + std::to_string(wide));
+            }
+        }
+    }
+    const auto grouped = [](const char* format) {
+        return matrix_ns({.format = format, .n = 4096, .k = 4096, .count = 1}, 0x2684,
+                         ActivationMode::Fast, 8);
+    };
+    const double more = grouped("u4_g32_zp_fp16") / grouped("u4_g128_zp_fp16");
+    expect(std::abs(more - 4.75 / 4.1875) < 1e-6,
+           "a format without kernel facts, by its nearest: " + std::to_string(more));
+}
+
 int main(int argc, char** argv) {
     sp::register_analyzer_linear_price();
     const auto all               = cells();
@@ -801,6 +885,16 @@ int main(int argc, char** argv) {
         expect(shipped.within - refit.within < kRefitGain &&
                    shipped.level - refit.level < 3 * kRefitGain,
                "the constants of spec/round_cost.h are not these cells' fit (--fit prints it)");
+        std::map<std::uint32_t, std::vector<const Cell*>> boards;
+        for (const auto* c : fitted) { boards[c->board].push_back(c); }
+        for (const auto& [board, here] : boards) {
+            const Off own = off(here, [](const Cell& c) { return priced(c, kShipped); });
+            char told[64];
+            std::snprintf(told, sizeof told, ": %.2f %% off within a group, %.2f %% in its level",
+                          own.within, own.level);
+            expect(own.within <= kBoardWithin && own.level <= kBoardLevel,
+                   board_name(board) + told);
+        }
     }
     // A board the constants have not seen.
     {
@@ -849,6 +943,9 @@ int main(int argc, char** argv) {
     report("a start without the board's record", starts(), kStartMeanLoss, kStartWorstLoss, full);
     exam_launches(full);
     exam_spread(full);
+    exam_activations();
+    exam_formats();
+    exam_priced();
     std::cout << "spec step exam: " << (failures == 0 ? "PASS" : "FAILED") << '\n';
     return failures == 0 ? 0 : 1;
 }

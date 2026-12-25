@@ -57,9 +57,10 @@ namespace ninferno::spec {
 struct GpuKey; // spec/profile.h
 
 // Linears a pass computes alike: `count` matrices of n output rows over k input columns in one
-// published format (tools/spec/round_facts.py: "gguf:Q4_K", "bf16", "nvfp4", "mxfp4", "int4",
-// "fp8", "conv:q8" or "conv:q4_g64" where the converter re-encodes a drafter's projections), the
-// output head's apart, a routed expert bank's with its experts counted.
+// published format (tools/spec/round_facts.py: "gguf:Q4_K", "bf16", "nvfp4", "mxfp4", "fp8",
+// "u4_g32_zp_fp16", a four-bit integer weight as the converter keeps it, "conv:q8" or "conv:q4_g64"
+// where it re-encodes a drafter's projections), the output head's apart, a routed expert bank's
+// with its experts counted.
 struct LinearGroup {
     std::string format;
     std::int64_t n     = 0;
@@ -96,14 +97,17 @@ struct PassFacts {
     friend bool operator==(const PassFacts&, const PassFacts&) = default;
 };
 
-// A drafter's pass: rows a pass runs over, and whether a round runs one per draft (MTP) or one;
-// and the target's output head as the drafter runs it, apart: per draft over the pass's rows (the
-// target's own MTP layers), or once a round over the k drafted rows only (DFlash: the target's
-// output head scores the drafted positions, not the block's, models/speculation/dflash.cpp). A
-// proposal head reads its rows' share of it (ProposalRows; the head's rows are its head linear's
-// n).
+// A drafter's pass, one per draft over the draft's row (MTP) or one a round over the anchor and the
+// k drafts (DFlash); and the target's output head as the drafter runs it, apart: per draft over the
+// pass's rows (the target's own MTP layers), or once a round over the k drafted rows only (DFlash:
+// the target's output head scores the drafted positions, not the block's,
+// models/speculation/dflash.cpp). A proposal head reads its rows' share of it (ProposalRows; the
+// head's rows are its head linear's n).
 struct DraftFacts {
     PassFacts pass;
+    // The rows a request's pass runs over where they are not the round's k + 1: one a draft for
+    // MTP; a block drafter's whole block for a request alone, in the families that draft it whole
+    // then (EngineSupport::dflash_block_width); 0: none, k + 1 always.
     std::int32_t rows = 1;
     bool per_draft    = true;
     std::optional<PassFacts> head;

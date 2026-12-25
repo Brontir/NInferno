@@ -19,6 +19,8 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -193,6 +195,56 @@ int main() {
         expect(sp::to_json(sp::profile_for_target({&slower}, {}, &gpu)).dump() ==
                    sp::to_json(cheap).dump(),
                "priced: the measured seconds of a record do not matter");
+        // The file that runs is priced by its own weights, the record's by the record's: here one
+        // of matrices over eight times the rows, whose drafter is the record's.
+        {
+            sp::SelectOptions running;
+            auto own = *pair.round_facts;
+            own.drafters.clear();
+            for (auto& g : own.target.linears) { g.n *= 8; }
+            running.facts = std::make_shared<const sp::RoundFacts>(own);
+            const auto mine =
+                sp::profile_round_costs(sp::profile_for_target({&pair}, running, &gpu));
+            const sp::StepPrices by_own(sp::facts_beside(own, *pair.round_facts),
+                                        sp::card_rates(gpu)),
+                by_record(*pair.round_facts, sp::card_rates(gpu));
+            bool priced = !mine.empty();
+            for (const auto& [label, cost] : mine) {
+                const auto config = sp::SpecConfig::parse(label);
+                const auto at = by_own.round_cost(config), record = by_record.round_cost(config);
+                priced = priced && at && record && std::abs(cost / *at - 1) < 1e-9 &&
+                         *record > 1.02 * cost;
+            }
+            expect(priced, "a file's rounds priced by its own weights, not by the record's");
+        }
+        // The side drafts of a drafter that takes them: what each count of columns adds to the
+        // round, at every count of requests.
+        {
+            auto mtp        = mtp_q4;
+            mtp.round_facts = pair.round_facts;
+            mtp.round_facts->drafters.clear();
+            sp::DraftFacts layer;
+            layer.pass.bytes = layer.pass.params = 1e6;
+            layer.pass.linears = {{.format = "gguf:Q4_K", .n = 1000, .k = 1000, .count = 1}};
+            mtp.round_facts->drafters["mtp"] = layer;
+            const auto profile               = sp::profile_for_target({&mtp}, {}, &gpu);
+            const sp::StepPrices prices(*mtp.round_facts, sp::card_rates(gpu));
+            const auto config = profile.overall.config;
+            const auto at     = profile.side_price.find(config.label());
+            expect(config.enabled() && at != profile.side_price.end() &&
+                       at->second.size() == std::size_t(sp::kPricedStreams),
+                   "side drafts priced at every count of requests");
+            if (at != profile.side_price.end() && at->second.contains(2)) {
+                const auto& two = at->second.at(2);
+                expect(std::ssize(two) == 15 - config.k &&
+                           std::abs(two[2] / (*prices.round(config, {}, 2, 3) /
+                                              *prices.round(config, {}, 2)) -
+                                    1) < 1e-9,
+                       "three side drafts a row over the chains' round alone");
+            }
+            expect(sp::profile_for_target({&pair}, {}, &gpu).side_price.empty(),
+                   "none of a drafter that drafts a block");
+        }
         // A row as dear as the pass: no draft pays.
         sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
             return 1e-3 * double(g.n) * double(g.k) * rows;

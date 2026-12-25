@@ -1,6 +1,7 @@
 #include "spec/artifact_round_facts.h"
 
 #include "artifact/reader.h"
+#include "spec/engine_support.h"
 
 #include <algorithm>
 #include <cctype>
@@ -31,24 +32,40 @@ bool is_recurrent_output(std::string_view parameter) {
 }
 
 // The published matrix a parameter is a slice of, "" for one of its own. A gated delta net's
-// queries, keys and values are one projection (in_proj_qkv, a GGUF's attn_qkv), and so are the
-// queries and gates of the attention between such nets (q_proj, attn_q). The converter lays other
-// matrices side by side in one object as well (a SwiGLU's two, an attention's three): those are
-// published apart, and the registry's facts list them so (tools/spec/round_facts.py).
-std::string published_matrix(std::string_view parameter, bool delta_nets) {
-    constexpr std::pair<std::string_view, std::string_view> kSlices[] = {
-        {"/gdn/query", "/gdn/qkv"},
-        {"/gdn/key", "/gdn/qkv"},
-        {"/gdn/value", "/gdn/qkv"},
-        {"/attention/query", "/attention/gated_query"},
-        {"/attention/gate", "/attention/gated_query"}};
-    for (const auto& [slice, whole] : kSlices) {
-        if (delta_nets && parameter.ends_with(slice)) {
-            return std::string(parameter.substr(0, parameter.size() - slice.size())) +
-                   std::string(whole);
+// queries, keys and values are one projection (in_proj_qkv, a GGUF's attn_qkv; Qwen4's with the
+// gate, and its two rates in another: attn_qkv_gate, ssm_beta_alpha), and so are the queries and
+// gates of the attention between such nets (q_proj, attn_q). The converter lays other matrices side
+// by side in one object as well (a SwiGLU's two, an attention's three): those are published apart,
+// and the registry's facts list them so (tools/spec/round_facts.py).
+std::string published_matrix(std::string_view parameter, std::string_view model_type) {
+    struct Slice {
+        std::string_view name, whole;
+        bool qwen4 = false; // published so by Qwen4 alone
+    };
+
+    constexpr Slice kSlices[] = {{"/gdn/query", "/gdn/qkv"},
+                                 {"/gdn/key", "/gdn/qkv"},
+                                 {"/gdn/value", "/gdn/qkv"},
+                                 {"/gdn/z", "/gdn/qkv", true},
+                                 {"/gdn/a_projection", "/gdn/rates", true},
+                                 {"/gdn/b_projection", "/gdn/rates", true},
+                                 {"/attention/query", "/attention/gated_query"},
+                                 {"/attention/gate", "/attention/gated_query"}};
+    const bool qwen4          = model_type == "qwen4_moe_text";
+    if (!qwen4 && engine_family_of(model_type) != "qwen3_5") { return {}; }
+    for (const Slice& s : kSlices) {
+        if (parameter.ends_with(s.name) && (qwen4 || !s.qwen4)) {
+            return std::string(parameter.substr(0, parameter.size() - s.name.size())) +
+                   std::string(s.whole);
         }
     }
     return {};
+}
+
+// A second copy of a DFlash drafter's keys and values, for the target's rows it reads.
+bool is_context_copy(std::string_view parameter) {
+    return parameter.ends_with("/attention/context_key") ||
+           parameter.ends_with("/attention/context_value");
 }
 
 // ".../experts/<digits>/...": one routed expert's matrix.
@@ -108,12 +125,12 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
             sums.params += values;
         }
         // Every matrix a linear group (#1526: the joint verify's curve prices the target's dense
-        // linears by their shapes, as the registry's facts list them), the head marked; a 1-D
-        // tensor (a norm, a bias) is none.
-        if (!t.shape.empty() && (head || t.shape.size() >= 2)) {
-            const auto k = std::int64_t(t.shape.back());
-            const auto n = k > 0 ? std::int64_t(values) / k : 0;
-            columns      = t.shape.back();
+        // linears by their shapes, as the registry's facts list them), the head marked; a vector (a
+        // norm, a bias, the one row that scores a shared expert) is none.
+        const auto k = t.shape.empty() ? 0 : std::int64_t(t.shape.back());
+        const auto n = k > 0 ? std::int64_t(values) / k : 0;
+        if (head || !published.empty() || (t.shape.size() >= 2 && n > 1)) {
+            columns = t.shape.back();
             if (!published.empty()) {
                 const auto [at, first] =
                     sums.published.try_emplace({published, t.format, a16}, sums.linears.size());
@@ -187,25 +204,27 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     return p;
 }
 
-// Every matrix of `dir` summed by the component whose input it reads, the output head also apart
-// (`head`: wherever it is read). A proposal head ("proposal/...") is ProposalRows' business.
-void collect(const Directory& dir, std::map<std::string, Sums>& sums, Sums& head) {
+// Every matrix of `dir`, whose target is of `model_type`, summed by the component whose input it
+// reads, the output head also apart (`head`: wherever it is read). A proposal head
+// ("proposal/...") is ProposalRows' business.
+void collect(const Directory& dir, std::string_view model_type, std::map<std::string, Sums>& sums,
+             Sums& head) {
     std::map<std::string, std::set<Slice>> seen;
     std::set<Slice> head_seen;
-    const bool delta_nets =
-        std::any_of(dir.bindings.begin(), dir.bindings.end(),
-                    [](const auto& b) { return b.first.ends_with("/gdn/query"); });
     for (const auto& [key, use] : dir.uses) {
         const auto& parameter = use.parameter;
         const auto binding    = dir.bindings.find(parameter);
-        if (binding == dir.bindings.end() || component_of(parameter) == "proposal") { continue; }
+        if (binding == dir.bindings.end() || component_of(parameter) == "proposal" ||
+            is_context_copy(parameter)) {
+            continue;
+        }
         const std::string reader(component_of(use.input));
         const bool output_head = is_output_head(parameter);
         const bool a16         = use.activation_policy == artifact::ActivationPolicy::A16Only;
         if (output_head) { add(dir, binding->second, false, true, a16, {}, head_seen, head); }
         Sums& own          = sums[reader];
         const auto columns = add(dir, binding->second, is_routed_expert(parameter), output_head,
-                                 a16, published_matrix(parameter, delta_nets), seen[reader], own);
+                                 a16, published_matrix(parameter, model_type), seen[reader], own);
         if (is_recurrent_output(parameter)) { own.recurrent += double(columns); }
     }
 }
@@ -276,9 +295,12 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
     }
     if (target.empty()) { return std::nullopt; }
 
+    const auto model_type = dir.component(target).config.value("model_type", std::string());
+    // A family that drafts a block drafter's whole block for one request (DraftFacts::rows).
+    const bool whole_block = engine_support(model_type).dflash_block_width;
     std::map<std::string, Sums> sums;
     Sums head;
-    collect(dir, sums, head);
+    collect(dir, model_type, sums, head);
     const auto t = sums.find(target);
     if (t == sums.end() || t->second.bytes <= 0) { return std::nullopt; }
 
@@ -312,8 +334,8 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             d.rows      = 1;
             d.per_draft = true;
         } else {
-            d.rows = block_of(config);
-            if (d.rows == 0) { continue; }
+            d.rows = whole_block ? block_of(config) : 0;
+            if (whole_block && d.rows == 0) { continue; }
             d.per_draft = false;
         }
         out.drafters[name] = std::move(d);
@@ -326,7 +348,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
         const auto type    = config.value("model_type", std::string());
         std::map<std::string, Sums> parts;
         Sums own_head;
-        collect(*drafter, parts, own_head);
+        collect(*drafter, type, parts, own_head);
         Sums all;
         for (const auto& [reader, s] : parts) {
             all.bytes += s.bytes;
@@ -343,8 +365,8 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             // The target's head scores the drafted rows once a round
             // (models/speculation/dflash.cpp).
             d.pass = drafter_pass_of(without_head(all, own_head), config);
-            d.rows = block_of(config);
-            if (d.rows == 0) { continue; }
+            d.rows = whole_block ? block_of(config) : 0;
+            if (whole_block && d.rows == 0) { continue; }
             d.per_draft = false;
             with_head(d);
             mode = drafts_dflash2(config) ? "dflash2" : "dflash";

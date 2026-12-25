@@ -377,6 +377,16 @@ int main() {
         expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,5:0",
                "a deeper depth serves a higher count again (" + sp::load_label(sp::facts_load(p)) +
                    ")");
+        // At three streams depth 3 leads depth 2 (1.818 x 0.8) by 0.5 %, less than a price tells
+        // apart: the depth of two streams stays. By 1.5 % it goes.
+        p.joint_scale[two.label()]              = {{2, 0.9}, {3, 0.8}};
+        p.joint_scale[p.overall.config.label()] = {{2, 0.8}, {3, 1.005 * 0.8 / 1.1}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:2,4:0",
+               "a lead of half a percent keeps the depth (" + sp::load_label(sp::facts_load(p)) +
+                   ")");
+        p.joint_scale[p.overall.config.label()][3] = 1.015 * 0.8 / 1.1;
+        expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,4:0",
+               "a lead of one and a half does not (" + sp::load_label(sp::facts_load(p)) + ")");
     }
     std::cout << "spec load: " << (failures == 0 ? "PASS" : "FAILED") << '\n';
     return failures == 0 ? 0 : 1;

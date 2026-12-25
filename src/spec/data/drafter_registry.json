@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 412,
+  "version": 415,
   "published": "2026-12-25",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -11354,7 +11354,7 @@
           "dflash": {
             "bytes": 686410752,
             "params": 1291904512,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 834355200,
@@ -12164,7 +12164,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 521472000,
@@ -12975,7 +12975,7 @@
               "expert": false
             },
             {
-              "format": "int4",
+              "format": "u4_g32_zp_fp16",
               "n": 1024,
               "k": 2560,
               "count": 16,
@@ -12983,7 +12983,7 @@
               "expert": false
             },
             {
-              "format": "int4",
+              "format": "u4_g32_zp_fp16",
               "n": 2560,
               "k": 4096,
               "count": 32,
@@ -12991,7 +12991,7 @@
               "expert": false
             },
             {
-              "format": "int4",
+              "format": "u4_g32_zp_fp16",
               "n": 2560,
               "k": 9216,
               "count": 32,
@@ -12999,7 +12999,7 @@
               "expert": false
             },
             {
-              "format": "int4",
+              "format": "u4_g32_zp_fp16",
               "n": 4096,
               "k": 2560,
               "count": 24,
@@ -13007,7 +13007,7 @@
               "expert": false
             },
             {
-              "format": "int4",
+              "format": "u4_g32_zp_fp16",
               "n": 8192,
               "k": 2560,
               "count": 32,
@@ -13015,7 +13015,7 @@
               "expert": false
             },
             {
-              "format": "int4",
+              "format": "u4_g32_zp_fp16",
               "n": 9216,
               "k": 2560,
               "count": 64,
@@ -13036,7 +13036,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 1271398400,
@@ -13122,7 +13122,7 @@
                 "expert": false
               },
               {
-                "format": "int4",
+                "format": "u4_g32_zp_fp16",
                 "n": 1024,
                 "k": 2560,
                 "count": 2,
@@ -13130,7 +13130,7 @@
                 "expert": false
               },
               {
-                "format": "int4",
+                "format": "u4_g32_zp_fp16",
                 "n": 2560,
                 "k": 4096,
                 "count": 1,
@@ -13138,7 +13138,7 @@
                 "expert": false
               },
               {
-                "format": "int4",
+                "format": "u4_g32_zp_fp16",
                 "n": 2560,
                 "k": 9216,
                 "count": 1,
@@ -13146,7 +13146,7 @@
                 "expert": false
               },
               {
-                "format": "int4",
+                "format": "u4_g32_zp_fp16",
                 "n": 8192,
                 "k": 2560,
                 "count": 1,
@@ -13154,7 +13154,7 @@
                 "expert": false
               },
               {
-                "format": "int4",
+                "format": "u4_g32_zp_fp16",
                 "n": 9216,
                 "k": 2560,
                 "count": 2,
@@ -14236,7 +14236,7 @@
           "dflash": {
             "bytes": 686410752,
             "params": 1291904512,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 834355200,
@@ -14779,7 +14779,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 521472000,
@@ -15379,7 +15379,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 521472000,
@@ -16214,7 +16214,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 521472000,
@@ -19712,7 +19712,7 @@
         },
         "drafters": {
           "dflash": {
-            "bytes": 833924608,
+            "bytes": 872804608,
             "params": 784767104,
             "rows": 8,
             "per_draft": false,
@@ -19731,6 +19731,14 @@
               ]
             },
             "linears": [
+              {
+                "format": "bf16",
+                "n": 2880,
+                "k": 14400,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
               {
                 "format": "conv:q8",
                 "n": 512,
@@ -19752,14 +19760,6 @@
                 "n": 2880,
                 "k": 7680,
                 "count": 8,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "conv:q8",
-                "n": 2880,
-                "k": 14400,
-                "count": 1,
                 "head": false,
                 "expert": false
               },
@@ -20337,7 +20337,7 @@
           "dflash": {
             "bytes": 205057024,
             "params": 385906176,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 417177600,
@@ -20816,7 +20816,7 @@
         },
         "drafters": {
           "dflash": {
-            "bytes": 833924608,
+            "bytes": 872804608,
             "params": 784767104,
             "rows": 8,
             "per_draft": false,
@@ -20835,6 +20835,14 @@
               ]
             },
             "linears": [
+              {
+                "format": "bf16",
+                "n": 2880,
+                "k": 14400,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
               {
                 "format": "conv:q8",
                 "n": 512,
@@ -20856,14 +20864,6 @@
                 "n": 2880,
                 "k": 7680,
                 "count": 8,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "conv:q8",
-                "n": 2880,
-                "k": 14400,
-                "count": 1,
                 "head": false,
                 "expert": false
               },
@@ -22487,7 +22487,7 @@
         },
         "drafters": {
           "dflash": {
-            "bytes": 833924608,
+            "bytes": 872804608,
             "params": 784767104,
             "rows": 8,
             "per_draft": false,
@@ -22506,6 +22506,14 @@
               ]
             },
             "linears": [
+              {
+                "format": "bf16",
+                "n": 2880,
+                "k": 14400,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
               {
                 "format": "conv:q8",
                 "n": 512,
@@ -22527,14 +22535,6 @@
                 "n": 2880,
                 "k": 7680,
                 "count": 8,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "conv:q8",
-                "n": 2880,
-                "k": 14400,
-                "count": 1,
                 "head": false,
                 "expert": false
               },
@@ -23002,7 +23002,7 @@
         },
         "drafters": {
           "dflash": {
-            "bytes": 833924608,
+            "bytes": 872804608,
             "params": 784767104,
             "rows": 8,
             "per_draft": false,
@@ -23021,6 +23021,14 @@
               ]
             },
             "linears": [
+              {
+                "format": "bf16",
+                "n": 2880,
+                "k": 14400,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
               {
                 "format": "conv:q8",
                 "n": 512,
@@ -23042,14 +23050,6 @@
                 "n": 2880,
                 "k": 7680,
                 "count": 8,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "conv:q8",
-                "n": 2880,
-                "k": 14400,
-                "count": 1,
                 "head": false,
                 "expert": false
               },
@@ -23841,7 +23841,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 1042944000,
@@ -24997,7 +24997,7 @@
         },
         "drafters": {
           "dflash": {
-            "bytes": 833924608,
+            "bytes": 872804608,
             "params": 784767104,
             "rows": 8,
             "per_draft": false,
@@ -25016,6 +25016,14 @@
               ]
             },
             "linears": [
+              {
+                "format": "bf16",
+                "n": 2880,
+                "k": 14400,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
               {
                 "format": "conv:q8",
                 "n": 512,
@@ -25037,14 +25045,6 @@
                 "n": 2880,
                 "k": 7680,
                 "count": 8,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "conv:q8",
-                "n": 2880,
-                "k": 14400,
-                "count": 1,
                 "head": false,
                 "expert": false
               },
@@ -25841,7 +25841,7 @@
         },
         "drafters": {
           "dflash": {
-            "bytes": 833924608,
+            "bytes": 872804608,
             "params": 784767104,
             "rows": 8,
             "per_draft": false,
@@ -25860,6 +25860,14 @@
               ]
             },
             "linears": [
+              {
+                "format": "bf16",
+                "n": 2880,
+                "k": 14400,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
               {
                 "format": "conv:q8",
                 "n": 512,
@@ -25881,14 +25889,6 @@
                 "n": 2880,
                 "k": 7680,
                 "count": 8,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "conv:q8",
-                "n": 2880,
-                "k": 14400,
-                "count": 1,
                 "head": false,
                 "expert": false
               },
@@ -26748,7 +26748,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 521472000,
@@ -27737,7 +27737,7 @@
           "dflash": {
             "bytes": 337093632,
             "params": 634425856,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 521472000,
@@ -30473,8 +30473,8 @@
         },
         "drafters": {
           "mtp": {
-            "bytes": 231448064,
-            "params": 410484608,
+            "bytes": 33267200,
+            "params": 58163072,
             "expert_bytes": 718405632,
             "expert_params": 1277165568,
             "experts": 128,
@@ -30551,16 +30551,22 @@
                 "count": 128,
                 "head": false,
                 "expert": true
-              },
-              {
-                "format": "gguf:Q4_0",
-                "n": 131072,
-                "k": 2688,
-                "count": 1,
-                "head": true,
-                "expert": false
               }
             ],
+            "head": {
+              "bytes": 374341632,
+              "params": 352321536,
+              "linears": [
+                {
+                  "format": "gguf:Q8_0",
+                  "n": 131072,
+                  "k": 2688,
+                  "count": 1,
+                  "head": true,
+                  "expert": false
+                }
+              ]
+            },
             "rows": 1,
             "per_draft": true
           }
@@ -31603,7 +31609,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 1042944000,
@@ -34764,7 +34770,7 @@
           "dflash": {
             "bytes": 686410752,
             "params": 1291904512,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 834355200,
@@ -36734,7 +36740,7 @@
           "dflash": {
             "bytes": 205057024,
             "params": 385906176,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 286064640,
@@ -37609,7 +37615,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 546304000,
@@ -38622,7 +38628,7 @@
           "dflash2": {
             "bytes": 284871168,
             "params": 268018944,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 286064640,
@@ -39362,7 +39368,7 @@
           "dflash": {
             "bytes": 205057024,
             "params": 385906176,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 417177600,
@@ -40527,7 +40533,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 715161600,
@@ -42977,7 +42983,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 1042944000,
@@ -46207,7 +46213,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 715161600,
@@ -47992,7 +47998,7 @@
           "dflash2": {
             "bytes": 955189760,
             "params": 1797264640,
-            "rows": 8,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 1042944000,
@@ -50000,8 +50006,8 @@
         },
         "drafters": {
           "mtp": {
-            "bytes": 231448064,
-            "params": 410484608,
+            "bytes": 33267200,
+            "params": 58163072,
             "expert_bytes": 718405632,
             "expert_params": 1277165568,
             "experts": 128,
@@ -50078,16 +50084,22 @@
                 "count": 128,
                 "head": false,
                 "expert": true
-              },
-              {
-                "format": "gguf:Q4_0",
-                "n": 131072,
-                "k": 2688,
-                "count": 1,
-                "head": true,
-                "expert": false
               }
             ],
+            "head": {
+              "bytes": 374341632,
+              "params": 352321536,
+              "linears": [
+                {
+                  "format": "gguf:Q8_0",
+                  "n": 131072,
+                  "k": 2688,
+                  "count": 1,
+                  "head": true,
+                  "expert": false
+                }
+              ]
+            },
             "rows": 1,
             "per_draft": true
           }
@@ -52878,7 +52890,7 @@
           "dflash": {
             "bytes": 686410752,
             "params": 1291904512,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 834355200,
@@ -53578,7 +53590,7 @@
           "dflash": {
             "bytes": 205057024,
             "params": 385906176,
-            "rows": 16,
+            "rows": 0,
             "per_draft": false,
             "head": {
               "bytes": 286064640,

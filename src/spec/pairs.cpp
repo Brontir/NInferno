@@ -259,19 +259,7 @@ StepSeconds priced_steps(const Profile& tune, const StepPrices& prices,
         if (m.config.enabled() && m.rounds > 0) { labels.insert(m.config.label()); }
     }
     for (const auto& label : labels) {
-        const auto config = SpecConfig::parse(label);
-        // A start whose artifact serves this drafter through its proposal head drafts every round
-        // through it (product model_draft_head), whatever the label: where the lab measured the
-        // "+head" twin too, a label measured with the full head is not what the start runs. Its
-        // acceptance is the full head's, and priced at the start's head rows it would look both
-        // cheaper and more accepting than either measurement (Qwen4's sibling quantizations took
-        // mtp:3 over the measured mtp:2+head this way).
-        if (!config.proposal_head && head_rows != nullptr &&
-            head_rows->of(mode_name(config.mode)) > 0) {
-            SpecConfig twin    = config;
-            twin.proposal_head = true;
-            if (labels.contains(twin.label())) { continue; }
-        }
+        const auto config      = SpecConfig::parse(label);
         const ProposalRows lab = config.proposal_head ? tune.proposal_rows : ProposalRows{};
         if (const auto round = prices.round(config, head_rows != nullptr ? *head_rows : lab)) {
             out.round[label] = *round;

@@ -119,6 +119,7 @@ std::optional<QType> format_of_facts(std::string_view format) {
     if (name.starts_with("gguf:")) {
         name = name.substr(5);
         if (name == "q8_0") { return QType::Q8_G32_FP16; }
+        if (name == "mxfp4" || name == "nvfp4") { return find_format(name); }
         name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
     } else if (name == "f32" || name == "fp32" || name == "f16") {
         name = "bf16";
@@ -153,7 +154,9 @@ RoundFacts parse_round_facts(const nlohmann::json& doc) {
             f.rows      = d.at("rows").get<std::int32_t>();
             f.per_draft = d.at("per_draft").get<bool>();
             if (const auto h = d.find("head"); h != d.end()) { f.head = parse_pass(*h); }
-            if (f.rows < 1) { throw std::runtime_error("round facts: a drafter's rows below 1"); }
+            if (f.rows < (f.per_draft ? 1 : 0)) {
+                throw std::runtime_error("round facts: a drafter's rows are malformed");
+            }
             out.drafters[mode] = f;
         }
     } catch (const nlohmann::json::exception& error) {
@@ -397,12 +400,13 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
     const auto d           = impl_->facts.drafters.find(mode);
     if (d == impl_->facts.drafters.end()) { return std::nullopt; }
     const DraftFacts& drafter = d->second;
-    // A drafter that drafts a block at once runs its whole block for one request, and from two on
-    // only the anchor and the k drafts the round verifies (program::dflash_draft_width). A width
-    // --dflash-draft-width or a load bound forces is not priced: the default's is.
-    const std::int32_t each =
-        drafter.per_draft || streams < 2 ? drafter.rows : std::min(drafter.rows, config.k + 1);
-    const double passes = drafter.per_draft ? double(config.k) : 1.0;
+    // A drafter that drafts a block at once runs over the anchor and the k drafts the round
+    // verifies, its whole block for one request where its family does
+    // (program::dflash_draft_width). A width --dflash-draft-width or a load bound forces is not
+    // priced: the default's is.
+    const bool own          = drafter.per_draft || (streams < 2 && drafter.rows > 0);
+    const std::int32_t each = own ? drafter.rows : config.k + 1;
+    const double passes     = drafter.per_draft ? double(config.k) : 1.0;
     if (!impl_->add(step, drafter.pass, impl_->drafters.at(mode), each * streams, streams,
                     passes)) {
         return std::nullopt;
