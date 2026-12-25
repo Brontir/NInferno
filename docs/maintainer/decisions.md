@@ -727,7 +727,6 @@ closure's frontier, one between parts stays at its part's end. `ninferno_qwen3_5
 (Qwen3.5 9B MTP Q4_K_M, RTX 5070 Ti): every restore case byte-exact against its cold prefill. The prefill tail count (`prompt_tail.cpp`,
 DECISIONS 62) reads where the program places the capture, so it drops the call without a change.
 
-
 ## 64. Served speculation = the tune's round cost × the requests' acceptance; acceptance is the model's and the text's, not the card's (30.10, measured)
 
 **Question.** The plan's speculation gain is above the gain measured on the hard question set
@@ -1550,7 +1549,6 @@ mdecl3.sh, queued); a rate for V100 boards transfers by SMs x reference clock; V
 by its own linears' class (rest_weights), its routed banks at kMoeRoutedEta's Ada shares capped by the
 file's class rate (the same SMs decode them; no census); the 8 extra small
 kernels a Qwen step are not launches the model counts (about 40 us, 0.3 %).
-
 
 ## 73. The worth prices the benchmark's request mix (#507, 08.11, measured)
 
@@ -3513,7 +3511,6 @@ int8 call goes past the table to the cost model and its own tuned W4A8 band. `ro
 are deleted, and with them the loader, the tuner's path over a band and their tests. The selector goldens move at
 T 9-32 only (none at T <= 8).
 
-
 ## 106. One load table for every speculation profile: the joint verify priced on the card (#1315, 03.12, measured)
 
 **Question.** The load table (how deep `--spec auto` drafts at C concurrent requests) came from six sources: a
@@ -4403,7 +4400,6 @@ law past 8 rows passes; its open cells are the list a law must shrink.
 The choice's estimate of a narrow chunk is itself high (4675 against about 2500 tok/s measured at chunk 128); that is the prefill law's to close (#1531).
 
 The prompt's attention is left out: it grows with the prompt, not with the chunk, and costs both pools alike. No constant is added: the chunks are the ladders', the prompts and answers DECISIONS 73's, the rates the choice's.
-
 
 ## 121. Under the expert offload a start prices the cache's misses into the depth and the load table (#1570, #1584, epic E1, 16-17.12, stand exam on six cards)
 
@@ -7994,6 +7990,113 @@ tokens greedy, no drafter. Under `--activations exact` every token's log-probabi
 compared) and Gemma 4 12B (2,282). In the default mode 21 and 22 of the 24 part somewhere, at a place where the two likeliest tokens were at most 1.25 apart, nearly
 always 0.25 or less; up to there a token's log-probability moves by 0.019 and 0.033 on average.
 
+## 169. A state is worth the turns that would go on from it: one person on a card without host memory finds the conversation at every turn (25.12, streams on the host, a simulation of people, servers on two boards)
+
+**Question.** A server without host memory keeps two states beside the one of the running request. One person chats with it, and in twelve
+turns the whole conversation is read again from its first token at every second one or so: 217 ms to the first token on an RTX 2080 Ti
+where 75 would do. Three images, one conversation. Which two are worth keeping, and why does the cache keep others?
+
+**Decision.** A conversation has several points it may go on from: the end of the last answer, the end of the question before it, the
+anchor before that question, and a beginning that it shares with others. What a state is worth is the turns to come that would go on from
+it, times what each of them saves over the next best state that stays.
+
+- *Which point the next turn goes on from.* The server measures it on every turn, by the text: the last question and the last answer as it
+  was generated, the last question alone, or only an earlier one (`TurnPoints`, `tell_where_it_begins`). An answer's end begins at a half, an
+  edit at one turn in sixteen, one more sixteenth for each question further back.
+- *A capture without room* may take the place of the conversation's own anchor, by the same prices, as it may that of another's state.
+- *A request that goes on from an anchor* keeps the branch it leaves while there is room for both. Without room it takes the conversation
+  over, its own only. No point past the anchor stays then, the end of the last question neither, though the prompt may read up to it again:
+  its keys are cut, and a page closed on the way there would leave a point without them.
+- *A waiting state is needed only by turns that come after another's request.* The uses of 154 are multiplied by the share of the
+  conversation's turns that did, begun with the server's usual share. Ten questions in a row and then a new chat: no state had to wait.
+- *An idle conversation counts as long as it is after its next turn* where the running one asks for its place: its uses times 1 + d/L, d what
+  its last turn added, L its length. The running one has just had the turn that the others are still to have. Weighed as they are, each new
+  state was the longest, and among people in strict turns, more than there are places, it took the place of the one whose turn was next.
+- *A shared beginning* is worth one use for each conversation begun with it in the window, and the next turns of the idle ones, as often as
+  they are expected. Their own states stand in for it while they are there. What two conversations have asked for word for word is a
+  beginning too, behind their question: no number of requests is needed to tell, so it holds for the first request of a server as for the
+  thousandth.
+- *Whose next turn a request is* the cache knows by the session key, or by the questions the prompt begins with, also when none of the
+  conversation's states is left.
+- *A request lets go of what it went on from* at its first capture, when it has a state of its own. Only a conversation's first turn holds
+  its beginning to the end: another conversation has just asked for it.
+- *What a request holds is counted when asked*, at an admission and at a capture. The program kept a tally of each running request's pages and
+  images beside the pages, and it had to be told wherever another owner let go of what the two share; where that was missed, a later step
+  stopped the engine («resource subtraction underflow»). Now that conversations are taken over and prefixes go while a request runs, such
+  places are many, and random servers (#1729) found them one after another.
+- *A capture in the image of an old checkpoint* writes the drafter's sliding rows, which live in that image too, when it is published and not
+  when it begins: a cancel gives the checkpoint back with the rows it had.
+
+**Why.** After turn 1 the three images hold the answer's end, the question's end and the anchor. Turn 2 goes on from the question's end, and
+its own capture finds no room: only other conversations could give way, and there are none. Turn 3 finds the anchor, and an anchor's owner
+was always kept beside the request, so it needed a fourth image, did not fit, and began at the root. Each half alone leaves every third turn
+at the root. The rest of the decision is what came up once a conversation's own states were priced: a system prompt that the running
+request held for the whole turn kept the image which the next turn needed; a prefix counted by all the requests that began with it pushed
+out the states of the very conversations that asked for it; counted by the conversations alone, it was lost under three people who share it.
+
+**Exam.** Simulated people over an engine that is nothing but its state, tokens computed, before / after (the least possible):
+
+| | before | after | least |
+|---|---:|---:|---:|
+| 20 mixes: one, two and three people, with and without keys, edits, a system prompt | 2,549,907 | 1,248,528 | 410,632 |
+| 12 long ones behind a system prompt of 4,000 tokens | 3,131,573 | 1,754,861 | 534,294 |
+| 64 others: answers handed back, one and four states, two lanes, host memory, bursts | 5,919,868 | 3,675,090 | 1,548,940 |
+| 36 of two to four people in strict turns, two and four images, a system prompt of 300 to 6,000 tokens | 2,070,545 | 1,088,615 | |
+
+One of the 96 mixes got worse, by 2.1 %: three people whose prompts carry no cache marks. Of the 36 none did. Three and four people in turns
+over two images, twelve questions each:
+
+| in turns | system prompt | before | without the rule for idle conversations | after |
+|---|---:|---:|---:|---:|
+| three | 300 / 1,500 / 4,000 | 63,900 / 65,100 / 67,600 | 70,766 / 84,906 / 50,899 | 38,414 / 43,969 / 50,899 |
+| four | 300 / 1,500 / 4,000 | 86,023 / 87,223 / 89,723 | 91,371 / 82,134 / 72,596 | 63,922 / 73,018 / 71,840 |
+
+The last question sent again while somebody else's answer runs, two lanes: of a prompt of 1,966 tokens 1,266, 520 and 198 are computed
+before with two, three and four kept states, 535, 109 and 66 after (384 conversations each).
+
+The four streams of 154, prompt tokens computed against before that decision: −17.4, −0.5, −21.6 and −20.4 % (with 154: −17.4, −0.5, −22.5
+and −20.5 %).
+
+Servers, twelve turns, no host memory, one lane, before / after:
+
+| | | found before | first token, mean / worst | found after | first token, mean / worst |
+|---|---|---:|---:|---:|---:|
+| Qwen3.5 4B Q4_K_M, RTX 2080 Ti | one person | 4 of 11 | 217 / 578 ms | 11 of 11 | 74 / 120 ms |
+| | two in turns | 2 of 22 | 314 / 686 ms | 22 of 22 | 80 / 121 ms |
+| | four chats behind 2,950 tokens | 2 of 12 | 232 / 905 ms | 9 of 12 | 96 / 141 ms |
+| | three people behind them | 1 of 12 | 219 / 367 ms | 2 of 12 | 194 / 367 ms |
+| the same, RTX 4070 Ti | one person | 4 of 11 | 70 / 145 ms | 11 of 11 | 32 / 50 ms |
+| | two in turns | 3 of 22 | 107 / 231 ms | 22 of 22 | 34 / 52 ms |
+| Gemma 4 12B Q4_K_M, RTX 4070 Ti | one person | 4 of 11 | 176 / 366 ms | 11 of 11 | 79 / 135 ms |
+| | two in turns | 3 of 22 | 273 / 598 ms | 22 of 22 | 86 / 141 ms |
+| Qwen3 8B Q4_K_M, RTX 4070 Ti | one person | 8 of 11 | 58 / 114 ms | 11 of 11 | 45 / 80 ms |
+| | two in turns | 11 of 22 | 134 / 455 ms | 22 of 22 | 59 / 151 ms |
+
+**Tried and left.**
+- A system prompt as a floor under what a conversation's own states save: 3 % more tokens in the 20 mixes.
+- Uses counted over the requests a new server has seen so far, instead of 32: 7 % more.
+- As many turns to come as a conversation has had, at most: 5 % more in the mix of sessions, 2 % where six take turns, 3 % fewer in the
+  bursts; with twice or four times as many the gain is gone and the loss stays.
+- The waiting share begun with one: 4 % more in the bursts.
+- The growth of an idle conversation taken from the running one's last turn and not from its own: 0.3 % more over the 132 cases.
+- A first turn that lets its beginning go like any other: the system prompt is read again in every new chat.
+- Where a turn goes on from, told by the state it was given: a conversation without states tells nothing, and the ends of answers that a
+  template never hands back kept their images.
+
+**What it costs.** Of two people who each have one state, one edits a lot: with a system prompt of 4,000 tokens and 15 % of the turns edits,
+the prompt loses its image to the anchor, by price, and a new chat reads it again more often than before (4,605 tokens in the first turn on
+average for one person, before 2,604), while all the turns together compute 70 % less. The bursts of 154 compute 1.1 % more. Planning takes
+no longer: 40 idle conversations, the host of a Quadro GV100, median / worst of 160 requests, before and after: 1.8 / 4.4 and 1.5 / 4.0 ms
+with a host tier, 0.9 / 8.2 and 0.8 / 8.6 without one.
+
+**What is open.** A plan is not charged for the points that it takes from its own conversation: one that begins at the anchor in place, and
+so gives up the end of the last question, costs the same as one that keeps it. And a request may go on from the end of a question only while
+that state is kept beside it. Offered in place too, a question sent again would never begin at the root (80 of 384 times now with two states,
+none with three): issue #1738.
+
+**What would reverse it.** A client whose edits go further back than one question as a rule, or a model whose states are so small that
+three images are no limit.
+
 ## 170. A few tokens of a Gemma 4 prompt go to CTAs of 16 rows whose warps are the stages of a line (24.12, calls on five boards, byte tests, sessions through the server)
 
 **Question.** DECISIONS 155 gave a prompt's calls of every width one arithmetic, and those of 1 to 16 tokens paid for it. A sliding layer's
@@ -8211,6 +8314,39 @@ requests to 84,928, 81,344, 92,672 and 65,536; without the copies it would be 92
 - *A copy as its own round, today's rule, from three tokens on:* a chat's copies then displace the drafter's better chain.
 
 **What would reverse it.** A served cell of chats that loses 1 % or more against `--ngram-draft-tokens 0`, twice, in the paired protocol.
+
+## 174. A Qwen4 prompt leaves the MTP block its keys, and only the last token goes through it (24.12, whole prompts on an RTX 4060 Ti and an RTX 5090)
+
+**Question.** With MTP on, a chunk of a Qwen4 prompt went through the whole MTP block: `eh_proj` over the four streams, two mixes, the sparse
+attention and the experts, for every token of it. The next draft reads one column of that, the prompt's last. The others matter to the block
+only as keys and values. Qwen 3.5 has long done it so (`TextContext::mtp_prefill_chunk`).
+
+**Decision.** A chunk's tokens before the read one take `TextContext::qwen4_mtp_append`: `eh_proj`, the first mix, the key and value slices of
+the attention's projection into the cache, the indexer's keys into its pools and tail. No queries, no attention, no experts, no second mix.
+The prompt's last token then goes through the whole block in a call of one, as a decode step's does. A chunk that is not the prompt's last
+has no such token. `ops::qwen4_qsa_index_prepare` takes a call without queries and leaves the pools alone.
+
+**Measured.** Prompts with two MTP drafts, tokens a second, before -> now, chunks of 4096, runs in the order before, after, after, before:
+
+| Prompt | 64 | 1024 | 4096 | 8192 |
+|---|---:|---:|---:|---:|
+| RTX 4060 Ti, UD-IQ2_XXS | 1266 -> 1298 | 4039 -> 4141 | 4802 -> 4942 | 4724 -> 4869 |
+| RTX 5090, UD-IQ3_XXS | 3876 -> 3929 | 17 443 -> 17 816 | 20 691 -> 21 153 | 20 380 -> 20 849 |
+
+The forecast, written before the code, was 2.3 % at 4096 tokens and nothing at 64. It took the block for 27 ms of a chunk and the keys for 8.
+Against the same prompt without MTP the RTX 4060 Ti gives 37 ms and 12, the RTX 5090 6.6 and 2.3.
+
+**Memory.** The workspace no longer holds the block's experts at a chunk's width. A start plans 0.5 GB less, and the context gets it: with
+UD-IQ2_XXS a 16 GB board goes from 202 112 to 240 384 tokens, an RTX 4090 from 844 352 to 920 768.
+
+**The answer.** The block only proposes, so no token of the answer hangs on it. In the exact mode the texts are the same. The drafts can
+move: the keys of a prompt's tokens come from the same kernels as before, the last column from a call of one instead of a chunk's. On the
+RTX 4060 Ti 64.0 % of the drafts were taken for 63.1 (256 tokens after 1024), on the RTX 5090 59.8 % both times. In conversations of three
+turns on the RTX 4060 Ti the first token comes after 190 ms for 195 at one request, 2014 for 2049 at four, and the server is ready after 76 s
+for 78 (two starts each, 75 to 80).
+
+**Checked by** `ninferno_qwen4_qsa_test` (in every case the pools of a call without queries are the bytes of the whole call's) and
+`ninferno_qwen4_exact_calls_test` (generation with MTP).
 
 ## 175. Where one request copies a long passage, a round verifies up to 63 copied tokens and runs no drafter (24.12, three models of the Qwen family and Gemma 4, servers on seven boards)
 
@@ -8741,6 +8877,498 @@ Pricing the whole round on the analyzer's curves in place of the weights' bytes 
 board follows once the round's changes of this train are in. A plan made before the first conversion of a file has no price of the round for a model
 without a measured pair in the registry; the start that follows reads it from the converted file.
 
+## 189. A wide call's up projection keeps its weights and lets the columns pass (25.12, the kernel on five boards, the mix on seven, whole prompts of the exact mode on two)
+
+**Question.** In the exact mode a Qwen4 prompt's mix runs in FP32. On an RTX 3090 its up kernel took 1.26 to 1.34 of the mix's 2.35 ms at 4096
+tokens ([decision 177](#177-qwen4s-fp32-mixes-divide-without-the-compilers-function-call-and-the-wide-one-stages-without-a-shuffle-both-made-it-spill-on-rtx-30-and-40-2412-the-mixs-time-on-five-boards-whole-prompts-and-answers-on-four)), and the products alone take 0.43: m16n8k16 of BF16 accumulated in FP32 goes at 254 multiply-adds a clock and
+SM on RTX 30 and 40, half of the tensor cores' rate (measured on an RTX 3060 and an RTX 4070 Ti).
+
+**Why.** A CTA loaded and decoded the weights of 64 channels, staged 32 columns, multiplied and ended. One fits an SM, so nobody multiplied
+while it loaded. A call of 4096 tokens did that 4096 times.
+
+**Decision.** `up_wide_kernel`: a CTA an SM, which has the weights of its 64 channels decoded in registers and takes units of 16 columns one
+after another. The next unit's columns are loaded and staged in a second buffer while this one is multiplied. The CTAs share the units of the
+call evenly, in one row: channels by columns. So each reads its weights once or twice in a call, no SM waits for another, and a call of 17
+columns and one of 4096 have the same kernel. The products, their order and the sums are `up_mma_kernel`'s, and so are the bytes. It replaces
+both cuts of that kernel for wide calls, 16 warps a CTA and 4.
+
+**What it took**, each found by a run that was slower without it (RTX 4070 Ti, Q8_0, 4096 tokens, us):
+- The residual goes through shared memory too. Loaded by the lanes that need it, a tile ahead, it arrived late: 688 -> 554.
+- What a warp does beside its products, the outputs of the unit before, the first tile's gates, the next unit's columns, falls into other
+  quarters of the unit for each of the four warps on a register file: the others keep its tensor core busy. 554 -> 530.
+- No register is spilled. 512 threads have 128 each, and 64 of them are weights. Scales and mins wait in shared memory, and there is no
+  `__syncwarp`: for sm_80 to sm_89 it is a function call, and everything that lived across it was spilled. 625 with one, 497 without.
+
+**Shares.** An even share over the SMs gives the busiest CTA the fewest units, and units of two groups of channels, whose weights it loads one
+after another. On an RTX 4060 Ti (34 SMs) a call of 17 to 32 columns was 11 to 13 % slower than before with it. Now a CTA stays with its
+channels where the busiest one gets no unit more by that: 32 CTAs there, 60 or 32 on an RTX 4070 Ti, two or four a group on larger boards.
+
+**One tile on 32 to 63 SMs keeps the older kernel** (`up_in_a_tile`). A board with an SM a group but not two gives a CTA of the new kernel two
+units, and that CTA waits for all its weights before the first product. The older one multiplies while they arrive. On the RTX 4060 Ti the new kernel took
+50.0 to 53.6 us at 17 to 32 columns with Q8_0 against 46.9 to 50.8; with this rule 46.2 to 50.8.
+
+**The kernel explains the whole.** 83 times 0.66 ms is 4.3 % of the 1.28 s that an RTX 3090 took for 4096 exact tokens, 83 times 0.48 ms 2.1 %
+of an RTX 4060 Ti's 1.87 s. Whole prompts gained 4.1 and 2.3 %.
+
+**Measured.** The up kernel alone, us, before -> now (the better of the two older cuts):
+
+| up kernel, 4096 columns | Q8_0 | BF16 |
+|---|---:|---:|
+| RTX 5090 | 358 -> 186 | 414 -> 203 |
+| RTX 3090 | 1255 -> 593 | 1307 -> 585 |
+| RTX 4070 Ti | 852 -> 498 | 927 -> 532 |
+| RTX 4060 Ti | 1346 -> 865 | 1411 -> 921 |
+| RTX 3060 | 2503 -> 1583 | 2666 -> 1656 |
+
+One mix of the exact mode, us, before -> now, by its columns:
+
+| up in Q8_0 | 17 | 24 | 32 | 40 | 64 | 128 | 4096 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 23.0 -> 18.0 | 24.7 -> 21.0 | 23.7 -> 20.9 | 29.4 -> 21.2 | 31.0 -> 23.7 | 47.6 -> 40.9 | 834 -> 595 |
+| RTX 5070 Ti | 26.7 -> 21.1 | 28.4 -> 24.1 | 29.8 -> 24.9 | 42.9 -> 39.2 | 47.7 -> 40.1 | 63.5 -> 50.5 | 1678 -> 1345 |
+| RTX 4090 | 27.1 -> 25.8 | 28.1 -> 28.5 | 27.6 -> 29.0 | 35.5 -> 31.1 | 38.2 -> 35.0 | 53.9 -> 50.8 | 1114 -> 910 |
+| RTX 4070 Ti SUPER | 30.9 -> 28.4 | 32.5 -> 31.4 | 31.9 -> 32.1 | 49.5 -> 48.3 | 52.9 -> 50.1 | 72.5 -> 61.9 | 1834 -> 1597 |
+| RTX 4070 Ti | 41.8 -> 39.4 | 44.8 -> 44.0 | 46.1 -> 45.8 | 53.8 -> 52.0 | 60.0 -> 57.6 | 106 -> 97.5 | 2051 -> 1832 |
+| RTX 4060 Ti | 46.9 -> 46.2 | 50.2 -> 49.7 | 50.8 -> 50.8 | 62.6 -> 58.3 | 67.8 -> 65.5 | 124 -> 117 | 3436 -> 3070 |
+| RTX 3060 | 75.5 -> 74.0 | 79.8 -> 78.2 | 81.9 -> 80.5 | 125 -> 114 | 144 -> 133 | 230 -> 209 | 5694 -> 5078 |
+
+| up in Q4_K | 17 | 24 | 32 | 40 | 64 | 128 | 4096 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 24.0 -> 18.5 | 25.3 -> 21.4 | 24.1 -> 21.3 | 29.8 -> 21.7 | 30.4 -> 23.9 | 47.9 -> 40.8 | 848 -> 605 |
+| RTX 5070 Ti | 26.1 -> 21.2 | 27.8 -> 24.3 | 28.7 -> 25.3 | 43.4 -> 39.0 | 46.8 -> 39.1 | 63.0 -> 50.4 | 1666 -> 1361 |
+| RTX 4090 | 25.9 -> 23.6 | 27.6 -> 26.2 | 26.8 -> 26.6 | 35.0 -> 28.2 | 36.6 -> 31.4 | 54.6 -> 47.9 | 1192 -> 924 |
+| RTX 4070 Ti SUPER | 29.9 -> 25.6 | 31.3 -> 28.5 | 31.4 -> 29.1 | 49.3 -> 45.6 | 53.1 -> 47.0 | 75.5 -> 59.4 | 1971 -> 1629 |
+| RTX 4070 Ti | 41.4 -> 39.6 | 44.5 -> 44.1 | 45.5 -> 46.3 | 55.9 -> 48.0 | 62.2 -> 53.9 | 111 -> 94.1 | 2247 -> 1862 |
+| RTX 4060 Ti | 46.1 -> 45.2 | 49.2 -> 48.7 | 49.9 -> 49.9 | 63.0 -> 54.4 | 68.1 -> 62.0 | 129 -> 114 | 3588 -> 3134 |
+| RTX 3060 | 78.6 -> 69.7 | 82.3 -> 73.4 | 85.7 -> 75.2 | 130 -> 108 | 150 -> 128 | 245 -> 206 | 6294 -> 5197 |
+
+Of 165 shapes with Q8_0, Q4_K and BF16 154 are faster. An RTX 4090 loses 0.4 and 1.4 us at 24 and 32 columns with Q8_0.
+It has four SMs a group, and the older cut gave each a quarter of the weights and half of the products of a CTA of the new kernel, which leaves half
+of the SMs idle there. Tried and not taken: a CTA for every 8 columns of the call where the SMs hold them all (up to 32 columns on that board, 40 on an
+RTX 5090). 24 columns came out 3 % faster than before, 32 stayed 4 % slower: 128 CTAs each read the weights of their 64 channels, 8.4 MB from the L2
+for 2.1. On the RTX 5090 Q8_0 stayed as it was, Q4_K gained up to 5 %, BF16 lost 4 to 10 %.
+
+Whole prompts of the exact mode, INT8 keys, chunks of 4096, tokens a second, the order before, after, after, before:
+
+| Prompt | 64 | 1024 | 4096 |
+|---|---:|---:|---:|
+| RTX 3090, UD-IQ3_XXS | 1496 -> 1532 | 2956 -> 3068 | 3202 -> 3333 |
+| RTX 4060 Ti, UD-IQ2_XXS | 902 -> 934 | 1991 -> 2029 | 2194 -> 2244 |
+
+## 191. A Qwen4 round of 64 columns costs 3.3 usual ones, and the step after it half of what it did (24.12, kernels of real rounds on an RTX 3090, the step's time on five boards)
+
+**Question.** A copy out of the context makes a round of one request up to 64 columns wide ([decision 160](#160-a-verifys-gated-deltanet-layer-past-its-projection-is-one-launch-2412-byte-tests-on-five-architectures-the-calls-time-on-four-boards-servers-of-two-models-on-seven)). Of Qwen4 35B-A3B UD-IQ3_XXS on
+an RTX 3090 such a round took 49.1 ms and a usual one, of four columns, 10.4 (nsys over a server that answers renames in a file). By their
+bytes a wide round is worth 16 ms: 14.2 GB of experts, of which 64 tokens touch about four fifths, at the board's rate. The aim was 2.5 usual
+rounds.
+
+**Where it stands.** The seventh batch took it to 31.7 ms, 3.3 usual rounds of 9.5: the experts of 64 tokens
+([decision 184](#184-a-verifys-expert-tiles-go-by-the-work-of-an-expert-not-by-the-calls-64-tokens-2412-a-layers-times-on-six-boards-servers-on-four)), one kernel for the recurrent layer's convolution, record and recurrence (decision 180), the row attention at
+every width ([decision 163](#163-over-int8-keys-a-qwen4-prompts-row-has-its-attention-kernel-by-its-place-in-the-context-not-by-the-call-that-carries-it-2412-the-kernels-times-on-eight-boards-whole-prompts-on-an-rtx-5090-an-rtx-4090-and-an-rtx-4060-ti-a-real-qwen4s-bytes)). The aim is now 3.0. Of the 31.7 ms:
+
+| Kernels | ms |
+|---|---:|
+| the experts of 41 layers | 16.8 |
+| the other Q8_0 and Q6_K matrices | 3.6 |
+| the hyper-connection mixes, in the chain of five kernels | 3.2 |
+| the recurrent layers (30 of 65 us) | 2.0 |
+| the head, over 64 columns and over one | 1.9 |
+| the sparse attention (10 of 120 us) | 1.2 |
+| routes: the router, their choice, the rounding for int8 | 1.8 |
+| sampling | 0.75 |
+
+and 1.0 ms between two such rounds, 0.79 of it one kernel, the fold.
+
+**What the fold does.** A verify call does not know which of its columns will stay. It runs the recurrent layers from a copy of the state and
+leaves of each column the key, the value and the two gates, 12 KB a layer; when the drafts are judged, one launch runs the accepted columns
+again, all layers at once, over the states themselves. The records hold what the fold reads and nothing else: 23.5 MB for 64 columns, 1 % of
+the round. The fold replays every accepted column, since each changes the state.
+
+**The fold's change.** A CTA has sixteen rows of a head's state of 128 by 128. It read a column's key, value and gates when it came to the
+column: two waits for the L2 a column, one after another. Now it asks for its part of all accepted columns together with the state and keeps them
+in shared memory, 304 bytes each (`fold.cuh`). A lane holds two rows by eight columns of the state instead of four by four, as in the verify
+call's own kernel: a row's product with the key then takes its first two sums within the lane, and a transition six exchanges for 29. The key's
+norm is taken once, as the key is stored. No sum changes its order, so the states keep their bytes.
+
+The step alone, us, before -> after, one request that accepts all columns (`ninferno_gdn_replay_bench`):
+
+| | 4 columns | 8 | 16 | 64 |
+|---|---:|---:|---:|---:|
+| 48 layers of 48 heads (27B), RTX 5090 | 209 -> 207 | 214 -> 211 | 287 -> 217 | 834 -> 428 |
+| RTX 3090 | 376 -> 374 | 418 -> 379 | 556 -> 389 | 2136 -> 1092 |
+| RTX 4070 Ti | 727 -> 724 | 729 -> 731 | 778 -> 750 | 2043 -> 1076 |
+| RTX 2080 Ti | 588 -> 588 | 627 -> 594 | 771 -> 608 | 3011 -> 1910 |
+| Quadro GV100 | 542 -> 530 | 595 -> 581 | 774 -> 663 | 3026 -> 1659 |
+| 30 layers of 32 heads (35B-A3B), RTX 5090 | 86 -> 86 | 92 -> 90 | 135 -> 90 | 383 -> 188 |
+| RTX 3090 | 170 -> 168 | 185 -> 171 | 256 -> 178 | 899 -> 456 |
+| RTX 4070 Ti | 310 -> 306 | 313 -> 310 | 352 -> 317 | 865 -> 461 |
+| RTX 2080 Ti | 273 -> 271 | 285 -> 275 | 357 -> 286 | 1257 -> 805 |
+| Quadro GV100 | 258 -> 256 | 286 -> 264 | 365 -> 305 | 1099 -> 713 |
+
+To eight columns the step is the states' way through the memory, 2 x 151 MB in 27B, and little changes. Eight requests of sixteen columns take
+3.24 ms for 4.74 on the RTX 3090 (27B), 5.21 for 6.84 on the RTX 2080 Ti, and the same on the RTX 4070 Ti (5.95 for 5.88), whose memory is the
+limit there too. On the RTX 2080 Ti four and eight requests of two to four columns take 0.2 to 1.6 % longer,
+5 to 55 us a round. The step is the memory's there: the same bytes and fewer instructions. It lost 1 to 2.6 % while the kernel wrote the
+convolution's history before the transitions, among the reads of the states; written after the states, as before, most of that is gone.
+
+**In real rounds** of 64 columns on the RTX 3090 the fold takes 438 us for 786; the forecast was 320. With it and the int8 mixes of
+[decision 194](#194-a-qwen4-rounds-hyper-connection-mixes-run-on-the-int8-tiles-of-a-prompts-2512-a-mixs-time-on-seven-boards-kl-divergence-over-two-quants-rounds-of-a-real-qwen4-on-three-boards) such a round takes 30.8 ms for 31.7, the step after it 0.63 for 1.0, and a usual round 9.1 for 9.5: the ratio stays at 3.4.
+
+**The records' width, asked and answered.** The windows of more than sixteen columns once read their inputs token by token in the verify call
+too; its new kernel stages them (decision 180), and the fold was the last place that did not.
+
+**What is open.** The recurrent layers' 65 us at 64 columns and the attention's 120: 0.9 and 0.4 ms by forecast. Then the experts, 16.8 ms
+against 12 to 13 by their bytes.
+
+**What would reverse it.** A fold of up to eight columns 1 % slower than before on any board, twice.
+
+## 192. A start chooses its file and its settings in a second or two, not in minutes, and one with its file named is at the weights after 0.4 s (24.12 to 25.12, `--plan --no-load` of 20 repositories on 10 boards at 1, 2, 4 and 8 requests, every document byte for byte; starts on an RTX 4060 Ti, i7-14700KF)
+
+**Question.** Without `--quant` a start plans every quantization a repository has and takes the best. That took 76 s of one core for
+unsloth/Qwen3.8-27B-GGUF (26 files) and 625 s for unsloth/Qwen4-35B-A3B-GGUF, before a byte was downloaded. A start with its file named spent
+two to four seconds before the first weight. The plan is arithmetic over some hundred numbers. What takes the time, and can the same answer be
+had at once?
+
+**Decision.** Nothing about the rules changes; the same work is done once, and none that nobody reads.
+
+1. *The headers.* A GGUF's header is 11 to 17 MB, nearly all of it the tokenizer, and the same tokenizer in every quantization of a repository.
+   Each was read twice, 8 MiB and then 32 MiB more. Now the first is read whole, in one request that ends where the header does
+   (`GgufHeaderScan` walks the bytes as they come). The others are read by their two ends, some 100 KB each, eight at a time, and take the arrays
+   between from the first (`header_by_ends`). The ends have to meet the first one's arrays byte for byte over their last 4 KB and describe a file
+   of the listed size, else the header is read whole.
+2. *What was read is kept* beside the repository's conversions (`<cache>/models--org--name/ninferno/<commit>/gguf_headers.v1`, 13 MB a
+   repository), and a drafter's `config.json` at its pinned commit too. A commit's files do not change, so the next plan asks the hub for nothing
+   and needs no network.
+3. *Ladders.* A plan lays out some hundred rungs of memory, and a choice plans every drafter, codec, chunk and context: 1,300 ladders of 2.6
+   million layouts for the 35B-A3B, most of them asked for again and again. One planning scope (`ScopedPlanWorkspaceMemo`) keeps every ladder by
+   all it follows from; the free memory and the weights' bytes are not among it, they only pick the rung. And a choice asks of a plan the rung it
+   serves (`ScopedPlanProbe`), so a rung whose keys and values alone do not fit is passed over without sizing its workspace, which takes twenty
+   times as long as the rest of it (`Ladder::select`).
+4. *Speeds and choices.* `choice()` keeps the prefill rates it worked out (`PrefillRates`), `plan_quants_read` a row's choice until the row's own
+   tensor table is read (`RowChoices`), the registry its floors.
+5. *Small readers.* A kernel's routes are named once from the snapshot's rows, not at every price; a snapshot is parsed for the architecture asked
+   for; an artifact's directory is parsed once a start. The long arrays of a GGUF are read where they lie (`GgufArrays::InPlace`), and only by who
+   wants them.
+6. *A named file.* The start built the GGUF's tokenizer three times, a third of a second each, to learn that the converted artifact is still the
+   right one: now it tells which files the tokenizer would give without writing them (`gguf_frontend_roles`). The plan needs how many ids the
+   artifact's tokenizer has: they are counted in one pass over the file (`tokenizer_id_count`, 10 ms). The tokenizer itself is built beside the
+   choice and the weights, and the card is opened beside the first reads.
+
+`NINFERNO_PLAN_MEMO_CHECK=1` works out afresh whatever a scope's memo answers and every rung a probe passes over, and stops at the first
+difference.
+
+**Measured.** `--plan --no-load --plan-device "RTX 5070 Ti"`, four requests, the median of three:
+
+| | before | nothing of the hub here | headers kept |
+|---|---:|---:|---:|
+| Qwen3.8-27B, 26 files | 75.8 s | 6.7 s | 1.2 s |
+| Qwen4-35B-A3B, 24 files | 625 s | 7.2 s | 1.9 s |
+
+All 800 plans, twelve at a time on the same processor: 1.0 s on average and 4.0 at most, where they took 41 and 2,047. 690 more, of 23 converted
+artifacts on the same boards at 1, 4 and 8 requests, are the same documents too.
+
+A start with the file named, unsloth/Qwen3.8-27B-GGUF UD-IQ3_XXS, downloaded and converted before, on the RTX 4060 Ti (nothing else running, the
+median of five):
+
+| from the launch until | before | now |
+|---|---:|---:|
+| the drafter is chosen | 15.3 s | 0.23 s |
+| the converted file is found to be the right one | 16.3 s | 0.33 s |
+| the settings are chosen | 17.4 s | 0.38 s |
+| the weights begin to load | 17.6 s | 0.41 s |
+| the weights are loaded | 20.0 s | 2.3 s |
+
+The first 15 s were 40 MB of the file's header, read from the hub at every start; the rest was the processor's. Of the 0.23 s that remain before the
+first line, 0.2 are the driver opening the card.
+
+**Without a network** (`unshare -n`) the second plan is the same document. **A hub whose storage ignores ranges** sends each file from its start:
+the header is still read once, and the read ends with it.
+
+**What was tried and left.**
+- Growing requests (1, 8, 32 MiB): each waits for the storage again, 0.3 to 1.8 s.
+- Eight whole headers at once: 280 MB for the 27B's repository.
+- The plan split over cores: with the work done once there is nothing left to split.
+
+**What it costs.** 13 MB of disk a repository, 2,000 lines of code and 740 of tests, and a memo's key has to name everything an answer reads: a field that a layout
+begins to read has to join `LadderOptions` or `ladder_facts`. The check above and `test_scope_answers_as_afresh` are there for that. A Qwen's
+tokenizer that cannot be built is refused after the weights are read, not before, as the other families' was.
+
+**What would reverse it.** A repository whose quantizations share the length and the last 4 KB of their tokenizers and differ inside: the plan
+would count a prompt's tail calls by the first one's words. The conversion reads the file itself, so nothing served would change.
+
+## 194. A Qwen4 round's hyper-connection mixes run on the int8 tiles of a prompt's (25.12, a mix's time on seven boards, KL divergence over two quants, rounds of a real Qwen4 on three boards)
+
+**Question.** [Decision 162](#162-a-qwen4-prompts-hyper-connection-mix-runs-on-int8-tiles-in-two-passes-one-arithmetic-at-every-width-2412-a-mixs-time-on-nine-boards-whole-prompts-of-a-real-qwen4-on-four) gave the mixes of a prompt an int8 form, one arithmetic at every width. A round of an answer kept the FP32
+kernels to 8 or 16 columns and the chain of five kernels past them. In a round of 64 columns, a copy out of the context
+([decision 191](#191-a-qwen4-round-of-64-columns-costs-33-usual-ones-and-the-step-after-it-half-of-what-it-did-2412-kernels-of-real-rounds-on-an-rtx-3090-the-steps-time-on-five-boards)), that was 3.2 of 31.7 ms on an RTX 3090. And a token of an answer had other bytes than the same token in a prompt, so
+that a conversation continued from its own answer and one sent anew differed. Why did the rounds not take the int8 form, when it was the
+faster one from two or three columns on?
+
+**Why not before.** At one to four columns an RTX 5090 lost 0.1 to 1.3 us of 6.5 to 7.9 a mix, 83 mixes a round, and an RTX 4090 half a
+microsecond at one. The kernels there wait, they do not compute: three launches in a chain, each behind the last one's memory, and a down
+CTA that asks for four chunks of weights, multiplies, asks for four more.
+
+**Decision.** Under `fast` every call of a mix takes the int8 form, a prompt's and a round's, wherever its weights and the board allow the form
+at all (Q8_0 down, an integer up, int8 tensor cores). Nothing chooses between it and FP32 by the board or the width. The narrow call got
+another shape, by two facts of the board, its SMs and the early launch of dependent kernels:
+
+- *With the early launch* (programmatic dependent launch, RTX 50) a down CTA stands on its SM long before its input is there. It now asks for all
+  of its weights at once and has them when the input comes. The launch that adds the slices up costs nothing there and stays.
+- *Without it* (RTX 20 to 40) a launch costs its start and a trip to memory and back, so up to four columns there are two: the up CTAs add up the
+  slices of the down projection themselves, each for itself. 512 threads hold the 256 rows of four columns two apiece. The weights stay four
+  chunks ahead: all at once, the input would queue behind them, 0.2 to 0.9 us.
+- *Four bands of rows.* A narrow call has 16 down CTAs. They were cut into two bands where the board has the SMs, now into four where it has 64:
+  to eight columns, on RTX 50 to four (at eight 7.4 us against 6.8 in two bands on an RTX 5090).
+- *No division and no shuffle behind a condition* in what the up CTAs took over: either becomes a function call on sm_80 to sm_89
+  ([decision 177](#177-qwen4s-fp32-mixes-divide-without-the-compilers-function-call-and-the-wide-one-stages-without-a-shuffle-both-made-it-spill-on-rtx-30-and-40-2412-the-mixs-time-on-five-boards-whole-prompts-and-answers-on-four)), and the first version had 11 calls and 17 spilled registers.
+
+**Measured.** A mix, us, before -> now; before is the FP32 kernels to 16 columns on RTX 50, to 8 on the RTX 3090 and 4090 and 4 on the others,
+the chain past that. Up in Q8_0, as in UD-IQ3_XXS and UD-Q4_K_M:
+
+| columns | 1 | 2 | 3 | 4 | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 6.5 -> 6.6 | 7.2 -> 6.2 | 7.9 -> 6.7 | 7.7 -> 6.5 | 9.1 -> 6.8 | 14.2 -> 8.0 | 17.7 -> 11.6 | 20.5 -> 13.6 |
+| RTX 4090 | 10.5 -> 10.0 | 10.8 -> 10.2 | 11.4 -> 10.4 | 11.4 -> 10.8 | 13.3 -> 11.5 | 18.7 -> 13.6 | 20.1 -> 17.5 | 25.0 -> 19.4 |
+| RTX 4070 Ti SUPER | 13.2 -> 12.3 | 13.4 -> 12.6 | 14.2 -> 12.8 | 14.3 -> 13.0 | 17.5 -> 13.9 | 21.0 -> 15.9 | 25.0 -> 20.4 | 30.8 -> 24.7 |
+| RTX 4070 Ti | 15.5 -> 14.7 | 15.9 -> 15.0 | 16.6 -> 15.3 | 16.7 -> 15.5 | 21.4 -> 16.5 | 22.6 -> 18.8 | 27.2 -> 23.8 | 33.8 -> 35.2 |
+| RTX 4060 Ti | 22.5 -> 21.5 | 22.9 -> 21.8 | 23.8 -> 22.1 | 23.9 -> 22.3 | 26.6 -> 23.7 | 30.1 -> 26.7 | 38.4 -> 32.6 | 54.1 -> 47.2 |
+| RTX 3090 | 13.1 -> 11.9 | 14.3 -> 12.2 | 15.6 -> 12.5 | 15.2 -> 12.9 | 19.7 -> 13.7 | 22.6 -> 16.9 | 28.7 -> 22.7 | 35.9 -> 26.2 |
+| RTX 2080 Ti | 21.1 -> 15.8 | 25.7 -> 16.2 | 30.8 -> 16.6 | 30.7 -> 17.1 | 28.8 -> 18.6 | 31.4 -> 21.8 | 39.2 -> 28.3 | 63.7 -> 40.3 |
+
+Up in Q4_K, as in UD-IQ2_XXS:
+
+| columns | 1 | 2 | 3 | 4 | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 6.9 -> 5.1 | 7.3 -> 5.4 | 7.5 -> 5.5 | 7.5 -> 5.6 | 8.7 -> 5.7 | 14.5 -> 7.4 | 17.9 -> 12.1 | 20.4 -> 13.8 |
+| RTX 4090 | 9.6 -> 9.3 | 10.0 -> 9.5 | 10.5 -> 9.7 | 10.5 -> 10.1 | 12.2 -> 10.6 | 18.1 -> 12.7 | 20.0 -> 17.6 | 24.5 -> 19.9 |
+| RTX 4070 Ti SUPER | 12.2 -> 10.9 | 12.4 -> 11.2 | 13.1 -> 11.5 | 13.2 -> 11.8 | 16.2 -> 12.4 | 20.3 -> 14.5 | 24.7 -> 20.0 | 32.3 -> 24.6 |
+| RTX 4070 Ti | 13.8 -> 12.7 | 14.2 -> 13.1 | 14.8 -> 13.4 | 14.9 -> 13.7 | 19.9 -> 14.4 | 22.6 -> 16.6 | 28.2 -> 22.6 | 36.4 -> 34.5 |
+| RTX 4060 Ti | 19.3 -> 18.0 | 19.7 -> 18.3 | 20.5 -> 18.7 | 20.7 -> 19.0 | 24.0 -> 20.1 | 28.6 -> 23.2 | 37.8 -> 30.1 | 51.8 -> 44.2 |
+| RTX 3090 | 12.1 -> 11.2 | 12.7 -> 11.5 | 14.4 -> 11.8 | 14.5 -> 12.2 | 18.4 -> 12.7 | 22.7 -> 15.9 | 29.2 -> 22.7 | 42.5 -> 25.4 |
+| RTX 2080 Ti | 18.2 -> 15.0 | 22.0 -> 15.5 | 31.6 -> 16.2 | 30.7 -> 16.8 | 26.7 -> 17.3 | 30.9 -> 20.7 | 40.2 -> 26.5 | 66.8 -> 40.0 |
+
+**Rounds of an answer.** Qwen4 35B-A3B, three MTP drafts a round, answers of 640 tokens, ms a round, before -> now ([decision 191](#191-a-qwen4-round-of-64-columns-costs-33-usual-ones-and-the-step-after-it-half-of-what-it-did-2412-kernels-of-real-rounds-on-an-rtx-3090-the-steps-time-on-five-boards)'s fold is in the
+second server too, under 0.1 ms here):
+
+| | 1 request | 4 requests | 8 requests |
+|---|---:|---:|---:|
+| RTX 5070 Ti, UD-IQ2_XXS | 6.92 -> 6.82 | 11.76 -> 11.10 | 15.84 -> 15.20 |
+| RTX 4060 Ti, UD-IQ2_XXS | 13.93 -> 13.72 | 23.70 -> 23.60 | 34.88 -> 34.41 |
+| RTX 3090, UD-IQ3_XXS | 9.15 -> 9.02 | 15.37 -> 15.02 | 21.85 -> 21.68 |
+
+The RTX 4060 Ti ran before, now, now, before, the other two once each. In a round of 64 columns on the RTX 3090 the mixes take 2.2 ms for 3.2. From the
+start of the server to its first answer nothing changes: 28 and 38 s before, 29 and 44 now on the RTX 4060 Ti, the spread is the disk's.
+
+**Quality.** Tokens fed four at a time, as a round does, INT8 keys, against the exact mode over FP8 keys on the RTX 3090:
+
+| | tokens | mean KL divergence, before -> now | same first choice | perplexity to the exact mode's |
+|---|---:|---:|---:|---:|
+| UD-IQ3_XXS | 49 001 | 0.00801 -> 0.00812 | 95.61 -> 95.70 % | 1.0001 -> 1.0002 |
+| UD-Q4_K_M | 31 965 | 0.01337 -> 0.01382 | 94.76 -> 94.67 % | 0.9990 -> 0.9997 |
+
+A whole prompt, which took the int8 mixes already, stands at 0.00839 with UD-IQ3_XXS: a round is now as far from the exact mode as a prompt.
+
+**FP8 keys: one law, no least width.** The sparse attention of Qwen4 over FP8 keys (`--kv-dtype fp8`; INT8 keys have one kernel) took the dense
+prompt kernel from 64 columns on and the union-sparse one below. The 64 came with the model's first commit as the edge between a prompt and a
+round; since copies out of the context a round has up to 64 columns. Neither kernel turns there. The dense one costs the same from 1 to 64
+rows and hardly more to 128, whatever they choose; the sparse one grows with every eight rows. `dense_masked_takes` now compares the products of
+a row and a key: max(W, 64) x (N - W / 2) of the dense kernel against 1.5 times the sparse one's, W in groups of eight by the keys that eight
+rows choose together, taken as independent. Over 244 shapes on an RTX 4070 Ti and an RTX 4060 Ti (16 to 2048 rows, 1.5K to 24K keys, rows
+that choose nearly alike and far apart) it loses 5.4 % to the better kernel by the mean; the rule before lost 17.7 %, the sparse kernel alone 33.
+Any ratio from 1.4 to 1.6 gives the same; 2.2, fitted on chunks of 2048 rows alone, sent 12K keys to the dense kernel where close rows take
+half the time. Rounds of up to 40 columns stay sparse as they were, a round of 41 to 63 columns is dense to 8.6K to 16K keys (RTX 4070 Ti, 48
+columns at 3K keys: 109 to 133 us -> 104 to 110; 64 at 12K: 292 as before). In whole prompts of real text, chunks of 2048, 28 672 tokens are read
+9.8 % faster on an RTX 3090 (5838 -> 6412 tokens a second) and 5.0 % on an RTX 4060 Ti (4004 -> 4203), 20 480 tokens 3.3 and 1.1 %.
+
+**What was tried and lost.**
+
+- *The whole mix in one launch*: the down CTAs count themselves in a ticket, and the up CTAs of the same grid wait for it. 24.0 us for 21.4 on an
+  RTX 4060 Ti at one column, 19.5 for 15.0 on an RTX 4070 Ti at two, 11.7 for 6.2 on an RTX 5090: the waiting CTAs hold the SMs, and with early
+  launch the next mix cannot come in beside them.
+- *Eight chunks ahead* instead of four or all: 0.1 to 0.5 us slower than four on every board.
+- *Four bands with four chunks ahead* on the RTX 5090: 9.9 us for 7.8. Not explained; with the whole slice ahead four bands are as good as two.
+- *The slices added up by the up CTAs on an RTX 5090*: level at one column, worse from two on. With the early launch the kernel between costs
+  nothing, and the up CTAs would each read what it reads once.
+
+**What is open.** At 64 columns with Q8_0 up an RTX 4070 Ti takes 35.2 us where the chain took 33.8, the one shape of all that got slower: 32 CTAs
+leave half of its 60 SMs idle and 64 do not fit. At 48 and at 96 columns it takes 0.99 and 0.80 of the chain's time. Of an RTX 5090's 6.2 us at two columns the bytes take 2.3; the rest is launches in a chain.
+
+**What would reverse it.** A round 1 % longer than with the FP32 kernels on any board, twice, or a KL divergence from the exact mode a tenth above
+theirs.
+
+## 195. An expert's few slots take a narrower int8 tile, and an SM holds as many of its CTAs as the memory feeds (25.12, a layer's times on eight boards, prompts on seven)
+
+**Question.** A prompt's experts ran on one int8 tile: 64 slots by 64 rows of weights. It reads an expert's weights once and multiplies 64 columns
+whatever they hold. A prompt of 1,024 tokens gives each of 256 experts 32 slots on average, one of 128 tokens four. Decision 184 took this tile away
+from verifies of few slots and left it to the prompts. What should a prompt's expert of 4 to 32 slots run on?
+
+**Decision.**
+
+- *The tile goes by the slots an expert has on average* (T × top_k / E): 16 slots by 32 rows up to 12, 32 by 64 up to 32, 64 by 64 past it, on
+  every board (`w4a8_columns`, moe.cpp). The two limits are the same on eight boards.
+- *How many CTAs of a narrower tile an SM holds goes by the clocks in which its share of the memory brings a weight, for every sum a block of 32
+  weights closes* (`moe_w4a8_ctas`, moe_internal.h). Up to 0.083 as many as fit, six of 16 slots or three of 32; then as many as fit in half of the
+  SM's 128 KiB, four or two; and three of 16 slots past 0.15 on a board whose DRAM has fewer than 3.5 banks an SM. NVFP4 closes two sums a block, Q2_K
+  four, every other format one. Each stage of a layer asks for itself.
+- *Loads only load.* The codecs of IQ3_S, IQ2_XXS, IQ2_XS, IQ2_S, Q3_K, Q4_0, Q5_0 and NVFP4 permuted what they had just loaded, so every thread
+  waited there for its weights. The work moved to the decode step, as the R8 kernels have it (136). The source rows of a stage's slots are read once,
+  before the K loop, and a K-quant's loop asks for the next tile's activation before the weights of the tile after it.
+
+**Cause: too many CTAs.** The narrow tile alone was slower than it should have been. On an RTX 4070 Ti SUPER six CTAs of 16 slots take 100 KB of the
+SM's 128 for shared memory and leave 28 KB of L1 cache. A Q4_K layer of 128 tokens then read 513 MB from the L2 cache in 660 us; four CTAs with 64 KB
+of cache read 401 MB in 523 us. Fewer is not better either: a light format waits for its arithmetic, and there more CTAs overlap more of it. Hence the
+rule by the clocks of a weight. One layer on the 16-slot tile at four slots an expert, us:
+
+| | clocks a sum | DRAM banks an SM | as many as fit | four | three |
+|---|---:|---:|---:|---:|---:|
+| IQ2_XXS, RTX 5070 Ti | 0.05 | 7.3 | **532** | 631 | 784 |
+| NVFP4, RTX 5090 | 0.06 | 6.0 | **379** | 440 | 530 |
+| IQ3_S, RTX 5090 | 0.10 | 6.0 | 393 | **348** | 408 |
+| Q4_0, RTX 4060 Ti | 0.17 | 3.8 | 3,546 | **2,854** | 2,878 |
+| MXFP4, RTX 4070 Ti | 0.17 | 3.2 | 1,665 | 1,518 | **1,318** |
+| Q4_0, RTX 4090 | 0.18 | 3.0 | 1,498 | 1,192 | **930** |
+
+The last two lines are why the DRAM's banks are in the rule. A bank holds one of its rows open at a time, and each CTA walks 32 rows of weights at
+once: a fourth CTA makes an SM's banks close rows they still need. The int8 ring counts the same banks (132). Three CTAs of 16 slots against four, the
+experts' time where both stages are past 0.15 clocks, up to 12 slots an expert:
+
+| | DRAM banks an SM | layers | three against four, mean | from | to | the rule takes |
+|---|---:|---:|---:|---:|---:|---|
+| RTX 4090 | 3.0 | 11 | **-8.6 %** | -20.6 | -3.8 | three |
+| RTX 4070 Ti | 3.2 | 11 | **-4.3 %** | -12.1 | +5.0 | three |
+| *the limit* | *3.5* | | | | | |
+| RTX 4060 Ti | 3.8 | 6 | +1.9 % | -1.1 | +4.2 | four |
+| RTX 4070 Ti SUPER | 3.9 | 3 | +1.7 % | -2.4 | +3.9 | four |
+| RTX 5090 | 6.0 | 3 | +5.4 % | +2.8 | +10.2 | four |
+
+The RTX 4060 Ti gets as many bytes a clock as the 4070 Ti (3.3 and 3.2) and has the more banks: the banks decide, not the rate. A line through the first
+four means crosses zero at 3.6.
+
+*Boards that are not on the stands*, by `gpu_facts.json`:
+
+| | DRAM banks an SM | clocks of a Q4 weight | CTAs of 16 slots for heavy weights |
+|---|---:|---:|---|
+| RTX 4080 SUPER | 3.20 | 0.156 | three, from Q4 on |
+| RTX 4080 | 3.37 | 0.149 | three, from Q5_K on |
+| RTX 4070 SUPER | 3.43 | 0.155 | three, from Q4 on |
+| RTX 4070 | 4.17 | 0.127 | four |
+| RTX 3080 | 4.71 | 0.086 | four (only Q8 is heavy there) |
+| RTX 5080 | 6.10 | 0.129 | four |
+| RTX 5070 | 8.00 | 0.101 | four (only Q8 is heavy there) |
+
+Two of them lie within 0.2 of the limit, the RTX 4080 and the 4070 SUPER (and with them the RTX 4090 D, 3.37, and the laptops' 4080, 4090 and 4070, 3.31 to
+3.56). The line promises them 2 to 3 % by three CTAs. If they behave like the RTX 4060 Ti instead, three cost them 1.9 % of the experts' time on average and
+4.2 % at most. If the limit left them on four and they behave like the RTX 4070 Ti, that would cost 4.8 % on average and 13.7 % at most. So the limit
+stands above them. All of it is the experts' time in calls of up to 12 slots, a prompt of 384 tokens in a layer of 256 experts.
+
+**Measured, a layer.** moe_bench, graph replays after an L2 flush, 18 layers of 32 to 256 experts in 15 formats, 1 to 64 slots an expert. Every byte
+is the one the 64-slot tile gives (2,185 calls compared, every tile and every count). The layer's time against the 64-slot tile's of 184, by slots an expert:
+
+| | to 3 | 3 to 6 | 6 to 12 | 12 to 20 | 20 to 32 | 32 to 48 | 48 to 64 | mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 3060 (5 layers) | 0.47 | 0.47 | 0.51 | 0.60 | 0.73 | | | 0.58 |
+| RTX 3090 | 0.57 | 0.58 | 0.59 | 0.64 | 0.75 | 0.96 | 0.97 | 0.67 |
+| RTX 4060 Ti (11 layers) | 0.71 | 0.72 | 0.75 | 0.76 | 0.83 | 0.96 | 0.96 | 0.77 |
+| RTX 4070 Ti | 0.74 | 0.77 | 0.79 | 0.81 | 0.86 | 0.98 | 0.95 | 0.82 |
+| RTX 4070 Ti SUPER | 0.66 | 0.69 | 0.70 | 0.72 | 0.80 | 0.96 | 0.95 | 0.75 |
+| RTX 4090 | 0.76 | 0.80 | 0.81 | 0.85 | 0.88 | 0.99 | 0.96 | 0.84 |
+| RTX 5070 Ti | 0.64 | 0.64 | 0.66 | 0.71 | 0.81 | 0.95 | 0.95 | 0.73 |
+| RTX 5090 | 0.71 | 0.71 | 0.73 | 0.76 | 0.84 | 0.96 | 0.96 | 0.78 |
+
+- Slower than before by more than 1 %: 4 calls of 1,278. Q4_0 experts of 2,688 × 1,856 on the RTX 4090 at 14 and 16 slots (+2.9, +2.0 %), MXFP4 on the
+  RTX 4070 Ti at 32 (+2.2 %), Q8 on the RTX 5070 Ti at 32 (+1.2 %).
+
+- The tile rule is 0.5 % behind the best of the three tiles on average over 1,917 calls, at most 14 %: Q4_0 experts of 2,688 × 1,856 on the
+  RTX 4090, just past 32 slots.
+- The counts are 0.8 % behind the best ones, at most 11 % (IQ4_XS over Q5_K on the RTX 5070 Ti, which wants a third CTA of 32 slots). As many as fit
+  everywhere would lose 3.2 % on average and 61 % at worst.
+- The rows, the fit and the boards left out in turn: `tools/fits/moe/w4a8_tiles.py`.
+
+**Predicted first.** The RTX 4070 Ti and two formats, IQ4_NL and Q5_1, were forecast from the other boards before they were timed. The board: 0.81 of
+the old tile's time forecast, 0.819 measured, 1.9 % off a cell on average over 103. The formats, seven boards, 98 cells: 2.6 % off, no bias. The forecast
+broke in one place: it gave the RTX 4070 Ti four CTAs for MXFP4, and three are 15 % faster. Its two stages, timed apart, both want three, so it was not
+a mean of two different matrices but the board: that brought the DRAM's banks into the rule. The worst layer of the tile rule, Q4_0 on the RTX 4090 at 14
+slots, is a limit and not a kernel: three CTAs of 32 rows and two of 64 meet later there than elsewhere. Moving the limit for heavy formats was
+tried on paper and refused by the RTX 4070 Ti, whose tiles meet before 12 slots.
+
+**Measured, prompts.** One request, a prompt of real text, the server's prompt time in ms, before → after:
+
+| Card, model | 24 | 64 | 128 | 256 | 512 | 1,024 | 4,096 | 20,000 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 3060, Gemma 4 26B-A4B UD-IQ2_XXS | 54.9 → 32.5 | 77.3 → 50.5 | 95.4 → 70.9 | 126 → 110 | 198 → 197 | 331 → 331 | 1,258 → 1,220 | 7,840 → 7,578 |
+| RTX 3090, Qwen3.6 35B-A3B UD-Q4_K_M | 27.7 → 18.4 | 41.2 → 27.9 | 50.9 → 36.0 | 66.0 → 50.4 | 85.2 → 70.6 | 125 → 112 | 386 → 384 | 2,124 → 2,121 |
+| RTX 3090, Qwen4 35B-A3B UD-IQ3_XXS | 53.0 → 38.7 | 73.8 → 49.7 | 87.9 → 60.8 | 110 → 80.9 | 138 → 107 | 202 → 163 | 583 → 514 | 2,890 → 2,584 |
+| RTX 4060 Ti, Qwen4 35B-A3B UD-IQ2_XXS | 67.1 → 53.0 | 96.8 → 74.0 | 115 → 89.5 | 143 → 119 | 186 → 164 | 276 → 256 | 842 → 815 | 4,235 → 4,139 |
+| RTX 4070 Ti SUPER, Qwen3.6 35B-A3B UD-IQ3_XXS | 28.1 → 18.2 | 42.2 → 29.4 | 48.4 → 35.1 | 61.6 → 52.9 | 79.9 → 67.7 | 116 → 106 | 350 → 345 | 1,898 → 1,879 |
+| RTX 4070 Ti SUPER, gpt-oss-20b MXFP4 | 30.1 → 27.5 | 29.3 → 27.0 | 33.5 → 30.1 | 40.4 → 39.4 | 57.2 → 55.0 | 92.6 → 88.7 | 333 → 318 | 2,077 → 2,008 |
+| RTX 4090, Gemma 4 26B-A4B UD-Q4_K_XL | 16.6 → 15.3 | 22.4 → 20.8 | 26.6 → 25.5 | 32.6 → 31.4 | 43.4 → 41.7 | 75.1 → 73.0 | 225 → 222 | 1,152 → 1,139 |
+| RTX 5070 Ti, Qwen4 35B-A3B UD-IQ2_XXS | 37.1 → 30.2 | 51.8 → 40.1 | 61.0 → 47.1 | 75.0 → 60.9 | 94.0 → 80.2 | 133 → 121 | 384 → 372 | 1,920 → 1,883 |
+| RTX 5070 Ti, Qwen3.6 35B-A3B UD-IQ3_XXS | 25.9 → 17.0 | 38.9 → 26.0 | 45.6 → 34.5 | 59.2 → 48.8 | 75.2 → 60.9 | 109 → 95.3 | 321 → 318 | 1,736 → 1,724 |
+| RTX 5090, Qwen4 35B-A3B UD-IQ3_XXS | 27.6 → 22.5 | 34.1 → 27.0 | 38.2 → 31.4 | 45.9 → 39.0 | 55.1 → 48.2 | 73.0 → 66.7 | 202 → 198 | 990 → 982 |
+
+**Measured, rounds.** A verify of 1 to 128 tokens has the plan it had on every board (goldens). Qwen4 35B-A3B, default drafter, before, after, after, before: RTX 3090
+(UD-IQ3_XXS) four requests 16.8, 17.1, 16.7, 16.7 ms a round, eight 25.7, 25.3, 24.9, 25.4; RTX 5070 Ti (UD-IQ2_XXS) 8.7, 8.6, 8.6, 8.7 and 16.0, 15.9,
+15.7, 15.8.
+
+**What stays.**
+
+- A verify keeps the streaming tiles as long as 184 says, 8.5 slots in Q4. The narrower tiles overtake them sooner: on five boards at 3 to 5 slots for the
+  two-bit formats and at 4 to 8 for most others, on the RTX 4090 and 5090 at 6 to 11. Rounds of four and eight requests with eight columns each (one to four
+  slots) are on the right side everywhere. A limit that moves by board would gain rounds of 128 to 272 columns 5 to 40 % of the experts' time on the smaller
+  boards; none of the laws tried did it without a call getting slower on the RTX 4090 or 5090. Timing the two at start would.
+- The register MMA keeps its 64 columns for a wide call: on fewer FP8, BF16 and NVFP4 lose up to 46 %. The codebook formats in fragment order would gain
+  there; they go to int8 instead (198).
+- Relocated and offloaded experts, and MXFP4 on the block-scaled products of RTX 50, have the 64-slot tile alone.
+
+## 197. A start goes back to the usual prefill chunk where its memory allows it (25.12, plans on the host, servers on an RTX 5070 Ti)
+
+**Question.** Decision 188 lets a start narrow the prefill chunk to 512, 256 or 128 tokens before it gives up the drafter. Qwen3.8 27B UD-IQ4_XS on an
+RTX 5070 Ti with `--kv-capacity 40960` then served MTP and read prompts in chunks of 128, at 2.22k tokens a second, although the card had the memory for
+1024 and 2.54k. Why does the start not see it?
+
+**Cause.** Two parts look at two memories. The choice plans on an estimate of an idle card, 15.06 GiB of this one. The start measures the memory beside the
+loaded weights and has 15.44. The narrowed chunk went from the first to the second as if it had been the widest there is, so the plan ladder could only go
+down from it.
+
+**Decision.** The choice says what it narrowed the chunk from (`EngineOptions::prefill_chunk_narrowed_from`), and the plan ladder begins with that chunk,
+then its halves down to the narrowed one, each with the context and the pool of the ladder's first rung and with fewer and fewer cached states. Below stands
+the ladder of the narrowed chunk as it was.
+
+- Context and pool are those of the narrowed chunk's own ladder at every free memory. The test sweeps sixteen kinds of starts: one and four requests,
+  a named and an automatic pool, with and without a Host tier, dense and MoE. There is no case where the context a start promises changes.
+- What gives way is a cached Device state, as it does for the usual chunk of any other start.
+- A chunk the user named stays (`--prefill-chunk`), and so does an automatic pool under pressure: it takes the spare memory for its context.
+- `--plan` on the card and the start read the same ladder, so they agree where their memory is the same. The log names it: "prefill | chunk 1,024
+  tokens (auto: the plan rung's; the choice had narrowed it to 128 for the drafter, and the memory free beside the weights holds both)".
+
+**Measured.** RTX 5070 Ti, servers in the order old, new, three requests with a prompt of 4,323 tokens each, the medians:
+
+| 27B UD-IQ4_XS | chunk | prompt, tok/s | answer, tok/s | cached states | planned in |
+|---|---:|---:|---:|---:|---:|
+| `--kv-capacity 36864`, one request | 256 → 1024 | 2,435 → 2,543 | 143 → 149 | 2 → 2 | 18 → 22 ms |
+| `--kv-capacity 40960`, one | 128 → 1024 | 2,221 → 2,539 | 149 → 150 | 2 → 1 | 27 → 23 ms |
+| `--kv-capacity 36864`, two | 128 → 1024 | 2,236 → 2,547 | 148 → 150 | 3 → 0 | 25 → 39 ms |
+| `--kv-capacity 32768`, four | 128 → 128 | 2,232 → 2,223 | 149 → 149 | 0 → 0 | 34 → 81 ms |
+| automatic, one | 256 → 256 | 2,431 → 2,430 | 143 → 143 | 0 → 0 | 66 → 97 ms |
+| automatic, two | 256 → 256 | 2,434 → 2,433 | 144 → 144 | 0 → 0 | 145 → 188 ms |
+
+The fourth plans 512 and falls back to 128 when the kernel warm-up keeps more than its allowance. The automatic ones, narrowed by naming a larger
+`--kv-auto-headroom-mib`, have 38,912 and 37,312 tokens of context before and after.
+
+Of the 45 pinned pools planned for this card (two files, one to eight requests) the estimate narrows 14. Planned on the card itself two of those are served
+without a drafter, eight get the usual chunk back and four get 512.
+
+**What it costs.** The states: prompts 14 % faster for one to three cached states on the card. With a Host tier, the default on Linux, WSL 2 and native
+Windows, they are on the host; without one a cached state per lane stays. And in `--activations fast` a prompt cut in other places may be answered in other
+words, as with any other `--prefill-chunk`: one prompt of the three was.
+
+**Tried and left.**
+
+- The wider chunks as far down as they hold the request and the pool the choice counted on. An automatic pool then paid for the chunk with context: 62,720 →
+  57,536 tokens beside 13,750 MB of weights at four requests, 19,456 → 13,760 beside 15,250 MB at one.
+- The wider chunks at every step of an automatic context. Of 22 such starts on eight boards, at 41 sizes of free memory each, eight ever had a wider chunk,
+  mostly 256 for 128 and at a tenth of the sizes, for planning in 176 ms and not 97.
+
 ## 203. A conversation ends in a state of its own or not at all, and an evicted owner may free more than a plan counted (25.12, a model that is nothing but its state, random servers on two boards)
 
 **Question.** A server with a full context cache reset its engine now and then, and every request in flight was answered 503. The messages were
@@ -8792,3 +9420,101 @@ instead.
 
 **What would reverse it.** A capture that gives the running request an image of its own at once. The end would be the request's again, for one image more
 while the request runs.
+
+## 209. What a closed request leaves is told by where its drafter stands, and a prompt keeps the hidden state of its last token (25.12, a model that is nothing but its state, servers on two boards)
+
+**Question.** A person presses stop while a long prompt is read and sends it again. Without a drafter the server goes on from what it had read. With MTP
+heads, which `--spec auto` gives most models that have them, it began anew. What is missing, and what does it cost to keep it?
+
+**Cause.** An MTP head's key for a token is made of the hidden state of that token and of the token after it. A prompt that goes on from token *n* brings
+another token *n*, so the key of token *n* - 1 is made again, and that takes its hidden state (`MtpBridgeMode::BeforeSuffix`). A prompt left it in the
+sequence's image only at a capture and at its end. Closed between two other calls, `finish_terminal` found keys without the hidden state and dropped the
+sequence with all it had read.
+
+The same rule dropped more than that. It asked whether the request drafted and whether the drafter stood right at the lane's frontier, and threw away the
+whole sequence, checkpoints included, where one of them failed:
+
+| Closed | On a server with | What was lost |
+|---|---|---|
+| between two calls of the prompt | MTP heads | what was read |
+| the same, by a request that does not draft (it asks for log-probabilities, or for no drafts) | MTP heads or DFlash | what was read |
+| before the first call, with a conversation taken over | MTP heads | the conversation |
+| in an answer decoded plainly (the watchdog, a load bound of 0, log-probabilities) | MTP heads | the conversation |
+
+The last two show little on a server with its defaults: the shared prefix that an OpenAI request saves at its last question stands in for the
+conversation while it is in the catalog. Without shared prefixes (`--max-shared-prefixes 0`, or a full catalog) everything was read again.
+
+**Decision.**
+
+- A unit that does not end its prompt copies the hidden column of its last token into the sequence's image (`advance_prefill`).
+- A resumed sequence knows from its first moment whether its image holds that column: the checkpoint it goes on from says so (`start_sequence`). Before,
+  only a prompt that ended right there was told.
+- `finish_terminal` goes by the place the drafter has come to, not by whether the request drafts. A drafter level with the lane (MTP heads: at most one
+  token behind, with the hidden state) keeps the end. One further behind keeps the checkpoints it has reached. Nothing is dropped any more for want of a
+  drafter.
+
+*Why not read the last token once more at the resume,* which would cost a prompt nothing? The recurrent state at the end has taken that token in, and the
+state before it is gone. It would do for a model of keys and values alone.
+
+*Why not go on without making the key again,* since a prompt sent again brings the same token? It would, but a prompt that differs from there on would
+not, and which one comes is not known when the request is closed.
+
+**Measured.** Qwen4 35B, a prompt closed when a third or two thirds of its reading time had passed, and sent again: tokens from the cache, and ms to the
+first token. The answers are those of a cold run in all 24 runs, with MTP the drafts taken too.
+
+| | 18,773 tokens, closed at a third | cold | 19,947 tokens, closed at two thirds | cold |
+|---|---:|---:|---:|---:|
+| RTX 3090, UD-IQ3_XXS, MTP, before | 0, 3,211 | 3,213 | 0, 3,366 | 3,364 |
+| now | **7,168, 2,037** | | **14,336, 1,017** | |
+| the same, `--activations exact`, before | 0, 6,672 | 6,653 | 0, 7,086 | 7,025 |
+| now | **7,168, 4,172** | | **14,336, 2,063** | |
+| the same, no drafter, before | 7,168, 1,960 | 3,080 | 14,336, 976 | 3,231 |
+| now | 7,168, 1,962 | | 14,336, 976 | |
+| RTX 5070 Ti, UD-IQ2_XXS, MTP, before | 0, 1,861 | 1,847 | 0, 1,976 | 1,957 |
+| now | **8,192, 1,083** | | **16,384, 390** | |
+| the same, `--activations exact`, before | 0, 4,355 | 4,338 | 0, 4,724 | 4,630 |
+| now | **8,192, 2,488** | | **16,384, 940** | |
+| the same, no drafter, before | 8,192, 1,039 | 1,777 | 16,384, 372 | 1,879 |
+| now | 8,192, 1,040 | | 16,384, 377 | |
+
+DFlash kept the end before and keeps it now (Qwen3.5 4B, RTX 3090: 7,168 and 14,336 tokens from the cache, 1,248 and 647 ms before, 1,256 and 650 now).
+
+**What it costs.** One copy on the card of a column of a few KB a unit. A prompt of one unit copies nothing. Eight prompts of 13,055 to
+15,232 tokens that nobody closes, Qwen4 on an RTX 3090 with MTP, two starts of each server in turns, their first tokens together: 19,318 and 19,324 ms
+with the copy, 19,331 and 19,316 without.
+
+**The test.** `ninferno_qwen3_5_engine_drops_test` has MTP heads now: their row of a token holds the text up to the token after it, and a resume compares
+the hidden state it is given with the text it belongs to. A prompt closed after one, two and five calls, a question closed before its first call and an
+answer closed halfway, each by the five kinds of request there are (no drafter; DFlash and MTP heads, drafting and not): without the change 17 cases
+fail. With the flag set and the column not copied 12 of them fail, and one of the thirty random servers, a fifth of which have MTP heads.
+`ninferno_qwen4_exact_calls_test` closes eight prompts of a small Qwen4 a sixth of the way: the prompts sent again give a cold run's tokens and
+log-probabilities.
+
+**What would reverse it.** Nothing foreseen. A drafter that needs more of the last token than one column would add it to the image.
+
+## 211. A DFlash2 drafter in a file of its own is priced as one (25.12, servers on the RTX 3090 and 4090)
+
+**Question.** Muse Glimmer 1.5 with two or more requests decodes without its drafter on every board: "load bounds 2:0: no round facts of its drafter
+kinds". With one request the same start drafts and gives 2.5 to 3 times the tokens. Why?
+
+**Cause.** A drafter in a file of its own is read by its model type, and a DFlash2 drafter has a DFlash one's, "dflash"; only its architecture says
+`DFlash2DraftModel`. `artifact_round_facts` filed its facts under "dflash". The profile drafts with "dflash2", found no facts, so no round of several requests
+had a price, and a table without a price is plain decode from two requests on. A drafter inside the target's file is read by the component's name, so Qwen's
+DFlash2 was never touched. A board with a measured table of its own (the RTX 4090 with the UD-Q5_K_L) hid the fault: #1315 found the same model plain
+there, took it for a missing measurement and put the measured table in.
+
+**Decision.** The architecture decides, "dflash2" for `DFlash2DraftModel`.
+
+**Measured, served.** UD-Q4_K_XL, servers started with nothing but the model, the quantization and eight requests, three an arm, in turns; tokens a second
+of a request (`steady_rounds.py`):
+
+| requests at once | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| RTX 3090, before | 126 | 51 | 48 | 49 |
+| RTX 3090, after | 125 | 118 | 98 | 83 |
+| RTX 4090, before | 152 | 59 | 59 | 58 |
+| RTX 4090, after | 151 | 150 | 122 | 116 |
+
+The price said 135, 99 and 74 on the RTX 3090 at 2, 4 and 8 requests with the depths 7, 5 and 3 (the new law of a step, DECISIONS 193).
+
+**Cost.** The start captures the graphs of its drafting rounds as every other model's does: 16.0 s instead of 12.3 on the RTX 3090, 18.1 instead of 12.4 on the RTX 4090 to the first answer.
