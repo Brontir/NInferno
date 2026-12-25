@@ -2,6 +2,7 @@
 // 186). A row of tests/fixtures/ring_border/rounds.json is one kind of round that a server timed by
 // turns with some of the model's matrices on the tile and with them on the routes of their ranking,
 // all else alike: the medians, each as the companion's trial leaves the round (core/weight_walk.h).
+// Where the trial ends the companion of the round on the tile, its matrices stay there without one.
 //
 // The tree's answers for those matrices (ring_verify_schedule) say which of the two rounds it runs;
 // where it sends them two ways, a round between the two, by the weights on either. Its loss is what
@@ -44,9 +45,7 @@ DeviceClass board_of(const Json& ids, const std::string& name) {
 double on_the_tile(const Json& row, const DeviceClass& board) {
     const std::int32_t tokens =
         row.at("requests").get<std::int32_t>() * row.at("tokens").get<std::int32_t>();
-    // The shared expert of a model with experts runs on a stream of its own, which no companion
-    // follows (ops/moe/moe.cpp SharedBranch).
-    const bool followed = weight_walk_rule(board).has_value() && !row.value("own_stream", false);
+    const bool followed = weight_walk_rule(board).has_value();
     double all = 0.0, tile = 0.0;
     for (const Json& m : row.at("matrices")) {
         const auto qtype = ops::route_analyzer::format_of_name(m.at(0).get<std::string>());
@@ -77,7 +76,7 @@ int main() {
         };
 
         std::map<std::string, Sum> boards;
-        Sum every;
+        Sum every, left; // `left`: the rounds whose companion the trial has ended
         int failures = 0;
         for (const Json& row : fixture.at("rounds")) {
             const std::string name  = row.at("board");
@@ -87,22 +86,26 @@ int main() {
             const double tile = on_the_tile(row, board);
             const double loss =
                 100.0 * ((tile * on + (1.0 - tile) * off) / std::min(on, off) - 1.0);
-            for (Sum* s : {&boards[name], &every}) {
+            const bool companion = row.at("companion");
+            for (Sum* s : {&boards[name], &every, companion ? nullptr : &left}) {
+                if (s == nullptr) continue;
                 ++s->rounds;
                 s->loss += loss;
                 s->worst = std::max(s->worst, loss);
             }
-            std::printf("%-12s %-26s %d x %d tokens  on the tile %8.0f us, off it %8.0f, the tree "
-                        "%3.0f %% on it: +%.2f %%\n",
+            std::printf("%-12s %-26s %d x %d tokens  on the tile %8.0f us%s, off it %8.0f, the "
+                        "tree %3.0f %% on it: +%.2f %%\n",
                         name.c_str(), row.at("model").get<std::string>().c_str(),
-                        row.at("requests").get<int>(), row.at("tokens").get<int>(), on, off,
-                        100.0 * tile, loss);
+                        row.at("requests").get<int>(), row.at("tokens").get<int>(), on,
+                        companion ? "" : " (its companion ended)", off, 100.0 * tile, loss);
             if (loss > kWorst) {
                 std::fprintf(stderr, "FAIL: a round over %.1f %% behind the quicker one\n", kWorst);
                 ++failures;
             }
         }
         if (every.rounds == 0) throw std::runtime_error("no rounds in the fixture");
+        if (left.rounds == 0) throw std::runtime_error("no round whose companion has ended");
+        boards["ended"] = left;
         for (const auto& [name, s] : boards) {
             std::printf("%-12s %2d rounds, %.2f %% behind in the mean, %.2f at worst\n",
                         name.c_str(), s.rounds, s.loss / s.rounds, s.worst);
