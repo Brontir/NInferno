@@ -109,6 +109,13 @@ private:
 // `lengthened`, that the winners are not to be trusted.
 [[nodiscard]] bool board_busy(int rows, int lengthened);
 
+// Whether a board left its pace (Pace, below) in so many of a start's `duels`, `unpaced` of them,
+// that the others are not to be trusted either. Beside another program's copies that took half of
+// an RTX 2080 Ti's time, 14 to 18 of a start's 21 duels lost the pace and the three or four that
+// kept one were timed 1.4 to 1.9 times too long, one route more than another: the pace they kept
+// was the other program's. The same board, hot, lost the pace in two of 21 at most.
+[[nodiscard]] bool board_unpaced(int duels, int unpaced);
+
 // The pace of a board while a start times on it: what a fixed row of the timer's own takes
 // (round_timer.h), without a clock. A board changes its pace by itself, and a row timed meanwhile
 // says nothing of its kernel. An RTX 2080 Ti runs every row 14 % shorter from the 36th

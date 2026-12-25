@@ -372,6 +372,8 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         try {
             duel = hold(g, timer);
             if (!duel) ++report.left;
+            if (duel) ++report.duels;
+            if (duel && !duel->paced) ++report.duels_unpaced;
         } catch (const std::exception& error) {
             if (report.failed++ == 0) report.error = error.what();
         }
@@ -383,7 +385,8 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
             report.rows += h.duel.rows();
             report.lengthened += h.lengthened();
         }
-        return board_busy(report.rows, report.lengthened);
+        return board_busy(report.rows, report.lengthened) ||
+               board_unpaced(report.duels, report.duels_unpaced);
     };
     for (const std::size_t i : order) {
         const Group& g = groups[i];
@@ -444,7 +447,11 @@ std::string DuelReport::text() const {
         line += (line.empty() ? "route duel: " : "; ") + part;
     };
     if (busy) {
-        say("the GPU was busy with other work, and " + took(seconds) +
+        // By the rows other work lengthened, or by the duels the board left its pace in.
+        const bool by_pace = !board_busy(rows, lengthened);
+        say(std::string(by_pace ? "the GPU kept no pace, hot or busy with other work"
+                                : "the GPU was busy with other work") +
+            ", and " + took(seconds) +
             " of timing decided nothing; every route stays, and the next start times again");
         return line;
     }

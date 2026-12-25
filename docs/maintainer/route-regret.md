@@ -385,6 +385,12 @@ it:
   nothing: the call keeps its route, no winner is kept for it, and the next start times it again.
   The start's line says how many (`the board left its pace in the timing of 2 calls, left to the
   next start`).
+- A start that lost the pace in more than a fifth of its duels keeps no winner at all, as one
+  whose rows other work lengthened. Beside another program's copies that took half of the RTX
+  2080 Ti's time, 14 to 18 of a start's 21 duels lost the pace, and the three or four that kept
+  one were timed 1.4 to 1.9 times too long, one route more than another: the pace they kept was
+  the other program's, and two of them had another winner than on the quiet board. The hot board
+  alone lost the pace in two duels of 21 at most.
 
 Six first starts of Gemma 4 12B on the hot RTX 2080 Ti, each on a cache of its own, with every
 route timed (`--start-timing on`):

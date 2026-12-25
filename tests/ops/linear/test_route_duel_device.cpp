@@ -258,6 +258,19 @@ void check_line() {
         report.text() ==
             "route duel: the board left its pace in the timing of 2 calls, left to the next start",
         "and says so where it timed nothing else");
+    report.busy          = true;
+    report.rows          = 420;
+    report.lengthened    = 65;
+    report.duels         = 21;
+    report.duels_unpaced = 18;
+    report.seconds       = 2.4;
+    check(report.text() == "route duel: the GPU kept no pace, hot or busy with other work, and "
+                           "2.4 s of timing decided nothing; every route stays, and the next "
+                           "start times again",
+          "a start that lost the pace in most duels says that it kept no winner");
+    report.lengthened = 120;
+    check(report.text().starts_with("route duel: the GPU was busy with other work, and 2.4 s"),
+          "and one whose rows other work lengthened says that");
 }
 
 } // namespace
@@ -344,7 +357,9 @@ int main() {
         const OtherWork work(current_device_ordinal_or_none());
         report = hold_duels(calls, kEnough, stream);
     }
-    std::cout << report.lengthened << " of " << report.rows << " rows lengthened by other work\n";
+    std::cout << report.lengthened << " of " << report.rows << " rows lengthened by other work, "
+              << report.duels_unpaced << " of " << report.duels
+              << " duels off the board's pace beside it\n";
     check(report.busy && kept(), "a start beside other work keeps every route");
     if (failures != 0) {
         if (const auto times = duel_result({problem, kTokens})) {

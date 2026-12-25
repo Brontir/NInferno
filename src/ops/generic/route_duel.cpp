@@ -359,6 +359,8 @@ bool Duel::sound() const {
 
 bool board_busy(int rows, int lengthened) { return lengthened > kBusy * rows; }
 
+bool board_unpaced(int duels, int unpaced) { return unpaced > kBusy * duels; }
+
 double Pace::level(std::size_t from, std::size_t to) const {
     std::vector<double> us;
     for (std::size_t i = from; i < to; ++i) us.push_back(rows_[i].us);

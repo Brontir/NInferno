@@ -96,6 +96,11 @@ void check_busy() {
     }
     check(board_busy(rows, lengthened), "a program that takes a row in three is one");
     check(!board_busy(0, 0), "no row, no busy board");
+    // A hot RTX 2080 Ti left its pace in two of a start's 21 duels at most; beside another
+    // program's copies it did in 14 to 18.
+    check(!board_unpaced(21, 2) && !board_unpaced(16, 3) && board_unpaced(21, 14) &&
+              board_unpaced(16, 4) && board_unpaced(1, 1) && !board_unpaced(0, 0),
+          "a board that left its pace in more than a fifth of the duels kept none");
 
     Duel stepped(3); // work that falls into step with the turns: on the same place of every one
     for (auto turn = stepped.turn(); !turn.empty(); turn = stepped.turn()) {
