@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace ninferno::ops::detail::generic {
 
@@ -50,6 +51,13 @@ private:
 // Tells the companion of the graph captured on `stream` (core/weight_walk.h) of a dense call it
 // does not follow: of a kernel that leaves no marks.
 void passes_companion(const Problem& problem, cudaStream_t stream);
+
+struct Launch; // route_authorities.h
+// Says of a call what run() says of its own, for a pair's launch that does its work: a start's
+// rounds have the call to decide, the companion hears that its weight goes past, and the projection
+// record holds it with `form` behind its name.
+void stands_for(const Call& call, LinearPolicy policy, const Launch& launch, std::string_view form,
+                cudaStream_t stream);
 
 // The call's `count` tokens from `first` on: its activation and outputs (BF16) moved there.
 [[nodiscard]] inline GemmArgs token_slice(GemmArgs args, int first, int count) {

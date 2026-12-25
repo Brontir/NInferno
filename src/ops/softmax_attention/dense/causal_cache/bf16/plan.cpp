@@ -19,20 +19,6 @@ constexpr int kTiled128MinPastKeys = 8192;
 // RTX 5090, 170 SMs), at most six waves.
 constexpr int kLongCtaSmDivisor   = 2;
 constexpr int kSmallQueryMaxWaves = 6;
-// The narrow split's kernel against the other tile of the invariant route profile, whose CTAs have
-// 32 rows: the faster one at every depth, but on an RTX 4060 Ti where the call fills those rows
-// (24/4 heads, sixteen tokens: 23 turns of the card 357 us for 334, 17 of them 261 for 258). The
-// other boards of sm_89 at hand lose nothing with one sequence to this many turns.
-constexpr int kNarrowSplitMaxTurns = 20;
-
-bool narrow_split_takes(int width, int group, int kv_heads, int batch, int splits,
-                        int multiprocessor_count) {
-    const int tiles = causal_narrow_split_tiles(width, group);
-    if (tiles == 0 || NINFERNO_BUILD_ARCH != 89) return tiles > 0;
-    if (tiles % 2 != 0) return true; // half a CTA of the other tile stays empty
-    return std::int64_t{batch} * kv_heads * splits * tiles <=
-           std::int64_t{kNarrowSplitMaxTurns} * multiprocessor_count;
-}
 } // namespace
 
 Bf16KvCausalPlan make_bf16_kv_causal_plan(int heads, int kv_heads, int width, int batch,
@@ -90,8 +76,8 @@ Bf16KvCausalPlan make_bf16_kv_causal_plan(int heads, int kv_heads, int width, in
         partition.aligned  = true;
         partition.capacity = CausalKvPartition::aligned_capacity(visible);
     }
-    const bool narrow =
-        invariant && narrow_split_takes(width, group, kv_heads, batch, partition.capacity, sms);
+    const bool narrow = invariant && bf16_kv_narrow_split_takes(width, group, kv_heads, batch,
+                                                                partition.capacity, sms);
     return {instance, partition, heads,    kv_heads,
             width,    batch,     envelope, causal_launch_columns(width, invariant),
             narrow};

@@ -73,7 +73,7 @@ double round_weight(int lanes, int full, bool rare) {
 
 double weighted_launches(const RecordedCall& c, bool speculates, int full) {
     const bool plain = speculates && c.tokens == c.lanes && c.tokens > 1;
-    return c.launches * round_weight(c.lanes, full, plain);
+    return (c.launches - c.paired) * round_weight(c.lanes, full, plain);
 }
 
 std::vector<Group> groups_of(std::span<const RecordedCall> calls) {
@@ -85,6 +85,7 @@ std::vector<Group> groups_of(std::span<const RecordedCall> calls) {
     }
     std::map<CallKey, Group> groups;
     for (const auto& c : calls) {
+        if (c.launches == c.paired) continue;
         const auto width = duel_width(c.tokens);
         Group& g         = groups[key_of(c.problem, width, c.own != nullptr)];
         const double w   = weighted_launches(c, speculates, full);
@@ -124,7 +125,8 @@ DuelBid bid_of(const Group& g, const DeviceClass& device) {
     const double us       = call_us(g.call->problem, device);
     const double evict_us =
         static_cast<double>(device.l2_bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0) + 10;
-    return {.round_us  = g.launches * us,
+    return {.width     = g.width,
+            .round_us  = g.launches * us,
             .timing_us = static_cast<double>(g.menu.routes.size() + g.own()) *
                          (launches * (us + evict_us) + kRouteUs),
             .gap      = g.menu.gap,
@@ -197,7 +199,7 @@ DenseCallRecorder::~DenseCallRecorder() { recorder = nullptr; }
 
 bool records_dense_calls() noexcept { return recorder != nullptr; }
 
-void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
+void record_call(const Problem& problem, const Call& call, const OwnLaunch& own, bool paired,
                  cudaStream_t stream) {
     if (recorder == nullptr || prefill_routes_active()) return;
     auto status                = cudaStreamCaptureStatusNone;
@@ -231,6 +233,7 @@ void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
         it = calls.insert(calls.end(), std::move(c));
     }
     ++it->launches;
+    it->paired += paired;
     ++graphs.back().launches[static_cast<std::size_t>(it - calls.begin())];
     it->before_bytes = before; // the last layer's: a graph's first call has none before it
     const bool seen = std::ranges::any_of(
@@ -239,13 +242,17 @@ void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
 }
 
 void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream) {
-    record_call(problem, call, {}, stream);
+    record_call(problem, call, {}, false, stream);
+}
+
+void record_paired_call(const Problem& problem, const Call& call, cudaStream_t stream) {
+    record_call(problem, call, {}, true, stream);
 }
 
 void record_own_call(const Call& call, LinearPolicy policy, const OwnLaunch& own,
                      cudaStream_t stream) {
     record_call({call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue}, call, own,
-                stream);
+                false, stream);
 }
 
 std::vector<TileRound> tile_rounds(const DenseCallRecorder& recorder) {
@@ -331,9 +338,9 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     };
     std::vector<Group> groups;
     std::vector<DuelBid> bids;
-    double rounds_us = 0;
+    std::map<std::int32_t, double> rounds_us; // by width
     for (Group& g : groups_of(calls)) {
-        rounds_us += g.launches * call_us(g.call->problem, device_class());
+        rounds_us[g.width] += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
         const auto known = answering_duel(g.key());

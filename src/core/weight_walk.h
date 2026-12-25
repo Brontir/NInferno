@@ -115,7 +115,8 @@ public:
     void abandon() noexcept;
 
     // Around the launch of one replay of the graph on `stream`: its companion, if this replay runs
-    // with one, which begins when the graph does, after all that was launched there before.
+    // with one. It comes after all that was launched there before, and the graph after it: once its
+    // CTAs stand on their SMs. A replay without one launches nothing here.
     void launch(const Plan& plan, cudaStream_t stream);
     void launched(const Plan& plan, cudaStream_t stream);
 
@@ -142,10 +143,11 @@ public:
     [[nodiscard]] int warps() const noexcept;
 
     // What the companions of this object have done: their launches, and the pieces they read, 32
-    // rows of a unit each; the SMs the last of them found free of its other CTAs; and the registers
-    // a thread of theirs holds. Waits for the last of them.
+    // rows of a unit each; the graphs that waited in vain for theirs to begin; the SMs the last of
+    // them found free of its other CTAs; and the registers a thread of theirs holds. Waits for the
+    // last of them.
     struct Totals {
-        std::uint64_t launches = 0, pieces = 0;
+        std::uint64_t launches = 0, pieces = 0, missed = 0;
         int sms = 0, registers = 0;
     };
 

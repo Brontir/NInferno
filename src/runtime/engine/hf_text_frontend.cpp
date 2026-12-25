@@ -54,17 +54,6 @@ void refuse_qwen_only_options(const EngineOptions& options, std::string_view fam
     }
 }
 
-void refuse_expert_offload(const EngineOptions& options, std::string_view family) {
-    // Expert offload binds the routed experts in mapped host memory where a family's loader does
-    // (Qwen4: models/qwen3_5/load/qwen4.cpp); another family would load them into the Device the
-    // plan left to the cache.
-    if (options.expert_offload != ExpertOffload::Off) {
-        throw std::invalid_argument(
-            "--expert-offload is for the Qwen 3.5/3.6/3.8 MoE, Qwen4 and Gemma 4 MoE models; " +
-            std::string(family) + " keeps its experts in device memory: drop it");
-    }
-}
-
 HfTextFiles read_hf_text_files(const std::filesystem::path& artifact) {
     const artifact::Reader reader(artifact);
     return read_hf_text_files(reader);
