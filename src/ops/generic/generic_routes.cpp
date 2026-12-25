@@ -401,6 +401,15 @@ bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args) {
            (args.ldx % 8) == 0 && (reinterpret_cast<std::uintptr_t>(args.x) % 16) == 0;
 }
 
+std::size_t volta_hmma_room_bytes(WeightCodec codec, int k, int tokens) {
+    if (volta_hmma_own_stage(codec, k, tokens)) return 0;
+    // The widest stage of eight columns of a superblock: their f16 fragments and Q2_K's sixteen
+    // FP32 sums a token (generic_volta_hmma.cu kStageWords).
+    constexpr std::size_t kStageBytes = 8 * (256 * 2 + 16 * 4);
+    return static_cast<std::size_t>((k + 255) / 256) * kStageBytes *
+           static_cast<std::size_t>(volta_hmma_groups(tokens));
+}
+
 Route r8_rules_route(const Problem& problem, std::int32_t tokens) {
     return Route{Family::R8Mma, static_cast<std::uint8_t>(rules_r8(problem, tokens))};
 }

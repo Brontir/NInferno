@@ -86,6 +86,7 @@ __host__ __device__ constexpr int sum_runs() {
 }
 template <int NG, int Sums>
 inline constexpr int kStageWords = kActWords<NG> + NG * Sums * 2;
+static_assert(kStageWords<1, 16> * sizeof(uint4) == 4608, "volta_hmma_room_bytes (generic_routes.cpp)");
 
 // Eight bf16 values in K order as an entry's two B fragments.
 __device__ __forceinline__ uint4 entry_f16(uint4 v) {
@@ -518,13 +519,6 @@ void launch_format(Epilogue epilogue, const GemmArgs& args, void* room, cudaStre
 }
 
 } // namespace
-
-std::size_t volta_hmma_room_bytes(WeightCodec codec, int k, int tokens) {
-    if (volta_hmma_own_stage(codec, k, tokens)) return 0;
-    // The widest stage: Q2_K's sixteen sums a token.
-    return static_cast<std::size_t>((k + 255) >> 8) * kStageWords<1, 16> * sizeof(uint4) *
-           static_cast<std::size_t>(volta_hmma_groups(tokens));
-}
 
 void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args, void* room,
                        cudaStream_t stream) {
