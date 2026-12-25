@@ -231,6 +231,13 @@ struct ModelFacts {
     // the average bits stands in.
     double input_table_bytes = 0;
     std::uint32_t layers = 0;         // the trunk's layers (a decode step launches kernels per layer)
+    // A looped schedule (PlanTargetShape::revisit_share; Inkling 2): the layer visits a token makes
+    // beyond one a layer, over the layers. A step launches its layers' kernels, reads their weights
+    // and computes over them 1 + revisit_share times; `linears` already count a token's runs.
+    double revisit_share = 0;
+    // The output head's weights (vocabulary x hidden): what a step reads once whatever the
+    // schedule.
+    double head_params = 0;
     // A family without a launch census of its own that runs on another family's decode graph
     // (PlanTargetShape::decode_graph: Qwen4 on the Qwen 3.5 executor): that graph's census
     // (kDecodeLaunches) and the kernels its own ops add a step, counted from its geometry.
