@@ -99,7 +99,7 @@ void capture(const std::vector<Layer>& layers, cudaStream_t stream, Launch&& lau
 // of the rows lengthened, under what tells a busy board, twice of two. A start was called busy
 // there only while the board still raised its clocks under the duels (3 to 13 of 16 off the pace,
 // one start of six not), which a wake before the first row ends (core/tune_timer.h). With the
-// kernels 82 to 86 % of the rows were lengthened, three starts of three.
+// kernels 49 to 91 % of the rows were lengthened, twenty starts of twenty.
 class OtherWork {
 public:
     explicit OtherWork(int device) : thread_([this, device] { run(device); }) {
