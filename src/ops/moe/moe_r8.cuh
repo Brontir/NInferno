@@ -318,6 +318,17 @@ struct W4a8Nvfp4Held : generic::W4a8Nvfp4 {
     }
 };
 
+// The W4A8 tiles' NVFP4: the same loads, the published codes.
+struct W4a8Nvfp4Rows : generic::W4a8Nvfp4 {
+    __device__ static __forceinline__ Raw load(const generic::GemmArgs& a, int row, int kb) {
+        return W4a8Nvfp4Held::load(a, row, kb);
+    }
+
+    __device__ static __forceinline__ Raw ready(const generic::GemmArgs& a, const Raw& r) {
+        return W4a8Nvfp4Held::ready(a, r);
+    }
+};
+
 // The codecs below make their codes at the top of their bytes: there the bias of the published
 // codes (Q4_0 8, Q5_0 16, Q6_K 32, Q3_K 4) is the flip of the top bit, where the published codec's
 // __vsub4 is four instructions a word from sm_75 on. The int8 codes are 16, 8, 4 and 32 times the
