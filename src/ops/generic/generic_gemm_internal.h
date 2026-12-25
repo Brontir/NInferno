@@ -227,11 +227,13 @@ bool volta_hmma_codec(WeightCodec codec);
 // The K multiple a row needs: whole superblocks, or for Q8 G32 and NVFP4 whole 64-value runs.
 int volta_hmma_k_multiple(WeightCodec codec);
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args);
-// staged_x: args.x is launch_volta_x's [T, K] (ldx K), the conversion each CTA otherwise makes for
-// itself.
-void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
-                       cudaStream_t stream, bool staged_x = false);
-void launch_volta_x(const GemmArgs& args, void* out, cudaStream_t stream);
+// room: volta_hmma_room_bytes of workspace for the call's activation as the kernel stages it, or
+// null (the call then takes up to four launches of eight columns).
+void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args, void* room,
+                       cudaStream_t stream);
+[[nodiscard]] std::size_t volta_hmma_room_bytes(int k, int tokens);
+// The longest K whose CTAs stage at most eight columns themselves, without that launch.
+inline constexpr int kVoltaOwnStageMaxK = 2048;
 
 // Tiled A16 (generic_tiled.cu); the codec must be one tiled_supports() admits.
 void launch_tiled(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
