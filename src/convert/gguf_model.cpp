@@ -492,11 +492,14 @@ private:
         return value;
     }
 
-    // The logit of a stored sigmoid. 0 and 1 have none: such a value is no activated logit.
+    // The logit of a stored sigmoid. One that rounded to 1 (a logit past 17.3 in binary32, as
+    // Mistral 5 Nano has) or to 0 takes a logit whose sigmoid rounds back to it.
     float logit(double p) const {
-        if (!(p > 0.0 && p < 1.0)) {
+        if (!(p >= 0.0 && p <= 1.0)) {
             throw std::runtime_error(encoding_ + ": a stored sigmoid is not between 0 and 1");
         }
+        if (p == 1.0) { return 40.0F; }
+        if (p == 0.0) { return -200.0F; }
         return static_cast<float>(std::log(p / (1.0 - p)));
     }
 
@@ -3326,9 +3329,9 @@ void map_inkling2(Mapper& m) {
 // Mistral 5 Nano (NemoChonkForCausalLM, llama.cpp's nemochonk) as Mistral's own checkpoint
 // (tools/convert/mistral_native.py: params.json and the consolidated names).
 //
-// llama.cpp folds a mixer and the FFN after it into one block; the checkpoint numbers them apart
-// by the letters of hybrid_layer_pattern: M a gated delta product mixer, * an attention, - a dense
-// MLP at its own index, E a MoE stored at its mixer's index (its own index holds nothing).
+// llama.cpp folds a mixer and the FFN after it, if any, into one block; the checkpoint numbers them
+// apart by the letters of hybrid_layer_pattern: M a gated delta product mixer, * an attention, - a
+// dense MLP at its own index, E a MoE stored at its mixer's index (its own index holds nothing).
 //
 // Undone here, all of it exact but the logits' rounding:
 //  - the householder updates of k, v and beta come (update, head, dim) and are (head, update, dim)
@@ -3452,6 +3455,7 @@ void map_nemochonk(Mapper& m) {
     config["model_type"]            = "nemochonk";
     config["mistral_params"]        = std::move(params);
     m.out.config                    = std::move(config);
+    m.out.mapper                    = "nemochonk/1";
     m.note("hybrid_layer_pattern " + pattern + " from the blocks' kv heads and FFN widths");
     m.note("relu2 clamp 16 and three householder updates (not stored in the GGUF)");
 
@@ -3587,9 +3591,7 @@ void map_nemochonk(Mapper& m) {
                 m.add(ep + "w1.weight", {fe, latent}, m.slice(up, e * fe, fe));
                 m.add(ep + "w2.weight", {latent, fe}, m.slice(down, e * latent, latent));
             }
-        } else {
-            fail("a block without an FFN");
-        }
+        } // else a mixer alone
     }
     m.note("the householder updates of k, v and beta regrouped by head, the convolution split");
     m.note("the residual gains' logits from their stored values (max_forget folded in)");

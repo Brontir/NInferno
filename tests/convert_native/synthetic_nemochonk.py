@@ -4,22 +4,24 @@
 
 A small checkpoint O in Mistral's names (tools/convert/mistral_native.py's directory: params.json
 under "mistral_params", MXFP4 experts, everything else BF16) with every kind of block: a gated
-delta product mixer with a dense MLP, an attention with a MoE, a mixer with a MoE. Two GGUF files
-are written the way llama.cpp's converter writes the architecture: mixer and FFN folded into one
-block, the householder updates of k, v and beta moved in front of the heads, one convolution
-tensor, the residual gains activated and the retention folded into a diagonal matrix, -exp(A_log),
-stacked expert banks.
+delta product mixer with a dense MLP, a mixer alone, an attention with a MoE, a mixer with a MoE.
+Two GGUF files are written the way llama.cpp's converter writes the architecture: mixer and FFN
+folded into one block, the householder updates of k, v and beta moved in front of the heads, one
+convolution tensor, the residual gains activated and the retention folded into a diagonal matrix,
+-exp(A_log), stacked expert banks.
 
   bf16   O itself. The default recipe is nemochonk_published; every parameter must hold O's values
-         (the gains, whose logits are recomputed from binary32, within 1e-6 of O's), under the
-         bindings, formats and uses O converts to, and the text config must differ from O's in
-         max_forget alone. The tokenizer, rebuilt from tokenizer.ggml, splits as tekken.json.
+         (a residual gain, whose logit is recomputed from binary32, within 4e-6 of O's, one that
+         rounded to 1 included) under the bindings, formats and uses O converts to, and the text
+         config must differ from O's in max_forget alone. The tokenizer, rebuilt from
+         tokenizer.ggml, splits as tekken.json, and the publisher's sampling is
+         generation_config.json's.
   mixed  Random blocks in the formats unsloth's UD-IQ2_XXS mixes inside one mixer and one bank
          pair: every matrix is kept in the file's own format and decodes to the file's values, in
          O's row order.
 
 Refused by name: a file with the MTP head alone, a retention matrix that mixes the streams, a gain
-that is no sigmoid, a decay bound the engine does not apply.
+past 1, a decay bound the engine does not apply.
 Exits 77 (skipped) without numpy, torch or gguf.
 """
 
@@ -51,8 +53,8 @@ H, HEADS, D = 256, 2, 128
 GDP, DK, DV, UPDATES = 4, 128, 64, 3
 EXPERTS, USED, LATENT, FE, FF = 4, 2, 256, 256, 512
 IX_HEADS, IX_DIM, TOP_K = 2, 64, 32
-PATTERN = "M-*EME"
-BLOCKS = re.findall(r"[M*][-E]", PATTERN)
+PATTERN = "M-M*EME"
+BLOCKS = re.findall(r"[M*][-E]?", PATTERN)
 AT = [sum(len(b) for b in BLOCKS[:i]) for i in range(len(BLOCKS))]  # each block's mixer index
 MAX_FORGET = 0.1
 SPLIT = (r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
@@ -128,7 +130,7 @@ def sigmoid(x):
 
 
 def write(path: Path, seed: int, mixed: bool, twin: Path | None = None, mtp_only: bool = False,
-          mixing: bool = False, saturated: bool = False, decay_min: bool = False) -> dict[str, np.ndarray]:
+          mixing: bool = False, past_one: bool = False, decay_min: bool = False) -> dict[str, np.ndarray]:
     """The GGUF (and with `twin` the checkpoint O it comes from); returns each parameter's values."""
     rng = np.random.default_rng(seed)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -170,7 +172,7 @@ def write(path: Path, seed: int, mixed: bool, twin: Path | None = None, mtp_only
     if mtp_only:
         w.add_uint32("nemochonk.nextn_predict_layers", 1)
     tokens = [f"t{i}" for i in range(VOCAB)]
-    tokens[6], tokens[7], tokens[8] = "x", "9", "8"
+    tokens[6:12] = ["x", "9", "8", "x9", "98", "x8"]
     w.add_tokenizer_model("gpt2")
     w.add_tokenizer_pre("tekken-num3")
     w.add_token_list(tokens)
@@ -179,6 +181,8 @@ def write(path: Path, seed: int, mixed: bool, twin: Path | None = None, mtp_only
     w.add_bos_token_id(1)
     w.add_eos_token_id(2)
     w.add_add_bos_token(True)
+    for key, value in (("temp", 1.0), ("top_p", 1.0), ("min_p", 0.005)):
+        w.add_float32(f"general.sampling.{key}", value)
     w.add_chat_template("{{ bos_token }}{% for m in messages %}[INST]{{ m['content'] }}[/INST]{% endfor %}")
 
     def randn(*shape, scale=0.05, around=0.0):
@@ -203,9 +207,10 @@ def write(path: Path, seed: int, mixed: bool, twin: Path | None = None, mtp_only
 
     def port(s, native, parameter):
         read, writes, keep = randn(3, scale=1.0), randn(3, scale=1.0, around=-2.0), randn(3, scale=1.0, around=4.0)
+        read[1], writes[0], writes[2] = 21.0, 19.0, -36.0  # as the model has: 1 in binary32, and 2e-16
         gains = sigmoid(read)
-        if saturated:
-            gains[1] = 1.0
+        if past_one:
+            gains[1] = 1.5
         mix = np.diag(1.0 - MAX_FORGET * sigmoid(-keep))
         if mixing:
             mix[0, 2] = 1e-3
@@ -248,6 +253,8 @@ def write(path: Path, seed: int, mixed: bool, twin: Path | None = None, mtp_only
                         ("q_norm.bias", "q_input_norm.bias", "query_input_norm_bias", H)):
                     vector(s + "indexer." + name, n + "attention.indexer." + native, p + "indexer/" + parameter,
                            randn(width))
+            if len(block) == 1:
+                continue
             f, fp = (f"layers.{AT[i] + 1}.", f"text/layers/{AT[i] + 1}/") if "-" in block else (n, p)
             port(s + "hc_ffn", f + "ffn_connection", fp + "ffn_port")
             vector(s + "ffn_norm.weight", f + "ffn_norm.weight", fp + "ffn_norm", randn(H, around=1.0))
@@ -340,11 +347,11 @@ def main() -> int:
             formats[parameter], got = values_of(artifact, parameter)
             want = expected[parameter].reshape(-1)
             if formats[parameter] == "fp32" and got.shape == want.shape:
-                gap = np.abs(got.astype(np.float64) - want)
-                # A logit from its binary32 sigmoid: the gain must come back, whatever the logit.
-                if parameter.endswith("/retention"):
-                    gap = np.abs(sigmoid(got) - (1.0 - MAX_FORGET * sigmoid(-want)))
-                same = bool((gap < 1e-6 * np.maximum(1.0, np.abs(want))).all())
+                if parameter.endswith(("read", "readout", "/write", "/retention")):
+                    # A logit from its binary32 sigmoid: the gain must come back, whatever the logit.
+                    got = sigmoid(got)
+                    want = 1.0 - MAX_FORGET * sigmoid(-want) if parameter.endswith("/retention") else sigmoid(want)
+                same = bool((np.abs(got.astype(np.float64) - want) < 4e-6 * np.abs(want)).all())
             else:
                 same = got.shape == want.shape and np.array_equal(got, want)
             if not same:
@@ -363,6 +370,9 @@ def main() -> int:
         if "nemochonk_published" not in said:
             errors.append(f"bf16: the default recipe is not nemochonk_published: {said[-600:]}")
         ours, twin = directory(work / "bf16.ninferno"), directory(work / "twin.ninferno")
+        mapper = ours[0].get("provenance", {}).get("gguf_mapper")
+        if mapper != "nemochonk/1":
+            errors.append(f"bf16: provenance gguf_mapper {mapper!r}, expected 'nemochonk/1'")
         formats = check("bf16", ours, expected)
         for parameter in expected:
             twin_kind, got = values_of(twin, parameter)
@@ -382,8 +392,12 @@ def main() -> int:
             c["moe"]["routed_scaling_factor"] = float(np.float32(c["moe"]["routed_scaling_factor"]))
         if config != reference:
             errors.append(f"bf16: the text config differs from the checkpoint's:\n{config}\n{reference}")
-        obj = ours[1]["resource/text/tokenizer.json"]
-        tokenizer = json.loads(ours[2][ours[3] + obj["offset"]:ours[3] + obj["offset"] + obj["bytes"]])
+        tokenizer, generation = (
+            json.loads(ours[2][ours[3] + obj["offset"]:ours[3] + obj["offset"] + obj["bytes"]])
+            for obj in (ours[1][f"resource/text/{name}"] for name in ("tokenizer.json", "generation_config.json")))
+        sampling = {key: round(generation.get(key, -1.0), 6) for key in ("temperature", "top_p", "min_p")}
+        if sampling != {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005} or generation.get("eos_token_id") != 2:
+            errors.append(f"bf16: generation_config.json is {generation}")
         steps = tokenizer.get("pre_tokenizer", {}).get("pretokenizers", [])
         if not steps or steps[0].get("pattern", {}).get("Regex") != SPLIT or \
                 tokenizer["model"].get("ignore_merges") is not True:
@@ -396,8 +410,8 @@ def main() -> int:
             errors.append(f"mixed: conversion failed: {said[-1500:]}")
         else:
             formats = check("mixed", directory(work / "mixed.ninferno"), expected)
-            for name, table in (("text/layers/0/", GDP_MATRICES), ("text/layers/2/", ATTENTION_MATRICES),
-                                ("text/layers/4/", MOE_MATRICES + [("ffn_up_exps", "", "moe/experts/3/up"),
+            for name, table in (("text/layers/0/", GDP_MATRICES), ("text/layers/3/", ATTENTION_MATRICES),
+                                ("text/layers/5/", MOE_MATRICES + [("ffn_up_exps", "", "moe/experts/3/up"),
                                                                    ("ffn_down_exps", "", "moe/experts/0/down")])):
                 for tensor, _, parameter, *_ in table:
                     kind = MIXED.get(tensor)
@@ -408,7 +422,7 @@ def main() -> int:
 
         for name, options, word in (("mtp_only", {"mtp_only": True}, "MTP head alone"),
                                     ("mixing", {"mixing": True}, "mixes the streams"),
-                                    ("saturated", {"saturated": True}, "not between 0 and 1"),
+                                    ("past_one", {"past_one": True}, "not between 0 and 1"),
                                     ("decay_min", {"decay_min": True}, "decay_min")):
             write(work / name / "model.gguf", 3, False, **options)
             code, said = convert(work / name / "model.gguf", work / f"{name}.ninferno")

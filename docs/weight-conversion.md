@@ -351,6 +351,7 @@ Supported GGUF architectures:
 | `mistral3` | Ministral 3. |
 | `phi3` | Phi-3.x, Phi-4-mini. Fused `attn_qkv` and `ffn_up` are split by rows. |
 | `muse-glimmer` | Muse Glimmer. The 1 + w norms, Q/K permutation and the `qk_scale_factor` held in `attn_q_norm` are read back. |
+| `nemochonk` | Mistral 5 Nano (NemoChonk-Nano-95B-A7B): every matrix in the file's own format, the experts and the trunk. The MTP head, published in a file of its own (`mtp-*.gguf`), is not read yet. The relu² clamp (16) and the three householder updates come from the architecture, not the file; `max_forget` is folded into the stored gains. |
 | `inkling2_loop`, `inkling2` | Inkling 2 (Inkling-2-Mini): the looped hybrid of full and sliding attention with SITU MoE experts, as llama.cpp names its tensors; text only (no vision tower, no MTP block), KV in BF16. |
 | `dflash` | llama.cpp's DFlash drafter (the Muse Glimmer drafter of the official GGUF): no table and no head; `target_layers` read one past as `target_layer_ids`; block mask bidirectional on every layer. A file with DFlash2's convolutions and candidate selector is read as DFlash2. |
 | `gpt-oss` | gpt-oss-20b/120b as ggml-org publishes them. MXFP4 experts are kept as mxfp4 (each block's nibbles put back in natural order; gate and up banks interleaved again as transformers stores them). The Q8_0 attention, embedding and output head are kept as `q8_g32_fp16`. The sliding window on even layers, `swiglu_limit` 7 and the unrounded YaRN range come from the architecture, not the file. |
@@ -362,8 +363,8 @@ the ternary TQ1_0 and TQ2_0; Q1_0 and Q2_0.
 A GGUF without tokenizer files next to it gets them rebuilt from `tokenizer.ggml`:
 
 - byte-level BPE for the pre-tokenizers `qwen35`, `qwen2`, `llama-bpe`, `dbrx`, `smaug-bpe`,
-  `tekken`, `pixtral` (the Llama 3 regex; tekken's for Nemotron 3), `gpt-4o`, `llama4`, `smollm`
-  and `refact`;
+  `tekken`, `tekken-num3`, `pixtral` (the Llama 3 regex; tekken's for Nemotron 3), `gpt-4o`,
+  `llama4`, `smollm` and `refact`;
 - the Gemma 4 vocabulary;
 - SentencePiece BPE, with merges taken from the piece scores. A file whose scores are all equal no
   longer holds the merge order; it needs the Hugging Face tokenizer files.

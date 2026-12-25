@@ -443,14 +443,13 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
             try {
                 kept = encoded->encoded_format();
             } catch (const std::exception& error) { why = std::string(": ") + error.what(); }
-            // A GGUF's bank in Q8_0 or a K- or IQ-quant: kept word for word by convert()
-            // (keep_published), as every other matrix the file quantizes.
-            if (const auto published = parameter.source->encoded_format();
-                kept != QType::MXFP4 && parameter.source->dequantizes() && published &&
-                kept_where_decoded(*published)) {
-                continue;
-            }
             if (kept != QType::MXFP4) {
+                // A GGUF's bank in Q8_0 or a K- or IQ-quant: kept word for word by convert()
+                // (keep_published), as every other matrix the file quantizes.
+                const auto published = parameter.source->dequantizes()
+                                           ? parameter.source->encoded_format()
+                                           : std::nullopt;
+                if (published && kept_where_decoded(*published)) { continue; }
                 const auto& leaf = parameter.probe_leaf;
                 const auto seen  = [&](const std::string& t) {
                     return base.has(t) ? t + " " + base.describe(t).dtype_name : t + " absent";
