@@ -136,6 +136,7 @@
    "experts_per_token": 8,
    "hidden_size": 2304,
    "num_hidden_layers": 24,
+   "revisit_share": 1.0,
    "routed_expert_params": 24461180928.0,
    "vocab_size": 201024,
    "weight_formats": [
@@ -186,6 +187,7 @@
    "experts_per_token": 8,
    "hidden_size": 2304,
    "num_hidden_layers": 24,
+   "revisit_share": 1.0,
    "routed_expert_params": 24461180928.0,
    "vocab_size": 201024,
    "weight_formats": [
@@ -234,6 +236,7 @@
    "experts_per_token": 8,
    "hidden_size": 2304,
    "num_hidden_layers": 24,
+   "revisit_share": 1.0,
    "routed_expert_params": 24461180928.0,
    "vocab_size": 201024,
    "weight_formats": [

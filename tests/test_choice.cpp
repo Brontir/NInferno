@@ -5228,8 +5228,64 @@ void inkling2_keeps_bf16_kv() {
           "inkling2_text: BF16 KV alone");
 }
 
+// A looped schedule (Inkling 2's core runs three times): a token that visits each of 16 layers
+// twice costs what a token of the same layers laid out 32 deep costs, in a decode step (the
+// layers' bytes and kernels twice, the output head once) and in a prefill (their arithmetic
+// twice). Priced by its layers once, the step came out 2.8 times too short for Inkling-2-Mini on
+// an RTX 4090 (320.7 tok/s planned, 115.1 measured).
+void a_looped_schedule_is_priced_by_its_visits() {
+    const ch::CardFacts card = board_card(0x2684);
+    constexpr double kHead = 151936.0 * 4096, kLayer = 250e6, kBits = 5.3;
+    const auto model = [&](std::uint32_t layers, double revisit_share) {
+        ch::ModelFacts m;
+        m.family             = "qwen3_5_text";
+        m.layers             = layers;
+        m.revisit_share      = revisit_share;
+        m.hidden             = 4096;
+        m.head_params        = kHead;
+        m.input_table_params = kHead;
+        m.active_params      = kHead + layers * kLayer;
+        m.params             = m.active_params + m.input_table_params;
+        return m;
+    };
+    const auto quant = [&](const ch::ModelFacts& m) {
+        ch::QuantOption q;
+        q.label           = "Q4_K_M";
+        q.bits_per_weight = kBits;
+        q.weight_bytes    = m.params * kBits / 8;
+        return q;
+    };
+    const ch::ModelFacts looped = model(16, 1), deep = model(32, 0), once = model(16, 0);
+    ch::Candidate c;
+    for (const std::uint32_t rows : {1U, 8U}) {
+        const std::string at = " (" + std::to_string(rows) + " rows)";
+        const ch::Speed a    = ch::speed_of(looped, card, quant(looped), c, rows, 4096, 2048);
+        const ch::Speed b    = ch::speed_of(deep, card, quant(deep), c, rows, 4096, 2048);
+        const ch::Speed one  = ch::speed_of(once, card, quant(once), c, rows, 4096, 2048);
+        check(a.decode_per_stream > 0 &&
+                  std::abs(a.decode_per_stream / b.decode_per_stream - 1) < 1e-9,
+              "a looped schedule's step: that of its visits as layers" + at);
+        check(a.prefill > 0 && std::abs(a.prefill / b.prefill - 1) < 1e-9,
+              "a looped schedule's prefill: that of its visits as layers" + at);
+        check(a.decode_per_stream < 0.6 * one.decode_per_stream && a.prefill < 0.6 * one.prefill,
+              "and not that of its layers once" + at);
+    }
+    // A tied head has no table to tell its bytes: its parameters at the file's bits.
+    ch::ModelFacts tied = looped, tied_deep = deep;
+    for (ch::ModelFacts* m : {&tied, &tied_deep}) {
+        m->params -= m->input_table_params;
+        m->input_table_params = 0;
+    }
+    check(std::abs(ch::speed_of(tied, card, quant(tied), c, 1, 4096, 2048).decode_per_stream /
+                       ch::speed_of(tied_deep, card, quant(tied_deep), c, 1, 4096, 2048)
+                           .decode_per_stream -
+                   1) < 1e-9,
+          "a looped schedule with a tied head: the head's bytes once");
+}
+
 int main() {
     inkling2_keeps_bf16_kv();
+    a_looped_schedule_is_priced_by_its_visits();
     kernel_cost_rows_name_their_architecture();
     kernel_cost_rebases_the_launch_share();
     launch_rows_are_their_generations_census();

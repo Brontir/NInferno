@@ -250,10 +250,14 @@ struct StepKernels {
     double gemv  = 0;
     double small = 0;
 };
+
 // A row's kernels at the model's layers: the layers' share scales; the once-a-step kernels do not.
+// A looped schedule launches a layer's kernels at every visit (ModelFacts::revisit_share: its
+// census row counts the visits of its model).
 StepKernels kernels_of(const ModelFacts& model, const DecodeLaunches& row, double rows, bool& transferred) noexcept {
     if (model.layers == 0) { transferred = true; } // unknown layers: the census model's
-    const double scale = model.layers > 0 ? model.layers / row.layers : 1.0;
+    const double scale =
+        model.layers > 0 ? model.layers * (1 + model.revisit_share) / row.layers : 1.0;
     const int at       = rows <= 1 ? 0 : rows <= 4 ? 1 : 2;
     return {row.fixed_gemv + (row.gemv - row.fixed_gemv) * scale,
             row.fixed_small + (row.small[at] - row.fixed_small) * scale};
@@ -921,6 +925,13 @@ double tiled_chunk_seconds(const ModelFacts& model, const CardFacts& card, const
 // of the peak, an MoE's chunk filling its experts only as far as its tokens reach (its share of the
 // saturated rate). On the share, the linears the selector runs on a 16-bit kernel (#613 PR-9,
 // a16_weight_share) take the BF16 share of their weights' flops, Transferred.
+// The parameters a token computes over: the layers it runs and the output head; a looped schedule
+// (ModelFacts::revisit_share) its layers once more a revisit.
+double token_params(const ModelFacts& model) noexcept {
+    const double once = model.active_params > 0 ? model.active_params : model.params;
+    return once + model.revisit_share * std::max(0.0, once - model.head_params);
+}
+
 double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
                           Route route, std::uint32_t filled, bool& transferred,
                           ActivationMode activations, bool tiles) {
@@ -934,7 +945,7 @@ double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const 
             tiled_chunk_seconds(model, card, quant, route, filled, transferred, activations);
         if (seconds > 0) { return filled / seconds; }
     }
-    const double params = model.active_params > 0 ? model.active_params : model.params;
+    const double params = token_params(model);
     if (params <= 0) { return 0; }
     const std::string_view gen = generation_of(card);
     const double eta           = route == Route::Int8 && quant.weights == WeightClass::Q8 && !model.moe()
@@ -1773,7 +1784,7 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     const std::string_view gen = generation_of(card);
     const Route route          = route_of(quant, candidate.activations, card);
     const double rows          = std::max<std::uint32_t>(concurrency, 1);
-    const double params        = model.active_params > 0 ? model.active_params : model.params;
+    const double params        = token_params(model);
 
     bool transferred = false;
     const double kv    = model.kv_bytes_per_token ? model.kv_bytes_per_token(candidate.kv) : 0;
@@ -1826,6 +1837,15 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
         const double apart  = 1 - std::pow(1 - pick, rows);
         weights -= routed;
         routed_read = routed * apart;
+    }
+    if (model.revisit_share > 0) {
+        // A looped schedule reads its layers' weights once more a revisit, and at every visit the
+        // banks that visit's rows route to; the output head once (an untied head as its table is
+        // stored, else its parameters at the file's bits).
+        const double head =
+            std::min(weights, table > 0 ? table : model.head_params * quant.bits_per_weight / 8);
+        weights += model.revisit_share * (weights - head);
+        routed_read *= 1 + model.revisit_share;
     }
     // A generation's own row (one card's marks the estimate transferred), else Ada's (transferred).
     const KernelCost* cost = measured_row_of(kKernelCost, gen, transferred);

@@ -143,6 +143,9 @@ struct Geometry {
     // Inkling 2: its convolution history's channels a visit slot (keys, values, the attention and
     // the expert outputs). Its full_layers / sliding_layers count visit slots, not layers.
     std::int32_t conv_channels = 0;
+    // The layer visits a token makes beyond one a layer (Inkling 2's looped core: PlanTargetShape::
+    // revisit_share over the layers).
+    double revisits = 0;
     // Qwen4 (qwen4_extras): the hyper-connection streams and their mixers' rank, the QSA indexer's
     // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
@@ -534,6 +537,10 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
         m.params += qwen4;
         s.active_params        = a + r * mixer + f * (dense + shared + taken) + table + qwen4;
         s.routed_expert_params = f * routed;
+        // A looped schedule: a token runs each of its layers' linears once more a revisit (the
+        // parameter counts above stay the weights', each once).
+        s.revisit_share = g.revisits / g.layers;
+        for (runtime::PlanLinear& l : m.linears) { l.per_token *= 1 + s.revisit_share; }
     }
     return out;
 }
@@ -576,13 +583,16 @@ std::vector<bool> gguf_sliding(const json& metadata, const std::string& arch, st
 // Inkling 2's state is a slot a visit of its looped schedule (models/inkling2/config.cpp
 // visit_schedule): layers [0, core_start) once, the core `passes` times, the rest once. The state
 // counts those visits by kind (8 full and 40 sliding for Inkling-2-Mini's 24 layers); the
-// parameter counts keep the physical layers. `full[i]`: layer i attends over the whole context.
+// parameter counts keep the physical layers, and `revisits` says how many visits a token makes
+// beyond one a layer (what a step runs, reads and computes more than the layers once: finish).
+// `full[i]`: layer i attends over the whole context.
 void inkling2_visits(const std::vector<bool>& full, std::uint32_t start, std::uint32_t end,
                      std::uint32_t passes, double heads, double kv, double dim, Geometry& g) {
     std::uint32_t full_visits = 0, sliding_visits = 0;
     for (std::size_t i = 0; i < full.size(); ++i) {
         const std::uint32_t times = i >= start && i < end ? std::max<std::uint32_t>(1, passes) : 1;
         (full[i] ? full_visits : sliding_visits) += times;
+        g.revisits += times - 1;
     }
     g.full_layers             = full_visits;
     g.sliding_layers          = sliding_visits;
@@ -2757,6 +2767,7 @@ json plan_facts_json(const PlanSourceFacts& facts) {
                                           {"weight_formats", t.weight_formats},
                                           {"base_model", t.base_models.empty() ? std::string() : t.base_models.front()}}}};
     if (m.host_table_bytes != 0) { out["host_table_bytes"] = m.host_table_bytes; }
+    if (t.revisit_share != 0) { out["shape"]["revisit_share"] = t.revisit_share; }
     return out;
 }
 
@@ -2800,6 +2811,7 @@ PlanSourceFacts plan_facts_of_json(const json& j) {
     t.experts_per_token        = s.at("experts_per_token").get<int>();
     t.active_params            = s.at("active_params").get<double>();
     t.routed_expert_params     = s.at("routed_expert_params").get<double>();
+    t.revisit_share            = s.value("revisit_share", 0.0);
     t.builtin_mtp              = s.at("builtin_mtp").get<bool>();
     t.weight_formats           = s.at("weight_formats").get<std::vector<std::string>>();
     if (const auto base = s.at("base_model").get<std::string>(); !base.empty()) {
