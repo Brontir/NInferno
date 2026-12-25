@@ -125,6 +125,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
+    axes.context_capped     = options.max_context_automatic && options.max_context != 0;
     axes.concurrency        = options.max_concurrency;
     axes.kv_automatic       = options.kv_capacity.mode == KvCapacityMode::Automatic;
     axes.kv_explicit_tokens = axes.kv_automatic ? 0U : options.kv_capacity.explicit_tokens;
@@ -171,6 +172,7 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
     return PlanLadderInputs{
         .context_ceiling  = axes.context_ceiling,
         .context_pinned   = pins && !axes.context_automatic,
+        .context_capped   = axes.context_capped,
         .concurrency      = concurrency,
         .kv_tokens_pinned = pins && !axes.kv_automatic
                                 ? std::optional<std::uint32_t>(axes.kv_explicit_tokens)
@@ -1121,8 +1123,8 @@ std::size_t hash_of(const LadderKey& key) {
     for (const std::size_t v :
          {std::size_t{key.inputs.context_ceiling}, std::size_t{key.inputs.concurrency},
           std::size_t{key.inputs.prefill_chunk}, std::size_t{key.inputs.chunk_pinned},
-          std::size_t{key.inputs.context_pinned}, std::size_t{key.served},
-          static_cast<std::size_t>(key.options.kv_cache),
+          std::size_t{key.inputs.context_pinned}, std::size_t{key.inputs.context_capped},
+          std::size_t{key.served}, static_cast<std::size_t>(key.options.kv_cache),
           static_cast<std::size_t>(key.options.sliding_kv_cache),
           static_cast<std::size_t>(key.options.recurrent_state),
           static_cast<std::size_t>(key.options.activations),

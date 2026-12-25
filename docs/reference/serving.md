@@ -2357,7 +2357,8 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
 2. the second cached state of each slot gives way, one at a time, down to one per slot;
 3. the pool steps down to one context;
 4. with a Host tier, the cached Device states step down to none (checkpoints are then captured to
-   and restored from Host memory); without one, one per slot stays down to 8,192 tokens;
+   and restored from Host memory), before the pool where the context is asked for each slot
+   (`--max-context`, `--max-context-cap`); without one, one per slot stays down to 8,192 tokens;
 5. the context steps down to 8,192 tokens (or the model's own, when smaller);
 6. a configured `--prefill-chunk` wider than 1024 halves down to 1024 at 8,192 tokens. That is
    the floor quality: 8,192 tokens (or the asked `--max-context`), chunk 1024, a cached state per

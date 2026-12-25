@@ -22,7 +22,9 @@
 //             (min(C, default));
 //   pool      the pool steps down by g from C contexts to one;
 //   states    with a Host tier (the fewest states 0: the Host keeps the StateImages) the cached
-//             Device states step down to none; without one, one per lane stays;
+//             Device states step down to none; without one, one per lane stays. Before the pool
+//             where N is asked for each request (a pinned context, an automatic one's cap), not
+//             the model's own (DECISIONS 216);
 //   context   the context steps down by g from N to F, the pool one context;
 //   chunk     a configured chunk wider than the floor quality's halves down to it, at F;
 //   survival  below the floor quality, admitted without the class reserve (Soft): with a class
@@ -33,9 +35,10 @@
 //             1024 tokens, with or without speculation (#1442). A survival rung is served with a
 //             warning.
 //
-// Where the configuration choice narrowed the chunk for a drafter without room (DECISIONS 197), the
-// top's context and pool are tried at the wider chunks first, the usual one, its half and so on,
-// each with fewer and fewer cached states. The choice reads an estimate of an idle card, the
+// Where the configuration choice narrowed the chunk, for a drafter without room (DECISIONS 197) or
+// for a longer request where nothing holds the asked context (DECISIONS 216), the top's context and
+// pool are tried at the wider chunks first, the usual one, its half and so on, each with fewer and
+// fewer cached states. The choice reads an estimate of an idle card, the
 // selection the memory measured beside the weights, some 0.4 GiB more on one: an explicit pool
 // leaves it to the chunk. An automatic one takes it for its context, at the narrowed chunk.
 //
@@ -158,6 +161,7 @@ struct PlanRung {
 struct PlanLadderInputs {
     std::uint32_t context_ceiling = 0; // N
     bool context_pinned           = false;
+    bool context_capped           = false; // N is an automatic context's cap, not the model's own
     std::uint32_t concurrency     = 1; // C
     std::optional<std::uint32_t> kv_tokens_pinned;
     std::optional<std::uint32_t> states_pinned;

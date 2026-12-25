@@ -68,6 +68,7 @@ namespace ninferno::runtime {
 struct PlanAxes {
     std::uint32_t context_ceiling    = 0; // N: the asked context, or the model's own under the caps
     bool context_automatic           = true;
+    bool context_capped              = false; // N is an automatic context's cap
     std::uint32_t concurrency        = 1;
     bool kv_automatic                = true;
     std::uint32_t kv_explicit_tokens = 0;       // an explicit --kv-capacity (kv_automatic false)
