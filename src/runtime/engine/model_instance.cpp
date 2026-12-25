@@ -1307,7 +1307,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // it pins again (#473: eight one-GPU servers started together, each sizing its automatic
     // tier from the same MemAvailable; half died on the second pin).
     // An automatic tier the driver refuses to pin, or that no longer fits what the host can pin
-    // now, is halved and pinned again; an explicit tier fails the start with the buffer named.
+    // now, is halved and pinned again; an explicit tier fails the start with its numbers.
     const auto shrink_automatic_tier = [&](std::uint64_t budget) {
         ContextCacheOptions& tier = resolved.context_cache;
         const std::size_t image_bytes =
@@ -1346,16 +1346,19 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 // scope, so no other process takes the memory between (#473).
                 host_pins = HostTierPins{};
             }
-            if (host_tier.automatic) {
-                // What the host can pin now, after the sizing: another process may have pinned
-                // since.
-                if (const std::optional<HostMemory> memory = read_host_memory()) {
-                    const std::uint64_t budget =
-                        automatic_host_tier_budget(*memory, host_tier.share_gpus);
-                    if (asked > budget) {
-                        shrink_automatic_tier(budget);
-                        continue;
-                    }
+            const HostTierBytes tier{.state_slots = resolved.context_cache.host_state_slots,
+                                     .states      = sizes.first,
+                                     .kv          = sizes.second};
+            // What the host can pin now, after the sizing: another process may have pinned since.
+            // Asked before anything is pinned, whoever sized the tier.
+            if (const std::optional<HostMemory> memory = read_host_memory()) {
+                if (!host_tier.automatic) {
+                    require_host_tier_fits(tier, *memory);
+                } else if (const std::uint64_t budget =
+                               automatic_host_tier_budget(*memory, host_tier.share_gpus);
+                           asked > budget) {
+                    shrink_automatic_tier(budget);
+                    continue;
                 }
             }
             const std::size_t before = current_free_device_bytes();
@@ -1370,13 +1373,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 if (!host_tier.automatic) {
                     std::string refusal_hint = pin_refusal_hint();
                     if (!refusal_hint.empty()) { refusal_hint += ' '; }
-                    throw std::runtime_error(
-                        std::string("pinning the context cache's Host tier (") +
-                        std::to_string(resolved.context_cache.host_state_slots) +
-                        " Host StateImages, " + gib_text(sizes.first) + "; Host KV " +
-                        gib_text(sizes.second) + "): " + error.what() + ". " + refusal_hint +
-                        "Ask for fewer Host StateImages or less Host KV "
-                        "(--host-state-slots, --host-kv-mib).");
+                    throw std::runtime_error("pinning " + describe_host_tier(tier) + ": " +
+                                             error.what() + ". " + refusal_hint +
+                                             "Ask for fewer Host StateImages or less Host KV "
+                                             "(--host-state-slots, --host-kv-mib).");
                 }
                 ++host_tier.pin_refusals;
                 shrink_automatic_tier(asked / 2);
