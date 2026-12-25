@@ -512,7 +512,7 @@ void payload_reads_in_every_mode() {
                     std::fill_n(buffer.get(), 4 * kBlock, std::byte{0});
                 }
             }
-            file.drop_cached();
+            file.drop_cached(0, bytes.size());
             read = file.read_direct(0, {buffer.get(), 4 * kBlock});
         } catch (const ArtifactError& error) {
             // A file system without O_DIRECT refuses a forced direct read; nothing else may fail.

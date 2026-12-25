@@ -457,10 +457,15 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
             require_mapped_host_fits(mapped_total, plan.mapped_objects.size(), *memory);
         }
     }
-    // Experts that stay in the file are read through the page cache as long as the model runs. All
-    // else is read past it, once, and what it still holds of the file, after a copy of it was made,
-    // takes the host's free pieces of 2 MiB from the buffers below.
-    if (plan.remote_objects.empty()) { reader.drop_cached(); }
+    // What is read here is read past the page cache, once. What the cache holds of it, after a copy
+    // of the file was made, takes the host's free pieces of 2 MiB from the buffers below. Experts
+    // that stay in the file are read through the cache as long as the model runs, and keep it.
+    const auto drop_cached = [&](ObjectHandle handle) {
+        const auto& descriptor = reader.directory().tensor(handle);
+        reader.drop_cached(descriptor.offset, descriptor.bytes);
+    };
+    for (const auto handle : plan.mapped_objects) { drop_cached(handle); }
+    for (const auto& placement : plan.device_objects) { drop_cached(placement.object); }
     // An object lies in its memory as it does in its file, so its bytes come straight from the
     // disk. The next one's pages are made meanwhile.
     const auto room_of = [&](ObjectHandle handle) {

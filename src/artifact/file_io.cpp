@@ -142,9 +142,12 @@ void InputFile::open_direct() const {
     }
 }
 
-void InputFile::drop_cached() const {
+void InputFile::drop_cached(std::uint64_t offset, std::uint64_t bytes) const {
     std::call_once(direct_open_, [this] { open_direct(); });
-    if (direct_mode_) { sys::advise_file(direct_fd_, 0, 0, sys::Advice::DontNeed); }
+    if (direct_mode_ && bytes != 0) {
+        sys::advise_file(direct_fd_, file_offset(offset), file_offset(bytes),
+                         sys::Advice::DontNeed);
+    }
 }
 
 std::size_t InputFile::read_direct(std::uint64_t offset, std::span<std::byte> destination) const {

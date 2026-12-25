@@ -33,8 +33,8 @@ public:
     void read_blocks(std::uint64_t offset, std::span<std::byte> destination) const;
     [[nodiscard]] std::size_t read_direct(std::uint64_t offset,
                                           std::span<std::byte> destination) const;
-    // Gives back what the page cache holds of the file, where read_direct reads past it.
-    void drop_cached() const;
+    // Gives back what the page cache holds of these bytes, where read_direct reads past it.
+    void drop_cached(std::uint64_t offset, std::uint64_t bytes) const;
 
 private:
     void open_direct() const;

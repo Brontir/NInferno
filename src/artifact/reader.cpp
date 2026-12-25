@@ -225,8 +225,10 @@ std::vector<ReadSegment> Reader::segments(std::uint64_t offset, std::uint64_t by
     return result;
 }
 
-void Reader::drop_cached() const {
-    for (std::size_t i = 0; i < directory().files.size(); ++i) { impl_->file(i).drop_cached(); }
+void Reader::drop_cached(std::uint64_t offset, std::uint64_t bytes) const {
+    for (const auto& segment : segments(offset, bytes)) {
+        impl_->file(segment.file_index).drop_cached(segment.file_offset, segment.bytes);
+    }
 }
 
 void Reader::read_into(std::uint64_t offset, std::span<std::byte> destination) const {
