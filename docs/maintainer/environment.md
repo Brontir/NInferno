@@ -211,7 +211,11 @@ serve bench tools take `--route-policy` with the route pins.
 
 The token-frequency rankings a drafter conversion names are found in `tools/spec/rankings` of the
 working tree, then among the rankings installed beside the binary, then in the tree it was built
-from; `ninferno-convert --ranking FILE` names the target's own.
+from; `ninferno-convert --ranking FILE` names the target's own. A server run from another place than
+its build or its release finds none of them and converts Qwen and Gemma 4 drafters with their full
+output head, after a warning: link `share` beside its directory (`<dir of the server>/../share`). The
+artifact is stamped `no-ranking` in its `.revision` file, and the next start that finds the ranking
+converts it again.
 
 ### Debug aids
 
