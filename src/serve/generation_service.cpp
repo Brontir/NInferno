@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
@@ -1654,10 +1655,16 @@ void GenerationService::warmup() {
     PreparedRequest prepared =
         prepare_impl(request, GenerationConsumerMode::Aggregate, {}, {}, {},
                      CacheParticipation::Disabled, DeadlinePolicy::UnboundedStartup);
+    // The grammar vocabulary, a tenth of a second of the host's work, is built meanwhile.
+    auto vocabulary = std::async(std::launch::async, [this] {
+        return engine_->compile_output_constraint(
+            {.kind = ninferno::OutputConstraintKind::JsonObject});
+    });
     run(prepared, nullptr);
+    (void)vocabulary.get();
 
-    // Build the grammar vocabulary and exercise the device mask path once, so a platform that
-    // cannot map host memory fails at startup rather than on the first structured request.
+    // Exercise the device mask path once, so a platform that cannot map host memory fails at
+    // startup rather than on the first structured request.
     request.output_constraint = OutputConstraintRequest{
         .kind = ninferno::OutputConstraintKind::JsonObject, .param = "warmup"};
     request.enable_thinking   = false;

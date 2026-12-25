@@ -18,7 +18,7 @@ struct Trace {
     bool upload_pending            = false;
     bool released_during_upload    = false;
     std::size_t uploads            = 0;
-    std::size_t host_allocations   = 0;
+    std::size_t host_pins          = 0; // by either of the two ways to one
     std::size_t host_releases      = 0;
     std::size_t device_allocations = 0;
     std::size_t device_releases    = 0;
@@ -34,8 +34,10 @@ bool active() { return trace.failure != Failure::None; }
 extern "C" {
 cudaError_t CUDARTAPI __real_cudaMalloc(void**, std::size_t);
 cudaError_t CUDARTAPI __real_cudaMallocHost(void**, std::size_t);
+cudaError_t CUDARTAPI __real_cudaHostRegister(void*, std::size_t, unsigned int);
 cudaError_t CUDARTAPI __real_cudaFree(void*);
 cudaError_t CUDARTAPI __real_cudaFreeHost(void*);
+cudaError_t CUDARTAPI __real_cudaHostUnregister(void*);
 cudaError_t CUDARTAPI __real_cudaEventCreateWithFlags(cudaEvent_t*, unsigned int);
 cudaError_t CUDARTAPI __real_cudaEventRecord(cudaEvent_t, cudaStream_t);
 cudaError_t CUDARTAPI __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind,
@@ -50,7 +52,14 @@ cudaError_t CUDARTAPI __wrap_cudaMalloc(void** pointer, std::size_t bytes) {
 
 cudaError_t CUDARTAPI __wrap_cudaMallocHost(void** pointer, std::size_t bytes) {
     const auto status = __real_cudaMallocHost(pointer, bytes);
-    if (active() && status == cudaSuccess) { ++trace.host_allocations; }
+    if (active() && status == cudaSuccess) { ++trace.host_pins; }
+    return status;
+}
+
+cudaError_t CUDARTAPI __wrap_cudaHostRegister(void* pointer, std::size_t bytes,
+                                              unsigned int flags) {
+    const auto status = __real_cudaHostRegister(pointer, bytes, flags);
+    if (active() && status == cudaSuccess) { ++trace.host_pins; }
     return status;
 }
 
@@ -64,6 +73,13 @@ cudaError_t CUDARTAPI __wrap_cudaFree(void* pointer) {
 cudaError_t CUDARTAPI __wrap_cudaFreeHost(void* pointer) {
     if (active()) { trace.released_during_upload |= trace.upload_pending; }
     const auto status = __real_cudaFreeHost(pointer);
+    if (active() && status == cudaSuccess) { ++trace.host_releases; }
+    return status;
+}
+
+cudaError_t CUDARTAPI __wrap_cudaHostUnregister(void* pointer) {
+    if (active()) { trace.released_during_upload |= trace.upload_pending; }
+    const auto status = __real_cudaHostUnregister(pointer);
     if (active() && status == cudaSuccess) { ++trace.host_releases; }
     return status;
 }
@@ -121,8 +137,8 @@ void materialization_cuda_errors(DeviceContext& device) {
         } catch (const ArtifactError&) { caught = true; }
         const auto result = std::exchange(trace, {});
         require(result.injected && caught, "CUDA loading error did not propagate as an exception");
-        require(result.host_allocations > 0 && result.device_allocations > 0 &&
-                    result.host_allocations == result.host_releases &&
+        require(result.host_pins > 0 && result.device_allocations > 0 &&
+                    result.host_pins == result.host_releases &&
                     result.device_allocations == result.device_releases,
                 "failed loading leaked pinned or device allocations");
         require(!result.upload_pending && !result.released_during_upload,

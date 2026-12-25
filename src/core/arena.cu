@@ -1,5 +1,6 @@
 #include "core/arena.h"
 #include "core/cuda_error.h"
+#include "core/host_pages.h"
 
 #include <cuda_runtime.h>
 
@@ -305,35 +306,66 @@ std::string gib_of(std::size_t bytes) {
     return text;
 }
 
+void check_pin(cudaError_t err, const char* what, std::size_t bytes) {
+    if (err == cudaSuccess) { return; }
+    // The runtime keeps a refused pin as its last error; a caller that retries smaller must not
+    // see it at its next launch check (cudaGetLastError after a kernel).
+    (void)cudaGetLastError();
+    throw PinnedHostError(cuda_error_message(what, err) + " (pinning " + gib_of(bytes) +
+                              "; this process pins " + gib_of(g_pinned_bytes.load()) + " already)",
+                          bytes);
+}
+
 } // namespace
 
 PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes) {
     if (size_bytes == 0) { throw std::invalid_argument("PinnedHostBuffer size must be nonzero"); }
 
-    void* ptr             = nullptr;
-    const cudaError_t err = cudaMallocHost(&ptr, size_bytes);
-    if (err != cudaSuccess) {
-        // The runtime keeps a refused pin as its last error; a caller that retries smaller must
-        // not see it at its next launch check (cudaGetLastError after a kernel).
-        (void)cudaGetLastError();
-        throw PinnedHostError(cuda_error_message("cudaMallocHost failed", err) + " (pinning " +
-                                  gib_of(size_bytes) + "; this process pins " +
-                                  gib_of(g_pinned_bytes.load()) + " already)",
-                              size_bytes);
-    }
+    void* ptr = nullptr;
+    check_pin(cudaMallocHost(&ptr, size_bytes), "cudaMallocHost failed", size_bytes);
 
     data_ = ptr;
     size_ = size_bytes;
     g_pinned_bytes += size_bytes;
 }
 
-PinnedHostBuffer::~PinnedHostBuffer() {
-    if (data_ != nullptr) { g_pinned_bytes -= size_; }
+PinnedHostBuffer::PinnedHostBuffer(std::unique_ptr<HostPages> pages) {
+    if (pages == nullptr) { throw std::invalid_argument("PinnedHostBuffer over no pages"); }
+
+    void* const ptr = pages->wait();
+    check_pin(cudaHostRegister(ptr, pages->size(), cudaHostRegisterDefault),
+              "cudaHostRegister failed", pages->size());
+
+    data_  = ptr;
+    size_  = pages->size();
+    pages_ = std::move(pages);
+    g_pinned_bytes += size_;
+}
+
+PinnedHostBuffer PinnedHostBuffer::over(std::unique_ptr<HostPages> pages, std::size_t size_bytes) {
+    if (pages != nullptr && pages->size() == size_bytes) {
+        try {
+            return PinnedHostBuffer(std::move(pages));
+        } catch (const PinnedHostError&) {}
+    }
+    return PinnedHostBuffer(size_bytes);
+}
+
+PinnedHostBuffer::~PinnedHostBuffer() { release(); }
+
+void PinnedHostBuffer::release() noexcept {
+    if (data_ == nullptr) { return; }
+    g_pinned_bytes -= size_;
+    if (pages_ != nullptr) {
+        log_cuda_error("cudaHostUnregister", cudaHostUnregister(data_));
+        pages_.reset();
+        data_ = nullptr;
+    }
     free_pinned(data_);
 }
 
 PinnedHostBuffer::PinnedHostBuffer(PinnedHostBuffer&& other) noexcept
-    : data_(other.data_), size_(other.size_) {
+    : data_(other.data_), size_(other.size_), pages_(std::move(other.pages_)) {
     other.data_ = nullptr;
     other.size_ = 0;
 }
@@ -341,10 +373,10 @@ PinnedHostBuffer::PinnedHostBuffer(PinnedHostBuffer&& other) noexcept
 PinnedHostBuffer& PinnedHostBuffer::operator=(PinnedHostBuffer&& other) noexcept {
     if (this == &other) { return *this; }
 
-    if (data_ != nullptr) { g_pinned_bytes -= size_; }
-    free_pinned(data_);
-    data_ = other.data_;
-    size_ = other.size_;
+    release();
+    data_  = other.data_;
+    size_  = other.size_;
+    pages_ = std::move(other.pages_);
 
     other.data_ = nullptr;
     other.size_ = 0;

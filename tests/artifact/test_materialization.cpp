@@ -3,14 +3,18 @@
 #include "artifact/views.h"
 #include "core/debug_poison.h"
 #include "core/device.h"
+#include "ninferno/types.h"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <vector>
 
 namespace ninferno::test {
 void materialization_cuda_errors(DeviceContext& device);
@@ -70,6 +74,50 @@ void materialization(DeviceContext& device) {
     std::array<std::byte, 1> code{};
     CUDA_CHECK(cudaMemcpy(code.data(), native.qdata, 1, cudaMemcpyDeviceToHost));
     require(code[0] == std::byte{0x52}, "native row pointer addressed a different row");
+}
+
+// Upload::Beside: the objects have their places at once, their bytes after finish_upload.
+void upload_beside(DeviceContext& device) {
+    Fixture fixture;
+    fixture.write(true);
+    const Reader reader(fixture.entry);
+    const ObjectHandle parent = reader.find("q5");
+    std::vector<StartupStatus> told; // of the upload's phase
+    const StartupObserver observer{.callback = [&](const StartupEvent& event) {
+        if (event.phase == StartupPhase::WeightsMaterialize) { told.push_back(event.status); }
+    }};
+    const auto start = [&] {
+        Binder binder(reader);
+        (void)binder.parameter("matrix", {2, 130});
+        told.clear();
+        return materialize(reader, std::move(binder).finish(), device, &observer, Upload::Beside);
+    };
+    {
+        MaterializedArtifact begun = start();
+        require(begun.has_device(parent) && begun.stats().h2d_bytes == 528,
+                "an upload beside the caller lacks its objects' places");
+        MaterializedArtifact backing = std::move(begun);
+        backing.finish_upload();
+        std::vector<std::byte> downloaded(528);
+        CUDA_CHECK(cudaMemcpy(downloaded.data(), backing.device_parent(parent).data,
+                              downloaded.size(), cudaMemcpyDeviceToHost));
+        require(std::equal(downloaded.begin(), downloaded.end(), fixture.payload.begin() + 256),
+                "an upload beside the caller changed bytes");
+        const std::uint64_t read = backing.stats().read_bytes;
+        require(read >= 528 && backing.stats().upload_seconds > 0,
+                "a finished upload did not tell what it took");
+        backing.finish_upload();
+        require(backing.stats().read_bytes == read, "a second finish_upload did something");
+        require(told.front() == StartupStatus::Begin && told.back() == StartupStatus::Complete,
+                "the upload's phase did not complete");
+    }
+    { const MaterializedArtifact dropped = start(); }
+    require(told.back() == StartupStatus::Complete || told.back() == StartupStatus::Failed,
+            "a dropped upload left its phase open");
+
+    std::filesystem::resize_file(fixture.directory / "weights-second.bin", 0);
+    MaterializedArtifact cut = start();
+    rejects([&] { cut.finish_upload(); }, "an upload of a cut file finished");
 }
 
 // Residency::Mapped: the cross-file parent is read into pinned host memory and bound at a device
@@ -377,6 +425,7 @@ int main(int argc, char** argv) {
         }
         materialization(device);
         failure_and_host_only(device);
+        upload_beside(device);
         mapped_residency(device);
         ninferno::test::materialization_cuda_errors(device);
         staging_reuse(device);

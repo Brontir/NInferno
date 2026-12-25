@@ -1243,7 +1243,8 @@ struct RuntimeContractAccess {
                                                     bool graph_memory_held);
 
 // With a `trial` the Program times rounds for it instead of preparing their graphs, and is good for
-// nothing else.
+// nothing else. Without one it reads no weight here: they may still be on their way to the device
+// (artifact::Upload::Beside).
 [[nodiscard]] std::unique_ptr<Program> create_program(const detail::ModelExecution& model,
                                                       SequencePlan&& plan, DeviceContext& device,
                                                       const StartupObserver& startup_observer,

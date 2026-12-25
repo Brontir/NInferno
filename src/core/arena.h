@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <stdexcept>
@@ -172,10 +173,19 @@ private:
     std::size_t bytes_ = 0;
 };
 
+class HostPages;
+
 class PinnedHostBuffer {
 public:
     // Throws PinnedHostError when the driver refuses the pin.
     explicit PinnedHostBuffer(std::size_t size_bytes);
+    // Over memory that threads have made or still make (core/host_pages.h). A copy takes it by the
+    // host's address, a kernel by the device's own (cudaHostGetDevicePointer).
+    explicit PinnedHostBuffer(std::unique_ptr<HostPages> pages);
+    // `size_bytes` over `pages`, if there are any, as many, and the driver takes them, else over
+    // memory of the driver's own.
+    [[nodiscard]] static PinnedHostBuffer over(std::unique_ptr<HostPages> pages,
+                                               std::size_t size_bytes);
     ~PinnedHostBuffer();
 
     PinnedHostBuffer(const PinnedHostBuffer&)            = delete;
@@ -187,8 +197,11 @@ public:
     std::size_t size() const noexcept;
 
 private:
+    void release() noexcept;
+
     void* data_       = nullptr;
     std::size_t size_ = 0;
+    std::unique_ptr<HostPages> pages_; // the memory, where the driver did not make it
 };
 
 // Pinned bytes this process holds in PinnedHostBuffers (the live ones).

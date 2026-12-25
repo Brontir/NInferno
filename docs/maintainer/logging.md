@@ -143,7 +143,8 @@ artifact inspection, semantic binding, weight materialization, model/frontend co
 runtime resource planning, Program construction and Engine finalization. `weights-staging-pin`
 is nested in `weights-materialize`; Host State pin,
 Host KV pin, and CUDA Graph preparation are nested in `program-initialize`. Nested durations explain
-their parent and must not be added to it. Disabled zero-capacity phases are omitted. Byte progress is
+their parent and must not be added to it. Nor may that of `weights-materialize`: the weights are
+uploaded by a thread of their own, whose events come between those of the planning and the warm-up. Disabled zero-capacity phases are omitted. Byte progress is
 reported as submitted work, while only a synchronized terminal event reports completed bytes.
 The normal pretty view retains weight materialization, enabled Host pinning, CUDA Graph preparation,
 and the merged Engine-ready summary. Internal staging, planning, frontend, Program aggregate, and

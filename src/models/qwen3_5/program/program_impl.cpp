@@ -431,6 +431,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     set_device_i32(io.text_kv_table_row, 0);
     if (!causal_scoring) { set_device_i32(io.backend_kv_table_row, 0); }
 
+    // A prompt whose kernels are only recorded (the start's) reads its token before any was
+    // written.
+    if (round_host) { std::memset(round_host->data(), 0, round_host->size()); }
     host_tokens = round_host ? static_cast<TokenId*>(round_host->data()) : nullptr;
     host_token_logprobs =
         round_host ? reinterpret_cast<ops::TokenLogprobs*>(static_cast<unsigned char*>(

@@ -1,5 +1,6 @@
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/host_pages.h"
 #include "support/cuda.h"
 
 #include <cuda_runtime.h>
@@ -8,9 +9,11 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -201,6 +204,39 @@ int main() {
     }
     failures += expect_size(pinned.size(), 128, "pinned.size");
     std::memset(pinned.data(), 0x5a, pinned.size());
+
+    // Pinned over memory that threads make (core/host_pages.h): the device copies out of it, and
+    // what is pinned counts until it goes.
+    constexpr std::size_t kMade = (std::size_t{5} << 20) + 17;
+    if (std::unique_ptr<ninferno::HostPages> pages = ninferno::HostPages::make(kMade)) {
+        const std::size_t base = ninferno::pinned_host_bytes();
+        failures += expect_size(pages->size(), kMade, "made pages");
+        void* const at = pages->wait();
+        {
+            ninferno::PinnedHostBuffer over(std::move(pages));
+            failures += expect_ptr(over.data(), at, "a pin over made pages");
+            failures += expect_size(over.size(), kMade, "its size");
+            failures += expect_size(ninferno::pinned_host_bytes(), base + kMade, "pinned bytes");
+            auto* const bytes = static_cast<unsigned char*>(over.data());
+            for (std::size_t i = 0; i < kMade; ++i) { bytes[i] = static_cast<unsigned char>(i); }
+            ninferno::PinnedHostBuffer moved = std::move(over);
+            void* device_copy                = nullptr;
+            CUDA_CHECK(cudaMalloc(&device_copy, kMade));
+            CUDA_CHECK(cudaMemcpy(device_copy, moved.data(), kMade, cudaMemcpyHostToDevice));
+            std::vector<unsigned char> back(kMade);
+            CUDA_CHECK(cudaMemcpy(back.data(), device_copy, kMade, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaFree(device_copy));
+            if (std::memcmp(back.data(), moved.data(), kMade) != 0) {
+                ++failures;
+                std::cerr << "a copy out of a pin over made pages changed bytes\n";
+            }
+        }
+        failures += expect_size(ninferno::pinned_host_bytes(), base, "the pin over them is gone");
+    }
+    if (ninferno::HostPages::make(0) != nullptr) {
+        ++failures;
+        std::cerr << "no pages of nothing\n";
+    }
 
     // HostTierPins (#473): each owns its buffers, so the pinned bytes follow its lifetime; two of
     // them do not touch each other; dropping one unpins exactly its own.

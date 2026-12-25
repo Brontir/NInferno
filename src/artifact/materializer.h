@@ -7,6 +7,7 @@
 #include "core/weight_view.h"
 #include "ninferno/types.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -17,6 +18,10 @@
 namespace ninferno::artifact {
 
 class Reader;
+class DeviceUpload; // materializer.cpp
+
+// Whether materialize returns with the Device objects' bytes there, or while they come.
+enum class Upload : std::uint8_t { Done, Beside };
 
 struct DevicePlacement {
     ObjectHandle object;
@@ -64,12 +69,17 @@ struct MaterializationStats {
 
 class MaterializedArtifact {
 public:
-    MaterializedArtifact()                                           = default;
-    ~MaterializedArtifact()                                          = default;
-    MaterializedArtifact(MaterializedArtifact&&) noexcept            = default;
-    MaterializedArtifact& operator=(MaterializedArtifact&&) noexcept = default;
-    MaterializedArtifact(const MaterializedArtifact&)                = delete;
-    MaterializedArtifact& operator=(const MaterializedArtifact&)     = delete;
+    MaterializedArtifact();
+    ~MaterializedArtifact(); // stops an upload that is still on its way
+    MaterializedArtifact(MaterializedArtifact&&) noexcept;
+    MaterializedArtifact& operator=(MaterializedArtifact&&) noexcept;
+    MaterializedArtifact(const MaterializedArtifact&)            = delete;
+    MaterializedArtifact& operator=(const MaterializedArtifact&) = delete;
+
+    // Waits for the Device objects' bytes, after an upload beside the caller (Upload::Beside), and
+    // throws what stopped them. Before it nothing may read an object on the device, and stats()
+    // lacks what the upload reads and how long it takes. Once it has returned it does nothing.
+    void finish_upload();
 
     [[nodiscard]] const WeightParent& device_parent(ObjectHandle handle) const;
     [[nodiscard]] const WeightParent& host_parent(ObjectHandle handle) const;
@@ -102,7 +112,7 @@ public:
 
 private:
     friend MaterializedArtifact materialize(const Reader&, MaterializationPlan&&, DeviceContext&,
-                                            const StartupObserver*);
+                                            const StartupObserver*, Upload);
 
     struct ObjectStorage {
         std::optional<WeightParent> device;
@@ -127,11 +137,16 @@ private:
     std::vector<std::filesystem::path> remote_files_;
     std::vector<ObjectStorage> objects_;
     MaterializationStats stats_;
+    std::unique_ptr<DeviceUpload> upload_; // writes into arena_, so it goes first
 };
 
+// `upload` Beside: returns with every object at its address and the Device objects' bytes on their
+// way, read and copied by a thread of their own (MaterializedArtifact::finish_upload). `reader`,
+// `device` and the observer stay until then, and the observer hears of the upload from that thread.
 [[nodiscard]] MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& plan,
                                                DeviceContext& device,
-                                               const StartupObserver* startup_observer = nullptr);
+                                               const StartupObserver* startup_observer = nullptr,
+                                               Upload upload = Upload::Done);
 
 // Throws std::runtime_error, with every number and what to do, when `mapped_bytes` (a plan's
 // mapped objects: a host-placed table, such as Qwen4's engram table under --host-table auto|host)
