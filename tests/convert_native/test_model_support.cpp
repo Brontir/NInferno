@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -684,6 +685,54 @@ int main(int argc, char** argv) {
                    "a build without its second part takes the shared n-gram table");
             expect(models[1].files.size() == 2 && models[1].files[1].stored.empty(),
                    "a whole split keeps its own");
+        }
+        // --quant with a label takes the file a start without one is offered of that label,
+        // whatever else carries it; a file's whole name takes that file.
+        {
+            const auto takes =
+                [](const std::string& repo, const std::string& quant,
+                   const std::vector<std::pair<std::string, std::uint64_t>>& listing) {
+                    std::vector<cv::RemoteFile> files;
+                    for (const auto& [path, mib] : listing) {
+                        files.push_back({.path = path, .size = mib << 20});
+                    }
+                    std::map<std::string, std::uint64_t> sizes;
+                    std::set<std::string> offered;
+                    for (const auto& model : cv::gguf_models(files, repo)) {
+                        sizes[model.group] = model.bytes;
+                        if (model.offered) { offered.insert(model.group); }
+                    }
+                    return cv::gguf_group_for_quant(sizes, quant, repo, offered);
+                };
+            expect(takes("org/X-27B-GGUF", "Q8_0",
+                         {{"X-27B-Q8_0-00001-of-00002.gguf", 14000},
+                          {"v1/X-27B-Q8_0-00001-of-00002.gguf", 14000},
+                          {"v1/X-27B-Q8_0-00002-of-00002.gguf", 13900},
+                          {"X-27B-Q4_K_M.gguf", 16000}}) == "v1/X-27B-Q8_0",
+                   "a split cut short at the top is not taken for the whole one in a folder");
+            const std::vector<std::pair<std::string, std::uint64_t>> layers = {
+                {"X-MTP-Q8_0.gguf", 800}, {"X-Q8_0.gguf", 28000}, {"X-Q4_K_M.gguf", 16000}};
+            expect(takes("org/X-GGUF", "Q8_0", layers) == "X-Q8_0.gguf" &&
+                       takes("org/X-GGUF", "X-MTP-Q8_0", layers) == "X-MTP-Q8_0.gguf",
+                   "nor the MTP layers alone for the model, but by their whole name");
+            const std::vector<std::pair<std::string, std::uint64_t>> tunes = {
+                {"Huihui-X-27B-Q4_K_M.gguf", 16000},
+                {"X-27B-Q4_K_M.gguf", 16000},
+                {"old/X-27B-Q4_K_M.gguf", 16000}};
+            expect(takes("huihui/Huihui-X-27B-GGUF", "X-27B-Q4_K_M", tunes) ==
+                           "X-27B-Q4_K_M.gguf" &&
+                       takes("huihui/Huihui-X-27B-GGUF", "old/X-27B-Q4_K_M", tunes) ==
+                           "old/X-27B-Q4_K_M.gguf" &&
+                       takes("huihui/Huihui-X-27B-GGUF", "Q4_K_M", tunes) ==
+                           "Huihui-X-27B-Q4_K_M.gguf",
+                   "a whole name is its file's, though another ends the same");
+            expect(takes("org/X-GGUF", "Q4_K_M",
+                         {{"X-no-MTP-Q4_K_M.gguf", 16000}, {"X-Q4_K_M.gguf", 16300}}) ==
+                       "X-Q4_K_M.gguf",
+                   "a name that says no MTP has none");
+            expect(cv::gguf_model_name("Q8_0/m-Q8_0-00002-of-00002.gguf") == "Q8_0/m-Q8_0" &&
+                       cv::gguf_model_name("m-Q8_0.gguf") == "m-Q8_0",
+                   "a model's whole name, from any of its files");
         }
         // An ordinary repository: every quantization, in the listing's order.
         expect_offered(offered("unsloth/Qwen3.5-9B-GGUF", {{"Qwen3.5-9B-BF16.gguf", 17100},

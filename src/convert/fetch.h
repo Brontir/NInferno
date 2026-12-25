@@ -397,9 +397,15 @@ current_commit(const std::string& spec, const FetchOptions& options, bool fresh 
 // holds the label, "Q4_K_M" matching "UD-Q4_K_M", an exact label when several do. Several with that
 // very label: the one nearest the top of the repository, then the one with MTP layers of its own
 // (a start drafts with them), then the one whose name adds the fewest words to the repository's.
-// Throws naming the models when none matches, or several and none exactly.
+// Among several, those of `offered` (GgufModel::offered) first. A file's whole name, with its
+// folder or without, is that file alone. Throws naming the models when none matches, or several and
+// none exactly.
 [[nodiscard]] std::string gguf_group_for_quant(const std::map<std::string, std::uint64_t>& groups,
-                                               const std::string& quant, const std::string& repo);
+                                               const std::string& quant, const std::string& repo,
+                                               const std::set<std::string>& offered = {});
+// A GGUF model's whole name as --quant takes it, from the path of one of its files: the folder
+// with it, without a split's numbering and ".gguf".
+[[nodiscard]] std::string gguf_model_name(const std::string& path);
 // The listing's GGUF quantization the fetch takes for --quant `quant` (gguf_group_for_quant over
 // list_quants' models): the plan without weights plans the files the start downloads. A split
 // model the listing gives a part at a time (no quantization label in its names) is one entry of
