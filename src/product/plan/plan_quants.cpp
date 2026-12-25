@@ -1348,7 +1348,7 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         if (k.low_quality) {
             line += "; below 3 bits per weight: the answers lose quality";
         } else if (k.below_floor) {
-            line += "; below 3.5 bits per weight: nothing larger fits";
+            line += "; below 3.5 bits per weight: nothing above that fits";
         }
         // The withheld trade was the plain largest's (the worth weighs before the drafting step).
         if (plan.quality_withheld && !plan.plain_largest_index) {
