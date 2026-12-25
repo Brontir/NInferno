@@ -249,6 +249,31 @@ int main() {
         ++failures;
         std::cerr << "no pages of nothing\n";
     }
+    // Pinned a piece at a time first (a host whose pages a pin has to move): one pin in the end,
+    // which a copy may cross the pieces of, over the bytes that were there.
+    constexpr std::size_t kPieces = (std::size_t{130} << 20) + 17;
+    if (std::unique_ptr<ninferno::HostPages> pages = ninferno::HostPages::make(kPieces)) {
+        auto* const bytes = static_cast<unsigned char*>(pages->wait());
+        for (std::size_t i = 0; i < kPieces; i += 4093) {
+            bytes[i] = static_cast<unsigned char>(i);
+        }
+        pages->expect_moving();
+        const ninferno::PinnedHostBuffer whole(std::move(pages));
+        failures += expect_ptr(whole.data(), bytes, "a pin after its pieces");
+        void* device_copy = nullptr;
+        CUDA_CHECK(cudaMalloc(&device_copy, kPieces));
+        CUDA_CHECK(cudaMemcpyAsync(device_copy, whole.data(), kPieces, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaDeviceSynchronize());
+        std::vector<unsigned char> back(kPieces);
+        CUDA_CHECK(cudaMemcpy(back.data(), device_copy, kPieces, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaFree(device_copy));
+        for (std::size_t i = 0; i < kPieces; i += 4093) {
+            if (back[i] == static_cast<unsigned char>(i)) { continue; }
+            ++failures;
+            std::cerr << "a copy out of memory pinned in pieces first changed bytes\n";
+            break;
+        }
+    }
 
     // HostTierPins (#473): each owns its buffers, so the pinned bytes follow its lifetime; two of
     // them do not touch each other; dropping one unpins exactly its own.

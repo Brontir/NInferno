@@ -1,15 +1,22 @@
 #include "core/arena.h"
 #include "core/cuda_error.h"
+#include "core/host_memory.h"
 #include "core/host_pages.h"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <limits>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 namespace ninferno {
@@ -316,12 +323,73 @@ void check_pin(cudaError_t err, const char* what, std::size_t bytes) {
                           bytes);
 }
 
+// Says so where a pin of a GiB or more takes much longer than the slowest that ended (2 GiB a
+// second, the driver's own memory where the kernel had to move pages): nothing can stop the
+// driver's call, and a start that says nothing looks dead.
+class PinWatch {
+public:
+    explicit PinWatch(std::size_t bytes) {
+        const std::uint64_t gib = bytes >> 30;
+        if (gib == 0) { return; }
+        try {
+            watch_ = std::thread([this, bytes, patience = std::chrono::seconds(10 + 2 * gib)] {
+                std::unique_lock lock(mutex_);
+                if (over_.wait_for(lock, patience, [&] { return done_; })) { return; }
+                const auto spent = static_cast<std::uint64_t>(patience.count());
+                std::fprintf(stderr, "warning: %s\n", slow_pin_text(bytes, spent).c_str());
+            });
+        } catch (const std::system_error&) {} // no thread to spare: unwatched
+    }
+
+    ~PinWatch() {
+        if (!watch_.joinable()) { return; }
+        {
+            const std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        over_.notify_one();
+        watch_.join();
+    }
+
+    PinWatch(const PinWatch&)            = delete;
+    PinWatch& operator=(const PinWatch&) = delete;
+
+private:
+    std::mutex mutex_;
+    std::condition_variable over_;
+    bool done_ = false;
+    std::thread watch_;
+};
+
+// cudaHostRegister of memory the driver did not make. With `move_first` a small piece at a time is
+// pinned and let go before the whole.
+//
+// A page may lie where a pin may not hold it (host_pages_may_need_moving), and Linux then moves it
+// first. It takes all such pages of a call off its lists at once. Where a new place has to be put
+// together from smaller ones it waits, before it does, until no more than a sixteenth of the listed
+// pages are off: with more of them in one call it waits for itself, for ever. So stood a pin of
+// 40 GiB on a host of 128 with 7.1 GiB of them in such places. A piece's are far fewer, and once
+// moved they stay: the same 40 GiB in 5.6 s.
+cudaError_t register_host_pages(void* memory, std::size_t bytes, bool move_first) noexcept {
+    // A sixteenth of the pages in use, on a host that uses one GiB.
+    constexpr std::size_t kPiece = std::size_t{64} << 20;
+    for (std::size_t from = 0; move_first && bytes > kPiece && from < bytes; from += kPiece) {
+        void* const piece = static_cast<char*>(memory) + from;
+        cudaError_t err =
+            cudaHostRegister(piece, std::min(kPiece, bytes - from), cudaHostRegisterDefault);
+        if (err == cudaSuccess) { err = cudaHostUnregister(piece); }
+        if (err != cudaSuccess) { return err; }
+    }
+    return cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
+}
+
 } // namespace
 
 PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes) {
     if (size_bytes == 0) { throw std::invalid_argument("PinnedHostBuffer size must be nonzero"); }
 
     void* ptr = nullptr;
+    const PinWatch watch(size_bytes);
     check_pin(cudaMallocHost(&ptr, size_bytes), "cudaMallocHost failed", size_bytes);
 
     data_ = ptr;
@@ -332,9 +400,11 @@ PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes) {
 PinnedHostBuffer::PinnedHostBuffer(std::unique_ptr<HostPages> pages) {
     if (pages == nullptr) { throw std::invalid_argument("PinnedHostBuffer over no pages"); }
 
-    void* const ptr = pages->wait();
-    check_pin(cudaHostRegister(ptr, pages->size(), cudaHostRegisterDefault),
-              "cudaHostRegister failed", pages->size());
+    void* const ptr       = pages->wait();
+    const bool move_first = pages->may_need_moving() || host_pages_may_need_moving();
+    const PinWatch watch(pages->size());
+    check_pin(register_host_pages(ptr, pages->size(), move_first), "cudaHostRegister failed",
+              pages->size());
 
     data_  = ptr;
     size_  = pages->size();

@@ -1,5 +1,7 @@
 #include "core/host_pages.h"
 
+#include "core/host_memory.h"
+
 #ifdef __linux__
 #    include <sys/mman.h>
 #endif
@@ -43,7 +45,7 @@ std::unique_ptr<HostPages> HostPages::make(std::size_t bytes) {
 HostPages::HostPages(void* mapped, std::size_t bytes)
     : mapped_(mapped), data_(static_cast<char*>(mapped) +
                              (kPiece - reinterpret_cast<std::uintptr_t>(mapped) % kPiece) % kPiece),
-      size_(bytes) {
+      size_(bytes), may_need_moving_(host_pages_may_need_moving()) {
 #ifdef __linux__
     (void)madvise(data_, size_, MADV_HUGEPAGE); // a kernel without them makes small ones
     // A fork copies pinned pages there and then: 3 GiB took it 0.9 s and as much memory again.
