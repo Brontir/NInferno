@@ -796,7 +796,7 @@ public:
                 });
                 owner_policies.push_back(typename CapturePlanner::OwnerPolicy{
                     .owner         = owner,
-                    .expected_uses = expected_uses_of(entry),
+                    .expected_uses = uses_beside_running(entry),
                 });
                 if (entry.summary.endpoint) {
                     append_private_checkpoint(owner, slot, *entry.summary.endpoint);
@@ -1999,6 +1999,30 @@ private:
         return expected_uses(entry.retention, entry.pace, next_request(entry), usual_pace_);
     }
 
+    // What the states of an idle conversation are weighed with where the running one's asks for a
+    // place. That one's is a turn longer than it was, and so will the idle one's be after its next
+    // turn: it counts as long as it is then, if that turn adds what the last one did. Weighed as
+    // they are, each new state was the longest among conversations of a length that take turns, and
+    // took the place of the one whose turn was next.
+    [[nodiscard]] std::uint32_t uses_beside_running(const CatalogEntry& entry) const noexcept {
+        const PrefixDemandRecord *last = nullptr, *before = nullptr;
+        for (const PrefixDemandRecord& demand : demand_window_) {
+            if (demand.pace.first == entry.pace.first && demand.pace.latest <= entry.pace.latest &&
+                demand.question_end) {
+                before = last;
+                last   = &demand;
+            }
+        }
+        const std::uint32_t uses = expected_uses_of(entry);
+        if (before == nullptr) { return uses; }
+        const std::uint64_t from = before->question_end->frontier,
+                            to   = last->question_end->frontier;
+        return to <= from ? uses
+                          : static_cast<std::uint32_t>(
+                                std::min<std::uint64_t>(uses + uses * (to - from) / to,
+                                                        std::numeric_limits<std::uint32_t>::max()));
+    }
+
     [[nodiscard]] std::uint32_t expected_turns_of(const CatalogEntry& entry) const noexcept {
         return expected_turns(entry.retention, entry.pace, next_request(entry), usual_pace_);
     }
@@ -2515,7 +2539,7 @@ private:
             const PlanningOwnerId owner{.value = next_projected_owner++};
             projected_owners.push_back(ContextPortfolioOwnerPolicy{
                 .owner         = owner,
-                .expected_uses = expected_uses_of(entry),
+                .expected_uses = uses_beside_running(entry),
             });
             const auto append_own = [&](const auto& checkpoint) {
                 append_existing(owner, *entry.handle, checkpoint, own_demand(demands, entry),

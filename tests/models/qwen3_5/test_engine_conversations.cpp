@@ -131,6 +131,13 @@ public:
         check(chat, engine_.run(render(chat), kAnswer), known, what);
     }
 
+    // The tokens it computes of the chat's prompt.
+    std::uint32_t computed(Chat& chat, const char* what) {
+        const ninferno::GenerationResult answer = engine_.run(render(chat), kAnswer);
+        check(chat, answer, 0, what);
+        return chat.prompt - answer.reused_prompt_tokens;
+    }
+
     void next(Chat& chat, std::uint32_t tokens) {
         const std::uint32_t known = chat.question;
         chat.question_of(tokens);
@@ -245,6 +252,37 @@ void test_shared_prompt(bool keyed) {
                 const bool first = chat.id == 1 && chat.texts.empty();
                 chat.question_of(tokens + 17 * chat.id);
                 server.ask(chat, first ? 0U : 6003U, "a turn");
+            }
+        }
+    }
+}
+
+// Three and four people in turns, behind a system prompt shorter than what they come to say. Two of
+// them have a state, or one beside the prompt's, and it is the same ones at every turn: a server
+// that keeps nothing but the system prompt computes more.
+void test_people_in_turns(bool keyed) {
+    for (const std::uint32_t people : {3U, 4U}) {
+        for (const std::uint32_t system : {300U, 1500U}) {
+            const std::string name = std::to_string(people) + " people in turns behind " +
+                                     std::to_string(system) + " tokens";
+            Server server(with(name.c_str(), keyed), small_server(1, 2));
+            std::vector<Chat> chats;
+            for (std::uint32_t person = 0; person < people; ++person) {
+                chats.push_back({.id = person + 1, .keyed = keyed, .system = system});
+            }
+            std::uint32_t computed = 0, behind_the_prompt = 0;
+            for (const std::uint32_t tokens : kQuestions) {
+                for (Chat& chat : chats) {
+                    chat.question_of(tokens + 7U * chat.id);
+                    computed += server.computed(chat, "a turn");
+                    behind_the_prompt += chat.prompt - system - 3U;
+                }
+            }
+            if (computed > behind_the_prompt / 10U * 9U) {
+                throw std::runtime_error(with(name.c_str(), keyed) + ": " +
+                                         std::to_string(computed) + " tokens computed, " +
+                                         std::to_string(behind_the_prompt) +
+                                         " with the prompt's state alone");
             }
         }
     }
@@ -388,6 +426,7 @@ int main() {
     test(test_two_people);
     test(test_new_chat);
     test(test_shared_prompt);
+    test(test_people_in_turns);
     test(test_two_lanes);
     test(test_both_let_go);
     test(test_page_on_the_host);
