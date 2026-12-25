@@ -87,7 +87,8 @@ inline Cut cut_of(const CutCall& call, const CutBoard& board) {
             const float steps =
                 busiest(call.groups * side, kUpStart + width * static_cast<float>(in_turn)) +
                 again(call.up_bytes, runs(call.groups, side));
-            if (steps < up) { up = steps, cut.tiles = in_turn; }
+            // Of equal ones the most in turn: fewer CTAs load the weights.
+            if (steps <= up) { up = steps, cut.tiles = in_turn; }
         }
         if (down + up < least) { least = down + up, best = cut; }
     }

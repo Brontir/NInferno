@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "tools/fits/data/qwen4_hc/cuts.csv"
 HEADER = ROOT / "src/ops/qwen4_hc/int8_cut.h"
 FACTS = ROOT / "src/core/data/gpu_facts.json"
-HELD = ("RTX 5090", "RTX 3090", "RTX 2080 Ti")
+HELD = ("RTX 5090", "RTX 3090")
 COSTS = ("kDownStart", "kSliceLoad", "kUpStart", "kReadAgain")
 GRID = ((0.5, 1.0, 1.5, 2.0, 2.5), (0.5, 1.0, 1.5, 2.0, 2.5, 3.0), (0.25, 0.5, 0.75, 1.0, 1.25),
         (0.5, 1.0, 1.5))
@@ -120,7 +120,7 @@ def cut_of(board, up, tokens, costs, most=4):
             side = ceil_div(tiles, in_turn)
             steps = busiest(GROUPS * side, up_start + eights * in_turn)
             steps += again(UP_BYTES[up], runs(GROUPS, side))
-            if steps < rest:
+            if steps <= rest:  # of equal ones the most in turn: fewer CTAs load the weights
                 rest, turns = steps, in_turn
             run *= 2
         if down + rest < least:
