@@ -648,6 +648,7 @@ RebuiltResources frontend_resources(const GgufFile& file, bool texts) {
     if (pad) { generation["pad_token_id"] = *pad; }
     for (const auto& [key, field] : {std::pair{"general.sampling.top_k", "top_k"},
                                      std::pair{"general.sampling.top_p", "top_p"},
+                                     std::pair{"general.sampling.min_p", "min_p"},
                                      std::pair{"general.sampling.temp", "temperature"}}) {
         if (const auto* value = file.find(key); value && value->is_number()) {
             generation[field]       = value->is_number_integer() ? OJson(value->get<std::int64_t>())

@@ -33,11 +33,14 @@ struct SupportFacts {
     std::optional<bool> chat_template;      // whether a chat template ships (nullopt: unknown)
     bool gguf = false;                      // the model is a GGUF file
     std::string gguf_architecture;          // its general.architecture
-    std::string gguf_error;                 // why its header does not parse ("" when it does)
+    std::string gguf_error;                 // why its header cannot be read ("" when it can)
     // Its matrices (two dimensions or more) in NVFP4 blocks, and in the other quantized GGML blocks
     // (Q*_K, Q8_0, IQ*, MXFP4, ...: not F32/F16/BF16), from its header's tensor infos.
     std::size_t gguf_nvfp4_matrices = 0;
     std::size_t gguf_block_matrices = 0;
+    // Its weights are stored turned by a Walsh-Hadamard transform (gguf_rotated): the input of
+    // every product has to be turned too, which the engine does not do yet.
+    bool gguf_rotated = false;
     // A DSpine drafter: its GGUF header holds the code bridge's tensors, its config.json the
     // bridge key, or the hub tags it so. The engine does not run one yet.
     bool dspine = false;

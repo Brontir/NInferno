@@ -109,18 +109,19 @@ public:
     // when not read: then the model's facts say. A repository's quantizations differ (unsloth's
     // smallest drop them), and the facts are one file's.
     using MtpOf = std::function<std::optional<bool>(const std::string& quant)>;
-    // What a decode round of a quantization's own file reads (GgufTensorTable::round_facts), null
-    // when its table was not read: a registry pair's then. Unset, the model's facts are the file's.
-    using RoundFactsOf =
-        std::function<std::shared_ptr<const spec::RoundFacts>(const std::string& quant)>;
+    // What a decode round of a quantization's own file reads (GgufTensorTable::round_facts); null
+    // while its tensor table is not read: its rounds are then priced as a registry pair's, or not.
+    using FileFacts = std::shared_ptr<const spec::RoundFacts>;
 
     PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, ConversionOf conversion_of,
-                    std::filesystem::path spec_profile = {}, MtpOf mtp_of = {},
-                    RoundFactsOf round_facts_of = {});
+                    std::filesystem::path spec_profile = {}, MtpOf mtp_of = {});
 
     // The subject of quantization `quant` ("" for the model read without one) whose files are
-    // `weights` (spec::weights_identity of the listing's digests).
-    [[nodiscard]] const SpeculationSubject& of(const std::string& quant, const std::string& weights);
+    // `weights` (spec::weights_identity of the listing's digests) and hold `read`. A table read
+    // after the subject was made makes it again, in its place: a plan reads the tables as it needs
+    // them (plan_quants_read).
+    [[nodiscard]] const SpeculationSubject& of(const std::string& quant, const std::string& weights,
+                                               const FileFacts& read = nullptr);
     // The same quantization's subject as a start without the separate drafters resolves it (no
     // manifest: the registry entry of its shape over its own components, the server's third
     // source); nullptr where a start has no other: a model planned without drafters (a local
@@ -129,22 +130,27 @@ public:
     [[nodiscard]] const SpeculationSubject* alone(const std::string& quant,
                                                   const std::string& weights);
 
-    // DryRunInputs::subject_of over these subjects (none for a drafter's row); valid while this
-    // object lives.
+    // DryRunInputs::subject_of over these subjects, each by the table its row carries (none for a
+    // drafter's row); valid while this object lives.
     [[nodiscard]] std::function<const SpeculationSubject*(const QuantListing&)> lookup();
 
 private:
-    [[nodiscard]] PlannedTarget target_of(const std::string& quant,
-                                          const std::string& weights) const;
+    // A subject and the file facts it was made with.
+    struct Kept {
+        FileFacts read;
+        SpeculationSubject subject;
+    };
+
+    [[nodiscard]] PlannedTarget target_of(const std::string& quant, const std::string& weights,
+                                          const FileFacts& read) const;
 
     PlannedTarget model_;
     spec::GpuKey gpu_;
     ConversionOf conversion_of_;
     std::filesystem::path spec_profile_;
     MtpOf mtp_of_;
-    RoundFactsOf round_facts_of_;
-    std::map<std::string, SpeculationSubject> made_;
-    std::map<std::string, SpeculationSubject> alone_;
+    std::map<std::string, Kept> made_;
+    std::map<std::string, Kept> alone_;
 };
 
 // What was asked for: --spec auto (`automatic`), else the explicit settings (backend None: --spec

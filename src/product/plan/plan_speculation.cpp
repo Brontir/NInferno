@@ -326,38 +326,39 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
 }
 
 PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, ConversionOf conversion_of,
-                                 std::filesystem::path spec_profile, MtpOf mtp_of,
-                                 RoundFactsOf round_facts_of)
+                                 std::filesystem::path spec_profile, MtpOf mtp_of)
     : model_(std::move(model)), gpu_(std::move(gpu)), conversion_of_(std::move(conversion_of)),
-      spec_profile_(std::move(spec_profile)), mtp_of_(std::move(mtp_of)),
-      round_facts_of_(std::move(round_facts_of)) {
+      spec_profile_(std::move(spec_profile)), mtp_of_(std::move(mtp_of)) {
     // A hub model's start attaches them, a local one's not, nor one that downloads none (a
     // drafter named with --drafter is downloaded all the same: declared_drafters keeps it alone).
     model_.with_drafters =
         !model_.repo.empty() && (model_.drafter_downloads || model_.named_drafter.has_value());
 }
 
-PlannedTarget PlannedSubjects::target_of(const std::string& quant,
-                                         const std::string& weights) const {
-    PlannedTarget target = model_;
-    target.weights       = weights;
-    target.quant         = quant;
+PlannedTarget PlannedSubjects::target_of(const std::string& quant, const std::string& weights,
+                                         const FileFacts& read) const {
+    PlannedTarget target     = model_;
+    target.weights           = weights;
+    target.quant             = quant;
+    target.facts.round_facts = read;
     if (mtp_of_ && !quant.empty()) {
         if (const auto mtp = mtp_of_(quant)) { target.facts.shape.builtin_mtp = *mtp; }
     }
-    if (round_facts_of_ && !quant.empty()) { target.facts.round_facts = round_facts_of_(quant); }
     return target;
 }
 
-const SpeculationSubject& PlannedSubjects::of(const std::string& quant,
-                                              const std::string& weights) {
-    if (const auto it = made_.find(quant); it != made_.end()) { return it->second; }
+const SpeculationSubject& PlannedSubjects::of(const std::string& quant, const std::string& weights,
+                                              const FileFacts& read) {
+    const auto it = made_.find(quant);
+    if (it != made_.end() && (read == nullptr || it->second.read != nullptr)) {
+        return it->second.subject;
+    }
     const std::optional<std::filesystem::path> converted =
         conversion_of_ && !quant.empty() ? conversion_of_(quant) : std::nullopt;
-    return made_
-        .emplace(quant,
-                 hub_quant_subject(target_of(quant, weights), gpu_, converted, spec_profile_))
-        .first->second;
+    Kept made{read,
+              hub_quant_subject(target_of(quant, weights, read), gpu_, converted, spec_profile_)};
+    // In its place: a plan's inputs point at the subject.
+    return (made_[quant] = std::move(made)).subject;
 }
 
 const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
@@ -366,15 +367,20 @@ const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
         return nullptr;
     }
     if (conversion_of_ && !quant.empty() && conversion_of_(quant)) { return nullptr; }
-    if (const auto it = alone_.find(quant); it != alone_.end()) { return &it->second; }
-    PlannedTarget target = target_of(quant, weights);
+    const FileFacts& read = made_.at(quant).read; // `of` above made it
+    if (const auto it = alone_.find(quant); it != alone_.end() && it->second.read == read) {
+        return &it->second.subject;
+    }
+    PlannedTarget target = target_of(quant, weights, read);
     target.with_drafters = false;
-    return &alone_.emplace(quant, planned_subject(target, gpu_)).first->second;
+    Kept made{read, planned_subject(target, gpu_)};
+    return &(alone_[quant] = std::move(made)).subject;
 }
 
 std::function<const SpeculationSubject*(const QuantListing&)> PlannedSubjects::lookup() {
     return [this](const QuantListing& q) -> const SpeculationSubject* {
-        return q.drafter ? nullptr : &of(q.quant, q.weights);
+        return q.drafter ? nullptr
+                         : &of(q.quant, q.weights, q.table ? q.table->round_facts : nullptr);
     };
 }
 
