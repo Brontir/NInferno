@@ -123,47 +123,36 @@ Refusals come before any weight is downloaded. Each says what to do instead:
 
 ### Kernel warm-up
 
-Before an automatic choice measures the free GPU memory, the server runs the kernels its plan can
+Before an automatic choice measures the free GPU memory, the server loads the kernels its plan can
 choose for this model (`kernel warm-up | ...`). CUDA loads a kernel's code into GPU memory at its
 first launch, and a kernel with a larger stack frame grows the local memory the driver keeps for
 every resident thread. Neither is given back.
 
-- A probe engine with the plan rung's concurrency, speculation, KV formats and prefill chunk takes
-  one request of every prefill width up to the chunk. It captures every decode graph class at the
-  rung's context. The rung is checked again on the free memory left: it stays when it still fits,
-  else the plan moves to the first lower rung that does (never to a higher one).
+- A probe engine with the plan rung's concurrency, speculation, KV formats and prefill chunk runs
+  one request of one token with its decode round. Then it takes a prompt of every width class up to
+  the chunk, without running it: the stream records the prefill as CUDA records a graph, the server
+  reads the kernels from the recording and drops it, loads their code and raises the stack limit
+  to their largest frame. The probe captures every decode graph class at the rung's context. The
+  rung is then chosen again on the free memory left, with all of that measured: the first rung of
+  the same prefill chunk that fits, higher than the selected one where the allowances kept too
+  much. A higher rung's graphs are captured once more, and from there the plan only moves down.
 - The warm-up starts the CUDA stack limit from zero. It ends at the largest stack frame among the
-  kernels the plan launched, instead of the driver's 1 KiB default for every resident thread.
+  kernels of the plan, instead of the driver's 1 KiB default for every resident thread.
 - The log line names the memory this keeps: kernel code, the stack, and the memory of the probe's
   CUDA graphs. The driver keeps the graphs and the served graphs take them again, so the check after
-  it reserves no separate graph allowance (the selection before it kept the planner's bound and a
-  declared 64 MiB for the kernel code and the stack). The line also gives the limit, the driver's default, and the
-  warm-up step that raised it last.
+  it reserves no separate graph allowance (the selection before it kept the planner's bound, and
+  for the warm-up 64 MiB of code and the card's stack). The line also gives the limit, the frame
+  the plan kept memory for, the driver's default, and the warm-up step that raised the limit last.
 - Pinning the context cache's Host tier takes GPU memory too (the driver's page tables for the
   pinned bytes, about 2 MiB per GiB). The warm-up pins buffers of the Host tier's sizes once,
   measures the cost, and the check reserves it (`Host tier pinning takes ...`).
-- The width loop (one prefill of every width class) is most of the warm-up, and what it leaves
-  depends only on what runs: the binary (its commit and build type, and the file that holds the
-  device code by path, size and write time, so a rebuild with another compiler or flag misses), the GPU and driver, the model file, the probe's options,
-  the widths and the route data. So the server keeps it: after a loop it records the stack limit
-  it ended at and the memory it took under the cache directory (`warm-up/<sha256>.json`), and a
-  later start with the same inputs skips the loop. Every start prices the warm-up at the plan's
-  declared allowance (64 MiB), whether its loop ran or was kept: a loop that ran reserves the rest
-  of the allowance beside what it left, a kept one the allowance less what its probe left. So the
-  plan never reads a measurement from an earlier start, and does not depend on whether a record
-  exists (`kernel warm-up | ... | kept from an earlier start (… reserved up to its allowance): …`).
-  A loop that left more than the allowance is not recorded. The memory is a difference
-  of the GPU's free memory, which another program can move during one loop, so a record is used
-  only once two loops measured the same: the third start with the same inputs is the first to
-  skip it. The decode-graph probe and the memory check still run. On an RTX 4090 with Gemma 4 12B
-  this takes a start from 22.8 s to 13.9 s. The first requests then load the kernels' code once:
-  the first twenty short chats ran 0.4-0.7 % slower (about 40 ms in all), the next twenty as fast
-  as after a full warm-up. Any maintainer option but `--artifact-io` runs the loop, as does a build
-  from a changed tree or from no checkout, and `NINFERNO_WARMUP_CACHE=0` (`off`, `no`, `false`)
-  turns the record off.
-- The warm-up takes longer on larger models (one prefill of every width). Only an automatic choice
-  runs it: with `--max-context`, `--kv-capacity`, `--prefill-chunk` and `--device-state-slots` all
-  given, the ladder has one rung, which fits or is refused.
+- Every start does this anew, so no start depends on an earlier one. Recording the widths takes
+  half a second (Qwen3.8 27B on an RTX 4070 Ti SUPER); running them took 32 s. The first requests
+  find the code of their kernels loaded.
+- With `--dense-tune` the prompts run, as the tuner times them.
+- Only an automatic choice needs the warm-up: with `--max-context`, `--kv-capacity`,
+  `--prefill-chunk` and `--device-state-slots` all given, the ladder has one rung, which fits or
+  is refused.
 
 ## 2. Startup configuration
 
@@ -358,7 +347,7 @@ external entry replaced entirely is not).
   Responses and Messages alike), under `--spec auto` and an explicit `--spec` alike:
   `"ninferno": {"draft_tokens": K}`.
   - `0` decodes that request plainly. `1` up to the deepest depth the server captured at startup
-    drafts K tokens a round and takes no MTP copy round (`--ngram-draft-tokens`). A deeper K, or
+    drafts K tokens a round and verifies no copies (`--ngram-draft-tokens`). A deeper K, or
     any K above 0 on a plain server, is HTTP 400 (`draft_depth_out_of_range`) before any work; K
     outside 0..15 or another member is HTTP 400 (`invalid_draft_tokens`, `unknown_parameter`).
   - Its watchdog floor is the one measured at depth K (the highest among the profile's entries at
@@ -474,9 +463,9 @@ memory reserved for them (an automatic plan's kernel warm-up measures it instead
 - A depth deeper than every bound a batch of that many rows can meet is not captured for it. With
   `2:3` at C=8, depths 5, 7 and 11 are captured for one row only: about 0.6 instead of 1.3 GiB of
   planned graph allowance for Qwen3.6 DFlash on a 16 GB card.
-- An MTP round's workspace follows the same batches. A DFlash row that ran a wider round alone
-  appends its features in its first round beside others. DFlash therefore keeps the full round
-  workspace and runs that round without a graph (`ungraphed_rounds`).
+- A round's workspace and the memory of its columns follow the same batches. A DFlash row that ran
+  a wider round alone appends what that round brought in a launch of its own before its first round
+  beside others.
 - When such a bound's graphs do not fit, each moves to the deepest captured depth within it, and the
   startup log says so.
 
@@ -503,7 +492,7 @@ fit either, the refusal is plain decode's and says `--spec auto` was refused fir
 
 The configuration each request ran is in its request-log record (`speculative.config`, `family`,
 `selection`, `reason`, `note`, `floor`, `fallback`, `context_plain`, `plain_steps`, `wide_rounds`,
-`capped_rounds`, `ungraphed_rounds`, `load_plain`, `watchdog_tripped`, `shared_trip_deferrals`,
+`capped_rounds`, `load_plain`, `watchdog_tripped`, `shared_trip_deferrals`,
 `constraint_fallback_steps`)
 and in the OpenAI Chat `timings.speculation` object, which also counts the request's `rounds` (each
 verified a draft) and `fallback_steps` (target-only steps beside drafting rows after its watchdog
@@ -1983,7 +1972,7 @@ contract.
 |---|---|---|
 | Qwen 3.5/3.6/3.8 | `int8` | `bf16`, `int8`, `fp8`, `nvfp4`, `k8v4` |
 | dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) | `fp8` on GPUs that convert FP8 in hardware (sm_89 on: Ada, Hopper, Blackwell); `bf16` below | `bf16`, `fp8` |
-| Gemma 4 | `fp8` for the full layers on sm_89 on, `bf16` below; sliding rings `bf16` | `bf16`, `fp8` |
+| Gemma 4 | `fp8` on sm_80 on (on RTX 30 int8 codes, and under `exact` `bf16`), `bf16` below; the sliding rings follow | `bf16`, `fp8` |
 | Nemotron-H | `bf16` | `bf16`, `fp8` |
 
 `int8`, `nvfp4` and `k8v4` are Qwen 3.5/3.6/3.8 formats. Other families refuse the formats they do
@@ -2057,9 +2046,9 @@ not take at startup.
 | `--draft-tokens N` | MTP `1..15`, up to the model's own MTP depth (Qwen 3.5 `5`, the Gemma 4 assistant `15`); DFlash/DFlash2 `1..15` | with `--spec mtp\|dflash\|dflash2`: the model's profile depth for that backend, else MTP `3`, DFlash/DFlash2 `7` |
 | `--drafter DRAFTER.ninferno` | drafter artifact | the model's |
 | `--lm-head-draft` | optimized proposal head | off |
-| `--ngram-draft-tokens N` | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. | auto (`15` where the family runs copy rounds) |
-| `--ngram-min-match M` | Tokens that must recur before a copy round runs, at least 1. | `12` |
-| `--side-drafts auto\|off\|N` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. Greedy output unchanged, sampled output from the same distribution. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own verifies its chain. | `auto` |
+| `--ngram-draft-tokens N` | Copies from the context beside an MTP drafter (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4) or a DFlash2 one with side drafts: the tokens that followed an earlier occurrence of a request's last tokens are a second set of drafts, and a round verifies the likeliest of both. Where they promise more than the drafter's depth, a round of up to four requests verifies up to 15 of them, and where one request decodes and they promise much more, up to `N` (at most 63) of them alone, without the drafter: a file written again with a new name in it comes out two to five times as fast, a chat as fast as without. How far they are believed follows what the request's own copies did. The model decides every token as without them: under `--activations exact` the text is the same (behind DFlash2 there are none then), in the default mode a round of another width may settle a near tie otherwise. `0` turns them off; a nonzero value is refused where no round verifies them. | auto (`63` where rounds verify copies) |
+| `--ngram-min-match M` | Tokens that must recur before what followed them is a copy, at least 1. | `3` |
+| `--side-drafts auto\|off\|N` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. The model decides every token as without them, and sampled output keeps its distribution; in the default mode a round of another width may settle a near tie otherwise. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own verifies its chain. | `auto` |
 
 ### Generation defaults
 
@@ -2371,7 +2360,7 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
    context is refused with the usual HTTP 400.
 
 Every step lowers one axis and keeps the others, so more free memory never selects less context,
-pool, cached states or chunk (the warm-up may then move the rung down by what it kept, never
+pool, cached states or chunk (the warm-up may then move the rung by what it kept, never
 refusing a start that less free memory would serve). `ninferno-serve` configures a Host tier by default on Linux, WSL 2
 and native Windows (max(8, 2 x the private conversations) StateImages: 18, 24 and 32 at
 `--max-concurrency` 1, 4 and 8, and 8 GiB of KV, scaled down to what the host can pin); not on a
@@ -2401,11 +2390,13 @@ pinning) the selection keeps:
   alone keeps the rung above out, a warning names it and the override (`the 1.00 GiB kept for the
   Windows desktop limits the context to <k>; --max-context <n> (or --kv-capacity <n>)
   gives it up, and the desktop may stall when Windows pages the card out`);
-- 64 MiB for the kernel warm-up's code and stack. The warm-up then checks the rung on the memory it
-  left and may only move the plan down (`selected_rung` in `meta.plan` records the rung before
-  it). A rung
-  admitted only on the warm-up's measurement (`reserve warm_up`: nothing fits with the margins) keeps
-  that admission: its graphs are measured, not bounded, and no reserve is added back.
+- what the kernel warm-up takes: 64 MiB for the kernels' code, and the stack of every thread the
+  card can run, 512 bytes each (21 MiB on an RTX 3060, 96 on a 4090, 128 on a 5090) and less on an
+  RTX 20 (128 bytes, 336 for a model with routed experts: 9 and 22 MiB on an RTX 2080 Ti). Once
+  the warm-up has measured what they took, the rung is chosen again without them (`selected_rung` in
+  `meta.plan` records the first choice, the one `--plan` names). A rung admitted only on the warm-up's
+  measurement (`reserve warm_up`: nothing fits with the margins) keeps that admission: its graphs
+  are measured, not bounded, and no reserve is added back.
 
 The startup line names the rung, its sizes and how much more free memory the rung above and the top
 would need:
@@ -2508,7 +2499,7 @@ The documented exception is what the start measures and the dry run cannot:
 
 - the load-time route tuner runs before the start reads the free memory, and whatever it leaves
   resident;
-- the kernel warm-up, which may move the plan a rung down.
+- the kernel warm-up, after which the start chooses its rung again, up or down, on what is left.
 
 The CPU tests check that the dry run and a start build the same ladder inputs and margins from
 the same options (`tests/test_plan_dry_run.cpp`).
@@ -2657,7 +2648,7 @@ change.
 | `rule` | the rule's line (English, for a terminal) |
 | `choice` | CHOICE: the configuration choice at the chosen quantization's weights |
 | `now` | what a start right now would get (`product::plan_now`): the same plan at the GPU's free memory now (another process's share counted), the choice's storages and drafter kept (they are the idle card's): `free_now_bytes`, `fits_now`, `context_now` (each stream's; 0 when it does not fit), `rung_now` of `rungs`, `private_contexts_now`, `survival_now`, `reason_now`, `reason_code_now`, `reason_params_now` (as `reason_params`; one code of its own, `card_refused` with `message`: the card takes no new process for another reason than memory, such as an exclusive compute mode another process holds, so `fits_now` is false at 0 free bytes. Two sources name it: serve's plan, where the card refused a new CUDA context and `message` / `reason_now` name the CUDA error; and ninferno-ui's in-process fallback, where NVML reports the compute mode (prohibited, or exclusive with a process on the card and no MPS server of this user) and `message` / `reason_now` give NVML's mode and the id of the process that holds the card). ninferno-ui computes it at each request from NVML's free bytes (≈ under WDDM); `--plan --no-load` for a hub table's pick. Absent when the free memory is not known |
-| `rule_code`, `rule_params` | the same as data for a page to word: `largest_fits` (`quant`, `tier`, `planned_context`, `below_floor`, `low_quality`), `largest_drafting` (the same and `plain_largest`: under `--spec auto`, the rule's largest decodes plainly at the asked streams, and `quant` is the largest of its tier and target context that drafts there and is at most one bit per weight below it, measured, bits above Q8_0's 8.5 counting as 8.5; the largest plain one stays where the drafting one is further below, where a row on the way down decodes plainly only by an unmeasured bound (a preliminary profile, a placeholder load table: its speculation unknown), and where the worth weighed the rows, DECISIONS 113, #1437), `best_worth` (the same and `largest`: on a GPU generation that decides, the configuration choice weighed the quantizations of the rule's tier by worth and took `quant` over the largest; and the trade, each at its own choice on the generation's reference card: `time_ratio` the largest's seconds per request over the pick's (above 1: the largest is slower), `kld_delta` the largest's KLD less the pick's (below 0: the largest is more accurate), `accuracy_weight` the lambda that priced them); where the worth would weigh them, `quality_estimates` (the supported quantizations whose accuracy is an estimate, not a measurement of their own files: they take no part in the trade, #368) and `quality_withheld` (the rule's own pick is one of them: no trade, the largest stands), `none_fits` (`smallest`, `reason_code`, `reason_params`, `fits_instead`), `none_served`; always `concurrency`, `card_gb`, `automatic`, `context` |
+| `rule_code`, `rule_params` | the same as data for a page to word: `largest_fits` (`quant`, `tier`, `planned_context`, `drafter_context` where the start keeps a drafter beside a shorter context of each stream's own, `below_floor`, `low_quality`), `largest_drafting` (the same and `plain_largest`: under `--spec auto`, the rule's largest decodes plainly at the asked streams, and `quant` is the largest of its tier and target context that drafts there and is at most one bit per weight below it, measured, bits above Q8_0's 8.5 counting as 8.5; the largest plain one stays where the drafting one is further below, where a row on the way down decodes plainly only by an unmeasured bound (a preliminary profile, a placeholder load table: its speculation unknown), and where the worth weighed the rows, DECISIONS 113, #1437), `best_worth` (the same and `largest`: on a GPU generation that decides, the configuration choice weighed the quantizations of the rule's tier by worth and took `quant` over the largest; and the trade, each at its own choice on the generation's reference card: `time_ratio` the largest's seconds per request over the pick's (above 1: the largest is slower), `kld_delta` the largest's KLD less the pick's (below 0: the largest is more accurate), `accuracy_weight` the lambda that priced them); where the worth would weigh them, `quality_estimates` (the supported quantizations whose accuracy is an estimate, not a measurement of their own files: they take no part in the trade, #368) and `quality_withheld` (the rule's own pick is one of them: no trade, the largest stands), `none_fits` (`smallest`, `reason_code`, `reason_params`, `fits_instead`), `none_served`; always `concurrency`, `card_gb`, `automatic`, `context` |
 | `source_facts` | serve's document only (not ninferno-ui's in-process fallback): a subset of the model facts the plan stood on (`product::plan_facts_json`): `model_type`, `architecture`, `native_context`, the attention and recurrent geometry, `hidden`, `ffn_active`, `vocab`, `params`, `weight_bytes`, `weight_basis`, `shape`, `host_table_bytes` (only with a host table); not the family's state shape or the speculation, vision and workspace-query shares; [tests/fixtures/plan/bench_models.json](../../tests/fixtures/plan/bench_models.json) keeps them per bench recipe (`python3 tools/plan/bench_models.py`) |
 
 PLAN:

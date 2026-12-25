@@ -5,7 +5,8 @@
 // what becomes of the sums over a block of keys (prompt_cut.h).
 //
 // A CTA owns 64 query rows of a KV head, a warp 16 of them over all of their keys (heads of 256),
-// or two warps share them, half of the head dims each (512).
+// or two warps share them, half of the head dims each (512). Or it owns 16 of a call that has few,
+// and its warps share a tile's work (Gemma4PromptStage).
 
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
@@ -14,37 +15,47 @@
 #include "ops/softmax_attention/gemma4/prompt_cut.h"
 
 #include <cuda_fp16.h>
+#include <math_constants.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops {
 
-// A CTA of `R` rows of a KV head. Of 64 each warp scores and folds 16 (or half of their dims). A
-// CTA of 16 has the scores of a tile taken by its first warps while the others fold the tile before
-// (Roles): a part of a few tokens' call takes half the time, on more SMs.
+// A CTA of `R` rows of a KV head. Of 64 each warp scores and folds 16 (or half of their dims). One
+// of 16 is a part of a few tokens' call, which leaves most of the board idle: its warps are the
+// stages of a line (Line), and a tile takes as long as the slowest of them.
 template <int D, int R>
 struct Gemma4PromptShape {
     static_assert(D == 256 || D == 512);
-    static_assert(R == kGemma4PromptItemRows || (R == kGemma4PromptNarrowRows && D == 512));
-    static constexpr bool Roles   = R == kGemma4PromptNarrowRows;
-    static constexpr int Halves   = D / 256; // warps that share 16 rows
-    static constexpr int Folders  = R / 16 * Halves;
-    static constexpr int Warps    = Roles ? 2 * Folders : Folders;
+    static_assert(R == kGemma4PromptItemRows || R == kGemma4PromptNarrowRows);
+    static constexpr bool Line    = R == kGemma4PromptNarrowRows;
+    static constexpr int Halves   = D / 256;         // of 256 dims
+    static constexpr int Folders  = R / 16 * Halves; // sixteens of rows, by halves of the dims
+    static constexpr int Warps    = Line ? 4 * Halves + 2 : Folders;
     static constexpr int Threads  = Warps * 32;
     static constexpr int SumLanes = Folders * 32;
     static constexpr int Rows     = R;
+    static constexpr int Dims     = D;
     static constexpr int Keys     = 32;
     static constexpr int Codes    = Keys * D;
-    static constexpr int Chunks   = 16; // of 16 dims, a warp's 256
+    static constexpr int Chunks   = 16;                         // of 16 dims, a half's 256
+    static constexpr int Slice    = Line ? Chunks / 2 : Chunks; // those a warp has sums of
     // Heads of 512 are a full layer's (gemma4_prompt_takes): a row sees every key before it, cut
     // into blocks. Those of 256 may have a window, a ring of keys and a call's own beside it.
     static constexpr bool Cuts = D == kGemma4PromptCutHeadDim;
-    // Two tiles of keys and two of values.
-    static constexpr int KeysAt   = 0;
-    static constexpr int ValuesAt = 2 * Codes;
-    static constexpr int Staged   = 4 * Codes;
-    // A thread copies the 16-byte chunks of one key of a tile: `KeyThreads` threads a key.
-    static constexpr int KeyThreads = Threads / Keys;
+    // Tiles in shared memory: the one in hand and the one on its way. The steps of a line are
+    // shorter than a read of memory: it sends for its keys two of them ahead, and for its values
+    // where there is room for a third tile of those, too.
+    static constexpr int KeyTiles   = Line ? 3 : 2;
+    static constexpr int ValueTiles = Line && D == 256 ? 3 : 2;
+    static constexpr int KeysAt     = 0;
+    static constexpr int ValuesAt   = KeyTiles * Codes;
+    static constexpr int Staged     = ValuesAt + ValueTiles * Codes;
+    // The threads of the first `Copiers` warps copy the 16-byte chunks of one key of a tile each,
+    // `KeyThreads` threads a key.
+    static constexpr int Copiers    = Line ? 4 * Halves : Warps;
+    static constexpr int KeyThreads = Copiers * 32 / Keys;
     static constexpr int KeyCopies  = D / 16 / KeyThreads;
     static_assert(KeyThreads * KeyCopies * 16 == D);
 };
@@ -68,6 +79,22 @@ __device__ __forceinline__ void gemma4_copy4(unsigned to, const void* from, int 
                  : "r"(to), "l"(from), "r"(bytes));
 #endif
 }
+
+// What a warp of a line does with a tile: it scores half of the keys with half of the dims, or sums
+// up 128 dims of the values, or turns the scores of eight rows into weights. The four parts of an
+// SM take a CTA's warps in turn, so each has the same matrix products to run.
+struct Gemma4PromptStage {
+    enum Kind { Score, Fold, Weigh } kind;
+
+    int half; // of the dims
+    int part; // the first or the second of the keys, the half's dims or the rows
+
+    __device__ __forceinline__ Gemma4PromptStage(int warp, int halves) {
+        kind = warp < 2 * halves ? Score : warp < 4 * halves ? Fold : Weigh;
+        half = kind == Weigh ? 0 : (warp >> 1) & (halves - 1);
+        part = warp & 1;
+    }
+};
 
 // A barrier that warps may reach from different places of the code.
 __device__ __forceinline__ void gemma4_meet() {
@@ -94,11 +121,31 @@ struct Gemma4PromptRow {
     bool seen;
 };
 
-template <int D, int R>
+// What a CTA of a decode call (Gemma4PromptWalk<D, R, true>) has of its own: the call's slice of
+// its batch row, and the keys of its split, counted from the first of them.
+struct Gemma4StepPart {
+    Gemma4BatchRow row;
+    int kv_head;
+    int split;
+    int origin = 0;
+
+    __device__ __forceinline__ Gemma4StepPart(const Gemma4AttentionArgs& args, int head_dim)
+        : row(gemma4_batch_row(args, static_cast<int>(blockIdx.z) / args.kv_heads, head_dim)),
+          kv_head(static_cast<int>(blockIdx.z) % args.kv_heads),
+          split(static_cast<int>(blockIdx.y)) {}
+};
+
+struct Gemma4NoStep {};
+
+// `Step`: of a decode call, whose CTAs are split as gemma4_attention_kernel's (kernel.cuh).
+template <int D, int R, bool Step = false>
 struct Gemma4PromptWalk {
     using Shape = Gemma4PromptShape<D, R>;
+    // Columns may stand beside the chain (gemma4_attention's places).
+    static constexpr bool Beside = Step;
 
     const Gemma4AttentionArgs& args;
+    std::conditional_t<Step, Gemma4StepPart, Gemma4NoStep> step;
     int warp, lane, gid, tig, half;
     int tokens, group_log2, kv_head, window, p0, p_last;
     bool block;
@@ -108,11 +155,13 @@ struct Gemma4PromptWalk {
     const std::int32_t* table;
     unsigned plane, own_plane;
     int own_from, lap, own_lap;
+    bool copies;
     int my_key, my_chunk;
     unsigned my_place;
 
     // Item `item` of the call, KV head by KV head, each from its last rows, which see the most
-    // keys; `row_blocks` a KV head. Its keys, or those of block `key_block` alone (-1: all).
+    // keys; `row_blocks` a KV head. Its keys, or those of block `key_block` alone (-1: all). `of`:
+    // which of the item's Folders, the thread's warp but in a line.
     __device__ __forceinline__ Gemma4PromptWalk(const Gemma4AttentionArgs& a, unsigned base,
                                                 int item, int row_blocks, int key_block = -1,
                                                 int of = static_cast<int>(threadIdx.x) >> 5)
@@ -133,7 +182,7 @@ struct Gemma4PromptWalk {
         p_last    = gemma4_call_end(args.positions, tokens) - 1;
         kv_head   = item / row_blocks;
         block_row = (row_blocks - 1 - (item - kv_head * row_blocks)) * Shape::Rows;
-        warp_row  = block_row + warp % Shape::Folders / Shape::Halves * 16;
+        warp_row  = block_row + warp / Shape::Halves * 16;
 
         const int end_row = min(block_row + Shape::Rows, tokens << group_log2) - 1;
         seen_lo           = oldest(position(block_row));
@@ -157,9 +206,70 @@ struct Gemma4PromptWalk {
         // The laps a ring has behind it: the keys of a CTA take in one end of its storage at most.
         lap      = Shape::Cuts ? 0 : seen_lo / args.capacity * args.capacity;
         own_lap  = args.call_k != nullptr ? p0 / args.call_capacity * args.call_capacity : 0;
-        my_key   = tid / Shape::KeyThreads;
-        my_chunk = tid % Shape::KeyThreads;
+        copies   = Shape::Copiers == Shape::Warps || tid < Shape::Copiers * 32;
+        my_key   = copies ? tid / Shape::KeyThreads : 0;
+        my_chunk = copies ? tid % Shape::KeyThreads : 0;
         my_place = base + my_key * D;
+    }
+
+    // Rows 16 x and up of a KV head's in a decode call, over the keys of one of its splits.
+    __device__ __forceinline__ Gemma4PromptWalk(const Gemma4AttentionArgs& a, unsigned base,
+                                                const Gemma4StepPart& part, int of)
+        : args(a), step(part) {
+        static_assert(Step && Shape::Line);
+        const int tid = static_cast<int>(threadIdx.x);
+        warp          = of;
+        lane          = tid & 31;
+        gid           = lane >> 2;
+        tig           = lane & 3;
+        half          = Shape::Halves > 1 ? warp & 1 : 0;
+        tokens        = args.tokens;
+        group_log2    = 31 - __clz(args.q_heads / args.kv_heads);
+        window        = Shape::Cuts ? 0 : args.window;
+        block         = args.block != 0;
+        p0            = step.row.positions[0];
+        p_last        = gemma4_call_end(step.row.positions, tokens) - 1;
+        kv_head       = step.kv_head;
+        block_row     = static_cast<int>(blockIdx.x) * Shape::Rows;
+        warp_row      = block_row;
+
+        int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
+        gemma4_union_range(step.row.positions, tokens, window, lo, hi);
+        gemma4_split_range(lo, hi, args.splits, Shape::Keys, step.split, begin, end, active);
+        const bool beside = step.row.places != nullptr;
+        const int first   = position(block_row);
+        const int last    = position(min(block_row + Shape::Rows, tokens << group_log2) - 1);
+        seen_lo           = max(begin, oldest(beside ? p0 : first));
+        seen_hi           = min(end - 1, block ? p_last : last);
+        step.origin       = seen_lo;
+        tile0             = 0;
+        // Past the call's keys: none. A split may have none that these rows see: a tile of zeros.
+        tiles    = step.split < active ? max(1, div_up(seen_hi + 1 - seen_lo, Shape::Keys)) : 0;
+        clear_lo = oldest(beside ? p_last : last);
+        clear_hi = beside ? p0 - 1 : block ? p_last : first;
+
+        const int binding = gemma4_kv_binding(args.kv, step.row.batch_row);
+        table             = gemma4_kv_table(args.kv, binding);
+        plane             = static_cast<unsigned>(gemma4_kv_plane_offset(args.kv, binding) / D +
+                                                  static_cast<std::int64_t>(kv_head) * args.capacity);
+        own_plane         = 0;
+        own_from          = 0x7fffffff;
+        lap               = Shape::Cuts ? 0 : seen_lo / args.capacity * args.capacity;
+        own_lap           = 0;
+        copies            = tid < Shape::Copiers * 32;
+        my_key            = copies ? tid / Shape::KeyThreads : 0;
+        my_chunk          = copies ? tid % Shape::KeyThreads : 0;
+        my_place          = base + my_key * D;
+    }
+
+    // The first key of a tile. A prompt's tiles lie by their place in the text, a step's from the
+    // first key of its split.
+    __device__ __forceinline__ int key_of(int tile) const {
+        if constexpr (Step) {
+            return step.origin + tile * Shape::Keys;
+        } else {
+            return tile * Shape::Keys;
+        }
     }
 
     __device__ __forceinline__ int position(int row) const {
@@ -181,9 +291,21 @@ struct Gemma4PromptWalk {
         return !live(row) ? -1 : block ? p_last : position(row);
     }
 
+    // The keys a row of a decode call sees. One past the call leaves nothing behind.
+    __device__ __forceinline__ Gemma4VisibleKeys<true> visible(int row) const {
+        static_assert(Step);
+        return gemma4_visible_keys(step.row, min(row >> group_log2, tokens - 1), p0, p_last, window,
+                                   block);
+    }
+
     // Whether every row of the warp sees all of a tile's keys.
     __device__ __forceinline__ bool clear(int tile) const {
-        const int key = tile * Shape::Keys;
+        int key = 0; // (as in find)
+        if constexpr (kGemma4RowInt8) {
+            key = key_of(tile);
+        } else {
+            key = tile * Shape::Keys;
+        }
         return key >= clear_lo && key + Shape::Keys - 1 <= clear_hi;
     }
 
@@ -194,10 +316,18 @@ struct Gemma4PromptWalk {
                D;
     }
 
+    __device__ __forceinline__ const __nv_bfloat16* queries() const {
+        if constexpr (Step) {
+            return step.row.q;
+        } else {
+            return args.q;
+        }
+    }
+
     // The lane's values of a row of Q: dims 16c + 4 tig and the three after it of the warp's.
     __device__ __forceinline__ void query(int row, float (&q)[Shape::Chunks][4]) const {
         const bool some          = live(row);
-        const __nv_bfloat16* src = args.q + head_of(row) + half * 256 + 4 * tig;
+        const __nv_bfloat16* src = queries() + head_of(row) + half * 256 + 4 * tig;
 #pragma unroll
         for (int c = 0; c < Shape::Chunks; ++c) {
             const uint2 v =
@@ -212,12 +342,23 @@ struct Gemma4PromptWalk {
 
     // The row of the key of `tile` whose chunks the thread copies.
     __device__ __forceinline__ Gemma4PromptRow find(int tile) const {
-        const int key = tile * Shape::Keys + my_key;
+        // nvcc 13.4 orders a kernel's instructions by how the key is written, here and in clear.
+        // Over E4M3 rows a sliding layer's call takes 3 to 7 % longer through key_of (RTX 4060 Ti
+        // and 4090), over int8 rows a full layer's takes 0.4 to 0.9 % longer without it (RTX 3060
+        // and 3090).
+        int key = 0;
+        if constexpr (kGemma4RowInt8) {
+            key = key_of(tile) + my_key;
+        } else {
+            key = tile * Shape::Keys + my_key;
+        }
         Gemma4PromptRow row;
         row.own  = !Shape::Cuts && key >= own_from;
         row.seen = key >= seen_lo && key <= seen_hi;
         if (table != nullptr) {
-            row.at = plane + static_cast<unsigned>(gemma4_kv_page_slot(table, key));
+            // The table may end with the call's keys; a prompt's tiles do not cross a page.
+            row.at = plane + static_cast<unsigned>(
+                                 gemma4_kv_page_slot(table, Step ? min(key, seen_hi) : key));
         } else if constexpr (Shape::Cuts) {
             row.at = plane + static_cast<unsigned>(key);
         } else {
@@ -239,6 +380,7 @@ struct Gemma4PromptWalk {
     // copy holds its registers until it leaves the queue: compute the addresses of all first.
     __device__ __forceinline__ void copy_codes(unsigned to, const std::uint8_t* from,
                                                int bytes) const {
+        if (!copies) { return; }
 #pragma unroll
         for (int i = 0; i < Shape::KeyCopies; ++i) {
             const int chunk = my_chunk + i * Shape::KeyThreads;
@@ -249,13 +391,14 @@ struct Gemma4PromptWalk {
     }
 
     __device__ __forceinline__ void stage_keys(const Gemma4PromptRow& row, int tile) const {
-        copy_codes(my_place + Shape::KeysAt + (tile & 1) * Shape::Codes,
+        copy_codes(my_place + Shape::KeysAt + tile % Shape::KeyTiles * Shape::Codes,
                    codes_of(row, args.cache_k, args.call_k), row.seen ? 16 : 0);
     }
 
     __device__ __forceinline__ void stage_values(const std::uint8_t* from, bool seen,
                                                  int tile) const {
-        copy_codes(my_place + Shape::ValuesAt + (tile & 1) * Shape::Codes, from, seen ? 16 : 0);
+        copy_codes(my_place + Shape::ValuesAt + tile % Shape::ValueTiles * Shape::Codes, from,
+                   seen ? 16 : 0);
     }
 
     __device__ __forceinline__ const float* key_scale(const Gemma4PromptRow& row) const {
@@ -288,32 +431,118 @@ struct Gemma4PromptWalk {
     }
 
     static __device__ __forceinline__ unsigned chunk_place(unsigned at, int i) {
-        return (at ^ ((i >> 1) << 4)) + (i & 1) * 128;
+        return Shape::Line ? at ^ (i << 4) : (at ^ ((i >> 1) << 4)) + (i & 1) * 128;
     }
 
     static __device__ __forceinline__ constexpr int chunk_of(int i) {
-        return (i >> 1) + (i & 1) * 8;
+        return Shape::Line ? i : (i >> 1) + (i & 1) * 8;
     }
 
-    // Writes the lane's part of an output row: `value(c, i)` is dim 16c + i of the warp's for the
-    // lane's column, 4 tig + i.
-    template <typename Value>
-    __device__ __forceinline__ void write(int row, const Value& value) const {
-        __nv_bfloat16* const to = args.out + head_of(row) + half * 256 + 4 * tig;
+    // Writes the lane's part of an output row: `value(c, i)` is dim 16c + i of `Chunks` chunks,
+    // from chunk `first` of the half on, for the lane's column, 4 tig + i.
+    template <int Chunks, typename Value>
+    __device__ __forceinline__ void write(int row, int first, const Value& value) const {
+        __nv_bfloat16* const to = args.out + head_of(row) + half * 256 + first * 16 + 4 * tig;
 #pragma unroll
-        for (int c = 0; c < Shape::Chunks; ++c) {
+        for (int c = 0; c < Chunks; ++c) {
             store_vec(to + 16 * c, make_uint2(pack_bf16x2(value(c, 0), value(c, 1)),
                                               pack_bf16x2(value(c, 2), value(c, 3))));
         }
     }
 };
 
-// The sums so far of the lane's rows, gid and gid + 8 of the warp's: of V by P (acc[2c + i]: dim
-// 16c + 2 gid + i of the warp's, two rows by two columns) and of P. They are in units of
-// 2^unit(exponent) of the weights. A new unit multiplies all of them, for every row of the warp
-// that needs one.
-struct Gemma4PromptSums {
-    static constexpr int Quads = 32;
+// The codes and scales of the tiles a CTA has in shared memory, laid out as `Tile` has them.
+template <typename Tile, typename Walk>
+struct Gemma4PromptCopies {
+    const Walk& walk;
+    unsigned char* smem;
+    unsigned base; // smem as an address
+
+    // Sends for the scales of a tile's keys; a tile's stay longer than its codes, so there is room
+    // for four.
+    __device__ __forceinline__ void send_scale(int at, const float* from, bool seen,
+                                               int tile) const {
+        if (walk.copies && walk.my_chunk == 0) {
+            gemma4_copy4(base + at + ((tile & 3) * Tile::Keys + walk.my_key) * 4, from,
+                         seen ? 4 : 0);
+        }
+    }
+
+    __device__ __forceinline__ void send_keys(const Gemma4PromptRow& row, int tile) const {
+        walk.stage_keys(row, tile);
+        send_scale(Tile::KeyScalesAt, walk.key_scale(row), row.seen, tile);
+    }
+
+    // Where the lane finds the scales of its first key of a tile, and the codes.
+    __device__ __forceinline__ const float* scale(int at, int tile) const {
+        return reinterpret_cast<const float*>(smem + at) + (tile & 3) * Tile::Keys + 2 * walk.tig;
+    }
+
+    __device__ __forceinline__ unsigned keys(int tile) const {
+        return base + Tile::KeysAt + walk.keys_at() + tile % Tile::KeyTiles * Tile::Codes;
+    }
+
+    __device__ __forceinline__ unsigned values(int tile) const {
+        return base + Tile::ValuesAt + walk.values_at() + tile % Tile::ValueTiles * Tile::Codes;
+    }
+};
+
+// The copies of a line (Gemma4PromptShape::Line): the thread's rows of the tile in hand and of
+// those around it. The scales of a tile come with its keys.
+template <typename Copies>
+struct Gemma4PromptFeed {
+    const Copies& at;
+    Gemma4PromptRow before{}, now, next{};
+
+    __device__ __forceinline__ explicit Gemma4PromptFeed(const Copies& copies)
+        : at(copies), now(send_keys(copies.walk.tile0)) {
+        cp_commit();
+        if (at.walk.tile0 + 1 < at.walk.tiles) { next = send_keys(at.walk.tile0 + 1); }
+        cp_commit();
+    }
+
+    // Runs the line: `work_on(p)` after barrier p, when the keys of tile p are there and the values
+    // of p - 2.
+    template <typename Work>
+    __device__ __forceinline__ void run(const Work& work_on) {
+        const int tile0 = at.walk.tile0, tiles = at.walk.tiles;
+#pragma unroll 1
+        for (int tile = tile0; tile < tiles + 2; ++tile) {
+            cp_wait<1>();
+            gemma4_meet();
+            if constexpr (Copies::Tile::ValueTiles == 3) {
+                if (tile < tiles) { send_values(now, tile); }
+            } else {
+                if (tile > tile0 && tile <= tiles) { send_values(before, tile - 1); }
+                cp_commit(); // these have one step to come, the keys two
+                before = now;
+            }
+            now = next;
+            if (tile + 2 < tiles) { next = send_keys(tile + 2); }
+            cp_commit();
+            work_on(tile);
+        }
+    }
+
+private:
+    __device__ __forceinline__ Gemma4PromptRow send_keys(int tile) const {
+        if (!at.walk.copies) { return {}; }
+        const Gemma4PromptRow row = at.walk.find(tile);
+        at.send_keys(row, tile);
+        at.send_scale(Copies::Tile::ValueScalesAt, at.walk.value_scale(row), row.seen, tile);
+        return row;
+    }
+
+    __device__ __forceinline__ void send_values(const Gemma4PromptRow& row, int tile) const {
+        const Gemma4AttentionArgs& args = at.walk.args;
+        at.walk.stage_values(at.walk.codes_of(row, args.cache_v, args.call_v), row.seen, tile);
+    }
+};
+
+// What the tiles so far have left of the weights P of `Rows` of a lane's rows: their sum, over the
+// scales of V, and the exponent of the largest. The sums are in units of 2^unit(exponent).
+template <int Rows>
+struct Gemma4PromptTotal {
     // From sm_120 on the MMA adds codes of the weights in the sums' unit. That is the largest
     // weight so far itself, no matter how often it grows: whatever weighs the most is a code.
     static constexpr bool Coded = kGemma4BuildArch >= 120;
@@ -321,9 +550,8 @@ struct Gemma4PromptSums {
     // range: a power of 2^32, which seldom changes.
     static constexpr float Step = 32.0f;
 
-    float acc[Quads][4];
-    float sum[2];
-    float exponent[2]; // of the largest weight; before sm_120 rounded up
+    float sum[Rows];
+    float exponent[Rows]; // before sm_120 rounded up
 
     // The exponent with a tile whose largest weight is 2^most.
     static __device__ __forceinline__ float grown(float exponent, float most) {
@@ -340,35 +568,93 @@ struct Gemma4PromptSums {
 
     __device__ __forceinline__ void clear() {
 #pragma unroll
-        for (int n = 0; n < Quads; ++n) { acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0f; }
-        sum[0] = sum[1] = 0.0f;
-        exponent[0] = exponent[1] = -1e30f;
+        for (int r = 0; r < Rows; ++r) {
+            sum[r]      = 0.0f;
+            exponent[r] = -1e30f;
+        }
     }
 };
 
-// Writes the outputs of the lane's rows: `sum(n, i)` of V as in Gemma4PromptSums::acc over
-// `weights`.
-template <typename Walk, typename Sum>
-__device__ __forceinline__ void gemma4_prompt_write(const Walk& walk, const float (&weights)[2],
-                                                    const Sum& sum) {
+// The sums so far of V by those weights for the lane's rows, gid and gid + 8 of the warp's:
+// acc[2c + i] is dim 16c + 2 gid + i of the warp's chunks, two rows by two columns.
+template <int Chunks>
+struct Gemma4PromptSums {
+    static constexpr int Quads = 2 * Chunks;
+    float acc[Quads][4];
+
+    __device__ __forceinline__ void clear() {
+#pragma unroll
+        for (int n = 0; n < Quads; ++n) { acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0f; }
+    }
+
+    // Takes them from one unit to another, for every row of the warp that needs it.
+    __device__ __forceinline__ void change_unit(const float (&was)[2], const float (&now)[2]) {
+        const float step[2] = {exp2_approx(was[0] - now[0]), exp2_approx(was[1] - now[1])};
+#pragma unroll
+        for (int n = 0; n < Quads; ++n) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { acc[n][i] *= step[i >> 1]; }
+        }
+    }
+};
+
+// Writes the outputs of the lane's rows, `Chunks` chunks from `first` on: `sum(n, i)` of V as in
+// Gemma4PromptSums::acc over the sum of the weights.
+template <int Chunks, typename Walk, typename Sum>
+__device__ __forceinline__ void gemma4_prompt_write(const Walk& walk, int first,
+                                                    const float (&weights)[2], const Sum& sum) {
 #pragma unroll
     for (int r = 0; r < 2; ++r) {
         const int row      = walk.warp_row + walk.gid + 8 * r;
         const float weight = 1.0f / warp_sum<4>(weights[r]);
         if (!walk.live(row)) { continue; }
-        walk.write(row, [&](int c, int i) { // + 0: a sum of -0 is the same as one of 0
+        // + 0: a sum of -0 is the same as one of 0.
+        walk.template write<Chunks>(row, first, [&](int c, int i) {
             return __fmaf_rn(sum(2 * c + (i & 1), 2 * r + (i >> 1)), weight, 0.0f);
         });
+    }
+}
+
+// Leaves the sums of a split of a decode call where gemma4_attention_combine_kernel finds them, as
+// gemma4_attention_kernel does: `sum(n, i)` of V, the weights' and log2 of the unit they are in.
+template <int Chunks, typename Walk, typename Sum>
+__device__ __forceinline__ void
+gemma4_step_leave(const Walk& walk, int first, const Gemma4PromptTotal<2>& total, const Sum& sum) {
+    const Gemma4AttentionArgs& args = walk.args;
+    const int rows                  = walk.tokens << walk.group_log2;
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+        const int row      = walk.warp_row + walk.gid + 8 * r;
+        const float weight = warp_sum<4>(total.sum[r]);
+        if (!walk.live(row)) { continue; }
+        const std::int64_t at =
+            static_cast<std::int64_t>(walk.step.split * args.kv_heads + walk.kv_head) * rows + row;
+        float* const to = walk.step.row.partial_acc + at * Walk::Shape::Dims + walk.half * 256 +
+                          first * 16 + 4 * walk.tig;
+#pragma unroll
+        for (int c = 0; c < Chunks; ++c) {
+            store_vec(to + 16 * c, make_float4(sum(2 * c, 2 * r), sum(2 * c + 1, 2 * r),
+                                               sum(2 * c, 2 * r + 1), sum(2 * c + 1, 2 * r + 1)));
+        }
+        if (walk.half == 0 && first == 0 && walk.tig == 0) {
+            walk.step.row.partial_m[at] =
+                weight > 0.0f ? Gemma4PromptTotal<2>::unit(total.exponent[r]) : -CUDART_INF_F;
+            walk.step.row.partial_l[at] = weight;
+        }
     }
 }
 
 // The sums of a key block, those of V rounded to FP16, two to a register. Blocks are joined in this
 // form alone, in the order of the text, and the joined sums are rounded to it again: what a row
 // gets depends neither on who summed which block nor on where the sums waited.
+//
+// In memory a lane of an item's Folders has a vector a chunk of its half, then one for the rest.
+// `Chunks` of them are here, from `first` on.
+template <int Chunks>
 struct Gemma4PromptBlockSums {
-    static constexpr int Quads   = Gemma4PromptSums::Quads;
-    static constexpr int Vectors = Quads / 2;
-    static_assert(Vectors + 1 == kGemma4PromptSumVectors);
+    using Total                = Gemma4PromptTotal<2>;
+    static constexpr int Quads = Gemma4PromptSums<Chunks>::Quads;
+    static constexpr int Last  = kGemma4PromptSumVectors - 1; // the vector after the chunks'
     unsigned v[Quads][2];
     float sum[2];
     float exponent[2];
@@ -385,17 +671,17 @@ struct Gemma4PromptBlockSums {
     // most, by a weight of one of 448. Before sm_120 the sums have that factor (prompt.cuh), but in
     // a unit of their own.
     static __device__ __forceinline__ float down(float exponent) {
-        if constexpr (Gemma4PromptSums::Coded) {
+        if constexpr (Total::Coded) {
             return 0x1p-21f;
         } else {
-            return exp2_approx_ftz(__fsub_rn(Gemma4PromptSums::unit(exponent), exponent));
+            return exp2_approx_ftz(__fsub_rn(Total::unit(exponent), exponent));
         }
     }
 
     // Rounds the sums. A kernel has no registers beside its 128 in FP32: clear those before others
     // come in.
-    __device__ __forceinline__ void round(const Gemma4PromptSums& of) {
-        const float by[2] = {down(of.exponent[0]), down(of.exponent[1])};
+    __device__ __forceinline__ void round(const Gemma4PromptSums<Chunks>& of, const Total& total) {
+        const float by[2] = {down(total.exponent[0]), down(total.exponent[1])};
 #pragma unroll
         for (int n = 0; n < Quads; ++n) {
 #pragma unroll
@@ -406,30 +692,33 @@ struct Gemma4PromptBlockSums {
         }
 #pragma unroll
         for (int r = 0; r < 2; ++r) {
-            sum[r]      = __fmul_rn(of.sum[r], by[r]);
-            exponent[r] = of.exponent[r];
+            sum[r]      = __fmul_rn(total.sum[r], by[r]);
+            exponent[r] = total.exponent[r];
         }
     }
 
     // Vector n of the lane lies at at[n * step].
-    __device__ __forceinline__ void store(float4* at, int step) const {
+    __device__ __forceinline__ void store(float4* at, int step, int first = 0) const {
 #pragma unroll
-        for (int n = 0; n < Vectors; ++n) {
-            store_vec(at + n * step,
+        for (int n = 0; n < Chunks; ++n) {
+            store_vec(at + (first + n) * step,
                       make_uint4(v[2 * n][0], v[2 * n][1], v[2 * n + 1][0], v[2 * n + 1][1]));
         }
-        store_vec(at + Vectors * step, make_float4(sum[0], sum[1], exponent[0], exponent[1]));
+        if (first == 0) {
+            store_vec(at + Last * step, make_float4(sum[0], sum[1], exponent[0], exponent[1]));
+        }
     }
 
     __device__ __forceinline__ void load(const float4* at, int step) {
-        uint4 x[Vectors];
+        static_assert(Chunks == Last);
+        uint4 x[Chunks];
 #pragma unroll
-        for (int n = 0; n < Vectors; ++n) {
+        for (int n = 0; n < Chunks; ++n) {
             x[n] = load_vec<uint4>(reinterpret_cast<const uint4*>(at) + n * step);
         }
-        const float4 of = load_vec<float4>(at + Vectors * step);
+        const float4 of = load_vec<float4>(at + Last * step);
 #pragma unroll
-        for (int n = 0; n < Vectors; ++n) {
+        for (int n = 0; n < Chunks; ++n) {
             v[2 * n][0]     = x[n].x;
             v[2 * n][1]     = x[n].y;
             v[2 * n + 1][0] = x[n].z;
@@ -466,8 +755,8 @@ struct Gemma4PromptBlockSums {
     }
 
     template <typename Walk>
-    __device__ __forceinline__ void write(const Walk& walk) const {
-        gemma4_prompt_write(walk, sum, [&](int n, int i) {
+    __device__ __forceinline__ void write(const Walk& walk, int first = 0) const {
+        gemma4_prompt_write<Chunks>(walk, first, sum, [&](int n, int i) {
             const float2 two = __half22float2(pair(v[n][i >> 1]));
             return (i & 1) ? two.y : two.x;
         });
@@ -507,18 +796,22 @@ struct Gemma4PromptPart {
     }
 };
 
-// Where the sums of a part's key blocks go. A kernel that walks over more than one (Sweep) is
-// another than one that has a single block.
+// Where the sums of a part's key blocks go, of the warp's slice from chunk `first` on. A kernel
+// that walks over more than one (Sweep) is another than one that has a single block.
 template <int D, int R, bool Sweep>
 struct Gemma4PromptBlocks {
     using Shape                = Gemma4PromptShape<D, R>;
+    using Sums                 = Gemma4PromptSums<Shape::Slice>;
+    using Total                = Gemma4PromptTotal<2>;
+    using Block                = Gemma4PromptBlockSums<Shape::Slice>;
     static constexpr int Lanes = Shape::SumLanes;
     static constexpr int Slot  = kGemma4PromptSumVectors * Lanes; // vectors of an item's sums
-    static_assert(!Sweep || Shape::Cuts);
+    static_assert(!Sweep || (Shape::Cuts && !Shape::Line));
 
     const Gemma4PromptWork& work;
     const Gemma4PromptPart& part;
     const Gemma4PromptWalk<D, R>& walk;
+    const int first = 0;
 
     // Whether a block of a sweep ends before `tile`, which is not past its last.
     __device__ __forceinline__ bool turns(int tile) const {
@@ -526,40 +819,44 @@ struct Gemma4PromptBlocks {
     }
 
     // Leaves the sums of the block that ends before `tile`, those of the blocks before it joined.
-    __device__ __forceinline__ void leave(const Gemma4PromptSums& sums, int tile) const {
-        Gemma4PromptBlockSums block;
-        block.round(sums);
+    __device__ __forceinline__ void leave(const Sums& sums, const Total& total, int tile) const {
+        Block block;
+        block.round(sums, total);
         if (tile > walk.tile0 + kGemma4PromptBlockTiles) { block.follow(waiting()); }
         block.store(state(), Lanes);
     }
 
     // After the last tile: a part of the tail leaves its sums to the merge, a sweep writes its
     // rows.
-    __device__ __forceinline__ void end(const Gemma4PromptSums& sums) const {
+    __device__ __forceinline__ void end(const Sums& sums, const Total& total) const {
         if constexpr (Shape::Cuts) {
-            Gemma4PromptBlockSums block;
-            block.round(sums);
-            if (Sweep && walk.tiles > walk.tile0 + kGemma4PromptBlockTiles) {
-                block.follow(waiting());
+            Block block;
+            block.round(sums, total);
+            if constexpr (Sweep) {
+                if (walk.tiles > walk.tile0 + kGemma4PromptBlockTiles) { block.follow(waiting()); }
             }
             if (part.slot >= 0) {
-                block.store(work.sums + part.slot * Slot + threadIdx.x % Lanes, Lanes);
+                block.store(work.sums + part.slot * Slot + lane(), Lanes, first);
             } else {
-                block.write(walk);
+                block.write(walk, first);
             }
         } else {
-            gemma4_prompt_write(walk, sums.sum, [&](int n, int i) { return sums.acc[n][i]; });
+            gemma4_prompt_write<Shape::Slice>(walk, first, total.sum,
+                                              [&](int n, int i) { return sums.acc[n][i]; });
         }
     }
 
 private:
+    // The thread's among the item's.
+    __device__ __forceinline__ int lane() const { return walk.warp * 32 + walk.lane; }
+
     // The sums of a sweep's blocks before the one in hand.
     __device__ __forceinline__ float4* state() const {
-        return work.states + part.item * Slot + threadIdx.x % Lanes;
+        return work.states + part.item * Slot + lane();
     }
 
-    __device__ __forceinline__ Gemma4PromptBlockSums waiting() const {
-        Gemma4PromptBlockSums before;
+    __device__ __forceinline__ Block waiting() const {
+        Block before;
         before.load(state(), Lanes);
         return before;
     }
@@ -583,11 +880,11 @@ __launch_bounds__(32) __global__
     const int first = div_up(max(work.part - of, 0), work.tail);
     const int end   = min(div_up(max(work.part + work.parts - of, 0), work.tail),
                           div_up(walk.tiles, kGemma4PromptBlockTiles));
-    detail::Gemma4PromptBlockSums sums;
+    detail::Gemma4PromptBlockSums<Shape::Chunks> sums;
     if (first > 0) { sums.load(state, Shape::SumLanes); }
 #pragma unroll 1
     for (int b = first; b < end; ++b) {
-        detail::Gemma4PromptBlockSums next;
+        detail::Gemma4PromptBlockSums<Shape::Chunks> next;
         next.load(work.sums + (b * work.tail + of - work.part) * Slot + at, Shape::SumLanes);
         if (b > 0) { next.follow(sums); }
         sums = next;

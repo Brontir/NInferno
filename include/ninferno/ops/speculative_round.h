@@ -201,6 +201,16 @@ struct SpeculativeChoiceLaw {
     float cover     = 1.0F; // in (0, 1]
 };
 
+// A second chain of every row, copied from its own text (speculative_prepare_draft_columns):
+// counts[b] tokens, tokens[i,b] for place i, each with the chance misses[i,b] that it fails where
+// the chain held before it. `odds` weighs it against a draft that names another token.
+struct SpeculativeCopies {
+    Tensor tokens; // I32 [T-1,B]
+    Tensor misses; // FP32 [T-1,B], in (0,1)
+    Tensor counts; // I32 [B], in [0,T-1]
+    float odds = 1.0F;
+};
+
 /**
  * Op: speculative_prepare_draft_columns
  *
@@ -223,10 +233,23 @@ struct SpeculativeChoiceLaw {
  *   chain_extents[b]=E, chain_columns[b]=E+1. A row with whole_chains[b]!=0, or without any chance,
  *   verifies its chain alone, E the least of its extent, T-1 and room[b]. The drafts must be the
  *   drafter's own choice (its likeliest), not a draw: which of them is verified depends on them.
+ *
+ *   With `copies`, row b has a second chain, copies.tokens[:,b]. Let F be the first place where the
+ *   two name different tokens. Before it, with h=copies.misses[i,b] and t the chance of the draft,
+ *   the draft holds with the chance 1-(1-t)*h and the chances of the other choices are multiplied
+ *   by h. Without an F inside both chains the drafter's goes on with the copy past its last
+ *   place. At F, with c=copies.odds*(1-h)/h, d=t/(1-t) and w=1+c+d, the draft holds with the
+ *   chance d/w, the copy's token with c/w, and the chances of the other choices are divided by
+ *   w*(1-t). Past F a chain has the chances of its own tokens alone, 1-h for the copy's. The row
+ *   verifies the tree, along the drafter's chain or along the copy's, whose min(T-1,room[b])
+ *   largest chances sum to more; of equal sums that with the longer chain, then the drafter's.
+ *   The other chain's token at F is the last of equal ones there. copied_drafts[b] is the number
+ *   of chain drafts past the drafter's own. A row with whole_chains[b]!=0 has no copy.
+ *
  *   With last=E+m, for 0<=j<T:
  *
- *     verify_ids[j,b]      = anchors[b] at j=0 and j>last, drafts[j-1,b] at 0<j<=E, the side
- *                            draft j-E at E<j<=last;
+ *     verify_ids[j,b]      = anchors[b] at j=0 and j>last, the chain's draft j-1 at 0<j<=E, the
+ *                            side draft j-E at E<j<=last;
  *     verify_drafts[j-1,b] = verify_ids[j,b], j>0;
  *     positions[j,b]       = base_positions[b]+min(j,last);
  *     places[j,b]          = the same up to j=E, a side draft's base_positions[b]+i+1 for place i;
@@ -240,9 +263,9 @@ struct SpeculativeChoiceLaw {
  *   Contiguous I32 but for probabilities, FP32: choices and probabilities [N,K,B] with N in [2,16]
  *   and distinct choices a place, drafts[i,b] one of choices[:,i,b] (else the first stands for it),
  *   drafts [K,B], anchors, base_positions, current_extents (in [0,K]), room, whole_chains,
- *   valid_columns, chain_extents and chain_columns [B], verify_ids, positions, places and
- *   rope_positions [T,B], verify_drafts [T-1,B], K in [1,15], T in [2,16]. Writes every element of
- *   the outputs; rope_positions[0,:] is an input. No overlap, no workspace.
+ *   valid_columns, chain_extents, chain_columns and copied_drafts [B], verify_ids, positions,
+ *   places and rope_positions [T,B], verify_drafts [T-1,B], K in [1,15], T in [2,32]. Writes every
+ *   element of the outputs; rope_positions[0,:] is an input. No overlap, no workspace.
  */
 struct SpeculativeDraftColumns {
     Tensor verify_ids;     // I32 [T,B]
@@ -253,6 +276,7 @@ struct SpeculativeDraftColumns {
     Tensor valid_columns;  // I32 [B]
     Tensor chain_extents;  // I32 [B]
     Tensor chain_columns;  // I32 [B]
+    Tensor copied_drafts;  // I32 [B]
 };
 
 void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& probabilities,
@@ -260,7 +284,8 @@ void speculative_prepare_draft_columns(const Tensor& choices, const Tensor& prob
                                        const Tensor& base_positions, const Tensor& current_extents,
                                        const Tensor& room, const Tensor& whole_chains,
                                        SpeculativeChoiceLaw law, SpeculativeDraftColumns& out,
-                                       cudaStream_t stream);
+                                       cudaStream_t stream,
+                                       const SpeculativeCopies* copies = nullptr);
 
 /**
  * Op: speculative_select_accepted_hidden

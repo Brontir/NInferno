@@ -419,9 +419,6 @@ struct DecodeGraphFamily {
     std::vector<DecodeGraphTopology> topologies;
 };
 
-// One speculative launch window: a draft depth whose speculative graphs are captured at start,
-// with the round frame, replay records and replay fold laid out at its width (narrowed views of
-// the engine's window-sized storage).
 // --host-table disk (Qwen4EngramStage): the reads a call keeps in flight. A missed row is two 4 KiB
 // pages (its codes and its scales lie in two planes); an MTP round of 4 columns at C=1 misses ~40
 // of its 64 rows on a cold cache: 64 reads in flight take them in about one NVMe latency, 16 took
@@ -431,14 +428,22 @@ struct DecodeGraphFamily {
 // of Qwen4's 160M rows is ~0.35 GB).
 inline constexpr std::uint32_t kEngramIoThreads = 64;
 
+// One speculative launch window: a draft depth whose speculative graphs are captured at start,
+// with the round frame, replay records and replay fold laid out for its rows at its width (views
+// of the engine's storage).
 struct LaunchWindow {
     std::uint32_t drafts = 0; // a row verifies them and its pending token
     std::uint32_t sides  = 0; // of them side drafts (LaunchWindowShape)
     // MTP: the depth its drafter proposes for the next round. The window's chain, except in the
-    // copy window (copy = true), whose rounds verify a copy proposal and draft the deepest other
-    // window's depth.
+    // copy window (copy = true), whose rounds verify copies deeper than it and draft the deepest
+    // other window's depth.
     std::uint32_t depth     = 0;
     bool copy               = false;
+    // One row's copy alone (LaunchWindowShape::alone): no drafter runs before its verify, and an
+    // MTP drafter proposes one draft after it.
+    bool alone = false;
+    // DFlash: the columns of the round before that a row can append to its drafter's context.
+    std::uint32_t append    = 0;
     std::uint32_t min_batch = 1; // the smallest speculative batch its graphs cover
     std::uint32_t rows      = 0; // the batches it is for (LaunchWindowShape)
     std::uint32_t batches   = 0; // the batches its graphs cover, bit (batch - 1)
@@ -481,8 +486,8 @@ struct SequenceState {
     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
     std::uint32_t mtp_draft_count = 0;
     // Beside mtp_drafts, what the drafter's steps might have drafted, where the engine runs side
-    // drafts: the first mtp_choice_count steps', none where the drafts are not the last round's
-    // drafter's (a prefill's, a copy proposal).
+    // drafts: the first mtp_choice_count steps', none where the drafts are a prefill's, not the
+    // last round's drafter's.
     std::array<DraftStepChoices, qwen3_5::kMtpDecodeMaximumDrafts> mtp_choices{};
     std::uint32_t mtp_choice_count = 0;
     bool tail_hidden_valid        = false;
@@ -556,8 +561,20 @@ struct RequestControl {
     // its steps drafts, it verifies in their speculative launch with no drafts (a fallback step,
     // its drafter state following); the first step where no row drafts turns it plain.
     bool drafting_stopped = false;
-    // Its round in flight verifies a copy proposal (SpeculativeOptions::ngram_draft_tokens).
-    bool copy_round = false;
+    // The copy its round in flight may verify (find_copies,
+    // SpeculativeOptions::ngram_draft_tokens): copy_count tokens behind copy_match equal ones, and
+    // those of an MTP round's chain that are the copy's alone; what the request's copies did so
+    // far.
+    std::array<TokenId, kMaximumCopyDrafts> copy{};
+    std::uint32_t copy_count    = 0;
+    std::uint32_t copy_match    = 0;
+    std::uint32_t copied_drafts = 0;
+    CopyRecord copies;
+
+    [[nodiscard]] CopyDrafts copy_drafts() const noexcept {
+        return {.tokens = {copy.data(), copy_count}, .match = copy_match, .miss = copies.miss()};
+    }
+
     detail::PhysicalResources active_resources;
     detail::PhysicalResources optional_resources;
     bool publish_continuation = true;
@@ -788,7 +805,8 @@ public:
     const std::uint32_t shared_prefix_capacity;
     const std::uint32_t prefill_chunk;
     const std::uint32_t kv_lease_window; // EngineOptions::kv_lease_window (0: the whole output)
-    const std::uint32_t draft_window;    // the widest launch window
+    const std::uint32_t draft_window;    // the widest launch window any batch runs
+    const std::uint32_t own_window;      // the widest of the drafter's own (drafter_window)
     const std::uint32_t default_draft_depth; // a request's depth unless it chooses one
     const SpeculativeBackend speculative_backend;
     const KvCacheStorage kv_storage;
@@ -798,8 +816,8 @@ public:
     const DFlashDraftWidth draft_width; // SpeculativeOptions::draft_width
     const spec::WatchdogPolicy watchdog_policy;
     const double shared_trip_floor; // SpeculativeOptions::shared_trip_floor
-    // Copy rounds: the copy window's drafts (SpeculativeOptions::ngram_draft_tokens; 0: none) and
-    // the shortest suffix a copy proposal matches.
+    // Copies: the deepest one (SpeculativeOptions::ngram_draft_tokens; 0: none) and the shortest
+    // suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
     const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
@@ -846,8 +864,8 @@ public:
     std::vector<std::int32_t> engram_contexts;
     std::unique_ptr<qwen3_5::HostStatePool> host_state_images;
     std::unique_ptr<StateImageStore> state_store;
+    // Every speculative round's, laid out by its launch window (LaunchWindow::records).
     std::optional<GdnReplayRecords> replay_records;
-    std::optional<ops::GdnReplayFoldPlan> replay_fold;
     qwen3_5::RoundState io;
     Tensor prefill_hidden;
 
@@ -904,7 +922,7 @@ public:
     qwen3_5::DFlashDecodeEgress* dflash_host_egress   = nullptr;
     // A step that mixes speculative and plain rows publishes its tokens here, row-major at the
     // speculative launch's width.
-    std::array<TokenId, kMaximumConcurrency * qwen3_5::kDFlashDecodeMaximumWidth> step_tokens{};
+    std::array<TokenId, kMaximumConcurrency*(kMaximumCopyDrafts + 1)> step_tokens{};
     std::array<std::int32_t, kMaximumConcurrency> step_counts{};
     std::array<ops::TokenLogprobs, kMaximumConcurrency> round_logprobs{};
     // Rows whose final hidden held a NaN or an infinity, in the step's row order (publish_step).
@@ -1605,9 +1623,18 @@ private:
     std::uint32_t dflash_round_epoch = 0;
     // The smallest launch window of at least `drafts`.
     [[nodiscard]] std::size_t launch_window_for(std::uint32_t drafts, std::uint32_t batch) const;
-    // The depth a row asks of its speculative launch under the step's load bound: a drafting row
-    // its own depth (capped), a stopped one nothing (MTP) or one column plus, for DFlash, the
-    // target features it still has to append to its drafter context.
+    // The target features of `lane` that its DFlash drafter's context still lacks.
+    [[nodiscard]] std::uint32_t pending_features_of(std::uint32_t lane) const;
+    // Appends the features of the rows that have more than `width` of them, each by a launch of its
+    // own, and waits for it.
+    void append_past(const LaunchRows& part, std::uint32_t width);
+    // Looks up the copy each row of a speculative launch in `window` may verify
+    // (RequestControl::copy) and says which window the launch takes for them: that one or a copy
+    // window.
+    [[nodiscard]] std::size_t find_copies(const LaunchRows& part, const runtime::MaskedUnit& masks,
+                                          std::size_t window, std::uint32_t bound);
+    // The depth a row asks of its speculative launch: its own under the step's load bound, 0 once
+    // its drafting stopped.
     [[nodiscard]] std::uint32_t launch_depth(std::uint32_t lane, std::uint32_t bound) const;
     void collect_ordinary(const LaunchRows& part, double seconds, std::uint32_t steps);
     void collect_speculative(const LaunchRows& part, double seconds);

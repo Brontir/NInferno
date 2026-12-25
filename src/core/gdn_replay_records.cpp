@@ -122,14 +122,16 @@ GdnReplayRecords::GdnReplayRecords(DeviceSpan backing, const GdnReplayRecordLayo
     validate_layout(layout);
 }
 
-GdnReplayRecords GdnReplayRecords::narrowed(std::int32_t width) const {
+GdnReplayRecords GdnReplayRecords::laid_out(std::int32_t rows, std::int32_t width) const {
     validate_spec(spec);
-    if (width < 2 || width > spec.width) {
-        throw std::invalid_argument("GDN replay records cannot be narrowed to that width");
-    }
-    const std::int32_t outer = spec.layers * spec.record_capacity;
     GdnReplayRecords out     = *this;
     out.spec.width           = width;
+    out.spec.record_capacity = rows;
+    validate_spec(out.spec);
+    if (width < 2 || std::int64_t{width} * rows > std::int64_t{spec.width} * spec.record_capacity) {
+        throw std::invalid_argument("GDN replay records hold no such rows");
+    }
+    const std::int32_t outer = checked_outer_extent(out.spec);
     out.conv  = Tensor(conv.data, conv.dtype, {spec.conv_channels, width, outer});
     out.key   = Tensor(key.data, key.dtype, {key.ne[0], spec.qk_heads, width, outer});
     out.value = Tensor(value.data, value.dtype, {value.ne[0], spec.value_heads, width, outer});

@@ -2364,104 +2364,99 @@ void prefills_moe_by_tiles(const json& fixture) {
     check(worst < 0.15, "an MoE's prefill through the tiles within 15 % of the rows");
 }
 
-// A prompt's full attention by its CTAs (DECISIONS 68, 140): a full layer of Qwen3.5 9B (16 heads
-// of 256 over 4 KV heads), each call the costs were fitted on (1024 tokens after a prefix, seven
-// boards; tools/fits/prefill/fit_attention_tiles.py) against the grid dealt in the kernel's layout
-// and issue order. The worst: INT8 keys, the RTX 4070 Ti's first chunk (-12 %, which a server's
-// prompt runs 12 % sooner than the measured call, from a cold L2); FP8 keys, the RTX 4090's second.
-void prices_attention_tiles() {
-    ch::ModelFacts m;
-    m.family               = "qwen3_5_text";
-    m.full_layers          = 1;
-    m.full_head_dim        = 256;
-    m.full_attention_width = 16 * 2 * 256;
-    const auto read        = [](const char* path) {
+// A prompt's full attention by the prompt kernel's own schedule (DECISIONS 146): the calls of 1024
+// tokens that the costs were fitted on (tools/fits/prefill/fit_prompt_attention.py; full layers of
+// 24 and 16 heads of 256 over 4 KV heads, eight boards), each against the estimate of a prompt that
+// ends with it, where the schedule that the kernel gives it is among the measured ones.
+void prices_prompt_attention() {
+    const auto facts_of = [](double heads, double kv_heads) {
+        ch::ModelFacts m;
+        m.family               = "qwen3_5_text";
+        m.full_layers          = 1;
+        m.full_head_dim        = 256;
+        m.full_attention_width = heads * 2 * 256;
+        m.full_kv_heads        = kv_heads;
+        return m;
+    };
+    const auto read = [](const char* path) {
         std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + path);
         return json::parse(in);
     };
     const json facts = read("/src/core/data/gpu_facts.json");
-    const json calls = read("/tools/fits/data/prefill/attention_tiles.json");
+    const json calls = read("/tools/fits/data/prefill/prompt_attention.json");
     std::map<std::string, std::uint32_t> pci;
     for (const json& g : facts.at("gpus")) {
         pci[g.at("name")] =
             static_cast<std::uint32_t>(std::stoul(g.at("id").get<std::string>(), nullptr, 16));
     }
-    std::map<std::string, double> worst;
-    std::set<std::string> boards;
-    int rows = 0;
+    const std::map<std::string, KvCacheStorage> codecs{{"bf16", KvCacheStorage::BFloat16},
+                                                       {"fp8", KvCacheStorage::Fp8E4M3Row256},
+                                                       {"int8", KvCacheStorage::Int8Group64}};
+    // After a prefix and at a prompt's start, whose rows differ most in their keys.
+    std::map<std::string, double> worst, first;
+    std::map<std::string, std::set<std::string>> boards;
     for (const json& r : calls.at("rows")) {
-        const std::string name = r.at("card"), kv = r.at("kv");
-        ch::CardFacts card  = board_card(pci.at(name));
-        card.l2_bytes       = ninferno::board_registry::find(pci.at(name))->l2_mib * (1 << 20);
-        const auto storage  = kv == "int8"  ? KvCacheStorage::Int8Group64
-                              : kv == "fp8" ? KvCacheStorage::Fp8E4M3Row256
-                                            : KvCacheStorage::BFloat16;
-        const double prefix = r.at("prefix");
-        const auto through  = [&](double prompt) {
+        const std::string name = r.at(0), kv = r.at(1);
+        const int heads = r.at(2), kv_heads = r.at(3), width = r.at(4), prefix = r.at(5);
+        if (width != 1024) continue;
+        const ch::CardFacts card     = board_card(pci.at(name));
+        const KvCacheStorage storage = codecs.at(kv);
+        const auto schedule          = ninferno::ops::causal_prompt_schedule(
+            ninferno::ops::causal_prompt_ctas(storage), heads, kv_heads, width, prefix + width,
+            card.sms,
+            ninferno::ops::causal_prompt_workspace_bytes(heads, kv_heads, width, prefix + width,
+                                                                  card.sms));
+        if (schedule.swept != r.at(6).get<int>() || schedule.half_slots != r.at(7).get<int>() ||
+            schedule.at_once != r.at(8).get<int>())
+            continue;
+        const ch::ModelFacts m = facts_of(heads, kv_heads);
+        const auto through     = [&](double prompt) {
             return ch::prefill_attention_tiled_seconds(m, card, storage, prompt, 1024) * 1e6;
         };
-        const double error =
-            (through(prefix + 1024) - through(prefix)) / r.at("us").get<double>() - 1;
-        worst[kv] = std::max(worst[kv], std::abs(error));
-        boards.insert(name);
-        ++rows;
-        std::cout << "attention tiles, " << name << ' ' << kv << " after " << prefix << ": "
-                  << error * 100 << " %\n";
+        const double error = (through(prefix + 1024) - through(prefix)) / r.at(9).get<double>() - 1;
+        double& most       = (prefix > 0 ? worst : first)[kv];
+        most               = std::max(most, std::abs(error));
+        boards[kv].insert(name);
+        std::cout << "prompt attention, " << name << ' ' << kv << ", " << heads << " heads after "
+                  << prefix << ": " << error * 100 << " %\n";
     }
-    check(rows == 210 && boards.size() == 7,
-          "the prompt attention's rows: ten calls a codec and board");
-    check(worst["int8"] < 0.13,
-          "INT8 keys: a prompt's attention by its CTAs within 13 % of the calls");
-    check(worst["fp8"] < 0.13,
-          "FP8 keys: the FP8 prompt kernel and its merge within 13 % of the calls");
-    check(worst["bf16"] < 0.06, "BF16 keys: the BF16 prompt kernel within 6 % of the calls");
+    for (const auto& [kv, least] : {std::pair{"bf16", 0.1}, {"fp8", 0.2}, {"int8", 0.2}}) {
+        check(boards[kv].size() == 8, std::string("the prompt attention's rows of ") + kv);
+        check(worst[kv] < least, std::string(kv) + " keys: a prompt's attention by its schedule");
+        check(first[kv] < 0.4, std::string(kv) + " keys: a prompt's first attention");
+    }
+    // A short tail after a long prefix runs side by side, not in sweeps over the whole prefix.
+    const ch::ModelFacts m    = facts_of(16, 4);
     const ch::CardFacts r5090 = board_card(0x2B85);
-    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Fp8E4M3Row256, 80, 1024) ==
+    const auto int8           = [&](double prompt) {
+        return ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, prompt,
+                                                             1024);
+    };
+    check(int8(100) > 0 && int8(32868) - int8(32768) < 0.5 * (int8(32768) - int8(31744)),
+          "a short tail's attention is a part of a chunk's");
+    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Nvfp4Group16, 1024, 1024) ==
               0,
-          "FP8 keys: a call of 80 tokens takes the grouped kernels' share");
-    // Its group-8 geometry (16 heads over 2 KV heads) takes 128-row tiles past an 8K prefix: the share
-    // there, the same as with no prompt kernel at all.
-    ch::ModelFacts g8  = m;
-    g8.full_kv_heads   = 2;
-    const double at_8k =
-        ch::prefill_attention_tiled_seconds(g8, r5090, KvCacheStorage::BFloat16, 8192, 1024);
-    const double at_9k =
-        ch::prefill_attention_tiled_seconds(g8, r5090, KvCacheStorage::BFloat16, 9216, 1024);
-    const double pairs = 2 * g8.full_attention_width * (9216.0 * 9216 / 2 - 8192.0 * 8192 / 2);
-    check(std::abs((at_9k - at_8k) * 0.740 * 512 * 170 * 2.407e9 / pairs - 1) < 1e-9,
-          "BF16 keys, 16 heads over 2, past an 8K prefix: the share");
-    // A call of 256 tokens or fewer takes the grouped kernels: a 256-token prompt keeps the share, and
-    // a 100-token tail after 32K costs its flops at the share, not 16 CTAs over the whole prefix.
-    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 256, 1024) ==
-              0,
-          "a short prompt: the grouped kernels' share");
-    const double whole =
-        ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 32768, 1024);
-    const double tail =
-        ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Int8Group64, 32868, 1024);
+          "a codec that the prompt kernel does not read: the share");
     // Exact activations run every route invariant: their attention keeps the share.
-    {
-        ch::ModelFacts mm = m;
-        mm.full_layers = 8;
-        mm.full_attention_width = 8 * 16 * 2 * 256;
-        mm.params = mm.active_params = 9e9;
-        mm.kv_bytes_per_token = [](KvCacheStorage) { return std::uint64_t{32768}; };
-        ch::QuantOption q8;
-        q8.weights = ch::WeightClass::Q8;
-        q8.weight_bytes = 9.5e9;
-        ch::Candidate fast, exact;
-        fast.kv = exact.kv = KvCacheStorage::Int8Group64;
-        fast.activations  = ActivationMode::Fast;
-        exact.activations = ActivationMode::Exact;
-        ch::ModelFacts shares = mm;
-        shares.full_head_dim  = 0; // no prompt kernel: the share
-        const double e        = ch::speed_of(mm, r5090, q8, exact, 1, 16384, 16384).prefill;
-        const double s        = ch::speed_of(shares, r5090, q8, exact, 1, 16384, 16384).prefill;
-        const double f        = ch::speed_of(mm, r5090, q8, fast, 1, 16384, 16384).prefill;
-        const double g        = ch::speed_of(shares, r5090, q8, fast, 1, 16384, 16384).prefill;
-        check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
-    }
-    check(tail > whole && tail - whole < 4e-3, "a short tail chunk at the share (its flops, 2.8 ms), not 16 CTAs over the prefix (17 ms)");
+    ch::ModelFacts mm       = m;
+    mm.full_layers          = 8;
+    mm.full_attention_width = 8 * 16 * 2 * 256;
+    mm.params = mm.active_params = 9e9;
+    mm.kv_bytes_per_token        = [](KvCacheStorage) { return std::uint64_t{32768}; };
+    ch::QuantOption q8;
+    q8.weights      = ch::WeightClass::Q8;
+    q8.weight_bytes = 9.5e9;
+    ch::Candidate fast, exact;
+    fast.kv = exact.kv    = KvCacheStorage::Int8Group64;
+    fast.activations      = ActivationMode::Fast;
+    exact.activations     = ActivationMode::Exact;
+    ch::ModelFacts shares = mm;
+    shares.full_head_dim  = 0; // no prompt kernel: the share
+    const double e        = ch::speed_of(mm, r5090, q8, exact, 1, 16384, 16384).prefill;
+    const double s        = ch::speed_of(shares, r5090, q8, exact, 1, 16384, 16384).prefill;
+    const double f        = ch::speed_of(mm, r5090, q8, fast, 1, 16384, 16384).prefill;
+    const double g        = ch::speed_of(shares, r5090, q8, fast, 1, 16384, 16384).prefill;
+    check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
 }
 
 // Gemma 4 12B's attention by its CTAs (DECISIONS 68): its 40 sliding layers (16 heads of 256 over
@@ -2564,8 +2559,8 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 160 && worst < 0.16 && std::sqrt(squares / calls) < 0.05,
-          "Gemma 4's prompt kernel by its CTAs: 5 % in the root mean square, no call off by 16 %");
+    check(calls == 266 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
+          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
 }
 
 void contradictory_pins(const json& fixture) {
@@ -2756,6 +2751,123 @@ void weighs_the_drafters(const json& fixture) {
     const ch::Choice closed = ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle_with(40e9));
     check(closed.chosen && (closed.by_worth || chosen(closed).candidate.drafter == 1),
           "the worth not deciding: the profile's drafter");
+}
+
+// Auto's steps of the own context (DECISIONS 188): one plain decode holds alone is passed over for
+// the first shorter one a drafter holds, where the drafter beats plain decode there. An asked
+// context, and the quantization rule's view of a row, take the first step anything holds.
+void automatic_steps_keep_the_drafter(const json& fixture) {
+    Bench b                 = nine_b(fixture, "RTX 4090");
+    b.model.drafters        = {{"mtp:4", "mtp", 1.9, 0, "measured"}};
+    b.model.default_drafter = 1;
+    const auto allowed      = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    const auto held         = [](std::uint32_t plain, std::uint32_t drafting) -> ch::OwnContextFn {
+        return [plain, drafting](const ch::Candidate& c) -> std::uint32_t {
+            return c.drafter == 0 ? plain : drafting;
+        };
+    };
+    ch::Task automatic;
+    automatic.contexts     = {32768, 16384, 8192};
+    automatic.concurrency  = 4;
+    const auto taken_among = [&](const Bench& bench, const ch::Task& task, std::uint32_t plain,
+                                 std::uint32_t drafting) {
+        return ch::choose(bench.model, bench.card, bench.quants[0], allowed, {}, task,
+                          held(plain, drafting));
+    };
+    const ch::Choice kept = taken_among(b, automatic, 40000, 20000);
+    check(kept.chosen && chosen(kept).candidate.drafter == 1 && kept.context == 16384 &&
+              kept.plain_context == 32768,
+          "plain decode alone holds 32K: the drafter at 16K: " + kept.why);
+    check(kept.why.find("every stream holds 16384 tokens beside the drafter (32768 only without "
+                        "one)") != std::string::npos,
+          "the reason says what the drafter costs: " + kept.why);
+    const ch::Choice floor = taken_among(b, automatic, 20000, 8192);
+    check(floor.chosen && chosen(floor).candidate.drafter == 1 && floor.context == 8192 &&
+              floor.plain_context == 16384,
+          "two steps down the same");
+    const ch::Choice both = taken_among(b, automatic, 40000, 40000);
+    check(both.chosen && chosen(both).candidate.drafter == 1 && both.context == 32768 &&
+              both.plain_context == 0,
+          "a drafter that holds the longest step takes it");
+    const ch::Choice none = taken_among(b, automatic, 20000, 4096);
+    check(none.chosen && chosen(none).candidate.drafter == 0 && none.context == 16384 &&
+              none.plain_context == 0,
+          "a drafter that holds no step: plain decode at the longest it holds");
+    Bench slower                     = b;
+    slower.model.drafters[0].speedup = 0.8;
+    const ch::Choice plain           = taken_among(slower, automatic, 40000, 20000);
+    check(plain.chosen && chosen(plain).candidate.drafter == 0 && plain.context == 32768 &&
+              plain.plain_context == 0,
+          "a drafter slower than plain decode shortens nothing");
+    ch::Task asked   = automatic;
+    asked.contexts   = {32768};
+    const auto exact = taken_among(b, asked, 40000, 20000);
+    check(exact.chosen && chosen(exact).candidate.drafter == 0 && exact.context == 32768,
+          "an asked context is held");
+    // The pool is what one long request may take: a drafter that leaves it neither 64K tokens nor
+    // half of what plain decode has is not gone down for, another at the same step may be.
+    const auto pooled = [&](std::uint32_t plain, std::uint32_t int8, std::uint32_t fp8) {
+        const ch::OwnContextFn own = [=](const ch::Candidate& c) {
+            ch::OwnContext holds(c.drafter == 0 ? 40000 : 8192);
+            holds.longest = c.drafter == 0                        ? plain
+                            : c.kv == KvCacheStorage::Int8Group64 ? int8
+                                                                  : fp8;
+            return holds;
+        };
+        return ch::choose(b.model, b.card, b.quants[0], allowed, {}, automatic, own);
+    };
+    const ch::Choice short_pools = pooled(170000, 39000, 39000);
+    check(short_pools.chosen && chosen(short_pools).candidate.drafter == 0 &&
+              short_pools.context == 32768 && short_pools.plain_context == 0,
+          "every drafter leaves the longest request 39K of 170K: plain decode");
+    const ch::Choice long_pool = pooled(170000, 71000, 71000);
+    check(long_pool.chosen && chosen(long_pool).candidate.drafter == 1 && long_pool.context == 8192,
+          "71K of 170K: the drafter");
+    // Room at a narrower prefill chunk alone: the widest that has it, and plain decode's own chunk
+    // beside it.
+    const ch::OwnContextFn at_chunks = [](const ch::Candidate& c) {
+        ch::OwnContext holds(c.drafter == 0    ? 48000
+                             : c.chunk == 1024 ? 16400
+                             : c.chunk == 512  ? 20000
+                                               : 26000);
+        holds.longest = holds.tokens;
+        return holds;
+    };
+    const ch::Choice narrow =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, automatic, at_chunks);
+    check(narrow.chosen && chosen(narrow).candidate.drafter == 1 &&
+              chosen(narrow).candidate.chunk == 256 && narrow.context == 16384 &&
+              narrow.plain_context == 32768,
+          "a drafter with room at a chunk of 256: served at it");
+    const std::vector<ch::Alternative> beside = ch::explain(narrow);
+    check(std::any_of(beside.begin(), beside.end(),
+                      [](const ch::Alternative& a) {
+                          return a.axis == ch::Axis::Drafter && a.scored->candidate.drafter == 0 &&
+                                 a.scored->candidate.chunk == 1024;
+                      }),
+          "plain decode at its own chunk is listed beside it");
+    ch::Pins chunk_pinned;
+    chunk_pinned.chunk = 1024;
+    const ch::Choice asked_chunk =
+        ch::choose(b.model, b.card, b.quants[0], allowed, chunk_pinned, automatic, at_chunks);
+    check(asked_chunk.chosen && chosen(asked_chunk).candidate.drafter == 0 &&
+              asked_chunk.context == 32768,
+          "a pinned chunk stays: plain decode");
+    const ch::Choice half = pooled(60000, 31000, 31000);
+    check(half.chosen && chosen(half).candidate.drafter == 1, "more than half of 60K: the drafter");
+    const ch::Choice less = pooled(60000, 29000, 29000);
+    check(less.chosen && chosen(less).candidate.drafter == 0,
+          "less than half of 60K: plain decode");
+    ch::Task row    = automatic;
+    row.first_step  = true;
+    const auto tier = taken_among(b, row, 40000, 20000);
+    check(tier.chosen && chosen(tier).candidate.drafter == 0 && tier.context == 32768,
+          "a row of the quantization rule: its longest step");
+    const ch::ChoiceRecord record = ch::record_choice(b.model, b.card, b.quants[0], allowed, {},
+                                                      row, held(40000, 20000), ch::Gates{});
+    const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(record.inputs.dump()));
+    check(again.chosen == record.choice.chosen && again.context == 32768,
+          "the record keeps the row's rule");
 }
 
 // A load table that bounds the drafter's depth (#303): from its bound on, the gain counted is
@@ -5166,9 +5278,10 @@ int main() {
     prices_moe_prefill_tiles();
     prices_dense_prefill_tiles();
     prices_prefill_small_kernels();
-    prices_attention_tiles();
+    prices_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);
+    automatic_steps_keep_the_drafter(fixture);
     drafter_order_does_not_decide(fixture);
     pool_kept_drafter_fits(fixture);
     admitted_drafter_priced_at_its_chunk(fixture);

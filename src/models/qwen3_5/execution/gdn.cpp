@@ -62,29 +62,6 @@ std::size_t gdn_snapshot_workspace_bytes(const GdnParameters& parameters, const 
     return std::max(std::size_t{1}, bytes);
 }
 
-std::size_t gdn_record_workspace_bytes(const GdnParameters& parameters, const GdnConfig& config,
-                                       std::int32_t batch, std::int32_t first_width,
-                                       std::int32_t last_width) {
-    if (const auto* segmented =
-            std::get_if<ops::SegmentedProjectionWeights>(&parameters.projection)) {
-        // The record plane is caller storage; only the projection's own scratch is private.
-        return std::max(std::size_t{1}, ops::segmented_projection_workspace_capacity_bytes(
-                                            *segmented, first_width * batch, last_width * batch));
-    }
-    std::size_t bytes;
-    if (const auto* single = std::get_if<LinearParameters>(&parameters.projection)) {
-        const auto& w = single->weight;
-        bytes         = ops::gdn_input_proj_conv_record_workspace_capacity_bytes(
-            w.qtype, w.n, w.k, single->policy, batch, first_width, last_width);
-    } else {
-        bytes = ops::gdn_input_proj_conv_record_workspace_capacity_bytes(
-            static_cast<std::int32_t>(config.key_width()),
-            static_cast<std::int32_t>(config.key_width()),
-            static_cast<std::int32_t>(config.value_width()), batch, first_width, last_width);
-    }
-    return std::max(std::size_t{1}, bytes);
-}
-
 void gdn_projection(const Tensor& hidden, const GdnParameters& parameters, Tensor& qkv, Tensor& z,
                     WorkspaceArena& workspace, cudaStream_t stream) {
     if (const auto* segmented =
@@ -146,38 +123,6 @@ void gdn_projection_snapshot(const Tensor& hidden, const GdnParameters& paramete
         ops::gdn_input_proj_conv_snapshot(
             hidden, single.weight, parameters.convolution, conv_states, valid_columns,
             initial_slots, destination_slots, query, key, value, z, single.policy, scratch, stream);
-    }
-}
-
-void gdn_projection_record(const Tensor& hidden, const GdnParameters& parameters,
-                           const GdnConfig& config, const Tensor& conv_states,
-                           const Tensor& valid_columns, const Tensor& initial_slots,
-                           Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                           Tensor& z, WorkspaceArena& workspace, cudaStream_t stream,
-                           const ops::GdnSideColumns* sides) {
-    auto scope = workspace.scope();
-    WorkspaceArena scratch(workspace.alloc_bytes(
-        gdn_record_workspace_bytes(parameters, config, hidden.ne[2], hidden.ne[1], hidden.ne[1])));
-    if (const auto* segmented =
-            std::get_if<ops::SegmentedProjectionWeights>(&parameters.projection)) {
-        ops::segmented_gdn_input_proj_conv_record(
-            hidden, *segmented, parameters.convolution, conv_states, valid_columns, initial_slots,
-            conv_record, query, key, value, z, scratch, stream, sides);
-        return;
-    }
-    if (const auto* pair = std::get_if<ops::PairedProjectionWeights>(&parameters.projection)) {
-        ops::gdn_input_proj_conv_record(hidden, pair->first, pair->second, parameters.convolution,
-                                        conv_states, valid_columns, initial_slots, conv_record,
-                                        query, key, value, z, scratch, stream);
-    } else {
-        const auto& single = std::get<LinearParameters>(parameters.projection);
-        ops::gdn_input_proj_conv_record(hidden, single.weight, parameters.convolution, conv_states,
-                                        valid_columns, initial_slots, conv_record, query, key,
-                                        value, z, single.policy, scratch, stream);
-    }
-    if (sides != nullptr) {
-        ops::gdn_side_columns_conv(conv_record, parameters.convolution, conv_states, valid_columns,
-                                   *sides, initial_slots, query, key, value, stream);
     }
 }
 

@@ -40,12 +40,7 @@ void launch_recurrent_batch_update(const Tensor& q, const Tensor& k, const Tenso
                                    const Tensor& destination_state_slots, Tensor& out,
                                    cudaStream_t stream, bool state_loads_early = true);
 
-void launch_recurrent_record(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
-                             const Tensor& beta, float scale, const Tensor& ssm_states,
-                             const Tensor& valid_columns, const Tensor& initial_state_slots,
-                             Tensor& key_record, Tensor& value_record, Tensor& gate_record,
-                             Tensor& out, cudaStream_t stream,
-                             const GdnSideColumns* sides = nullptr);
+void launch_mix_record(const GdnMixRecord& record, WorkspaceArena& workspace, cudaStream_t stream);
 
 void launch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateAllLayersView states,
                         const GdnReplayFoldKernelRows& rows, std::int32_t active_rows,

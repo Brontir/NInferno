@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""The costs of Gemma 4's prompt kernel (src/product/choice/choice_constants.h: kGemmaPromptCost) from
-tools/fits/data/prefill/gemma_prompt.json: the time of one layer's attention call over FP8 rows, by card,
-layer geometry, tokens of the call and tokens before it.
+"""The costs of Gemma 4's prompt kernels (src/product/choice/choice_constants.h: kGemmaPromptCost) from
+tools/fits/data/prefill/gemma_prompt.json: the time of one layer's attention call over one-byte rows (int8 codes on
+RTX 30, E4M3 from sm_89 on), by card, layer geometry, tokens of the call and tokens before it.
 
     python tools/fits/prefill/fit_gemma_prompt.py [--holdout]
 
 An SM of full work gives `start` SM-clocks at the board's reference clock and `key` a key to each of its CTAs,
-dealt as the launch deals them, and the call takes 5 us besides. A CTA of heads of 256 fills half of an SM and
-takes `lone` times that where nothing runs beside it: no call is shorter than its longest one so. A full layer's
-call follows src/ops/softmax_attention/gemma4/prompt_cut.h: a sweep takes `turn` more for every key block after
-its first, and a CTA of 16 rows `narrow` times that of 64.
+dealt as the launch deals them (src/ops/softmax_attention/gemma4/prompt_cut.h), and the call takes 5 us besides. A
+CTA of heads of 256 fills half of an SM and takes `lone` times that where nothing runs beside it: no call is
+shorter than its longest one so. In a full layer a sweep takes `turn` more for every key block after its first. A
+CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. And no call is shorter than the
+reads of its keys and values, once each at nine tenths of the DRAM's rate.
 choice.cpp gemma_prompt_call_seconds repeats this, and ninferno_choice_test holds the constants to the same rows.
 A generation's cards are fitted together, least squares of the relative error. --holdout predicts each card by
 the fit of its generation's others.
@@ -25,8 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 KEYS, BLOCK, WIDE, NARROW = 32, 2048, 64, 16
 LAUNCH_US = 5  # kGemmaPromptLaunchSeconds
-NAMES = {256: ("start", "key", "lone"), 512: ("start", "key", "turn", "narrow")}
-FROM = {256: [15000.0, 100.0, 1.5], 512: [15000.0, 130.0, 10000.0, 0.6]}
+DRAM_SHARE = 0.9  # kGemmaPromptDramShare
+NAMES = {256: ("start", "key", "lone", "narrow"), 512: ("start", "key", "turn", "narrow")}
+FROM = {256: [15000.0, 100.0, 1.5, 0.4], 512: [15000.0, 130.0, 10000.0, 0.4]}
 
 
 def deal(ctas, sms):
@@ -41,14 +43,17 @@ def items_of(geometry, tokens, rows):
     return math.ceil(tokens * geometry["group"] / rows) * geometry["kv_heads"]
 
 
-def schedule(geometry, tokens, keys, sms):
+def schedule(geometry, tokens, keys, sms, int8):
     """prompt_cut.h gemma4_prompt_schedule: the rows of an item, how many are swept, whether the call is cut."""
-    blocks = math.ceil(keys / BLOCK)
-    if geometry["head_dim"] == 256:
-        return WIDE, 0, False
+    blocks = math.ceil(keys / BLOCK) if geometry["head_dim"] == 512 else 1
     wide, narrow = items_of(geometry, tokens, WIDE), items_of(geometry, tokens, NARROW)
-    if math.ceil(narrow * blocks / sms) < 2 * math.ceil(wide * blocks / sms):
+    whole = (keys + BLOCK // 2) // BLOCK if blocks > 1 else 1
+    beside = 1 if geometry["head_dim"] == 512 else 2
+    fifths = 3 if int8 and geometry["head_dim"] == 512 else 2
+    if fifths * math.ceil(narrow * whole / sms) < 5 * math.ceil(wide * whole / (beside * sms)):
         return NARROW, 0, blocks > 1
+    if blocks == 1:
+        return WIDE, 0, False
     tail = wide % sms
     parts = tail * blocks
     side = (keys / BLOCK + 0.05 * blocks) * tail / sms + 0.4 * math.ceil(parts / min(parts, 3 * sms)) if parts else 0
@@ -66,10 +71,10 @@ def keys_of(geometry, tokens, prefix, rows):
     return out * geometry["kv_heads"]
 
 
-def launches(geometry, tokens, prefix, sms):
+def launches(geometry, tokens, prefix, sms, int8):
     """Whether the items have 16 rows, and each launch's CTAs: the keys of one and its turns, None for a CTA that
     finds no key in its block."""
-    rows, sweeps, cut = schedule(geometry, tokens, prefix + tokens, sms)
+    rows, sweeps, cut = schedule(geometry, tokens, prefix + tokens, sms, int8)
     keys = keys_of(geometry, tokens, prefix, rows)
     if not cut:
         return rows == NARROW, [[(k, 0) for k in keys]]
@@ -81,17 +86,26 @@ def launches(geometry, tokens, prefix, sms):
 
 
 def clocks(row, sms, x):
-    if row["head"] == 256:
-        ctas = [x[0] + x[1] * k for k, _ in row["launches"][0]]
-        return max(deal(ctas, sms), x[2] * max(ctas))
     share = x[3] if row["narrow"] else 1.0
+    if row["head"] == 256:
+        ctas = [share * (x[0] + x[1] * k) for k, _ in row["launches"][0]]
+        return max(deal(ctas, sms), (1.0 if row["narrow"] else x[2]) * max(ctas))
     return sum(deal([share * (x[0] + x[1] * c[0]) + x[2] * c[1] if c else 0.0 for c in launch], sms)
                for launch in row["launches"])
 
 
+def read_us(geometry, tokens, prefix, card):
+    """The reads of the keys and values that some row of the call sees, a byte a value."""
+    keys, window = prefix + tokens, geometry["window"]
+    if window:
+        keys = min(keys, window + tokens - 1)
+    bytes_a_us = card["bus_bits"] / 8 * card["gbps"] * 1e3
+    return 2 * geometry["head_dim"] * geometry["kv_heads"] * keys / (DRAM_SHARE * bytes_a_us)
+
+
 def seconds(row, cards, x):
     card = cards[row["card"]]
-    return LAUNCH_US + clocks(row, card["sms"], x) / card["boost_mhz"]
+    return LAUNCH_US + max(clocks(row, card["sms"], x) / card["boost_mhz"], row["read_us"])
 
 
 def fit(rows, cards, head):
@@ -120,9 +134,10 @@ def main():
     for card, calls in data["us"].items():
         for (layer, tokens, prefix), us in zip(data["calls"], calls):
             geometry = data["layers"][layer]
-            narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"])
+            narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"], cards[card]["cc"] < 89)
             rows.append({"card": card, "layer": layer, "tokens": tokens, "prefix": prefix, "us": us,
-                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas})
+                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas,
+                         "read_us": read_us(geometry, tokens, prefix, cards[card])})
     left_out = []
     for generation, names in data["generations"].items():
         for head in (256, 512):

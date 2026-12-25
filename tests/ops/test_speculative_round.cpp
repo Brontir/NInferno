@@ -949,12 +949,11 @@ int greedy_accept_case(int k, int accepted_count, int token_domain = 64) {
                                ops::SamplingConfig{}, token_counts, expected);
 }
 
-int deterministic_sampling_case() {
+int deterministic_sampling_case(int k = 5, int accepted = 2) {
     constexpr int physical_rows = 248320;
     constexpr int token_domain  = 248077;
-    constexpr int k             = 5;
-    constexpr int accepted      = 2;
-    const std::vector<std::int32_t> drafts{17, 7919, 65537, 131071, 200003};
+    std::vector<std::int32_t> drafts{17, 7919, 65537, 131071, 200003};
+    for (int i = static_cast<int>(drafts.size()); i < k; ++i) { drafts.push_back(1000 + 37 * i); }
     std::vector<std::int32_t> targets(static_cast<std::size_t>(k + 1));
     for (int i = 0; i <= k; ++i) targets[static_cast<std::size_t>(i)] = 101 + i;
     constexpr std::int32_t correction = 150001;
@@ -985,9 +984,9 @@ int deterministic_sampling_case() {
     config.top_p       = 0.9f;
     config.min_p       = 0.5f;
     config.seed        = 0x123456789abcdef0ull;
-    return execute_accept_case("speculative sampling deterministic support", targets, logits_bits,
-                               physical_rows, drafts, initial_length, token_domain, config,
-                               token_counts, expected);
+    return execute_accept_case("speculative sampling deterministic support K=" + std::to_string(k),
+                               targets, logits_bits, physical_rows, drafts, initial_length,
+                               token_domain, config, token_counts, expected);
 }
 
 // top_k past the single-block cap of 20 (0 = the full 64) on a 248K vocabulary: the multi-block
@@ -1363,13 +1362,15 @@ int main(int argc, char** argv) {
         std::cout << (failures == 0 ? "PASS" : "FAIL") << " speculative transforms\n";
         return failures == 0 ? 0 : 1;
     }
-    const std::size_t k15 =
-        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 15, 15, 1, 1);
-    if (k15 == 0 || k15 != ops::sampling_workspace_capacity_bytes(257, 16, 16) ||
-        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 16, 16, 1, 1) != 0 ||
-        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 1, 16, 1, 1) != k15 ||
-        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 15, 15, 1, 2) !=
-            2 * k15) {
+    const std::size_t k63 =
+        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 63, 63, 1, 1);
+    if (k63 == 0 || k63 != ops::sampling_workspace_capacity_bytes(257, 64, 64) ||
+        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 15, 15, 1, 1) !=
+            ops::sampling_workspace_capacity_bytes(257, 16, 16) ||
+        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 64, 64, 1, 1) != 0 ||
+        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 1, 64, 1, 1) != k63 ||
+        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 63, 63, 1, 2) !=
+            2 * k63) {
         std::cerr << "speculative accept workspace did not close over K+1 sampling columns\n";
         ++failures;
     }
@@ -1382,11 +1383,18 @@ int main(int argc, char** argv) {
     failures += greedy_accept_case(5, 2);
     failures += greedy_accept_case(5, 5);
     failures += greedy_accept_case(15, 7, 257);
+    // One row's copy alone: up to 63 drafts, and one past what the multi-block route holds.
+    failures += greedy_accept_case(31, 31, 257);
+    failures += greedy_accept_case(63, 40, 257);
+    failures += greedy_accept_case(63, 63, 257);
+    failures += greedy_accept_case(64, 64, 257);
     failures += greedy_penalty_case(64);
     failures += greedy_penalty_case(257);
     failures += greedy_nan_column_case(64);
     failures += greedy_nan_column_case(257);
     failures += deterministic_sampling_case();
+    failures += deterministic_sampling_case(31, 31);
+    failures += deterministic_sampling_case(63, 50);
     failures += deterministic_wide_topk_case(0);
     failures += deterministic_wide_topk_case(40);
     failures += batched_sampling_workspace_stride_case();

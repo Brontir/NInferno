@@ -36,8 +36,9 @@ struct ModelTraits {
     // Its DFlash rounds draft the drafter's whole block where the round's width is Block
     // (dflash_draft_width); without it every round drafts the anchor and its K drafts only.
     bool dflash_block_width = false;
-    // Its MTP round runs copy rounds (SpeculativeOptions::ngram_draft_tokens): the drafter
-    // proposes a depth below the window's (MtpBatchContext::draft_depth).
+    // Its rounds verify copies (SpeculativeOptions::ngram_draft_tokens, detail::copies_run): in the
+    // copy window an MTP drafter proposes a depth below the window's
+    // (MtpBatchContext::draft_depth).
     bool copy_rounds = false;
     // Its MTP round runs side drafts (SpeculativeOptions::side_draft_tokens): its verify attends
     // columns beside a chain and moves an accepted one's keys and values to their place.

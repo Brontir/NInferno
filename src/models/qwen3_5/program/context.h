@@ -129,6 +129,10 @@ struct MtpBatchContext {
     // The engine's rounds verify side drafts (SpeculativeOptions::side_draft_tokens): the round
     // accepts them, and its drafter reports each step's best tokens.
     bool side_drafts = false;
+    // One row's copy alone (detail::LaunchWindowShape::alone): a chain without side drafts.
+    bool alone = false;
+
+    [[nodiscard]] bool verifies_sides() const noexcept { return side_drafts && !alone; }
 };
 
 struct DFlashBatchContext {
@@ -141,6 +145,10 @@ struct DFlashBatchContext {
     Tensor& continuation_hidden_store;
     // As MtpBatchContext::side_drafts; the round itself chooses them (DFlashDecodeIngress).
     bool side_drafts = false;
+    // As MtpBatchContext::alone: the round runs no drafter, its drafts are the host's copies.
+    bool alone = false;
+
+    [[nodiscard]] bool verifies_sides() const noexcept { return side_drafts && !alone; }
 };
 
 struct DFlashAppendContext {

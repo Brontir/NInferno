@@ -255,7 +255,9 @@ int check_a8(const Case& c, std::uint32_t seed) {
         w->expert_policy = ops::LinearPolicy::AllowA8;
     }
     const bool down_r8 = dmoe::r8_expert_supports(l.frag.down);
-    const auto x = random_bf16(static_cast<std::size_t>(dmoe::kR8Tokens) * c.hidden, seed + 7);
+    // Under a wide tile's 64 tokens, so that the default plan is a streaming one in every layer.
+    constexpr std::int32_t widest = 63;
+    const auto x = random_bf16(static_cast<std::size_t>(widest) * c.hidden, seed + 7);
     int failures = 0, compared = 0;
     // The default route takes w4r1 on the frag bank at every T.
     for (std::int32_t t = 1; t <= 8; ++t, ++compared) {
@@ -269,7 +271,7 @@ int check_a8(const Case& c, std::uint32_t seed) {
                             run(c, l, l.published, x, t), run(c, l, l.frag, x, t));
     }
     for (int s = 0; s < dmoe::r8_schedule_count(); ++s) {
-        for (const std::int32_t t : {1, 3, 8, dmoe::kR8Tokens}) {
+        for (const std::int32_t t : {1, 3, 8, widest}) {
             auto p        = dmoe::select_plan(l.published, l.config, t, false);
             p.gate_up_r8  = s;
             p.down_r8     = down_r8 ? s : -1;

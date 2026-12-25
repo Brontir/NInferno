@@ -74,6 +74,7 @@ ops::Gemma4KvLayer call_storage(DeviceArena& work, const ops::Gemma4KvLayer& rin
         rows.k_scale = work.alloc(DType::FP32, {tokens, heads});
         rows.v_scale = work.alloc(DType::FP32, {tokens, heads});
     }
+    rows.turned = ring.turned;
     return rows;
 }
 
@@ -215,7 +216,8 @@ std::uint64_t Target::kv_bytes() const noexcept {
 }
 
 std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context,
-                                    std::int32_t prefill_chunk, std::int32_t head_columns) {
+                                    std::int32_t prefill_chunk, std::int32_t head_columns,
+                                    CodedRows coded) {
     const auto& c = model.config();
     // Every projection a layer runs, as the plan without the weights lists them too
     // (models/gemma4/workspace.h): one function sizes both.
@@ -249,8 +251,8 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
     const WorkspaceLinear head_linear{head.weight.qtype, head.weight.n, head.weight.k, head.policy};
     return target_activation_bytes(c, prefill_chunk, head_columns) +
            target_op_bytes(c, linears, head_linear, max_context, prefill_chunk, head_columns,
-                           routed,
-                           c.short_rings() ? static_cast<std::int32_t>(kRingCallTokens) : 0) +
+                           routed, c.short_rings() ? static_cast<std::int32_t>(kRingCallTokens) : 0,
+                           coded) +
            kTargetWorkspaceReserve;
 }
 
@@ -328,7 +330,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 q_src = work_.alloc(DType::BF16, {q_rows, t});
                 project(h, layer.query, q_src, work_, s, activations);
                 ops::gemma4_q_prepare(q_src, d, layer.query_norm, eps, pos, g.rope_theta,
-                                      g.rotary_pairs, q, s);
+                                      g.rotary_pairs, q, s, kv.layers[i].turned);
             } else if (layer.qkv) {
                 Tensor packed = work_.alloc(DType::BF16, {layer.qkv->weight.n, t});
                 q_src = packed.slice(0, 0, q_rows);
@@ -383,7 +385,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 envelope.max_visible_keys,
                 batch == 1 && ring_short(kv.layers[i], envelope.max_tokens) ? t
                                                                             : envelope.max_tokens,
-                /*unit_values=*/true};
+                /*unit_values=*/true, /*coded_rows=*/kv.layers[i].k_scale.data != nullptr};
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             {
                 auto rows_scope = work_.scope();

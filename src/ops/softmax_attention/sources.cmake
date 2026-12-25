@@ -19,8 +19,9 @@ ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/common/causal_column_chunks.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/kv_move.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/bf16/launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/bf16/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/prompt_fast_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/int8/volta_splitd.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/packed/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/context/launch.cu"
@@ -38,6 +39,7 @@ endif()
 ninferno_target_sources(${codec_kernels} PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/launch.cu"
@@ -59,4 +61,11 @@ if(NINFERNO_CUTLASS_INCLUDE)
     PROPERTIES INCLUDE_DIRECTORIES "${NINFERNO_CUTLASS_INCLUDE};${PROJECT_SOURCE_DIR}/third_party/sm70_flash_d256"
                COMPILE_DEFINITIONS "NINFERNO_VOLTA_SPLITD;FLASH_NAMESPACE=ninferno_sm70_flash"
                COMPILE_OPTIONS "--expt-relaxed-constexpr")
+endif()
+
+# The int8 prompt kernel of Gemma 4 fills the register file. ptxas's default level hoists its loads
+# and spills in its loop (112 bytes a lane; 20 % more time on an RTX 3090), level 1 does neither.
+if(NINFERNO_BUILD_ARCH GREATER_EQUAL 80 AND NINFERNO_BUILD_ARCH LESS 89)
+  set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/gemma4/prompt.cu"
+    TARGET_DIRECTORY ninferno_ops_non_rdc PROPERTIES COMPILE_OPTIONS "-Xptxas=-O1")
 endif()

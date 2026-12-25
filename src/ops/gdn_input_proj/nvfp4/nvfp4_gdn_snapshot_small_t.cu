@@ -13,12 +13,9 @@
 namespace ninferno::ops::detail {
 namespace {
 
-using Launch       = void (*)(const Tensor&, const Weight&, const Tensor&, Tensor&, const Tensor&,
+using Launch = void (*)(const Tensor&, const Weight&, const Tensor&, Tensor&, const Tensor&,
                         const Tensor&, const Tensor&, Tensor&, Tensor&, Tensor&, Tensor&,
                         cudaStream_t);
-using RecordLaunch = void (*)(const Tensor&, const Weight&, const Tensor&, const Tensor&,
-                              const Tensor&, const Tensor&, Tensor&, Tensor&, Tensor&, Tensor&,
-                              Tensor&, cudaStream_t);
 
 template <int ActiveTokens, class Publish>
 void launch_exact(const Tensor& x, const Weight& weight, const Tensor& conv_weight,
@@ -57,32 +54,13 @@ void launch_snapshot_exact(const Tensor& x, const Weight& weight, const Tensor& 
         stream);
 }
 
-template <int ActiveTokens>
-void launch_record_exact(const Tensor& x, const Weight& weight, const Tensor& conv_weight,
-                         const Tensor& conv_states, const Tensor& valid_columns,
-                         const Tensor& initial_slot, Tensor& conv_record, Tensor& query,
-                         Tensor& key, Tensor& value, Tensor& z, cudaStream_t stream) {
-    launch_exact<ActiveTokens>(x, weight, conv_weight, conv_states, valid_columns, initial_slot,
-                               query, key, value, z,
-                               RecordColumnPublish{static_cast<__nv_bfloat16*>(conv_record.data),
-                                                   kGdnChannels, ActiveTokens},
-                               stream);
-}
-
 template <std::size_t... Offsets>
 constexpr auto make_launchers(std::index_sequence<Offsets...>) {
     return std::array<Launch, sizeof...(Offsets)>{
         &launch_snapshot_exact<2 + static_cast<int>(Offsets)>...};
 }
 
-template <std::size_t... Offsets>
-constexpr auto make_record_launchers(std::index_sequence<Offsets...>) {
-    return std::array<RecordLaunch, sizeof...(Offsets)>{
-        &launch_record_exact<2 + static_cast<int>(Offsets)>...};
-}
-
-constexpr auto kLaunchers       = make_launchers(std::make_index_sequence<16 - 2 + 1>{});
-constexpr auto kRecordLaunchers = make_record_launchers(std::make_index_sequence<16 - 2 + 1>{});
+constexpr auto kLaunchers = make_launchers(std::make_index_sequence<16 - 2 + 1>{});
 
 } // namespace
 
@@ -94,16 +72,6 @@ void nvfp4_gdn_snapshot_small_t_launch(const Tensor& x, const Weight& weight,
     const std::size_t index = static_cast<std::size_t>(x.ne[1] - 2);
     kLaunchers[index](x, weight, conv_weight, conv_states, valid_columns, initial_slot,
                       snapshot_base_slot, query, key, value, z, stream);
-}
-
-void nvfp4_gdn_record_small_t_launch(const Tensor& x, const Weight& weight,
-                                     const Tensor& conv_weight, const Tensor& conv_states,
-                                     const Tensor& valid_columns, const Tensor& initial_slot,
-                                     Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                                     Tensor& z, cudaStream_t stream) {
-    const std::size_t index = static_cast<std::size_t>(x.ne[1] - 2);
-    kRecordLaunchers[index](x, weight, conv_weight, conv_states, valid_columns, initial_slot,
-                            conv_record, query, key, value, z, stream);
 }
 
 } // namespace ninferno::ops::detail

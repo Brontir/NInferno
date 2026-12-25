@@ -16,8 +16,6 @@
 #include "ops/softmax_attention/dense/causal_cache/fp8/instances.h"
 #include "ops/softmax_attention/dense/causal_cache/fp8/operands.h"
 #include "ops/softmax_attention/dense/causal_cache/fp8/tile_io.cuh"
-#include "ops/softmax_attention/dense/causal_cache/int8/operands.h"
-#include "ops/softmax_attention/dense/causal_cache/int8/prompt_fast_launch.cuh"
 
 #include <algorithm>
 #include <cmath>
@@ -58,57 +56,46 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
     }
 }
 
-// The FP8 / INT8 path of a call, a fixed rule of its shape (never of the data). The dense prompt
-// kernels with the key mask multiply every visible key of a row: about N - W / 2 a row on average
-// for a chunk of W rows ending at N keys.
-//
-// INT8's dense launch is a makespan of sweeps, CTAs of 128 rows (int8/prompt_fast_layout.h); the
-// row kernel's time follows a row's own keys, 2052 at most, and the rows an SM. A key of a sweep
-// takes 2.65x a key of a row an SM: 2.8x by the kernels' bench on seven boards, less the 3 to 8 %
-// by which a real Qwen4's calls have the rows dearer. Both follow the SM's clock, so the board
-// enters by its SMs alone. DECISIONS 142 has the times.
-//
-// FP8's union-sparse kernel multiplies, per group of 8 rows, the union of their blocks: for rows
-// choosing their 513 blocks independently (the worst realistic case; a real prompt's neighbouring
-// rows overlap more), U(N) = N (1 - (1 - 2052 / N)^8) keys. A key costs it 2.2x what it costs the
-// dense kernel. Measured on the RTX 4070 Ti, 2048-row chunks, dense masked vs sparse with
-// independent / strongly overlapping rows (ms):
+// The path of a call over FP8 keys, a fixed rule of its shape (never of the data). The dense prompt
+// kernel with the key mask multiplies every visible key of a row: about N - W / 2 a row on average
+// for a chunk of W rows ending at N keys. The union-sparse kernel multiplies, per group of 8 rows,
+// the union of their blocks: for rows choosing their 513 blocks independently (the worst realistic
+// case; a real prompt's neighbouring rows overlap more), U(N) = N (1 - (1 - 2052 / N)^8) keys. A
+// key costs it 2.2x what it costs the dense kernel. Measured on the RTX 4070 Ti, 2048-row chunks,
+// dense masked vs sparse with independent / strongly overlapping rows (ms):
 //   N  4096:  2.20  vs  3.25 / 2.65
 //   N  8192:  3.52  vs  6.13 / 3.15
 //   N 16384:  6.15  vs  8.95 / 3.55
 //   N 24576:  8.83  vs 10.09 / 3.70
 // so the rule takes the sparse kernel from about N = 30K, where it is no slower even for
 // independent rows.
-constexpr double kDenseSweepOverRowAnSm  = 2.65;
+//
+// INT8 keys have the row kernel at every width and length: a row's bytes then follow the row alone.
 constexpr double kSparseOverDenseKeyCost = 2.2;
 constexpr int kDenseMaskedMinWidth       = 64;
 
-bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_visible,
-                        int multiprocessors) {
+bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_visible) {
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    if (invariant_routes_active()) return false;
-    const double n       = std::max<double>(max_visible, 1.0);
-    const double row     = std::min(n, 4.0 * (kQwen4QsaTopPools + 1));
-    const double average = std::max(1.0, n - width / 2.0);
-    if (storage == KvCacheStorage::Int8Group64) {
-        const double sweeps = int8_prompt_fast_layout(width, 16, multiprocessors).cost / 100.0;
-        return sweeps * average * kDenseSweepOverRowAnSm < width * row / multiprocessors;
+    if (invariant_routes_active() || storage != KvCacheStorage::Fp8E4M3Row256 ||
+        width < kDenseMaskedMinWidth) {
+        return false;
     }
-    if (storage != KvCacheStorage::Fp8E4M3Row256 || width < kDenseMaskedMinWidth) return false;
+    const double n      = std::max<double>(max_visible, 1.0);
+    const double row    = std::min(n, 4.0 * (kQwen4QsaTopPools + 1));
     const double unions = n * (1.0 - std::pow(1.0 - row / n, 8.0));
-    return unions * kSparseOverDenseKeyCost >= average;
+    return unions * kSparseOverDenseKeyCost >= std::max(1.0, n - width / 2.0);
 #else
-    (void)storage, (void)width, (void)max_visible, (void)multiprocessors;
-    return false; // the INT8 prompt kernel needs sm_80 (m16n8k32 integer MMA)
+    (void)storage, (void)width, (void)max_visible;
+    return false; // the tiled kernel needs sm_80
 #endif
 }
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-// The dense prompt kernels (INT8: int8/prompt_fast.cuh; FP8: the MXFP8 tiled kernel and its
-// merge) with the selection as a key mask, one sequence a launch. The caller appended the rows.
-void quantized_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const SelectionView& s,
-                            const PagedKVBatchLayerView& cache, std::uint32_t max_visible,
-                            WorkspaceArena& workspace, Tensor& out, DeviceExecutionView execution) {
+// The MXFP8 tiled prompt kernel and its merge with the selection as a key mask, one sequence a
+// launch. The caller appended the rows.
+void fp8_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const SelectionView& s,
+                      const PagedKVBatchLayerView& cache, std::uint32_t max_visible,
+                      WorkspaceArena& workspace, Tensor& out, DeviceExecutionView execution) {
     const int width = q.ne[2], batch = q.ne[3];
     const Tensor* valid = rows.valid_columns.data ? &rows.valid_columns : nullptr;
     for (int b = 0; b < batch; ++b) {
@@ -125,36 +112,24 @@ void quantized_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const Sel
                                         16,
                                         2};
         const CausalKeyBlockMask mask{s.row_blocks + std::int64_t(b) * width * s.words, s.words};
-        const auto offset = [&](auto view) {
-            view.table_rows += b;
-            if (view.valid_columns) view.valid_columns += b;
-            return view;
-        };
-        if (cache.storage == KvCacheStorage::Int8Group64) {
-            const auto view = offset(
-                make_quantized_causal_cache_view<Int8KvReadView>(cache, valid, &rows.table_rows));
-            launch_int8_kv_prompt_fast<G, true>(p, view, execution.multiprocessor_count, nullptr,
-                                                execution.stream, mask);
-        } else {
-            const auto view = offset(
-                make_quantized_causal_cache_view<Fp8KvReadView>(cache, valid, &rows.table_rows));
-            auto scope           = workspace.scope();
-            const auto partition = mxfp8_tiled_partition(16, width, static_cast<int>(max_visible),
-                                                         execution.multiprocessor_count);
-            const auto partial =
-                allocate_causal_partials(workspace, 16, width, partition.capacity, 1);
-            launch_mxfp8_kv_tiled_mma<G, Fp8KvTiledInstance, Fp8KvTiledValues, Fp8KvReadView, true>(
-                p, view, partition, partial.view(), execution.stream, mask);
-            launch_causal_tiled_merge<G, false>(p, view.valid_columns, partition, partial.view(),
-                                                execution.stream);
-        }
+        auto view = make_quantized_causal_cache_view<Fp8KvReadView>(cache, valid, &rows.table_rows);
+        view.table_rows += b;
+        if (view.valid_columns) view.valid_columns += b;
+        auto scope           = workspace.scope();
+        const auto partition = mxfp8_tiled_partition(16, width, static_cast<int>(max_visible),
+                                                     execution.multiprocessor_count);
+        const auto partial = allocate_causal_partials(workspace, 16, width, partition.capacity, 1);
+        launch_mxfp8_kv_tiled_mma<G, Fp8KvTiledInstance, Fp8KvTiledValues, Fp8KvReadView, true>(
+            p, view, partition, partial.view(), execution.stream, mask);
+        launch_causal_tiled_merge<G, false>(p, view.valid_columns, partition, partial.view(),
+                                            execution.stream);
     }
 }
 #endif
 
-// FP8 / INT8 KV (and any storage at 24 query heads): the rows' K/V appended once, then the dense
-// prompt kernels with the key mask (16 heads) or the union-sparse attention over groups of rows
-// (one launch), from the same selection.
+// FP8 / INT8 KV (and any storage at 24 query heads): the rows' K/V appended once, then the
+// storage's sparse kernel or, over FP8 keys with 16 heads, the dense prompt kernel with the key
+// mask, from the same selection.
 void sparse_or_quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                           const Qwen4QsaRows& rows,
                                           const Qwen4QsaSelection& selection,
@@ -184,10 +159,8 @@ void sparse_or_quantized_masked_attention(const Tensor& q, const Tensor& k, cons
     kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows, cache,
                                  execution.stream);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    if (heads == 16 && dense_masked_takes(cache.storage, width, envelope.max_visible_keys,
-                                          execution.multiprocessor_count)) {
-        quantized_dense_masked(q, rows, s, cache, envelope.max_visible_keys, workspace, out,
-                               execution);
+    if (heads == 16 && dense_masked_takes(cache.storage, width, envelope.max_visible_keys)) {
+        fp8_dense_masked(q, rows, s, cache, envelope.max_visible_keys, workspace, out, execution);
         if (gate) sigmoid_mul(*gate, out, execution.stream);
         return;
     }
@@ -219,8 +192,8 @@ std::size_t qwen4_qsa_masked_attention_workspace_bytes(KvCacheStorage storage,
                             16, width, width, static_cast<int>(envelope.max_visible_keys),
                             execution.multiprocessor_count));
     if (width > 256) return 0; // the tiled kernels take no workspace
-    return causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, envelope, batch,
-                                                             width, width, execution);
+    return detail::bf16_kv_plan_workspace_bytes(16, 2, batch, width, width, envelope,
+                                                execution.multiprocessor_count);
 }
 
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
