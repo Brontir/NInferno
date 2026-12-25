@@ -39,6 +39,8 @@ std::int32_t chunk_weight_rows(std::int32_t k) {
 
 std::int32_t volta_cutlass_round_up(std::int32_t v, std::int32_t m) { return (v + m - 1) / m * m; }
 
+std::int32_t volta_cutlass_row_stride(std::int32_t k) { return k + 32; }
+
 std::int32_t volta_cutlass_needed_rows(std::int32_t n, bool swiglu) {
     return swiglu ? 2 * volta_cutlass_round_up(n, 8) : volta_cutlass_round_up(n, 8);
 }
@@ -48,7 +50,8 @@ VoltaCutlassLayout volta_cutlass_layout(std::int32_t k, std::int32_t tokens,
     WorkspaceLayoutBuilder b;
     VoltaCutlassLayout l;
     l.x = static_cast<std::size_t>(tokens) * static_cast<std::size_t>(k) * sizeof(Half);
-    l.w = static_cast<std::size_t>(weight_rows) * static_cast<std::size_t>(k) * sizeof(Half);
+    l.w = static_cast<std::size_t>(weight_rows) *
+          static_cast<std::size_t>(volta_cutlass_row_stride(k)) * sizeof(Half);
     l.c = static_cast<std::size_t>(tokens) * static_cast<std::size_t>(weight_rows) * sizeof(float);
     (void)b.alloc_bytes(l.x, 256);
     (void)b.alloc_bytes(l.w, 256);

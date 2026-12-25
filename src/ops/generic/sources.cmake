@@ -80,7 +80,6 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/generic_w4a4.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_scalar.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_volta_gemv.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/generic_volta_hmma.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_group_sums.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_codec_traits.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_w4a8.cu"
@@ -119,8 +118,11 @@ if(NINFERNO_CUTLASS_INCLUDE)
 endif()
 
 # The wide tile fills an SM's registers. With RDC ptxas keeps some of a warp's state in memory and
-# loads it in the loop: 372 us for 214 on an RTX 4070 Ti SUPER (Q4_K 3840x3840, 1024 tokens).
+# loads it in the loop: 372 us for 214 on an RTX 4070 Ti SUPER (Q4_K 3840x3840, 1024 tokens). Volta's
+# HMMA tile takes a dozen registers fewer without it, and where that lets an SM hold twice the CTAs
+# much time: 88 us for 123 on a Quadro GV100 (Q3_K 5120x14336, 1 token, two teams).
 ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/generic_volta_hmma.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide_codebook.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide_ggml32.cu"

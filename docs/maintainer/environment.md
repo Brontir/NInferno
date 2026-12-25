@@ -132,9 +132,10 @@ or `i8`.
 Where they do not: the fused NVFP4 plans of the registered Qwen shapes (attention and GDN input
 projections, `linear_add`, `linear_swiglu`) keep their own A4 or A16 choice; the routed experts'
 grouped GEMMs keep their schedules (`--moe-tune` and the route tables' MoE bands); a GPU without
-tensor mma.sync (Volta) keeps its tiled route for calls of 17 tokens or more of a format with a
-tiled codec, and its HMMA kernel for 1..16 tokens; both are the `a16` family's there (f16
-activations). A prefill pin of another family that no call can take is refused naming `a16`;
+tensor mma.sync (Volta) keeps its HMMA kernel for the formats it reads (up to 16 tokens, in decode
+and verify up to `kVoltaHmmaMaxTokens`) and its tiled route for wider calls of a format with a tiled
+codec; both are the `a16` family's there (f16 activations). A prefill pin of another family that no
+call can take is refused naming `a16`;
 another decode pin takes the verify calls where it computes them; the invariant routes of `--activations exact` take no pin at all; TMA and other
 schedule-level choices inside a shape table stay the table's.
 
@@ -260,6 +261,9 @@ Two variables steer choices outside the engine and its products, and stay variab
 |---|---|---|
 | `NINFERNO_FORCE_WSL` | the Windows launcher and installer only (`tools/release/windows`) | `1` installs and runs the WSL engine even where a native Windows engine exists ([Windows](../windows.md)). The engine it starts reads none of it. |
 | `NINFERNO_BENCH_PREFILL_ROUTES` | the op benches only (`bench/ops`) | `1` runs the benched op under the prefill route profile for the rest of the process. |
+
+Whether a board slowed down during a run, a Quadro GV100's counters of nvidia-smi do not say (driver 580): `clocks_event_reasons_counters.sw_thermal_slowdown` stands still while the board
+goes from 1,447 to 1,267 MHz at 83 °C, and `sw_power_cap` answers another number whenever the board idles. Sample `clocks_event_reasons.active` during the run (bit 0x20: heat).
 
 ## Environment variables
 

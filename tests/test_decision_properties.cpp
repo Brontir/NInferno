@@ -207,7 +207,7 @@ constexpr Shape kShapes[] = {{1024, 4096}, {17408, 5120}};
 // (kMmqVerifyMinTokens, format_rules.h), 255 / 256 (kVoltaTileMaxTokens, local to
 // generic_select.cpp).
 constexpr std::int32_t kTokens[] = {1,  2,  3,  4,   5,   8,   9,   12,  16,  17,  32,
-                                    33, 64, 65, 127, 128, 255, 256, 512, 513, 1024};
+                                    33, 64, 65, 127, 128, 129, 255, 256, 512, 513, 1024};
 // The widths the price is checked at: from the first the cost model ranks (17), both sides of
 // each bound there.
 constexpr std::int32_t kPriceTokens[] = {17, 32, 33, 64, 65, 127, 128, 255, 256, 512, 513, 1024};

@@ -139,18 +139,23 @@ std::size_t rmma_group_sums_bytes(WeightCodec codec, std::int32_t k, std::int32_
 }
 
 namespace {
-// Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
-// weight itself (no FP16 copy): a format it reads, whole K runs, and the speed profile's widths
-// (volta_hmma_max_tokens; inside a prefill every call takes the tiled route, prefill_route_tokens).
-bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
-    if (prefill_route_tokens(max_tokens) > volta_hmma_max_tokens() || current_features().mma_tensor)
-        return false;
+// Whether the HMMA kernel reads a weight: its format, whole K runs.
+bool volta_hmma_reads(QType qtype, std::int32_t k) {
+    if (current_features().mma_tensor) return false;
     Weight w{};
     w.qtype = qtype;
     try {
         const WeightCodec codec = codec_of(w);
         return volta_hmma_codec(codec) && (k % volta_hmma_k_multiple(codec)) == 0;
     } catch (const std::exception&) { return false; }
+}
+
+// Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
+// weight itself (no FP16 copy): one it reads, at the speed profile's widths (volta_hmma_max_tokens;
+// inside a prefill every call takes the tiled route, prefill_route_tokens).
+bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
+    return prefill_route_tokens(max_tokens) <= volta_hmma_max_tokens() &&
+           volta_hmma_reads(qtype, k);
 }
 } // namespace
 
@@ -370,6 +375,10 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
                                             problem.epilogue == Epilogue::SwiGlu)
             : 0;
     mmq = std::max(mmq, volta);
+    // Volta's HMMA kernel takes the activation of a call of its widths staged as f16 fragments.
+    if (volta_hmma_reads(problem.qtype, problem.k)) {
+        mmq = std::max(mmq, volta_hmma_room_bytes(problem.k, max_tokens));
+    }
     // The register MMA's group-sums plane of a min-term format (rmma_group_sums): at any width of
     // the interval, since a prefill profile's last chunk takes it below kPrefillBandMinTokens too.
     // Tensor-core MMA only (Volta's build adds its sums), and only where the plane is on (off by

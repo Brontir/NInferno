@@ -118,7 +118,7 @@ __device__ __forceinline__ float row_scale_of(const GemmArgs& a, WeightCodec cod
 // one thread share their row's and group's scale loads.
 template <bool SwiGlu, WeightCodec Codec>
 __global__ void decode_rows_kernel(GemmArgs a, int l0, int count, int pad, int weight_rows,
-                                   __half* __restrict__ out) {
+                                   __half* __restrict__ out, int stride) {
     const std::int64_t i = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x) * 8;
     const std::int64_t total = static_cast<std::int64_t>(weight_rows) * a.k;
     if (i >= total) return;
@@ -139,7 +139,7 @@ __global__ void decode_rows_kernel(GemmArgs a, int l0, int count, int pad, int w
         o[j] = __float2half_rn(
             parent >= 0 ? bf16_value_in_f16_range(decode_unscaled<Codec>(a, parent, k + j)) : 0.0F);
     }
-    *reinterpret_cast<uint4*>(out + i) = packed;
+    *reinterpret_cast<uint4*>(out + static_cast<std::int64_t>(r) * stride + k) = packed;
 }
 
 template <bool SwiGlu, std::size_t... I>
@@ -149,7 +149,8 @@ void launch_decode_rows(WeightCodec codec, std::index_sequence<I...>, int blocks
     const bool launched =
         ((codec == static_cast<WeightCodec>(I)
               ? (decode_rows_kernel<SwiGlu, static_cast<WeightCodec>(I)>
-                 <<<blocks, threads, 0, stream>>>(a, l0, count, pad, weight_rows, out),
+                 <<<blocks, threads, 0, stream>>>(a, l0, count, pad, weight_rows, out,
+                                                  volta_cutlass_row_stride(a.k)),
                  true)
               : false) ||
          ...);
@@ -179,13 +180,14 @@ bool run_gemm(const __half* x, const __half* w, ElementOut* c, int ldc, float be
               int n, int k, cudaStream_t stream) {
     using Gemm = GemmFor<ElementOut>;
     Gemm gemm;
-    const typename Gemm::Arguments args{{tokens, n, k},
-                                        {reinterpret_cast<const cutlass::half_t*>(x), k},
-                                        {reinterpret_cast<const cutlass::half_t*>(w), k},
-                                        {c, ldc},
-                                        {c, ldc},
-                                        {1.0F, beta},
-                                        1};
+    const typename Gemm::Arguments args{
+        {tokens, n, k},
+        {reinterpret_cast<const cutlass::half_t*>(x), k},
+        {reinterpret_cast<const cutlass::half_t*>(w), volta_cutlass_row_stride(k)},
+        {c, ldc},
+        {c, ldc},
+        {1.0F, beta},
+        1};
     if (gemm.can_implement(args) != cutlass::Status::kSuccess) return false;
     if (Gemm::get_workspace_size(args) != 0) return false;
     if (gemm.initialize(args, nullptr, stream) != cutlass::Status::kSuccess) return false;
