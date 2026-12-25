@@ -839,6 +839,9 @@ const std::vector<NotRule>& not_rules() {
         {"generic_ring_codecs.cuh", "kMins", 13, "a codec's groups with a min (counted)"},
         {"generic_ring_quantize.cuh", "kValueLimit", 1,
          "the exact ring's largest activation, whose scale fits 31 bits (arithmetic)"},
+        {"generic_ring_shape.h", "kRingBankBytes", 1,
+         "how far addresses run on before the next is another DRAM bank's (measured; it prices a "
+         "tile's reads for the step's law, no route asks for it)"},
         {"generic_ring_shape.h", "kRingBlockBytes", 1,
          "the shared memory a board gives a block (a device limit)"},
         {"generic_ring_shape.h", "kRingCompanionBytes", 1,
