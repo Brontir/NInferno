@@ -3828,6 +3828,9 @@ private:
             usual_pace_.observe(publication.id - earlier.latest);
             publication.pace = next_turn(earlier, publication.id);
         }
+        if (record->retention != RetentionClass::Disposable) {
+            usual_pace_.returning(record->retention).observe(publication.pace.returns);
+        }
 
         ActiveEntry& active         = active_[record->destination.value];
         active.occupied             = true;

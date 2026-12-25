@@ -6,6 +6,7 @@
 #include "runtime/contract/resources.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 namespace ninferno::runtime {
@@ -84,15 +85,65 @@ private:
     std::uint32_t ones_ = 1;
 };
 
-// What this server is used to: the pause between two turns of a conversation, and the share of the
-// turns that others were admitted before. Every turn seems to have such a pause until one is seen.
+// How many conversations come back for another turn, of those that have had as many: one that is
+// over looks like one that pauses, and a one-time request like the first turn of a conversation.
+// Counted after one, two and three turns and after four or more, over the last 32 to 64 of each,
+// beside four that are never forgotten: where none has come back for long, one that has just spoken
+// still counts for more than an old one.
+class ReturnShares {
+public:
+    // `first` of those four came back after one turn; after more turns all did.
+    explicit constexpr ReturnShares(std::uint32_t first) noexcept : first_(first) {}
+
+    // A turn of a conversation, after `returns` others.
+    void observe(std::uint32_t returns) noexcept {
+        if (returns != 0) {
+            Count& before   = after_[std::min(returns - 1U, kMost)];
+            before.returned = std::min(before.returned + 1U, before.all);
+        }
+        Count& now = after_[std::min(returns, kMost)];
+        if (now.all == 64U) { now = {.all = 32U, .returned = now.returned / 2U}; }
+        ++now.all;
+    }
+
+    // In 1/kPaceUnit.
+    [[nodiscard]] std::uint32_t value(std::uint32_t returns) const noexcept {
+        const Count& count       = after_[std::min(returns, kMost)];
+        const std::uint64_t came = (returns == 0 ? first_ : 4U) + count.returned;
+        return static_cast<std::uint32_t>(came * kPaceUnit / (4U + count.all));
+    }
+
+private:
+    struct Count {
+        std::uint32_t all = 0, returned = 0;
+    };
+
+    static constexpr std::uint32_t kMost = 3;
+    std::array<Count, kMost + 1U> after_{};
+    std::uint32_t first_;
+};
+
+// What this server is used to: the pause between two turns of a conversation, the share of the
+// turns that others were admitted before, and those of the conversations that come back. Every turn
+// seems to have such a pause until one is seen, every session to go on, and one of four
+// conversations that name none.
 struct UsualPace {
     UsualPause pause;
     TurnShare waited{1U};
+    ReturnShares sessions{4U}, nameless{1U};
 
     void observe(std::uint64_t requests) noexcept {
         pause.observe(requests);
         waited.observe(requests > 1U);
+    }
+
+    // Of the conversations of a class that is expected back.
+    [[nodiscard]] const ReturnShares& returning(RetentionClass retention) const noexcept {
+        return retention == RetentionClass::RecentPrivate ? nameless : sessions;
+    }
+
+    [[nodiscard]] ReturnShares& returning(RetentionClass retention) noexcept {
+        return retention == RetentionClass::RecentPrivate ? nameless : sessions;
     }
 };
 
@@ -118,33 +169,22 @@ struct TurnPoints {
 };
 
 // The turns expected of a conversation over the next kDemandWindowCapacity requests, in 1/65536,
-// at the admission of request `next`: the window over its pause. Its pause is the mean of its own,
-// begun with one the server is used to (four times that without a session key); once it has been
-// silent for longer, its silence. So a conversation counts in full until it is late, however long
-// its pauses are. A disposable one is not expected back: it counts only against another of its
-// kind.
+// at the admission of request `next`: the window over its pause, by the share of the conversations
+// that have come back after as many turns. Its pause is the mean of its own, begun with one the
+// server is used to; once it has been silent for longer, its silence. So a conversation counts the
+// same until it is late, however long its pauses are. A disposable one is not expected back: it
+// counts only against another of its kind.
 [[nodiscard]] inline std::uint32_t expected_turns(RetentionClass retention,
                                                   const ConversationPace& pace, std::uint64_t next,
                                                   const UsualPace& usual) noexcept {
-    const auto from = [&](std::uint64_t first_pause) {
-        return (first_pause + (pace.latest - pace.first) * kPaceUnit) / (pace.returns + 1ULL);
-    };
-    std::uint64_t pause = 0;
-    switch (retention) {
-    case RetentionClass::LiveSession:
-        pause = from(usual.pause.value());
-        break;
-    case RetentionClass::RecentPrivate:
-        pause = from(4U * usual.pause.value());
-        break;
-    case RetentionClass::Disposable:
-        return 1;
-    case RetentionClass::SharedStable:
-        return 0; // its uses are counted, not expected
-    }
+    if (retention == RetentionClass::Disposable) { return 1; }
+    if (retention == RetentionClass::SharedStable) { return 0; } // its uses are counted
+    const std::uint64_t pause =
+        (usual.pause.value() + (pace.latest - pace.first) * kPaceUnit) / (pace.returns + 1ULL);
     const std::uint64_t silence     = std::max<std::uint64_t>(next - pace.latest, 1U) * kPaceUnit;
+    const std::uint64_t share       = usual.returning(retention).value(pace.returns);
     constexpr std::uint64_t kWindow = std::uint64_t{kDemandWindowCapacity} * kPaceUnit;
-    return static_cast<std::uint32_t>(kWindow * kPaceUnit / std::max(pause, silence));
+    return static_cast<std::uint32_t>(kWindow * share / std::max(pause, silence));
 }
 
 // Of them, those that go on from a state that has waited while others were served: the share of its

@@ -3317,6 +3317,53 @@ void test_expected_uses_follow_the_pace() {
             "a long silence counts by another law");
 }
 
+// A conversation counts by how many of those with as many turns have come back: one that has just
+// begun and one that may be over.
+void test_a_conversation_counts_by_those_that_return() {
+    using ninferno::runtime::expected_turns;
+    using ninferno::runtime::UsualPace;
+    const auto turns = [](const UsualPace& usual, const ninferno::runtime::ConversationPace& pace,
+                          RetentionClass retention = RetentionClass::RecentPrivate) {
+        return static_cast<double>(expected_turns(retention, pace, pace.latest + 1U, usual)) /
+               kPaceUnit;
+    };
+    // Its pauses are the usual 8 requests: without doubt four turns in the next 32.
+    const std::array<ninferno::runtime::ConversationPace, 5> after{
+        pace_of({5}), pace_of({5, 13}), pace_of({5, 13, 21}), pace_of({5, 13, 21, 29}),
+        pace_of({5, 13, 21, 29, 37})};
+    for (const auto& pace : after) {
+        const double doubt = pace.returns == 0 ? 0.25 : 1.0;
+        require(turns({}, pace) == 4.0 * doubt &&
+                    turns({}, pace, RetentionClass::LiveSession) == 4.0,
+                "a server that has seen nothing doubts more than a request without a session");
+    }
+    const auto served = [](std::uint32_t conversations, std::uint32_t turns) {
+        UsualPace usual;
+        for (std::uint32_t i = 0; i < conversations; ++i) {
+            for (std::uint32_t turn = 0; turn < turns; ++turn) { usual.nameless.observe(turn); }
+        }
+        return usual;
+    };
+    const UsualPace single = served(200, 1), dialogues = served(200, 2), long_ones = served(20, 40);
+    require(turns(single, after[0]) < 0.12 && turns(single, after[0]) > 0.0,
+            "where nobody comes back a new request counts as a conversation, or not at all");
+    require(turns(dialogues, after[0]) > 3.7 && turns(dialogues, after[1]) < 0.5 &&
+                turns(dialogues, after[2]) == 4.0,
+            "where all have two turns, one that had both is waited for");
+    for (const auto& pace : after) {
+        require(turns(long_ones, pace) > (pace.returns == 0 ? 3.4 : 3.7),
+                "a conversation of many turns is doubted at one of them");
+    }
+    UsualPace mixed;
+    for (std::uint32_t i = 0; i < 200; ++i) {
+        mixed.nameless.observe(0);
+        if (i % 2 == 0) { mixed.nameless.observe(1); }
+    }
+    require(std::abs(turns(mixed, after[0]) - 2.0) < 0.2 &&
+                turns(mixed, after[0], RetentionClass::LiveSession) == 4.0,
+            "half of the conversations came back, and a new one does not count for half");
+}
+
 // Which of its points the next turn of a conversation goes on from.
 void test_turn_points_are_shares_of_the_turns() {
     ninferno::runtime::TurnPoints points;
@@ -3364,10 +3411,14 @@ void test_silent_conversation_gives_way_to_a_live_one() {
     for (int pause = 0; pause < 12; ++pause) { usual.observe(1); }
     for (int pause = 0; pause < 2; ++pause) { usual.observe(2); }
     std::vector<std::uint32_t> expected, counted;
-    for (const ninferno::runtime::ConversationPace& pace :
-         {pace_of({1, 3, 5, 7, 9, 11, 13, 15}),
-          pace_of({2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30}),
-          pace_of({29, 31})}) {
+    const std::vector<ninferno::runtime::ConversationPace> paces{
+        pace_of({1, 3, 5, 7, 9, 11, 13, 15}),
+        pace_of({2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30}),
+        pace_of({29, 31})};
+    for (const auto& pace : paces) {
+        for (std::uint32_t turn = 0; turn <= pace.returns; ++turn) { usual.sessions.observe(turn); }
+    }
+    for (const auto& pace : paces) {
         expected.push_back(
             ninferno::runtime::expected_uses(RetentionClass::LiveSession, pace, 32, usual));
     }
@@ -3421,8 +3472,10 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
         return std::nullopt;
     };
     turn(1, 1, true);
-    for (int i = 0; i < 40; ++i) {
+    usual.sessions.observe(0);
+    for (std::uint32_t i = 0; i < 40; ++i) {
         turn(2, 2, false);
+        usual.sessions.observe(i);
         if (i != 0) { usual.observe(1); }
     }
     const ConversationPace silent = pace_of({1});
@@ -3438,6 +3491,7 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
     // The other session starts over: what it has come to so far is a branch it left, and the
     // session goes on at its own pace.
     turn(3, 2, false);
+    usual.sessions.observe(40);
     usual.observe(1);
     std::vector<std::uint32_t> counted,
         expected{expected_uses(RetentionClass::RecentPrivate, silent, 43, usual),
@@ -3487,6 +3541,11 @@ void test_conversation_is_known_by_its_questions() {
                              std::initializer_list<std::uint64_t> pauses) {
         ninferno::runtime::UsualPace usual;
         for (const std::uint64_t pause : pauses) { usual.observe(pause); }
+        for (const ConversationPace& pace : conversations) {
+            for (std::uint32_t turn = 0; turn <= pace.returns; ++turn) {
+                usual.nameless.observe(turn);
+            }
+        }
         std::vector<std::uint32_t> uses;
         for (const ConversationPace& pace : conversations) {
             uses.push_back(expected_uses(RetentionClass::RecentPrivate, pace, request + 1U, usual));
@@ -3536,6 +3595,7 @@ void test_conversation_without_a_state_keeps_its_pace() {
     (void)finish_active(manager, program, start_active(manager, program, 2, second, 3), 25);
     ninferno::runtime::UsualPace usual;
     usual.observe(2);
+    for (const std::uint32_t turn : {0U, 0U, 1U}) { usual.nameless.observe(turn); }
     std::vector<std::uint32_t> counted,
         expected{expected_uses(RetentionClass::RecentPrivate, pace_of({1, 3}), 4, usual),
                  expected_uses(RetentionClass::RecentPrivate, pace_of({2}), 4, usual)};
@@ -3563,6 +3623,7 @@ void test_a_shared_history_is_not_a_shared_pace() {
     turn(2);
     ninferno::runtime::UsualPace usual;
     for (int i = 0; i < 4; ++i) { usual.observe(1); }
+    for (const std::uint32_t turn : {0U, 1U, 2U, 3U, 4U, 0U}) { usual.sessions.observe(turn); }
     std::vector<std::uint32_t> counted,
         expected{expected_uses(RetentionClass::LiveSession, pace_of({1, 2, 3, 4, 5}), 7, usual),
                  expected_uses(RetentionClass::LiveSession, pace_of({6}), 7, usual)};
@@ -3742,21 +3803,25 @@ void test_a_beginning_counts_by_the_conversations_behind_it() {
         return expected_uses(retention, pace_of(requests), request + 1U, usual);
     };
     turn(1, base(1, 1, 12, {}));
+    usual.sessions.observe(0);
     require(manager.prefix_expected_uses(system) ==
                     kPaceUnit + next_turns(RetentionClass::LiveSession, {1}) &&
                 manager.prefix_expected_uses({.digest = 1, .frontier = 12}) == 0,
             "a system prompt is not what another conversation begins with, or a question is");
     turn(2, base(2, 1, 20, {{12, 1}}));
+    usual.sessions.observe(1);
     usual.observe(1);
     require(manager.prefix_expected_uses(system) ==
                 kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2}),
             "the second turn of a conversation counted as another conversation");
     turn(3, base(3, 1, 11, {})); // the session starts over
+    usual.sessions.observe(2);
     usual.observe(1);
     require(manager.prefix_expected_uses(system) ==
                 2 * kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2, 3}),
             "a new chat of the same session did not count as a conversation");
     turn(4, base(4, 0, 13, {}));
+    usual.nameless.observe(0);
     require(manager.prefix_expected_uses(system) ==
                 3 * kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2, 3}) +
                     next_turns(RetentionClass::RecentPrivate, {4}),
@@ -5569,6 +5634,7 @@ int main() {
     run_test("retained source protection", test_retained_source_is_protected_until_terminal);
     run_test("session publication order", test_session_publication_order_controls_tied_source);
     run_test("expected uses", test_expected_uses_follow_the_pace);
+    run_test("new conversations", test_a_conversation_counts_by_those_that_return);
     run_test("turn points", test_turn_points_are_shares_of_the_turns);
     run_test("silent conversation", test_silent_conversation_gives_way_to_a_live_one);
     run_test("kept and replaced sessions", test_kept_and_replaced_sessions_have_their_own_pace);
