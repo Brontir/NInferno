@@ -208,8 +208,6 @@ void DenseExecution::check_drafter() const {
 void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePlan& out) const {
     const auto chunk   = static_cast<std::int32_t>(std::min(plan.prefill_chunk, plan.capacity));
     const auto context = static_cast<std::int32_t>(plan.capacity);
-    const auto window  = static_cast<std::int32_t>(plan.draft_window);
-    const std::int32_t width = window + 1;
     // A prefill chunk's append follows its forward, beside the chunk's ids, positions and rows.
     out.dflash_context =
         dflash_context_bytes(chunk, 1, false) + 2 * carved(chunk, 4) + carved(2, 4);
@@ -220,7 +218,11 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
         // The round's phases each start from an empty arena: the append of the compacted
         // features, the block pass, the verify (its tapped features and the target's call), and
         // the accept.
-        const std::int32_t columns = width * batch;
+        const auto rows = static_cast<std::uint32_t>(batch);
+        const auto window =
+            static_cast<std::int32_t>(qwen3_5::detail::speculative_round_window(plan, rows));
+        if (window == 0) { continue; }
+        const std::int32_t columns = (window + 1) * batch;
         const std::size_t verify =
             carved(std::int64_t(traits_.draft_feature_rows) * columns) +
             DensePass::workspace_bytes(model_, context, columns, columns);
@@ -231,7 +233,12 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
                       traits_.public_tokens, {false}, 1, window, batch, batch)
                 : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                       traits_.public_tokens, 1, window, batch, batch);
-        const std::size_t append   = dflash_context_bytes(width, batch, true);
+        // A row that ends appends every column its round may have brought.
+        std::size_t append = 0;
+        for (const std::uint32_t width : qwen3_5::detail::launched_widths(plan, rows)) {
+            append = std::max(append,
+                              dflash_context_bytes(static_cast<std::int32_t>(width), batch, true));
+        }
         const std::size_t proposal = dflash_proposal_bytes(plan.capacity, window, batch);
         out.dflash_round_append    = std::max(out.dflash_round_append, append);
         out.dflash_round           = std::max({out.dflash_round, append, proposal, verify, accept});

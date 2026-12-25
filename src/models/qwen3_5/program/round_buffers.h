@@ -20,14 +20,28 @@ inline constexpr std::uint32_t kMtpDecodeMaximumDrafts    = 15;
 inline constexpr std::uint32_t kMtpDecodeMaximumWidth     = kMtpDecodeMaximumDrafts + 1;
 inline constexpr std::uint32_t kDFlashDecodeMaximumDrafts = 15;
 inline constexpr std::uint32_t kDFlashDecodeMaximumWidth  = kDFlashDecodeMaximumDrafts + 1;
+static_assert(kMtpDecodeMaximumDrafts == kDFlashDecodeMaximumDrafts);
+
+// Whether the transfer formats hold `rows` rows of `drafts` drafts: as many as kMaximumConcurrency
+// rows of the widest window, or fewer rows of a wider one (one row's copy alone,
+// detail::LaunchWindowShape::alone).
+[[nodiscard]] constexpr bool holds_rows(std::uint64_t rows, std::uint64_t drafts) noexcept {
+    return rows != 0 && rows <= kMaximumConcurrency && drafts != 0 &&
+           rows * drafts <= std::uint64_t{kMaximumConcurrency} * kMtpDecodeMaximumDrafts;
+}
+
+static_assert(holds_rows(1, detail::kMaximumCopyDrafts));
 
 struct RoundStateSpec {
     std::int32_t hidden          = 0;
     std::int32_t output_rows     = 0;
     std::uint32_t batch_capacity = 1;
-    std::uint32_t draft_window   = 0;
-    SpeculativeBackend backend   = SpeculativeBackend::None;
-    bool causal_scoring          = false;
+    std::uint32_t draft_window   = 0; // the most drafts an MTP prompt's first proposal has
+    // The verify columns a speculative round's frame holds, those of all its rows together: each
+    // launch window lays its rows out in them (MtpDecodeState::laid_out).
+    std::uint32_t columns      = 0;
+    SpeculativeBackend backend = SpeculativeBackend::None;
+    bool causal_scoring        = false;
 };
 
 // The most ordinary decode steps one round runs back to back (ProgramImpl::launch_ordinary).
@@ -97,7 +111,8 @@ struct MtpDecodeEgress {
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumWidth> licensed_tokens{};
     std::array<std::int32_t, kMaximumConcurrency> licensed_counts{};
     std::array<std::int32_t, kMaximumConcurrency> accepted_drafts{};
-    // Step-major: all B rows for proposal step 0, followed by all B rows for step 1, etc.
+    // Step-major: the rows of proposal step 0, then those of step 1, etc., as many a step as the
+    // launch window's frame holds (MtpDecodeState::laid_out).
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> next_drafts{};
     std::array<std::int32_t, kMaximumConcurrency> next_extents{};
     // The rest belongs to an engine with side drafts (MtpBatchContext::side_drafts); the
@@ -129,9 +144,10 @@ struct DFlashPrefillIngress {
 // produced and verified in the same round, so no draft state crosses the round boundary.
 //
 // In an engine with side drafts the round itself gives a row's columns, draft_room[b] past the
-// pending token's, to the likeliest of the choices its drafter weighed (ops::
-// speculative_prepare_draft_columns; whole_chains[b]: to its chain alone), and works out every
-// column's RoPE position from the first one's.
+// pending token's, to the likeliest of the choices its drafter weighed and of the row's copy
+// (ops::speculative_prepare_draft_columns; whole_chains[b]: to its chain alone), and works out
+// every column's RoPE position from the first one's. The copy (detail::CopyDrafts) has
+// copy_counts[b] tokens, each with the chance that it misses.
 struct DFlashDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> execution_frontiers{};
@@ -145,6 +161,9 @@ struct DFlashDecodeIngress {
         target_rope_positions{};
     std::array<std::int32_t, kMaximumConcurrency> draft_room{};
     std::array<std::int32_t, kMaximumConcurrency> whole_chains{};
+    std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumDrafts> copies{};
+    std::array<float, kMaximumConcurrency * kDFlashDecodeMaximumDrafts> copy_misses{};
+    std::array<std::int32_t, kMaximumConcurrency> copy_counts{};
     std::array<std::int32_t, kMaximumConcurrency> text_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> dflash_kv_table_rows{};
     std::array<std::int32_t, kMaximumConcurrency> active_lanes{};
@@ -159,9 +178,11 @@ struct DFlashDecodeEgress {
     std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumWidth> licensed_tokens{};
     std::array<std::int32_t, kMaximumConcurrency> licensed_counts{};
     std::array<std::int32_t, kMaximumConcurrency> accepted_drafts{};
-    // Of an engine with side drafts: the drafts of row b's chain it verified, its columns with the
-    // side drafts', and what the accept says of it (ops::SpeculativeSideDrafts).
+    // Of an engine with side drafts: the drafts of row b's chain it verified, those of them that
+    // are its copy's alone, its columns with the side drafts', and what the accept says of it
+    // (ops::SpeculativeSideDrafts).
     std::array<std::int32_t, kMaximumConcurrency> chain_extents{};
+    std::array<std::int32_t, kMaximumConcurrency> copied_drafts{};
     std::array<std::int32_t, kMaximumConcurrency> valid_columns{};
     std::array<std::int32_t, kMaximumConcurrency> last_columns{};
     std::array<std::int32_t, kMaximumConcurrency> moved_from{};
@@ -350,18 +371,23 @@ struct MtpDecodeState {
     Tensor ar_valid_columns;
 
     MtpDecodeState() = default;
+    // The storage: its column-shaped tensors are one run of columns until laid_out().
     MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& layout,
-                   std::uint32_t batch_capacity, std::uint32_t draft_window);
+                   std::uint32_t batch_capacity);
 
-    // The same frame for a narrower draft window (at most this one's): every draft- or
-    // column-shaped tensor re-viewed as a contiguous prefix of its storage, so a round launched at
-    // that window reads and writes a dense [window + 1, batch] layout. Host ingress rows and egress
-    // rows are strided by the narrower window as well.
-    [[nodiscard]] MtpDecodeState narrowed(std::uint32_t draft_window) const;
+    // The frame of the launches of up to `rows` rows that verify `drafts` drafts a row and whose
+    // drafter proposes `depth` for the next round: every draft- or column-shaped tensor a dense
+    // [drafts + 1, rows] prefix of its storage, the host's transfer rows strided alike.
+    [[nodiscard]] MtpDecodeState laid_out(std::uint32_t rows, std::uint32_t drafts,
+                                          std::uint32_t depth) const;
 
     // The same frame for its first `rows` batch rows: every batch-shaped tensor sliced along its
     // batch axis (what one decode body of that batch size reads and writes).
     [[nodiscard]] MtpDecodeState rows(std::int32_t rows) const;
+
+private:
+    // The tensors in the host's transfer formats, for `batch` rows of `drafts` drafts.
+    void bind_transfers(std::int32_t batch, std::int32_t drafts);
 };
 
 struct DFlashDecodeState {
@@ -376,6 +402,9 @@ struct DFlashDecodeState {
     Tensor target_rope_positions;
     Tensor draft_room;
     Tensor whole_chains;
+    Tensor copies;
+    Tensor copy_misses;
+    Tensor copy_counts;
     Tensor text_kv_table_rows;
     Tensor dflash_kv_table_rows;
     Tensor active_lanes;
@@ -386,6 +415,7 @@ struct DFlashDecodeState {
     Tensor licensed_counts;
     Tensor accepted_drafts;
     Tensor chain_extents;
+    Tensor copied_drafts;
     Tensor verified_columns;
     Tensor last_columns;
     Tensor moved_from;
@@ -414,11 +444,16 @@ struct DFlashDecodeState {
 
     DFlashDecodeState() = default;
     DFlashDecodeState(DeviceSpan backing, const DFlashDecodeStateLayout& layout,
-                      std::uint32_t batch_capacity, std::uint32_t draft_window);
+                      std::uint32_t batch_capacity);
 
-    // As MtpDecodeState::narrowed(), for a window whose rows draft `chain` tokens and verify
-    // `draft_window` (at least as many: the rest are side drafts).
-    [[nodiscard]] DFlashDecodeState narrowed(std::uint32_t draft_window, std::uint32_t chain) const;
+    // As MtpDecodeState::laid_out(), for launches whose drafter drafts `chain` of the `drafts`
+    // tokens a row verifies (the rest are side drafts and copies), or none of them (0: they are the
+    // host's copies), and which append up to `append` columns of the round before to its context.
+    [[nodiscard]] DFlashDecodeState laid_out(std::uint32_t rows, std::uint32_t drafts,
+                                             std::uint32_t chain, std::uint32_t append) const;
+
+private:
+    void bind_transfers(std::int32_t batch, std::int32_t drafts);
 };
 
 struct RoundState {

@@ -1938,7 +1938,7 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
             options_.offline ? nullptr : &fetch);
         inputs.drafter_bytes                = drafter.bytes;
         inputs.proposal_planned       = drafter.proposal_planned;
-        inputs.proposal_drafter_bytes = drafter.proposal_drafter_bytes;
+        inputs.proposal_drafter             = drafter.proposal_drafter;
         inputs.drafter_state = drafter.state;
         inputs.drafter_geometry = drafter.assistant;
     }

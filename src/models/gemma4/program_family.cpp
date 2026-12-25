@@ -344,7 +344,7 @@ public:
             Target::workspace_bytes(model_, context, batch, batch) +
             ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, batch);
         if (drafter_ != nullptr) {
-            const auto width = static_cast<std::int32_t>(plan.draft_window) + 1;
+            const auto width = static_cast<std::int32_t>(qwen3_5::detail::widest_window(plan)) + 1;
             // A speculative round runs at most the widest speculative launch's rows.
             const auto rows = static_cast<std::int32_t>(
                 qwen3_5::detail::speculative_round_batches(plan));
@@ -367,7 +367,10 @@ public:
                 traits_.output_rows, model_.weights().output_head);
         }
         out.signals = gemma4::target_signal_bytes(
-            c_, context, drafter_ != nullptr ? static_cast<std::int32_t>(plan.draft_window) + 1 : 1,
+            c_, context,
+            drafter_ != nullptr
+                ? static_cast<std::int32_t>(qwen3_5::detail::widest_window(plan)) + 1
+                : 1,
             batch);
         out.general_capacity = std::max({out.text_prefill, out.ordinary_round, out.mtp_prefill,
                                          out.mtp_round, out.causal_score});
@@ -613,8 +616,7 @@ private:
             // (SpeculativeOptions::ngram_draft_tokens).
             const std::uint32_t depth = state.draft_depth == 0 ? k : state.draft_depth;
             if (!drafter_pass_ || batch_size <= 0 ||
-                batch_size > static_cast<std::int32_t>(kMaximumConcurrency) || k == 0 ||
-                k > qwen3_5::kMtpDecodeMaximumDrafts ||
+                !qwen3_5::holds_rows(static_cast<std::uint64_t>(batch_size), k) ||
                 depth > std::min<std::uint32_t>(k, gemma4::kMaximumMtpDraftTokens)) {
                 throw std::logic_error("Gemma 4 MTP decode batch state is incomplete");
             }
@@ -648,7 +650,9 @@ private:
                 auto scope          = core.work.scope();
                 const Tensor normed = pass_.forward(
                     core.work, fb.verify_ids.view({columns}), fb.target_positions.view({columns}),
-                    {.layers = layers, .batch = b, .places = state.side_drafts ? &places : nullptr},
+                    {.layers = layers,
+                     .batch  = b,
+                     .places = state.verifies_sides() ? &places : nullptr},
                     {.max_visible_keys = envelopes.target_verify.max_visible_keys,
                      .max_tokens       = width},
                     Activations::Verify);
@@ -667,10 +671,10 @@ private:
                 [this](auto& work, const Tensor& hidden, Tensor& logits) {
                     pass_.head(work, hidden, logits);
                 },
-                static_cast<std::int32_t>(depth), state.side_drafts ? &sides : nullptr);
+                static_cast<std::int32_t>(depth), state.verifies_sides() ? &sides : nullptr);
             // An accepted side draft's keys and values go to its place, where the drafter below
             // and the next rounds read them.
-            if (state.side_drafts) {
+            if (state.verifies_sides()) {
                 std::vector<ops::Gemma4KvLayer> owned;
                 for (std::int32_t i = 0; i < c_.layers; ++i) {
                     if (c_.owns_kv(i)) { owned.push_back(layers[static_cast<std::size_t>(i)]); }

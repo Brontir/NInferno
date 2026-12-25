@@ -114,18 +114,18 @@ struct QuantListing {
 // size from the target's own `listing`, a drafter repository's from its listing at the declared
 // revision (the hub's default branch may move) as the converter stores it beside a target of
 // `target_model_type` (convert::companion_drafter_bytes: a Qwen DFlash companion's projections at
-// Q8), a DFlash drafter's state from that revision's config.json.
+// Q8, or as the registry declares), a DFlash drafter's state from that revision's config.json.
 // One code for every plan of a model not converted yet: ninferno-serve --plan --no-load and its
 // start's memory check, ninferno-ui's /api/plan. `fetch` nullptr (offline): only the target's
 // listing is read. What is not known stays 0 / nullopt.
 struct AttachedDrafterMemory {
     std::uint64_t bytes = 0;
     std::optional<models::DrafterStateShape> state;
-    // Whether the target takes the converter's default proposal head (a Qwen target), and its
-    // DFlash companion's bytes as converted (0: none): what the head is priced on, per
-    // quantization with the row's MTP layers (DryRunInputs::proposal_drafter_bytes).
-    bool proposal_planned         = false;
-    double proposal_drafter_bytes = 0;
+    // Whether the target takes the converter's default proposal head (a Qwen target), and what a
+    // pass of its DFlash or DFlash2 companion reads as converted: what the head is priced on, per
+    // quantization with the row's MTP layers (DryRunInputs::proposal_drafter).
+    bool proposal_planned = false;
+    convert::BlockDrafter proposal_drafter;
     // A Gemma 4 assistant's geometry and formats, what its pass's workspace is sized on: a
     // converted artifact's bound ones (supplied_drafter_memory), an attached repository's from its
     // config with the formats its conversion may store it in (none for a published encoding).
@@ -173,11 +173,11 @@ struct DryRunInputs {
     // nullptr from it: `subject` for every quantization.
     std::function<const SpeculationSubject*(const QuantListing&)> subject_of;
     std::uint64_t drafter_bytes       = 0; // a separate drafter's weights, when known
-    // The default proposal head a Qwen conversion with MTP layers or a DFlash companion adds,
-    // priced for each quantization (proposal_bytes_at): whether one is planned and the
-    // companion's bytes (0: none).
-    bool proposal_planned         = false;
-    double proposal_drafter_bytes = 0;
+    // The default proposal head a Qwen conversion with MTP layers or a DFlash or DFlash2
+    // companion adds, priced for each quantization (proposal_bytes_at): whether one is planned and
+    // what the companion's pass reads.
+    bool proposal_planned = false;
+    convert::BlockDrafter proposal_drafter;
     // The row's own head (QuantListing::head_bytes, inputs_for); 0: the facts' head stands.
     std::uint64_t proposal_row_head_bytes = 0;
     // A DFlash drafter's state read from its config before it is downloaded (nullopt: unknown).
