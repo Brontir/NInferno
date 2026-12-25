@@ -270,10 +270,12 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
 
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan) {
-    if (select != nullptr && (plan == nullptr || select->logits != args.out_f32 ||
-                              !short_route(select->experts, select->top_k))) {
-        throw std::invalid_argument(
-            "moe: the router routes at most 256 experts and top-k 8, on its own logits");
+    // The CTA that routes waits for every logit it is told of.
+    if (select != nullptr &&
+        (plan == nullptr || select->logits != args.out_f32 || select->tokens != args.tokens ||
+         select->experts != args.rows || !short_route(select->experts, select->top_k))) {
+        throw std::invalid_argument("moe: the router routes its own call, of at most 256 experts "
+                                    "and top-k 8");
     }
     switch (args.tokens) {
     case 1:

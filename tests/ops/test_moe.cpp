@@ -1221,10 +1221,11 @@ int check_r8_wide_jobs() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
     Case c;
-    c.label          = "q4k/q5k E8 k2 H512 F256 (A8, every token alike)";
+    // More tasks of 32 values to quantize than the router's CTAs of eight rows have threads.
+    c.label          = "q4k/q5k E8 k2 H2048 F256 (A8, every token alike)";
     c.experts        = 8;
     c.top_k          = 2;
-    c.hidden         = 512;
+    c.hidden         = 2048;
     c.inter          = 256;
     c.shared_inter   = 0;
     c.gate_up        = QType::GGML_Q4_K;
@@ -2612,13 +2613,12 @@ int check_bank_refusals() {
 }
 
 // Two MoE layers in flight on one GPU at once (#882), as two engines run them: each its own stream
-// and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The
-// last-block tickets (the SIMT router's route ticket where its last CTA routes, the R8 down stage's
-// fused combine) are each call's own, so every call gives the bytes it gives alone. On one device
-// counter both grids counted in, a CTA could elect itself last before its own grid had stored and
-// route on the logits buffer's previous bytes: every call takes the next of three inputs, so those
-// bytes are another input's. Eager calls first, then each stream's calls replayed from its graph
-// (the tickets' addresses fixed in the graph, one workspace per stream).
+// and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The words
+// that a grid's CTAs leave one another (the SIMT router's logits, the tickets of the R8 down
+// stage's fused combine) are each call's own, so every call gives the bytes it gives alone. On
+// words that both grids shared, one would route on the other's logits: every call takes the next of
+// three inputs, so those are another input's. Eager calls first, then each stream's calls replayed
+// from its graph (the words' addresses fixed in the graph, one workspace per stream).
 int check_concurrent_streams() {
     namespace mo           = ops::detail::moe;
     constexpr int kInputs  = 3;   // a call's x is input (call % kInputs)

@@ -39,7 +39,7 @@
 // the expert's, and its BF16 gate row), whose three calls run on the branch stream beside the
 // router and the experts. --cold-code 1 runs 150 KiB of other code on every SM before a sample, as
 // the kernels between two calls of a model's step do: an SM keeps up to 128 KiB of code, and the
-// router's last CTA runs 40 KiB of it once.
+// CTA that routes runs 40 KiB of it once.
 // --ctas n has an SM hold n CTAs of the W4A8 tiles, 0 as many as fit (moe_w4a8_ctas chooses).
 //
 // Every row ends with a digest of the plan's output (one eager call): two builds whose digests
