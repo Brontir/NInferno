@@ -466,6 +466,54 @@ void test_closed_in_a_capture(bool keyed) {
     if (!faults.empty()) { throw std::runtime_error(name + ": " + faults.front()); }
 }
 
+// The last question sent again while somebody else's answer runs and every state is in use: the
+// turn may have to go on from an anchor well before it, and what the conversation holds past that
+// anchor goes. The page is closed before the question is read again. The next one has to find a
+// conversation that is whole: no point of it past its keys.
+void test_closed_on_the_way_back(bool keyed) {
+    ninferno::EngineOptions options                         = small_server(2, 4);
+    options.prefill_chunk                                   = 128;
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) {
+        const std::lock_guard lock(mutex);
+        leaving.reset();
+    };
+    const auto ask = [&](Chat& chat) { return engine.run(render(chat), 4).reused_prompt_tokens; };
+    Chat chat{.id = 1, .keyed = keyed}, other{.id = 2, .keyed = keyed};
+    chat.question_of(900);
+    (void)ask(chat);
+    chat.question_of(300);
+    (void)ask(chat);
+    for (const std::uint32_t tokens : {290U, 280U}) {
+        chat.other_question_of(tokens);
+        (void)ask(chat);
+    }
+    const std::uint32_t anchor = chat.before;
+    chat.question_of(10);
+    (void)ask(chat);
+    other.question_of(300);
+    (void)ask(other);
+    const std::uint64_t rounds            = engine.stats().decode_rounds;
+    const Served::Core::Submission beside = engine.submit(render(other), 4000);
+    while (engine.stats().decode_rounds < rounds + 2U) { std::this_thread::yield(); }
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(render(chat), 4));
+    }
+    chat.question_of(50);
+    const std::uint32_t reused = ask(chat);
+    const std::string name     = with("closed on the way back", keyed);
+    if (reused < anchor) {
+        throw std::runtime_error(name + ": the next turn went on from " + std::to_string(reused) +
+                                 ", not from " + std::to_string(anchor) + " at least");
+    }
+    const std::vector<std::string> faults = engine.model().texts.take_faults();
+    if (!faults.empty()) { throw std::runtime_error(name + ": " + faults.front()); }
+}
+
 } // namespace
 
 int main() {
@@ -495,6 +543,7 @@ int main() {
     test(test_page_on_the_host);
     test(test_mark_on_the_anchor);
     test(test_closed_in_a_capture);
+    test(test_closed_on_the_way_back);
     if (failed == 0) { std::cout << "OK conversations\n"; }
     return failed == 0 ? 0 : 1;
 }

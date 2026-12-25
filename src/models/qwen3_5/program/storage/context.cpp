@@ -804,11 +804,9 @@ bool ProgramImpl::can_retain_rewrite_checkpoint(const PreparedPromptData& prompt
                                          sequence.rewrite_checkpoint.frontier)) {
         return false;
     }
-    // A truncated endpoint keeps no checkpoint above the frontier it cuts back to.
-    if (reuse == ReusePath::PrivateTruncatedEndpoint &&
-        sequence.rewrite_checkpoint.frontier > reuse_base) {
-        return false;
-    }
+    // A turn keeps no checkpoint above the frontier it goes on from. The keys between the two are
+    // cut, and a request that ends before it has read them again would leave a point without keys.
+    if (sequence.rewrite_checkpoint.frontier > reuse_base) { return false; }
     if (sequence.rewrite_checkpoint.frontier == desired.frontier) { return true; }
     return is_rewrite_checkpoint_restore(reuse) &&
            sequence.rewrite_checkpoint.frontier == reuse_base && desired.frontier <= reuse_base;
