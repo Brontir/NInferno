@@ -73,6 +73,7 @@ inline constexpr std::string_view kCapturePlanner =
     "src/runtime/engine/context_cache/capture_planner.h";
 inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
 inline constexpr std::string_view kQwen4HcCut  = "src/ops/qwen4_hc/int8_cut.h";
+inline constexpr std::string_view kVoltaForm   = "src/ops/generic/volta_hmma_form.cpp";
 inline constexpr std::string_view kQ4LinearSwiglu =
     "src/ops/linear_swiglu/q4/q4_linear_swiglu_gemm_mma.cu";
 inline constexpr std::string_view kRope    = "src/ops/launcher/rope.cu";
@@ -269,6 +270,15 @@ inline constexpr Holdout h_qwen4_hc_cut = Holdout::checked(
     "how much slower the cut the law takes is than the call's best one, the mean of the calls",
     "1.9 %", "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)",
     "it picks one of the cuts that give the same bytes");
+
+inline constexpr Holdout h_volta_form = Holdout::checked(
+    "calls of 1, 4 and 8 columns in every form of the tile on a Quadro GV100, ten formats, "
+    "matrices "
+    "from 2048 rows to a head's 248320",
+    "IQ3_S and Q5_K",
+    "how much slower the form the law takes is than the call's best one, the mean of the calls",
+    "1.4 %", "tools/fits/volta_hmma/fit_form.py (DECISIONS 217)",
+    "it picks one of the forms that give the same bytes");
 
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kDramEta", h_decode_model},
@@ -735,6 +745,9 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
 
 // --- Kernels' own launch constants, fitted on lab boards.
 inline constexpr FittedHoldout kKernelHoldouts[] = {
+    {kVoltaForm, "kVoltaAloneSteps", h_volta_form},
+    {kVoltaForm, "kVoltaAroundSteps", h_volta_form},
+    {kVoltaForm, "kVoltaConvertSteps", h_volta_form},
     {kQwen4HcCut, "kDownStart", h_qwen4_hc_cut},
     {kQwen4HcCut, "kSliceLoad", h_qwen4_hc_cut},
     {kQwen4HcCut, "kUpStart", h_qwen4_hc_cut},

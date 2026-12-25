@@ -11,8 +11,8 @@
 // leaves an SM's registers unused, and lose on a head, whose thousands of CTAs do not.
 //
 // The three constants: tools/fits/volta_hmma/fit_form.py, 592 calls of twelve formats on a Quadro
-// GV100. What the law picks is 1.6 % slower than a call's best form in the mean. One rule a format,
-// as at first, was 5 %, and 20 to 50 % on heads of 248320 rows by 2048.
+// GV100. The form it picks is 1.4 % slower than a call's best one in the mean. A rule by format was
+// 4.7 % slower and on a head of 248320 rows by 2048 up to 42 %.
 #include "core/arch_registry.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm_internal.h"
@@ -31,8 +31,8 @@ namespace {
 
 constexpr int kWarps = 4; // a team (generic_volta_hmma.cuh)
 
-constexpr double kVoltaAloneSteps   = 1500; // a warp by itself, a superblock
-constexpr double kVoltaAroundSteps  = 2500; // a warp, around its loop
+constexpr double kVoltaAloneSteps   = 1300; // a warp by itself, a superblock
+constexpr double kVoltaAroundSteps  = 7000; // a warp, around its loop
 constexpr double kVoltaConvertSteps = 1300; // a launch that converts x
 
 // The facts of a tile of eight columns: how many of its CTAs an SM holds, and the instructions of a

@@ -886,6 +886,10 @@ const std::vector<NotRule>& not_rules() {
         {"generic_tiled.cuh", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
         {"generic_tiled.cuh", "kGroupBytes", 1, "a codec's group size (a layout fact)"},
         {"generic_tiled.cuh", "kMinTerm", 5, "a kernel's own accumulation term (a codec fact)"},
+        {"generic_gemm_internal.h", "kVoltaHmmaColumns", 1,
+         "a kernel's tile tokens (a tile shape): a wider call takes several launches"},
+        {"generic_routes.cpp", "kStageBytes", 1,
+         "eight staged tokens of a superblock (a layout fact)"},
         {"generic_volta_cutlass_sizes.cpp", "kChunkWeightBytes", 1,
          "Volta's decode chunk: 140 MiB of FP16 (a scratch size, derived in the comment from the "
          "memory it may take)"},
