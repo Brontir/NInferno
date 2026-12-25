@@ -20,8 +20,8 @@ struct BufferPart {
 // A call's time is its row's less that of a row of fillers alone. The two rows must therefore read
 // the filler's bytes from the same place. Where the projection read a part of what the next step
 // evicted with, the row of fillers found that part in the L2 and the call's row, whose weight had
-// driven it out, did not, and the call paid for it: 55 of 166 us for a weight of 95 MB on an RTX
-// 4090, 37 of 105 on an RTX 5090.
+// driven it out, did not, and the call paid for it: 54 of 166 us for a weight of 100 MB on an RTX
+// 4090, 35 of 103 on an RTX 5090.
 struct FillerStep {
     BufferPart evicted, projected;
 };
