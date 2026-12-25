@@ -103,6 +103,7 @@ struct KernelWarmUpResolution {
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
     std::size_t planned_bytes             = 0; // the selected rung's allowances for them
+    std::size_t allowance_bytes           = 0; // for the code and the stack, run or not
     std::size_t stack_limit_before_bytes = 0;
     std::size_t stack_limit_bytes         = 0;
     std::size_t stack_limit_planned_bytes = 0; // plan_frame_bytes

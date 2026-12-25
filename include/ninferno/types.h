@@ -1856,6 +1856,9 @@ struct MemorySummary {
     double kernel_warm_up_seconds                 = 0.0;
     std::size_t kernel_warm_up_lasting_bytes      = 0;
     std::size_t kernel_warm_up_planned_bytes      = 0; // of them, by the selected plan
+    // What the kernels' code and per-thread stack may take. A start with every sizing option given
+    // runs no warm-up and keeps nothing for it: the kernels take it from what that plan leaves.
+    std::size_t kernel_memory_allowance_bytes     = 0;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::size_t stack_limit_planned_bytes         = 0; // the frame the plan keeps memory for

@@ -44,6 +44,7 @@ template <class Instance>
     out.kernel_warm_up_seconds            = warm_up.seconds;
     out.kernel_warm_up_lasting_bytes              = warm_up.lasting_bytes;
     out.kernel_warm_up_planned_bytes              = warm_up.planned_bytes;
+    out.kernel_memory_allowance_bytes             = warm_up.allowance_bytes;
     out.stack_limit_before_bytes          = warm_up.stack_limit_before_bytes;
     out.stack_limit_bytes                 = warm_up.stack_limit_bytes;
     out.stack_limit_planned_bytes                 = warm_up.stack_limit_planned_bytes;

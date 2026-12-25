@@ -775,6 +775,97 @@ void test_graph_classes_follow_launches() {
            "651 nodes take three steps of the driver's");
 }
 
+// The plan keeps memory for the nodes a start captures, its kernels and up to two copies, and not
+// for twice as many. The largest captures of decision 187 where a model's mix of formats, its
+// offloaded experts or --activations exact give a layer more kernels than the family's other
+// models have.
+void test_graph_nodes_cover_captures() {
+    using m::StateFamily;
+    using ninferno::SpeculativeBackend;
+    const auto shape = [](StateFamily family, std::uint32_t full, std::uint32_t sliding,
+                          std::int32_t head_dim, bool experts) {
+        auto rules                 = rules_of(family, 32'768);
+        rules.model.full_layers    = full;
+        rules.model.sliding_layers = sliding;
+        rules.model.layers         = full + sliding;
+        rules.model.head_dim       = head_dim;
+        rules.model.kv_heads       = 8;
+        rules.model.query_heads    = 48;
+        rules.model.experts        = experts;
+        return rules;
+    };
+
+    struct Capture {
+        const char* what;
+        q36::detail::GraphRules rules;
+        q36::detail::CapturedRound round;
+        std::uint32_t kernels;
+        bool exact;
+    };
+
+    const auto glimmer = shape(StateFamily::DenseDecoder, 13, 39, 128, false);
+    const auto gptoss  = shape(StateFamily::DenseDecoder, 12, 12, 64, true);
+    const auto gemma   = shape(StateFamily::Gemma4, 5, 25, 512, true);
+    const auto inkling = shape(StateFamily::Inkling2, 48, 0, 128, true);
+    auto qwen4         = shape(StateFamily::Qwen4, 40, 0, 128, true);
+
+    qwen4.model.indexer_dense_keys = 2051;
+    const std::array<Capture, 14> captures{{
+        {"Muse Glimmer 30B UD-IQ3_XXS, a step of two rows", glimmer, {.batch = 2}, 999, false},
+        {"the same, a round of eight behind DFlash",
+         glimmer,
+         {.batch = 8, .drafts = 3, .chain = 3, .steps = 3},
+         1151,
+         false},
+        {"the same, exact, a step of one", glimmer, {.batch = 1}, 635, true},
+        {"the same, exact, a step of eight", glimmer, {.batch = 8}, 999, true},
+        {"the same, exact, a round of four",
+         glimmer,
+         {.batch = 4, .drafts = 3, .chain = 3, .steps = 3},
+         902,
+         true},
+        {"the same, exact, a round of eight",
+         glimmer,
+         {.batch = 8, .drafts = 3, .chain = 3, .steps = 3},
+         1411,
+         true},
+        {"gpt-oss 20B, a step of two", gptoss, {.batch = 2}, 320, false},
+        {"gpt-oss 20B, exact, a step of eight", gptoss, {.batch = 8}, 441, true},
+        {"gpt-oss 20B, exact, a round of eight",
+         gptoss,
+         {.batch = 8, .drafts = 3, .chain = 3, .steps = 3},
+         633,
+         true},
+        {"Gemma 4 26B, experts offloaded, a step of two", gemma, {.batch = 2}, 493, false},
+        {"Inkling 2 Mini, a step", inkling, {.batch = 1}, 1946, false},
+        {"Qwen4 35B, experts offloaded, a step of four", qwen4, {.batch = 4}, 999, false},
+        {"the same, a round of three",
+         qwen4,
+         {.batch = 3, .drafts = 15, .chain = 2, .steps = 2},
+         1727,
+         false},
+        {"the same, a copy of 63", qwen4, {.batch = 1, .drafts = 63, .chain = 63}, 1524, false},
+    }};
+    for (const Capture& c : captures) {
+        auto rules    = c.rules;
+        rules.exact   = c.exact;
+        rules.backend = c.round.drafts == 0 ? SpeculativeBackend::None
+                        : rules.model.family == StateFamily::DenseDecoder
+                            ? SpeculativeBackend::DFlash
+                            : SpeculativeBackend::Mtp;
+        if (rules.backend == SpeculativeBackend::DFlash) {
+            rules.model.drafter = m::DrafterStateShape{.local_layers = 8, .window = 4096};
+        }
+        std::uint32_t planned = 0;
+        for (const auto& profile : q36::detail::graph_profiles(rules, c.round)) {
+            planned = std::max(planned, profile.nodes);
+        }
+        expect(planned >= c.kernels + 2 && planned <= 2 * c.kernels,
+               std::string(c.what) + ": " + std::to_string(planned) + " nodes planned, " +
+                   std::to_string(c.kernels) + " kernels captured");
+    }
+}
+
 // DFlash graphs of one topology class share one executable, switched by cudaGraphExecUpdate: the
 // drafter's sliding attention must take the same route (direct, or split with its reduce kernel) at
 // every profile of a class. The Qwen3.6 drafter queries k + 1 columns, the dense drafter its whole
@@ -899,6 +990,7 @@ void test_truncated_reuse_frontier() {
 
 int main() {
     test_graph_classes_follow_launches();
+    test_graph_nodes_cover_captures();
     test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend::DFlash);
     test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend::DFlash2);
     test_decoder_layout();

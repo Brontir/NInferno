@@ -624,6 +624,12 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                                               : "; raised last by " + memory.stack_limit_source,
             product::format_pretty_bytes(memory.host_pin_device_bytes),
             product::format_pretty_bytes(memory.graph_returned_bytes));
+    } else if (memory.available_after_startup_bytes < memory.kernel_memory_allowance_bytes) {
+        logger_->warn("capacity | with every size given nothing is kept for the kernels' code and "
+                      "stack: {} are free, and their first launches may take {}; a smaller "
+                      "--kv-capacity or --max-context leaves more",
+                      product::format_pretty_bytes(memory.available_after_startup_bytes),
+                      product::format_pretty_bytes(memory.kernel_memory_allowance_bytes));
     }
 
     {

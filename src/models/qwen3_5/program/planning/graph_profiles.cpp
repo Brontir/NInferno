@@ -100,9 +100,11 @@ std::vector<GraphExecutionProfile> masked_draft_ranges(SpeculativeBackend backen
 }
 
 // The kernels a round launches a layer of the model, its once-a-round share apart: the most of the
-// captures of decision 187 (eleven models on nine boards). The norms, the mixers' own kernels and
-// the attention are the family's; a linear takes one to three by its format and route, and those
-// alone differ between boards and formats: a plain step of Qwen3.8 27B has 735 to 1077 nodes.
+// captures of decision 187 (thirteen models on nine boards; an MoE's with its experts offloaded
+// too). The norms, the mixers' own kernels and the attention are the family's; a linear takes one
+// to three by its format and route, and those alone differ between boards and formats: a plain
+// step of Qwen3.8 27B has 735 to 1077 nodes, one of Muse Glimmer 30B 686 for one row and 999 for
+// two, whose activations each of its six linears quantizes in a kernel of its own.
 struct RoundKernels {
     double plain;  // a plain step's
     double verify; // a round's verify, with its share of the acceptance
@@ -115,18 +117,19 @@ struct RoundKernels {
 RoundKernels round_kernels(const StateShape& model) {
     switch (model.family) {
     case StateFamily::Gemma4:
-        if (model.experts) { return {14.6, 21.6, 21.6, 30, 46, 0}; }
+        if (model.experts) { return {16.2, 21.6, 21.6, 30, 46, 0}; }
         return model.layer_inputs ? RoundKernels{14.9, 16.6, 16.6, 26, 46, 0}
                                   : RoundKernels{13.3, 15.2, 15.2, 24, 46, 0};
     case StateFamily::DenseDecoder:
-        return model.experts ? RoundKernels{11.6, 12.5, 14, 24, 0, 240}
-                             : RoundKernels{12.5, 12.5, 14, 24, 0, 130};
+        return model.experts ? RoundKernels{13, 13, 14, 24, 0, 240}
+                             : RoundKernels{19.1, 19.4, 18.4, 24, 0, 130};
     case StateFamily::NemotronH:
         return {12.9, 14, 14, 24, 25, 0};
     case StateFamily::Qwen4:
-        return {22.6, 35, 35, 40, 43, 0};
+        return {24.8, 40.6, 40.6, 46, 43, 0};
+    case StateFamily::Inkling2:
+        return {40.4, 40.4, 40.4, 56, 0, 0};
     case StateFamily::Qwen35:
-    case StateFamily::Inkling2: // not captured: the largest of the families without experts
         break;
     }
     return {17, 18, 20, 34, 24, 170};
@@ -201,14 +204,18 @@ std::uint32_t round_nodes(const GraphRules& rules, const CapturedRound& round,
                           const FrontierLaunches& launches) {
     const RoundKernels k       = round_kernels(rules.model);
     const std::uint32_t tokens = round.batch * (round.drafts + 1U);
-    const double layer         = round.drafts == 0                           ? k.plain
-                                 : rules.exact && tokens > kExactPartColumns ? k.wide
-                                 : rules.exact                               ? k.exact
-                                                                             : k.verify;
-    double nodes               = kOnceKernels + layer * rules.model.layers;
+    const double layer = round.drafts == 0 ? (rules.exact ? std::min(k.plain, k.exact) : k.plain)
+                         : rules.exact && tokens > kExactPartColumns ? k.wide
+                         : rules.exact                               ? k.exact
+                                                                     : k.verify;
+    double nodes       = kOnceKernels + layer * rules.model.layers;
     if (rules.model.indexer_dense_keys == 0) {
-        // The table has an attention of two kernels.
-        nodes += std::max(launches.target - 2, 0) * static_cast<double>(rules.model.full_layers);
+        // The table has an attention of two kernels. A dense model's sliding layers run the kernel
+        // of its full ones, a launch a row under --activations exact.
+        const bool dense = rules.model.family == StateFamily::DenseDecoder;
+        const std::uint32_t attends =
+            rules.model.full_layers + (dense ? rules.model.sliding_layers : 0U);
+        nodes += std::max(launches.target - 2, 0) * static_cast<double>(attends);
     }
     if (round.drafts != 0) {
         nodes += kAcceptKernels;

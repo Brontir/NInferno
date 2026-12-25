@@ -1282,7 +1282,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // driver keeps a destroyed graph's memory for the next graph, so once the probe built the
     // rung's graph set, the served Program's identical set takes that memory again and the plan
     // reserves no graph allowance for it.
-    KernelWarmUpResolution warm_up;
+    KernelWarmUpResolution warm_up{.allowance_bytes = warm_up_allowance};
     // The free memory the warm-up's last check measured (the plan summary's shortfalls after a
     // move).
     std::uint64_t last_measured = free_after_weights;
