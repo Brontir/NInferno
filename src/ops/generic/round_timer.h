@@ -101,8 +101,9 @@ private:
     [[nodiscard]] std::vector<double> time(std::span<DecodeGraphExecutable* const> rows);
     // Launches the timer's row and `row` in turn until the board's pace has settled: a board that
     // has rested raises its clocks again. `back`: or until the pace it had is back, behind a turn
-    // that left it.
-    void settle(DecodeGraphExecutable& row, bool back);
+    // that left it. Returns the milliseconds it waited for the pace: a hold of the stream that
+    // woke the board meanwhile (wake_board) is none of them, the wait begins behind it.
+    double settle(DecodeGraphExecutable& row, bool back);
     [[nodiscard]] bool waits() const; // whether a turn off the pace is still waited for
 
     cudaStream_t stream_;

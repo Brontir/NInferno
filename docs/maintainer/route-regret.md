@@ -353,7 +353,7 @@ kernel.
 - *It lowers its clocks while it has little to do.* A board keeps the clocks of its work only
   while it works for about half of the time or more: a third does not hold them, a half does.
   After two seconds of less it runs at the clocks it idles at, and stays there through the first
-  100 to 300 ms of the work that follows, however much of it there is. By a kernel of register
+  80 to 300 ms of the work that follows, however much of it there is. By a kernel of register
   arithmetic and one that reads 64 MB, timed around rests and around work for a part of the time
   (`tools/bench/board_wake/board_wake.cu`; an RTX 5090 and an RTX 5070 Ti kept their clocks
   through ten seconds of rest):

@@ -412,6 +412,8 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         report.duels_unpaced -= !h.paced;
         return true;
     };
+    // The calls whose timing was dropped so, and whether each was timed again since.
+    std::map<const Group*, bool> on_the_way;
     // The calls to time, the worthiest first; those dropped come back to the front.
     std::deque<const Group*> todo;
     for (const std::size_t i : order) todo.push_back(&groups[i]);
@@ -426,15 +428,20 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
             ++report.no_room;
             continue;
         }
-        if (auto duel = held(g)) duels.push_back(std::move(*duel));
+        if (auto duel = held(g)) {
+            duels.push_back(std::move(*duel));
+            if (const auto dropped = on_the_way.find(&g); dropped != on_the_way.end()) {
+                dropped->second = true;
+            }
+        }
         std::vector<const Group*> again;
         std::erase_if(duels, [&](const Held& h) {
             if (!timed_on_the_way(h)) return false;
             again.push_back(h.group);
+            on_the_way[h.group] = false;
             return true;
         });
         todo.insert(todo.begin(), again.begin(), again.end());
-        report.again += static_cast<int>(again.size());
         report.busy = std::ssize(duels) >= kTelling && busy();
     }
     // A start with few calls times them again and again, for the rows to tell. Work with a period
@@ -457,7 +464,14 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         });
     }
     // What the seconds left no time to take again is the next start's.
-    report.left += static_cast<int>(std::erase_if(duels, timed_on_the_way));
+    report.left += static_cast<int>(std::erase_if(duels, [&](const Held& h) {
+        if (!timed_on_the_way(h)) return false;
+        on_the_way[h.group] = false;
+        return true;
+    }));
+    for (const auto& [call, timed_again] : on_the_way) {
+        ++(timed_again ? report.again : report.again_left);
+    }
     // Other work shows in every row timed, those of the duels the board left its pace in too.
     report.busy = busy();
     report.unpaced = static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.paced; }));
@@ -520,10 +534,13 @@ std::string DuelReport::text() const {
             ", left to the next start");
     }
     // A board that came to its pace only while the start timed, the wake behind it (wake_board):
-    // what it timed before was timed again, or is left where the seconds were over.
-    if (again > 0) {
-        say("the board was still coming to its pace under " + count(again, "call") +
-            ", timed again");
+    // what it timed before was timed again, or is the next start's where the seconds were over.
+    if (again + again_left > 0) {
+        say("the board was still coming to its pace under " + count(again + again_left, "call") +
+            (again_left == 0 ? ", timed again"
+             : again == 0    ? ", left to the next start"
+                             : ", " + std::to_string(again) + " timed again, " +
+                                std::to_string(again_left) + " left to the next start"));
     }
     if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
     if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");

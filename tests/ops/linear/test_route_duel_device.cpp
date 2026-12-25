@@ -88,11 +88,18 @@ void capture(const std::vector<Layer>& layers, cudaStream_t stream, Launch&& lau
     cuda_check(cudaGraphDestroy(graph), "destroy");
 }
 
-// Another program's work on the board while it lives: a copy in video memory, then as long a pause,
-// by the board's clock. By the host's it slept too long beside a build on every thread of the
-// machine. Both are shorter than a row of the duel, so that no two rows meet the same work: beside
-// a millisecond of each, a row was all inside the copies or all outside, and a route whose rows
-// all were inside showed nothing.
+// Another program's work on the board while it lives: a copy in video memory and kernels on every
+// multiprocessor, then as long a pause, by the board's clock. By the host's it slept too long
+// beside a build on every thread of the machine. Both are shorter than a row of the duel, so that
+// no two rows meet the same work: beside a millisecond of each, a row was all inside the work or
+// all outside, and a route whose rows all were inside showed nothing.
+//
+// The copy alone takes the memory and leaves the multiprocessors to the duel: beside it an RTX
+// 2080 Ti at the clocks of its work kept its pace in all 16 duels of a start and showed 1 to 20 %
+// of the rows lengthened, under what tells a busy board, twice of two. A start was called busy
+// there only while the board still raised its clocks under the duels (3 to 13 of 16 off the pace,
+// one start of six not), which a wake before the first row ends (core/tune_timer.h). With the
+// kernels 82 to 86 % of the rows were lengthened, three starts of three.
 class OtherWork {
 public:
     explicit OtherWork(int device) : thread_([this, device] { run(device); }) {
@@ -113,10 +120,12 @@ private:
         {
             DeviceBuffer from(kBytes), to(kBytes);
             TuneTimer turns(stream, 0, 64);
+            int turn = 0;
             for (; !stop_; started_ = true) {
                 turns.set_lead_us(turns.median_us([&](cudaStream_t s) {
                     cuda_check(cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, s),
                                "copy");
+                    turns.evict(turn++ % 2);
                 }));
             }
         }
@@ -225,7 +234,6 @@ void check_own(cudaStream_t stream) {
     set_route_duel({}, {}, "");
 }
 
-// A start's line names the calls whose timing the board left its pace in.
 // The wake of a board (core/tune_timer.h): behind a rest that takes one to the clocks it idles at,
 // a timer's samples take what they took at work. Without the wake an RTX 2080 Ti's row took 1.24
 // times as long. A board that serves slower for a reason of its own (the limit of its power, its
@@ -258,6 +266,8 @@ void check_wake(cudaStream_t stream) {
     check(!held_again, "and a board at work is not held");
 }
 
+// A start's line names the calls whose timing the board left its pace in, and those it timed
+// while it was still coming to its pace.
 void check_line() {
     DuelReport report;
     report.held    = 20;
@@ -294,6 +304,15 @@ void check_line() {
     check(woken.text() == "route duel: 21 calls timed in 0.7 s, 5 took another route; the board "
                           "was still coming to its pace under 3 calls, timed again",
           "a start says how many calls it timed again behind a board that came to its pace late");
+    woken.again_left = 2;
+    check(woken.text() == "route duel: 21 calls timed in 0.7 s, 5 took another route; the board "
+                          "was still coming to its pace under 5 calls, 3 timed again, 2 left to "
+                          "the next start",
+          "and how many of them the seconds left to the next start");
+    woken.again = 0;
+    check(woken.text().ends_with("the board was still coming to its pace under 2 calls, left to "
+                                 "the next start"),
+          "which it does not call timed again where none was");
     DuelReport none;
     none.left = none.not_worth = 48;
     check(none.text() == "route duel: no call timed: the 48 calls with another kernel to try "

@@ -100,7 +100,7 @@ int round_launches(std::size_t weight_bytes) {
 RoundTimer::RoundTimer(cudaStream_t stream, std::size_t signal_bytes)
     : stream_(stream), signal_bytes_(signal_bytes), timer_(stream, 0, kRowsAtOnce) {}
 
-void RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
+double RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
     using Clock = std::chrono::steady_clock;
     if (!paced_) {
         // What a model's round leaves of a kernel's traces, and nothing of any call: as many of
@@ -138,6 +138,7 @@ void RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
         pace_.take_last();
         ++unsettled_;
     }
+    return ms();
 }
 
 bool RoundTimer::waits() const {
@@ -164,9 +165,7 @@ std::vector<double> RoundTimer::time(std::span<DecodeGraphExecutable* const> row
             break;
         }
         ++retaken_;
-        const auto from = Clock::now();
-        settle(*rows.back(), true);
-        waited_ms_ += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+        waited_ms_ += settle(*rows.back(), true);
     }
     std::vector<double> timed;
     for (std::size_t i = 1; i < us.size(); i += 2) timed.push_back(us[i]);
