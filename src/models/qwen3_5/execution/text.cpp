@@ -1127,49 +1127,48 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
                                                             : io_.backend_kv_table_row)
         : active_kv_table_rows_ != nullptr ? *active_kv_table_rows_
                                            : io_.text_kv_table_row;
-    const bool qsa_done = q4_input_ != nullptr &&
-                          qwen4_qsa_attention(fidx, q4_mtp_, *q4_input_, qn, kn, v, gate, a, ph);
-    if (qsa_done) {
-        // QSA selected the keys and attended (the gate applied).
-    } else if (active_sequence_batch_ != 0) {
+    const Qwen4IndexerParameters* indexer = q4_input_ != nullptr ? qwen4_indexer(q4_mtp_) : nullptr;
+    const ops::AttentionHeadGeometry geometry{dimension(config_.attention->head_dim),
+                                              dimension(config_.attention->num_attention_heads),
+                                              dimension(config_.attention->num_key_value_heads)};
+    const auto scale =
+        static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim)));
+    const auto cache = (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx);
+    // The dense causal kernels take the first `dense` rows, QSA the others (after them: it reads
+    // the keys they append).
+    const std::int32_t dense = indexer != nullptr ? qwen4_dense_rows(T, ph, cache.storage) : T;
+    if (dense == T && active_sequence_batch_ != 0) {
         const std::int32_t width = active_sequence_width_;
         if (width <= 0 || width * active_sequence_batch_ != T) {
             throw std::logic_error("Text sequence batch binding does not match aggregate columns");
         }
-        Tensor q_batch        = qn.view({dimension(config_.attention->head_dim),
-                                         dimension(config_.attention->num_attention_heads), width,
-                                         active_sequence_batch_});
-        Tensor k_batch        = kn.view({dimension(config_.attention->head_dim),
-                                         dimension(config_.attention->num_key_value_heads), width,
-                                         active_sequence_batch_});
-        Tensor v_batch        = v.view({dimension(config_.attention->head_dim),
-                                        dimension(config_.attention->num_key_value_heads), width,
-                                        active_sequence_batch_});
-        Tensor a_batch        = a.view({dimension(config_.attention->head_dim),
-                                        dimension(config_.attention->num_attention_heads), width,
-                                        active_sequence_batch_});
-        Tensor position_batch = cache_positions.view({width, active_sequence_batch_});
+        const auto batched = [&](const Tensor& t) {
+            return t.view({t.ne[0], t.ne[1], width, active_sequence_batch_});
+        };
+        Tensor a_batch          = batched(a);
+        const Tensor gate_batch = batched(gate);
         const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
-        const Tensor* const places = active_sides_ != nullptr ? &active_sides_->places : nullptr;
-        const Tensor gate_batch = gate.view({dimension(config_.attention->head_dim), dimension(config_.attention->num_attention_heads), width, active_sequence_batch_});
         ops::causal_softmax_attention(
-            q_batch, k_batch, v_batch, position_batch, valid, kv_table_rows,
-            {dimension(config_.attention->head_dim),
-             dimension(config_.attention->num_attention_heads),
-             dimension(config_.attention->num_key_value_heads)},
-            static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
-            (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
-            *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(), &gate_batch,
-            places);
-    } else {
-        ops::causal_softmax_attention(
-            qn, kn, v, cache_positions, Tensor{}, kv_table_rows,
-            {dimension(config_.attention->head_dim),
-             dimension(config_.attention->num_attention_heads),
-             dimension(config_.attention->num_key_value_heads)},
-            static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
-            (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
-            *active_causal_attention_envelope_, work_, a, ctx_.execution_view(), &gate);
+            batched(qn), batched(kn), batched(v),
+            cache_positions.view({width, active_sequence_batch_}), valid, kv_table_rows, geometry,
+            scale, cache, *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(),
+            &gate_batch, active_sides_ != nullptr ? &active_sides_->places : nullptr);
+    } else if (dense > 0) {
+        const auto first = [&](const Tensor& t, int dim) {
+            return dense < T ? t.slice(dim, 0, dense) : t;
+        };
+        auto envelope = *active_causal_attention_envelope_;
+        envelope.max_visible_keys -= static_cast<std::uint32_t>(T - dense);
+        envelope.min_visible_keys = std::min(envelope.min_visible_keys, envelope.max_visible_keys);
+        Tensor a_rows             = first(a, 2);
+        const Tensor gate_rows    = first(gate, 2);
+        ops::causal_softmax_attention(first(qn, 2), first(kn, 2), first(v, 2),
+                                      first(cache_positions, 0), Tensor{}, kv_table_rows, geometry,
+                                      scale, cache, envelope, work_, a_rows, ctx_.execution_view(),
+                                      &gate_rows);
+    }
+    if (indexer != nullptr) {
+        qwen4_qsa_attention(*indexer, fidx, q4_mtp_, *q4_input_, dense, qn, kn, v, gate, a, ph);
     }
     // The Op has applied the sigmoid gate: "attn" is the o_proj input the HF oracle hooks.
     dump(qn, T, "qn", s);
@@ -1527,24 +1526,52 @@ ops::Qwen4QsaIndexCache TextContext::qwen4_qsa_cache(std::int32_t fidx, bool mtp
     return out;
 }
 
+// The indexer of the block in hand (the MTP block's when `mtp`), or null: no QSA.
+const Qwen4IndexerParameters* TextContext::qwen4_indexer(bool mtp) const {
+    if (!qwen4_qsa_available()) { return nullptr; }
+    if (mtp) {
+        const auto& block = parameters_.qwen4_mtp;
+        return block && block->block.indexer ? &*block->block.indexer : nullptr;
+    }
+    const auto& layers = parameters_.qwen4->layers;
+    if (t_dump_layer < 0 || static_cast<std::size_t>(t_dump_layer) >= layers.size()) {
+        return nullptr;
+    }
+    const auto& indexer = layers[static_cast<std::size_t>(t_dump_layer)].indexer;
+    return indexer ? &*indexer : nullptr;
+}
+
+// How many of a call's T rows, from the first on, the dense causal kernels take. Up to the dense
+// context a row selects every key it sees, and those kernels are the faster there. A call within it
+// is theirs whole. Of a prompt's call that passes it over INT8 keys the rows within are: a row's
+// kernel, so its bytes, then follow its place in the context, not the call that carries it. Other
+// calls that pass it are QSA's whole, and so is every call of the invariant profile, whose kernel
+// gives a row the same bytes at any length, and of a geometry the dense kernels do not take
+// (Qwen3.8-Flash-Next's 24 heads).
+std::int32_t TextContext::qwen4_dense_rows(std::int32_t T, Phase ph, KvCacheStorage storage) const {
+    if (ops::invariant_routes_active() ||
+        !ops::causal_softmax_attention_supports(
+            {dimension(config_.attention->head_dim),
+             dimension(config_.attention->num_attention_heads),
+             dimension(config_.attention->num_key_value_heads)})) {
+        return 0;
+    }
+    const auto past =
+        static_cast<std::int64_t>(active_causal_attention_envelope_->max_visible_keys) -
+        static_cast<std::int64_t>(config_.qwen4->indexer.dense_context());
+    if (past <= 0) { return T; }
+    const bool by_row = ph == Phase::Prefill && active_sequence_batch_ == 0 &&
+                        storage == KvCacheStorage::Int8Group64;
+    return by_row ? static_cast<std::int32_t>(std::max<std::int64_t>(T - past, 0)) : 0;
+}
+
 // QSA (ninferno/ops/qwen4_qsa.h) for the attention layer `fidx` (the MTP block's when `mtp`):
-// the indexer's raw keys (kept for the commit) and queries, the pools the call completes; past the
-// dense context the selection and the sparse or masked attention into `a` (true), else nothing
-// more (false: the dense attention runs, which equals QSA there).
-bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden,
+// the indexer's raw keys (kept for the commit) and queries, the pools the call completes; then, for
+// the rows from `dense` on, the selection and the sparse or masked attention into `a`.
+void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std::int32_t fidx,
+                                      bool mtp, const Tensor& hidden, std::int32_t dense,
                                       const Tensor& qn, const Tensor& kn, const Tensor& v,
                                       const Tensor& gate, Tensor& a, Phase ph) {
-    const auto& layers                    = parameters_.qwen4->layers;
-    const Qwen4IndexerParameters* indexer = nullptr;
-    if (mtp) {
-        if (parameters_.qwen4_mtp && parameters_.qwen4_mtp->block.indexer) {
-            indexer = &*parameters_.qwen4_mtp->block.indexer;
-        }
-    } else if (t_dump_layer >= 0 && static_cast<std::size_t>(t_dump_layer) < layers.size() &&
-               layers[static_cast<std::size_t>(t_dump_layer)].indexer) {
-        indexer = &*layers[static_cast<std::size_t>(t_dump_layer)].indexer;
-    }
-    if (indexer == nullptr || !qwen4_qsa_available()) { return false; }
     cudaStream_t s   = ctx_.stream;
     const int T      = hidden.ne[1];
     const auto view  = qwen4_qsa_rows(T, mtp);
@@ -1560,51 +1587,47 @@ bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor&
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
     {
         auto call = work_.scope();
-        ops::linear(hidden, indexer->query.weight, queries, indexer->query.policy, work_, s);
-        ops::linear(hidden, indexer->key.weight, keys, indexer->key.policy, work_, s);
+        ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
+        ops::linear(hidden, indexer.key.weight, keys, indexer.key.policy, work_, s);
     }
     Tensor query = work_.alloc(DType::FP32, {dim, heads, view.width, view.batch});
-    const ops::Qwen4QsaIndexNorms norms{indexer->query_norm, indexer->key_norm,
-                                        config_.rms_norm_eps, config_.rope_parameters->rope_theta};
+    const ops::Qwen4QsaIndexNorms norms{indexer.query_norm, indexer.key_norm, config_.rms_norm_eps,
+                                        config_.rope_parameters->rope_theta};
     ops::qwen4_qsa_index_prepare(queries.view({dim, heads, view.width, view.batch}),
                                  keys.view({dim, view.width, view.batch}), norms, view.rows, cache,
                                  query, s);
-    const auto envelope = *active_causal_attention_envelope_;
-    // Short contexts select every key: the dense causal kernels where they have this geometry (16
-    // heads); Qwen3.8-Flash-Next's 24 heads select them all and take the union-sparse kernel. So
-    // does the invariant route profile: the envelope is the call's, and a row's bytes follow the
-    // row.
-    if (!ops::invariant_routes_active() &&
-        envelope.max_visible_keys <= config_.qwen4->indexer.dense_context() &&
-        ops::causal_softmax_attention_supports(
-            {dimension(config_.attention->head_dim),
-             dimension(config_.attention->num_attention_heads),
-             dimension(config_.attention->num_key_value_heads)})) {
-        return false;
+    if (dense == T) { return; }
+    // The rows past the dense context: all of them, or one sequence's last.
+    const std::int32_t width = view.width - dense;
+    const auto rest          = [&](const Tensor& t, int dim) { return t.slice(dim, dense, width); };
+    ops::Qwen4QsaRows rows   = view.rows;
+    auto pools               = cache;
+    if (dense > 0) {
+        rows.positions = rest(rows.positions, 0);
+        // Neither the selection nor the attention rotates; the axes of a slice would lie apart.
+        rows.rope_positions = rows.positions.view({width, 1, 1});
+        pools               = qwen4_qsa_cache(fidx, mtp, 1);
     }
+    const auto envelope = *active_causal_attention_envelope_;
     const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
     const ops::Qwen4QsaSelection selection =
-        ops::qwen4_qsa_allocate_selection(work_, max_keys, view.width, view.batch);
-    ops::qwen4_qsa_index_select(query, view.rows, cache, selection, s);
-    const auto& attention = *config_.attention;
-    const auto hd         = dimension(attention.head_dim);
-    const auto qh         = dimension(attention.num_attention_heads);
-    const auto kh         = dimension(attention.num_key_value_heads);
-    const Tensor q4       = qn.view({hd, qh, view.width, view.batch});
-    const Tensor k4       = kn.view({hd, kh, view.width, view.batch});
-    const Tensor v4       = v.view({hd, kh, view.width, view.batch});
-    const Tensor g4       = gate.view({hd, qh, view.width, view.batch});
-    Tensor a4             = a.view({hd, qh, view.width, view.batch});
+        ops::qwen4_qsa_allocate_selection(work_, max_keys, width, view.batch);
+    ops::qwen4_qsa_index_select(rest(query, 2), rows, pools, selection, s);
+    const auto rows_of = [&](const Tensor& t) {
+        return rest(t.view({t.ne[0], t.ne[1], view.width, view.batch}), 2);
+    };
+    const Tensor g4 = rows_of(gate);
+    Tensor a4       = rows_of(a);
     const auto layer_view =
         (mtp ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(static_cast<std::uint32_t>(fidx));
-    if (ph != Phase::Prefill && view.width <= ops::kQwen4QsaMaxSparseRows) {
-        ops::qwen4_qsa_sparse_attention(q4, k4, v4, view.rows, selection, layer_view, work_, a4,
-                                        ctx_.execution_view(), &g4);
+    if (ph != Phase::Prefill && width <= ops::kQwen4QsaMaxSparseRows) {
+        ops::qwen4_qsa_sparse_attention(rows_of(qn), rows_of(kn), rows_of(v), rows, selection,
+                                        layer_view, work_, a4, ctx_.execution_view(), &g4);
     } else {
-        ops::qwen4_qsa_masked_attention(q4, k4, v4, view.rows, selection, layer_view, envelope,
-                                        work_, a4, ctx_.execution_view(), &g4);
+        ops::qwen4_qsa_masked_attention(rows_of(qn), rows_of(kn), rows_of(v), rows, selection,
+                                        layer_view, envelope, work_, a4, ctx_.execution_view(),
+                                        &g4);
     }
-    return true;
 }
 
 void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed) {
