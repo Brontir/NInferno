@@ -144,7 +144,7 @@ RoundRace::RoundRace(RoundTimer& timer, const TimedCall& c, int launches)
 
 void RoundRace::fill(int i) {
     TuneTimer& timer = timer_.timer_;
-    timer.evict(i);
+    timer.evict(i, before_bytes_);
     // As the models have it: a norm joins the projection before it, and the call starts under the
     // norm; behind a projection alone the call starts at its end.
     const Tensor& product = hidden_ ? branch_ : x_;
