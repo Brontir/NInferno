@@ -104,6 +104,19 @@ inline constexpr RoutePolicy kReleaseRoutePolicy = RoutePolicy::Relative;
 // on, beside the graphs whose first replays it shortened; On runs it there beside every graph.
 enum class WeightWalkMode : std::uint8_t { Auto, On, Off };
 
+// Whether a round beside that companion gives the int8 ring tile the calls that can take it
+// (--round-tiles, ops/generic/route_duel.h): Auto asks the rounds, which a start times with the
+// tile and without it; On gives it to every round; Off to none.
+enum class RoundTiles : std::uint8_t { Auto, On, Off };
+
+// Which kernels of its calls a start times against each other (--start-timing, the duel of
+// ops/generic/route_duel.h). Auto: what the stored fit has no races of. On a board outside it
+// those are the ranking's first routes, whose order comes from other boards. On every board they
+// are the two kernels no race holds, the ring tile and the own kernel of a weight's shape, each
+// against the one route the ranking gives the call. On: the ranking's first routes on every board.
+// Off: nothing.
+enum class StartTiming : std::uint8_t { Auto, On, Off };
+
 // How artifact payloads (the weights) are read at load (--artifact-io): Auto reads local disks with
 // O_DIRECT (a 20+ GB payload kept out of the page cache) and network, FUSE and host-shared file
 // systems through the page cache; Direct and Buffered force one. The bytes read are the same.
@@ -313,6 +326,32 @@ inline constexpr std::uint32_t kMaximumDecodeSteps = 32;
     }
     throw std::invalid_argument("--weight-walk must be auto, on or off, not '" + std::string(text) +
                                 "'");
+}
+
+[[nodiscard]] constexpr const char* round_tiles_name(RoundTiles mode) noexcept {
+    return mode == RoundTiles::Off ? "off" : mode == RoundTiles::On ? "on" : "auto";
+}
+
+// --round-tiles auto|on|off.
+[[nodiscard]] inline RoundTiles parse_round_tiles(std::string_view text) {
+    for (const RoundTiles mode : {RoundTiles::Auto, RoundTiles::On, RoundTiles::Off}) {
+        if (text == round_tiles_name(mode)) { return mode; }
+    }
+    throw std::invalid_argument("--round-tiles must be auto, on or off, not '" + std::string(text) +
+                                "'");
+}
+
+[[nodiscard]] constexpr const char* start_timing_name(StartTiming mode) noexcept {
+    return mode == StartTiming::Off ? "off" : mode == StartTiming::On ? "on" : "auto";
+}
+
+// --start-timing auto|on|off.
+[[nodiscard]] inline StartTiming parse_start_timing(std::string_view text) {
+    for (const StartTiming mode : {StartTiming::Auto, StartTiming::On, StartTiming::Off}) {
+        if (text == start_timing_name(mode)) { return mode; }
+    }
+    throw std::invalid_argument("--start-timing must be auto, on or off, not '" +
+                                std::string(text) + "'");
 }
 
 // --artifact-io auto|direct|buffered.

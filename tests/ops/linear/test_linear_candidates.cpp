@@ -176,7 +176,7 @@ void claims(const std::string& directory) {
                                                        : board_of(8, 6, 0x2204, 82);
     const ninferno::ScopedDeviceClass scoped(native);
     const ops::ScopedRoutePolicy policy(ninferno::RoutePolicy::Relative);
-    generic::set_route_duel(ninferno::TuneMode::On, directory, "1.0");
+    generic::set_route_duel({.duels = true, .every = true}, directory, "1.0");
     check(claim(24) == LinearClaim::RingVerify, "the ring tile takes its band");
     check(claim(4) == LinearClaim::Owned, "a shape's own kernel holds its call without a duel");
     const generic::Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::A16Only, 2048, 4096,
@@ -213,7 +213,7 @@ void claims(const std::string& directory) {
     } else {
         std::cerr << "no ranked menu on this build: the duel's claim is not checked\n";
     }
-    generic::set_route_duel(ninferno::TuneMode::Off, {}, "");
+    generic::set_route_duel({}, {}, "");
 }
 
 // A shape-owned table's launches at every width 1..max_t: the identity changes from the width

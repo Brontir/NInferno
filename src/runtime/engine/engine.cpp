@@ -206,9 +206,15 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
     for (auto& [key, value] : ops::detail::generic::dense_tune_sources()) {
         in.sources[key] = std::move(value);
     }
-    if (runtime::takes_route_duels(requested)) {
+    // What a start's own timings left: the duels' winners, where it held them, and the rounds'
+    // verdicts on the companion's tile.
+    if (runtime::holds_route_duels(requested)) {
         in.sources["route_duel"] =
             ops::detail::generic::route_duel_source(ops::detail::generic::seen_problems());
+    }
+    if (runtime::round_tiles_of(requested, device_class(resolved.device)) == RoundTiles::Auto) {
+        in.sources["round_tiles"] =
+            ops::detail::generic::round_tiles_source(ops::detail::generic::seen_problems());
     }
     for (auto& [key, value] : ops::moe_tune_sources()) { in.sources[key] = std::move(value); }
     in.sources["context_cost.presets"] =

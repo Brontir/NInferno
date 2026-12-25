@@ -177,7 +177,7 @@ std::string render_plan_text(const ServePlan& served, std::uint32_t max_concurre
         }
         for (const std::string& advice : plan.advice) { out << "  - " << advice << "\n"; }
         for (const std::string& verdict : plan.route_verdicts) {
-            out << "route duel: " << verdict << "\n";
+            out << "round tiles: " << verdict << "\n";
         }
     };
     std::ostringstream out;

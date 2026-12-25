@@ -240,7 +240,9 @@ int options_reach_their_section() {
         {"maintainer.moe_tune",
          [](EngineOptions& o) { o.maintainer.moe_tune = ninferno::TuneMode::On; }},
         {"maintainer.start_timing",
-         [](EngineOptions& o) { o.maintainer.start_timing = ninferno::TuneMode::Off; }},
+         [](EngineOptions& o) { o.maintainer.start_timing = ninferno::StartTiming::Off; }},
+        {"maintainer.round_tiles",
+         [](EngineOptions& o) { o.maintainer.round_tiles = ninferno::RoundTiles::Off; }},
         // maintainer.tune_cache reaches it only while a tuner is on (maintainer_options()).
         {"maintainer.debug_prefill_cuts",
          [](EngineOptions& o) { o.maintainer.debug_prefill_cuts = {700}; }},

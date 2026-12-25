@@ -149,8 +149,7 @@ struct Held {
     [[nodiscard]] int lengthened() const { return duel.sound() ? duel.lengthened() : duel.rows(); }
 
     [[nodiscard]] DuelResult result() const {
-        const auto known = duel_result(group->key());
-        DuelResult result{routes[duel.winner()], {}, known ? known->round : std::nullopt};
+        DuelResult result{routes[duel.winner()], {}};
         for (std::size_t r = 0; duel.rows() > 0 && r < routes.size(); ++r) {
             result.times_us.emplace_back(routes[r] ? route_name(*routes[r])
                                                    : std::string(kOwnKernel),
@@ -252,7 +251,7 @@ std::vector<TileRound> tile_rounds(const DenseCallRecorder& recorder) {
     constexpr double kSaves = 0.1;
     // Rounds that would save less than this share of them all together are not asked.
     constexpr double kWorth = 0.0025;
-    if (!duels_for_companion()) return {};
+    if (round_tiles() != RoundTiles::Auto) return {};
     // A Program's graphs of one round for contexts of several lengths launch the same calls.
     std::map<std::pair<int, int>, const DenseCallRecorder::Graph*> kinds;
     int full = 1;
@@ -313,13 +312,12 @@ void time_tiles(TileReport& report, std::span<const TileRound> rounds, std::stri
 }
 
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
-                      cudaStream_t stream, TileReport tiles) {
+                      cudaStream_t stream) {
     using Clock        = std::chrono::steady_clock;
     const auto started = Clock::now();
     DuelReport report;
-    report.tiles     = std::move(tiles);
     const auto write = [&] {
-        if (report.busy || report.held + report.tiles.rounds == 0) return;
+        if (report.busy || report.held == 0) return;
         try {
             save_duel_results();
         } catch (const std::exception& error) { report.unwritten = error.what(); }
@@ -333,14 +331,18 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     for (Group& g : groups_of(calls)) {
         rounds_us += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
-        g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        const auto known = answering_duel(g.key());
-        if (known && known->round && known->round->tile) {
-            ++report.on_tile;
-        } else if (known && !known->undueled()) {
+        g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front(),
+                           g.own());
+        // Without another kernel to beat the call's there is no duel, and none of a call its
+        // rounds gave the tile.
+        if (g.menu.routes.size() <= (g.own() ? 0U : 1U) ||
+            given_tile(resolve_ask(g.width, false), g.call->problem, g.call->weights.front(),
+                       g.own()))
+            continue;
+        if (const auto known = answering_duel(g.key())) {
             ++report.known;
             report.known_changed += g.moved_by(*known);
-        } else if (g.menu.routes.size() > (g.own() ? 0U : 1U)) {
+        } else {
             bids.push_back(bid_of(g, device_class()));
             groups.push_back(std::move(g));
         }
@@ -425,12 +427,6 @@ std::string DuelReport::text() const {
     const auto say = [&](const std::string& part) {
         line += (line.empty() ? "route duel: " : "; ") + part;
     };
-    if (tiles.rounds > 0) {
-        say(count(tiles.rounds, "round") + " timed in " + took(tiles.seconds) +
-            (tiles.given > 0 ? " gave " + count(tiles.given, "call") : " gave no call") +
-            " the tile a companion reads ahead for");
-    }
-    if (!tiles.error.empty()) say("the rounds' timing ended early (" + tiles.error + ")");
     if (busy) {
         say("the GPU was busy with other work, and " + took(seconds) +
             " of timing decided nothing; every route stays, and the next start times again");
@@ -444,9 +440,9 @@ std::string DuelReport::text() const {
         say(count(known, "call") + " timed by an earlier start, " + std::to_string(known_changed) +
             " on another route");
     }
-    if (on_tile > tiles.given)
-        say(std::to_string(on_tile - tiles.given) + " on the tile its rounds chose");
-    if (line.empty()) say("no call timed");
+    // A start with nothing to time against says nothing: a board the fit has races of, whose
+    // calls have neither the ring tile nor a kernel of their own.
+    if (line.empty() && left > 0) say("no call timed");
     if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
     if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");
     if (!unwritten.empty()) say("not kept for the next start: " + unwritten);

@@ -4,7 +4,14 @@
 // loaded model, timed against each other on this board and on the model's own weights, and the
 // winner kept in a file for the starts after it. The ranking orders the routes of boards and
 // shapes no race has seen; what it gets wrong there is mostly the order of its first few, which
-// lie a few percent apart (docs/maintainer/route-regret.md, "The duel").
+// lie a few percent apart (docs/maintainer/route-regret.md, "The duel"). A board the ranking's
+// fit has races of (relative_fit_holds) keeps the ranking's order of the routes those races timed:
+// there a duel is held only for a kernel no race has timed on any board, the ring tile and the own
+// kernel of a weight's shape, against the one route the ranking gives the call (duel_menu).
+//
+// And the rounds' word on the tile of a board with a companion (--round-tiles, below), which is
+// no duel: a round is timed whole, with the tile for all its calls and without it, and its
+// verdicts have a file of their own.
 //
 // Everything about a duel but the timing is here, and nothing here reads a clock: which width
 // stands for a call, which routes are timed and in what order, who won, and the file.
@@ -42,6 +49,12 @@ inline constexpr std::string_view kOwnKernel = "own";
 // it, where the walk's route serves; `unranked`: the ring tile is among them with no rule behind
 // it. The winner has to beat `routes[0]`, or the own kernel of the weight's shape where that one
 // runs the call (DuelCall::own). Without another kernel to beat it there is nothing to time.
+//
+// On a board the fit has races of the routes are fewer, unless the start asked for every one
+// (DuelSetup::every): the one the generic path takes and the ring tile, where the tile is among
+// them, and nothing where it is not, but for a call of the shape's own kernel (`own`), which
+// always has the first to be timed against. The ranking has that board's own times of its other
+// routes, and a start's rows of them add nothing but their error.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap     = 0;
@@ -49,7 +62,8 @@ struct DuelMenu {
     bool unranked = false;
 };
 
-[[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
+[[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight,
+                                 bool own = false);
 
 // The identity of the kernels a duel of this build times: the relative fit's
 // (relative_kernel_digest) and the ring tile's, which that one leaves out, since no race of a fit
@@ -119,35 +133,33 @@ struct DuelCall {
     bool own           = false;
 };
 
-// A round of a model, timed with the kernels its calls have and with the companion's tile for all
-// of them that can take it (give_tiles).
-struct RoundVerdict {
-    std::string model;         // whose round: the artifact's source identity
-    int lanes = 0, tokens = 0; // its sequences, and the tokens of each
-    double without_us = 0, with_us = 0;
-    bool tile = false; // it stays
-};
-
 // The route a call takes, none where it keeps the kernel it has without a duel, and what decided:
-// the time of a launch of each kernel, or the round.
+// the time of a launch of each kernel.
 struct DuelResult {
     std::optional<Route> route;
     std::vector<std::pair<std::string, double>> times_us; // by route_name, or "own"
-    std::optional<RoundVerdict> round;
-
-    // Whether a duel may still time the call: the rounds only kept the tile off it.
-    [[nodiscard]] bool undueled() const { return round && !round->tile && times_us.empty(); }
 };
 
-// Turns the duel on for the calling thread's device: `directory` holds the file ("": NInferno's
-// cache directory), `driver` names the display driver, and `companion` says whether the round
-// graphs run beside one (rounds_tile). A result belongs to the board, its driver, the build's
-// projection kernels and `companion`; TuneMode::On adds those of the file to what the process has,
-// Retune forgets both, Off all.
-void set_route_duel(TuneMode mode, const std::filesystem::path& directory, std::string_view driver,
-                    bool companion = false);
+// What a start tells of the calling thread's device.
+struct DuelSetup {
+    bool duels       = false;           // the winners serve, and the start may hold duels
+    bool every       = false;           // also of the routes the fit has this board's races of
+    RoundTiles tiles = RoundTiles::Off; // how its rounds give the tile (--round-tiles)
+    bool companion   = false;           // its round graphs run beside one (core/weight_walk.h)
+};
+
+// Sets the duels and the rounds' tile up for the calling thread's device: `directory` holds their
+// files, route_duel.json and round_tiles.json ("": NInferno's cache directory), and `driver` names
+// the display driver. A winner and a verdict belong to the board, its driver, the build's
+// projection kernels and `companion`; those of the files are added to what the process has.
+// Without `duels` no winner serves, and without a companion or RoundTiles::Auto no verdict does.
+// `every` (--start-timing on) gives a board of the fit the menus of one outside it (duel_menu).
+void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directory,
+                    std::string_view driver);
 // Whether the round graphs of the calling thread's device run beside a companion, as told there.
-[[nodiscard]] bool duels_for_companion();
+[[nodiscard]] bool beside_companion();
+// How its rounds give the tile: Off without a companion.
+[[nodiscard]] RoundTiles round_tiles();
 [[nodiscard]] std::optional<DuelResult> duel_result(const DuelCall& call);
 // The one that decides a call launched now: for a call of the generic path also that of the duel in
 // which a route took it from its shape's own kernel.
@@ -164,11 +176,26 @@ void save_duel_results();
 // pays where it follows the large calls of a round all, and loses where it follows a few, and the
 // row of one call shows neither. To eight tokens, then, no duel sets the tile against another
 // kernel there: where its rule gives it a call it keeps the call, and the rounds take it for all
-// their other calls that can have it, or for none.
+// their other calls that can have it, or for none (--round-tiles: Auto by their timed verdicts,
+// On for every round, Off for none). The fit's own boards time their rounds too: the ranking was
+// fitted to calls, and a round's sum of them is another matter there as well.
 
 // The tile of a call that is for the rounds to decide.
 [[nodiscard]] std::optional<Route> rounds_tile(const Ask& ask, const Problem& problem,
                                                const Weight& weight);
+// That tile where the rounds gave it to the call: as the generic path has it, or over its shape's
+// own kernel (`own`).
+[[nodiscard]] std::optional<Route> given_tile(const Ask& ask, const Problem& problem,
+                                              const Weight& weight, bool own = false);
+
+// A round of a model, timed with the kernels its calls have and with the companion's tile for all
+// of them that can take it (give_tiles).
+struct RoundVerdict {
+    std::string model;         // whose round: the artifact's source identity
+    int lanes = 0, tokens = 0; // its sequences, and the tokens of each
+    double without_us = 0, with_us = 0;
+    bool tile = false; // it stays
+};
 
 // A kind of round of a model, with its calls for the rounds to decide.
 struct TileRound {
@@ -187,10 +214,14 @@ struct TileRound {
 };
 
 struct TileReport {
-    int rounds     = 0; // timed
-    int given      = 0; // calls that took the tile
-    double seconds = 0; // with the Program that ran the rounds
-    std::string error;  // what ended the timing, if anything did
+    int rounds     = 0;    // timed
+    int given      = 0;    // calls that took the tile
+    int on_tile    = 0;    // calls of the rounds that have it, from this start or an earlier one
+    double seconds = 0;    // with the Program that ran the rounds
+    std::string error;     // what ended the timing, if anything did
+    std::string unwritten; // why the verdicts serve this start alone, where the file took none
+
+    [[nodiscard]] std::string text() const; // a line of the start's log, empty with nothing to say
 };
 
 // Times the open rounds that ask, in their order, without the tile and with it: `us` runs one with
@@ -201,14 +232,24 @@ void give_tiles(TileReport& report, std::span<const TileRound> rounds, std::stri
                 const std::function<double(const TileRound&)>& us,
                 const std::function<bool(const TileRound&)>& time_for);
 
+// Counts the calls of `rounds` that have the tile (TileReport::on_tile), and writes the verdicts
+// where the start timed a round (save_round_tiles; TileReport::unwritten where it cannot).
+void close_tiles(TileReport& report, std::span<const TileRound> rounds);
+// Adds the verdicts the process has to the file, beside what other processes left there. Throws
+// where it cannot be written.
+void save_round_tiles();
+
 // What the rounds of `model` said, a sentence each.
 [[nodiscard]] std::vector<std::string> round_verdicts(std::string_view model);
 
 // The winners of a model's calls as the decision fingerprint names them: "none", or their count
 // and sha256. The file holds those of every model the board has run.
 [[nodiscard]] std::string route_duel_source(std::span<const SeenProblem> calls);
+// And the rounds' verdicts on them, likewise.
+[[nodiscard]] std::string round_tiles_source(std::span<const SeenProblem> calls);
 
-// The winner a call takes, or the tile of the rounds: nullopt where neither has a word on it, where
+// The tile of the rounds where they gave it to the call, else the winner it takes: nullopt where
+// neither has a word on it, where
 // the winner is not one of the routes this very width would have been dueled on, and where a round
 // keeps the walk's matrix kernel (round_keeps_matrix).
 [[nodiscard]] std::optional<Route> dueled_route(const Ask& ask, const Problem& problem,

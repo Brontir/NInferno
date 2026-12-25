@@ -1,8 +1,10 @@
 #pragma once
 
-// A start's duels (route_duel.h), with a device: the dense calls its round graphs launch are
-// recorded while a Program captures them, and those no earlier start has settled are timed on the
-// model's own weights (round_timer.h) before the served Program captures its graphs.
+// A start's duels and its rounds' word on the tile (route_duel.h), with a device: the dense calls
+// its round graphs launch are recorded while a Program captures them. Beside a companion the
+// kinds of round no earlier start has settled are replayed with the tile and without it, and on a
+// board the ranking's fit has no race of the calls no earlier start has settled are timed on the
+// model's own weights (round_timer.h), both before the served Program captures its graphs.
 
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/round_timer.h"
@@ -54,7 +56,7 @@ private:
     std::size_t last_bytes_ = 0; // of the last graph's last call's weight
 };
 
-// Whether the calling thread records its calls: a start does, before its duels.
+// Whether the calling thread records its calls: a start does, before its rounds and duels.
 [[nodiscard]] bool records_dense_calls() noexcept;
 
 // The dispatchers' hooks: nothing on a thread without a recorder. A call of the generic path
@@ -83,7 +85,6 @@ struct DuelReport {
     int changed       = 0; // of them won by another route than the one the call took
     int known         = 0; // calls an earlier start timed
     int known_changed = 0; // of them, those on another route than they would take
-    int on_tile       = 0; // calls whose rounds gave them the tile, in this start or before
     int left          = 0; // calls not worth a duel, past the seconds, or without a sound one
     int no_room       = 0; // calls worth one whose rows need more than the bytes
     int failed        = 0; // duels that threw
@@ -93,16 +94,15 @@ struct DuelReport {
     bool busy = false;     // other work had the board (board_busy): no winner is kept
     std::string unwritten; // why the winners serve this start alone, where the file took none
     double seconds = 0;
-    TileReport tiles; // of the rounds before the duels
 
     [[nodiscard]] std::string text() const; // a line of the start's log
 };
 
 // Holds the duels of `calls` that are worth one (duel_order) on the current device, within
-// `limits`, and keeps the winners and writes them with what `tiles` gave; a call without one keeps
-// its route, and the next start considers it again. The calling thread's route policy, device and
-// `stream` are the engine's.
+// `limits`, and keeps the winners and writes them; a call without one keeps its route, and the next
+// start considers it again. A call its rounds gave the tile has none. The calling thread's route
+// policy, device and `stream` are the engine's.
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
-                      cudaStream_t stream, TileReport tiles = {});
+                      cudaStream_t stream);
 
 } // namespace ninferno::ops::detail::generic

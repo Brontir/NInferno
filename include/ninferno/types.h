@@ -426,12 +426,13 @@ struct MaintainerOptions {
     std::filesystem::path route_dir;
     TuneMode dense_tune = TuneMode::Off; // --dense-tune
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
-    // --start-timing: a start times the routes the relative ranking puts first for the model's
-    // decode and verify calls (the route duel), for a few seconds, and serves the winners; later
-    // starts read them. Off for the same kernels on every board of a class.
-    TuneMode start_timing = TuneMode::On;
-    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
-    // read only while one of them is on. Empty: NInferno's cache directory.
+    // --start-timing auto|on|off: a start times kernels of the model's decode and verify calls
+    // against each other (the route duel), for a few seconds, and serves the winners; later starts
+    // read them. Auto: the kernels the relative ranking's fit has no races of on this board
+    // (option_enums.h StartTiming). Off for the ranking's kernels on every board.
+    StartTiming start_timing = StartTiming::Auto;
+    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json, route_duel.json and
+    // round_tiles.json, read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;
     // --debug-prefill-cuts p1,p2,...: Qwen 3.5 ends a prefill call at each of these absolute
     // positions, the way a restored or continued context meets the cache off the chunk grid.
@@ -457,9 +458,15 @@ struct MaintainerOptions {
     // premeasured picks under the selected route directory.
     RoutePolicy route_policy = kReleaseRoutePolicy;
     // --weight-walk auto|on|off: the companion that reads weights ahead of a decode graph
-    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the duel of
-    // --start-timing counts it, so the kernels it picks can differ with it and without it.
+    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the kernels of
+    // the rounds beside it are chosen for it (--round-tiles, and the duel of --start-timing counts
+    // it), so they can differ with it and without it.
     WeightWalkMode weight_walk = WeightWalkMode::Auto;
+    // --round-tiles auto|on|off: whether a round beside the companion gives the int8 ring tile
+    // every call that can take it (option_enums.h RoundTiles). Auto: a start times each kind of
+    // round both ways, for a second at most, and later starts read the verdicts. Off for the same
+    // kernels on every board of a class.
+    RoundTiles round_tiles = RoundTiles::Auto;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;
@@ -1763,7 +1770,7 @@ struct PlanSummary {
     // What would get more, one sentence each ("--max-concurrency 2 fits 98,304 tokens").
     std::vector<std::string> advice;
     // What this model's rounds said at an earlier start of the tile that the weight walk's
-    // companion reads ahead for (--start-timing), one sentence each with both times.
+    // companion reads ahead for (--round-tiles), one sentence each with both times.
     std::vector<std::string> route_verdicts;
     // Every rung, top first: filled by the dry run (ninferno-serve --plan) only.
     std::vector<PlanRungSummary> ladder;

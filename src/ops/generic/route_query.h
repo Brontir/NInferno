@@ -105,9 +105,11 @@ relative_candidates_query(const DeviceClass& device, const Problem& problem, int
                                                      const Problem& problem, int tokens, int lanes,
                                                      bool prefill, int parent_rows);
 
-// The routes a duel of the described call would time (route_duel.h), whether or not one is on.
+// The routes a duel of the described call would time (route_duel.h), whether or not one is on:
+// beside the own kernel of the weight's shape where that one runs the call (`own`).
 [[nodiscard]] DuelMenu duel_menu_query(const DeviceClass& device, const Problem& problem,
-                                       int tokens, int lanes, bool prefill, int parent_rows);
+                                       int tokens, int lanes, bool prefill, int parent_rows,
+                                       bool own = false);
 
 // The same physical checks with feature eligibility in place of scores, for offline training.
 [[nodiscard]] std::vector<Route>
