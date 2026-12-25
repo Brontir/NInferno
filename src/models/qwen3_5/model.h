@@ -60,6 +60,9 @@ public:
         return backing_.stats();
     }
 
+    // After it the weights are on the device (artifact::MaterializedArtifact::finish_upload).
+    void finish_upload() { backing_.finish_upload(); }
+
     // The artifact's materialized objects (a Residency::Remote object's place in the file).
     [[nodiscard]] const artifact::MaterializedArtifact& backing() const noexcept {
         return backing_;
@@ -67,7 +70,7 @@ public:
 
 private:
     friend std::unique_ptr<Model> materialize_model(LoadPlan&&, DeviceContext&,
-                                                    const StartupObserver*);
+                                                    const StartupObserver*, artifact::Upload);
     Model(Config config, LoadOptions options, ModelWeights weights, std::vector<BoundWeight> bound,
           FrontendResources resources, InstanceInfo info, artifact::MaterializedArtifact backing,
           DeviceBuffer yarn_frequencies);

@@ -15,6 +15,7 @@
 #include "core/device_class.h"
 #include "core/hex.h"
 #include "core/host_memory.h"
+#include "core/host_pages.h"
 #include "core/kernel_recording.h"
 #include "core/paged_kv_cache.h"
 #include "core/startup.h"
@@ -44,6 +45,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <compare>
 #include <map>
@@ -444,9 +446,11 @@ namespace {
 // The Qwen 3.5 model and the execution parameters prepared from it, which its execution reads.
 class Qwen35LoadedModel final : public LoadedModel {
 public:
-    explicit Qwen35LoadedModel(std::unique_ptr<models::qwen3_5::Model> source)
-        : model(std::move(source)), parameters(*model) {}
+    Qwen35LoadedModel(std::unique_ptr<const artifact::Reader> source_reader,
+                      std::unique_ptr<models::qwen3_5::Model> source)
+        : reader(std::move(source_reader)), model(std::move(source)), parameters(*model) {}
 
+    std::unique_ptr<const artifact::Reader> reader; // until the last weight is read
     const std::unique_ptr<models::qwen3_5::Model> model;
     const models::qwen3_5::execution::Parameters parameters;
 };
@@ -455,13 +459,15 @@ public:
 
 FamilyLoad load_qwen3_5(const EngineOptions& options, DeviceContext& device) {
     StartupPhaseScope inspect(options.startup_observer, StartupPhase::ArtifactInspect);
-    artifact::Reader reader(options.artifact_path);
+    auto opened = std::make_unique<const artifact::Reader>(options.artifact_path);
+    const artifact::Reader& reader = *opened;
     inspect.complete();
     StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
     auto plan = models::qwen3_5::plan_load(reader, models::load_options(options));
     binding.complete();
-    auto loaded = std::make_unique<Qwen35LoadedModel>(
-        models::qwen3_5::materialize_model(std::move(plan), device, &options.startup_observer));
+    auto source = models::qwen3_5::materialize_model(
+        std::move(plan), device, &options.startup_observer, artifact::Upload::Beside);
+    auto loaded = std::make_unique<Qwen35LoadedModel>(std::move(opened), std::move(source));
     device.synchronize();
     const models::qwen3_5::Model& model = *loaded->model;
     FamilyLoad out;
@@ -499,8 +505,12 @@ FamilyLoad load_qwen3_5(const EngineOptions& options, DeviceContext& device) {
         }
     }
     summary.weight_formats.assign(formats.begin(), formats.end());
-    summary.upload_seconds       = stats.upload_seconds;
-    summary.artifact_bytes_read  = stats.read_bytes;
+    out.finish_weights = [source = loaded.get()](LoadSummary& done) {
+        source->model->finish_upload();
+        source->reader.reset();
+        done.upload_seconds      = source->model->storage_stats().upload_seconds;
+        done.artifact_bytes_read = source->model->storage_stats().read_bytes;
+    };
     summary.host_to_device_bytes = stats.h2d_bytes;
     summary.peak_staging_bytes   = stats.peak_staging_bytes;
     summary.device_object_count  = stats.device_object_count;
@@ -610,6 +620,34 @@ constexpr double kRouteDuelSeconds = 3.0;
 // which then need no duel.
 constexpr double kTileSeconds = 1.0;
 
+// The pages of the Host tier's two buffers, or none.
+struct HostTierPages {
+    std::unique_ptr<HostPages> states, kv;
+};
+
+// Makes them beside the caller where the host can hold them, else none: pinning then decides. One
+// process of the host at a time reads what it has and takes it (HostPinLock), so a server started
+// beside this one counts with these. `share_gpus`: of an automatic tier.
+std::future<HostTierPages> make_host_tier_pages(std::pair<std::size_t, std::size_t> bytes,
+                                                std::optional<int> share_gpus) {
+    return std::async(std::launch::async, [=] {
+        HostTierPages out;
+        if (bytes.first + bytes.second == 0) { return out; }
+        const HostPinLock turn;
+        const std::optional<HostMemory> memory = read_host_memory();
+        if (!turn.held() || !memory) { return out; }
+        const std::uint64_t most = share_gpus ? automatic_host_tier_budget(*memory, *share_gpus)
+                                              : pinned_host_limit(*memory);
+        if (bytes.first + bytes.second > most) { return out; }
+        for (const auto& [pages, size] :
+             {std::pair{&out.kv, bytes.second}, std::pair{&out.states, bytes.first}}) {
+            *pages = HostPages::make(size);
+            if (*pages != nullptr) { (void)(*pages)->wait(); }
+        }
+        return out;
+    });
+}
+
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
 // rung the free memory picks (no tuner, no kernel warm-up, no Program).
 ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& device,
@@ -658,6 +696,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     if (!loaded.execution || !loaded.make_frontend) {
         throw std::logic_error("a family load must carry its execution and its frontend");
     }
+    // Before anything runs the model. What is planned, captured or pinned until then goes ahead
+    // beside the weights' upload.
+    auto weights_on_their_way = std::move(loaded.finish_weights);
+    const auto finish_weights = [&] {
+        if (const auto finish = std::exchange(weights_on_their_way, nullptr)) { finish(summary); }
+    };
     const models::qwen3_5::detail::ModelExecution& execution = *loaded.execution;
     StartupPhaseScope planning(options.startup_observer, StartupPhase::TargetFinalize);
     // Keyed by the device's class and board facts, never its driver name.
@@ -1220,6 +1264,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // before the stack limit and the free memory are read. Exact activations run the invariant
     // routes, which the tuner does not touch; the dry run does not tune.
     if (options.activations != ActivationMode::Exact && dry_run == nullptr) {
+        if (options.maintainer.moe_tune != TuneMode::Off) { finish_weights(); }
         summary.moe_tune = execution.tune_routes(device.stream);
     }
     // The generic path's dense tuner times each dense problem at its first eager call (the
@@ -1229,6 +1274,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     if (automatic_fit) { CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 0)); }
     // The one observation: the free Device memory after the weights (the target's and a separate
     // drafter's, both uploaded by the family load) picks the first rung that fits.
+    if (dry_run != nullptr) { finish_weights(); } // a plan is no start without its weights
     const std::size_t free_after_weights = current_free_device_bytes();
     const auto select_started            = Clock::now();
     const std::optional<PlanSelection> selected =
@@ -1350,6 +1396,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         host_tier.reduced      = true;
         host_tier.budget_bytes = static_cast<std::size_t>(budget);
     };
+    // Pinning spends most of its time making the pages, so that begins now, beside the weights.
+    std::future<HostTierPages> pages = make_host_tier_pages(
+        host_tier_sizes(),
+        host_tier.automatic ? std::optional(host_tier.share_gpus) : std::nullopt);
     // Whether the Host tier's pins are held for the Program (pinning_device_bytes ran).
     bool host_tier_pinned           = false;
     const auto pinning_device_bytes = [&]() {
@@ -1365,7 +1415,13 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 host_pins = HostTierPins{};
                 return std::pair{sizes, std::size_t{0}};
             }
-            if (!pin_lock) {
+            // Pages of the rung's sizes are this process's already.
+            HostTierPages ready = pages.valid() ? pages.get() : HostTierPages{};
+            const auto size     = [](const auto& pages) { return pages ? pages->size() : 0; };
+            const bool made_ready =
+                size(ready.states) == sizes.first && size(ready.kv) == sizes.second;
+            if (!made_ready) { ready = HostTierPages{}; } // before the host's memory is read again
+            if (!pin_lock && !made_ready) {
                 pin_lock.emplace();
                 host_tier.pin_unserialized = !pin_lock->held();
                 // The rung moved: the old pins go and the new ones are made inside this one lock
@@ -1376,8 +1432,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                      .states      = sizes.first,
                                      .kv          = sizes.second};
             // What the host can pin now, after the sizing: another process may have pinned since.
-            // Asked before anything is pinned, whoever sized the tier.
-            if (const std::optional<HostMemory> memory = read_host_memory()) {
+            // Asked before anything is pinned, whoever sized the tier; pages made ready were asked
+            // for before they were made, and are no longer among what the host has left.
+            if (const std::optional<HostMemory> memory =
+                    made_ready ? std::nullopt : read_host_memory()) {
                 if (!host_tier.automatic) {
                     require_host_tier_fits(tier, *memory);
                 } else if (const std::uint64_t budget =
@@ -1390,8 +1448,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const std::size_t before = current_free_device_bytes();
             try {
                 HostTierPins made;
-                if (sizes.first != 0) { made.states.emplace(sizes.first); }
-                if (sizes.second != 0) { made.kv.emplace(sizes.second); }
+                if (sizes.first != 0) {
+                    made.states = PinnedHostBuffer::over(std::move(ready.states), sizes.first);
+                }
+                if (sizes.second != 0) {
+                    made.kv = PinnedHostBuffer::over(std::move(ready.kv), sizes.second);
+                }
                 const std::size_t after = current_free_device_bytes();
                 host_pins               = std::move(made);
                 return std::pair{sizes, before > after ? before - after : std::size_t{0}};
@@ -1479,6 +1541,25 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
             const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
             if (text.empty()) { throw std::logic_error("the kernel warm-up text has no tokens"); }
+            // Of a prompt's other widths only the kernels are asked for: none of it runs, so the
+            // weights may still be on their way. Timing the dense calls (--dense-tune) needs them
+            // run.
+            const bool timed = options.maintainer.dense_tune != TuneMode::Off;
+            RecordedKernels kernels;
+            const auto ask_widths = [&](RecordedKernels* recorded) {
+                for (const std::uint32_t width : warm_up.widths_run) {
+                    std::vector<TokenId> prompt(width);
+                    for (std::uint32_t i = 0; i < width; ++i) { prompt[i] = text[i % text.size()]; }
+                    warm_up_request(*program, frontend, std::move(prompt), round_tokens, device,
+                                    recorded);
+                    if (kernels.frame_bytes > current_stack_limit_bytes()) {
+                        CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, kernels.frame_bytes));
+                    }
+                    note_stack_limit("a prefill of " + std::to_string(width) + " tokens");
+                }
+            };
+            if (!timed) { ask_widths(&kernels); }
+            finish_weights();
             // One request runs, with its decode round (#1299): it loads the decode kernels' modules
             // before the served Program's buffers. Left to load lazily at the first served request,
             // after the buffers, they decoded 3.5 % slower for the whole run (RTX 5070 Ti,
@@ -1487,20 +1568,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             warm_up_request(*program, frontend, {text.front()}, round_tokens, device);
             device.synchronize();
             note_stack_limit("a request of 1 token");
-            // Of every other width's prefill only the kernels are asked for. Timing the dense
-            // calls (--dense-tune) needs them run.
-            const bool timed = options.maintainer.dense_tune != TuneMode::Off;
-            RecordedKernels kernels;
-            for (const std::uint32_t width : warm_up.widths_run) {
-                std::vector<TokenId> prompt(width);
-                for (std::uint32_t i = 0; i < width; ++i) { prompt[i] = text[i % text.size()]; }
-                warm_up_request(*program, frontend, std::move(prompt), round_tokens, device,
-                                timed ? nullptr : &kernels);
-                if (kernels.frame_bytes > current_stack_limit_bytes()) {
-                    CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, kernels.frame_bytes));
-                }
-                note_stack_limit("a prefill of " + std::to_string(width) + " tokens");
-            }
+            if (timed) { ask_widths(nullptr); }
             program.reset();
             device.synchronize();
             const auto taken_since_probe = [&] {
@@ -1709,6 +1777,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     instance->program =
         models::qwen3_5::create_program(*instance->execution, std::move(sequence), device,
                                         options.startup_observer, std::move(host_pins));
+    finish_weights();
     device.synchronize();
     program.complete();
     instance->kv_capacity_resolution.available_after_startup_bytes = current_free_device_bytes();
@@ -1772,6 +1841,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                       summary.artifact_id, summary.source_identity,
                                       instance->decode_round_shape.routed_expert_bytes);
     instance->decode_round_shape.weight_bytes = summary.metadata.weight_bytes;
+    if (weights_on_their_way) { throw std::logic_error("a start ended before its weights came"); }
     return {std::move(instance), std::move(summary), std::move(context_cost.model),
             std::move(resolved)};
 }

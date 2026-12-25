@@ -212,13 +212,17 @@ The Engine interprets the logical requirements of the selected features accordin
 The Materializer establishes stable backing and uploads the raw bytes, producing the read-only Model. The ModelInstance holds the Model,
 forms const Parameters from it, and hands read-only resources such as the resolved tokenizer to the Frontend.
 
+The weights are most of a start, and nearly all of that is the disk, so a thread of their own reads and copies them (`artifact::Upload::Beside`) while the start does all that reads no weight: the tokenizer, the plan, the graphs of the
+kernel warm-up's Program, the kernels of its prompts, which are recorded and not run, and the pages of the pinned Host tier (`core/host_pages.h`). `FamilyLoad::finish_weights` is called before the first thing that runs the model.
+A Program makes its graphs at the start and runs none: instantiating one takes all the device memory and the stack it will ever need, and its first replay, which uploads it, is 0.2 ms longer than the next.
+
 The Planner and actual execution borrow the same Parameters. The Planner queries the requirements of each layer and the selected backends according to the startup scope,
 builds the capacity curve of each rung of the declared plan ladder, takes the first rung the Device memory remaining after weight residency fits ([plan levels](deterministic-decisions.md#plan-levels)), and then constructs the Program's final layout.
 GenerationCore or CausalScoreCore uses it once instance preparation is complete.
 
 Model configuration, bindings, and weight addresses are fixed for the lifetime of the instance; each Program exclusively owns its mutable State/KV,
 workspace, and Graph. On teardown, the Engine core and outstanding device work end first, then the instance's Program,
-Frontend, and Parameters are destroyed, and finally the Model backing is released. The Reader and upload staging belong to the loading lifecycle.
+Frontend, and Parameters are destroyed, and finally the Model backing is released. The Reader and upload staging belong to the loading lifecycle, which ends with the last weight.
 
 Weights, State/KV backing, block-table matrices, workspace, and CUDA Graph resources are established before the Engine starts accepting requests.
 At runtime, ownership, mapping, frontier, and replica placement change, but these large Device allocations are not rebuilt.
