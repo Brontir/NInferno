@@ -13,9 +13,9 @@ weights closes (moe_w4a8_sums):
 
 As many CTAs as fit up to kMoeLightReadClocks, then what fits in half of the SM's memory, and three of
 16 slots past kMoeHeavyReadClocks on a board of fewer than kMoeFewBanks DRAM banks an SM. Each pair is
-the one of least mean loss, on a grid, against the best tile or the best count of the same call; the
-shipped values are round ones beside it (kMoeFewBanks lies between the boards that gain by three CTAs,
-3.0 and 3.2 banks an SM, and those that lose, from 3.8 on). Prints the shipped values' loss, by board,
+the one of least mean loss, on a grid, against the best tile or the best count of the same call, or a
+round one that loses no more (kMoeFewBanks lies between the boards that gain by three CTAs, 3.0 and
+3.2 banks an SM, and those that lose, from 3.8 on). Prints the shipped values' loss, by board,
 and for each board the pair the other boards choose with its loss there.
 
 Rows (data/moe/w4a8_tiles.csv): the median microseconds of a call of moe_bench (one layer, --graph 1
@@ -44,8 +44,8 @@ BOARDS = {"ga106:28sm": "GeForce RTX 3060", "ga102:82sm": "GeForce RTX 3090",
           "tu102:68sm": "GeForce RTX 2080 Ti"}
 NARROW = [x / 2 for x in range(16, 37)]     # 8 to 18 slots
 MIDDLE = [x for x in range(20, 50, 2)]      # 20 to 48
-LIGHT = [x / 200 for x in range(8, 31)]     # 0.04 to 0.15 clocks a weight
-HEAVY = [x / 1000 for x in range(140, 221)]  # 0.14 to 0.22
+LIGHT = [x / 1000 for x in range(40, 151)]  # 0.04 to 0.15 clocks a weight
+HEAVY = [x / 200 for x in range(28, 45)]    # 0.14 to 0.22
 
 
 @functools.cache

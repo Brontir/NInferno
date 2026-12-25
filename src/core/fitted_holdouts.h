@@ -879,30 +879,31 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "Q5_1 were predicted first",
          "each board in turn: the pair of least mean loss on the other eight (12 and 34)",
          "a call's time over the best of the three tiles; a tile's over its best count",
-         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 2.2 % by the counts",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
          "tools/fits/moe/w4a8_tiles.py, DECISIONS 195")},
     {kMoeInternal, "kMoeMiddleTileSlots",
      Holdout::checked(
          "the same runs", "the same pairs",
          "a call's time over the best of the three tiles; a tile's over its best count",
-         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 2.2 % by the counts",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
          "tools/fits/moe/w4a8_tiles.py, DECISIONS 195",
          "for boards whose SM holds two CTAs of the 64-slot tile; an RTX 2080 Ti's holds one and "
          "has no such limit (moe_w4a8_wide_pays)")},
     {kMoeInternal, "kMoeLightReadClocks",
      Holdout::checked(
          "the same runs, the tiles of 16 and 32 slots with 3 or 4 CTAs an SM and as many as fit",
-         "each board in turn: the pair of least mean loss on the other eight (0.08 to 0.11 and "
+         "each board in turn: the pair of least mean loss on the other eight (0.083 or 0.108, and "
          "0.14)",
          "a call's time over the best of the three tiles; a tile's over its best count",
-         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 2.2 % by the counts",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
          "tools/fits/moe/w4a8_tiles.py, DECISIONS 195",
-         "0.083 is taken for the RTX 3090, whose Q4 at 0.084 loses 9 to 13 % by as many as fit")},
+         "0.082 loses 0.1 % more on average, 0.084 too (the RTX 3090's Q4, 9 to 13 % by as many as "
+         "fit)")},
     {kMoeInternal, "kMoeHeavyReadClocks",
      Holdout::checked(
          "the same runs", "the same pairs",
          "a call's time over the best of the three tiles; a tile's over its best count",
-         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 2.2 % by the counts",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
          "tools/fits/moe/w4a8_tiles.py, DECISIONS 195")},
     {kMoeInternal, "kMoeFewBanks",
      Holdout::none(
