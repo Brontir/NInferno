@@ -984,11 +984,18 @@ HubQuantChoice choice_of(const product::QuantRow& row, const product::QuantPlan&
     if (options.max_context == 0 && options.max_concurrency > 1 && row.launch_context != 0) {
         out.launch_context = row.launch_context;
         if (log) {
-            log("quant | --max-context-cap " + std::to_string(row.launch_context) +
-                ": each of the " + std::to_string(options.max_concurrency) + " streams keeps " +
-                std::to_string(row.launch_context) +
-                " tokens of its own (an automatic context would let them share one pool; a busy "
-                "card still steps down)");
+            const std::string cap = std::to_string(row.launch_context);
+            const std::string each =
+                "each of the " + std::to_string(options.max_concurrency) + " streams keeps ";
+            log("quant | --max-context-cap " + cap + ": " +
+                (row.drafter_context != 0
+                     ? each + std::to_string(row.drafter_context) +
+                           " tokens of its own beside the drafter (" + cap +
+                           " only without one), and a request takes up to " + cap
+                     : each + cap +
+                           " tokens of its own (an automatic context would let them share one "
+                           "pool; "
+                           "a busy card still steps down)"));
         }
     }
     if (log && plan.pick && plan.pick->tier == runtime::QuantPickTier::Desktop &&
