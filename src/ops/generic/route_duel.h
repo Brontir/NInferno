@@ -112,21 +112,25 @@ private:
 // The pace of a board while a start times on it: what a fixed row of the timer's own takes
 // (round_timer.h), without a clock. A board changes its pace by itself, and a row timed meanwhile
 // says nothing of its kernel. An RTX 2080 Ti runs every row 14 % shorter from the 36th
-// millisecond of work on. And when its clocks swing back from the limit of its power, as they do
-// behind the minute of measures that a model's first start takes, it runs 1.4 to 1.85 times
-// slower for 40 to 50 ms, one kernel more than another: longer than every turn of three to five
-// calls together, which a route's fastest row therefore does not mend. The timer waits for a
-// settled pace before it times, and takes a turn again that began off it.
+// millisecond of work on. Hot from the minute of measures that a model's first start takes, one
+// fell into its hardware's thermal slowdown (the driver's count of it rose by 0.2 to 0.3 s a
+// start) for 3 to 50 ms at a time, through a quarter of a duel's rows: each 1.5 times longer, one
+// kernel more than another. And under the limit of its power its clocks moved between 1350 and
+// 1965 MHz, the rows of one call 4 to 21 % longer at the lower ones. A route's fastest row mends
+// neither: a slow stretch outlasts every turn of a call. The timer waits for a settled pace
+// before it times, counts a turn whose rows lie between two of its own that kept the pace, and
+// waits behind any other for the pace to come back.
 class Pace {
 public:
-    // A time of the fixed row, `ms` after the wait began. True once the pace has settled: the rows
-    // of the last 50 ms lie level.
+    // Before a wait. `back`: for the pace the board had, which a turn left; the wait is over as
+    // soon as a few rows in a row keep it again.
+    void wait(bool back = false);
+
+    // A time of the fixed row, `ms` after the wait began. True once the wait is over: the pace is
+    // back, or the rows of the last 50 ms lie level, at the pace the board has now.
     bool add(double ms, double us);
 
-    // Before another wait: the pace stands until that one has settled.
-    void wait() { rows_.clear(); }
-
-    // Ends a wait that did not settle: the last rows are the pace.
+    // Ends a wait that was not over in time: the last rows are the pace.
     void take_last();
 
     [[nodiscard]] bool settled() const noexcept { return us_ > 0; }
@@ -137,15 +141,23 @@ public:
     // One that does moves the pace a little.
     [[nodiscard]] bool keeps(double us);
 
+    // The paces that took the place of another one off them: what was timed before such a change
+    // and what was timed behind it do not compare.
+    [[nodiscard]] int moved() const noexcept { return moved_; }
+
 private:
     struct Row {
         double ms, us;
     };
 
     [[nodiscard]] double level(std::size_t from, std::size_t to) const; // the median of rows_'s
+    void take(double us);
 
     std::vector<Row> rows_; // of this wait
     double us_ = 0;
+    bool back_ = false; // the wait is for the pace to come back
+    int kept_  = 0;     // the rows in a row that kept it
+    int moved_ = 0;
 };
 
 // What a duel is worth to the start's budget, before any timing.

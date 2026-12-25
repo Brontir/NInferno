@@ -91,8 +91,8 @@ struct DuelReport {
     int rows          = 0; // timed over all duels
     int lengthened    = 0; // of them, by other work on the board (Duel::lengthened)
     int retaken       = 0; // turns taken again, at the pace the board had left (round_timer.h)
-    int unsettled     = 0; // waits for a settled pace that ended without one
-    int off_pace      = 0; // turns timed off the pace in the end
+    int unsettled     = 0; // waits for a pace that ended without one
+    int unpaced       = 0; // calls whose duel the board left its pace in: they keep their routes
     std::string error;     // what the first of them threw
     bool busy = false;     // other work had the board (board_busy): no winner is kept
     std::string unwritten; // why the winners serve this start alone, where the file took none

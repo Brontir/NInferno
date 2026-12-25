@@ -145,6 +145,9 @@ struct Held {
     std::vector<std::optional<Route>> routes; // none: the shape's own kernel
     int launches;                             // a row's
     Duel duel;
+    // Whether the board kept one pace through the duel's turns (round_timer.h). The rows of a
+    // duel it left its pace in decide nothing: some were timed off it, or at another.
+    bool paced = true;
 
     [[nodiscard]] int lengthened() const { return duel.sound() ? duel.lengthened() : duel.rows(); }
 
@@ -177,11 +180,17 @@ std::optional<Held> hold(const Group& g, RoundTimer& timer) {
         }
     }
     Duel duel(routes.size());
+    bool paced = true;
     if (routes.size() > 1) { // else the layout takes no other
-        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn())
+        const int off = timer.off_pace();
+        std::optional<int> paces; // the board's, behind the duel's first turn
+        for (auto turn = duel.turn(); !turn.empty(); turn = duel.turn()) {
             duel.add(turn, race.time(turn));
+            if (!paces) paces = timer.moved();
+        }
+        paced = timer.off_pace() == off && paces.value_or(timer.moved()) == timer.moved();
     }
-    return Held{&g, std::move(routes), launches, std::move(duel)};
+    return Held{&g, std::move(routes), launches, std::move(duel), paced};
 }
 
 } // namespace
@@ -395,12 +404,15 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         held_so_far += std::ssize(duels);
         std::erase_if(duels, [&](Held& h) {
             if (seconds() >= limits.seconds) return false;
-            const auto again = held(*h.group);
-            if (again) h.duel.add(again->duel);
+            auto again = held(*h.group);
+            if (again && again->paced && h.paced) h.duel.add(again->duel);
+            if (again && again->paced && !h.paced) h = std::move(*again);
             return !again;
         });
     }
+    // Other work shows in every row timed, those of the duels the board left its pace in too.
     report.busy = busy();
+    report.unpaced = static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.paced; }));
     // Nor does a duel count whose times mean nothing.
     report.left +=
         static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.duel.sound(); }));
@@ -412,7 +424,6 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     write();
     report.retaken   = timer.retaken();
     report.unsettled = timer.unsettled();
-    report.off_pace  = timer.off_pace();
     report.seconds   = seconds();
     return report;
 }
@@ -446,10 +457,11 @@ std::string DuelReport::text() const {
     // A start with nothing to time against says nothing: a board the fit has races of, whose
     // calls have neither the ring tile nor a kernel of their own.
     if (line.empty() && left > 0) say("no call timed");
-    // A board that other work loads: the start timed it as it came.
-    if (unsettled > 0 || off_pace > 0) {
-        say("the board kept no pace: " + count(unsettled, "wait") + " of 0.3 s unsettled, " +
-            count(off_pace, "turn") + " timed off it");
+    // A board that is hot, at the limit of its power or under other work: what it timed while
+    // its pace changed decides nothing.
+    if (unpaced > 0) {
+        say("the board left its pace in the duels of " + count(unpaced, "call") +
+            ", which keep their routes until the next start times them again");
     }
     if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
     if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");

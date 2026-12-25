@@ -8,12 +8,14 @@
 //
 // A turn's rows count at the board's settled pace only (route_duel.h, Pace). The timer has a row of
 // its own, the same for every call: it launches that row and the call's in turn until the board has
-// settled (82 ms on an RTX 2080 Ti, whose rows are 14 % longer for the first 36), times it ahead of
-// every turn, and takes a turn again when that row was off the pace, by more than a board's clocks
-// move it: at once where the next ones are back on it (a desktop's frame), after another wait
-// where they are not. A wait ends after 0.3 s whatever the board does, and a timer whose waits
-// have taken a second, and a fifth of its life, times the board as it comes: a start does not hang
-// on a board that other work loads.
+// settled (82 ms on an RTX 2080 Ti, whose rows are 14 % longer for the first 36), and times it
+// before every turn's rows and behind them. Where either was off the pace, by more than a board's
+// clocks move it, the turn is taken again once the pace is back: three rows on (a desktop's
+// frame), behind the stretch of a hot board's thermal slowdown, or at the pace the board has
+// settled at instead (off_pace(), moved(): what the caller timed across either does not count).
+// A wait ends after 0.3 s whatever the board does, and a timer whose waits have taken a second,
+// and a fifth of its life, times the board as it comes: a start does not hang on a board that
+// other work loads.
 //
 // The kernel before counts on the boards that let a launch start under it (sm_90 and up): a
 // projection of two launches, a quantizer and the product, hides both under a long one and one
@@ -73,14 +75,16 @@ public:
     // `signal_bytes`: the signals of the workspace its launches get (ArenaPage), as a model's.
     RoundTimer(cudaStream_t stream, std::size_t signal_bytes);
 
-    // The turns taken again because the board had left its pace; the waits for a settled pace
-    // that ended without one; and the turns timed off the pace in the end, taken again in vain or
-    // past the waits a timer spends.
+    // The turns taken again because the board had left its pace; the waits that ended without a
+    // pace, back or new; the turns timed off the pace in the end, taken again in vain or past the
+    // waits a timer spends; and the paces that took the place of another (Pace::moved).
     [[nodiscard]] int retaken() const noexcept { return retaken_; }
 
     [[nodiscard]] int unsettled() const noexcept { return unsettled_; }
 
     [[nodiscard]] int off_pace() const noexcept { return off_pace_; }
+
+    [[nodiscard]] int moved() const noexcept { return pace_.moved(); }
 
 private:
     friend class RoundRace;
@@ -89,10 +93,9 @@ private:
     // keeps one.
     [[nodiscard]] std::vector<double> time(std::span<DecodeGraphExecutable* const> rows);
     // Launches the timer's row and `row` in turn until the board's pace has settled: a board that
-    // has rested raises its clocks again, and one in a slow window leaves it.
-    void settle(DecodeGraphExecutable& row);
-    // Whether the timer's next rows keep the pace: one of them off it was other work's doing.
-    [[nodiscard]] bool at_pace();
+    // has rested raises its clocks again. `back`: or until the pace it had is back, behind a turn
+    // that left it.
+    void settle(DecodeGraphExecutable& row, bool back);
     [[nodiscard]] bool waits() const; // whether a turn off the pace is still waited for
 
     cudaStream_t stream_;

@@ -191,6 +191,46 @@ void check_pace() {
     loaded.take_last();
     check(loaded.settled() && loaded.us() > 37.4 && loaded.us() < 1.3 * 37.4,
           "and is timed at what its last rows took");
+
+    // The millisecond a wait for the pace's return is over at.
+    const auto returns = [](Pace& pace, int ms, const auto& us_at) {
+        pace.wait(true);
+        for (int t = 1; t <= ms; ++t) {
+            if (pace.add(t, us_at(t))) return t;
+        }
+        return -1;
+    };
+    // A hot RTX 2080 Ti: 20 ms of thermal slowdown, 1.49 times the pace, then the pace again.
+    Pace hot;
+    (void)settles(hot, 60, [](int) { return 220.0; });
+    check(returns(hot, 300, [](int t) { return t <= 20 ? 328.0 : 220.0 + t % 2; }) == 23 &&
+              std::abs(hot.us() - 220) < 2 && hot.moved() == 0,
+          "behind a slowdown's stretch the pace is back three rows on, and is the same pace");
+    // Stretches a few rows apart: 328 328 221 221 328 221 221 221.
+    const std::array close{328.0, 328.0, 221.0, 221.0, 328.0, 221.0, 221.0, 221.0};
+    check(returns(hot, 300, [&](int t) { return close[static_cast<std::size_t>(t - 1)]; }) == 8 &&
+              hot.moved() == 0,
+          "two rows between two stretches are not the pace back");
+    check(returns(hot, 300, [](int t) { return 220.0 * (1.0 + 0.02 * std::min(t, 4)); }) == 3 &&
+              hot.us() > 222 && hot.moved() == 0,
+          "rows within what the clocks move the pace by are the pace, which follows them");
+    // The limit of its power lets go of the board: its row takes 165 us where it took 204.
+    Pace freed;
+    (void)settles(freed, 60, [](int) { return 204.0; });
+    const int other = returns(freed, 300, [](int t) { return 165.0 + t % 2; });
+    check(other >= 50 && other <= 53 && std::abs(freed.us() - 165.5) < 1 && freed.moved() == 1,
+          "a board that settles at another pace has that pace, and the change is counted");
+    check(returns(freed, 300, [](int t) { return 165.0 * (1.15 + 0.4 * (t % 40) / 40.0); }) < 0 &&
+              std::abs(freed.us() - 165.5) < 1,
+          "a pace that neither comes back nor settles anew leaves the wait without an end");
+    freed.take_last();
+    check(freed.us() > 1.15 * 165 && freed.moved() == 2,
+          "which the caller's clock ends, on the last rows: another pace again");
+    // Before any pace a wait for its return is a first wait.
+    Pace first;
+    check(returns(first, 300, [](int) { return 37.4; }) >= 50 && first.moved() == 0 &&
+              std::abs(first.us() - 37.4) < 0.1,
+          "without a pace to come back to, the wait is for a level one");
 }
 
 void check_order() {

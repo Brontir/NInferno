@@ -75,6 +75,9 @@ constexpr std::size_t kLevelRows = 2;
 constexpr double kLevel          = 0.01;
 constexpr double kOffPace        = 0.12;
 constexpr double kFollow         = 0.25;
+// The pace is back when this many rows in a row keep it: a slowdown's stretches lie 50 ms and
+// more apart, and a level stretch of 50 ms is not waited for between them.
+constexpr int kBack = 3;
 // The share of a call's time a duel saves: this much where the ranking's first two scores are
 // equal, and less by this rate over their gap; and this much a point of score the route it takes
 // without one lies behind the first.
@@ -364,7 +367,22 @@ double Pace::level(std::size_t from, std::size_t to) const {
     return *middle;
 }
 
+void Pace::wait(bool back) {
+    rows_.clear();
+    back_ = back && settled();
+    kept_ = 0;
+}
+
+void Pace::take(double us) {
+    if (settled() && std::abs(us - us_) > kOffPace * us_) ++moved_;
+    us_ = us;
+}
+
 bool Pace::add(double ms, double us) {
+    if (back_) {
+        kept_ = keeps(us) ? kept_ + 1 : 0;
+        if (kept_ == kBack) return true;
+    }
     rows_.push_back({ms, us});
     // The rows of the last kSettledMs, once the wait is that long.
     if (ms - rows_.front().ms < kSettledMs) return false;
@@ -377,7 +395,7 @@ bool Pace::add(double ms, double us) {
         const double part = level(from + rows * q / kQuarters, from + rows * (q + 1) / kQuarters);
         if (std::abs(part - all) > kLevel * all) return false;
     }
-    us_ = all;
+    take(all);
     return true;
 }
 
@@ -385,7 +403,7 @@ void Pace::take_last() {
     if (rows_.empty()) return;
     std::size_t from = rows_.size() - 1;
     while (from > 0 && rows_.back().ms - rows_[from - 1].ms <= kSettledMs) --from;
-    us_ = level(from, rows_.size());
+    take(level(from, rows_.size()));
 }
 
 bool Pace::keeps(double us) {
