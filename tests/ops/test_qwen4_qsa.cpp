@@ -436,8 +436,8 @@ struct Fixture {
         auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
         auto h_pooled = from_device<std::uint16_t>(d_pooled.p, pool_values);
         // Keys without queries (a prompt's columns no attention asks for) leave the same pools.
-        CUDA_CHECK(
-            cudaMemcpy(d_pooled.p, pools_before.data(), 2 * pool_values, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpyAsync(d_pooled.p, pools_before.data(), 2 * pool_values,
+                                   cudaMemcpyHostToDevice, stream));
         Tensor no_query;
         ops::qwen4_qsa_index_prepare(Tensor{}, Tensor(d_ik.p, DType::BF16, {128, width, batch}),
                                      norms(), rows, cache, no_query, stream);

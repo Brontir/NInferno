@@ -898,8 +898,9 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                         check(start.draft_window == 15 &&
                                   start_off.draft_window == o.speculative.draft_tokens,
                               where + ": the widest window of any batch is the tree's");
-                        check(start.bytes > start_off.bytes && dry.workspace > dry_off.workspace,
-                              where + ": the copy window's bytes and round logits are planned");
+                        check(start.bytes > start_off.bytes && dry.workspace >= dry_off.workspace,
+                              where + ": the copy window's bytes are planned, and its round's "
+                                      "logits where they outgrow a prompt's chunk");
                     } else {
                         check(start.bytes == start_off.bytes && dry.workspace == dry_off.workspace,
                               where + ": no copy window where no round verifies copies");
