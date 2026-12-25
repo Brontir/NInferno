@@ -133,12 +133,17 @@ public:
     [[nodiscard]] static WalkMarks marks(cudaStream_t stream, const WalkCall& call,
                                          bool room = true, std::int32_t tokens = 0);
     // Another call launched on `stream` that brings `bytes` through the L2: a dense one that leaves
-    // no marks, its weight; attention, its keys and values. A weight read past them stays only
-    // while they fit the L2 with all that was read between, so the companion waits for the next
-    // followed call to begin where they come to more than two windows. Qwen3.8-27B at 28 thousand
-    // tokens on an RTX 4090, 115 MB of keys and values a layer and 72 of L2, spent as much on
-    // weights read twice as the companion saves.
+    // no marks, its weight; attention, its keys and values; one with experts, those it is expected
+    // to read (ops::moe_expected_bytes). A weight read past them stays only while they fit the L2
+    // with all that was read between, so the companion waits for the next followed call to begin
+    // where they come to more than two windows. Qwen3.8-27B at 28 thousand tokens on an RTX 4090,
+    // 115 MB of keys and values a layer and 72 of L2, spent as much on weights read twice as the
+    // companion saves. Gemma 4 26B-A4B on an RTX 5090, a plain step of 1, 2, 4 and 8 sequences:
+    // 2.79, 3.44, 4.19 and 5.41 ms without a companion, 2.69, 3.54, 4.55 and 5.58 with one that was
+    // not told of the experts, 2.70, 3.27, 4.08 and 5.31 with one that was.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
+    // What they have told so far; 0 outside such a capture.
+    [[nodiscard]] static std::uint64_t passed(cudaStream_t stream) noexcept;
     // The SMs a companion holds at this point of the capture on `stream`, until the graph ends; 0
     // where none runs. For a grid whose CTAs all have to stand at once: launch_cooperative
     // (core/cooperative_launch.cuh) keeps it to the others. One that needs more of them than the
@@ -160,15 +165,27 @@ public:
 
     [[nodiscard]] Totals totals() const;
 
-    // The last trial of each graph that has had one: the median replay without and with the
-    // companion, and whether it stayed.
+    // The last trial of each graph that has had one: a replay's time without the companion and with
+    // it, what it had to save to stay, and whether it stayed. The first of a graph and every one
+    // that turns the outcome round are told on stderr.
     struct Verdict {
         std::size_t calls = 0;
-        double without_ms = 0, with_ms = 0;
+        double without_ms = 0, with_ms = 0, least_ms = 0;
         bool stays = true;
     };
 
     [[nodiscard]] std::vector<Verdict> verdicts() const;
+
+    // Replays of a trial that follow one another: the mean time of those with the companion and of
+    // those without it.
+    struct Group {
+        float with_ms = 0, without_ms = 0;
+    };
+
+    // The verdict on a trial's groups. The companion stays where it saves, by their median, more
+    // than 0.5 % of a replay, below which it is not worth its power, and more than two errors of
+    // that median as the groups' own spread gives it.
+    [[nodiscard]] static Verdict judge(const std::vector<Group>& groups);
 
     // The replays whose companion gave up, 70 to 100 ms after it began, and the graphs they were
     // of. Such a replay took that long by itself, or a kernel of it waited for the companion. Of
