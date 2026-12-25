@@ -89,6 +89,11 @@ ninferno_add_test(ninferno_host_memory_test LABELS host SOURCES "${CMAKE_CURRENT
 ninferno_add_test(ninferno_arena_test LABELS gpu        SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_arena.cpp"
   LIBRARIES ninferno_core)
 
+ninferno_add_test(ninferno_kernel_recording_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_kernel_recording.cu"
+  LIBRARIES ninferno_core ninferno::cudart)
+set_tests_properties(ninferno_kernel_recording_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_device_buffer_fill_order_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_device_buffer_fill_order.cpp"
   LIBRARIES ninferno_core ninferno::cudart)
@@ -141,6 +146,10 @@ set_tests_properties(ninferno_chat_templates_test PROPERTIES SKIP_RETURN_CODE 77
 add_test(NAME ninferno_legacy_stream_audit_test
   COMMAND bash ${PROJECT_SOURCE_DIR}/tools/audit/legacy_stream_calls.sh ${PROJECT_SOURCE_DIR})
 ninferno_label_tests(ninferno_legacy_stream_audit_test LABELS host)
+# Code that asks whether its stream is captured is reviewed too: the kernel warm-up records there.
+add_test(NAME ninferno_capture_branches_audit_test
+  COMMAND bash ${PROJECT_SOURCE_DIR}/tools/audit/capture_branches.sh ${PROJECT_SOURCE_DIR})
+ninferno_label_tests(ninferno_capture_branches_audit_test LABELS host)
 
 # The engine against Python Jinja2 over an expression corpus and the maintained templates.
 add_test(NAME ninferno_jinja_differential_test

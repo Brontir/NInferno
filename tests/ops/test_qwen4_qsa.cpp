@@ -658,15 +658,16 @@ int run_case(const Case& c, DeviceExecutionView execution) {
     return f.errors;
 }
 
-// Under the invariant route profile a row's bytes follow the row alone: `width` rows from rank L on
-// in one call against the same rows in calls of other widths, each call through the whole chain
-// (prepare, select, attention, commit) with the envelope of its own last row.
-int run_width_case(int L, int width, int heads, KvCacheStorage storage,
+// Under the invariant route profile (`exact`), and over INT8 keys without it, a row's bytes follow
+// the row alone: `width` rows from rank L on in one call against the same rows in calls of other
+// widths, each call through the whole chain (prepare, select, attention, commit) with the envelope
+// of its own last row.
+int run_width_case(int L, int width, int heads, KvCacheStorage storage, bool exact,
                    DeviceExecutionView execution) {
-    const ops::ScopedInvariantRoutes routes;
+    const ops::ScopedInvariantRoutes routes(exact);
     const cudaStream_t stream = execution.stream;
     Case c;
-    c.name = "exact_widths_" +
+    c.name = (exact ? "exact_widths_" : "widths_") +
              std::string(storage == KvCacheStorage::BFloat16        ? "bf16"
                          : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                     : "int8") +
@@ -1066,12 +1067,10 @@ int main(int argc, char** argv) {
             c.seed     = seed++;
             cases.push_back(c);
         }
-        // Wide quantized prefill: the dense prompt kernels with the key mask (the shape rule's
-        // pick at 2600 keys), and past the rule's switch the union-sparse kernel (240 groups of 8
-        // rows: one split a group on 60 SMs, the output written by the main kernel, no merge).
-        // The rule (masked_attention.cu dense_masked_takes) takes sparse when
-        // 2.2 N (1 - (1 - 2052 / N)^8) < N - W / 2: at W = 1920 from N of about 29.5K; at 32000
-        // keys 28952 < 31040 (on sm < 80 every quantized prompt is sparse).
+        // Wide quantized prefill: INT8 on the row kernel, FP8 above on the dense prompt kernel with
+        // the key mask (masked_attention.cu dense_masked_takes); on sm < 80 the union-sparse kernel
+        // serves both (240 groups of 8 rows: one split a group on 60 SMs, the output written by the
+        // main kernel, no merge).
         c.name     = "int8_prefill_ctx2600_T1920_B1";
         c.width    = 1920;
         c.contexts = {2600};
@@ -1080,7 +1079,7 @@ int main(int argc, char** argv) {
         c.gate     = true;
         c.seed     = seed++;
         cases.push_back(c);
-        c.name     = "int8_prefill_sparse_ctx32000_T1920_B1";
+        c.name     = "int8_prefill_ctx32000_T1920_B1";
         c.contexts = {32000};
         c.seed     = seed++;
         cases.push_back(c);
@@ -1177,7 +1176,16 @@ int main(int argc, char** argv) {
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
             for (const int heads : {16, 24})
                 for (const int L : {2040, 8000, 33000})
-                    failures += run_width_case(L, 1200, heads, storage, execution) ? 1 : 0;
+                    failures += run_width_case(L, 1200, heads, storage, true, execution) ? 1 : 0;
+    // A prompt's rows in the default mode, where the row kernel serves INT8 keys (sm_80 on).
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || std::string("widths_int8").find(only) != std::string::npos))
+        for (const int heads : {16, 24})
+            for (const int L : {2052, 5000})
+                failures +=
+                    run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                        ? 1
+                        : 0;
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;

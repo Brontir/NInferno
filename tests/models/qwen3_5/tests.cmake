@@ -225,14 +225,17 @@ set_tests_properties(
 
 # Measurement tool for prefill chunk invariance (not registered as a test).
 add_executable(ninferno_qwen3_5_chunk_probe "${CMAKE_CURRENT_LIST_DIR}/chunk_probe.cpp")
+ninferno_test_includes(ninferno_qwen3_5_chunk_probe)
 target_link_libraries(ninferno_qwen3_5_chunk_probe PRIVATE ninferno_engine)
 
 # Measurement tool for batched speculative verify A/B (not registered as a test).
 add_executable(ninferno_qwen3_5_spec_probe "${CMAKE_CURRENT_LIST_DIR}/spec_probe.cpp")
+ninferno_test_includes(ninferno_qwen3_5_spec_probe)
 target_link_libraries(ninferno_qwen3_5_spec_probe PRIVATE ninferno_engine)
 
 # Measurement tool for prefix-reuse identity (not registered as a test).
 add_executable(ninferno_qwen3_5_prefix_probe "${CMAKE_CURRENT_LIST_DIR}/prefix_probe.cpp")
+ninferno_test_includes(ninferno_qwen3_5_prefix_probe)
 target_link_libraries(ninferno_qwen3_5_prefix_probe PRIVATE ninferno_engine ninferno::json)
 
 # Two Engines (two Programs) of NINFERNO_TEST_ARTIFACT in one process, interleaved: each one's
@@ -245,15 +248,14 @@ set_tests_properties(
   ninferno_qwen3_5_two_programs_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
-# The kernel warm-up record's wiring on NINFERNO_TEST_ARTIFACT (#1484), in a cache of its own: the
-# dry run, the selection and the warm-up read one key, use a confirmed record in a cold process and
-# ignore it in a warm one.
-ninferno_add_test(ninferno_qwen3_5_warmup_record_real_test LABELS real gpu
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_warmup_record_real.cpp"
-  LIBRARIES ninferno_engine ninferno_core ninferno::json)
+# The kernel warm-up on NINFERNO_TEST_ARTIFACT, of any family: the prompts of a started Engine load
+# no kernel it missed.
+ninferno_add_test(ninferno_engine_warm_up_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_warm_up_real.cpp"
+  LIBRARIES ninferno_engine ninferno_core ninferno::cudart)
 
 set_tests_properties(
-  ninferno_qwen3_5_warmup_record_real_test
+  ninferno_engine_warm_up_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
 # EngineOptions::plan_gate on NINFERNO_TEST_ARTIFACT (#1480): the gate sees the dry run's plan before

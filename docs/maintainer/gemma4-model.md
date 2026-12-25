@@ -235,7 +235,7 @@ on from it and yields the token after it too: it is mended.
   26B-A4B, which chooses among as many places as its chain has drafts: a further column decodes
   experts of its own, which the price does not know.
 - **Without them.** The first round after a prefill (no drafter step ran yet), a request with a token
-  mask or a draft depth of its own, a copy round, and `--activations exact`.
+  mask or a draft depth of its own, and `--activations exact`.
 
 ## DFlash drafter
 

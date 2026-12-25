@@ -9,10 +9,10 @@
 //               config names (attention, sliding and recurrent layers, the widths a prefill chunk
 //               holds), the family's model_type and the weight bytes (the artifact's tensors, a
 //               GGUF's tensor table, else the listed file sizes: WeightBasis says which);
-//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec)
-//               and the discrete facts the class reserve reads (WDDM, a display, a GPU sharing the
-//               host's memory), from the CUDA device or from a named board of core/data/
-//               gpu_facts.json (a what-if);
+//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec),
+//               the SMs (plan_warm_up_allowance) and the discrete facts the class reserve reads
+//               (WDDM, a display, a GPU sharing the host's memory), from the CUDA device or from a
+//               named board of core/data/gpu_facts.json (a what-if);
 //   the options EngineOptions, as the server builds them.
 //
 // Each rung's bytes are a start's where the facts name the model's state whole
@@ -77,13 +77,13 @@ struct PlanAxes {
     // An automatic chunk's widest (plan_widest_chunk of the model's routed experts; 0: none).
     std::uint32_t widest_chunk   = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
+    std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
 
 // The widest decode round a request asks for, the axes' round_tokens: the deepest launch window
 // (the draft depth and every per-request one) and its target token. A start's warm-up reads it;
-// an MTP copy window is the family planner's (sequence_planning_inputs)
-// and not part of it.
+// a copy window is the family planner's (sequence_planning_inputs) and not part of it.
 [[nodiscard]] std::uint32_t plan_round_tokens(const SpeculativeOptions& speculative) noexcept;
 
 // Whether a start's plan has an automatic axis (the context, the chunk, the KV pool, or the cached
@@ -132,8 +132,9 @@ struct HostTierSpec {
 // family's (plan_family_widens).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
-                                 std::uint32_t experts = 0, std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type = {});
+                                 std::uint64_t warm_up, std::uint32_t experts = 0,
+                                 std::uint32_t experts_per_token = 0,
+                                 std::string_view model_type     = {});
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
@@ -380,14 +381,20 @@ struct PlanModelFacts {
     std::uint64_t mtp_bytes         = 0;
     std::uint64_t own_drafter_bytes = 0;
     // The proposal head's (an artifact's proposal/head and proposal/token_ids), loaded only when
-    // a run drafts with it (ProposalHead::Optimized; MTP and DFlash promote to it, product::
+    // a run drafts with it (ProposalHead::Optimized; a drafter it serves promotes to it, product::
     // model_draft_head). 0: none or unknown.
     std::uint64_t proposal_bytes = 0;
-    // The drafters it serves (a Use on mtp/final_hidden, dflash/final_hidden, dflash2/final_hidden;
-    // the converter's default head serves MTP and DFlash, never DFlash2).
+    // The drafters it serves: a Use on mtp/final_hidden, dflash/final_hidden, dflash2/final_hidden.
     bool proposal_serves_mtp     = false;
     bool proposal_serves_dflash  = false;
     bool proposal_serves_dflash2 = false;
+
+    [[nodiscard]] bool proposal_serves(SpeculativeBackend backend) const noexcept {
+        return backend == SpeculativeBackend::Mtp       ? proposal_serves_mtp
+               : backend == SpeculativeBackend::DFlash  ? proposal_serves_dflash
+               : backend == SpeculativeBackend::DFlash2 ? proposal_serves_dflash2
+                                                        : false;
+    }
     // The output head's stored bytes (a whole GGUF tensor table's output.weight, or the token
     // table it is tied to), 0 when unknown: what a proposal head gathered from it is priced by.
     std::uint64_t head_bytes = 0;

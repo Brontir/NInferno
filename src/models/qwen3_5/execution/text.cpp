@@ -907,8 +907,9 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                                            Tap& tap, const ops::GdnSideColumns* sides) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
-    if (width <= 0 || width > static_cast<std::int32_t>(kDFlashDecodeMaximumWidth) || batch <= 0 ||
-        batch > static_cast<std::int32_t>(kMaximumConcurrency)) {
+    if (width <= 0 || batch <= 0 ||
+        !holds_rows(static_cast<std::uint64_t>(batch),
+                    static_cast<std::uint64_t>(std::max(width - 1, 1)))) {
         throw std::invalid_argument("target verify batch shape is outside the supported domain");
     }
     const std::int32_t columns = width * batch;
@@ -1127,49 +1128,48 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
                                                             : io_.backend_kv_table_row)
         : active_kv_table_rows_ != nullptr ? *active_kv_table_rows_
                                            : io_.text_kv_table_row;
-    const bool qsa_done = q4_input_ != nullptr &&
-                          qwen4_qsa_attention(fidx, q4_mtp_, *q4_input_, qn, kn, v, gate, a, ph);
-    if (qsa_done) {
-        // QSA selected the keys and attended (the gate applied).
-    } else if (active_sequence_batch_ != 0) {
+    const Qwen4IndexerParameters* indexer = q4_input_ != nullptr ? qwen4_indexer(q4_mtp_) : nullptr;
+    const ops::AttentionHeadGeometry geometry{dimension(config_.attention->head_dim),
+                                              dimension(config_.attention->num_attention_heads),
+                                              dimension(config_.attention->num_key_value_heads)};
+    const auto scale =
+        static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim)));
+    const auto cache = (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx);
+    // The dense causal kernels take the first `dense` rows, QSA the others (after them: it reads
+    // the keys they append).
+    const std::int32_t dense = indexer != nullptr ? qwen4_dense_rows(T, ph, cache.storage) : T;
+    if (dense == T && active_sequence_batch_ != 0) {
         const std::int32_t width = active_sequence_width_;
         if (width <= 0 || width * active_sequence_batch_ != T) {
             throw std::logic_error("Text sequence batch binding does not match aggregate columns");
         }
-        Tensor q_batch        = qn.view({dimension(config_.attention->head_dim),
-                                         dimension(config_.attention->num_attention_heads), width,
-                                         active_sequence_batch_});
-        Tensor k_batch        = kn.view({dimension(config_.attention->head_dim),
-                                         dimension(config_.attention->num_key_value_heads), width,
-                                         active_sequence_batch_});
-        Tensor v_batch        = v.view({dimension(config_.attention->head_dim),
-                                        dimension(config_.attention->num_key_value_heads), width,
-                                        active_sequence_batch_});
-        Tensor a_batch        = a.view({dimension(config_.attention->head_dim),
-                                        dimension(config_.attention->num_attention_heads), width,
-                                        active_sequence_batch_});
-        Tensor position_batch = cache_positions.view({width, active_sequence_batch_});
+        const auto batched = [&](const Tensor& t) {
+            return t.view({t.ne[0], t.ne[1], width, active_sequence_batch_});
+        };
+        Tensor a_batch          = batched(a);
+        const Tensor gate_batch = batched(gate);
         const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
-        const Tensor* const places = active_sides_ != nullptr ? &active_sides_->places : nullptr;
-        const Tensor gate_batch = gate.view({dimension(config_.attention->head_dim), dimension(config_.attention->num_attention_heads), width, active_sequence_batch_});
         ops::causal_softmax_attention(
-            q_batch, k_batch, v_batch, position_batch, valid, kv_table_rows,
-            {dimension(config_.attention->head_dim),
-             dimension(config_.attention->num_attention_heads),
-             dimension(config_.attention->num_key_value_heads)},
-            static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
-            (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
-            *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(), &gate_batch,
-            places);
-    } else {
-        ops::causal_softmax_attention(
-            qn, kn, v, cache_positions, Tensor{}, kv_table_rows,
-            {dimension(config_.attention->head_dim),
-             dimension(config_.attention->num_attention_heads),
-             dimension(config_.attention->num_key_value_heads)},
-            static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
-            (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
-            *active_causal_attention_envelope_, work_, a, ctx_.execution_view(), &gate);
+            batched(qn), batched(kn), batched(v),
+            cache_positions.view({width, active_sequence_batch_}), valid, kv_table_rows, geometry,
+            scale, cache, *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(),
+            &gate_batch, active_sides_ != nullptr ? &active_sides_->places : nullptr);
+    } else if (dense > 0) {
+        const auto first = [&](const Tensor& t, int dim) {
+            return dense < T ? t.slice(dim, 0, dense) : t;
+        };
+        auto envelope = *active_causal_attention_envelope_;
+        envelope.max_visible_keys -= static_cast<std::uint32_t>(T - dense);
+        envelope.min_visible_keys = std::min(envelope.min_visible_keys, envelope.max_visible_keys);
+        Tensor a_rows             = first(a, 2);
+        const Tensor gate_rows    = first(gate, 2);
+        ops::causal_softmax_attention(first(qn, 2), first(kn, 2), first(v, 2),
+                                      first(cache_positions, 0), Tensor{}, kv_table_rows, geometry,
+                                      scale, cache, envelope, work_, a_rows, ctx_.execution_view(),
+                                      &gate_rows);
+    }
+    if (indexer != nullptr) {
+        qwen4_qsa_attention(*indexer, fidx, q4_mtp_, *q4_input_, dense, qn, kn, v, gate, a, ph);
     }
     // The Op has applied the sigmoid gate: "attn" is the o_proj input the HF oracle hooks.
     dump(qn, T, "qn", s);
@@ -1225,6 +1225,9 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     Tensor qc = projection.query;
     Tensor kc = projection.key;
     Tensor vc = projection.value;
+    // A speculative verify: what follows its projection is one launch, that of its gated norm.
+    const bool recorded =
+        ph == Phase::Verify && gdn_state_action_ == GdnStateAction::RecordForReplay;
     if (ph == Phase::Verify) {
         if (active_sequence_batch_ == 0 || active_linear_state_source_slots_ == nullptr) {
             throw std::logic_error(
@@ -1237,6 +1240,17 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         if (gdn_state_action_ == GdnStateAction::UpdateInPlace && width != 1) {
             throw std::logic_error("In-place batched GDN update requires width one");
         }
+    }
+    if (recorded) {
+        if (replay_records_ == nullptr) {
+            throw std::logic_error("Replay-record GDN has no record storage");
+        }
+        Tensor rows   = replay_records_->layer(gidx, active_sequence_batch_).conv;
+        rows          = rows.view({rows.ne[0], T});
+        Tensor z_flat = z.view({dimension(config_.gdn->value_width()), T});
+        gdn_projection(h, p, rows, z_flat, work_, s);
+    } else if (ph == Phase::Verify) {
+        const std::int32_t width = active_sequence_width_;
         Tensor projection_input =
             h.view({dimension(config_.hidden_size), width, active_sequence_batch_});
         Tensor query_output =
@@ -1249,20 +1263,10 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             z.view({dimension(config_.gdn->value_width()), width, active_sequence_batch_});
         Tensor conv_states = state_.layer_view(static_cast<std::uint32_t>(gidx)).conv;
         const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
-        if (gdn_state_action_ == GdnStateAction::RecordForReplay) {
-            if (replay_records_ == nullptr) {
-                throw std::logic_error("Replay-record GDN has no record storage");
-            }
-            GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
-            gdn_projection_record(projection_input, p, *config_.gdn, conv_states, valid,
-                                  *active_linear_state_source_slots_, records.conv, query_output,
-                                  key_output, value_output, gate_output, work_, s, active_sides_);
-        } else {
-            gdn_projection_snapshot(projection_input, p, *config_.gdn, conv_states, valid,
-                                    *active_linear_state_source_slots_,
-                                    *active_linear_state_destination_slots_, query_output,
-                                    key_output, value_output, gate_output, work_, s);
-        }
+        gdn_projection_snapshot(projection_input, p, *config_.gdn, conv_states, valid,
+                                *active_linear_state_source_slots_,
+                                *active_linear_state_destination_slots_, query_output, key_output,
+                                value_output, gate_output, work_, s);
     } else {
         Tensor qkv    = workspace::gdn_prefill_conv(work_, config_, T);
         Tensor z_flat = z.view({dimension(config_.gdn->value_width()), T});
@@ -1306,43 +1310,23 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     Tensor o  = workspace::gdn_recurrent_output(work_, config_, T)
                    .view({dimension(config_.gdn->linear_value_head_dim),
                           dimension(config_.gdn->linear_num_value_heads), T});
-    if (ph == Phase::Verify) {
-        Tensor recurrent_states  = state_.layer_view(static_cast<std::uint32_t>(gidx)).recurrent;
-        const std::int32_t width = active_sequence_width_;
-        Tensor q_batch           = q_recurrent.view({dimension(config_.gdn->linear_key_head_dim),
-                                                     dimension(config_.gdn->linear_num_key_heads), width,
-                                                     active_sequence_batch_});
-        Tensor k_batch           = k_recurrent.view({dimension(config_.gdn->linear_key_head_dim),
-                                                     dimension(config_.gdn->linear_num_key_heads), width,
-                                                     active_sequence_batch_});
-        Tensor v_batch           = vv.view({dimension(config_.gdn->linear_value_head_dim),
-                                            dimension(config_.gdn->linear_num_value_heads), width,
-                                            active_sequence_batch_});
-        Tensor g_batch =
-            g.view({dimension(config_.gdn->linear_num_value_heads), width, active_sequence_batch_});
-        Tensor beta_batch = beta.view(
-            {dimension(config_.gdn->linear_num_value_heads), width, active_sequence_batch_});
-        Tensor out_batch =
-            o.view({dimension(config_.gdn->linear_value_head_dim),
-                    dimension(config_.gdn->linear_num_value_heads), width, active_sequence_batch_});
-        const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
-        if (gdn_state_action_ == GdnStateAction::RecordForReplay) {
-            GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
-            ops::gated_delta_net_replay_record(
-                q_batch, k_batch, v_batch, g_batch, beta_batch,
-                static_cast<float>(
-                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                recurrent_states, valid, *active_linear_state_source_slots_, records.key,
-                records.value, records.gate, out_batch, s, active_sides_);
-        } else {
-            ops::gated_delta_net_batch_update(
-                q_batch, k_batch, v_batch, g_batch, beta_batch,
-                static_cast<float>(
-                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                /*normalize_qk=*/true, recurrent_states, *active_linear_state_source_slots_,
-                *active_linear_state_destination_slots_, out_batch, s);
-        }
-    } else {
+    const auto scale =
+        static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim)));
+    // A verify's tensors by sequence.
+    const auto rows = [&](const Tensor& t) {
+        return t.view({t.ne[0], t.ne[1], active_sequence_width_, active_sequence_batch_});
+    };
+    const auto gate_rows = [&](const Tensor& t) {
+        return t.view({t.ne[0], active_sequence_width_, active_sequence_batch_});
+    };
+    if (ph == Phase::Verify && !recorded) {
+        Tensor recurrent_states = state_.layer_view(static_cast<std::uint32_t>(gidx)).recurrent;
+        Tensor out_rows         = rows(o);
+        ops::gated_delta_net_batch_update(
+            rows(q_recurrent), rows(k_recurrent), rows(vv), gate_rows(g), gate_rows(beta), scale,
+            /*normalize_qk=*/true, recurrent_states, *active_linear_state_source_slots_,
+            *active_linear_state_destination_slots_, out_rows, s);
+    } else if (!recorded) {
         const auto layer   = static_cast<std::uint32_t>(gidx);
         Tensor state       = state_.recurrent_slot(layer, linear_state_source_slot_);
         std::int32_t begin = 0;
@@ -1357,11 +1341,9 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             // The launch before a later part's wrote the state it reads.
             DeviceExecutionView execution = ctx_.execution_view();
             execution.state_loads_early   = begin == 0;
-            ops::gated_delta_net(
-                part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2), part(g, 1), part(beta, 1),
-                static_cast<float>(
-                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                /*normalize_qk=*/true, work_, state, next, out, execution);
+            ops::gated_delta_net(part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2),
+                                 part(g, 1), part(beta, 1), scale, /*normalize_qk=*/true, work_,
+                                 state, next, out, execution);
             state = next;
             begin = piece.end;
         }
@@ -1375,11 +1357,39 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     // recurrent output, which is dead after the norm.
     const auto groups = static_cast<std::int32_t>(config_.gdn->linear_num_key_heads);
     const bool tiled  = config_.gdn->output_heads_tiled;
-    const bool fused  = tiled && ops::gated_rmsnorm_regroups(o, p.norm, z, on);
+    const bool fused  = tiled && (recorded || ops::gated_rmsnorm_regroups(o, p.norm, z, on));
     const auto gate   = config_.qwen4 && config_.qwen4->gdn_gate == GdnOutputGate::Sigmoid
                             ? ops::GateActivation::Sigmoid
                             : ops::GateActivation::Silu;
-    if (fused) {
+    if (recorded) {
+        const GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
+        const auto states                  = state_.layer_view(static_cast<std::uint32_t>(gidx));
+        ops::GdnMixRecord mix;
+        mix.projected   = records.conv;
+        mix.conv_weight = p.convolution;
+        mix.conv_states = states.conv;
+        mix.g           = gate_rows(g);
+        mix.beta        = gate_rows(beta);
+        mix.ssm_states  = states.recurrent;
+        if (active_valid_columns_ != nullptr) { mix.valid_columns = *active_valid_columns_; }
+        mix.initial_state_slots = *active_linear_state_source_slots_;
+        mix.sides               = active_sides_;
+        mix.norm                = p.norm;
+        mix.gate                = rows(z);
+        mix.scale               = scale;
+        mix.eps                 = config_.rms_norm_eps;
+        mix.groups              = tiled ? groups : 0;
+        mix.activation          = gate;
+        mix.key_record          = records.key;
+        mix.value_record        = records.value;
+        mix.gate_record         = records.gate;
+        mix.out                 = rows(on);
+        mix.query               = rows(q_recurrent);
+        mix.key                 = rows(k_recurrent);
+        mix.value               = rows(vv);
+        mix.recurrent           = rows(o);
+        ops::gated_delta_net_mix_record(mix, work_, s);
+    } else if (fused) {
         ops::gated_rmsnorm_regrouped(o, p.norm, z, config_.rms_norm_eps, groups, on,
                                      ctx_.execution_view(), gate);
     } else {
@@ -1517,24 +1527,52 @@ ops::Qwen4QsaIndexCache TextContext::qwen4_qsa_cache(std::int32_t fidx, bool mtp
     return out;
 }
 
+// The indexer of the block in hand (the MTP block's when `mtp`), or null: no QSA.
+const Qwen4IndexerParameters* TextContext::qwen4_indexer(bool mtp) const {
+    if (!qwen4_qsa_available()) { return nullptr; }
+    if (mtp) {
+        const auto& block = parameters_.qwen4_mtp;
+        return block && block->block.indexer ? &*block->block.indexer : nullptr;
+    }
+    const auto& layers = parameters_.qwen4->layers;
+    if (t_dump_layer < 0 || static_cast<std::size_t>(t_dump_layer) >= layers.size()) {
+        return nullptr;
+    }
+    const auto& indexer = layers[static_cast<std::size_t>(t_dump_layer)].indexer;
+    return indexer ? &*indexer : nullptr;
+}
+
+// How many of a call's T rows, from the first on, the dense causal kernels take. Up to the dense
+// context a row selects every key it sees, and those kernels are the faster there. A call within it
+// is theirs whole. Of a prompt's call that passes it over INT8 keys the rows within are: a row's
+// kernel, so its bytes, then follow its place in the context, not the call that carries it. Other
+// calls that pass it are QSA's whole, and so is every call of the invariant profile, whose kernel
+// gives a row the same bytes at any length, and of a geometry the dense kernels do not take
+// (Qwen3.8-Flash-Next's 24 heads).
+std::int32_t TextContext::qwen4_dense_rows(std::int32_t T, Phase ph, KvCacheStorage storage) const {
+    if (ops::invariant_routes_active() ||
+        !ops::causal_softmax_attention_supports(
+            {dimension(config_.attention->head_dim),
+             dimension(config_.attention->num_attention_heads),
+             dimension(config_.attention->num_key_value_heads)})) {
+        return 0;
+    }
+    const auto past =
+        static_cast<std::int64_t>(active_causal_attention_envelope_->max_visible_keys) -
+        static_cast<std::int64_t>(config_.qwen4->indexer.dense_context());
+    if (past <= 0) { return T; }
+    const bool by_row = ph == Phase::Prefill && active_sequence_batch_ == 0 &&
+                        storage == KvCacheStorage::Int8Group64;
+    return by_row ? static_cast<std::int32_t>(std::max<std::int64_t>(T - past, 0)) : 0;
+}
+
 // QSA (ninferno/ops/qwen4_qsa.h) for the attention layer `fidx` (the MTP block's when `mtp`):
-// the indexer's raw keys (kept for the commit) and queries, the pools the call completes; past the
-// dense context the selection and the sparse or masked attention into `a` (true), else nothing
-// more (false: the dense attention runs, which equals QSA there).
-bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden,
+// the indexer's raw keys (kept for the commit) and queries, the pools the call completes; then, for
+// the rows from `dense` on, the selection and the sparse or masked attention into `a`.
+void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std::int32_t fidx,
+                                      bool mtp, const Tensor& hidden, std::int32_t dense,
                                       const Tensor& qn, const Tensor& kn, const Tensor& v,
                                       const Tensor& gate, Tensor& a, Phase ph) {
-    const auto& layers                    = parameters_.qwen4->layers;
-    const Qwen4IndexerParameters* indexer = nullptr;
-    if (mtp) {
-        if (parameters_.qwen4_mtp && parameters_.qwen4_mtp->block.indexer) {
-            indexer = &*parameters_.qwen4_mtp->block.indexer;
-        }
-    } else if (t_dump_layer >= 0 && static_cast<std::size_t>(t_dump_layer) < layers.size() &&
-               layers[static_cast<std::size_t>(t_dump_layer)].indexer) {
-        indexer = &*layers[static_cast<std::size_t>(t_dump_layer)].indexer;
-    }
-    if (indexer == nullptr || !qwen4_qsa_available()) { return false; }
     cudaStream_t s   = ctx_.stream;
     const int T      = hidden.ne[1];
     const auto view  = qwen4_qsa_rows(T, mtp);
@@ -1550,51 +1588,47 @@ bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor&
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
     {
         auto call = work_.scope();
-        ops::linear(hidden, indexer->query.weight, queries, indexer->query.policy, work_, s);
-        ops::linear(hidden, indexer->key.weight, keys, indexer->key.policy, work_, s);
+        ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
+        ops::linear(hidden, indexer.key.weight, keys, indexer.key.policy, work_, s);
     }
     Tensor query = work_.alloc(DType::FP32, {dim, heads, view.width, view.batch});
-    const ops::Qwen4QsaIndexNorms norms{indexer->query_norm, indexer->key_norm,
-                                        config_.rms_norm_eps, config_.rope_parameters->rope_theta};
+    const ops::Qwen4QsaIndexNorms norms{indexer.query_norm, indexer.key_norm, config_.rms_norm_eps,
+                                        config_.rope_parameters->rope_theta};
     ops::qwen4_qsa_index_prepare(queries.view({dim, heads, view.width, view.batch}),
                                  keys.view({dim, view.width, view.batch}), norms, view.rows, cache,
                                  query, s);
-    const auto envelope = *active_causal_attention_envelope_;
-    // Short contexts select every key: the dense causal kernels where they have this geometry (16
-    // heads); Qwen3.8-Flash-Next's 24 heads select them all and take the union-sparse kernel. So
-    // does the invariant route profile: the envelope is the call's, and a row's bytes follow the
-    // row.
-    if (!ops::invariant_routes_active() &&
-        envelope.max_visible_keys <= config_.qwen4->indexer.dense_context() &&
-        ops::causal_softmax_attention_supports(
-            {dimension(config_.attention->head_dim),
-             dimension(config_.attention->num_attention_heads),
-             dimension(config_.attention->num_key_value_heads)})) {
-        return false;
+    if (dense == T) { return; }
+    // The rows past the dense context: all of them, or one sequence's last.
+    const std::int32_t width = view.width - dense;
+    const auto rest          = [&](const Tensor& t, int dim) { return t.slice(dim, dense, width); };
+    ops::Qwen4QsaRows rows   = view.rows;
+    auto pools               = cache;
+    if (dense > 0) {
+        rows.positions = rest(rows.positions, 0);
+        // Neither the selection nor the attention rotates; the axes of a slice would lie apart.
+        rows.rope_positions = rows.positions.view({width, 1, 1});
+        pools               = qwen4_qsa_cache(fidx, mtp, 1);
     }
+    const auto envelope = *active_causal_attention_envelope_;
     const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
     const ops::Qwen4QsaSelection selection =
-        ops::qwen4_qsa_allocate_selection(work_, max_keys, view.width, view.batch);
-    ops::qwen4_qsa_index_select(query, view.rows, cache, selection, s);
-    const auto& attention = *config_.attention;
-    const auto hd         = dimension(attention.head_dim);
-    const auto qh         = dimension(attention.num_attention_heads);
-    const auto kh         = dimension(attention.num_key_value_heads);
-    const Tensor q4       = qn.view({hd, qh, view.width, view.batch});
-    const Tensor k4       = kn.view({hd, kh, view.width, view.batch});
-    const Tensor v4       = v.view({hd, kh, view.width, view.batch});
-    const Tensor g4       = gate.view({hd, qh, view.width, view.batch});
-    Tensor a4             = a.view({hd, qh, view.width, view.batch});
+        ops::qwen4_qsa_allocate_selection(work_, max_keys, width, view.batch);
+    ops::qwen4_qsa_index_select(rest(query, 2), rows, pools, selection, s);
+    const auto rows_of = [&](const Tensor& t) {
+        return rest(t.view({t.ne[0], t.ne[1], view.width, view.batch}), 2);
+    };
+    const Tensor g4 = rows_of(gate);
+    Tensor a4       = rows_of(a);
     const auto layer_view =
         (mtp ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(static_cast<std::uint32_t>(fidx));
-    if (ph != Phase::Prefill && view.width <= ops::kQwen4QsaMaxSparseRows) {
-        ops::qwen4_qsa_sparse_attention(q4, k4, v4, view.rows, selection, layer_view, work_, a4,
-                                        ctx_.execution_view(), &g4);
+    if (ph != Phase::Prefill && width <= ops::kQwen4QsaMaxSparseRows) {
+        ops::qwen4_qsa_sparse_attention(rows_of(qn), rows_of(kn), rows_of(v), rows, selection,
+                                        layer_view, work_, a4, ctx_.execution_view(), &g4);
     } else {
-        ops::qwen4_qsa_masked_attention(q4, k4, v4, view.rows, selection, layer_view, envelope,
-                                        work_, a4, ctx_.execution_view(), &g4);
+        ops::qwen4_qsa_masked_attention(rows_of(qn), rows_of(kn), rows_of(v), rows, selection,
+                                        layer_view, envelope, work_, a4, ctx_.execution_view(),
+                                        &g4);
     }
-    return true;
 }
 
 void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed) {

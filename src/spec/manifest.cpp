@@ -1019,6 +1019,7 @@ ProposalRows artifact_proposal_rows(const artifact::Directory& dir) {
         for (const auto& part : b->second.parts) {
             const auto* tensor = std::get_if<artifact::TensorObject>(&dir.object(part.object));
             if (tensor == nullptr) { continue; }
+            out.q4            = tensor->format == artifact::format_name(QType::Q4_G64_FP16);
             const auto layout = artifact::parse_layout(tensor->layout);
             if (layout == QuantLayout::RowScale || layout == QuantLayout::BlockScaleK16M128x4 ||
                 layout == QuantLayout::BlockScale128F32) {
@@ -1026,16 +1027,17 @@ ProposalRows artifact_proposal_rows(const artifact::Directory& dir) {
             }
         }
     }
-    // The drafters the head takes the final hidden states of (product proposal_head_drafters);
-    // DFlash2 keeps the whole domain (its selector reads it).
-    for (const char* component : {"mtp", "dflash"}) {
+    // The drafters the head takes the final hidden states of (product proposal_head_drafters).
+    // DFlash2 reads all its rows (qwen3_5 bind_proposal), whatever it asked alone.
+    for (const char* component : {"mtp", "dflash", "dflash2"}) {
         if (!dir.components.contains(component) ||
             !dir.uses.contains({"proposal/head", std::string(component) + "/final_hidden"})) {
             continue;
         }
-        const auto own = proposal.drafter_rows.find(component);
-        const std::uint64_t rows =
-            prefixes && own != proposal.drafter_rows.end() ? own->second : proposal.rows;
+        const auto own    = proposal.drafter_rows.find(component);
+        const bool prefix = prefixes && own != proposal.drafter_rows.end() &&
+                            std::string_view(component) != "dflash2";
+        const std::uint64_t rows = prefix ? own->second : proposal.rows;
         if (rows > 0) { out.rows[component] = rows; }
     }
     return out;

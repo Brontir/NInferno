@@ -347,6 +347,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
             detail::sequence_planning_inputs(planned, copy_rounds, 0, false, side_drafts);
         own.max_concurrency         = in.max_concurrency;
         own.draft_window            = in.draft_window;
+        own.copy_window             = in.copy_window;
         own.launch_windows          = in.launch_windows;
         own.launch_window_shapes    = in.launch_window_shapes;
         own.side_drafts             = in.side_drafts;
@@ -359,11 +360,11 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     std::int32_t tokens = 1; // of a row in a round
     if (plan != nullptr && plan->speculative_backend == SpeculativeBackend::Mtp &&
         plan->draft_window != 0) {
-        tokens = static_cast<std::int32_t>(plan->draft_window) + 1;
-        sized = "the MTP round at window " + std::to_string(plan->draft_window) + ", " +
+        const auto width = static_cast<std::int32_t>(detail::widest_window(*plan)) + 1;
+        tokens           = width;
+        sized            = "the MTP round at window " + std::to_string(plan->draft_window) + ", " +
                 std::to_string(detail::speculative_round_batches(*plan)) + " row(s)" +
                 (plan == &own ? " (the start's launch windows)" : "");
-        const auto width   = static_cast<std::int32_t>(plan->draft_window) + 1;
         const auto rows    = static_cast<std::int32_t>(detail::speculative_round_batches(*plan));
         const auto columns = static_cast<std::int32_t>(detail::speculative_round_columns(*plan));
         // The prefill drafts one row; a round drafts its rows (program_family.cpp mtp_prefill,

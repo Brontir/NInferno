@@ -52,8 +52,8 @@ namespace ninferno::product {
 
 // A choice a product took from the profile (or one of its fallbacks) with the settings the
 // operator gives every configuration: the watchdog's window, minimum rounds and shared trip floor,
-// and the copy rounds that ride MTP (--ngram-*). The profile picks what drafts and how deep; these
-// stay as given, in the CLI as in the server.
+// the side drafts and the copies (--ngram-*) where its rounds verify them. The profile picks what
+// drafts and how deep; these stay as given, in the CLI as in the server.
 [[nodiscard]] SpeculativeOptions with_given_settings(SpeculativeOptions picked,
                                                      const SpeculativeOptions& given);
 
@@ -475,12 +475,12 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
                                         std::string_view component);
 
 // The head a backend drafts with: the proposal head (Optimized) when asked for (--lm-head-draft,
-// a "+head" choice), or for MTP and DFlash with the artifact's own drafter whenever its head
-// serves that drafter: the converter gives a Qwen target the head only where its rows pay
-// (convert::default_proposal, spec/draft_head.h), and the target's verify decides every token,
-// so the output is the target's. DFlash2 and a separate drafter keep what they were asked for. A
-// full-head choice of a profile drafts with the head too (the rule decides it, not the tune); a
-// conversion with --no-proposal keeps the full head.
+// a "+head" choice), or with the artifact's own drafter whenever its head serves that drafter: the
+// converter gives a Qwen target the head only where its rows pay (convert::default_proposal,
+// spec/draft_head.h), and the target's verify decides every token, so the output is the target's.
+// A separate drafter keeps what it was asked for. A full-head choice of a profile drafts with the
+// head too (the rule decides it, not the tune); a conversion with --no-proposal keeps the full
+// head.
 [[nodiscard]] ProposalHead model_draft_head(bool head_serves_backend, SpeculativeBackend backend,
                                             ProposalHead given) noexcept;
 [[nodiscard]] ProposalHead model_draft_head(const std::filesystem::path& artifact,

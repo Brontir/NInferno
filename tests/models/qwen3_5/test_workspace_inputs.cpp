@@ -935,6 +935,7 @@ void keyed_members(const std::string& name, const detail::SequencePlanImpl& plan
     differs("max_concurrency", [](P& p) { p.max_concurrency += 1; });
     differs("prefill_chunk", [](P& p) { p.prefill_chunk /= 2; });
     differs("draft_window", [](P& p) { p.draft_window += 1; });
+    differs("copy_window", [](P& p) { p.copy_window += 1; });
     differs("launch_windows", [](P& p) { p.launch_windows.push_back(9); });
     differs("launch_window_batches", [](P& p) { p.launch_window_batches.push_back(1); });
     differs("side_drafts", [](P& p) { p.side_drafts = !p.side_drafts; });
