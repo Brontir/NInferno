@@ -353,6 +353,7 @@ void check_ring(const std::filesystem::path& directory) {
         return duel_menu_query(board, p, tokens, 1, false, 0).routes;
     };
     const Route ring{Family::RingMma, kRingA8};
+    next_start(directory, "0.8"); // the menus of every route: where the tile stands among them
     if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
     const auto held = [&](int tokens) {
         const auto routes = menu(tokens);
