@@ -188,6 +188,7 @@ BoardDump dump_body(const GoldenBoard& b, double sm_scale, double memory_scale) 
         std::ostringstream out; // this format's lines
         for (const Shape shape : kShapes) {
             quantized_weight::PatternedWeightOptions options;
+            options.descriptor_only = true; // the selector reads no payload: none to pack
             if (qtype == QType::NVFP4)
                 options.weight_scale_divisor = options.input_scale_divisor = 1.0F;
             // A format the test packer cannot build is named in the file, not silently dropped.
