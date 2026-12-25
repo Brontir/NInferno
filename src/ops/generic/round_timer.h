@@ -6,10 +6,12 @@
 // (route_duel_run.h) and the races the ranking is fitted on (route_tune_tool.cpp, --round 1) both
 // time with it.
 //
-// A turn's rows count at the board's settled pace only (route_duel.h, Pace). The timer has a row of
-// its own, the same for every call: it launches that row and the call's in turn until the board has
-// settled (82 ms on an RTX 2080 Ti, whose rows are 14 % longer for the first 36), and times it
-// before each row of a turn and behind the last. Where one of them was off the pace, by more than
+// A turn's rows count at the board's settled pace only (route_duel.h, Pace). A board that may be
+// at the clocks it idles at is woken first, as before any sample of a TuneTimer (core/tune_timer.h,
+// wake_board): the pace of such a board lies as level as any. The timer has a row of its own, the
+// same for every call: it launches that row and the call's in turn until the board has settled
+// (82 ms on an RTX 2080 Ti, whose rows are 14 % longer for the first 36), and times it before
+// each row of a turn and behind the last. Where one of them was off the pace, by more than
 // a board's clocks move it, the turn is taken again once the pace is back: three rows on (a
 // desktop's frame), behind the stretch of a hot board's thermal slowdown, or at the pace the
 // board has settled at instead (off_pace(), moved(): what the caller timed across either does
@@ -87,6 +89,10 @@ public:
 
     [[nodiscard]] int moved() const noexcept { return pace_.moved(); }
 
+    // The board's pace now, 0 before the first row is timed: what was timed at a slower one may
+    // have been timed on a board on its way to its work (woke_since).
+    [[nodiscard]] double pace_us() const noexcept { return pace_.us(); }
+
 private:
     friend class RoundRace;
 
@@ -95,8 +101,9 @@ private:
     [[nodiscard]] std::vector<double> time(std::span<DecodeGraphExecutable* const> rows);
     // Launches the timer's row and `row` in turn until the board's pace has settled: a board that
     // has rested raises its clocks again. `back`: or until the pace it had is back, behind a turn
-    // that left it.
-    void settle(DecodeGraphExecutable& row, bool back);
+    // that left it. Returns the milliseconds it waited for the pace: a hold of the stream that
+    // woke the board meanwhile (wake_board) is none of them, the wait begins behind it.
+    double settle(DecodeGraphExecutable& row, bool back);
     [[nodiscard]] bool waits() const; // whether a turn off the pace is still waited for
 
     cudaStream_t stream_;

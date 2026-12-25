@@ -98,6 +98,9 @@ struct DuelReport {
     int retaken       = 0; // turns taken again, at the pace the board had left (round_timer.h)
     int unsettled     = 0; // waits for a pace that ended without one
     int unpaced       = 0; // calls whose duel the board left its pace in: they keep their routes
+    int again         = 0; // calls timed again: a board on its way to its work had (woke_since)
+    int again_left    = 0; // calls such a board had timed that were not timed again: the next
+                           // start's
     int duels         = 0; // held in all, a call's again and again each
     int duels_unpaced = 0; // of them, those the board left its pace in
     std::string error;     // what the first of them threw
@@ -111,8 +114,11 @@ struct DuelReport {
 
 // Holds the duels of `calls` that are worth one (duel_order) on the current device, within
 // `limits`, and keeps the winners and writes them; a call without one keeps its route, and the next
-// start considers it again. A call its rounds gave the tile has none. The calling thread's route
-// policy, device and `stream` are the engine's.
+// start considers it again. Where the board comes to a faster pace under the duels, by more than a
+// row may lie off a pace (woke_since), the calls timed until then are timed again, the worthiest
+// first, while the seconds last; the report tells those from the ones left to the next start. A
+// call its rounds gave the tile has none. The calling thread's route policy, device and `stream`
+// are the engine's.
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
                       cudaStream_t stream);
 

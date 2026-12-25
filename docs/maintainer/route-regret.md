@@ -350,10 +350,29 @@ kernel.
   kernel more than another, and a sixth to a third of a start's turns met one. The same board
   counted 0.017 s of it in 12 s of serving one request, and none in a start that found the
   measures of an earlier one (11 to 20 s).
-- *Its clocks move under the limit of its power*: between 1,350 and 1,965 MHz by the driver's
-  samples in such a start's duels. One start timed its first five calls before the limit let go:
-  the timer's row took 25 % longer there than later, and the routes of those calls 1 to 21 %
-  longer than in other starts, one more than another.
+- *It lowers its clocks while it has little to do.* A board keeps the clocks of its work only
+  while it works for about half of the time or more: a third does not hold them, a half does.
+  After two seconds of less it runs at the clocks it idles at, and stays there through the first
+  80 to 300 ms of the work that follows, however much of it there is. By a kernel of register
+  arithmetic and one that reads 64 MB, timed around rests and around work for a part of the time
+  (`tools/bench/board_wake/board_wake.cu`; an RTX 5090 and an RTX 5070 Ti kept their clocks
+  through ten seconds of rest):
+
+  | | RTX 2080 Ti | RTX 4090 | RTX 3060 | RTX 3090 | RTX 4070 Ti | RTX 4070 Ti SUPER |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | arithmetic at the clocks it idles at | 1.43 | 1.09 | 1.09 | 1.06 to 1.08 | 1.06 | 1.05 |
+  | a read of memory there | 1.01 | | 1.00 | 1.00 | 1.00 | 1.00 |
+  | work until it is back, ms | 150 to 300 | 125 to 250 | 100 to 200 | 100 to 300 | 80 to 200 | 150 to 250 |
+
+  A start gives its board nothing between the warm-up's first request and its duels: the host
+  captures the graphs of the prefill widths meanwhile, for 1.0 to 1.1 s with Gemma 4 12B on a host
+  with nothing else to do, 1.3 to 2.8 s beside twenty busy threads and 2 to 5 s where they move
+  memory as well. On the RTX 2080 Ti, beside sixteen busy threads, eight first starts of ten timed
+  their first calls at the clocks the board idles at: the timer's row took 24 % longer there than
+  later, the routes of those calls 1 to 21 % longer, one more than another, and the SwiGLU call of
+  four tokens went to the register MMA, 5.6 % slower on the board at its work than the vector
+  kernel it has there. Beside twenty threads that move memory a start timed all of its calls so:
+  the host launched too slowly for the board to come back at all.
 
 With a timer that knew none of this, six such starts of Gemma 4 12B put 26 of 109 route times more
 than 10 % from their median over the six, at worst 50 to 80 % over, or under the time the weights
@@ -365,6 +384,20 @@ So the timer knows the pace (`round_timer.h`, `Pace` in `route_duel.h`). A row o
 for every call (what a round leaves of a kernel's traces, as many of them as last 200 us), tells
 it:
 
+- A board that may be at the clocks it idles at is woken before anything is timed
+  (`wake_board`, `core/tune_timer.h`): one thread holds the stream for 0.4 s, and the rows queue
+  behind it. A single thread is enough to bring a board back (the RTX 2080 Ti in 150 to 250 ms of
+  such a hold, an RTX 4090 in 250 to 300) and takes no place from what is timed: beside one thread
+  that spins on a stream of its own, a kernel whose blocks fill every multiprocessor took 23 %
+  longer, one block waiting for the place of a warp. The timers know when to do it: a board is at
+  its work for 1.5 s behind a hold, and for as long as the samples timed on it keep it working
+  half of the time. So a start that times pays 0.4 s once, and one on a host too busy to launch
+  for half of the time every 1.9 s. The load-time tuners and the race tool wake the board the same
+  way, before their samples. The rounds that say whether a companion's tile takes their calls are
+  replayed behind a wake as well: without the tile first and with it second, they would be timed
+  at two clocks. Ten first starts of the RTX 2080 Ti beside sixteen busy threads gave the SwiGLU
+  call to the vector kernel in every one (eight of ten went to the register MMA before), in duels
+  of 0.8 s for 0.4 to 0.8.
 - Before a call's first turn, and after 50 ms of rest, the timer launches that row and the call's
   in turn until the row has taken the same for 50 ms, each quarter of them within 1 % of the
   whole: 82 ms on the RTX 2080 Ti and 52 to 63 on an RTX 4090 and an RTX 5090, where it launched
@@ -375,7 +408,16 @@ it:
   it is 19 % over at the edge of a slow stretch.
 - Behind a turn that does not count the timer waits for the pace to come back, three of its rows
   in a row, and takes the turn again, four times at most. Where the row lies level at another
-  pace instead (the limit of the power has let go), that is the pace from then on.
+  pace instead, that is the pace from then on.
+- A pace faster than the one before by more than the 12 % says that the board was on its way to
+  its work until then, the wake notwithstanding (`woke_since`): the calls timed at the slower
+  pace, and the one the board came to its pace in, are timed again, the worthiest first, while
+  the start's seconds last, and are left to the next start past them. The start's line says how
+  many (`the board was still coming to its pace under 3 calls, timed again`). The step shows on a
+  board whose clocks fall far, as the RTX 2080 Ti's, whose row is 24 % longer there; on the others
+  it is 4 to 5 % of the row and the wake alone stands for the clocks. With the wake left out, the
+  rule alone gave the SwiGLU call its kernel in ten starts of ten beside the busy threads, and
+  timed 2 to 14 calls again in five of them.
 - A wait ends after 0.3 s whatever the board does, and a timer whose waits have taken a second,
   and a fifth of its life, times the board as it comes: a start does not hang on a board that
   other work loads.
@@ -411,11 +453,14 @@ again.
 The races the fit is grown on are timed by the same timer (`--round 1`), each turn between rows
 that kept the pace as well; a turn that stayed off it is one sample of a race's median there.
 
-What the timer does not choose is the clocks. A board at the limit of its power serves at lower
-ones than a start's duels run at, whose rows draw less: the RTX 2080 Ti at 1,680 to 1,725 MHz
-under a steady load and 1,875 to 1,965 in its duels, an RTX 3090 at 1,725 to 1,755 and 1,950 to
-1,995. On the RTX 3090 the rows took the same at either: 17 calls that a first start timed at
-1,710 MHz, before the limit let go, lie within 2 % of the same calls at 1,965, most within 0.5.
+What the timer does not choose is the clocks of service. A board at the limit of its power serves
+at lower ones than a start's duels run at, whose rows draw less: the RTX 2080 Ti at 0.85 to 0.91
+of the clock its duels have, an RTX 3090 at 1,725 to 1,755 MHz for 1,950 to 1,995 by the driver.
+The driver's reading is coarse under a load: at one reading of 1,710 MHz a kernel of register
+arithmetic timed behind the calls took 5 % longer as the RTX 2080 Ti heated from 75 to 79
+degrees, and the calls went with it. On the RTX 3090 the rows took the same at either: 17 calls
+that a first start timed at a reading of 1,710 MHz lie within 2 % of the same calls at 1,965,
+most within 0.5.
 
 On the RTX 2080 Ti the winners of the duels won under the load in a first check, by less than
 their rows say. Gemma 4 12B Q4_K_M, the winners of two calls replaced in the file by hand, three servers an
@@ -434,26 +479,29 @@ would save 2.3 % of one over `r8.w4r1` and 1.8 % over `rmma.m1.n1.w1x4` in the m
 and saves 0.65 % and 0.14 %. Of a lead in the rows service kept a half at best there and under a
 tenth at worst.
 
-The clock is what takes it. The SwiGLU call timed inside the graph it runs in (two events of the
-graph around its launches, in a duel's rows and in the served rounds, 85,000 launches a server),
-us a call:
+The clock is what takes most of it. The SwiGLU call timed inside the graph it runs in (two events
+of the graph around its launches, in a duel's rows and in the served rounds), with a gauge behind
+it (5,000 turns of register arithmetic, a warp a multiprocessor, 35.6 us at the board's top
+clock), us a call:
 
-| Where the call runs | Clock, MHz | `ggml_vec` | `rmma.m1.n1.w1x4` | `r8.w4r1` |
+| Where the call runs | Gauge, us | `ggml_vec` | `rmma.m1.n1.w1x4` | `r8.w4r1` |
 | --- | --- | ---: | ---: | ---: |
-| a duel's row | 1,800 to 1,965 | 129.9 | 137.4 | 138.9 |
-| one round of service on an idle board | 1,950 | 131.0 | 135.9 | 136.4 |
-| service under a steady load of four requests | 1,725 | 135.6 | 137.6 | 139.6 |
-| | 1,695 | 138.0 | 138.2 | 140.9 |
-| | 1,680 | 139.1 | 138.6 | 141.4 |
+| a duel's row, the board at its top clock | 35.6 | 130.6 | 137.8 | 139.3 |
+| one round of service at a start | 37.1 to 37.7 | 132.1 | 135.6 | 136.5 |
+| service under a steady load of four requests | 39.5 | 137.0 | 137.9 | 140.2 |
+| | 40.5 | 140.5 | 139.8 | 143.2 |
+| | 41.5 | 143.8 | 142.3 | 146.7 |
+| a duel's row at the clocks the board idles at | 45 to 49 | 155 to 170 | 153 to 164 | 167 to 176 |
 
-At four tokens the vector kernel waits for its arithmetic below about 1,790 MHz and follows the
-clock one to one (18 + 104 x 1950 / f us), where the register MMA has 31 us that follow it and
-`r8.w4r1` 55. So the rows' winner leads the register MMA by 7.5 us a call in the rows, by 2.0 at
-1,725 MHz under the load, by nothing at 1,695, and trails it by 0.5 at 1,680, where the board's
-heat puts its clock. A third of the rows' lead at most is the round's other kernels (4.9 us of
-the 7.5 are left in a round on an idle board). At one token, a quarter of the dot products for
-the same bytes, the rows' lead arrives whole: `r8.w4r1` is 3.7 to 4.3 us ahead of `ggml_vec` in
-the rows and 3.7 us a call in service (1.18 % of a step).
+A kernel takes the longer of what its memory allows and what its arithmetic does, and the
+second goes with the gauge: `ggml_vec` 130.6 us and 3.47 times the gauge, in rows and in rounds
+alike. At four tokens it waits for its arithmetic from 6 % under the top clock on, and a duel at
+the top clock times its memory's part alone. So the rows' winner leads the register MMA by 7.1 us
+a call in the rows, and over the clocks of service lies between 0.9 us ahead of it and 1.5
+behind. A third of the rows' lead is the row's own: the register MMA and `r8.w4r1` run 2 to 3 us
+shorter in a round at about the same clock than in a row, and `ggml_vec` the same. At one token,
+a quarter of the dot products for the same bytes, the rows' lead arrives whole: `r8.w4r1` is 3.7
+to 4.3 us ahead of `ggml_vec` in the rows and 3.7 us a call in service (1.18 % of a step).
 
 A load of the duel's own rows does not show this: launched back to back for 3 or 8 ms before each
 turn they hold the board at its limit (247 to 267 W, the limit named in every sample of the

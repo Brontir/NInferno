@@ -22,7 +22,7 @@ constexpr std::size_t kSmallBytes   = std::size_t{8} << 20;
 constexpr std::size_t kLargeBytes   = std::size_t{256} << 20;
 constexpr int kRowsAtOnce           = 128; // the rows of one time() call, the timer's between them
 constexpr std::size_t kScratchAlign = 256;
-// A board that has rested this long has lowered its clocks: its pace is found again.
+// A board that has rested this long may run its first rows at another pace: it is found again.
 constexpr std::chrono::milliseconds kRest{50};
 // The timer's own row lasts about this long, for an event's tick to be half a percent of it.
 constexpr double kPaceRowUs = 200.0;
@@ -100,7 +100,7 @@ int round_launches(std::size_t weight_bytes) {
 RoundTimer::RoundTimer(cudaStream_t stream, std::size_t signal_bytes)
     : stream_(stream), signal_bytes_(signal_bytes), timer_(stream, 0, kRowsAtOnce) {}
 
-void RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
+double RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
     using Clock = std::chrono::steady_clock;
     if (!paced_) {
         // What a model's round leaves of a kernel's traces, and nothing of any call: as many of
@@ -115,8 +115,8 @@ void RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
         });
         paced_->graph.instantiate(paced_->definition);
     }
-    const auto start = Clock::now();
-    const auto ms    = [&] {
+    auto start    = Clock::now();
+    const auto ms = [&] {
         return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     };
     pace_.wait(back);
@@ -125,12 +125,20 @@ void RoundTimer::settle(DecodeGraphExecutable& row, bool back) {
         // The call's row between two of the timer's keeps the board at the work it is timed at.
         const auto us = timer_.each_us(
             2, [&](std::size_t i, cudaStream_t s) { (i == 0 ? paced_->graph : row).launch(s); });
+        // A board woken in the wait (the host launched too slowly to keep it at work): the rows
+        // before say nothing of its pace, and the wait begins behind the wake.
+        if (timer_.woke()) {
+            start = Clock::now();
+            pace_.wait(back);
+            continue;
+        }
         over = pace_.add(ms(), us.front());
     }
     if (!over) {
         pace_.take_last();
         ++unsettled_;
     }
+    return ms();
 }
 
 bool RoundTimer::waits() const {
@@ -157,9 +165,7 @@ std::vector<double> RoundTimer::time(std::span<DecodeGraphExecutable* const> row
             break;
         }
         ++retaken_;
-        const auto from = Clock::now();
-        settle(*rows.back(), true);
-        waited_ms_ += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+        waited_ms_ += settle(*rows.back(), true);
     }
     std::vector<double> timed;
     for (std::size_t i = 1; i < us.size(); i += 2) timed.push_back(us[i]);
