@@ -30,3 +30,14 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   through untraced, and `src/text/jinja.cpp` hands its message on without the source name, so a
   template's refusal ("No user query found in messages.") reaches the client as written; genuine
   template errors keep the source name and the source-location trace.
+- llama.cpp #29776 and #32396 (a scope holds what it sets and looks outward for the rest; a loop
+  opens one for its filter only where it has a filter) and #32023 (a value is as large as its kind
+  needs, literals and names are made once, a lookup copies no builtin table), ported by hand. Here a
+  macro reads the scope it was defined in, which may have ended by then, so scopes are shared nodes
+  and not pointers into the caller's stack.
+- Local: an iteration makes its `loop` object only where the loop's body names `loop`, which the
+  parser knows.
+- Local: a loop whose body is one `if` ends before an iteration that would run an empty branch by
+  tests that name nothing of the loop, as nothing can change behind it. Templates look for something
+  among all messages so, once for each of them, and jinja has no `break`: Gemma 4's took 20 times
+  as long for 301 messages (`for_statement::over`).
