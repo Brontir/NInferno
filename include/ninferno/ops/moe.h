@@ -100,7 +100,8 @@ struct MoeDeviceCache {
 /// layer L has launched its expert stages, it copies layer L + 1's missed experts into the bank
 /// (the layers' staging, MoeWeights::staging) on `stream`, beside layer L + 1's attention; layer L
 /// + 1's call then reads them from the bank instead of copying them itself. Host state: `pending`,
-/// the layer whose copies the bank holds and has not taken yet.
+/// the layer whose copies the bank holds and has not taken yet, and `recorded`, that a kernel
+/// recording (core/kernel_recording.h) put them there, which copies nothing.
 struct MoePrestage {
     std::uint8_t* bank               = nullptr;
     int slots                        = 0; // slots of slot_bytes in the bank
@@ -112,6 +113,7 @@ struct MoePrestage {
     cudaEvent_t join                 = nullptr;
     int min_assignments_per_expert   = 8;
     const struct MoeWeights* pending = nullptr;
+    bool recorded                    = false;
 };
 
 struct MoeWeights {
