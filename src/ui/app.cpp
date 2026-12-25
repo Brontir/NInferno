@@ -926,6 +926,7 @@ Json App::listing_of(const std::string& repo, const std::string& hub) {
     Json list          = Json::array();
     std::lock_guard lock(sizes_mutex_);
     for (const auto& q : listing.quants) {
+        if (q.by_name) { continue; } // no choice of a start (convert::gguf_models)
         // A split GGUF's last part (where a Qwen4 quantization keeps its engram table, which a
         // start places in host memory: product::with_host_table), as ninferno-serve's plan reads
         // it (serve/plan_offline.cpp last_part_bytes).
@@ -3326,6 +3327,13 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
         std::lock_guard lock(sizes_mutex_);
         gguf_tables_[key] = product::GgufTensorTable{};
         return product::GgufTensorTable{};
+    } catch (const convert::GgufUnreadable& error) {
+        // A format this build does not read: its row says so, and is not read again.
+        product::GgufTensorTable table;
+        table.refused = error.what();
+        std::lock_guard lock(sizes_mutex_);
+        gguf_tables_[key] = table;
+        return table;
     } catch (const std::exception&) {
         if (read != nullptr) { read->failed = true; }
         std::lock_guard lock(sizes_mutex_);

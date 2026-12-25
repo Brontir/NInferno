@@ -73,6 +73,9 @@ struct GgufTensorTable {
     std::string head_format;
     // What a decode round of the file reads (PlanSourceFacts::round_facts); null: none read.
     std::shared_ptr<const spec::RoundFacts> round_facts;
+    // Why the engine does not read the file at all (a tensor type it does not know): its row is
+    // not served. "" when it does.
+    std::string refused;
 };
 
 // Whether a read table prices its row (ninferno-ui counts it, and plans its repository again):
