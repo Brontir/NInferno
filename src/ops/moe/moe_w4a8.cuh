@@ -225,6 +225,58 @@ struct MoeW4a8Rows {
     }
 };
 
+// Turing's activation tile. It has no cp.async: a copy there is a load and a store that waits for
+// its words, and the next copy waits for that store. So a thread loads its whole part of a K tile
+// into registers at once, beside its weights, and stores it where they are decoded, behind products
+// of the tile before.
+template <class C, class S, int Threads, bool First>
+struct MoeW4a8HeldActivation {
+    static constexpr int kPer    = S::kBlockM * 8 / Threads;
+    static constexpr int kPlanes = C::kMin ? 2 : 1;
+    static_assert(S::kBlockM * 8 % Threads == 0 && S::kBlockM * kPlanes <= Threads);
+    int rows[kPer], plane_row; // of the source; -1: no slot
+    uint4 codes[kPer], plane;  // the plane: four scales or four sums
+
+    __device__ __forceinline__ MoeW4a8HeldActivation(const GemmArgs& a, int col0, int count,
+                                                     int tid) {
+        const auto source = [&](int r) {
+            return r >= count ? -1 : First ? a.packed_token[col0 + r] : col0 + r;
+        };
+#pragma unroll
+        for (int i = 0; i < kPer; ++i) { rows[i] = source((tid + i * Threads) >> 3); }
+        plane_row = tid < S::kBlockM * kPlanes ? source(tid / kPlanes) : -1;
+    }
+
+    __device__ __forceinline__ void load(const MoeW4a8Activation& act, int tid, int k_tile) {
+#pragma unroll
+        for (int i = 0; i < kPer; ++i) {
+            codes[i] = *reinterpret_cast<const uint4*>(
+                act.codes + static_cast<std::int64_t>(max(rows[i], 0)) * act.ld + k_tile * 128 +
+                ((tid + i * Threads) & 7) * 16);
+        }
+        plane = *reinterpret_cast<const uint4*>(
+            (tid % kPlanes ? act.sums : act.scales) +
+            static_cast<std::int64_t>(max(plane_row, 0)) * (act.ld / 32) + k_tile * 4);
+    }
+
+    template <class B>
+    __device__ __forceinline__ void store(int tid, const B& buf) const {
+        const uint4 none = make_uint4(0, 0, 0, 0);
+#pragma unroll
+        for (int i = 0; i < kPer; ++i) {
+            const int task = tid + i * Threads;
+            const int r = task >> 3, c = task & 7;
+            *reinterpret_cast<uint4*>(buf.a_codes + r * 128 + 16 * generic::w4a8_chunk(r, c)) =
+                rows[i] >= 0 ? codes[i] : none;
+        }
+        if (tid < S::kBlockM * kPlanes) {
+            const int r = tid / kPlanes;
+            *reinterpret_cast<uint4*>((tid % kPlanes ? buf.a_sum : buf.a_scale) + r * 4) =
+                plane_row >= 0 ? plane : none;
+        }
+    }
+};
+
 // Grid: x = row blocks (kBlockN tile rows: kBlockN / 2 local rows of a gated stage), y = the job.
 //
 // Ahead: the weights stream two K tiles ahead in registers (two register sets, the loop unrolled

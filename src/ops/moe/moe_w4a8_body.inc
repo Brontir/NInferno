@@ -20,6 +20,7 @@ if (count <= 0) return;
 const std::int64_t row_base        = static_cast<std::int64_t>(expert) * a.expert_rows;
 const int k_tiles                  = act.ld / 128;
 
+#if NINFERNO_HAS_CP_ASYNC
 constexpr bool kHoldsRows = kFirst && moe_w4a8_holds_rows<C, S>();
 const MoeW4a8Rows<C, S, S::kThreads> held_rows(a, col0, kHoldsRows ? count : 0, tid);
 const auto load_activation = [&](int k_tile, const auto& buf) {
@@ -29,6 +30,13 @@ const auto load_activation = [&](int k_tile, const auto& buf) {
         moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid, k_tile, buf);
     }
 };
+const auto store_activation = [](const auto&) {};
+#else
+MoeW4a8HeldActivation<C, S, S::kThreads, kFirst> x(a, col0, count, tid);
+const auto load_activation  = [&](int k_tile, const auto&) { x.load(act, tid, k_tile); };
+const auto store_activation = [&](const auto& buf) { x.store(tid, buf); };
+load_activation(0, 0);
+#endif
 
 MoeW4a8Weights<C, S, S::kThreads, kGated> w;
 if constexpr (kRelocated) {
@@ -37,7 +45,10 @@ if constexpr (kRelocated) {
     w.load(a, row_base, block_row, tid, 0);
 }
 w.store(a, Buf::at(moe_w4a8_shared, 0), tid);
+#if NINFERNO_HAS_CP_ASYNC
 load_activation(0, Buf::at(moe_w4a8_shared, 0));
+#endif
+store_activation(Buf::at(moe_w4a8_shared, 0));
 cp_commit();
 
 float acc[S::kMmaM][S::kMmaN][4] = {};
@@ -66,7 +77,9 @@ if constexpr (!Ahead) {
         cp_wait<1>();
         __syncthreads();
         const auto decode_next = [&](int kk) {
-            if (kk == kDecodeStep && more) w.store(a, next, tid);
+            if (kk != kDecodeStep || !more) return;
+            store_activation(next);
+            w.store(a, next, tid);
         };
         if constexpr (generic::w4a8_block_scaled<C>()) {
 #if NINFERNO_HAS_NVFP4_MMA
@@ -106,7 +119,9 @@ if constexpr (!Ahead) {
         generic::w4a8_mma_tile<C, S, (Flavor & generic::kW4a8Scales4) != 0>(
             acc, cur, warp_m, warp_n, lane, [](int) {},
             [&](int kk) {
-                if (kk == kDecodeStep && more) held.store(a, next, tid);
+                if (kk != kDecodeStep || !more) return;
+                store_activation(next);
+                held.store(a, next, tid);
             });
         __syncthreads();
     };
