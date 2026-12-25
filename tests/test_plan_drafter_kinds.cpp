@@ -1118,7 +1118,8 @@ void test_drafting_file_is_read() {
         reads.push_back(quant);
         return std::optional<pr::GgufTensorTable>(table_of(22870000000));
     });
-    check(reads == std::vector<std::string>{"Q6_K"}, "--spec none: the pick alone is read");
+    check(reads == std::vector<std::string>{"Q6_K", "Q8_0"},
+          "--spec none: nothing below the pick is read");
 }
 
 } // namespace
