@@ -1,5 +1,5 @@
-// The route of a short MoE call, its selection and its plan: of up to four tokens by the router's
-// last CTA (moe_router_simt.cu), of up to kPlanWarps in a launch of their own (moe_route.cu).
+// The route of a short MoE call, its selection and its plan: of up to eight tokens on a CTA of the
+// router's grid (moe_router_simt.cu), of up to kPlanWarps in a launch of their own (moe_route.cu).
 //
 // select_token and plan_body give the same results bit for bit, by chains of dependent steps that a
 // warp mostly waits on: a warp maximum a pick, eight exponentials one after the other, two scans
@@ -9,7 +9,10 @@
 // This code runs once a call, and other kernels run between two calls, so an SM never has it. The
 // first 64 KB of a kernel's code (32 on Turing) are there when it starts; the rest comes as it
 // runs, an instruction in 4 to 6 clocks from the L2 and in 10 to 13 from the DRAM, where one the SM
-// has takes 1.5 to 3 (RTX 3060 to 5090). Hence a kernel for each C.
+// has takes 1.5 to 3 (RTX 3060 to 5090). Hence a kernel for each C, and a rehearsal: while the
+// router's CTAs sum, the CTA that will route runs the selection on one warp and the plan on others
+// over made-up logits, and stores none of it (`dry`); its SM then has the code when the logits
+// come.
 #pragma once
 
 #include "ops/moe/moe_internal.h"
@@ -78,24 +81,20 @@ struct ShortSelect {
 // 32 pairs (C 8) or as 32 experts (C 4), the eight pairs left as 16 experts. Groups, pairs and
 // experts stay in id order, so of equal values the lower place is the lower id.
 //
-// scale_s: 32 C floats, one copy for the CTA. words[token * k + place]: the pick, its token from
-// bit 16 on (plan_short's input).
+// x: the lane's logits, experts lane, lane + 32, ... scale_s: 32 C floats, one copy for the CTA.
+// words[token * k + place]: the pick, its token from bit 16 on (plan_short's input).
 template <int C>
 __device__ __forceinline__ void select_short(const SelectArgs& a, int token, int lane,
-                                             ShortSelect<C>& s, float* scale_s, int* words) {
+                                             float (&x)[C], ShortSelect<C>& s, float* scale_s,
+                                             int* words, bool dry) {
     static_assert(C == 4 || C == 8);
     constexpr int N       = C == 8 ? 16 : 32; // the experts of the last count, one a lane
     const float NegInf    = -CUDART_INF_F;
     const unsigned before = (1U << lane) - 1U;
     const bool plain      = !a.sigmoid && a.selection_bias == nullptr; // a rank is its score
-    const float* logits   = a.logits + static_cast<std::int64_t>(token) * a.experts;
-    float x[C], bias[C];
+    float bias[C];
 #pragma unroll
-    for (int i = 0; i < C; ++i) {
-        const int e = lane + 32 * i;
-        x[i]        = e < a.experts ? logits[e] : NegInf;
-        bias[i]     = 0.0F;
-    }
+    for (int i = 0; i < C; ++i) bias[i] = 0.0F;
     if (a.selection_bias != nullptr) {
 #pragma unroll
         for (int i = 0; i < C; ++i) {
@@ -230,10 +229,12 @@ __device__ __forceinline__ void select_short(const SelectArgs& a, int token, int
     if (lane < a.top_k) {
         w *= a.routed_scale;
         if (a.expert_scale != nullptr) w *= s.pick_scale[k];
-        const int place  = token * a.top_k + lane;
-        a.ids[place]     = id;
-        a.weights[place] = w;
-        words[place]     = id | (token << 16);
+        const int place = token * a.top_k + lane;
+        if (!dry) {
+            a.ids[place]     = id;
+            a.weights[place] = w;
+        }
+        words[place] = id | (token << 16);
     }
 }
 
@@ -246,11 +247,11 @@ static_assert(kMaxExperts <= 1 << kPlanSlices);
 // lower experts and its own expert's earlier ones give its slot, an expert's first assignment
 // writes the expert's jobs, and those of the lower experts' firsts come before. Every thread of
 // the CTA comes here (the W warps show each other their ballots across its barriers) with `sm`,
-// 16 W ints.
+// 16 W ints; in a rehearsal (`dry`) without the barriers.
 template <int W>
 __device__ __forceinline__ void plan_short(const PlanArgs& a, int warp, int lane, const int* words,
-                                           unsigned* sm) {
-    const bool plans = warp < W;
+                                           unsigned* sm, bool dry = false) {
+    const bool plans = warp >= 0 && warp < W;
     const int x      = 32 * warp + lane;
     const bool valid = plans && x < a.assignments;
     const int word   = valid ? words[x] : 0;
@@ -277,7 +278,9 @@ __device__ __forceinline__ void plan_short(const PlanArgs& a, int warp, int lane
             for (int b = 0; b < kPlanSlices; ++b) set[0][b] = own[b];
         }
     }
-    if constexpr (W > 1) __syncthreads();
+    if constexpr (W > 1) {
+        if (!dry) __syncthreads();
+    }
     unsigned lower[W];
     int slot = 0, count = 0;
     bool first = valid;
@@ -307,7 +310,7 @@ __device__ __forceinline__ void plan_short(const PlanArgs& a, int warp, int lane
             count += __popc(same);
             first = first && earlier == 0U;
         }
-        if (valid) {
+        if (valid && !dry) {
             a.packed_token[slot] = word >> 16;
             a.slot_of[x]         = slot;
         }
@@ -329,7 +332,7 @@ __device__ __forceinline__ void plan_short(const PlanArgs& a, int warp, int lane
             }
         }
         if constexpr (W > 1) {
-            __syncthreads();
+            if (!dry) __syncthreads();
             if (plans) {
 #pragma unroll
                 for (int w = 0; w < W; ++w) {
@@ -339,7 +342,7 @@ __device__ __forceinline__ void plan_short(const PlanArgs& a, int warp, int lane
             }
         }
     }
-    if (!plans) return;
+    if (!plans || dry) return;
 #pragma unroll 1
     for (int from = 0; first && from < count; from += width, ++job) {
         a.job_expert[job] = e;
@@ -352,18 +355,90 @@ __device__ __forceinline__ void plan_short(const PlanArgs& a, int warp, int lane
     for (int i = x; i < a.zero_count; i += 32 * W) a.zero_tickets[i] = 0;
 }
 
+// A logit that a router's CTA leaves for the one that routes: the word at `p` is there once a bit
+// of it is set, so +0 goes as -0, which scores and ranks as +0 does. Relaxed, not weak: ptxas takes
+// weak memory for unchanged within a kernel and drops the loop that waits for it.
+__device__ __forceinline__ void leave_logit(float* p, float v) {
+    const unsigned bits = __float_as_uint(v);
+    asm volatile("st.relaxed.gpu.global.u32 [%0], %1;\n" ::"l"(p),
+                 "r"(bits == 0U ? 0x80000000U : bits));
+}
+
+__device__ __forceinline__ unsigned logit_bits(const float* p) {
+    unsigned v;
+    asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];\n" : "=r"(v) : "l"(p));
+    return v;
+}
+
+// Waits for the lane's logits of the token whose words begin at `row`, and clears the words.
+template <int C>
+__device__ __forceinline__ void await_logits(float* row, int experts, int lane, float (&x)[C]) {
+    unsigned bits[C];
+    bool missing = true;
+#pragma unroll 1
+    for (unsigned spins = 0; missing; ++spins) {
+        // A round trip to the L2 each, so some ten seconds: a CTA of the grid is not there.
+        if (spins == 1U << 25) __trap();
+#pragma unroll
+        for (int i = 0; i < C; ++i) {
+            const int e = lane + 32 * i;
+            bits[i]     = e < experts ? logit_bits(row + e) : 1U;
+        }
+        missing = false;
+#pragma unroll
+        for (int i = 0; i < C; ++i) missing = missing || bits[i] == 0U;
+        missing = __ballot_sync(0xffffffffU, missing) != 0U;
+    }
+#pragma unroll
+    for (int i = 0; i < C; ++i) {
+        const int e = lane + 32 * i;
+        x[i]        = e < experts ? __uint_as_float(bits[i]) : -CUDART_INF_F;
+        if (e < experts) row[e] = 0.0F;
+    }
+}
+
 // The route of a call of at most 32 C experts and top-k 8 on one CTA: warp t selects token t, the
-// first W plan. Every thread comes here.
-template <int C, int W>
+// first W plan. Every thread comes here. Awaited: SelectArgs::logits are left by other CTAs of the
+// same grid as this one waits for them (await_logits), and a rehearsal fills the wait.
+template <int C, int W, bool Awaited>
 __device__ __forceinline__ void route_short(const SelectArgs& s, const PlanArgs& p, int warp,
                                             int lane, unsigned char* smem) {
     auto* words = reinterpret_cast<int*>(smem);
     auto* sm    = reinterpret_cast<unsigned*>(words + 32 * W);
     auto* scale = reinterpret_cast<float*>(sm + 16 * W);
     auto* token = reinterpret_cast<ShortSelect<C>*>(scale + 32 * C);
-    if (warp < s.tokens) select_short<C>(s, warp, lane, token[warp], scale, words);
-    __syncthreads();
-    plan_short<W>(p, warp, lane, words, sm);
+    float x[C];
+    if constexpr (Awaited) {
+        // One body for both passes, so that the second finds the code of the first.
+#pragma unroll 1
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool dry = pass == 0;
+#pragma unroll
+            for (int i = 0; i < C; ++i) x[i] = static_cast<float>(lane + 32 * i);
+            if (!dry && warp < s.tokens) {
+                await_logits<C>(const_cast<float*>(s.logits) +
+                                    static_cast<std::int64_t>(warp) * s.experts,
+                                s.experts, lane, x);
+            }
+            if (warp < (dry ? 1 : s.tokens)) {
+                select_short<C>(s, warp, lane, x, token[warp], scale, words, dry);
+            }
+            if (!dry) __syncthreads();
+            plan_short<W>(p, dry ? warp - 1 : warp, lane, words, sm, dry);
+        }
+    } else {
+        if (warp < s.tokens) {
+            const float* row = s.logits + static_cast<std::int64_t>(warp) * s.experts;
+#pragma unroll
+            for (int i = 0; i < C; ++i) {
+                const int e = lane + 32 * i;
+                x[i]        = e < s.experts ? row[e] : -CUDART_INF_F;
+            }
+            select_short<C>(s, warp, lane, x, token[warp], scale, words, false);
+        }
+        __syncthreads();
+        plan_short<W>(p, warp, lane, words, sm);
+    }
 }
 
 template <int C, int W>
