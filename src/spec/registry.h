@@ -134,6 +134,11 @@ public:
     // repositories.
     [[nodiscard]] const ModelEntry* by_lineage(std::string_view base) const;
     [[nodiscard]] const ModelEntry* by_id(std::string_view id) const;
+    // The entry of the weights trained for four bits where `name`, a repository's or a file's, has
+    // the word "qat" and `entry` is the first model's ("gemma-4-12b-it" has "gemma-4-12b-it-qat");
+    // nullptr else. Many a header of theirs names the first model as its base, and so does the
+    // shape, but the first model's assistant has half of its drafts accepted on them.
+    [[nodiscard]] const ModelEntry* qat_entry(const ModelEntry& entry, std::string_view name) const;
 
     // The registered model nearest to one no repository or lineage names: the same engine and
     // vocabulary (vocab_size, and the fingerprint where both carry one), a complete geometry, the

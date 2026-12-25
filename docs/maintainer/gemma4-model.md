@@ -62,9 +62,13 @@ Both use `attention_k_eq_v` and `attention_scale = 1`. The drafters' configs are
 the target they are loaded for; each check is a pairing the attention or head call would otherwise
 get wrong in silence:
 
-- MTP (`gemma4_assistant`): backbone width, vocabulary, sliding window, query heads and both
-  attention geometries equal the target's. The 26B drafter has 4 layers of width 1024; an optional
-  `head_rows` shortlist restricts its head, with `text/head_token_ids` naming each row's token.
+- MTP (`gemma4_assistant`): backbone width, vocabulary, sliding window and both attention
+  geometries equal the target's; the query heads are the drafter's own (E4B's has 4 over the 2 KV
+  heads its target reads with 8). Every drafter has 4 layers, of width 1024, for E2B and E4B 256;
+  an optional `head_rows` shortlist restricts its head, with `text/head_token_ids` naming each
+  row's token. The checkpoints of E2B and E4B carry an index of clusters over the head's rows
+  (`masked_embedding`), by which a phone scores 4,096 of them: it is left out here, a GPU reads
+  the head's shortlist in one matrix product.
 - DFlash (`gemma4_dflash`): width, vocabulary and `num_target_layers` equal the target's, and every
   tapped layer lies inside it. Five D128 grouped-query layers, block 16, sliding window 2048.
 

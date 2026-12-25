@@ -296,10 +296,10 @@ OJson assistant_config(const OJson& source) {
                            *architectures != OJson::array({"Gemma4UnifiedAssistantForCausalLM"}))) {
         throw std::runtime_error("expected a Gemma4AssistantForCausalLM checkpoint");
     }
-    if (const auto* ordered = member(source, "use_ordered_embeddings");
-        ordered && !py_equal(*ordered, false) && !ordered->is_null()) {
-        throw std::runtime_error("assistant: the ordered-embedding head is not implemented");
-    }
+    // `use_ordered_embeddings` (E2B's and E4B's assistants): on a phone the drafter scores the
+    // tokens of its 32 best clusters of 2048 instead of the vocabulary. The clusters only spare
+    // work: the head is the tied embedding in both, 256 wide, and is read whole or as a shortlist
+    // here (restrict_head), so its two tensors of clusters are left out.
     const auto* raw_ptr = member(source, "text_config");
     if (!raw_ptr || !raw_ptr->is_object()) {
         throw std::runtime_error("assistant: text_config is missing");
@@ -330,7 +330,10 @@ OJson assistant_config(const OJson& source) {
         positive(member(raw, "num_key_value_heads"), "assistant.num_key_value_heads")};
     const std::pair<std::uint64_t, std::uint64_t> full = {
         positive(member(raw, "global_head_dim"), "assistant.global_head_dim"),
-        positive(member(raw, "num_global_key_value_heads"),
+        // Without a number of their own the full layers have the sliding ones' KV heads (E2B, E4B).
+        positive(member(raw, present(member(raw, "num_global_key_value_heads"))
+                                 ? "num_global_key_value_heads"
+                                 : "num_key_value_heads"),
                  "assistant.num_global_key_value_heads")};
     OJson result            = OJson::object();
     result["architectures"] = OJson::array({"Gemma4AssistantForCausalLM"});

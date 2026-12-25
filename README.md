@@ -180,7 +180,7 @@ The server and the local page listen on `127.0.0.1` only unless you pass `--host
 | Qwen3.5 | Qwen3.5-0.8B, Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B | MTP (unsloth's 0.8B and 2B GGUFs carry no MTP layers: no speculation) | text, image, video |
 | Qwen3.6 | Qwen3.6-27B, Qwen3.6-35B-A3B (MoE) | MTP, DFlash | text, image, video |
 | Qwen3.8 | Qwen3.8-27B | MTP, DFlash2 | text, image, video |
-| Gemma 4 | Gemma 4 12B, Gemma 4 26B-A4B (MoE), Gemma 4 31B | Gemma 4 assistant | text, image |
+| Gemma 4 | Gemma 4 E2B, E4B, 12B, 26B-A4B (MoE), 31B, and Google's QAT weights of each | Gemma 4 assistant | text, image (E2B, E4B: text) |
 | gpt-oss | gpt-oss-20b (MoE) | DFlash | text |
 | Nemotron 3.5 | Nemotron 3.5 Lightning 30B-A3B (MoE) | MTP | text |
 | Muse Glimmer | Muse Glimmer 30B | DFlash | text |

@@ -279,6 +279,10 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                      spec::shape_distance(entry->geometry, geometry) != 0.0)) {
                     entry = nullptr;
                 }
+                if (entry != nullptr) {
+                    const auto* trained = spec::Registry::builtin().qat_entry(*entry, target.repo);
+                    if (trained != nullptr) { entry = trained; }
+                }
             }
         }
         out.resolved = spec::resolve_planned_speculation(

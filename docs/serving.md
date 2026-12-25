@@ -496,7 +496,7 @@ server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversi
 | Qwen3.6-27B, Qwen3.6-35B-A3B | DFlash | separate | 3.46 GB, 0.77 GB |
 | Qwen3.8-27B | DFlash2 | separate | 3.85 GB |
 | Qwen4-35B-A3B | DFlash2 | separate; `auto` drafts with MTP on every card (every Qwen4 profile is MTP), so a start does not fetch it; `--spec dflash2` or `--with-drafters` does | 0.79 GB |
-| Gemma 4 12B, 26B-A4B, 31B | the Gemma 4 assistant | separate | 0.85 GB, 0.84 GB, 0.94 GB |
+| Gemma 4 E2B, E4B, 12B, 26B-A4B, 31B | the Gemma 4 assistant; Google's QAT weights have assistants of their own | separate | 0.16 GB, 0.16 GB, 0.85 GB, 0.84 GB, 0.94 GB |
 | gpt-oss-20b | DFlash | separate | 1.57 GB |
 | Muse Glimmer 30B | DFlash | a separate file of the model's GGUF repository | 1.63 GB |
 | Nemotron 3.5 Lightning 30B-A3B | MTP, as its own `mtp-*.gguf` file | separate | 1.16 GB |

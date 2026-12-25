@@ -192,7 +192,9 @@ def text_checkpoint(root: Path, *, moe: bool, layout: str, nested: bool, tied: b
     resources(root)
 
 
-def assistant_checkpoint(root: Path) -> None:
+def assistant_checkpoint(root: Path, clusters: bool = False) -> None:
+    """`clusters`: as E2B's and E4B's assistants are, with an index of clusters over the head's rows
+    beside it and no number of KV heads of their own for the full layers."""
     h, b, inter = 128, 256, 96
     config = {
         "architectures": ["Gemma4AssistantForCausalLM"], "backbone_hidden_size": b,
@@ -207,7 +209,13 @@ def assistant_checkpoint(root: Path) -> None:
             "enable_moe_block": False, "hidden_size_per_layer_input": 0,
         },
     }
+    if clusters:
+        config |= {"use_ordered_embeddings": True, "num_centroids": 8, "centroid_intermediate_top_k": 2}
+        config["text_config"]["num_global_key_value_heads"] = None
     w = Writer(11)
+    if clusters:
+        w.bf16("masked_embedding.centroids.weight", (8, h))
+        w.raw("masked_embedding.token_ordering", "I64", (VOCAB,), torch.arange(VOCAB).numpy().tobytes())
     w.bf16("pre_projection.weight", (h, 2 * b))
     w.bf16("post_projection.weight", (b, h))
     w.bf16("model.embed_tokens.weight", (VOCAB, h))
@@ -346,6 +354,7 @@ def main() -> int:
         text_checkpoint(work / "moe-modelopt", moe=True, layout="modelopt", nested=True, tied=True, seed=2)
         text_checkpoint(work / "dense-ct", moe=False, layout="ct", nested=False, tied=False, seed=3)
         assistant_checkpoint(work / "assistant")
+        assistant_checkpoint(work / "assistant-clusters", clusters=True)
         dflash_checkpoint(work / "dflash")
         overrides = [f"--resource={role}={target / role}" for role in
                      ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "generation_config.json")]
@@ -356,6 +365,10 @@ def main() -> int:
             "assistant": [f"--model={work / 'assistant'}", "--recipe=gemma4_assistant_q8", "--proposal",
                           "--proposal-rows=100", f"--ranking={work / 'assistant' / 'ranking.i64'}",
                           f"--resource=chat_template.jinja={target / 'chat_template.jinja'}"],
+            "assistant-clusters": [f"--model={work / 'assistant-clusters'}", "--recipe=gemma4_assistant_q8",
+                                   "--proposal", "--proposal-rows=100",
+                                   f"--ranking={work / 'assistant-clusters' / 'ranking.i64'}",
+                                   f"--resource=chat_template.jinja={target / 'chat_template.jinja'}"],
             "assistant-split": [f"--model={work / 'assistant'}", "--recipe=gemma4_assistant_q8",
                                 "--max-file-bytes=300000",
                                 f"--resource=chat_template.jinja={target / 'chat_template.jinja'}"],

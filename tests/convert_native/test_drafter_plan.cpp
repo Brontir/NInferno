@@ -357,14 +357,16 @@ void nemotron_geometry() {
 
 // Gemma 4's QAT weights in the built-in registry: a fine-tune whose card names them as its base
 // model drafts with their assistant, one of the first weights with theirs, and a file nothing names
-// is taken for the first model.
+// is taken for the first model. Where a header names the first model, "qat" in the repository's
+// name says which weights they are.
 void gemma_qat() {
     const auto& builtin = spec::Registry::builtin();
-    const auto plan_of  = [&](std::vector<std::string> lineage) {
+    const auto plan_of  = [&](std::vector<std::string> lineage,
+                             std::string repo = "someone/gemma-4-31B-finetune-GGUF") {
         cv::DrafterTarget t;
         t.engine       = "gemma4";
         t.architecture = "Gemma4ForConditionalGeneration";
-        t.repo         = "someone/gemma-4-31B-finetune-GGUF";
+        t.repo         = std::move(repo);
         t.lineage      = std::move(lineage);
         t.geometry =
             spec::Geometry{.hidden_size = 5376, .num_hidden_layers = 60, .vocab_size = 262144};
@@ -390,6 +392,20 @@ void gemma_qat() {
     expect(unnamed.matched_by == "similar" &&
                drafts(unnamed, "gemma-4-31b-it", "google/gemma-4-31B-it-assistant"),
            "a file nothing names is taken for the first model", unnamed.entry);
+    for (const char* repo :
+         {"someone/Gemma-4-31B-it-QAT-abliterated-GGUF", "someone/gemma4_qat_31b"}) {
+        const auto named = plan_of({"google/gemma-4-31B-it"}, repo);
+        expect(drafts(named, "gemma-4-31b-it-qat",
+                      "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"),
+               std::string("the header names the first model, the repository the QAT weights: ") +
+                   repo,
+               named.entry);
+    }
+    const auto shape = plan_of({}, "someone/gemma-4-31b-qat");
+    expect(shape.matched_by == "similar" && shape.entry == "gemma-4-31b-it-qat", "by the shape too",
+           shape.entry);
+    const auto word = plan_of({"google/gemma-4-31B-it"}, "someone/gemma-4-31B-Qatar-GGUF");
+    expect(word.entry == "gemma-4-31b-it", "a word that begins with qat is another", word.entry);
 }
 
 // A Nemotron-H artifact converted from a GGUF before nemotron_h_moe/2 records no gguf_mapper. At a
