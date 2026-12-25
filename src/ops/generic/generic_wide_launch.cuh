@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::generic {
@@ -31,11 +32,56 @@ struct CodecOf;
 NINFERNO_WIDE_CODECS(NINFERNO_WIDE_CODEC_OF)
 #undef NINFERNO_WIDE_CODEC_OF
 
+// The split of an SM's memory that a kernel of the wide tile asked for last on a device: the
+// driver's, as every kernel has it at first, or kCarveout per cent shared. Asked and noted under
+// its lock, so that the note is what the kernel has.
+struct AskedSplit {
+    mutable std::mutex lock;
+    mutable int percent = cudaSharedmemCarveoutDefault;
+
+    AskedSplit() = default;
+
+    // A per-device value is copied before any thread asks through it.
+    AskedSplit(const AskedSplit& other) noexcept : percent(other.percent) {}
+
+    AskedSplit& operator=(const AskedSplit& other) noexcept {
+        percent = other.percent;
+        return *this;
+    }
+};
+
+// What a kernel of the wide tile asks of a device: once, dynamic shared memory up to `most` bytes
+// where it takes more than a kernel has by default; and for the pass at hand its split of an SM's
+// memory, kCarveout where the pass's kernels run `under` one another (wide_begins_under) and the
+// driver's elsewhere, asked for anew when the last pass had the other. The caller owns the slot,
+// as that of allow_dynamic_smem. Two threads that launch passes of both kinds on one device at
+// once may each launch with the other's split: that pass is slower and no different, and the
+// next one asks again.
+template <class Kernel>
+void ask_device(::ninferno::PerDevice<AskedSplit>& slot, Kernel kernel, std::size_t most,
+                bool under) {
+    const AskedSplit& asked = slot.get([&](int) {
+        if (most > 0) {
+            CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                            static_cast<int>(most)));
+        }
+        return AskedSplit{};
+    });
+    const int split         = under ? kCarveout : static_cast<int>(cudaSharedmemCarveoutDefault);
+    const std::lock_guard guard(asked.lock);
+    if (asked.percent != split) {
+        CUDA_CHECK(
+            cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, split));
+        asked.percent = split;
+    }
+}
+
 } // namespace wide
 
-// The launch that prepares the call's activation for units of `columns` tokens (generic_wide.cu).
+// The launch that prepares the call's activation for units of `columns` tokens (generic_wide.cu);
+// `under`: the tile begins under it (WideGrid::under).
 void launch_wide_prepare(WideOrder order, const GemmArgs& args, int columns,
-                         const wide::Activation& x, int flags, cudaStream_t stream);
+                         const wide::Activation& x, int flags, bool under, cudaStream_t stream);
 
 // The launch that adds up what the tile's CTAs left, where none of them stores it
 // (WideGrid::collectors; generic_wide.cu).
@@ -67,15 +113,12 @@ void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, Workspace
     if (p.sums > 0) x.sums = static_cast<uint4*>(workspace->alloc_bytes(p.sums, 256).data);
     if (p.flags > 0) x.flags = static_cast<unsigned*>(workspace->alloc_bytes(p.flags, 256).data);
     launch_wide_prepare(C::kOrder, a, Columns, x, static_cast<int>(p.flags / sizeof(unsigned)),
-                        stream);
-    static ::ninferno::PerDevice<bool> raised;
-    ::ninferno::allow_dynamic_smem(raised, kernel, kShared);
-    // Behind the preparation, not beside it. A kernel that starts on an SM before the one ahead has
-    // left it keeps that one's split of the SM's memory, and the preparation's, all shared, leaves
-    // no L1 for the activation that this kernel's eight warps read together: an RTX 5090 took 163
-    // us for 93 (3840x3840, 1024 tokens).
-    CUDA_CHECK(
-        pdl::launch({grid, dim3(kWideThreads), kShared, stream}, false, false, kernel, a, x, work));
+                        work.under, stream);
+    static ::ninferno::PerDevice<wide::AskedSplit> asked;
+    wide::ask_device(asked, kernel, kShared, work.under);
+    // Under the preparation where the pass is one for it (wide::kCarveout), else behind it.
+    CUDA_CHECK(pdl::launch({grid, dim3(kWideThreads), kShared, stream}, work.under, false, kernel,
+                           a, x, work));
     if (work.collectors() > 0) launch_wide_collect(a, work, x, stream);
 }
 
@@ -86,6 +129,8 @@ void launch_pass(const wide::CallArgs<Gated>& a, Epilogue epilogue, WorkspaceAre
     static_assert(std::size(kWideColumns) == 3);
     WideGrid work = wide_launch_grid(a.k, a.rows, epilogue, a.tokens);
     work.ahead    = wide::kAsksAhead<C> && wide_asks_ahead(work, device_class().sms);
+    work.under    = pdl::supported() && wide_begins_under(work, a.tokens, device_class().sms);
+    work.early    = work.under ? wide_early_ctas(a.tokens, device_class().sms) : 0;
     if (work.columns == kWideColumns[0]) {
         launch_pass<C, kWideColumns[0]>(a, work, workspace, stream);
     } else if (work.columns == kWideColumns[1]) {

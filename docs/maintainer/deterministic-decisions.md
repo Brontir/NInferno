@@ -362,10 +362,18 @@ Host tier, none with one. From the top:
    last rung without speculation was dropped, #1442). A survival rung keeps the axis it
    stepped in its label (`survival chunk`, `survival states`, `survival context`).
 
+A chunk the configuration choice narrowed for a drafter (512, 256 or 128 in place of 1024,
+`EngineOptions::prefill_chunk_narrowed_from`) has the top's context and pool at 1024 tokens above
+this ladder, then at each half of that down to the narrowed chunk, each with fewer and fewer cached
+states. An explicit pool so gets the widest chunk that fits beside it, and an automatic one under
+pressure keeps its context at the narrowed chunk: every start has the context and the pool it had
+without the wider rungs, and the cached states alone give way to them (DECISIONS 197).
+
 Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached states,
-chunk) never grows down the ladder. With the selection's first fit, more free memory never selects
-less on any axis. The warm-up's check may then move a rung down by what the warm-up kept for good,
-which differs per rung, so the served content is monotone only as far as that is; what holds at
+chunk) never grows down the ladder, but for the cached states a narrower chunk just named gets back.
+With the selection's first fit, more free memory never selects less context, pool or chunk, nor
+fewer states but for those. The warm-up's check may then move the rung by what the warm-up kept for
+good, which differs per rung, so the served content is monotone only as far as that is; what holds at
 every check is that a free size served is never followed by a larger one refused (the check falls
 back to the last rung on its held bytes, as the selection does). That holds while the probe's
 lasting graph memory does not grow with the probed rung's context; when it does, a refusal band of
@@ -418,8 +426,10 @@ allowance and a margin:
 | Weights | not in the need: the free memory is read after the target's and a separate drafter's weights are uploaded, and the plan reports their sum | the family load |
 | Base margin | 32 MiB (`--kv-auto-headroom-mib`), 0 with an explicit `--kv-capacity` | option |
 | Class reserve | under WDDM (native Windows, WSL 2) an 8th of the VRAM class, at most 4 GiB, on a card driving the display, a 32nd, at most 1 GiB, headless; an 8th, at least 4 GiB, on a GPU sharing the host's memory; else 0. The VRAM class is the total memory rounded down to 256 MiB | driver model, display, integrated: discrete facts |
-| Warm-up allowance | 64 MiB (kernel code and the per-thread stack, measured at 6-40 MiB on an RTX 5080), 0 when nothing is automatic; on a rung whose warm-up record lets the start skip the width loop, the larger of that and what a cold process's loop left once its probe was gone (112 MiB on an RTX 4070 Ti SUPER, Qwen3.5-9B-MTP auto; 158 MiB with mtp:4; 220 MiB for Qwen3.6-35B-A3B with dflash:3), so the start that skips the loop serves the rung the loop would have left it (#1484) | declared; the record's cold measurement (`src/runtime/engine/warmup_cache.h`), read the same by the selection, the warm-up and `ninferno-serve --plan`; `--plan --no-load` keeps the declared allowance |
+| Warm-up allowance | the card's stack, SMs x threads an SM x 512 bytes (128 MiB on an RTX 5090, 96 on a 4090, 53 on a 5070 Ti, 21 on a 3060; on Turing 128 bytes, 336 with routed experts: 9 and 22 on a 2080 Ti), and 64 MiB for the kernels' code; 0 when nothing is automatic | the card's facts and a declared size; a start chooses its rung again, up or down, once the warm-up has measured what it takes |
 
+- Boards of one memory and one generation plan alike (#304), but for the stack: it follows from the
+  SMs, a discrete fact of the board like its memory. `tests/test_plan_dry_run.cpp` checks both.
 - The class reserve covers what Windows will add beyond what the free memory shows. Under WDDM
   `cudaMemGetInfo` may not see the desktop's use at all (the driver pages the card's memory), so
   the reserve is kept whole beside the measured free memory, never reduced by a declared desktop
@@ -449,18 +459,22 @@ allowance and a margin:
 
 ### The warm-up
 
-The kernel warm-up runs at the chosen rung, measures what it took for good (kernel code, stack,
-the probe's graphs, the Host tier's pinning) and checks the rung again on the free memory left, the
-allowance taken. The rung stays when it still fits. Otherwise the plan moves to the first lower rung
-that fits, recorded as `selected_rung` (the rung before the warm-up) beside `rung` in the plan
-summary (`meta.plan`, the server-start record). The re-measurement never moves the plan above the
-selection. When no rung from the chosen one down fits on the margins, the last rung is taken on its
-held bytes (`warm_up`), as the selection would have taken it with that free memory.
+The kernel warm-up runs at the chosen rung and measures what it took for good: kernel code, stack,
+the probe's graphs, the Host tier's pinning. Then the rung is chosen again, once, on the free memory
+left and with no allowance kept, since all they stood for is measured. The plan takes the first rung
+of the same prefill chunk that fits (the warm-up covered the prompt widths of that chunk alone):
+above the selected one where the allowances kept too much, below it where they kept too little. A
+longer context gets graphs of its own, measured in turn, and from there the plan only moves down.
+Until the rung's graphs are made, the first probe's count as part of their allowance: the driver
+keeps them for the rung's own. The plan summary (`meta.plan`, the server-start record) has
+`selected_rung`, the rung before the warm-up and the one `--plan` names, beside `rung`. When no rung
+fits on the margins, the last rung is taken on its held bytes (`warm_up`), as the selection would
+have taken it with that free memory.
 
 The chosen rung keeps the tier it was admitted at. A `warm_up` rung was admitted on its held bytes
 (no graph allowance, no warm-up allowance, no class reserve), so the plan holds the graphs from the
 warm-up's first pass, as master did, and every check needs the held bytes beside the base margin:
-the prefill probe's 6-40 MiB never refuse it before a graph is measured (Gemma 4 31B IQ3_XXS + MTP
+what the prefill probe keeps never refuses it before a graph is measured (Gemma 4 31B IQ3_XXS + MTP
 at 4 x 4,096 on an RTX 5080; an explicit `--max-context` at C > 1 under WDDM with a display, where
 not even the survival rungs fit on the planner's graph bound). `plan_graphs_held` and `plan_warm_up_check` are
 the pure steps the Engine runs; `tests/test_plan_ladder.cpp` replays the selection and the first
@@ -487,15 +501,15 @@ check, and the shortfall that moves a rung down.
   or Program runs, so it takes the load's time (seconds from the page cache). A real start runs the
   load-time route tuner before it reads the free memory, and the code of the kernels it launched
   stays loaded, so `--plan` can read a little more free memory than the start; the start may then
-  land a rung lower, and its warm-up may move it down again, never up.
+  land a rung lower, and once its warm-up is measured the rung is chosen again, up or down.
 
 ### Without the weights
 
 `runtime/engine/plan_dry_run.h` builds the ladder of a start from facts alone. Those facts are:
 - the model's shape, from a GGUF header, a config.json or an artifact's text config;
 - its weight bytes, from the tensor table or the listed file sizes;
-- the device's VRAM class, compute capability and class-reserve facts, from the CUDA device or a
-  named board of `gpu_facts.json`.
+- the device's VRAM class, compute capability, SMs (for the stack of its kernels) and class-reserve
+  facts, from the CUDA device or a named board of `gpu_facts.json`.
 
 It uses the functions a start uses: `plan_axes`, `plan_ladder_inputs`, `plan_margins` and
 `plan_advice_margins`, then `plan_ladder`, `prune_plan_ladder` and `select_plan_rung`.

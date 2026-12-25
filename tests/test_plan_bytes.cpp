@@ -922,7 +922,7 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                               " != start " + std::to_string(start_explicit.bytes));
                     check(!copies || start_explicit.copy_window == 8U,
                           where + ": an explicit copy window is the start's");
-                    const rt::PlanAxes axes = rt::plan_axes(planned_explicit, 262144, false, 0);
+                    const rt::PlanAxes axes = rt::plan_axes(planned_explicit, 262144, false, 0, 0);
                     check(axes.round_tokens ==
                                   rt::plan_round_tokens(planned_explicit.speculative) &&
                               axes.round_tokens ==

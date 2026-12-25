@@ -13,6 +13,7 @@
 #include "models/qwen3_5/frontend/tokenizer.h"
 #include "chat/tool_calls.h"
 #include "text/hf_token_codec.h"
+#include "text/kept_build.h"
 #include "text/unicode.h"
 
 #include <nlohmann/json.hpp>
@@ -1080,32 +1081,14 @@ Frontend make_frontend(const FrontendResources& resources, FrontendOptions optio
 
 namespace {
 
-// The last HF text tokenizer built, kept for the same three files (#1005, as #839 for Qwen 3.5):
-// the plan's public-id count (runtime::hf_public_token_count) and the load build the same
-// tokenizer, and the codec owns everything it decoded (no view into these bytes), so the load
-// shares the one the count built. Keyed by the bytes, compared whole; one entry, replaced by the
-// next distinct tokenizer. Its cost: the three files' bytes and one codec stay for the process.
+// The load's HF text tokenizer, shared with what a start built before it (#1005, as #839 for
+// Qwen 3.5).
 std::shared_ptr<const text::HfTokenCodec>
 shared_hf_codec(std::string_view json, std::string_view config, std::string_view generation) {
-    struct Kept {
-        std::string json, config, generation;
-        std::shared_ptr<const text::HfTokenCodec> codec;
-    };
-
-    static std::mutex mutex;
-    static Kept kept;
-    {
-        const std::lock_guard lock(mutex);
-        if (kept.codec && kept.json == json && kept.config == config &&
-            kept.generation == generation) {
-            return kept.codec;
-        }
-    }
-    auto built = std::make_shared<const text::HfTokenCodec>(json, config, generation);
-    Kept next{std::string(json), std::string(config), std::string(generation), built};
-    const std::lock_guard lock(mutex);
-    kept = std::move(next);
-    return built;
+    static text::KeptBuild<text::HfTokenCodec> kept;
+    return kept.of(json, config, generation, [&] {
+        return std::make_shared<const text::HfTokenCodec>(json, config, generation);
+    });
 }
 
 } // namespace
@@ -1135,6 +1118,10 @@ PreparedPromptData PreparedPromptAccess::take(PreparedPrompt&& prompt) {
 
 const PreparedPromptData& FrontendTestAccess::inspect(const PreparedPrompt& prompt) {
     return PreparedPromptAccess::view(prompt);
+}
+
+PreparedPrompt FrontendTestAccess::make(PreparedPromptData data) {
+    return PreparedPrompt(std::make_unique<PreparedPromptData>(std::move(data)));
 }
 
 PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& control) const {

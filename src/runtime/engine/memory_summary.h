@@ -42,14 +42,10 @@ template <class Instance>
     out.kernel_warm_up_widths_run         = warm_up.widths_run;
     out.kernel_warm_up_graph_passes       = warm_up.graph_passes;
     out.kernel_warm_up_seconds            = warm_up.seconds;
-    out.kernel_warm_up_lasting_bytes      = warm_up.lasting_bytes;
-    out.kernel_warm_up_from_cache         = warm_up.from_cache;
-    out.kernel_warm_up_allowance_reserve_bytes    = warm_up.allowance_reserve_bytes;
-    out.kernel_warm_up_reserve_bytes              = warm_up.reserve_bytes;
-    out.kernel_warm_up_cold                       = warm_up.cold;
-    out.kernel_warm_up_key                        = warm_up.key_text;
+    out.kernel_warm_up_lasting_bytes              = warm_up.lasting_bytes;
     out.stack_limit_before_bytes          = warm_up.stack_limit_before_bytes;
     out.stack_limit_bytes                 = warm_up.stack_limit_bytes;
+    out.stack_limit_planned_bytes                 = warm_up.stack_limit_planned_bytes;
     out.stack_limit_source                = warm_up.stack_limit_source;
     out.host_pin_device_bytes             = warm_up.host_pin_device_bytes;
     out.graph_returned_bytes              = warm_up.graph_returned_bytes;

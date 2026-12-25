@@ -118,9 +118,8 @@ void append_counted_clause(std::ostringstream& out, std::string_view label, std:
 }
 
 // The kernel warm-up's widths in one clause: "1..48 + 142 class widths (190 of 1024)", or
-// "1..1024 (1024 of 1024)" when every width ran. The server-start JSON lists them all.
+// "1..1024 (1024 of 1024)" with every width. The server-start JSON lists them all.
 std::string warm_up_widths_summary(const std::vector<std::uint32_t>& run, std::uint32_t range) {
-    if (run.empty()) { return "1.." + std::to_string(range); }
     std::size_t exact = 0;
     while (exact < run.size() && run[exact] == exact + 1) { ++exact; }
     const std::string total = fmt::format("({} of {})", run.size(), range);
@@ -551,6 +550,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                           "StateImage)",
                           product::format_pretty_count(engine.prefill_chunk),
                           product::format_pretty_count(service.options().prefill_chunk));
+        } else if (engine.prefill_chunk > service.options().prefill_chunk &&
+                   engine.prefill_chunk <= service.options().prefill_chunk_narrowed_from) {
+            logger_->info(
+                "prefill | chunk {} tokens (auto: the plan rung's; the choice had narrowed "
+                "it to {} for the drafter, and the memory free beside the weights holds "
+                "both)",
+                product::format_pretty_count(engine.prefill_chunk),
+                product::format_pretty_count(service.options().prefill_chunk));
         } else if (engine.prefill_chunk > service.options().prefill_chunk) {
             // #1483: an MoE at one stream, where the memory has room after the context.
             logger_->info("prefill | chunk {} tokens (auto: the plan rung's; wider than {}: "
@@ -609,31 +616,17 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     }
     if (memory.kernel_warm_up) {
         logger_->info(
-            "kernel warm-up | prefill widths 1..{} | {} {} | decode graphs {} {} | "
-            "{:.1f}s | kept {} ({}) | stack {} B per thread "
-            "(driver default {} B{}) | Host tier pinning takes {} | graphs given back {}",
-            memory.kernel_warm_up_prefill_widths,
-            (memory.kernel_warm_up_from_cache ? "kept from an earlier start ("
-             : memory.kernel_warm_up_cold     ? "ran cold ("
-                                              : "ran warm (") +
-                product::format_pretty_bytes(memory.kernel_warm_up_allowance_reserve_bytes) +
-                " reserved up to its " +
-                product::format_pretty_bytes(memory.kernel_warm_up_reserve_bytes) +
-                (memory.kernel_warm_up_from_cache ? ", the cold loop's or the allowance):"
-                                                  : " allowance)"),
-            memory.kernel_warm_up_from_cache
-                ? std::string("one decode request run, its widths not")
-                : warm_up_widths_summary(memory.kernel_warm_up_widths_run,
-                                         memory.kernel_warm_up_prefill_widths),
+            "kernel warm-up | prefill widths {} | decode graphs {} {} | {:.1f}s | kept {} (kernel "
+            "code, stack, graphs) | stack {} B per thread of {} planned (driver "
+            "default {} B{}) | Host tier pinning takes {} | graphs given back {}",
+            warm_up_widths_summary(memory.kernel_warm_up_widths_run,
+                                   memory.kernel_warm_up_prefill_widths),
             memory.kernel_warm_up_graph_passes,
             memory.kernel_warm_up_graph_passes == 1 ? "pass" : "passes",
             memory.kernel_warm_up_seconds,
             product::format_pretty_bytes(memory.kernel_warm_up_lasting_bytes),
-            memory.kernel_warm_up_from_cache
-                ? "decode kernel code, stack, graphs; the other kernels' code loads at "
-                  "first use"
-                : "kernel code, stack, graphs",
-            memory.stack_limit_bytes, memory.stack_limit_before_bytes,
+            memory.stack_limit_bytes, memory.stack_limit_planned_bytes,
+            memory.stack_limit_before_bytes,
             memory.stack_limit_source.empty() ? std::string()
                                               : "; raised last by " + memory.stack_limit_source,
             product::format_pretty_bytes(memory.host_pin_device_bytes),

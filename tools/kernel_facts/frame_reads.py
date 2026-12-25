@@ -25,9 +25,12 @@ those the list of the architecture allows, each by name with the most it may hav
 than its kernel has by now, names none or says no reason, a kernel's flow does not parse, or the
 binary holds kernels of a family but fewer than the family's least; 3 on a tool error. A family
 none of whose kernels the binary holds is named in the summary and not held to anything. ptxas
-allocates by its version: under another nvcc than the list records the counts are printed and the
-check skips (77) with `FRAME READS NOT CHECKED: ...` as its last line, which
-tools/audit/ctest_skips.sh reads as a check that did not run. `update` rewrites the list from the
+allocates by its version, so a list speaks for one nvcc. Under another the check fails (1) where a
+family's kernels have more accesses in the mean than its line in families.txt allows any compiler,
+or a kernel's flow does not parse: the code no longer keeps its loops out of the frame, and the
+lists are to be made anew and read. Within the mean the counts are printed and the check skips (77)
+with `FRAME READS NOT CHECKED: ...` as its last line, which tools/audit/ctest_skips.sh reads as a
+check that did not run. `update` rewrites the list from the
 binary under this nvcc: a kernel keeps its line's reason, a new one gets `TO EXPLAIN`, which
 `check` refuses, so a line is never written without somebody saying why the reads stay. `count`
 prints the kernels of saved dumps that have any, as a list's lines.
@@ -59,8 +62,8 @@ HEAD = """# The kernels of the sm_{arch} build that read or write a thread's fra
 class Family:
     """A line of families.txt."""
 
-    def __init__(self, name, least, pattern, line, through):
-        self.name, self.least, self.line = name, least, line
+    def __init__(self, name, least, mean, pattern, line, through):
+        self.name, self.least, self.mean, self.line = name, least, mean, line
         self.pattern = re.compile(pattern)
         self.through = []  # (opcode, group or None, value)
         for item in filter(None, (t.strip() for t in through.split(","))):
@@ -98,10 +101,11 @@ def read_families(data):
             if not text or text.startswith("#"):
                 continue
             parts = [p.strip() for p in text.split(" | ")]
-            if len(parts) != 5 or not parts[1].isdigit():
-                kernel_facts.fail(f"{path}:{number}: not `family | least | name | kernel | through`")
+            if len(parts) != 6 or not parts[1].isdigit():
+                kernel_facts.fail(
+                    f"{path}:{number}: not `family | least | mean | name | kernel | through`")
             try:
-                families.append(Family(parts[0], int(parts[1]), parts[2], parts[3], parts[4]))
+                families.append(Family(parts[0], int(parts[1]), float(parts[2]), *parts[3:]))
             except (ValueError, re.error) as error:
                 kernel_facts.fail(f"{path}:{number}: {error}")
     if not families:
@@ -234,6 +238,22 @@ def update(a):
     return 0
 
 
+def over_the_mean(families, found):
+    """What holds of a family under any compiler: its hot loops are found, and in the mean of its
+    kernels they have no more accesses than its line allows."""
+    bad = []
+    for family in families:
+        counts = {key: n for key, n in found.items() if key[0] == family.name}
+        bad += [f"{' | '.join(key)}: the hot loop is not found"
+                for key in sorted(counts) if counts[key] is None]
+        total = sum(n or 0 for n in counts.values())
+        if total > family.mean * len(counts):
+            bad.append(f"{family.name}: {total} reads and writes of the frame an iteration in "
+                       f"{len(counts)} kernels, {total / len(counts):.2f} a kernel for the "
+                       f"{family.mean:g} allowed any compiler")
+    return bad
+
+
 def check(a):
     families = read_families(a.data)
     path = os.path.join(a.data, f"sm_{a.arch}.txt")
@@ -261,6 +281,13 @@ def check(a):
             if UNEXPLAINED in allowed[key][1]]
     print(summary(image, families, found, held, len(allowed)))
     if nvcc is None or nvcc != a.nvcc:
+        bad = over_the_mean(families, found)
+        for line in bad:
+            print("FAIL: " + line)
+        if bad:
+            print(f"nvcc {a.nvcc}, which no list is of (sm_{a.arch}: {nvcc}), puts the values of hot "
+                  "loops into the frame: find what keeps them out of it no longer")
+            return 1
         print(f"FRAME READS NOT CHECKED: build nvcc {a.nvcc}, list nvcc {nvcc} (sm_{a.arch}): "
               "the frame's reads not compared")
         return 77

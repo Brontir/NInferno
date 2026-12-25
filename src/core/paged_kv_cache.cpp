@@ -81,8 +81,8 @@ DeviceKVPagePoolLayout plan_device_kv_page_pool(LayoutBuilder& builder,
     for (std::size_t index = 0; index < spec.geometry.planes.size(); ++index) {
         const KVPlaneGeometry& plane = spec.geometry.planes[index];
         DeviceKVPlaneLayout planned;
-        planned.geometry        = plane;
-        const std::string label = "Paged KV plane " + std::to_string(index);
+        planned.geometry                 = plane;
+        constexpr std::string_view label = "Paged KV plane";
         if (spec.geometry.device_plane_order == PagedKVPlaneOrder::PageMajor) {
             planned.storage = builder.add_tensor(
                 plane.dtype,

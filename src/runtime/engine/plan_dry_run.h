@@ -9,10 +9,10 @@
 //               config names (attention, sliding and recurrent layers, the widths a prefill chunk
 //               holds), the family's model_type and the weight bytes (the artifact's tensors, a
 //               GGUF's tensor table, else the listed file sizes: WeightBasis says which);
-//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec)
-//               and the discrete facts the class reserve reads (WDDM, a display, a GPU sharing the
-//               host's memory), from the CUDA device or from a named board of core/data/
-//               gpu_facts.json (a what-if);
+//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec),
+//               the SMs (plan_warm_up_allowance) and the discrete facts the class reserve reads
+//               (WDDM, a display, a GPU sharing the host's memory), from the CUDA device or from a
+//               named board of core/data/gpu_facts.json (a what-if);
 //   the options EngineOptions, as the server builds them.
 //
 // Each rung's bytes are a start's where the facts name the model's state whole
@@ -42,6 +42,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ninferno {
@@ -76,7 +77,10 @@ struct PlanAxes {
     bool chunk_automatic         = true;
     // An automatic chunk's widest (plan_widest_chunk of the model's routed experts; 0: none).
     std::uint32_t widest_chunk   = 0;
+    // What the choice narrowed an automatic chunk from (EngineOptions).
+    std::uint32_t narrowed_from  = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
+    std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
 
@@ -131,8 +135,9 @@ struct HostTierSpec {
 // family's (plan_family_widens).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
-                                 std::uint32_t experts = 0, std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type = {});
+                                 std::uint64_t warm_up, std::uint32_t experts = 0,
+                                 std::uint32_t experts_per_token = 0,
+                                 std::string_view model_type     = {});
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
@@ -175,6 +180,7 @@ struct PlanFitsInstead {
 struct PlanFamilyStorage {
     KvCacheStorage kv               = KvCacheStorage::BFloat16;
     RecurrentStateStorage recurrent = RecurrentStateStorage::FP32;
+    bool int8_prompt = false; // a prompt kernel multiplies its rows' int8 codes (kv_storage_on)
 };
 
 // The family's own, whatever the GPU. nullopt: no family declares the model_type.
@@ -182,12 +188,16 @@ struct PlanFamilyStorage {
 
 // A family's KV codec on a GPU of `compute_capability` (major * 10 + minor): FP8 rows fall back to
 // BF16 where the chip has no E4M3 instructions (the cvt the codec decodes with; DeviceFeatures::
-// mma_fp8 marks the same sm_89 instruction set, a fact of the chip).
-[[nodiscard]] KvCacheStorage kv_storage_on(KvCacheStorage family_kv, int compute_capability);
+// mma_fp8 marks the same sm_89 instruction set, a fact of the chip). They stay where the card's
+// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_80 on;
+// DECISIONS 144): not in the exact mode, which reads them through BF16.
+[[nodiscard]] KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
+                                           ActivationMode activations);
 
 // family_storage with its KV codec on a GPU of `compute_capability` (kv_storage_on).
 [[nodiscard]] std::optional<PlanFamilyStorage> plan_family_storage(std::string_view model_type,
-                                                                   int compute_capability);
+                                                                   int compute_capability,
+                                                                   ActivationMode activations);
 
 // ---- Facts.
 
@@ -228,6 +238,8 @@ struct PlanLinear {
     // one; "": the quantization's label stands for it. A role whose layers differ in format is
     // one linear a format, per_token its layers' share.
     std::string format;
+
+    friend bool operator==(const PlanLinear&, const PlanLinear&) = default;
 };
 
 // The routed layers of one kind (#616 step 7): their banks' storage formats and stored layouts
@@ -255,6 +267,8 @@ struct PlanExpertLayers {
     PlanExpertPolicy policy = PlanExpertPolicy::Unknown;
     std::uint32_t layers    = 0;
     std::uint64_t bytes     = 0;
+
+    friend bool operator==(const PlanExpertLayers&, const PlanExpertLayers&) = default;
 };
 
 // A separate Gemma 4 assistant's facts its own pass is sized on (gemma4::DrafterPass::
@@ -269,6 +283,8 @@ struct PlanDrafterGeometry {
     std::uint32_t head_rows    = 0;
     std::vector<std::string> head_formats;
     std::vector<std::string> projection_formats;
+
+    friend bool operator==(const PlanDrafterGeometry&, const PlanDrafterGeometry&) = default;
 };
 
 // Qwen4's mechanisms as the facts read them (product/plan/plan_facts.cpp qwen4_extras: a GGUF
@@ -282,6 +298,8 @@ struct PlanQwen4Geometry {
     std::uint32_t indexer_heads = 0, indexer_key = 0, indexer_top_k = 0, compress_ratio = 0;
     std::uint32_t ple_ngram = 0, ple_heads_per_ngram = 0, ple_dim = 0, ple_conv_kernel = 0;
     std::uint32_t mtp_layers = 0;
+
+    friend bool operator==(const PlanQwen4Geometry&, const PlanQwen4Geometry&) = default;
 };
 
 // The families whose start reads an HF text frontend and whose workspace the start's own planner
@@ -455,6 +473,8 @@ struct PlanModelFacts {
     [[nodiscard]] bool known() const noexcept {
         return native_context != 0 && full_layers + sliding_layers != 0;
     }
+
+    friend bool operator==(const PlanModelFacts&, const PlanModelFacts&) = default;
 };
 
 struct PlanDeviceFacts {
@@ -591,12 +611,23 @@ struct PlanWorkspaceAnswer {
 using PlanWorkspaceQuery = std::function<PlanWorkspaceAnswer(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
     std::uint32_t concurrency, const models::qwen3_5::detail::SequencePlanImpl* plan)>;
-void set_plan_workspace_query(PlanWorkspaceQuery query);
+// What the query reads of the calling thread beside its arguments (the device class, the route
+// profile), as one string: two asks alike in both have one answer. nullopt: the answer is not to be
+// kept.
+using PlanSizingState = std::function<std::optional<std::string>()>;
+// `state` unset: the device class alone, and nothing kept where none is substituted.
+void set_plan_workspace_query(PlanWorkspaceQuery query, PlanSizingState state = {});
 
-// A planning scope in which a family's workspace query may keep its answers (#1505): one choice
-// lays out the same rung's arenas many times (every candidate, every speculation step, both host
-// table placements, the ladders of the fits-instead advice), and an artifact's arenas walk every
-// Op of every layer. Inside the outermost scope of this thread the registered query answers a
+// A planning scope, in which the dry runs keep the ladders they lay out and a family's workspace
+// query its answers (#1505): one choice lays out the same rung's arenas many times (every
+// candidate, every speculation step, both host table placements, the ladders of the fits-instead
+// advice), and an artifact's arenas walk every Op of every layer.
+// The ladders: what a repository's quantizations, a choice's candidates and its probes of a context
+// differ in is mostly the weights' bytes, which decide what is selected, not what is laid out (a
+// plan of Qwen3.8 27B's 26 files at four streams: 8,000 dry runs, 2.5 million rungs, 40 s). A
+// ladder is laid out from its facts and options without what no layout reads, and kept by them
+// (plan_dry_run.cpp, LadderKey).
+// The workspaces: inside the outermost scope of this thread the registered query answers a
 // repeated rung from its memo, keyed by everything its planner reads that may differ inside the
 // scope (the described start, the sequence plan's members it reads, the device class and the route
 // profile), and lays out a new rung over the answers its Op capacity queries already gave for the
@@ -608,9 +639,10 @@ void set_plan_workspace_query(PlanWorkspaceQuery query);
 // constructed inside it, and a choice runs before its start's Engine exists), and a scope beside
 // a live Engine that is still tuning may keep an answer that the Engine's later records would
 // change. Nested scopes
-// share the outermost one's memo; it is dropped when that scope ends. Outside any scope every query
-// is laid out afresh. Under NINFERNO_PLAN_MEMO_CHECK=1 every answer the memo gives is laid out
-// afresh too, and a difference aborts the process.
+// share the outermost one's memos; they are dropped when that scope ends. Outside any scope every
+// ladder and query is laid out afresh. Under NINFERNO_PLAN_MEMO_CHECK=1 every answer a memo gives
+// is laid out afresh too, a ladder's from all the facts and options, and a difference aborts the
+// process.
 class ScopedPlanWorkspaceMemo {
 public:
     ScopedPlanWorkspaceMemo();
@@ -619,13 +651,31 @@ public:
     ScopedPlanWorkspaceMemo& operator=(const ScopedPlanWorkspaceMemo&) = delete;
 
 private:
-    std::shared_ptr<void> memo_; // the outermost scope's: the query's own type
+    std::shared_ptr<void> memo_;    // the outermost scope's: the query's own type
+    std::shared_ptr<void> ladders_; // and the dry runs'
     bool outermost_ = false;
+};
+
+// While one is open on this thread, a plan says only whether it fits and on which rung
+// (DryRunPlan::probed): the other rungs are not laid out, and of a plan that does not fit neither
+// the reason nor what fits instead is worked out. For a caller that asks many plans what they hold
+// and shows none of them.
+class ScopedPlanProbe {
+public:
+    ScopedPlanProbe() noexcept;
+    ~ScopedPlanProbe();
+    ScopedPlanProbe(const ScopedPlanProbe&)            = delete;
+    ScopedPlanProbe& operator=(const ScopedPlanProbe&) = delete;
+
+private:
+    bool outer_ = false;
 };
 
 // The memo of this thread's outermost ScopedPlanWorkspaceMemo, for the registered query to fill
 // (empty until it does), or nullptr outside any scope.
 [[nodiscard]] std::shared_ptr<void>* plan_workspace_memo() noexcept;
+// NINFERNO_PLAN_MEMO_CHECK=1: every answer of a scope's memos laid out again and compared.
+[[nodiscard]] bool plan_memo_checked() noexcept;
 
 // The public ids of an artifact's tokenizer (PlanModelFacts::tokenizer_tokens), read from the
 // resources of the artifact `reader` has open, as a start reads them; nullopt where they cannot be
@@ -707,12 +757,42 @@ struct DryRunRung {
     std::uint64_t needed = 0; // free after the weights it needs (every margin; survival: Soft)
 };
 
+// The rungs of a dry run, read only: the dry runs that lay out one ladder share it.
+class DryRunLadder {
+public:
+    DryRunLadder() = default;
+
+    explicit DryRunLadder(std::shared_ptr<const std::vector<DryRunRung>> rungs) noexcept
+        : rungs_(std::move(rungs)) {}
+
+    [[nodiscard]] std::size_t size() const noexcept { return rungs_ ? rungs_->size() : 0; }
+
+    [[nodiscard]] bool empty() const noexcept { return size() == 0; }
+
+    [[nodiscard]] const DryRunRung* begin() const noexcept {
+        return rungs_ ? rungs_->data() : nullptr;
+    }
+
+    [[nodiscard]] const DryRunRung* end() const noexcept { return begin() + size(); }
+
+    [[nodiscard]] const DryRunRung& operator[](std::size_t rung) const { return (*rungs_)[rung]; }
+
+    [[nodiscard]] const DryRunRung& front() const { return rungs_->front(); }
+
+    [[nodiscard]] const DryRunRung& back() const { return rungs_->back(); }
+
+private:
+    std::shared_ptr<const std::vector<DryRunRung>> rungs_;
+};
+
 struct DryRunPlan {
     bool planned        = false; // the facts were enough to plan (else `reason`)
     bool fits           = false; // a rung was selected
     std::size_t rung    = 0;     // 0-based index into `ladder` (when fits)
+    // Inside a ScopedPlanProbe: the rung selected; `ladder` is empty and `rung` 0.
+    std::optional<DryRunRung> probed;
     PlanReserve reserve = PlanReserve::Kept;
-    std::vector<DryRunRung> ladder;
+    DryRunLadder ladder;
     PlanAxes axes;
     PlanMargins margins;
     KvCacheStorage kv_cache          = KvCacheStorage::BFloat16;
@@ -754,7 +834,7 @@ struct DryRunPlan {
     std::string estimate_reason;
     // When nothing fits (or the facts do not plan): why, in plain words; and what fits instead,
     // as a start's refusal advises it (plan_fits_instead: the asked concurrency first when an axis
-    // was pinned, then each lower one that fits longer).
+    // was pinned, then each lower one that fits longer; none inside a ScopedPlanProbe).
     std::string reason;
     // A refusal before the memory (the start refuses the options whatever fits): its code
     // ("activations_not_run"), "" when none. The plan then does not fit and `reason` says why.
@@ -763,6 +843,7 @@ struct DryRunPlan {
 
     // The rung selected, or null.
     [[nodiscard]] const DryRunRung* chosen() const noexcept {
+        if (probed) { return fits ? &*probed : nullptr; }
         return fits && rung < ladder.size() ? &ladder[rung] : nullptr;
     }
 

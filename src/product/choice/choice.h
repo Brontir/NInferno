@@ -91,8 +91,9 @@ struct DrafterOption {
     bool measured = true;
 
     // Where the load table bounds the configuration's depth (#303): from `streams` streams on, the
-    // gain one request measured at the bounded depth (1 where that depth was not measured: a gain
-    // no measurement gives is not counted). One request's gain: the verify of the streams' rows
+    // gain of one request at the bounded depth, measured or priced from a deeper one's
+    // (spec::priced_gain; 1 where neither is known: a gain no measurement gives is not counted).
+    // One request's gain: the verify of the streams' rows
     // together costs more than one request's, which `joint` prices where it can. Ascending by
     // streams; empty: `speedup` wherever it speculates.
     struct LoadGain {
@@ -172,8 +173,8 @@ struct DrafterOption {
         return price_source_at(streams).streams != 0;
     }
 
-    // Whether the load table's bound in force at `streams` streams was measured at its depth
-    // (true before any bound and from plain_from_streams on).
+    // Whether the gain at the load table's bound in force at `streams` streams is known at its
+    // depth (true before any bound and from plain_from_streams on).
     [[nodiscard]] bool bound_measured_at(std::uint32_t streams) const noexcept {
         if (plain_from_streams != 0 && streams >= plain_from_streams) { return true; }
         bool known = true;
@@ -185,8 +186,8 @@ struct DrafterOption {
     }
 
     // Whether a measurement gives the gain at `streams` streams: `measured`, and the load table's
-    // bound in force there measured at its depth (a published profile lists no depths but its
-    // choice's). Plain decode's from plain_from_streams on is no gain to measure.
+    // bound in force there known at its depth. Plain decode's from plain_from_streams on is no gain
+    // to measure.
     [[nodiscard]] bool measured_at(std::uint32_t streams) const noexcept {
         return measured && bound_measured_at(streams);
     }
@@ -415,6 +416,14 @@ struct Task {
     std::uint32_t prompt      = kRequestPrompt;
     std::uint32_t answer      = kRequestAnswer;
     double accuracy_weight    = kAccuracyWeight;
+    // The first of `contexts` any candidate holds is settled on, plain decode's alone too. A start
+    // goes on to a shorter one a drafter holds (choose()); the quantization rule compares its rows
+    // by the longest step each reaches.
+    bool first_step = false;
+    // The streams share a pool the user pinned: no shorter context makes room beside it, and a
+    // start without a choice is refused, so where nothing holds its context plain decode is taken
+    // on its survival rung like a drafter is.
+    bool pool_pinned = false;
 
     // The context the worth is priced at: the largest asked (choose() scores every candidate at
     // it, and again at a step it settles on below it).
@@ -514,11 +523,16 @@ struct Speed {
     std::string_view why;
 };
 
+// The prefill rates of one model and quantization on one card, as they are worked out: a choice
+// asks for the same few dozen of them for every candidate, up to 10,000 times (choice.cpp).
+class PrefillRates;
+
 // Decode at `context` tokens in the window with `concurrency` rows, and prefill of a `prompt`
-// (0: long enough to fill every chunk), on `card`.
+// (0: long enough to fill every chunk), on `card`. `rates`: of this model, quantization and card.
 [[nodiscard]] Speed speed_of(const ModelFacts& model, const CardFacts& card,
                              const QuantOption& quant, const Candidate& candidate,
-                             std::uint32_t concurrency, double context, std::uint32_t prompt = 0);
+                             std::uint32_t concurrency, double context, std::uint32_t prompt = 0,
+                             PrefillRates* rates = nullptr);
 
 // One request of `prompt` tokens in and `answer` out on one stream of `concurrency`: the prompt at
 // the prefill rate, the answer at the decode rate at the middle of its window.
@@ -527,7 +541,8 @@ struct Speed {
 [[nodiscard]] double single_request_seconds(const ModelFacts& model, const CardFacts& card,
                                             const QuantOption& quant, const Candidate& candidate,
                                             const Task& task, std::uint32_t prompt,
-                                            SpeedBasis* basis = nullptr);
+                                            SpeedBasis* basis   = nullptr,
+                                            PrefillRates* rates = nullptr);
 
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that
@@ -536,7 +551,8 @@ struct Speed {
 // requests' estimates.
 [[nodiscard]] double request_seconds(const ModelFacts& model, const CardFacts& card,
                                      const QuantOption& quant, const Candidate& candidate,
-                                     const Task& task, SpeedBasis* basis = nullptr);
+                                     const Task& task, SpeedBasis* basis = nullptr,
+                                     PrefillRates* rates = nullptr);
 
 // The mix in words, for a reason or a listing: "a 2048+512-token request" without a long one, else
 // "the request mix: 20 of 2048+512 tokens, 6 of 24576+512".
@@ -813,6 +829,7 @@ struct Scored {
     // The context of the survival rung its plan serves where it holds none of its own
     // (OwnContext::survival): read by the choice only where no candidate holds the asked one.
     std::uint32_t survival_context = 0;
+    std::uint32_t longest          = 0; // OwnContext::longest
     bool fits =
         false; // own_context, or a pool the rule keeps, holds the context the choice settled on
     Speed speed;                   // on the board (an estimate to show)
@@ -858,6 +875,9 @@ struct OwnContext {
     // none fits). Never a hold (holds() ignores it): the choice reads it only where no candidate
     // holds the asked context, and takes the one serving the most (#1599).
     std::uint32_t survival = 0;
+    // The longest request the start that serves it takes under an automatic context: its plan's
+    // context, the whole pool where its streams share one (0: not told).
+    std::uint32_t longest = 0;
 
     [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
         return tokens >= context || (pool_contexts > 0 && pool_context >= context);
@@ -866,10 +886,18 @@ struct OwnContext {
 
 using OwnContextFn = std::function<OwnContext(const Candidate&)>;
 
+// A start that gives up a longer own context for its drafter gives up pool with it, and the pool is
+// what its longest request has. It does so while a request of this many tokens still fits, or one
+// half as long as without the drafter where that is shorter (DECISIONS 188).
+inline constexpr std::uint32_t kDrafterKeepsRequest = 65536;
+
 struct Choice {
     std::vector<Scored> scored;        // every candidate in enumeration order, then the variants
     std::optional<std::size_t> chosen; // into scored; nullopt: nothing fits
     std::uint32_t context = 0;         // the own context per stream the choice settled on
+    // The longer of Auto's steps that plain decode alone holds, passed over for the drafter chosen
+    // at `context`; 0: none.
+    std::uint32_t plain_context = 0;
     bool by_worth = false;             // the worth decided the KV codec and activations (else the defaults)
     // The worth decided the activations too (by_worth and the reference card's exact-route factor
     // on two lab cards, Reference::activations_decide); else the default (or the pin) stood.

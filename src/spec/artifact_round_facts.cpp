@@ -190,6 +190,14 @@ std::int32_t block_of(const Json& config) {
     return block >= 1 && block <= 16 ? block : 0;
 }
 
+// A DFlash2 drafter's own artifact has a DFlash one's model type and its own architecture
+// (convert/qwen3_5.cpp, gemma4.cpp, gguf_model.cpp).
+bool drafts_dflash2(const Json& config) {
+    const auto names = config.find("architectures");
+    return names != config.end() && names->is_array() &&
+           std::find(names->begin(), names->end(), "DFlash2DraftModel") != names->end();
+}
+
 } // namespace
 
 std::optional<RoundFacts>
@@ -274,7 +282,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             if (d.rows == 0) { continue; }
             d.per_draft = false;
             with_head(d);
-            mode = "dflash";
+            mode = drafts_dflash2(config) ? "dflash2" : "dflash";
         } else if (type == "gemma4_assistant") {
             // Its own head over the shortlist it stores, per draft, part of its pass.
             d.pass      = pass_of(all, config);

@@ -2559,7 +2559,7 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 190 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
+    check(calls == 266 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
           "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
 }
 
@@ -2751,6 +2751,123 @@ void weighs_the_drafters(const json& fixture) {
     const ch::Choice closed = ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle_with(40e9));
     check(closed.chosen && (closed.by_worth || chosen(closed).candidate.drafter == 1),
           "the worth not deciding: the profile's drafter");
+}
+
+// Auto's steps of the own context (DECISIONS 188): one plain decode holds alone is passed over for
+// the first shorter one a drafter holds, where the drafter beats plain decode there. An asked
+// context, and the quantization rule's view of a row, take the first step anything holds.
+void automatic_steps_keep_the_drafter(const json& fixture) {
+    Bench b                 = nine_b(fixture, "RTX 4090");
+    b.model.drafters        = {{"mtp:4", "mtp", 1.9, 0, "measured"}};
+    b.model.default_drafter = 1;
+    const auto allowed      = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    const auto held         = [](std::uint32_t plain, std::uint32_t drafting) -> ch::OwnContextFn {
+        return [plain, drafting](const ch::Candidate& c) -> std::uint32_t {
+            return c.drafter == 0 ? plain : drafting;
+        };
+    };
+    ch::Task automatic;
+    automatic.contexts     = {32768, 16384, 8192};
+    automatic.concurrency  = 4;
+    const auto taken_among = [&](const Bench& bench, const ch::Task& task, std::uint32_t plain,
+                                 std::uint32_t drafting) {
+        return ch::choose(bench.model, bench.card, bench.quants[0], allowed, {}, task,
+                          held(plain, drafting));
+    };
+    const ch::Choice kept = taken_among(b, automatic, 40000, 20000);
+    check(kept.chosen && chosen(kept).candidate.drafter == 1 && kept.context == 16384 &&
+              kept.plain_context == 32768,
+          "plain decode alone holds 32K: the drafter at 16K: " + kept.why);
+    check(kept.why.find("every stream holds 16384 tokens beside the drafter (32768 only without "
+                        "one)") != std::string::npos,
+          "the reason says what the drafter costs: " + kept.why);
+    const ch::Choice floor = taken_among(b, automatic, 20000, 8192);
+    check(floor.chosen && chosen(floor).candidate.drafter == 1 && floor.context == 8192 &&
+              floor.plain_context == 16384,
+          "two steps down the same");
+    const ch::Choice both = taken_among(b, automatic, 40000, 40000);
+    check(both.chosen && chosen(both).candidate.drafter == 1 && both.context == 32768 &&
+              both.plain_context == 0,
+          "a drafter that holds the longest step takes it");
+    const ch::Choice none = taken_among(b, automatic, 20000, 4096);
+    check(none.chosen && chosen(none).candidate.drafter == 0 && none.context == 16384 &&
+              none.plain_context == 0,
+          "a drafter that holds no step: plain decode at the longest it holds");
+    Bench slower                     = b;
+    slower.model.drafters[0].speedup = 0.8;
+    const ch::Choice plain           = taken_among(slower, automatic, 40000, 20000);
+    check(plain.chosen && chosen(plain).candidate.drafter == 0 && plain.context == 32768 &&
+              plain.plain_context == 0,
+          "a drafter slower than plain decode shortens nothing");
+    ch::Task asked   = automatic;
+    asked.contexts   = {32768};
+    const auto exact = taken_among(b, asked, 40000, 20000);
+    check(exact.chosen && chosen(exact).candidate.drafter == 0 && exact.context == 32768,
+          "an asked context is held");
+    // The pool is what one long request may take: a drafter that leaves it neither 64K tokens nor
+    // half of what plain decode has is not gone down for, another at the same step may be.
+    const auto pooled = [&](std::uint32_t plain, std::uint32_t int8, std::uint32_t fp8) {
+        const ch::OwnContextFn own = [=](const ch::Candidate& c) {
+            ch::OwnContext holds(c.drafter == 0 ? 40000 : 8192);
+            holds.longest = c.drafter == 0                        ? plain
+                            : c.kv == KvCacheStorage::Int8Group64 ? int8
+                                                                  : fp8;
+            return holds;
+        };
+        return ch::choose(b.model, b.card, b.quants[0], allowed, {}, automatic, own);
+    };
+    const ch::Choice short_pools = pooled(170000, 39000, 39000);
+    check(short_pools.chosen && chosen(short_pools).candidate.drafter == 0 &&
+              short_pools.context == 32768 && short_pools.plain_context == 0,
+          "every drafter leaves the longest request 39K of 170K: plain decode");
+    const ch::Choice long_pool = pooled(170000, 71000, 71000);
+    check(long_pool.chosen && chosen(long_pool).candidate.drafter == 1 && long_pool.context == 8192,
+          "71K of 170K: the drafter");
+    // Room at a narrower prefill chunk alone: the widest that has it, and plain decode's own chunk
+    // beside it.
+    const ch::OwnContextFn at_chunks = [](const ch::Candidate& c) {
+        ch::OwnContext holds(c.drafter == 0    ? 48000
+                             : c.chunk == 1024 ? 16400
+                             : c.chunk == 512  ? 20000
+                                               : 26000);
+        holds.longest = holds.tokens;
+        return holds;
+    };
+    const ch::Choice narrow =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, automatic, at_chunks);
+    check(narrow.chosen && chosen(narrow).candidate.drafter == 1 &&
+              chosen(narrow).candidate.chunk == 256 && narrow.context == 16384 &&
+              narrow.plain_context == 32768,
+          "a drafter with room at a chunk of 256: served at it");
+    const std::vector<ch::Alternative> beside = ch::explain(narrow);
+    check(std::any_of(beside.begin(), beside.end(),
+                      [](const ch::Alternative& a) {
+                          return a.axis == ch::Axis::Drafter && a.scored->candidate.drafter == 0 &&
+                                 a.scored->candidate.chunk == 1024;
+                      }),
+          "plain decode at its own chunk is listed beside it");
+    ch::Pins chunk_pinned;
+    chunk_pinned.chunk = 1024;
+    const ch::Choice asked_chunk =
+        ch::choose(b.model, b.card, b.quants[0], allowed, chunk_pinned, automatic, at_chunks);
+    check(asked_chunk.chosen && chosen(asked_chunk).candidate.drafter == 0 &&
+              asked_chunk.context == 32768,
+          "a pinned chunk stays: plain decode");
+    const ch::Choice half = pooled(60000, 31000, 31000);
+    check(half.chosen && chosen(half).candidate.drafter == 1, "more than half of 60K: the drafter");
+    const ch::Choice less = pooled(60000, 29000, 29000);
+    check(less.chosen && chosen(less).candidate.drafter == 0,
+          "less than half of 60K: plain decode");
+    ch::Task row    = automatic;
+    row.first_step  = true;
+    const auto tier = taken_among(b, row, 40000, 20000);
+    check(tier.chosen && chosen(tier).candidate.drafter == 0 && tier.context == 32768,
+          "a row of the quantization rule: its longest step");
+    const ch::ChoiceRecord record = ch::record_choice(b.model, b.card, b.quants[0], allowed, {},
+                                                      row, held(40000, 20000), ch::Gates{});
+    const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(record.inputs.dump()));
+    check(again.chosen == record.choice.chosen && again.context == 32768,
+          "the record keeps the row's rule");
 }
 
 // A load table that bounds the drafter's depth (#303): from its bound on, the gain counted is
@@ -5164,6 +5281,7 @@ int main() {
     prices_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);
+    automatic_steps_keep_the_drafter(fixture);
     drafter_order_does_not_decide(fixture);
     pool_kept_drafter_fits(fixture);
     admitted_drafter_priced_at_its_chunk(fixture);

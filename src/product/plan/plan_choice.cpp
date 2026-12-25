@@ -9,6 +9,7 @@
 #include "product/speculation/speculation.h"
 #include "spec/engine_support.h"
 #include "spec/gpu_identity.h"
+#include "runtime/engine/kv_capacity.h"
 #include "runtime/engine/quant_rule.h"
 
 #include <algorithm>
@@ -196,15 +197,17 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         const ServedLoad table =
             served_load(p, served->menu.primary.config, per_request, ask.thinking);
         const std::vector<spec::LoadBound>& load = table.load;
-        // A bounded depth's gain: the choice's sections' (per choice), or, where the table judges
-        // one configuration on every group of sections its requests decode, the worst group's,
-        // as that table weighs it (spec::facts_load_one).
+        // A bounded depth's gain, measured or priced from a deeper one's as the load table prices
+        // it (spec::priced_gain: a published profile lists its choices' depths alone): the choice's
+        // sections' (per choice), or, where the table judges one configuration on every group of
+        // sections its requests decode, the worst group's, as that table weighs it
+        // (spec::facts_load_one).
         const auto gain_at = [&](const spec::SpecConfig& at) -> std::optional<double> {
-            if (!table.one_configuration) { return spec::measured_gain(p, at, thinking); }
+            if (!table.one_configuration) { return spec::priced_gain(p, at, thinking); }
             std::optional<double> worst;
             for (const bool group : {true, false}) {
                 if (group && !ask.thinking) { continue; }
-                if (const auto g = spec::measured_gain(p, at, group)) {
+                if (const auto g = spec::priced_gain(p, at, group)) {
                     worst = worst ? std::min(*worst, *g) : *g;
                 }
             }
@@ -494,6 +497,7 @@ DryRunInputs inputs_with(const DryRunInputs& inputs, const choice::Candidate& c)
     out.options.recurrent_state_automatic   = false;
     out.options.activations                 = c.activations;
     out.options.prefill_chunk               = c.chunk; // the widest: the ladder may narrow it
+    out.options.prefill_chunk_narrowed_from = 0;
     return out;
 }
 
@@ -552,7 +556,8 @@ choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
     choice::Candidate c;
     c.activations     = options.activations;
     c.ring            = options.sliding_kv_cache;
-    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability);
+    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability,
+                                                     options.activations);
     c.kv              = options.kv_cache_automatic && family ? family->kv : options.kv_cache;
     c.state           = !options.recurrent_state_automatic ? options.recurrent_state
                         : options.activations == ActivationMode::Exact || !family
@@ -622,6 +627,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     if (!facts.model.known()) { return std::nullopt; }
     // Its candidates' dry runs lay out many rungs alike: one memo of their arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
+    const runtime::ScopedPlanProbe probe; // its plans say what a candidate holds
     // The KV codec, activations and state change the output bytes: the choice reads an idle card of
     // the device's class, never the free memory now (another process's share); the start's ladder
     // still takes the rung the free memory allows (docs/maintainer/deterministic-decisions.md).
@@ -672,6 +678,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     out.task.concurrency = std::max<std::uint32_t>(o.max_concurrency, 1);
     const runtime::QuantAsk ask = quant_ask_of(inputs, facts.model.native_context);
     const std::vector<std::uint32_t> steps = runtime::quant_own_targets(ask);
+    static_assert(std::end(choice::kNarrowChunks)[-1] == runtime::kNarrowestAutomaticPrefillChunk);
     // Own contexts cached by what changes the memory (the KV codec, ring, state, chunk, drafter).
     std::vector<std::pair<choice::Candidate, choice::OwnContext>> seen;
     std::function<choice::OwnContext(const choice::Candidate&)> cached_own;
@@ -736,7 +743,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             pinned.ask.given = c.drafter > 0 ? axis.served[c.drafter - 1].engine : SpeculativeOptions{};
             pinned.options.speculative = pinned.ask.given;
         }
-        if (memory == OwnContext::Steps) {
+        const bool pool_pinned = shares_pinned_pool(o);
+        if (memory == OwnContext::Steps && !pool_pinned) {
             // The first of Auto's steps it holds of its own (steps are tried longest first).
             for (const std::uint32_t step : steps) {
                 if (holds_own_context(facts, pinned, step)) { return step; }
@@ -744,17 +752,26 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             return pool_kept(c); // the quant axis weighs the drafter the Exact choice admits
         }
         const PlannedSpeculation planned = plan_model(facts, pinned);
-        const std::uint32_t tokens       = own_context_of(facts, pinned, planned);
-        if (tokens != 0) { return choice::OwnContext(tokens); }
+        const runtime::DryRunRung* rung  = planned.plan.chosen();
+        // Beside a pinned pool a candidate holds what one request may take of it, the same for all
+        // whose plan fits: the worth is between those (DECISIONS 188).
+        const std::uint32_t tokens = !pool_pinned ? own_context_of(facts, pinned, planned)
+                                     : rung != nullptr && !rung->rung.survival
+                                         ? rung->rung.max_context
+                                         : 0;
+        if (tokens != 0) {
+            choice::OwnContext held(tokens);
+            // The start's own plan, under its automatic context: what one request may take.
+            if (rung != nullptr) { held.longest = rung->rung.max_context; }
+            return held;
+        }
         choice::OwnContext kept = pool_kept(c);
         // Nothing of its own, no pool the rule keeps: the survival rung its plan serves, which the
         // choice reads only where no candidate holds the asked context (#1599).
-        if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits) {
-            if (const runtime::DryRunRung* rung = planned.plan.chosen()) {
-                kept.survival = rung->rung.max_context;
-                // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
-                kept.chunk = rung->rung.prefill_chunk;
-            }
+        if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits && rung != nullptr) {
+            kept.survival = rung->rung.max_context;
+            // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
+            kept.chunk = rung->rung.prefill_chunk;
         }
         return kept;
     };
@@ -773,10 +790,13 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // The family's automatic KV codec on this card (the default where the generation's constants
     // do not decide).
     const auto storage =
-        runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability);
+        runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability,
+                                     p.activations.value_or(ActivationMode::Fast));
     const choice::Allowed allowed =
         choice::allowed_axes(model, storage ? storage->kv : KvCacheStorage::BFloat16);
-    out.task.contexts  = steps;
+    out.task.contexts       = steps;
+    out.task.first_step     = row_tier;
+    out.task.pool_pinned    = shares_pinned_pool(o);
     out.allowed_activations = allowed.activations;
     out.kv_options          = kv_options(facts, inputs.device.compute_capability);
     // A mode the family does not run (int8 outside Qwen): the start refuses it, so there is no
@@ -801,7 +821,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             return out;
         }
     }
-    out.choice         = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
+    out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
     out.drafter_load_price    = axis.load_price;
@@ -854,12 +874,12 @@ std::vector<KvOption> kv_options(const PlanSourceFacts& facts, int compute_capab
         o.codec        = kv;
         // The Gemma 4 / dense one-byte rows hold int8 codes on the cards whose release engine
         // writes them so (ops/softmax_attention/gemma4/row_codec.h gemma4_rows_int8_on, #619
-        // steps 9-10): widened natively, not slow. They trade prefill for half the KV bytes
-        // (RTX 3090: gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2
-        // %; Gemma 4 12B decode +0..+1.6 %, prefill -2.5..-4.6 %; RTX 2080 Ti Gemma 4 decode
-        // -1.7..-4.5 %, prefill -3.5..-6.8 %), so they are an option, not the automatic KV
-        // (kv_storage_on keeps BF16 below sm_89). The Qwen paged pool's E4M3 rows are another
-        // kernel (causal_softmax_attention) and stay software E4M3 below sm_89.
+        // steps 9-10): widened natively, not slow. From sm_80 on Gemma 4 takes them by default
+        // (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX 3090:
+        // gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %; RTX 2080
+        // Ti Gemma 4 decode -1.7..-4.5 %, prefill -3.5..-6.8 %), an option, not the automatic KV.
+        // The Qwen paged pool's E4M3 rows are another kernel (causal_softmax_attention) and stay
+        // software E4M3 below sm_89.
         const bool int8_rows = !paged && ops::gemma4_rows_int8_on(compute_capability);
         o.slow_on_card       = !e4m3 && ((kv == KvCacheStorage::Fp8E4M3Row256 && !int8_rows) ||
                                    kv == KvCacheStorage::Fp8KeyNvfp4Value);
@@ -1076,12 +1096,13 @@ DryRunInputs inputs_at_choice(const DryRunInputs& inputs, const ServedChoice& se
                               const ChoicePins& pins) {
     const StartAxes axes = start_axes(served, pins);
     DryRunInputs out     = inputs;
-    apply_start_axes(out.options, StartAxes{.kv             = axes.kv,
-                                            .ring           = axes.ring,
-                                            .state          = axes.state,
-                                            .activations    = axes.activations,
-                                            .chunk          = axes.chunk,
-                                            .chunk_by_speed = axes.chunk_by_speed});
+    apply_start_axes(out.options, StartAxes{.kv                  = axes.kv,
+                                            .ring                = axes.ring,
+                                            .state               = axes.state,
+                                            .activations         = axes.activations,
+                                            .chunk               = axes.chunk,
+                                            .chunk_by_speed      = axes.chunk_by_speed,
+                                            .chunk_narrowed_from = axes.chunk_narrowed_from});
     return out;
 }
 
@@ -1161,6 +1182,9 @@ StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     if (!pins.chunk) {
         out.chunk          = s.candidate.chunk;
         out.chunk_by_speed = served.choice.chunk_by_speed;
+        if (s.candidate.chunk < choice::kDefaultChunk) {
+            out.chunk_narrowed_from = choice::kDefaultChunk;
+        }
     }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
@@ -1186,6 +1210,7 @@ void apply_start_axes(EngineOptions& options, const StartAxes& axes) {
     if (axes.chunk) {
         options.prefill_chunk        = *axes.chunk;
         options.prefill_chunk_widens = !axes.chunk_by_speed;
+        options.prefill_chunk_narrowed_from = axes.chunk_narrowed_from;
     }
 }
 
@@ -1239,26 +1264,29 @@ Json choice_json(const ServedChoice& served) {
     // first target re-scored at the settled one (choose()).
     choice::Task priced = served.task;
     if (served.choice.context != 0) { priced.contexts = {served.choice.context}; }
-    Json out = {{"task",
-                 {{"context", served.choice.context},
-                  {"contexts", served.task.contexts},
-                  {"concurrency", served.task.concurrency},
-                  {"prompt", served.task.prompt},
-                  {"answer", served.task.answer},
-                  {"long_prompt", priced.long_prompt()},
-                  {"mix_short_requests", choice::kMixShortRequests},
-                  {"mix_long_requests", choice::kMixLongRequests},
-                  {"accuracy_weight", served.task.accuracy_weight}}},
-                {"why", served.choice.why},
-                {"by_worth", served.choice.by_worth},
-                {"activations_by_worth", served.choice.activations_by_worth},
-                {"resolution", round_to(served.choice.resolution, 4)},
-                {"resolution_basis",
-                 std::string(choice::resolution_basis_name(served.choice.resolution_basis))},
-                {"resolution_decides", served.choice.resolution_decides},
-                {"resolution_floor", round_to(served.choice.resolution_floor, 4)},
-                {"chunk_by_speed", served.choice.chunk_by_speed},
-                {"chunk_basis", std::string(choice::chunk_basis_name(served.choice.chunk_basis))}};
+    Json out = {
+        {"task",
+         {{"context", served.choice.context},
+          {"contexts", served.task.contexts},
+          {"concurrency", served.task.concurrency},
+          {"prompt", served.task.prompt},
+          {"answer", served.task.answer},
+          {"long_prompt", priced.long_prompt()},
+          {"mix_short_requests", choice::kMixShortRequests},
+          {"mix_long_requests", choice::kMixLongRequests},
+          {"accuracy_weight", served.task.accuracy_weight}}},
+        {"why", served.choice.why},
+        // The longer own context plain decode alone holds, given up for the drafter (0: none).
+        {"plain_context", served.choice.plain_context},
+        {"by_worth", served.choice.by_worth},
+        {"activations_by_worth", served.choice.activations_by_worth},
+        {"resolution", round_to(served.choice.resolution, 4)},
+        {"resolution_basis",
+         std::string(choice::resolution_basis_name(served.choice.resolution_basis))},
+        {"resolution_decides", served.choice.resolution_decides},
+        {"resolution_floor", round_to(served.choice.resolution_floor, 4)},
+        {"chunk_by_speed", served.choice.chunk_by_speed},
+        {"chunk_basis", std::string(choice::chunk_basis_name(served.choice.chunk_basis))}};
     // The activation modes the model runs (a choice the user may pin: --activations), whatever
     // is pinned now: what a selector offers.
     Json modes = Json::array();
