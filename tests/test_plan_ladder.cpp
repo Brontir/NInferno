@@ -688,6 +688,10 @@ int widest_chunk() {
     failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
     failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");
     failures += check(rt::plan_widest_chunk(512, 10) == 4096, "Qwen3.5-397B: capped at 4096");
+    failures += check(rt::plan_widest_chunk(128, 6, true) == rt::kPlanWidestOffloadChunk &&
+                          rt::plan_widest_chunk(32, 4, true) == rt::kPlanWidestOffloadChunk &&
+                          rt::plan_widest_chunk(0, 0, true) == 0,
+                      "under expert offload every MoE widens to 8192, a dense model not at all");
     return failures;
 }
 

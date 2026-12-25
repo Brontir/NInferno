@@ -127,10 +127,12 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.prefill_chunk   = options.prefill_chunk;
     axes.chunk_automatic = options.prefill_chunk_automatic;
     // The choice's chunk (prefill_chunk_widens false) is the widest already: no wider rung.
-    // A family not yet started wide (plan_family_widens) keeps its configured chunk too.
+    // A family not yet started wide (plan_family_widens) keeps its configured chunk, but under
+    // expert offload, where every family's prefill grows with the width (the copies per call).
+    const bool offload      = options.expert_offload != ExpertOffload::Off;
     axes.widest_chunk       = options.prefill_chunk_automatic && options.prefill_chunk_widens &&
-                                plan_family_widens(model_type)
-                                  ? plan_widest_chunk(experts, experts_per_token)
+                                (offload || plan_family_widens(model_type))
+                                  ? plan_widest_chunk(experts, experts_per_token, offload)
                                   : 0U;
     axes.class_reserve      = class_reserve;
     axes.round_tokens       = plan_round_tokens(options.speculative);

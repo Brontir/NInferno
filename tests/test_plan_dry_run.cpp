@@ -401,6 +401,15 @@ void test_seams() {
                   rt::plan_family_widens("qwen3_5_moe_text") &&
                   rt::plan_family_widens("gemma4_text"),
               "Nemotron-H and Inkling 2 keep their configured chunk until started wide");
+        // Under expert offload every MoE family's widest is 8192 (a call copies its misses once):
+        // the axes of a Nemotron-H start with --expert-offload.
+        EngineOptions offload  = serve_like(32768, 1);
+        offload.expert_offload = ninferno::ExpertOffload::Auto;
+        check(rt::plan_axes(offload, 262144, true, 0, 128, 6, "nemochonk").widest_chunk ==
+                      rt::kPlanWidestOffloadChunk &&
+                  rt::plan_axes(serve_like(32768, 1), 262144, true, 0, 128, 6, "nemochonk")
+                          .widest_chunk == 0,
+              "under expert offload NemoChonk widens to 8192; without it, not at all");
         // A dense model's configured 512 is not widened to 1024.
         EngineOptions narrow = serve_like(32768, 1);
         narrow.prefill_chunk = 512;
