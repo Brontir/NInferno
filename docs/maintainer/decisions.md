@@ -8040,7 +8040,7 @@ out the states of the very conversations that asked for it; counted by the conve
 |---|---:|---:|---:|
 | 20 mixes: one, two and three people, with and without keys, edits, a system prompt | 2,549,907 | 1,248,528 | 410,632 |
 | 12 long ones behind a system prompt of 4,000 tokens | 3,131,573 | 1,754,861 | 534,294 |
-| 64 others: answers handed back, one and four states, two lanes, host memory, bursts | 5,919,868 | 3,675,090 | 1,548,940 |
+| 64 others: answers handed back, one and four states, two lanes, host memory, bursts | 5,919,868 | 3,669,865 | 1,548,940 |
 | 36 of two to four people in strict turns, two and four images, a system prompt of 300 to 6,000 tokens | 2,070,545 | 1,088,615 | |
 
 One of the 96 mixes got worse, by 2.1 %: three people whose prompts carry no cache marks. Of the 36 none did. Three and four people in turns
