@@ -1973,12 +1973,14 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         }
         return next;
     };
-    // The largest below a pick that decodes plainly whose drafting only its table prices.
+    // The largest below a pick that decodes plainly whose drafting only its table prices; none on
+    // the other side of the quality floor, from where the rule takes nothing in the pick's place.
     const auto next_drafting = [&](const QuantRow& chosen) {
         const QuantRow* next = nullptr;
         if (!inputs.ask.automatic || quant_row_drafts(chosen)) { return next; }
+        const bool low = runtime::below_quality_floor(chosen.candidate);
         for (const QuantRow& r : plan.rows) {
-            if (unread(r) && r.drafter_unread &&
+            if (unread(r) && r.drafter_unread && runtime::below_quality_floor(r.candidate) == low &&
                 runtime::quant_ranks_above(chosen.candidate, r.candidate) &&
                 (plan.worth_weighed || within_drafting_drop(chosen.candidate.bits_per_weight,
                                                             r.candidate.bits_per_weight)) &&

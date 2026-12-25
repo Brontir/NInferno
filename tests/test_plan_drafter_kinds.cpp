@@ -1015,6 +1015,7 @@ void test_drafting_file_is_read() {
     inputs.subject_of = subjects.lookup();
     const auto listed = [&] {
         std::vector<pr::QuantListing> out = {
+            {.quant = "Q8_0", .format = "gguf", .bytes = 29640000000, .bits = 8},
             {.quant = "Q6_K", .format = "gguf", .bytes = 22870000000, .bits = 6},
             {.quant = "Q5_K_M", .format = "gguf", .bytes = 19810000000, .bits = 5},
             {.quant = "Q4_K_M", .format = "gguf", .bytes = 16930000000, .bits = 4},
@@ -1029,7 +1030,7 @@ void test_drafting_file_is_read() {
     std::vector<pr::QuantListing> listing = listed();
     const pr::QuantPlan unread            = pr::plan_quants(facts, listing, inputs);
     check(unread.pick && unread.rows[unread.pick->index].listing.quant == "Q6_K",
-          "no table read: the largest file");
+          "no table read: the largest file that fits");
     const auto five = row_of(unread, "Q5_K_M");
     check(five->drafter_unread && !pr::quant_row_drafts(*five) &&
               pr::quant_row_plain_unknown(*five),
@@ -1044,8 +1045,9 @@ void test_drafting_file_is_read() {
                                         [&](const auto& l) { return l.quant == quant; });
             return std::optional<pr::GgufTensorTable>(table_of(q->bytes));
         });
-    check(reads == std::vector<std::string>{"Q6_K", "Q5_K_M"},
-          "the pick and the next file down are read, none below one that drafts");
+    check(reads == std::vector<std::string>{"Q6_K", "Q8_0", "Q5_K_M"},
+          "the pick, the next file up, which may fit, and the next one down are read, none below "
+          "one that drafts");
     const auto six = row_of(plan, "Q6_K");
     check(!pr::quant_row_drafts(*six) && !pr::quant_row_plain_unknown(*six),
           "the largest leaves no room for the drafter: plain, and known to be");
@@ -1091,6 +1093,13 @@ void test_drafting_file_is_read() {
     check(on_16.pick && on_16.rows[on_16.pick->index].listing.quant == "IQ3_S" &&
               read_16 == std::vector<std::string>{"IQ4_XS", "Q3_K_M", "IQ3_S"},
           "the largest that holds the context beside its drafter: " + on_16.rule);
+    const auto [alone, read_alone] =
+        reads_on("RTX 4070 Ti SUPER",
+                 {{.quant = "IQ4_XS", .format = "gguf", .bytes = 15214000000, .bits = 4},
+                  {.quant = "IQ3_XXS", .format = "gguf", .bytes = 11145000000, .bits = 3}});
+    check(alone.pick && alone.rows[alone.pick->index].listing.quant == "IQ4_XS" &&
+              read_alone == std::vector<std::string>{"IQ4_XS"},
+          "a file under the quality floor takes no pick's place above it: " + alone.rule);
     const auto [on_12, read_12] = reads_on(
         "RTX 3060", {{.quant = "Q2_K", .format = "gguf", .bytes = 10683731000, .bits = 2},
                      {.quant = "IQ2_M", .format = "gguf", .bytes = 9845178816, .bits = 2},
