@@ -1,7 +1,7 @@
 // The generic MoE's router at decode and verify widths (T = 1..8), and with it the selection of
 // each token's experts and the plan of their slots (moe_route_short.cuh): one launch.
 //
-// Three kinds of CTAs in one grid:
+// Two kinds of CTAs in one grid:
 //   - E / warps of them read the BF16 router, a warp a row. x is staged in shared memory (or read
 //     from global memory past it), the dot products are FP32. The register-MMA router takes 16
 //     rows a CTA: 16 CTAs for 256 experts on 170 SMs, each streaming 64 KB alone, 4.1 us per layer
@@ -13,8 +13,10 @@
 //     (await_logits), from a rehearsal of its own code on. When the CTA that finished last did this
 //     instead, its fence, its ticket and its loads were three round trips to the L2 one after the
 //     other, and its SM met the code then: DECISIONS 213.
-//   - One or two quantize x for an R8 gate/up, on SMs that have no rows as a rule: 64 experts' CTAs
-//     and more run on 28 to 170 SMs. As tasks of the first row CTAs they held those back.
+// The first CTAs of rows quantize x for an R8 gate/up once their logits are out: the one that routes
+// needs longer than that. Done before the rows it held the logits back; CTAs of its own took their
+// places on the SMs from the shared expert, which runs beside this grid (RTX 4060 Ti, one token: a
+// layer 64.3 against 63.0 us).
 #include "core/device.h"
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
@@ -58,7 +60,7 @@ struct RouterRows {
     int bias_bf16;
 };
 
-// The tasks of GemmArgs::xq.
+// The tasks of GemmArgs::xq, a thread each.
 struct RouterQuantize {
     const __nv_bfloat16* x;
     std::int8_t* codes;
@@ -79,6 +81,12 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
     const int warp = tid >> 5;
     const int cta  = static_cast<int>(blockIdx.x);
     const int k    = r.k;
+    const auto quantize = [&](int from) {
+        if (const int task = from * kThreads + tid; task < q.tasks) {
+            quantize_x_task(q.x, q.ldx, q.k, q.ld, task, q.codes, q.scales, q.sums, q.lanes,
+                            q.group);
+        }
+    };
     if (cta >= r.ctas) {
         pdl::wait_for_dependencies();
         if constexpr (Route != 0) {
@@ -87,11 +95,7 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
                 return;
             }
         }
-        const int task = (cta - r.ctas - (Route != 0 ? 1 : 0)) * kThreads + tid;
-        if (task < q.tasks) {
-            quantize_x_task(q.x, q.ldx, q.k, q.ld, task, q.codes, q.scales, q.sums, q.lanes,
-                            q.group);
-        }
+        quantize(cta - (Route != 0 ? 1 : 0));
         return;
     }
     const int row   = cta * kWarps<T> + warp;
@@ -197,6 +201,7 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
             }
         }
     }
+    quantize(cta);
 }
 
 template <int T, int Route, bool Staged>
@@ -226,7 +231,7 @@ void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs
         q.lanes  = args.xq_lanes;
         q.group  = args.xq_group;
         q.tasks  = args.tokens * (args.xq_ld / 32);
-        ctas += (q.tasks + kThreads - 1) / kThreads;
+        ctas += std::max((q.tasks + kThreads - 1) / kThreads - r.ctas, 0);
     }
     std::size_t smem = Staged ? router_simt_smem_bytes(T, args.w.k) : 0;
     if constexpr (Route != 0) {
