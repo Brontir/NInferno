@@ -138,8 +138,9 @@ template <class Window>
 // every menu depth (draft_tokens and request_draft_tokens) from one row, and every depth only a
 // load bound asks from the fewest lanes of the bounds that ask it (a smaller speculative batch
 // takes the next wider window; a bound of more lanes than the engine admits never applies) to the
-// most they hold for (a larger step has another bound), then the copy window. A depth whose batches differ in their side drafts has a window for each number
-// of them, ascending. None for plain decode.
+// most they hold for (a larger step has another bound), then the copy window. A depth whose batches
+// differ in their side drafts has a window for each number of them, ascending. None for plain
+// decode.
 [[nodiscard]] inline std::vector<LaunchWindowShape>
 launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_concurrency) {
     std::vector<LaunchWindowShape> out;
