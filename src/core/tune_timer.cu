@@ -134,7 +134,7 @@ FillerStep TuneTimer::filler(std::size_t projection, int i) const {
     // A thread of the projection reads four words at a time, and no part of four.
     const std::size_t turn = sizeof(uint4) * 4 * kProjectionThreads * kProjectionCtas *
                              static_cast<std::size_t>(multiprocessors());
-    return filler_step(flush_.bytes, projection / turn * turn, i);
+    return filler_step(flush_.bytes, projection, turn, i);
 }
 
 void TuneTimer::evict(int i, std::size_t projection) {

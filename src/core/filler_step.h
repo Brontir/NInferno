@@ -13,9 +13,10 @@ struct BufferPart {
 };
 
 // What is read before launch `i` of a row, half of the buffer, so one L2 of the two it holds: the
-// projection before the launch reads the first `projection` bytes, the eviction before that the
-// rest. The halves take turns: a byte is read again only when a whole L2 of others has been read
-// since, whatever the row launches between two steps.
+// projection before the launch reads the first `projection` bytes, as many whole `turn`s of its
+// kernel as fit in them and in the half, the eviction before that the rest. The halves take turns:
+// a byte is read again only when a whole L2 of others has been read since, whatever the row
+// launches between two steps.
 //
 // A call's time is its row's less that of a row of fillers alone. The two rows must therefore read
 // the filler's bytes from the same place. Where the projection read a part of what the next step
@@ -27,10 +28,10 @@ struct FillerStep {
 };
 
 [[nodiscard]] constexpr FillerStep filler_step(std::size_t buffer, std::size_t projection,
-                                               int i) noexcept {
-    constexpr std::size_t kWord = 16; // of the kernels that read it
+                                               std::size_t turn, int i) noexcept {
+    constexpr std::size_t kWord = 16; // of the kernels that read it, a turn a multiple of it
     const std::size_t half      = buffer / 2 / kWord * kWord;
-    const std::size_t first     = std::min(projection / kWord * kWord, half);
+    const std::size_t first     = std::min(projection, half) / turn * turn;
     const std::size_t from      = static_cast<std::size_t>(i % 2) * half;
     return {.evicted = {from + first, half - first}, .projected = {from, first}};
 }
